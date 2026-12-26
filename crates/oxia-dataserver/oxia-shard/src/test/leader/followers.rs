@@ -17,6 +17,7 @@
 use oxia_error::Status as GrpcStatus;
 use oxia_proto::io::oxia::proto::v1::Status;
 use oxia_proto::replication::TruncateResponse;
+use oxia_rt::spawn;
 use std::time::Duration;
 
 use crate::rpc::tests::FakeReplicationRpc;
@@ -416,7 +417,7 @@ fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_i
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
 
-        let mut leading = env.runtime.spawn({
+        let mut leading = spawn({
             let lc = Rc::clone(&lc);
             async move {
                 become_leader_with(
@@ -444,7 +445,7 @@ fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_i
         );
 
         env.rpc.ack("f1", 1);
-        leading.await.unwrap();
+        leading.await.unwrap().unwrap();
         assert_eq!(lc.role().await, Role::Leader);
         assert_eq!(
             get(&lc.db().await.unwrap(), "key-0").await.status,

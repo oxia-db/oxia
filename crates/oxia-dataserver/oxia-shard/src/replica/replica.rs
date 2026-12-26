@@ -181,7 +181,7 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
             applied,
             owner,
         } = self;
-        let tasks = Tasks::new(ctx, env.config.runtime.clone());
+        let tasks = Tasks::new(ctx);
         let (give_back, given_back) = promise();
         let ctx = tasks.ctx().clone();
         tasks.spawn(async move {

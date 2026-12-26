@@ -128,7 +128,7 @@ async fn check_one_slot(cluster: &Cluster, shard: i64, term: i64) -> Vec<String>
 fn test_first_calls_for_a_shard_on_every_slot() {
     scenario(
         "test_first_calls_for_a_shard_on_every_slot",
-        |_| async move {
+        || async move {
             let cluster = started().await;
             let mut failures = Vec::new();
             for shard in 0..4 {
@@ -151,7 +151,7 @@ fn test_first_calls_for_a_shard_on_every_slot() {
 /// connections to every slot.
 #[test]
 fn test_a_shard_is_deleted_as_calls_open_it() {
-    scenario("test_a_shard_is_deleted_as_calls_open_it", |_| async move {
+    scenario("test_a_shard_is_deleted_as_calls_open_it", || async move {
         const SHARDS: i64 = 2;
         let cluster = started().await;
         let terms = Cell::new(0);

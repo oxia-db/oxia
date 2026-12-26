@@ -16,7 +16,7 @@ use std::os::unix::fs::symlink;
 
 use notify::EventKind;
 use notify::event::Flag;
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 
 use super::*;
 
@@ -173,7 +173,7 @@ fn test_watch_file_leaves_out_the_reads() {
 }
 
 fn run(test: impl Future<Output = ()>) {
-    Runtime::block_on_compio(|_| test).unwrap();
+    block_on_compio(test).unwrap();
 }
 
 /// The watch of the file at `path`, past its first change, which is of what came before it.

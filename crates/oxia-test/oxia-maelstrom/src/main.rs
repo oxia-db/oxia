@@ -23,9 +23,11 @@ use std::io::{self, BufReader};
 use std::process::ExitCode;
 
 use oxia_maelstrom::maelstrom::node;
+use oxia_panic::exit_on_panic;
 
 #[compio::main]
 async fn main() -> ExitCode {
+    exit_on_panic();
     tracing_subscriber::fmt().with_writer(io::stderr).init();
     let exe = env::current_exe().unwrap_or_default();
     let coordinator = exe.with_file_name("oxia-maelstrom");

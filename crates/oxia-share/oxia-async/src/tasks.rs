@@ -16,7 +16,7 @@
 
 use std::future::Future;
 
-use oxia_rt::Runtime;
+use oxia_rt::spawn;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -34,18 +34,16 @@ mod tests;
 /// Dropping it cancels the tasks too, but nothing waits for them.
 #[derive(Debug)]
 pub struct Tasks {
-    runtime: Runtime,
     ctx: CancellationToken,
     tracker: TaskTracker,
 }
 
 impl Tasks {
-    /// The tasks of a component, on `runtime`, none yet. `ctx` is a child of the
+    /// The tasks of a component, on the thread that starts them, none yet. `ctx` is a child of the
     /// context of whoever starts the component, which cancels it too.
     #[must_use]
-    pub fn new(ctx: CancellationToken, runtime: Runtime) -> Self {
+    pub fn new(ctx: CancellationToken) -> Self {
         Tasks {
-            runtime,
             ctx,
             tracker: TaskTracker::new(),
         }
@@ -59,7 +57,7 @@ impl Tasks {
 
     /// Starts `task`.
     pub fn spawn(&self, task: impl Future<Output = ()> + 'static) {
-        self.runtime.spawn(self.tracker.track_future(task)).detach();
+        spawn(self.tracker.track_future(task)).detach();
     }
 
     /// Cancels the context, and waits until every task has ended.

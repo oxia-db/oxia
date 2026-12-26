@@ -18,7 +18,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use oxia_db::tests::{put, puts, write_entry};
-use oxia_rt::Runtime;
 
 use super::*;
 use crate::files::Files;
@@ -29,8 +28,8 @@ use crate::log::tests::{append_all, run};
 /// applied, and between the two nothing applies what is committed.
 #[test]
 fn test_replica_goes_on_with_its_files_once_started_again() {
-    run("restarted", async |runtime: Runtime, dir: PathBuf| {
-        let Files { mut log, replica } = open_in(runtime, &dir, 0).await;
+    run("restarted", async |dir: PathBuf| {
+        let Files { mut log, replica } = open_in(&dir, 0).await;
         let entries = (0..4).map(|o| write_entry(o, puts(vec![put("k", o.to_string())])));
         append_all(log.wal(), entries).await;
         let mut replica = started(replica);
@@ -56,8 +55,8 @@ fn test_replica_goes_on_with_its_files_once_started_again() {
 /// only handle on its database, and one that closes stops its task first.
 #[test]
 fn test_replica_stop_drops_the_handles_of_its_task() {
-    run("handles", async |runtime: Runtime, dir: PathBuf| {
-        let Files { log, mut replica } = open_in(runtime, &dir, 0).await;
+    run("handles", async |dir: PathBuf| {
+        let Files { log, mut replica } = open_in(&dir, 0).await;
         for _ in 0..2 {
             replica = started(replica);
             assert_eq!(
@@ -84,8 +83,8 @@ fn test_replica_stop_drops_the_handles_of_its_task() {
 /// ended, after the entry that it applied last.
 #[test]
 fn test_replica_start_ends_the_task_before() {
-    run("started-twice", async |runtime: Runtime, dir: PathBuf| {
-        let Files { mut log, replica } = open_in(runtime, &dir, 0).await;
+    run("started-twice", async |dir: PathBuf| {
+        let Files { mut log, replica } = open_in(&dir, 0).await;
         let entries = (0..4).map(|o| write_entry(o, puts(vec![put("k", o.to_string())])));
         append_all(log.wal(), entries).await;
         let first = started(replica);

@@ -28,7 +28,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::HeaderMap;
 use oxia_error::Status;
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 
 use crate::maelstrom::grpc_provider::GrpcProvider;
 use crate::maelstrom::grpc_provider::grpc_provider::{NEW_TERM, READ, REPLICATE, WRITE};
@@ -45,7 +45,6 @@ use crate::proto::replication::{Ack, Append, NewTermResponse};
 use crate::proto::replication::{EntryId, LogEntry, NewTermRequest};
 
 pub(in crate::maelstrom::grpc_provider) struct Env<W> {
-    pub(in crate::maelstrom::grpc_provider) runtime: Runtime,
     pub(in crate::maelstrom::grpc_provider) output: Buffer,
     pub(in crate::maelstrom::grpc_provider) output_arc: Arc<Output<W>>,
     pub(in crate::maelstrom::grpc_provider) provider: Rc<GrpcProvider<W>>,
@@ -77,20 +76,13 @@ pub(in crate::maelstrom::grpc_provider) fn run_env<
     buffer: Buffer,
     test: impl FnOnce(Rc<Env<W>>) -> F,
 ) {
-    oxia_rt::Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let fake = Rc::new(FakeDataServer::default());
-        let server = TestServer::start(&runtime, Rc::clone(&fake)).await;
+        let server = TestServer::start(Rc::clone(&fake)).await;
         let address = format!("127.0.0.1:{}", server.port());
         let output = Arc::new(Output::new("n2", writer));
-        let provider = GrpcProvider::new(
-            &runtime,
-            Arc::clone(&output),
-            &address,
-            &address,
-            "maelstrom",
-        );
+        let provider = GrpcProvider::new(Arc::clone(&output), &address, &address, "maelstrom");
         let env = Rc::new(Env {
-            runtime,
             output: buffer,
             output_arc: output,
             provider,

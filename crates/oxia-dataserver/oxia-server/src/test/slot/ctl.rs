@@ -26,7 +26,7 @@ use oxia_ctl::{Binding, Found};
 use oxia_db::tests::poll_now;
 use oxia_proto::io::oxia::proto::v1::{KeySorting, ShardAssignments};
 use oxia_proto::replication::KeySortingType;
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use oxia_shard::{Role, Shard, ShardDirector};
 use tokio::sync::oneshot;
 
@@ -249,7 +249,7 @@ fn test_ctl_slot_assign() {
 /// the assignments that they have.
 #[test]
 fn test_ctl_slot_refuses_the_changes_once_the_server_closes() {
-    Runtime::block_on_compio(|_| async {
+    block_on_compio(async {
         let (assignments, mut latest) = watch();
         let ctl = Slot::new("ctl")
             .mailbox(move |_: SlotContext| new_ctl_slot(Start::Bound, assignments))

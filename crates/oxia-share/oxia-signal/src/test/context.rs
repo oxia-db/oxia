@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use rustix::process::{Signal, getpid, kill_process};
 
 use super::*;
@@ -23,7 +23,7 @@ fn test_notify_context_keeps_the_signals_caught_during_the_start() {
     for signal in [Signal::TERM, Signal::INT].repeat(50) {
         let ctx = notify_context().unwrap();
         kill_process(getpid(), signal).unwrap();
-        Runtime::block_on_compio(|_| async move { ctx.cancelled().await }).unwrap();
+        block_on_compio(async move { ctx.cancelled().await }).unwrap();
     }
 }
 
@@ -33,6 +33,6 @@ fn test_notify_context_catches_the_signals_that_follow_the_first() {
     let ctx = notify_context().unwrap();
     for signal in [Signal::TERM, Signal::INT].repeat(50) {
         kill_process(getpid(), signal).unwrap();
-        Runtime::block_on_compio(|_| ctx.cancelled()).unwrap();
+        block_on_compio(ctx.cancelled()).unwrap();
     }
 }

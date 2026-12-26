@@ -15,6 +15,7 @@
 use crate::{NewTermConfig, Role, Shard};
 use buffa::Message;
 use bytes::Bytes;
+use oxia_rt::spawn;
 
 use std::path::Path;
 use std::pin::pin;
@@ -155,13 +156,12 @@ fn test_follower_failed_snapshot_install() {
         let (caller, requests, replies) = LocalClient::open(AHEAD);
         let install = {
             let fc = Rc::clone(&fc);
-            env.runtime
-                .spawn(async move { install(&fc, None, requests, replies).await })
+            spawn(async move { install(&fc, None, requests, replies).await })
         };
         caller.send(chunks[0].encode_to_vec()).await;
         a_chunk_is_loaded(&env).await;
         drop(caller);
-        let err = install.await.unwrap_err();
+        let err = install.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
 
         let status = get_status(&fc).await.unwrap();
@@ -207,8 +207,7 @@ fn test_follower_failed_snapshot_install_leaves_what_the_member_acknowledged() {
             let (leader, requests, replies) = LocalClient::open(AHEAD);
             let installing = {
                 let fc = Rc::clone(&fc);
-                env.runtime
-                    .spawn(async move { install(&fc, None, requests, replies).await })
+                spawn(async move { install(&fc, None, requests, replies).await })
             };
             leader.send(chunks[0].encode_to_vec()).await;
             a_chunk_is_loaded(&env).await;
@@ -223,7 +222,7 @@ fn test_follower_failed_snapshot_install_leaves_what_the_member_acknowledged() {
 
             let fenced = new_term(&fc, 2).await.unwrap();
             assert_eq!((head(&fenced), fenced.commit_offset), ((1, 2), told));
-            let err = installing.await.unwrap_err();
+            let err = installing.await.unwrap().unwrap_err();
             assert!(
                 matches!(
                     &err,
@@ -276,7 +275,7 @@ fn test_follower_next_snapshot_of_its_leader_replaces_the_one_under_way() {
         let chunks = env.snapshot_chunks(1).await;
         let install_of = |term, requests, replies| {
             let fc = Rc::clone(&fc);
-            env.runtime.spawn(async move {
+            spawn(async move {
                 let installed = fc.install_snapshot(NAMESPACE, term, None, requests, replies);
                 installed.await
             })
@@ -292,9 +291,9 @@ fn test_follower_next_snapshot_of_its_leader_replaces_the_one_under_way() {
         assert!(is_loading(&env).await, "it ended the one of another leader");
 
         let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
-        install_of(1, requests, replies).await.unwrap();
+        install_of(1, requests, replies).await.unwrap().unwrap();
         for replaced in [first, last] {
-            let err = replaced.await.unwrap_err();
+            let err = replaced.await.unwrap().unwrap_err();
             assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
         }
         assert_eq!(
@@ -319,7 +318,7 @@ fn test_follower_next_stream_of_its_leader_ends_the_install_under_way() {
             }
             let chunks = env.snapshot_chunks(1).await;
             let (dead, requests, replies) = LocalClient::open(AHEAD);
-            let installing = env.runtime.spawn({
+            let installing = spawn({
                 let fc = Rc::clone(&fc);
                 async move {
                     let installed = fc.install_snapshot(NAMESPACE, 1, None, requests, replies);
@@ -333,7 +332,7 @@ fn test_follower_next_stream_of_its_leader_ends_the_install_under_way() {
             stream
                 .add_request(add_request(1, 0, &[("a", "0")], INVALID_OFFSET))
                 .await;
-            let err = installing.await.unwrap_err();
+            let err = installing.await.unwrap().unwrap_err();
             assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
             if has_term {
                 assert_eq!(stream.get_response().await, 0);
@@ -357,13 +356,12 @@ fn test_follower_delete_ends_the_install_of_a_snapshot() {
         let (_leader, requests, replies) = LocalClient::open(AHEAD);
         let installing = {
             let fc = Rc::clone(&fc);
-            env.runtime
-                .spawn(async move { install(&fc, None, requests, replies).await })
+            spawn(async move { install(&fc, None, requests, replies).await })
         };
         oxia_rt::sleep(Duration::from_millis(10)).await;
 
         delete(&fc, 1).await.unwrap();
-        let err = installing.await.unwrap_err();
+        let err = installing.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
     });
 }
@@ -501,11 +499,10 @@ fn test_follower_controller_install_snapshot_rejects_an_invalid_chunk() {
         let (caller, requests, replies) = LocalClient::open(AHEAD);
         let install = {
             let fc = Rc::clone(&fc);
-            env.runtime
-                .spawn(async move { install(&fc, None, requests, replies).await })
+            spawn(async move { install(&fc, None, requests, replies).await })
         };
         caller.send(Bytes::from_static(&[0xff])).await;
-        let err = install.await.unwrap_err();
+        let err = install.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::InvalidMessage(_)), "{err}");
         assert_eq!(err.status().code(), Code::Internal);
         assert!(caller.next().await.is_none());
@@ -516,12 +513,12 @@ fn test_follower_controller_install_snapshot_rejects_an_invalid_chunk() {
 
 #[test]
 fn test_follower_controller_install_snapshot_recovers_from_failures() {
-    logged_test(|runtime| async move {
+    logged_test(async move {
         let mut contexts = Vec::new();
         for with_records in [false, true] {
             for n in 1.. {
                 let failed = {
-                    let env = Env::sim(runtime.clone());
+                    let env = Env::sim();
                     let fc = if with_records {
                         let fc = env.follower_with_records().await;
                         // An entry for the close to flush

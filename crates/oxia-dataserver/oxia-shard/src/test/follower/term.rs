@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::{FollowerHead, Leadership, NewTermConfig, Role, Shard};
+use oxia_rt::spawn;
 
 use std::rc::Rc;
 
@@ -297,12 +298,12 @@ fn test_follower_controller_new_term_converts_after_interrupted_conversion() {
 
 #[test]
 fn test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails() {
-    logged_test(|runtime| async move {
+    logged_test(async move {
         let mut contexts = Vec::new();
         let cases = [false, true].map(|reopened| (1..=40).map(move |n| (reopened, n)));
         for (reopened, n) in cases.into_iter().flatten() {
             let failed = {
-                let env = Env::sim(runtime.clone());
+                let env = Env::sim();
                 let fc = if reopened {
                     env.follower_with_records().await.close().await.unwrap();
                     env.open().await
@@ -338,12 +339,12 @@ fn test_follower_controller_new_term_rejects_term_fenced_while_waiting_for_the_l
         // The second waits for the first, whose term comes after its own
         let (first, second) = {
             let (first, second) = (Rc::clone(&fc), Rc::clone(&fc));
-            let first = env.runtime.spawn(async move { new_term(&first, 3).await });
-            let second = env.runtime.spawn(async move { new_term(&second, 2).await });
+            let first = spawn(async move { new_term(&first, 3).await });
+            let second = spawn(async move { new_term(&second, 2).await });
             (first, second)
         };
-        first.await.unwrap();
-        let err = second.await.unwrap_err();
+        first.await.unwrap().unwrap();
+        let err = second.await.unwrap().unwrap_err();
         assert!(
             matches!(
                 err,

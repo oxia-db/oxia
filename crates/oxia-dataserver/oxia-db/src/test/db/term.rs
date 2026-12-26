@@ -15,7 +15,7 @@
 use buffa::Message;
 use oxia_key::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use roble::sim::SimFs;
 
 use super::*;
@@ -75,7 +75,7 @@ fn a_database_reads_its_term_once() {
 /// Not in the Go tests.
 #[test]
 fn test_db_update_term_records() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let cases = [
             (
                 config(false, 0, &[]),
@@ -99,7 +99,7 @@ fn test_db_update_term_records() {
             ),
         ];
         for (config, json) in cases {
-            let stores = Stores::new(runtime.clone(), false);
+            let stores = Stores::new(false);
             let mut db = stores.open(Encoder::Natural).await;
             record_term(&mut db, 12, &config, 1234).await.unwrap();
             let entry = |value: &[u8]| {
@@ -178,14 +178,14 @@ fn test_db_update_term_survives_crash() {
 /// durable.
 #[test]
 fn test_db_update_term_fails_when_write_fails() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let config = config(true, 0, &[]);
         let none = Term::default();
         let recorded = recorded(5, &config);
         for use_wal in [false, true] {
             let mut failures = 0;
             for n in 1.. {
-                let stores = Stores::new(runtime.clone(), use_wal);
+                let stores = Stores::new(use_wal);
                 let name = format!("use_wal: {use_wal}, n: {n}");
                 let mut db = stores.open(Encoder::Natural).await;
                 let ops = stores.fs.ops();

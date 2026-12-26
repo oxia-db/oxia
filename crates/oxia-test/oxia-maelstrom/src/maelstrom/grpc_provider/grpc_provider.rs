@@ -25,7 +25,6 @@ use buffa_types::google::protobuf::Int64Value;
 use oxia_error::{Status, code_name};
 use oxia_rpc::client::ClientPool;
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
-use oxia_rt::Runtime;
 use serde::Serialize;
 
 use super::replicate::ReplicateServerStream;
@@ -57,7 +56,6 @@ pub(super) const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
 /// lives on the node's thread, whose runtime runs its calls.
 #[derive(Debug)]
 pub struct GrpcProvider<W> {
-    pub(super) runtime: Runtime,
     pub(super) output: Arc<Output<W>>,
     pub(super) pool: ClientPool,
     pub(super) internal: String,
@@ -75,7 +73,6 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
     /// listens at `internal` and `public`, `host:port`, and is bound to the
     /// instance `instance_id`, which every call names.
     pub fn new(
-        runtime: &Runtime,
         output: Arc<Output<W>>,
         internal: &str,
         public: &str,
@@ -84,7 +81,6 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
         let instance_id = instance_id.to_owned();
         let headers = Rc::new(move || vec![(METADATA_INSTANCE_ID, instance_id.clone())]);
         Rc::new(GrpcProvider {
-            runtime: runtime.clone(),
             output,
             pool: ClientPool::new(None, Some(headers)),
             internal: internal.to_owned(),

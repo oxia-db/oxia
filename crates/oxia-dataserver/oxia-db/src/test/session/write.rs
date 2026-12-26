@@ -17,7 +17,7 @@ use oxia_key::compare::Encoder;
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, HashRange, PutRequest, Status, WriteRequest};
 use oxia_proto::proto::{SessionMetadata, StorageEntry};
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use roble::sim::SimFs;
 
 use super::*;
@@ -86,7 +86,7 @@ fn test_split_child_session_created_during_catch_up() {
 
 #[test]
 fn test_split_child_record_internal_keys_follow_partition_key() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let mid = u32::MAX / 2;
         let partition_key = "pk-7";
         let session_id = 1;
@@ -94,7 +94,7 @@ fn test_split_child_record_internal_keys_follow_partition_key() {
             .map(|i| format!("{partition_key}/rec-{i:06}"))
             .collect();
         for child in [(0, mid), (mid + 1, u32::MAX)] {
-            let stores = Stores::new(runtime.clone(), false);
+            let stores = Stores::new(false);
             let child = HashRange {
                 min: child.0,
                 max: child.1,
@@ -148,7 +148,7 @@ fn test_split_child_record_internal_keys_follow_partition_key() {
 /// commits.
 #[test]
 fn test_session_update_operation_callback_on_put() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let other = SESSION_ID - 1;
         let record = |session_id| StorageEntry {
             value: b"value".to_vec(),
@@ -227,7 +227,7 @@ fn test_session_update_operation_callback_on_put() {
             ),
         ];
         for (name, sessions, session_id, existing, status, writes) in cases {
-            let stores = Stores::new(runtime.clone(), false);
+            let stores = Stores::new(false);
             let kv = new_kv(&stores, 1, Encoder::Hierarchical).await;
             let sessions: Vec<_> = sessions.into_iter().map(session_of).collect();
             let records: Vec<_> = sessions.iter().map(|key| (&key[..], &b""[..])).collect();
@@ -373,7 +373,7 @@ fn test_session_update_operation_callback_on_delete_with_entry() {
 /// the indexes of the records go with them. The other sessions keep theirs.
 #[test]
 fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let other = SESSION_ID + 1;
         let index_entry = text(&index_key_of(b"/e", "idx", "e"));
         let shadow_above_slash = text(&shadow_of(SESSION_ID, b"e"));
@@ -395,7 +395,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session(
             (vec![natural_sorting, cleanup], vec![""], vec!["/e", "e"]),
         ];
         for (features, left, notified) in cases {
-            let stores = Stores::new(runtime.clone(), false);
+            let stores = Stores::new(false);
             let mut db = stores.open(Encoder::Natural).await;
             for &feature in &features {
                 db.reader.inner.enable_feature(feature);

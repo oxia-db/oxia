@@ -26,7 +26,7 @@ use crate::rpc::*;
 
 #[test]
 fn test_fake_replication_rpc_get_replicate_stream_acks_each_entry() {
-    run(|_| async {
+    run(async {
         let rpc = FakeReplicationRpc::default();
         let metadata = [(METADATA_SPLIT_HASH_RANGE_MIN, "5".to_owned())];
         let stream = rpc
@@ -52,7 +52,7 @@ fn test_fake_replication_rpc_get_replicate_stream_acks_each_entry() {
 
 #[test]
 fn test_fake_replication_rpc_get_replicate_stream_fails_from_the_hook() {
-    run(|_| async {
+    run(async {
         let rpc = FakeReplicationRpc::default();
         *rpc.get_replicate_stream.borrow_mut() =
             Box::new(|_| Err(Status::new(Code::Unavailable, "down")));
@@ -65,7 +65,7 @@ fn test_fake_replication_rpc_get_replicate_stream_fails_from_the_hook() {
 
 #[test]
 fn test_fake_replicate_client_recv_returns_the_manual_replies_in_order() {
-    run(|_| async {
+    run(async {
         let rpc = FakeReplicationRpc::default();
         rpc.manual_acks.set(true);
         rpc.ack(FOLLOWER, 1);
@@ -85,7 +85,7 @@ fn test_fake_replicate_client_recv_returns_the_manual_replies_in_order() {
 
 #[test]
 fn test_fake_replicate_client_send_fails_from_the_hook() {
-    run(|_| async {
+    run(async {
         let rpc = FakeReplicationRpc::default();
         *rpc.send.borrow_mut() = Box::new(|_| Err(Status::new(Code::Aborted, "closed")));
         let stream = rpc
@@ -102,7 +102,7 @@ fn test_fake_replicate_client_send_fails_from_the_hook() {
 
 #[test]
 fn test_fake_replication_rpc_send_snapshot_fails_by_default() {
-    run(|_| async {
+    run(async {
         let rpc = FakeReplicationRpc::default();
         let snapshot = rpc.send_snapshot(FOLLOWER, DEFAULT_NAMESPACE, 1, 1, &[]);
         assert_eq!(snapshot.await.err().unwrap().code(), Code::Unimplemented);
@@ -113,7 +113,7 @@ fn test_fake_replication_rpc_send_snapshot_fails_by_default() {
 
 #[test]
 fn test_fake_send_snapshot_client_sends_the_chunks_then_the_end() {
-    run(|_| async {
+    run(async {
         let rpc = FakeReplicationRpc::default();
         *rpc.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
         let snapshot = rpc
@@ -141,7 +141,7 @@ fn test_fake_send_snapshot_client_sends_the_chunks_then_the_end() {
 
 #[test]
 fn test_fake_send_snapshot_client_send_blocks_while_the_snapshot_is_blocked() {
-    run(|_| async {
+    run(async {
         let rpc = FakeReplicationRpc::default();
         *rpc.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
         rpc.block_snapshot.set(true);
@@ -159,7 +159,7 @@ fn test_fake_send_snapshot_client_send_blocks_while_the_snapshot_is_blocked() {
 
 #[test]
 fn test_fake_replication_rpc_truncate_returns_the_head_by_default() {
-    run(|_| async {
+    run(async {
         let rpc = FakeReplicationRpc::default();
         let request = TruncateRequest {
             term: 2,

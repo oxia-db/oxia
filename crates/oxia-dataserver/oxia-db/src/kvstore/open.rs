@@ -29,7 +29,7 @@ use oxia_metrics::{
     Unit, labels_for_shard, new_bytes_histogram, new_count_histogram, new_counter,
     new_latency_histogram,
 };
-use oxia_rt::Runtime;
+use oxia_rt::spawn;
 use roble::{Fs, Options};
 
 use super::formats::{self, DbConversion};
@@ -39,12 +39,11 @@ use crate::{DbError, Factory};
 
 const L0_COMPACTION_THRESHOLD: u64 = 2;
 
-/// What the stores of a slot run on: a filesystem, and the slot's runtime,
+/// What the stores of a slot run on: a filesystem, and the thread of the slot,
 /// which runs their tasks, such as their flushes and compactions.
 #[derive(Clone, Debug)]
 pub(crate) struct StoreEnv<F: Fs> {
     pub(crate) fs: F,
-    pub(crate) runtime: Runtime,
 }
 
 impl<F: Fs> roble::Env for StoreEnv<F> {
@@ -55,7 +54,7 @@ impl<F: Fs> roble::Env for StoreEnv<F> {
     }
 
     fn spawn(&self, task: impl Future<Output = ()> + 'static) {
-        self.runtime.spawn(task).detach();
+        spawn(task).detach();
     }
 }
 

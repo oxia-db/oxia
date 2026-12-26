@@ -29,7 +29,7 @@ use grpc_compio::server::{
 use oxia_async::{CancellationToken, Publisher, Watch, watch};
 use oxia_ctl::manifest::Manifest;
 use oxia_ctl::{Assignments, Found};
-use oxia_rt::{FirstPanic, Runtime};
+use oxia_rt::block_on_compio;
 use oxia_shard::Director;
 use oxia_shard::rpc::ReplicationRpcProvider;
 use oxia_shard::tests::TempDir;
@@ -54,13 +54,7 @@ pub(crate) fn new_data_slot(wal_dir: &Path, assignments: Watch<Arc<Assignments>>
     config.storage.database.dir = PathBuf::from("db");
     config.fill_defaults();
     let new_rpc = |_| ReplicationRpcProvider::new(None, String::new);
-    let slot_config = SlotConfig::new(
-        config,
-        SimFs::new(),
-        Box::new(new_rpc),
-        assignments,
-        FirstPanic::default(),
-    );
+    let slot_config = SlotConfig::new(config, SimFs::new(), Box::new(new_rpc), assignments);
     DataSlot::new(CancellationToken::new(), &slot_config)
 }
 
@@ -106,7 +100,7 @@ pub(in crate::slot) fn on_data_slots(
     let steps = Arc::new(Barrier::new(2));
     let wal_dir = TempDir::new("data-slots");
     let dir = wal_dir.0.clone();
-    Runtime::block_on_compio(|_| async {
+    block_on_compio(async {
         let bridge = SlotBridge::<TestCtl, TestData>::new();
         let (assignments, latest) = watch();
         let data = Slots::new("data", 2)

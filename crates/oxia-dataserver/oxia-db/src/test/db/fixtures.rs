@@ -16,6 +16,7 @@ use std::fmt;
 use std::time::Duration;
 
 use oxia_proto::io::oxia::proto::v1::HashRange;
+use oxia_rt::block_on_compio;
 
 use super::*;
 use crate::DbError;
@@ -29,7 +30,6 @@ pub const CLOSE_GRACE: Duration = Duration::from_millis(20);
 pub struct Stores {
     pub factory: Factory<SimFs>,
     pub fs: SimFs,
-    pub runtime: Runtime,
 }
 
 /// Opens the database of `shard` of `namespace`, with `encoder`, or with its own without one, and
@@ -182,16 +182,16 @@ pub fn simulate_with_wal(test: impl AsyncFn(Stores) + Send + Sync + 'static) {
 /// if `use_wal`, as [`simulate_with_wal`], or else as [`simulate`].
 pub fn simulate_stores(use_wal: bool, test: impl AsyncFn(Stores) + Send + Sync + 'static) {
     let test = Arc::new(test);
-    Runtime::block_on_compio(|runtime| {
+    block_on_compio({
         let test = Arc::clone(&test);
-        async move { test(Stores::new(runtime, use_wal)).await }
+        async move { test(Stores::new(use_wal)).await }
     })
     .expect("compio starts");
 }
 
 impl Stores {
-    /// The stores on a new simulated filesystem, read and written on `runtime`.
-    pub fn new(runtime: Runtime, use_wal: bool) -> Self {
+    /// The stores on a new simulated filesystem.
+    pub fn new(use_wal: bool) -> Self {
         let fs = SimFs::new();
         let config = FactoryConfig {
             cache_size_mb: 1,
@@ -202,10 +202,9 @@ impl Stores {
         Self {
             factory: Factory {
                 wal,
-                ..Factory::new(fs.clone(), runtime.clone(), config)
+                ..Factory::new(fs.clone(), config)
             },
             fs,
-            runtime,
         }
     }
 }
@@ -594,6 +593,5 @@ impl Lcg {
 /// writes if `use_wal`, and returns what it computes: for a test that compares
 /// the results of several runs.
 pub fn compute<T: 'static>(use_wal: bool, test: impl AsyncFnOnce(Stores) -> T + 'static) -> T {
-    Runtime::block_on_compio(|runtime| async move { test(Stores::new(runtime, use_wal)).await })
-        .expect("compio starts")
+    block_on_compio(async move { test(Stores::new(use_wal)).await }).expect("compio starts")
 }

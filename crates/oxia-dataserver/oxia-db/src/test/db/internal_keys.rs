@@ -23,9 +23,9 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::LogEntry;
-use oxia_rt::Runtime;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
+use oxia_rt::block_on_compio;
 use roble::roble_format::files::{FileType, parse_filename};
 use roble::roble_format::record::RecordReader;
 use roble::sim::SimFs;
@@ -72,7 +72,7 @@ const FEATURES_WITHOUT_BATCHES: [Feature; 3] = [
 /// indexes.
 #[test]
 fn test_secondary_indices_overwrite_skips_unchanged_entries() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let (a, b, c) = (("idx", "a"), ("idx", "b"), ("other-idx", "a"));
         // Index names could have a '/' before
         // FEATURE_SECONDARY_INDEX_NAME_VALIDATION: these two indexes give a record
@@ -106,7 +106,7 @@ fn test_secondary_indices_overwrite_skips_unchanged_entries() {
             for skip_unchanged in [true, false] {
                 let context = format!("{name}/feature={skip_unchanged}");
                 {
-                    let stores = Stores::new(runtime.clone(), false);
+                    let stores = Stores::new(false);
                     let kv = new_kv(&stores, 1, Encoder::Hierarchical).await;
                     let mut features = Features::NONE;
                     if skip_unchanged {

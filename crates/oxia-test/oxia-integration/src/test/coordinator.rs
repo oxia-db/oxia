@@ -29,7 +29,7 @@ use crate::Client;
 fn test_coordinator_elects_a_leader_that_keeps_the_writes_across_a_crash() {
     crate::test(
         "test_coordinator_elects_a_leader_that_keeps_the_writes_across_a_crash",
-        |_| async {
+        || async {
             let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
             for i in 0..cluster.len() {
                 cluster.start(i).await.unwrap();
@@ -72,7 +72,7 @@ fn test_coordinator_elects_a_leader_that_keeps_the_writes_across_a_crash() {
 fn test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log() {
     crate::test(
         "test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log",
-        |_| async {
+        || async {
             let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
             for i in 0..cluster.len() {
                 cluster.start(i).await.unwrap();
@@ -105,7 +105,7 @@ fn test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log() {
 
 #[test]
 fn test_coordinator_elect_fails_without_a_quorum() {
-    crate::test("test_coordinator_elect_fails_without_a_quorum", |_| async {
+    crate::test("test_coordinator_elect_fails_without_a_quorum", || async {
         let cluster = Cluster::new(3, NonZeroUsize::MIN);
         let coordinator = Coordinator::new(&cluster);
         let status = coordinator.elect().await.unwrap_err();
@@ -118,7 +118,7 @@ fn test_coordinator_elect_fails_without_a_quorum() {
 
 #[test]
 fn test_coordinator_add_follower_needs_a_leader() {
-    crate::test("test_coordinator_add_follower_needs_a_leader", |_| async {
+    crate::test("test_coordinator_add_follower_needs_a_leader", || async {
         let cluster = Cluster::new(1, NonZeroUsize::MIN);
         let coordinator = Coordinator::new(&cluster);
         let status = coordinator.add_follower(0).await.unwrap_err();
@@ -137,7 +137,7 @@ fn test_coordinator_add_follower_needs_a_leader() {
 fn test_coordinator_elect_with_retries_waits_for_a_quorum() {
     crate::test(
         "test_coordinator_elect_with_retries_waits_for_a_quorum",
-        |_| async {
+        || async {
             let cluster = Cluster::new(3, NonZeroUsize::MIN);
             cluster.start(0).await.unwrap();
             let coordinator = Coordinator::new(&cluster);
@@ -159,7 +159,7 @@ fn test_coordinator_elect_with_retries_waits_for_a_quorum() {
 fn test_coordinator_add_follower_with_retries_waits_for_the_follower_in_its_term() {
     crate::test(
         "test_coordinator_add_follower_with_retries_waits_for_the_follower_in_its_term",
-        |_| async {
+        || async {
             let cluster = Cluster::new(3, NonZeroUsize::MIN);
             let coordinator = Coordinator::new(&cluster);
             let status = coordinator.add_follower_with_retries(0).await.unwrap_err();
@@ -196,7 +196,7 @@ fn test_coordinator_add_follower_with_retries_waits_for_the_follower_in_its_term
 fn test_coordinator_elect_pushes_the_assignments_until_each_server_takes_them() {
     crate::test(
         "test_coordinator_elect_pushes_the_assignments_until_each_server_takes_them",
-        |_| async {
+        || async {
             let cluster = Cluster::new(3, NonZeroUsize::MIN);
             for i in 0..cluster.len() {
                 cluster.start(i).await.unwrap();
@@ -226,7 +226,7 @@ fn test_coordinator_elect_pushes_the_assignments_until_each_server_takes_them() 
 fn test_coordinator_transfer_elects_the_server_unless_another_has_more() {
     crate::test(
         "test_coordinator_transfer_elects_the_server_unless_another_has_more",
-        |_| async {
+        || async {
             let cluster = Cluster::new(3, NonZeroUsize::MIN);
             cluster.start_all().await.unwrap();
             let coordinator = Coordinator::new(&cluster);
@@ -246,7 +246,7 @@ fn test_coordinator_transfer_elects_the_server_unless_another_has_more() {
 fn test_coordinator_successor_goes_on_from_the_same_term_and_leader() {
     crate::test(
         "test_coordinator_successor_goes_on_from_the_same_term_and_leader",
-        |_| async {
+        || async {
             let cluster = Cluster::new(1, NonZeroUsize::MIN);
             cluster.start(0).await.unwrap();
             let coordinator = Coordinator::new(&cluster);
@@ -265,7 +265,7 @@ fn test_coordinator_successor_goes_on_from_the_same_term_and_leader() {
 fn test_coordinator_delete_removes_the_shard_in_the_current_term() {
     crate::test(
         "test_coordinator_delete_removes_the_shard_in_the_current_term",
-        |_| async {
+        || async {
             let cluster = Cluster::new(1, NonZeroUsize::MIN);
             cluster.start(0).await.unwrap();
             let coordinator = Coordinator::new(&cluster);

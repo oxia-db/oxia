@@ -23,7 +23,7 @@ use oxia_metrics::gather;
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::services::find_call_type;
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 
 use super::*;
 use crate::tests::TestServer;
@@ -128,12 +128,12 @@ pub(crate) fn ports() -> MutexGuard<'static, ()> {
     PORTS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
-    Runtime::block_on_compio(test).unwrap();
+fn run(test: impl Future<Output = ()>) {
+    block_on_compio(test).unwrap();
 }
 
-async fn start(runtime: &Runtime, fake: &Rc<Fake>) -> TestServer {
-    TestServer::start(runtime, Rc::clone(fake)).await
+async fn start(fake: &Rc<Fake>) -> TestServer {
+    TestServer::start(Rc::clone(fake)).await
 }
 
 fn target_of(server: &TestServer) -> String {
@@ -160,8 +160,8 @@ async fn until(client: &Client, expected: Result<Bytes, Code>) {
 /// A server without the health service is called.
 #[test]
 fn test_client_invoke() {
-    run(|runtime| async move {
-        let server = start(&runtime, &Fake::new()).await;
+    run(async move {
+        let server = start(&Fake::new()).await;
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target_of(&server)).unwrap();
         assert_eq!(call(&client, ECHO).await, Ok(Bytes::from("a")));
@@ -180,8 +180,8 @@ fn test_client_invoke() {
 /// through, as grpc-go takes up to 16 MiB.
 #[test]
 fn test_client_invoke_sends_metadata_as_large_as_grpc_go_takes() {
-    run(|runtime| async move {
-        let server = start(&runtime, &Fake::new()).await;
+    run(async move {
+        let server = start(&Fake::new()).await;
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target_of(&server)).unwrap();
         let mut headers = HeaderMap::new();
@@ -198,9 +198,9 @@ fn test_client_invoke_sends_metadata_as_large_as_grpc_go_takes() {
 /// 1 MiB.
 #[test]
 fn test_client_open_holds_back_a_sender_that_the_server_doesnt_read() {
-    run(|runtime| async move {
+    run(async move {
         const WINDOW: usize = 65_535;
-        let server = start(&runtime, &Fake::new()).await;
+        let server = start(&Fake::new()).await;
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target_of(&server)).unwrap();
         let stream = client.open(HANG, HeaderMap::new(), None);
@@ -227,9 +227,9 @@ fn test_client_open_holds_back_a_sender_that_the_server_doesnt_read() {
 /// The pool asks for its headers at each call.
 #[test]
 fn test_client_pool_adds_its_headers() {
-    run(|runtime| async move {
+    run(async move {
         let fake = Fake::new();
-        let server = start(&runtime, &fake).await;
+        let server = start(&fake).await;
         let calls = Cell::new(0);
         let headers: HeadersOf = Rc::new(move || {
             calls.set(calls.get() + 1);
@@ -275,9 +275,9 @@ fn test_client_pool_refuses_malformed_targets() {
 #[test]
 fn test_client_reconnects_to_a_restarted_server() {
     let _ports = ports();
-    run(|runtime| async move {
+    run(async move {
         let fake = Fake::new();
-        let server = start(&runtime, &fake).await;
+        let server = start(&fake).await;
         let target = target_of(&server);
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target).unwrap();
@@ -286,7 +286,7 @@ fn test_client_reconnects_to_a_restarted_server() {
         server.close().await;
         assert_eq!(call(&client, ECHO).await, Err(Code::Unavailable));
 
-        let server = TestServer::start_on(&runtime, port, fake, None).await;
+        let server = TestServer::start_on(port, fake, None).await;
         until(&client, Ok(Bytes::from("a"))).await;
         server.close().await;
     });
@@ -296,10 +296,10 @@ fn test_client_reconnects_to_a_restarted_server() {
 /// does again.
 #[test]
 fn test_client_pool_watches_the_health() {
-    run(|runtime| async move {
+    run(async move {
         let fake = Fake::new();
         fake.health.set(Ok(ServingStatus::SERVING));
-        let server = start(&runtime, &fake).await;
+        let server = start(&fake).await;
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target_of(&server)).unwrap();
         for (status, expected) in [
@@ -320,10 +320,10 @@ fn test_client_pool_watches_the_health() {
 /// that it serves.
 #[test]
 fn test_client_pool_calls_no_server_that_refuses_its_watch() {
-    run(|runtime| async move {
+    run(async move {
         let fake = Fake::new();
         fake.health.set(Err(Code::Unavailable));
-        let server = start(&runtime, &fake).await;
+        let server = start(&fake).await;
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target_of(&server)).unwrap();
         for _ in 0..2 {
@@ -338,8 +338,8 @@ fn test_client_pool_calls_no_server_that_refuses_its_watch() {
 
 #[test]
 fn test_client_pool_close_ends_the_calls() {
-    run(|runtime| async move {
-        let server = start(&runtime, &Fake::new()).await;
+    run(async move {
+        let server = start(&Fake::new()).await;
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target_of(&server)).unwrap();
         let stream = client.open(HANG, HeaderMap::new(), None);
@@ -357,8 +357,8 @@ fn test_client_pool_close_ends_the_calls() {
 #[test]
 fn test_calls_are_counted() {
     let _ports = ports();
-    run(|runtime| async move {
-        let server = start(&runtime, &Fake::new()).await;
+    run(async move {
+        let server = start(&Fake::new()).await;
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target_of(&server)).unwrap();
         // None of Oxia's: neither side counts it

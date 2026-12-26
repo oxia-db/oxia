@@ -43,6 +43,7 @@ use oxia_proto::replication::{
 };
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
+use oxia_rt::spawn;
 
 /// The cores of the server.
 const CORES: usize = 3;
@@ -84,7 +85,7 @@ const MISMATCH: HandshakeStatus = HandshakeStatus::HANDSHAKE_STATUS_MISMATCH;
 fn test_internal_handshake_binds_every_core_before_it_answers() {
     oxia_integration::test(
         "test_internal_handshake_binds_every_core_before_it_answers",
-        |_| async move {
+        || async move {
             let cluster = started().await;
             let internal = connections(&cluster.internal_address(0), CONNECTIONS);
             for connection in &internal {
@@ -109,7 +110,7 @@ fn test_internal_handshake_binds_every_core_before_it_answers() {
 fn test_internal_handshake_from_two_coordinators() {
     oxia_integration::test(
         "test_internal_handshake_from_two_coordinators",
-        |runtime| async move {
+        || async move {
             for (other, found) in [(INSTANCE, ALREADY_BOUND), ("cluster-b", MISMATCH)] {
                 let cluster = started().await;
                 let target = cluster.internal_address(0);
@@ -117,7 +118,7 @@ fn test_internal_handshake_from_two_coordinators() {
                     .into_iter()
                     .map(|id| {
                         let target = target.clone();
-                        runtime.spawn(async move {
+                        spawn(async move {
                             pause().await;
                             let connection = connect(&target);
                             (id, handshake(&connection, id).await)
@@ -126,7 +127,7 @@ fn test_internal_handshake_from_two_coordinators() {
                     .collect();
                 let mut answers = Vec::new();
                 for shake in shakes {
-                    answers.push(shake.await);
+                    answers.push(shake.await.unwrap());
                 }
                 let first = answers
                     .iter()
@@ -154,48 +155,45 @@ fn test_internal_handshake_from_two_coordinators() {
 /// though each core hears of them at times of its own.
 #[test]
 fn test_push_shard_assignments_in_one_order() {
-    oxia_integration::test(
-        "test_push_shard_assignments_in_one_order",
-        |runtime| async move {
-            let cluster = started().await;
-            let target = cluster.internal_address(0);
-            let bound = handshake(&connect(&target), INSTANCE).await;
-            assert_eq!(bound.unwrap(), BOUND);
-            let public = cluster.public_address(0);
-            let pushes: Vec<_> = ["a", "b"]
-                .into_iter()
-                .map(|name| {
-                    let (target, public) = (target.clone(), public.clone());
-                    runtime.spawn(async move {
-                        let connection = connect(&target);
-                        let stream = connection
-                            .open(PUSH, instance(INSTANCE), None)
-                            .await
-                            .expect("the push opens");
-                        for i in 0..5 {
-                            pause().await;
-                            let leader = format!("{name}{i}");
-                            let pushed = stream.send_message(assignments(&leader, &public)).await;
-                            pushed.expect("the push goes through");
-                        }
-                        stream.close_send();
-                        while stream.message().await.expect("the push ends").is_some() {}
-                    })
+    oxia_integration::test("test_push_shard_assignments_in_one_order", || async move {
+        let cluster = started().await;
+        let target = cluster.internal_address(0);
+        let bound = handshake(&connect(&target), INSTANCE).await;
+        assert_eq!(bound.unwrap(), BOUND);
+        let public = cluster.public_address(0);
+        let pushes: Vec<_> = ["a", "b"]
+            .into_iter()
+            .map(|name| {
+                let (target, public) = (target.clone(), public.clone());
+                spawn(async move {
+                    let connection = connect(&target);
+                    let stream = connection
+                        .open(PUSH, instance(INSTANCE), None)
+                        .await
+                        .expect("the push opens");
+                    for i in 0..5 {
+                        pause().await;
+                        let leader = format!("{name}{i}");
+                        let pushed = stream.send_message(assignments(&leader, &public)).await;
+                        pushed.expect("the push goes through");
+                    }
+                    stream.close_send();
+                    while stream.message().await.expect("the push ends").is_some() {}
                 })
-                .collect();
-            for push in pushes {
-                push.await;
-            }
-            settle().await;
+            })
+            .collect();
+        for push in pushes {
+            push.await.unwrap();
+        }
+        settle().await;
 
-            let mut leaders = Vec::new();
-            for connection in connections(&public, CONNECTIONS) {
-                leaders.push(leader_of(&connection).await);
-            }
-            assert!(["a4", "b4"].contains(&&*leaders[0]), "{leaders:?}");
-            assert!(leaders.iter().all(|l| *l == leaders[0]), "{leaders:?}");
-        },
-    );
+        let mut leaders = Vec::new();
+        for connection in connections(&public, CONNECTIONS) {
+            leaders.push(leader_of(&connection).await);
+        }
+        assert!(["a4", "b4"].contains(&&*leaders[0]), "{leaders:?}");
+        assert!(leaders.iter().all(|l| *l == leaders[0]), "{leaders:?}");
+    });
 }
 
 /// Calls from many connections to a few shards, which open them (`NewTerm`),
@@ -213,7 +211,7 @@ fn test_push_shard_assignments_in_one_order() {
 fn test_calls_find_the_shards_that_come_and_go() {
     oxia_integration::test(
         "test_calls_find_the_shards_that_come_and_go",
-        |runtime| async move {
+        || async move {
             let cluster = started().await;
             let internal = cluster.internal_address(0);
             let public = cluster.public_address(0);
@@ -231,12 +229,12 @@ fn test_calls_find_the_shards_that_come_and_go() {
             let callers: Vec<_> = (0..9)
                 .map(|_| {
                     let targets = (internal.clone(), public.clone());
-                    runtime.spawn(call_any(targets, Rc::clone(&terms)))
+                    spawn(call_any(targets, Rc::clone(&terms)))
                 })
                 .collect();
             let calls = async {
                 for caller in callers {
-                    caller.await;
+                    caller.await.unwrap();
                 }
             };
             let ended = oxia_rt::timeout(Duration::from_secs(60), calls).await;

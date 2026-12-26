@@ -30,7 +30,7 @@ use oxia_proto::io::oxia::proto::v1::{
     ListRequest, ListResponse, NotificationsRequest, RangeScanRequest, ReadRequest,
 };
 use oxia_proto::replication::SnapshotChunk;
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{LocalClient, ReplicationRpcProvider};
 use oxia_shard::tests::{new_director, simulate};
@@ -141,10 +141,10 @@ async fn lead_on_disk(director: &DiskDirector, term: i64) -> Rc<DiskShard> {
 /// term 2 on a new director: each read then waits for the disk.
 fn on_disk(is_cold: bool, test: impl AsyncFnOnce(Rc<Handlers<DiskDirector>>, Rc<DiskShard>, i64)) {
     let dir = TempDir::new("stalled");
-    let run = async |runtime: Runtime| {
+    let run = async {
         let open = || {
             let wal_dir = dir.0.join("wal");
-            new_director(FaultFs::default(), runtime.clone(), &dir.0, &wal_dir)
+            new_director(FaultFs::default(), &dir.0, &wal_dir)
         };
         let mut director = open();
         let mut term = 1;
@@ -167,7 +167,7 @@ fn on_disk(is_cold: bool, test: impl AsyncFnOnce(Rc<Handlers<DiskDirector>>, Rc<
         test(handlers, led, term).await;
         director.close().await;
     };
-    oxia_db::tests::logged(|| Runtime::block_on_compio(run).expect("compio starts"));
+    oxia_db::tests::logged(|| block_on_compio(run).expect("compio starts"));
 }
 
 /// The calls that read more than one reply takes.

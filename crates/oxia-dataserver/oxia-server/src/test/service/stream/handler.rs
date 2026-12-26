@@ -24,11 +24,12 @@ use grpc_compio::Request;
 use grpc_compio::client::{Endpoint, GrpcService};
 use grpc_compio::server::{Call, Listener, Server, Service};
 use oxia_proto::services::BytesCodec;
+use oxia_rt::{block_on_compio, expect_panics, spawn};
 
 use super::*;
 
-fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
-    Runtime::block_on_compio(test).unwrap();
+fn run(test: impl Future<Output = ()>) {
+    block_on_compio(test).unwrap();
 }
 
 async fn next(stream: &mut ReplyStream) -> Option<Result<Bytes, Code>> {
@@ -43,7 +44,7 @@ fn reply(text: &'static str) -> Option<Result<Bytes, Code>> {
 /// The replies come in their order, and then the status, if it isn't `Ok`.
 #[test]
 fn test_stream_replies() {
-    run(|_| async {
+    run(async {
         for (status, last) in [
             (Ok(()), None),
             (Err(Status::aborted("x")), Some(Err(Code::Aborted))),
@@ -68,7 +69,7 @@ fn test_stream_replies() {
 /// The handler waits for the client to take a reply before it makes many more.
 #[test]
 fn test_stream_replies_holds_the_handler_back() {
-    run(|_| async {
+    run(async {
         let made = Rc::new(Cell::new(0));
         let mut stream = stream_replies({
             let made = Rc::clone(&made);
@@ -91,7 +92,7 @@ fn test_stream_replies_holds_the_handler_back() {
 /// where it waits.
 #[test]
 fn test_stream_replies_ends_the_handler_with_the_call() {
-    run(|_| async {
+    run(async {
         let held = Rc::new(());
         let mut stream = stream_replies({
             let held = Rc::clone(&held);
@@ -122,7 +123,7 @@ impl Wake for Woken {
 /// that it has, and wakes the task of the call, which waits for it.
 #[test]
 fn test_stream_replies_ends_the_handler_with_the_database() {
-    run(|_| async {
+    run(async {
         let (held, call) = (Rc::new(()), Rc::new(RefCell::new(None)));
         let mut stream = stream_replies({
             let (held, call) = (Rc::clone(&held), Rc::clone(&call));
@@ -151,9 +152,9 @@ fn test_stream_replies_ends_the_handler_with_the_database() {
 /// A change goes on once its caller is gone.
 #[test]
 fn test_run_to_end_outlives_its_caller() {
-    run(|runtime| async move {
+    run(async move {
         let done = Rc::new(Cell::new(false));
-        let change = run_to_end(&runtime, {
+        let change = run_to_end({
             let done = Rc::clone(&done);
             async move {
                 oxia_rt::sleep(Duration::from_millis(20)).await;
@@ -167,27 +168,27 @@ fn test_run_to_end_outlives_its_caller() {
             oxia_rt::sleep(Duration::from_millis(1)).await;
         }
 
-        let answer = run_to_end(&runtime, async { Ok(5) }).await;
+        let answer = run_to_end(async { Ok(5) }).await;
         assert_eq!(answer.unwrap(), 5);
-        let refused = run_to_end(&runtime, async { Err::<(), _>(Status::aborted("x")) });
+        let refused = run_to_end(async { Err::<(), _>(Status::aborted("x")) });
         assert_eq!(refused.await.unwrap_err().code(), Code::Aborted);
     });
 }
 
-/// A change that panics answers its call. The task has a runtime of its own,
-/// as the test would end with that of `run`.
+/// A change that panics answers its call.
 #[test]
 fn test_run_to_end_of_a_change_that_panics() {
-    run(|_| async {
+    run(async {
+        expect_panics();
         let change = async { panic!("the change panics") };
-        let answer = run_to_end::<()>(&Runtime::compio(), change).await;
+        let answer = run_to_end::<()>(change).await;
         assert_eq!(answer.unwrap_err().code(), Code::Internal);
     });
 }
 
 #[test]
 fn test_into_single() {
-    run(|_| async {
+    run(async {
         let single = stream_replies(|replies| async move {
             replies.send("a").await;
             Ok(())
@@ -209,7 +210,6 @@ fn test_into_single() {
 /// A service whose handler echoes the requests on a task of its own, and notes
 /// how they end.
 struct Apart {
-    runtime: Runtime,
     ends: Rc<RefCell<Vec<&'static str>>>,
 }
 
@@ -217,27 +217,22 @@ impl Service for Apart {
     async fn call(&self, mut call: Call) -> Status {
         let ends = Rc::clone(&self.ends);
         let requests = call.requests.into_streaming(BytesCodec);
-        let mut replies = stream_apart(
-            &self.runtime,
-            requests,
-            2,
-            |mut requests, replies| async move {
-                loop {
-                    match requests.next().await {
-                        Ok(Some(request)) if request == "refuse" => {
-                            return Err(Status::aborted("refused"));
-                        }
-                        Ok(Some(request)) => replies.send(request).await?,
-                        Ok(None) => break ends.borrow_mut().push("half-closed"),
-                        Err(error) => {
-                            ends.borrow_mut().push("cancelled");
-                            return Err(error.into());
-                        }
+        let mut replies = stream_apart(requests, 2, |mut requests, replies| async move {
+            loop {
+                match requests.next().await {
+                    Ok(Some(request)) if request == "refuse" => {
+                        return Err(Status::aborted("refused"));
+                    }
+                    Ok(Some(request)) => replies.send(request).await?,
+                    Ok(None) => break ends.borrow_mut().push("half-closed"),
+                    Err(error) => {
+                        ends.borrow_mut().push("cancelled");
+                        return Err(error.into());
                     }
                 }
-                Ok(())
-            },
-        );
+            }
+            Ok(())
+        });
         while let Some(reply) = poll_fn(|cx| Pin::new(&mut replies).poll_next(cx)).await {
             match reply {
                 Ok(reply) => call.responses.send_message(reply).await.unwrap(),
@@ -252,10 +247,9 @@ impl Service for Apart {
 /// client; it hears that the client has sent them all, or is gone.
 #[test]
 fn test_stream_apart() {
-    run(|runtime| async move {
+    run(async move {
         let ends = Rc::new(RefCell::new(Vec::new()));
         let service = Apart {
-            runtime: runtime.clone(),
             ends: Rc::clone(&ends),
         };
         let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -263,7 +257,7 @@ fn test_stream_apart() {
         let router = Server::builder()
             .listener(Listener::from_std(socket).unwrap())
             .fallback(service);
-        let _server = runtime.spawn(async move { router.serve().await.unwrap() });
+        let _server = spawn(async move { router.serve().await.unwrap() });
         let endpoint = Endpoint::from_shared(format!("http://{address}")).unwrap();
         let channel = endpoint.connect().await.unwrap();
         let open = || channel.call("/test/Echo", Request::new(()), 1024);

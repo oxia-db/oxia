@@ -20,7 +20,7 @@ use oxia_db::tests::Logs;
 use oxia_db::{Factory, FactoryConfig};
 use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use oxia_shard::rpc::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_shard::tests::{TempDir, log_buffer, log_config};
 use oxia_shard::{Director, DirectorConfig, Leadership, Shard, ShardDirector, ShardHandle};
@@ -136,28 +136,25 @@ impl<R: ReplicationRpc + 'static> Env<R> {
 /// Runs `test` on compio, on the shards of a slot whose followers are reached over TCP.
 pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
     let test = &test;
-    oxia_db::tests::logged_test(|runtime| async move {
+    oxia_db::tests::logged_test(async move {
         let rpc = ReplicationRpcProvider::new(None, String::new);
-        test(Env::new(runtime, rpc)).await;
+        test(Env::new(rpc)).await;
     });
 }
 
 /// Runs `test` once on compio, on the shards of a slot whose followers `rpc` reaches.
 pub(super) fn simulate_with<R: ReplicationRpc + 'static>(
-    rpc: impl FnOnce(Runtime) -> Rc<R>,
+    rpc: impl FnOnce() -> Rc<R>,
     test: impl AsyncFnOnce(Env<R>),
 ) {
     oxia_db::tests::logged(|| {
-        Runtime::block_on_compio(async move |runtime| {
-            test(Env::new(runtime.clone(), rpc(runtime))).await
-        })
-        .expect("compio starts");
+        block_on_compio(async move { test(Env::new(rpc())).await }).expect("compio starts");
     });
 }
 
 impl<R: ReplicationRpc + 'static> Env<R> {
     /// The shards of a slot, on a new simulated filesystem, whose followers `rpc` reaches.
-    fn new(runtime: Runtime, rpc: Rc<R>) -> Self {
+    fn new(rpc: Rc<R>) -> Self {
         let fs = SimFs::new();
         let databases = FactoryConfig {
             data_dir: "data".into(),
@@ -166,8 +163,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         };
         let wal_dir = TempDir::new("handler");
         let director = Director::new(DirectorConfig {
-            databases: Rc::new(Factory::new(fs.clone(), runtime.clone(), databases)),
-            runtime,
+            databases: Rc::new(Factory::new(fs.clone(), databases)),
             log_config: log_config(&wal_dir.0),
             log_buffer: log_buffer(),
             rpc,

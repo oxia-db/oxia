@@ -15,6 +15,7 @@
 use std::rc::Rc;
 use std::task::{Context, Waker};
 
+use oxia_rt::spawn;
 use ring::signature::RSA_PKCS1_SHA256;
 use serde_json::{Value, json};
 
@@ -23,8 +24,8 @@ use crate::tests::{DISCOVERY, HOUR, HttpServer, RSA_1, SigningKey, run, unix};
 
 #[test]
 fn test_provider_metadata_discover() {
-    run(|runtime| async move {
-        let server = HttpServer::start(&runtime).await;
+    run(async move {
+        let server = HttpServer::start().await;
         server.issue(&[]);
         let client = HttpClient::system();
 
@@ -46,8 +47,8 @@ fn test_provider_metadata_discover() {
 
 #[test]
 fn test_provider_metadata_discover_fails() {
-    run(|runtime| async move {
-        let server = HttpServer::start(&runtime).await;
+    run(async move {
+        let server = HttpServer::start().await;
         let client = HttpClient::system();
         let missing = ProviderMetadata::discover(&client, &server.url).await;
         let error = missing.unwrap_err();
@@ -66,19 +67,19 @@ fn test_provider_metadata_discover_fails() {
 
 #[test]
 fn test_remote_key_set_verify_fetches_the_keys_once() {
-    run(|runtime| async move {
+    run(async move {
         let key = SigningKey::new(RSA_1);
-        let server = HttpServer::start(&runtime).await;
+        let server = HttpServer::start().await;
         server.issue(&[json!({"kty": "EC", "crv": "P-999"}), key.jwk("key")]);
-        let key_set = Rc::new(key_set(&runtime, &server).await);
+        let key_set = Rc::new(key_set(&server).await);
         let token = sign(&key, &server.url, Some("key"));
 
-        let first = runtime.spawn({
+        let first = spawn({
             let (key_set, token) = (Rc::clone(&key_set), token.clone());
             async move { key_set.verify(&token).await.unwrap() }
         });
         let second = key_set.verify(&token).await.unwrap();
-        let first = first.await;
+        let first = first.await.unwrap();
         let third = key_set.verify(&token).await.unwrap();
 
         for token in [first, second, third] {
@@ -90,12 +91,12 @@ fn test_remote_key_set_verify_fetches_the_keys_once() {
 
 #[test]
 fn test_remote_key_set_verify_limits_the_fetches() {
-    run(|runtime| async move {
+    run(async move {
         let key = SigningKey::new(RSA_1);
-        let server = HttpServer::start(&runtime).await;
+        let server = HttpServer::start().await;
         server.issue(&[]);
         server.route("/keys", (500, String::new()));
-        let key_set = key_set(&runtime, &server).await;
+        let key_set = key_set(&server).await;
         let token = sign(&key, &server.url, Some("key"));
 
         let failed = key_set.verify(&token).await.unwrap_err();
@@ -118,11 +119,11 @@ fn test_remote_key_set_verify_limits_the_fetches() {
 /// Go tests.
 #[test]
 fn test_remote_key_set_fetch_outlives_its_call() {
-    run(|runtime| async move {
+    run(async move {
         let key = SigningKey::new(RSA_1);
-        let server = HttpServer::start(&runtime).await;
+        let server = HttpServer::start().await;
         server.issue(&[key.jwk("key")]);
-        let key_set = key_set(&runtime, &server).await;
+        let key_set = key_set(&server).await;
         let token = sign(&key, &server.url, Some("key"));
 
         // The call starts the fetch, and goes away before its answer
@@ -137,12 +138,12 @@ fn test_remote_key_set_fetch_outlives_its_call() {
     });
 }
 
-async fn key_set(runtime: &Runtime, server: &HttpServer) -> RemoteKeySet {
+async fn key_set(server: &HttpServer) -> RemoteKeySet {
     let client = HttpClient::system();
     let metadata = ProviderMetadata::discover(&client, &server.url)
         .await
         .unwrap();
-    RemoteKeySet::new(runtime.clone(), client, metadata, &["audience".to_owned()])
+    RemoteKeySet::new(client, metadata, &["audience".to_owned()])
 }
 
 fn sign(key: &SigningKey, issuer: &str, kid: Option<&str>) -> String {

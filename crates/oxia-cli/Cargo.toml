@@ -31,6 +31,7 @@ oxia-banner.workspace = true
 oxia-tls.workspace = true
 oxia-rpc.workspace = true
 oxia-metrics.workspace = true
+oxia-panic.workspace = true
 oxia-logging.workspace = true
 oxia-config.workspace = true
 # The changes of the file of --sconfig

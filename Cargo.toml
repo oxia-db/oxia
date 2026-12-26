@@ -32,6 +32,7 @@ members = [
     "crates/oxia-share/oxia-logging",
     "crates/oxia-share/oxia-metrics",
     "crates/oxia-share/oxia-net",
+    "crates/oxia-share/oxia-panic",
     "crates/oxia-share/oxia-proto",
     "crates/oxia-share/oxia-rpc",
     "crates/oxia-share/oxia-rt",
@@ -157,6 +158,7 @@ oxia-key = { path = "crates/oxia-dataserver/oxia-key" }
 oxia-logging = { path = "crates/oxia-share/oxia-logging" }
 oxia-metrics = { path = "crates/oxia-share/oxia-metrics" }
 oxia-net = { path = "crates/oxia-share/oxia-net" }
+oxia-panic = { path = "crates/oxia-share/oxia-panic" }
 oxia-proto = { path = "crates/oxia-share/oxia-proto" }
 oxia-rpc = { path = "crates/oxia-share/oxia-rpc" }
 oxia-rt = { path = "crates/oxia-share/oxia-rt" }

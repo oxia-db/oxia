@@ -20,7 +20,7 @@ described as it is in `main` at `a804a440`.
 | Shards | The shards of a data slot, which a director holds. Each leads or follows, with its log, its database, its sessions and its streams (§3). | `oxia-shard` |
 | Log | The shard's write-ahead log (§4). | fanwal, opened by `oxia-shard` |
 | Database | The shard's records, on roble (§5). | `oxia-db` |
-| Runtime | The tasks of a core, whose panics stop it. The clock, the timers and the random numbers are std's and compio's. | `oxia-rt`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |
+| Runtime | compio's tasks, clock and timers, which a task that has much to do gives way to. A panic ends the process of a binary (`oxia-panic`). | `oxia-rt`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |
 
 The data server is three crates (D51): `oxia-server` uses `oxia-ctl` and `oxia-shard`,
 which know neither each other nor it. It alone knows the ports and how many cores and
@@ -108,10 +108,15 @@ thing, the latest assignments. For the rest, they send each other the messages o
 - **The context tells of the end of a server.** The server is no actor (D53), and no task
   watches it: a `Server` is what it starts from, and its `bootstrap` returns a
   `RunningServer`, with the ports, the two sets of slots and the metrics. Each slot has the
-  context of the server, and cancels it as the slot ends, whatever ends it, or as a task of
-  the slot panics. Whoever started the server waits for that one context, which a signal
+  context of the server, and cancels it as the slot ends, as when a port can accept no
+  more. Whoever started the server waits for that one context, which a signal
   cancels too, and then closes the server, which says why it failed, if it did. Until then
-  the other slots go on, and so does the slot of a task that panicked.
+  the other slots go on.
+- **A panic ends the process** of a binary, as Go's does on that of a goroutine, and TiKV's.
+  It is a bug, and may leave a shard half-updated, while compio's executor keeps the panic
+  of a task for its handle. The binaries set a hook first thing (`oxia-panic`), which exits
+  with 1 once the message is written, and a shard recovers from its log at the next start.
+  The library doesn't: whoever embeds the server chooses.
 - **The assignments are in one watch** (D52): every slot needs all of them, and none
   changes them. The ctl stores each version once, with what the calls look up in it. A
   task of each data slot waits for the next version, and keeps the slot's own reference
@@ -125,14 +130,14 @@ thing, the latest assignments. For the rest, they send each other the messages o
   Then each data slot binds a socket of its own for each: a slot that can't fails the
   start, which stops the others. The start waits until the server is ready, or until its
   context is cancelled: it then closes what has started, without waiting for the shards that
-  still open. The close ends the ctl slot first, and so every change. It then goes in
+  still open. The ctl slot refuses every change as the server closes. The close goes in
   the Go server's order on each data slot: the dispatcher, which
   ends the health checks and the coordinator's streams of assignments; the shards, which
   end their calls, while new ones are refused; then, once every slot has done it, the
   public port, and the internal one. A port cuts the calls that are left after 5 s, those
   of the clients that stopped reading, where Go waits for ever ([routing](3-routing.md)
-  §8). A failure may leave a shard half-updated, so the close then stops every slot at once.
-  It logs why, and returns it. The binary exits with that error.
+  §8). The close of a server that failed logs why, and returns it. The binary exits with that
+  error.
 - **The driver of I/O.** compio's driver uses io_uring where the kernel allows it,
   and polls with epoll where it doesn't, such as under the default seccomp profile of
   Docker or of Kubernetes: the file system's operations then run on compio's pool of

@@ -201,11 +201,11 @@ fn test_follower_split_hash_range_ends_at_new_term() {
 
 #[test]
 fn test_follower_controller_install_snapshot_fails_when_split_filter_fails() {
-    logged_test(|runtime| async move {
+    logged_test(async move {
         let mut failed = false;
         for n in 1..=200 {
             let result = {
-                let env = Env::sim(runtime.clone());
+                let env = Env::sim();
                 let fc = env.open().await;
                 new_term(&fc, 1).await.unwrap();
                 let chunks = env

@@ -28,7 +28,7 @@ use oxia_ctl::Found;
 use oxia_ctl::error::CtlError;
 use oxia_db::{Factory, FactoryConfig};
 use oxia_metrics as metric;
-use oxia_rt::Runtime;
+use oxia_rt::spawn;
 use oxia_shard::rpc::ReplicationRpc;
 use oxia_shard::{Director, DirectorConfig, LogConfig, ShardDirector};
 use roble::Fs;
@@ -65,12 +65,10 @@ type InstanceId = Rc<OnceCell<String>>;
 
 /// A data slot: the shards that run there, and what their calls need.
 pub(crate) struct DataSlot<D: ShardDirector> {
-    /// The context of the server, which a task of the slot that panics cancels.
+    /// The context of the server.
     ctx: CancellationToken,
     /// Cancels it as the slot ends, whatever ends it.
     _guard: DropGuard,
-    /// Runs the tasks of the slot: those of its shards, and of their handlers.
-    runtime: Runtime,
     status: Cell<SlotStatus>,
     director: Rc<D>,
     /// The latest assignments that the slot has heard of.
@@ -91,19 +89,17 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataSlot<Director<F, 
     /// A data slot that starts from `config`, on its own thread, in the context `ctx` of the
     /// server: it has no shard, and follows the assignments from now on.
     pub(crate) fn new(ctx: CancellationToken, config: &SlotConfig<F, R>) -> Self {
-        let runtime = Runtime::new(ctx.clone(), Arc::clone(&config.panicked));
         let instance_id = InstanceId::default();
         let known = Rc::clone(&instance_id);
         let rpc = (config.new_rpc)(Box::new(move || known.get().cloned().unwrap_or_default()));
-        let director = Rc::new(Director::new(director_config(config, &runtime, rpc)));
+        let director = Rc::new(Director::new(director_config(config, rpc)));
         let assignments = Rc::new(ShardAssignmentsDispatcher::new());
         let (followed, latest) = (Rc::clone(&assignments), config.assignments.clone());
         let follow = async move { followed.follow(latest).await };
-        runtime.spawn(follow).detach();
+        spawn(follow).detach();
         DataSlot {
             _guard: ctx.clone().drop_guard(),
             ctx,
-            runtime,
             status: Cell::new(SlotStatus::Pending),
             director,
             assignments,
@@ -115,11 +111,6 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataSlot<Director<F, 
 }
 
 impl<D: ShardDirector + 'static> DataSlot<D> {
-    /// What runs the tasks of the slot.
-    pub(crate) fn runtime(&self) -> &Runtime {
-        &self.runtime
-    }
-
     /// The shards that the slot runs.
     pub(crate) fn director(&self) -> &Rc<D> {
         &self.director
@@ -340,11 +331,10 @@ impl<D: ShardDirector + 'static> fmt::Debug for DataSlot<D> {
     }
 }
 
-/// What the director of the data slot of `runtime` is made from, whose leaders call their
+/// What the director of a data slot is made from, whose leaders call their
 /// followers through `rpc`.
 fn director_config<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
     config: &SlotConfig<F, R>,
-    runtime: &Runtime,
     rpc: Rc<R>,
 ) -> DirectorConfig<F, R> {
     let storage = &config.storage;
@@ -357,8 +347,7 @@ fn director_config<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
         ..FactoryConfig::default()
     };
     DirectorConfig {
-        runtime: runtime.clone(),
-        databases: Rc::new(Factory::new(config.fs.clone(), runtime.clone(), databases)),
+        databases: Rc::new(Factory::new(config.fs.clone(), databases)),
         log_config: LogConfig {
             base_dir: storage.wal.dir.clone(),
             ..LogConfig::default()

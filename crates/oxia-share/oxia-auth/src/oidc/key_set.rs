@@ -20,7 +20,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use jsonwebtoken::jwk::{Jwk, JwkSet};
-use oxia_rt::Runtime;
+use oxia_rt::spawn;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::{Mutex, oneshot};
@@ -80,7 +80,6 @@ impl ProviderMetadata {
 #[derive(Debug)]
 pub struct RemoteKeySet {
     /// Runs the fetches.
-    runtime: Runtime,
     client: HttpClient,
     issuer: String,
     audiences: Vec<String>,
@@ -94,21 +93,15 @@ pub struct RemoteKeySet {
 
 impl RemoteKeySet {
     /// The verifier of the tokens of `metadata`'s issuer for one of
-    /// `audiences`, which fetches the keys with `client`, in tasks of `runtime`.
+    /// `audiences`, which fetches the keys with `client`, in tasks of the thread.
     #[must_use]
-    pub fn new(
-        runtime: Runtime,
-        client: HttpClient,
-        metadata: ProviderMetadata,
-        audiences: &[String],
-    ) -> Self {
+    pub fn new(client: HttpClient, metadata: ProviderMetadata, audiences: &[String]) -> Self {
         let verifier = IdTokenVerifier::from_jwk_set(
             &metadata.issuer,
             audiences,
             &JwkSet { keys: Vec::new() },
         );
         RemoteKeySet {
-            runtime,
             client,
             issuer: metadata.issuer,
             audiences: audiences.to_vec(),
@@ -149,13 +142,12 @@ impl RemoteKeySet {
         *last_fetch = Some(now);
         let (done, fetched) = oneshot::channel();
         let fetch = self.fetch();
-        self.runtime
-            .spawn(async move {
-                let result = fetch.await;
-                drop(last_fetch);
-                let _ = done.send(result);
-            })
-            .detach();
+        spawn(async move {
+            let result = fetch.await;
+            drop(last_fetch);
+            let _ = done.send(result);
+        })
+        .detach();
         fetched.await.expect("the task of a fetch sends its result")
     }
 

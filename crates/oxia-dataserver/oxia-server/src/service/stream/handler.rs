@@ -25,7 +25,7 @@ use bytes::Bytes;
 use futures_core::Stream;
 use grpc_compio::codec::Streaming;
 use oxia_error::{Code, Status};
-use oxia_rt::Runtime;
+use oxia_rt::spawn;
 use oxia_shard::ReadInProgress;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{Replies, Requests};
@@ -46,24 +46,21 @@ const REPLIES: usize = 16;
 ///
 /// Those of `change`.
 pub(crate) async fn run_to_end<T: 'static>(
-    runtime: &Runtime,
     change: impl Future<Output = Result<T, Status>> + 'static,
 ) -> Result<T, Status> {
-    answer_of(run_apart(runtime, change).await)
+    answer_of(run_apart(change).await)
 }
 
 /// Runs `handler` on a task of its own, to its end, and gives its answer.
 fn run_apart<T: 'static>(
-    runtime: &Runtime,
     handler: impl Future<Output = Result<T, Status>> + 'static,
 ) -> oneshot::Receiver<Result<T, Status>> {
     let (reply, answer) = oneshot::channel();
-    runtime
-        .spawn(async move {
-            // The client may be gone
-            let _ = reply.send(handler.await);
-        })
-        .detach();
+    spawn(async move {
+        // The client may be gone
+        let _ = reply.send(handler.await);
+    })
+    .detach();
     answer
 }
 
@@ -116,7 +113,6 @@ impl TaskReplies {
 /// The replies of the handler that `handler` starts, on a task of its own, to
 /// the `requests` of the client, of which at most `ahead` wait for it.
 pub(crate) fn stream_apart<F>(
-    runtime: &Runtime,
     mut requests: Streaming<Bytes>,
     ahead: usize,
     handler: impl FnOnce(Requests, Replies) -> F,
@@ -126,10 +122,7 @@ where
 {
     let (replies, received) = mpsc::channel(REPLIES);
     let (passed, taken) = mpsc::channel(ahead);
-    let mut answer = run_apart(
-        runtime,
-        handler(Requests::new(taken), Replies::new(replies)),
-    );
+    let mut answer = run_apart(handler(Requests::new(taken), Replies::new(replies)));
     // The transport passes the requests on the task of the call only
     let mut pass = Box::pin(async move {
         while let Ok(room) = passed.reserve().await {

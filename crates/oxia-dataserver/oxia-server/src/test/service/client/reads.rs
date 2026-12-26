@@ -562,7 +562,7 @@ fn test_public_rpc_server_reads_end_when_the_client_goes_away() {
                 panic!("{method}: no response")
             };
             drop(caller);
-            served.await;
+            served.await.unwrap();
         }
 
         // The shard still answers the next client

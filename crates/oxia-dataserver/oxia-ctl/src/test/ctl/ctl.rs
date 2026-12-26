@@ -21,7 +21,7 @@ use oxia_async::{Watch, watch};
 use oxia_db::tests::{Logs, poll_now};
 use oxia_proto::io::oxia::proto::v1::{NamespaceShardsAssignment, ShardAssignment};
 use oxia_proto::replication::KeySortingType;
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use roble::sim::SimFs;
 
 use super::*;
@@ -66,8 +66,8 @@ impl Env {
     }
 }
 
-fn run(test: impl AsyncFnOnce()) {
-    Runtime::block_on_compio(async |_| test().await).unwrap();
+fn run(test: impl Future<Output = ()>) {
+    block_on_compio(test).unwrap();
 }
 
 /// What a server of [`INSTANCE`] answers for a shard on `slot`.
@@ -107,7 +107,7 @@ fn assignments(leader: &str) -> ShardAssignments {
 /// stays there: any call finds it.
 #[test]
 fn test_ctl_place_shard() {
-    run(async || {
+    run(async {
         let Env { ctl, .. } = Env::bound(Some(INSTANCE)).await;
         for (shard, slot) in [(1, 0), (2, 1), (3, 0), (1, 0)] {
             assert_eq!(ctl.find_shard(4), nowhere());
@@ -125,7 +125,7 @@ fn test_ctl_place_shard() {
 /// A shard leaves its slot once it is removed, which then has fewer than the others.
 #[test]
 fn test_ctl_remove_shard() {
-    run(async || {
+    run(async {
         let Env { ctl, .. } = Env::bound(Some(INSTANCE)).await;
         for (shard, slot) in [(1, 0), (2, 1), (3, 0)] {
             assert_eq!(ctl.place_shard(shard, Some(INSTANCE)), on_slot(slot));
@@ -142,7 +142,7 @@ fn test_ctl_remove_shard() {
 /// instance: a data slot must not take the server for a standalone one.
 #[test]
 fn test_ctl_bind() {
-    run(async || {
+    run(async {
         let Env { ctl, .. } = Env::bound(None).await;
         assert_eq!(ctl.place_shard(1, Some(INSTANCE)), Found::NotInitialized);
         assert_eq!(ctl.place_shard(1, None), Found::NotInitialized);
@@ -159,7 +159,7 @@ fn test_ctl_bind() {
 /// The data slots get each version whole, with what the calls look up in it.
 #[test]
 fn test_ctl_assign() {
-    run(async || {
+    run(async {
         let mut env = Env::bound(None).await;
         assert!(env.given().is_none());
         for leader in ["server1", "server2"] {
@@ -177,7 +177,7 @@ fn test_ctl_assign() {
 /// assignments allow any authority.
 #[test]
 fn test_ctl_of_a_standalone_server() {
-    run(async || {
+    run(async {
         let mut env = Env::standalone();
         assert_eq!(env.ctl.find_shard(0), Found::None { instance_id: None });
         let found = Found::Slot {
@@ -198,7 +198,7 @@ fn test_ctl_of_a_standalone_server() {
 /// A ctl that closes answers, but places no shard and changes nothing.
 #[test]
 fn test_ctl_close() {
-    run(async || {
+    run(async {
         let mut env = Env::bound(Some(INSTANCE)).await;
         assert_eq!(env.ctl.place_shard(1, Some(INSTANCE)), on_slot(0));
         env.ctl.close();
@@ -226,7 +226,7 @@ fn test_ctl_close() {
 /// server.
 #[test]
 fn test_ctl_assign_logs() {
-    run(async || {
+    run(async {
         let env = Env::bound(Some(INSTANCE)).await;
         let standalone = Env::standalone();
         // With a second subscriber, each log asks the subscriber of its thread

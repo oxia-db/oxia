@@ -16,7 +16,7 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, KeyComparisonType, PutRequest, Status, WriteRequest,
 };
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 
 use super::super::*;
 use super::fixtures::*;
@@ -260,10 +260,10 @@ fn test_deferred_split_filter_child_write_fails_on_unreadable_record() {
 
 #[test]
 fn test_db_set_deferred_split_filter_fails_when_write_fails() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let mut failures = 0;
         for n in 1..=20 {
-            let stores = Stores::new(runtime.clone(), true);
+            let stores = Stores::new(true);
             let mut db = stores.open(Encoder::Natural).await;
             let filter = DeferredSplitFilter {
                 max_hash: u32::MAX / 2,

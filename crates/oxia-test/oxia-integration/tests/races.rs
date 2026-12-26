@@ -41,7 +41,7 @@ const HOLD: Duration = Duration::from_secs(10);
 fn test_leader_fenced_while_it_applies_a_committed_put_acknowledges_it() {
     scenario(
         "test_leader_fenced_while_it_applies_a_committed_put_acknowledges_it",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -115,7 +115,7 @@ fn test_leader_fenced_while_it_applies_a_committed_put_acknowledges_it() {
 fn test_followers_learn_the_commit_offset_with_the_next_entry_or_alone() {
     scenario(
         "test_followers_learn_the_commit_offset_with_the_next_entry_or_alone",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -188,7 +188,7 @@ const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 fn test_new_leader_applies_what_is_committed_before_it_serves() {
     scenario(
         "test_new_leader_applies_what_is_committed_before_it_serves",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -304,7 +304,7 @@ const RECONNECTS: Duration = Duration::from_secs(300);
 fn test_follower_whose_acks_are_held_back_catches_up_with_a_long_backlog() {
     scenario(
         "test_follower_whose_acks_are_held_back_catches_up_with_a_long_backlog",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -399,7 +399,7 @@ async fn wait_for(done: impl Fn() -> bool) {
 fn test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow() {
     costly_scenario(
         "test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow",
-        |_| async move {
+        || async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
             let cluster = Cluster::new(3, cores);
             let coordinator = Coordinator::new(&cluster);
@@ -471,7 +471,7 @@ fn test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow()
 fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
     costly_scenario(
         "test_follower_discards_the_entries_it_read_before_a_snapshot_installs",
-        |_| async move {
+        || async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
             let cluster = Cluster::new(3, cores);
             let coordinator = Coordinator::new(&cluster);
@@ -586,7 +586,7 @@ const ROUNDS: usize = 5;
 fn test_follower_takes_the_next_stream_while_its_disk_holds_entries() {
     scenario(
         "test_follower_takes_the_next_stream_while_its_disk_holds_entries",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);

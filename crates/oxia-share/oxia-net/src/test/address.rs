@@ -14,7 +14,7 @@
 
 use std::net::TcpListener;
 
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 
 use super::*;
 
@@ -22,7 +22,7 @@ use super::*;
 #[test]
 fn test_resolve_bind_address() {
     let any = if maps_ipv4() { "[::]:0" } else { "0.0.0.0:0" };
-    Runtime::block_on_compio(|_| async {
+    block_on_compio(async {
         for (bind_address, expected) in [
             ("127.0.0.1:0", "127.0.0.1:0"),
             ("localhost:0", "127.0.0.1:0"),
@@ -51,7 +51,7 @@ fn test_resolve_bind_address() {
 /// it.
 #[test]
 fn test_resolve_bind_address_returns_listen_error() {
-    Runtime::block_on_compio(|_| async {
+    block_on_compio(async {
         let taken = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = taken.local_addr().unwrap().to_string();
         let error = resolve_bind_address(&address).await.unwrap_err();

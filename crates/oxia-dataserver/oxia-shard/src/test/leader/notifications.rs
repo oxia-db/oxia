@@ -178,7 +178,7 @@ fn test_leader_controller_notifications_resume_after_trimmed() {
             notifications_retention: Duration::from_millis(300),
             ..FactoryConfig::default()
         };
-        let databases = Factory::new(env.fs.clone(), env.runtime.clone(), config);
+        let databases = Factory::new(env.fs.clone(), config);
         let env = Env {
             databases: Rc::new(databases),
             ..env

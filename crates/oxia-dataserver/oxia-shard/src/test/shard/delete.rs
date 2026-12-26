@@ -55,7 +55,7 @@ fn test_shards_director_the_status_of_a_shard_while_it_is_deleted() {
                 lead(&env, 1, 1, None).await
             } else {
                 let sd = env.shard(1);
-                follow_with_entry(&env, &sd).await;
+                follow_with_entry(&sd).await;
                 sd
             };
             let reading = sd.db().await.unwrap();

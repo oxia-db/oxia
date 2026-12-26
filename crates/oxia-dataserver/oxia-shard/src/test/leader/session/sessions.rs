@@ -24,6 +24,7 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, GetRequest, Status, WriteRequest};
 use oxia_proto::proto::SessionMetadata;
 use oxia_proto::replication::Feature;
+use oxia_rt::spawn;
 use roble::sim::SimFs;
 
 use super::*;
@@ -227,7 +228,6 @@ fn test_session_manager_session_calls_during_new_terms() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let kept_alive = create_session(&lc, 60_000).await.unwrap();
-        let runtime = env.runtime.clone();
         // The terms change for 2 seconds, and on until the client created a
         // session, each for longer than the one before: a slow disk (fanwal's
         // fsync on macOS) takes most of the time between two terms
@@ -235,7 +235,7 @@ fn test_session_manager_session_calls_during_new_terms() {
         let limit = Instant::now() + Duration::from_secs(60);
         let created = Rc::new(Cell::new(0));
         let churning = Rc::new(Cell::new(true));
-        let client = runtime.spawn({
+        let client = spawn({
             let lc = Rc::clone(&lc);
             let (created, churning) = (Rc::clone(&created), Rc::clone(&churning));
             async move {
@@ -260,7 +260,7 @@ fn test_session_manager_session_calls_during_new_terms() {
                 }
             }
         });
-        let keeper = runtime.spawn({
+        let keeper = spawn({
             let lc = Rc::clone(&lc);
             let churning = Rc::clone(&churning);
             async move {
@@ -288,8 +288,8 @@ fn test_session_manager_session_calls_during_new_terms() {
             term += 1;
         }
         churning.set(false);
-        client.await;
-        keeper.await;
+        client.await.unwrap();
+        keeper.await.unwrap();
         assert!(created.get() > 0);
         lc.close().await.unwrap();
     });
@@ -662,7 +662,7 @@ fn a_term_ends_with_a_creation_in_flight() {
         new_term(&lc, 1).await.unwrap();
         // The other member of the ensemble never comes
         become_leader(&lc, 1, 2, &[]).await.unwrap();
-        let creating = env.runtime.spawn({
+        let creating = spawn({
             let lc = Rc::clone(&lc);
             async move { create_session(&lc, 60_000).await }
         });
@@ -671,7 +671,7 @@ fn a_term_ends_with_a_creation_in_flight() {
 
         let ended = oxia_rt::timeout(Duration::from_secs(10), new_term(&lc, 2)).await;
         ended.expect("it waits for the majority").unwrap();
-        let err = creating.await.unwrap_err();
+        let err = creating.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         lc.keep_alive(0).await.unwrap();

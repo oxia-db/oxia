@@ -21,6 +21,7 @@ use clap::Parser;
 use grpc_compio::server::{Call, Service};
 use oxia_error::{Code, Status};
 use oxia_rpc::tests::TestServer;
+use oxia_rt::block_on_compio;
 use tokio::sync::oneshot;
 
 use super::*;
@@ -256,10 +257,10 @@ impl HealthServer {
         let (started, port) = mpsc::channel();
         let (stop, stopped) = oneshot::channel();
         let thread = thread::spawn(move || {
-            oxia_rt::Runtime::block_on_compio(|runtime| async move {
+            block_on_compio(async move {
                 let tls = tls.try_into_server_tls_conf().unwrap();
                 let service = Rc::new(FakeHealth);
-                let server = TestServer::start_on(&runtime, 0, service, tls).await;
+                let server = TestServer::start_on(0, service, tls).await;
                 started.send(server.port()).unwrap();
                 let _ = stopped.await;
                 server.close().await;

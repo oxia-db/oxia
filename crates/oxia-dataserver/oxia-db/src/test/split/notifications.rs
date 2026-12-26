@@ -18,7 +18,7 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     Notification, NotificationBatch, NotificationEntry, NotificationType, PutRequest, WriteRequest,
 };
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use roble::sim::SimFs;
 
 use super::*;
@@ -294,10 +294,10 @@ fn test_db_inherited_notifications_child_of_child() {
 
 #[test]
 fn test_db_close_inherited_notifications_fails_when_write_fails() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let mut failures = 0;
         for n in 1..=10 {
-            let stores = Stores::new(runtime.clone(), true);
+            let stores = Stores::new(true);
             let mut db = stores.open(Encoder::Natural).await;
             let (left, _) = split_ranges();
             db.set_deferred_split_filter(filter_of(&left, 1), None, 0)
@@ -322,10 +322,10 @@ fn test_db_close_inherited_notifications_fails_when_write_fails() {
 
 #[test]
 fn test_db_process_control_request_fails_when_closing_inherited_notifications_fails() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let mut failures = 0;
         for n in 1..=10 {
-            let stores = Stores::new(runtime.clone(), true);
+            let stores = Stores::new(true);
             let mut db = stores.open(Encoder::Natural).await;
             let (left, _) = split_ranges();
             db.set_deferred_split_filter(filter_of(&left, 1), None, 0)

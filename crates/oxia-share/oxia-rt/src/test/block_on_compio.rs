@@ -14,31 +14,33 @@
 
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
+use std::cell::Cell;
 use std::fs::File;
 use std::future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::Command;
+use std::rc::Rc;
 
 use rustix::io::Errno;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 use super::*;
+use crate::{spawn, yield_now};
 
 #[test]
-fn test_runtime_block_on_compio_returns_the_output_of_main() {
-    let output = Runtime::block_on_compio(|rt| async move { rt.spawn(async { 7 }).await });
+fn test_block_on_compio_returns_the_output_of_main() {
+    let output = block_on_compio(async move { spawn(async { 7 }).await.unwrap() });
     assert_eq!(output.unwrap(), 7);
 }
 
 /// The first task that panics ends the run with its message, though nobody
 /// awaits it, as in a simulation. The second is too late.
 #[test]
-fn test_runtime_block_on_compio_panics_with_the_first_task_panic() {
+fn test_block_on_compio_panics_with_the_first_task_panic() {
     let panicked = catch_unwind(|| {
-        Runtime::block_on_compio(|rt| async move {
+        block_on_compio(async move {
             for message in ["first", "second"] {
-                rt.clone()
-                    .spawn(async move { panic!("{message}") })
-                    .detach();
+                spawn(async move { panic!("{message}") }).detach();
             }
             future::pending::<()>().await
         })
@@ -46,34 +48,40 @@ fn test_runtime_block_on_compio_panics_with_the_first_task_panic() {
     assert_eq!(panic_message(&*panicked.unwrap_err()), "first");
 }
 
-/// The first panic cancels the context of the runtime, which keeps that one, and the others go on.
+/// The panics that `main` catches are its own, and those that it expects don't end it either.
 #[test]
-fn test_runtime_new_cancels_its_context_on_the_first_task_panic() {
-    let panicked = FirstPanic::default();
-    Runtime::block_on_compio(|_| async {
-        let ctx = CancellationToken::new();
-        let runtime = Runtime::new(ctx.clone(), Arc::clone(&panicked));
-        runtime.spawn(async {}).await;
-        assert!(!ctx.is_cancelled());
-        for message in ["first", "second"] {
-            runtime.spawn(async move { panic!("{message}") }).detach();
-        }
-        ctx.cancelled().await;
-        runtime.spawn(async {}).await;
+fn test_block_on_compio_goes_on_after_the_panics_of_main() {
+    block_on_compio(async {
+        catch_unwind(|| panic!("caught")).unwrap_err();
+        yield_now().await;
+        expect_panics();
+        spawn(async { panic!("expected") }).await.unwrap_err();
+        yield_now().await;
     })
     .unwrap();
-    let first = panicked.get().unwrap();
-    assert_eq!(first.message, "first");
-    assert_eq!(Some(first.thread.as_str()), thread::current().name());
+}
+
+/// Nor do those of another thread, whose run is its own.
+#[test]
+fn test_block_on_compio_goes_on_after_the_panic_of_another_thread() {
+    block_on_compio(async {
+        spawn(async {
+            let other = std::thread::spawn(|| panic!("another thread"));
+            other.join().unwrap_err();
+        })
+        .await
+        .unwrap();
+    })
+    .unwrap();
 }
 
 /// A task that panics in compio's last run of the tasks, once `main` has
 /// finished, ends the run with its message too.
 #[test]
-fn test_runtime_block_on_compio_panics_with_a_task_panic_after_main() {
+fn test_block_on_compio_panics_with_a_task_panic_after_main() {
     let panicked = catch_unwind(|| {
-        Runtime::block_on_compio(|rt| async move {
-            rt.spawn(async { panic!("late") }).detach();
+        block_on_compio(async move {
+            spawn(async { panic!("late") }).detach();
         })
     });
     assert_eq!(panic_message(&*panicked.unwrap_err()), "late");
@@ -81,14 +89,14 @@ fn test_runtime_block_on_compio_panics_with_a_task_panic_after_main() {
 
 /// Once a task has panicked, `main` doesn't run again.
 #[test]
-fn test_runtime_block_on_compio_runs_main_no_more_once_a_task_panicked() {
+fn test_block_on_compio_runs_main_no_more_once_a_task_panicked() {
     let polls = Rc::new(Cell::new(0));
     let panicked = catch_unwind(AssertUnwindSafe(|| {
-        Runtime::block_on_compio(|rt| {
+        block_on_compio({
             let polls = polls.clone();
             poll_fn(move |_| {
                 polls.set(polls.get() + 1);
-                rt.spawn(async { panic!("a task's panic") }).detach();
+                spawn(async { panic!("a task's panic") }).detach();
                 Poll::<()>::Pending
             })
         })
@@ -100,18 +108,18 @@ fn test_runtime_block_on_compio_runs_main_no_more_once_a_task_panicked() {
 /// The tasks that still run when a task panics are dropped before the panic
 /// goes on: compio leaks the tasks that it drops while a thread panics.
 #[test]
-fn test_runtime_block_on_compio_drops_the_tasks_before_the_panic() {
+fn test_block_on_compio_drops_the_tasks_before_the_panic() {
     let dropped = Rc::new(Cell::new(false));
     let panicked = catch_unwind(AssertUnwindSafe(|| {
-        Runtime::block_on_compio(|rt| {
+        block_on_compio({
             let guard = Dropped(dropped.clone());
             async move {
                 let pending = async move {
                     let _guard = guard;
                     future::pending::<()>().await;
                 };
-                rt.spawn(pending).detach();
-                rt.spawn(async { panic!("a task's panic") }).detach();
+                spawn(pending).detach();
+                spawn(async { panic!("a task's panic") }).detach();
                 future::pending::<()>().await
             }
         })
@@ -123,19 +131,19 @@ fn test_runtime_block_on_compio_drops_the_tasks_before_the_panic() {
 /// The panic of `main` ends the run with it, and the tasks that still run
 /// are dropped before it goes on too.
 #[test]
-fn test_runtime_block_on_compio_panics_with_the_panic_of_main() {
+fn test_block_on_compio_panics_with_the_panic_of_main() {
     let dropped = Rc::new(Cell::new(false));
     let panicked = catch_unwind(AssertUnwindSafe(|| {
-        Runtime::block_on_compio(|rt| {
+        block_on_compio({
             let guard = Dropped(dropped.clone());
             async move {
                 let pending = async move {
                     let _guard = guard;
                     future::pending::<()>().await;
                 };
-                rt.spawn(pending).detach();
+                spawn(pending).detach();
                 // The task waits by now
-                rt.spawn(async {}).await;
+                spawn(async {}).await.unwrap();
                 panic!("main's panic")
             }
         })
@@ -147,12 +155,12 @@ fn test_runtime_block_on_compio_panics_with_the_panic_of_main() {
 /// compio doesn't start once the process may open no more files: its driver
 /// opens one. It runs in a process of its own, whose limit of files it lowers.
 #[test]
-fn test_runtime_block_on_compio_returns_the_error_of_compio() {
-    if !in_child_process("test_runtime_block_on_compio_returns_the_error_of_compio") {
+fn test_block_on_compio_returns_the_error_of_compio() {
+    if !in_child_process("test_block_on_compio_returns_the_error_of_compio") {
         return;
     }
     let _files = exhaust_files();
-    let started = Runtime::block_on_compio(|_| async {});
+    let started = block_on_compio(async {});
     let error = started.unwrap_err();
     assert_eq!(error.raw_os_error(), Some(Errno::MFILE.raw_os_error()));
 }
@@ -164,15 +172,15 @@ fn test_runtime_block_on_compio_returns_the_error_of_compio() {
 /// It runs in a process of its own, whose probe no other test has made.
 #[cfg(target_os = "linux")]
 #[test]
-fn test_runtime_block_on_compio_probes_io_uring_as_it_starts() {
+fn test_block_on_compio_probes_io_uring_as_it_starts() {
     use std::net::{TcpListener, TcpStream};
 
-    if !in_child_process("test_runtime_block_on_compio_probes_io_uring_as_it_starts") {
+    if !in_child_process("test_block_on_compio_probes_io_uring_as_it_starts") {
         return;
     }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let accepted = Runtime::block_on_compio(|_| async move {
+    let accepted = block_on_compio(async move {
         deny_io_uring_setup(libc::EMFILE);
         let listener = compio::net::TcpListener::from_std(listener).unwrap();
         let client = TcpStream::connect(address).unwrap();
@@ -187,19 +195,19 @@ fn test_runtime_block_on_compio_probes_io_uring_as_it_starts() {
 /// files on it.
 #[cfg(target_os = "linux")]
 #[test]
-fn test_runtime_block_on_compio_polls_where_io_uring_is_refused() {
+fn test_block_on_compio_polls_where_io_uring_is_refused() {
     use std::net::{TcpListener, TcpStream};
 
     use compio::io::{AsyncReadAtExt, AsyncWriteAtExt};
 
-    if !in_child_process("test_runtime_block_on_compio_polls_where_io_uring_is_refused") {
+    if !in_child_process("test_block_on_compio_polls_where_io_uring_is_refused") {
         return;
     }
     deny_io_uring_setup(libc::EPERM);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let path = std::env::temp_dir().join(format!("oxia-rt-polls-{}", std::process::id()));
-    let ran = Runtime::block_on_compio(|_| async move {
+    let ran = block_on_compio(async move {
         let listener = compio::net::TcpListener::from_std(listener).unwrap();
         let client = TcpStream::connect(address).unwrap();
         let (stream, _) = listener.accept().await.unwrap();
@@ -219,88 +227,6 @@ fn test_runtime_block_on_compio_polls_where_io_uring_is_refused() {
         compio::fs::remove_file(&path).await.unwrap();
     });
     ran.unwrap();
-}
-
-#[test]
-fn test_runtime_spawn_returns_the_output() {
-    Runtime::block_on_compio(|rt| async move {
-        assert_eq!(rt.spawn(async { 7 }).await, 7);
-    })
-    .expect("compio starts");
-}
-
-#[test]
-fn test_join_handle_drop_cancels_and_detach_runs() {
-    Runtime::block_on_compio(|rt| async move {
-        let ran = Rc::new(Cell::new(0));
-        let task = |n| {
-            let ran = ran.clone();
-            rt.spawn(async move {
-                yield_now().await;
-                ran.set(ran.get() + n);
-            })
-        };
-        // Spawned first, so it would run before the detached one if its drop
-        // didn't cancel it
-        drop(task(1));
-        task(10).detach();
-        for _ in 0..1000 {
-            if ran.get() != 0 {
-                break;
-            }
-            yield_now().await;
-        }
-        for _ in 0..10 {
-            yield_now().await;
-        }
-        assert_eq!(ran.get(), 10);
-    })
-    .expect("compio starts");
-}
-
-/// The other tasks run once each before one that yields goes on.
-#[test]
-fn test_yield_now_gives_way_to_the_other_tasks() {
-    Runtime::block_on_compio(|rt| async move {
-        let ran = Rc::new(Cell::new(0));
-        let counts = |ran: &Rc<Cell<i32>>| {
-            let ran = Rc::clone(ran);
-            async move { ran.set(ran.get() + 1) }
-        };
-        for _ in 0..3 {
-            rt.spawn(counts(&ran)).detach();
-        }
-        assert_eq!(ran.get(), 0);
-        yield_now().await;
-        assert_eq!(ran.get(), 3);
-    })
-    .expect("compio starts");
-}
-
-#[test]
-#[should_panic(expected = "a task's panic")]
-fn test_join_handle_resumes_a_task_panic() {
-    Runtime::block_on_compio(|rt| async move {
-        rt.spawn(async { panic!("a task's panic") }).await;
-    })
-    .expect("compio starts");
-}
-
-#[test]
-fn test_join_handle_debug() {
-    Runtime::block_on_compio(|rt: Runtime| async move {
-        let task = rt.spawn(async {});
-        assert_eq!(format!("{task:?}"), "JoinHandle { .. }");
-    })
-    .expect("compio starts");
-}
-
-#[test]
-fn test_runtime_debug() {
-    assert_eq!(
-        format!("{:?}", Runtime::compio()),
-        "Runtime { panics: Panics { first: None, .. } }"
-    );
 }
 
 /// The message of a panic, as std's hook prints it, of each kind of payload.

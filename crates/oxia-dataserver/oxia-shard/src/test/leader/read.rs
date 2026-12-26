@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use oxia_db::tests::{get_value, poll_now, put, puts};
 
-use super::fixtures::{Env, Lc, SHARD, simulate};
+use super::fixtures::{Lc, SHARD, simulate};
 use super::requests::{
     become_leader, become_leader_request, become_leader_with, capture_logs_at, head, list,
     new_term, new_term_with_features, range_scan, read_all, read_one, scanned_keys, write,
@@ -38,7 +38,7 @@ use oxia_db::{DatabaseReader, DbError, INVALID_OFFSET};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
 use oxia_proto::replication::Feature;
-use oxia_rt::JoinHandle;
+use oxia_rt::{JoinHandle, spawn};
 use std::cell::Cell;
 use std::rc::Rc;
 use tokio::sync::oneshot;
@@ -187,12 +187,12 @@ fn test_leader_controller_close_waits_for_inflight_read() {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
 
-        let (first_started, release_first, first) = blocked_read(&env, &lc);
-        let (second_started, release_second, second) = blocked_read(&env, &lc);
+        let (first_started, release_first, first) = blocked_read(&lc);
+        let (second_started, release_second, second) = blocked_read(&lc);
         first_started.await.unwrap();
         second_started.await.unwrap();
         let closed = Rc::new(Cell::new(false));
-        let close = env.runtime.spawn({
+        let close = spawn({
             let (lc, closed) = (Rc::clone(&lc), Rc::clone(&closed));
             async move {
                 let result = lc.close().await;
@@ -207,13 +207,13 @@ fn test_leader_controller_close_waits_for_inflight_read() {
         );
 
         release_first.send(()).unwrap();
-        assert_eq!(first.await.unwrap(), 2);
+        assert_eq!(first.await.unwrap().unwrap(), 2);
         oxia_rt::sleep(Duration::from_secs(1)).await;
         assert!(!closed.get(), "close returned while a read was in flight");
 
         release_second.send(()).unwrap();
-        close.await.unwrap();
-        assert_eq!(second.await.unwrap(), 2);
+        close.await.unwrap().unwrap();
+        assert_eq!(second.await.unwrap().unwrap(), 2);
     });
 }
 
@@ -250,7 +250,7 @@ fn test_leader_controller_clients_do_not_wait_for_a_change() {
         let session = create_session(&lc, 60_000).await.unwrap();
         new_term(&lc, 2).await.unwrap();
         env.rpc.block_truncate.set(true);
-        let leading = env.runtime.spawn({
+        let leading = spawn({
             let lc = Rc::clone(&lc);
             let leadership = become_leader_request(2, 2, &[("f1", 0, 5)]);
             async move { become_leader_with(&lc, &leadership).await }
@@ -278,7 +278,7 @@ fn test_leader_controller_clients_do_not_wait_for_a_change() {
         }
 
         lc.close().await.unwrap();
-        let err = leading.await.unwrap_err();
+        let err = leading.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
     });
 }
@@ -477,10 +477,10 @@ type BlockedRead = (
     JoinHandle<Result<usize, ShardError>>,
 );
 
-fn blocked_read(env: &Env, lc: &Rc<Lc>) -> BlockedRead {
+fn blocked_read(lc: &Rc<Lc>) -> BlockedRead {
     let (started, read_started) = oneshot::channel();
     let (release, released) = oneshot::channel::<()>();
-    let read = env.runtime.spawn({
+    let read = spawn({
         let lc = Rc::clone(lc);
         async move {
             let request = ReadRequest {

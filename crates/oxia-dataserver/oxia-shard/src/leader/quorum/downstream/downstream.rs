@@ -95,7 +95,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Joining<F, R> {
         ack_offset: i64,
         ack_offset_gauge: SyncGauge,
     ) -> Self {
-        let tasks = Tasks::new(ctx, replica.env().config.runtime.clone());
+        let tasks = Tasks::new(ctx);
         let ctx = tasks.ctx().clone();
         let sending = Sending::new(ctx, replica, member, target, ack_offset, ack_offset_gauge);
         Joining { tasks, sending }

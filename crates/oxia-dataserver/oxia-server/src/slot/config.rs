@@ -22,7 +22,6 @@ use std::time::Duration;
 use fanwal::Permits;
 use oxia_async::Watch;
 use oxia_ctl::Assignments;
-use oxia_rt::FirstPanic;
 
 use crate::config::{Config, StorageConfig};
 
@@ -52,8 +51,6 @@ pub(crate) struct SlotConfig<F, R> {
     pub(crate) permits: Permits,
     /// The assignments that the ctl slot gives, which each data slot follows.
     pub(crate) assignments: Watch<Arc<Assignments>>,
-    /// Keeps the first panic of the tasks of the slots, for the close of the server.
-    pub(crate) panicked: FirstPanic,
 }
 
 impl<F, R> SlotConfig<F, R> {
@@ -64,7 +61,6 @@ impl<F, R> SlotConfig<F, R> {
         fs: F,
         new_rpc: NewRpc<R>,
         assignments: Watch<Arc<Assignments>>,
-        panicked: FirstPanic,
     ) -> Self {
         let Config {
             server,
@@ -82,7 +78,6 @@ impl<F, R> SlotConfig<F, R> {
             new_rpc,
             permits: Permits::new(cache_size_mb.saturating_mul(1024 * 1024)),
             assignments,
-            panicked,
         }
     }
 }

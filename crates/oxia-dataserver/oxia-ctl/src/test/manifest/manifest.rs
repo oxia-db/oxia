@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use roble::sim::{SimDisk, SimFs};
 use roble::{DirEntry, DiskUsage, FileFs};
 
@@ -372,12 +372,12 @@ fn test_manifest_crash_at_each_operation() {
 
 /// Runs `test` on a new simulated filesystem.
 fn simulate<T>(test: impl AsyncFnOnce(SimFs) -> T) -> T {
-    Runtime::block_on_compio(|_| test(SimFs::new())).expect("compio starts")
+    block_on_compio(test(SimFs::new())).expect("compio starts")
 }
 
-/// Runs `test` on a compio runtime, for a test on the disk.
+/// Runs `test` on a compio for a test on the disk.
 fn on_disk<T>(test: impl Future<Output = T>) -> T {
-    Runtime::block_on_compio(|_| test).expect("compio starts")
+    block_on_compio(test).expect("compio starts")
 }
 
 /// Opens the manifest of [`DIR`].

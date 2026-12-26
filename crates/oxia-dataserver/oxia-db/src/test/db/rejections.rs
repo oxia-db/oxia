@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use oxia_rt::block_on_compio;
 
 /// Each put is validated before it applies: once the feature that validates
 /// the names of the secondary indexes is enabled, the puts with an index name
@@ -77,7 +78,7 @@ fn test_db_secondary_index_name_validation() {
 #[test]
 fn test_db_rejected_write() {
     let logs = CapturedLogs::new(tracing::Level::WARN);
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let setup = puts(vec![
             put("a", "a"),
             PutRequest {
@@ -126,7 +127,7 @@ fn test_db_rejected_write() {
             ),
         ];
         for (name, rejected, cause, message) in cases {
-            let stores = Stores::new(runtime.clone(), false);
+            let stores = Stores::new(false);
             let open = async |namespace| {
                 let db = open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
                 db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
@@ -174,7 +175,7 @@ fn test_db_rejected_write() {
 /// notification batch, i.e. a damaged one.
 #[test]
 fn test_db_failed_write_is_not_rejected() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let session = session_of(5);
         let malformed_shadow_key = [&session[..], b"/%zz"].concat();
         // The key of the record that fails
@@ -214,7 +215,7 @@ fn test_db_failed_write_is_not_rejected() {
             ),
         ];
         for (name, request, failed_key) in cases {
-            let stores = Stores::new(runtime.clone(), false);
+            let stores = Stores::new(false);
             let mut db = stores.open(Encoder::Natural).await;
             write(&mut db, &puts(vec![put("a", "a")]), 0).await.unwrap();
             // A value that is not a storage entry, at a regular key, which Go

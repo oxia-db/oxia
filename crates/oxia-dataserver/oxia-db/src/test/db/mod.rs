@@ -52,7 +52,6 @@ use oxia_proto::proto::{
     StorageEntry,
 };
 use oxia_proto::replication::{Feature, LogEntry};
-use oxia_rt::Runtime;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 use roble::roble_format::batch::Batch;

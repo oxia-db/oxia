@@ -19,7 +19,7 @@ use compio::time::sleep;
 
 #[cfg(not(target_env = "msvc"))]
 use crate::allocation::allocated_bytes;
-use crate::runtime::Runtime;
+use crate::block_on_compio;
 
 use super::*;
 
@@ -27,7 +27,7 @@ const TICK: Duration = Duration::from_millis(10);
 
 #[test]
 fn test_timeout_ends_its_future_or_returns_its_output() {
-    Runtime::block_on_compio(|_| async {
+    block_on_compio(async {
         assert_eq!(timeout(TICK, future::pending::<()>()).await, Err(Elapsed));
         let late = async {
             sleep(TICK).await;
@@ -46,7 +46,7 @@ fn test_timeout_ends_its_future_or_returns_its_output() {
 fn test_timeout_does_not_allocate() {
     use std::task::{Context, Waker};
 
-    Runtime::block_on_compio(|_| async {
+    block_on_compio(async {
         let (allocated, poll) = allocated_bytes(|| {
             let mut timeout = pin!(timeout(TICK, future::ready(7)));
             timeout

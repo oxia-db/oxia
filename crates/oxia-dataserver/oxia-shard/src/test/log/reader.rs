@@ -21,7 +21,7 @@ use crate::log::tests::{
 
 #[test]
 fn test_shard_log_offsets_of_an_empty_log() {
-    run("empty", async |_, dir| {
+    run("empty", async |dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
         let mut log = opened.unwrap();
@@ -43,7 +43,7 @@ fn test_shard_log_offsets_of_an_empty_log() {
 /// The offsets and the terms of the entries are those of the log, also of one that Go wrote.
 #[test]
 fn test_shard_log_offsets_of_a_go_wal() {
-    run("go-offsets", async |_, dir| {
+    run("go-offsets", async |dir| {
         for (shard, entries) in [(0, 20), (1, 12)] {
             copy_go_wal(shard, &shard_dir(&dir, shard));
             let config = log_config_with(&dir, SEGMENT_SIZE);
@@ -68,7 +68,7 @@ fn test_shard_log_offsets_of_a_go_wal() {
 /// An entry that isn't a `LogEntry` has no term.
 #[test]
 fn test_shard_log_entry_id_fails_on_an_undecodable_entry() {
-    run("undecodable", async |_, dir| {
+    run("undecodable", async |dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
         let log = opened.unwrap();

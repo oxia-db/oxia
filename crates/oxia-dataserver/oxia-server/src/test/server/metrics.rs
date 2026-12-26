@@ -61,7 +61,7 @@ fn test_server_serves_the_go_metrics() {
     let mut config = config(1, &leader_dir);
     // The client of the test calls the authority `a:1`
     config.feature_flags.authority_validation = Some(false);
-    run(async |_| {
+    run(async {
         let server = new_server(config).bootstrap().await.unwrap();
         let follower = new_server(self::config(1, &follower_dir))
             .bootstrap()

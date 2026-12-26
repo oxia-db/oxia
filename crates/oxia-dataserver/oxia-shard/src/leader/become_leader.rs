@@ -79,7 +79,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     };
     let Files { log, mut replica } = files;
     let env = Rc::clone(replica.env());
-    let tasks = Tasks::new(env.ctx.child_token(), env.config.runtime.clone());
+    let tasks = Tasks::new(env.ctx.child_token());
     let (quorum, answers, log) = Quorum::start(
         tasks.ctx().child_token(),
         &replica,

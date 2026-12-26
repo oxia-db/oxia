@@ -25,7 +25,6 @@ use oxia_db::{DbError, Factory, FactoryConfig, INVALID_OFFSET};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{NotificationBatch, NotificationEntry};
 use oxia_proto::replication::LogEntry;
-use oxia_rt::Runtime;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
@@ -43,16 +42,16 @@ use crate::rpc::tests::FakeReplicationRpc;
 const RETENTION: Duration = Duration::from_millis(10);
 
 /// The files of the shard 0 in term 1, which records notifications.
-async fn open(runtime: &Runtime, dir: &Path) -> Files<SimFs, FakeReplicationRpc> {
+async fn open(dir: &Path) -> Files<SimFs, FakeReplicationRpc> {
     let config = FactoryConfig {
         data_dir: "data".into(),
         cache_size_mb: 1,
         notifications_retention: RETENTION,
         ..FactoryConfig::default()
     };
-    let databases = Rc::new(Factory::new(SimFs::new(), runtime.clone(), config));
+    let databases = Rc::new(Factory::new(SimFs::new(), config));
     let log_config = log_config_with(dir, SEGMENT_SIZE);
-    open_on(databases, runtime.clone(), log_config, Rc::default(), 0).await
+    open_on(databases, log_config, Rc::default(), 0).await
 }
 
 /// The entry at `offset` that puts a key at the time `timestamp`.
@@ -86,8 +85,8 @@ async fn eventually(mut condition: impl FnMut() -> bool) {
 #[test]
 fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
     for cached in [false, true] {
-        run("trims", async move |runtime, dir| {
-            let Files { mut log, replica } = open(&runtime, &dir).await;
+        run("trims", async move |dir| {
+            let Files { mut log, replica } = open(&dir).await;
             // From the first reader on, the database caches the batches
             let _reader = cached.then(|| replica.reader().notifications(INVALID_OFFSET));
             // The first fifty are of an hour ago, the others of an hour later
@@ -114,8 +113,8 @@ fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
 fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
     let logs = CapturedLogs::new(tracing::Level::WARN);
     let failed = "Failed to trim notifications";
-    run("failed-trims", async |runtime, dir| {
-        let Files { log, replica } = open(&runtime, &dir).await;
+    run("failed-trims", async |dir| {
+        let Files { log, replica } = open(&dir).await;
         let replica = started(replica);
         put_raw(replica.reader(), &batch_key(0), &[0xff]).await;
         put_raw(replica.reader(), &batch_key(1), &batch(1)).await;
@@ -146,8 +145,8 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
 #[test]
 fn test_notifications_trimmer_goes_ahead_of_the_entries() {
     let logs = CapturedLogs::new(tracing::Level::DEBUG);
-    run("due", async |runtime, dir| {
-        let Files { mut log, replica } = open(&runtime, &dir).await;
+    run("due", async |dir| {
+        let Files { mut log, replica } = open(&dir).await;
         put_raw(replica.reader(), &batch_key(0), &[0xff]).await;
         commit(&mut log, (0..100).map(|offset| entry(offset, 0)).collect()).await;
         oxia_rt::sleep(Duration::from_millis(500)).await;
@@ -168,12 +167,12 @@ fn test_notifications_trimmer_goes_ahead_of_the_entries() {
 /// An entry that keeps failing to apply holds back those after it, and not the trims.
 #[test]
 fn test_notifications_trimmer_goes_on_while_an_entry_fails() {
-    run("failed-entry", async |runtime, dir| {
+    run("failed-entry", async |dir| {
         let damaged = LogEntry {
             value: vec![0xff],
             ..entry(1, 0)
         };
-        let Files { mut log, replica } = open(&runtime, &dir).await;
+        let Files { mut log, replica } = open(&dir).await;
         commit(&mut log, vec![entry(0, 0), damaged, entry(2, 0)]).await;
         let replica = started(replica);
         eventually(|| replica.reader().trimmed_notifications_offset() == 0).await;
@@ -186,14 +185,14 @@ fn test_notifications_trimmer_goes_on_while_an_entry_fails() {
 /// Not in the Go tests.
 #[test]
 fn test_notifications_trimmer_close_waits_for_the_pass() {
-    run("unfinished-trim", async |runtime, dir| {
+    run("unfinished-trim", async |dir| {
         // The commits of a store that has a log of its own wait on the disk
-        let stores = Stores::new(runtime.clone(), true);
+        let stores = Stores::new(true);
         let db = stores.open_keeping(RETENTION).await;
         put_raw(db.reader(), &batch_key(0), &batch(0)).await;
         let reader = db.reader().clone();
 
-        let files = open(&runtime, &dir).await;
+        let files = open(&dir).await;
         let ctx = CancellationToken::new();
         let mut task = pin!(Applying::new(&files.replica).run(ctx.clone(), db));
         // The one of the trim writes its batch, and waits before it syncs it
@@ -219,11 +218,11 @@ fn test_notifications_trimmer_close_waits_for_the_pass() {
 #[test]
 #[cfg(not(target_env = "msvc"))]
 fn an_entry_allocates_nothing_in_the_task() {
-    run("allocations", async |runtime, dir| {
+    run("allocations", async |dir| {
         let allocated = async |in_task: bool| {
-            let stores = Stores::new(runtime.clone(), false);
+            let stores = Stores::new(false);
             let mut db = stores.open(Encoder::Natural).await;
-            let mut files = open(&runtime, &dir.join(in_task.to_string())).await;
+            let mut files = open(&dir.join(in_task.to_string())).await;
             let entries = (0..20).map(|offset| entry(offset, 0));
             append_all(files.log.wal(), entries).await;
             let (log, mut applying) = (&mut files.log, Applying::new(&files.replica));

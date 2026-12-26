@@ -24,7 +24,7 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
 
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use roble::sim::{SimDisk, SimFs, SimLock};
 use roble::{Access, DirEntry, DiskUsage, Fs};
 
@@ -251,7 +251,7 @@ impl Stop {
 fn test_dir_fs_crash_undoes_an_unsynced_rename() {
     let (old, new) = (Path::new("a/old"), Path::new("b/new"));
     for synced in [&[][..], &["a"], &["b"], &["a", "b"]] {
-        Runtime::block_on_compio(async |_| {
+        block_on_compio(async {
             let fs = DirFs::default();
             for name in ["synced", "unsynced"] {
                 fs.create(&old.join(name)).await.unwrap();
@@ -285,7 +285,7 @@ fn test_dir_fs_crash_undoes_an_unsynced_rename() {
 /// to a directory that holds files.
 #[test]
 fn test_dir_fs_rename_refuses_a_missing_or_a_full_directory() {
-    Runtime::block_on_compio(async |_| {
+    block_on_compio(async {
         let fs = DirFs::default();
         let kind =
             async |from: &str, to: &str| match fs.rename(Path::new(from), Path::new(to)).await {

@@ -28,35 +28,32 @@ use super::*;
 
 #[test]
 fn test_cluster_starts_its_servers_on_the_network() {
-    crate::test(
-        "test_cluster_starts_its_servers_on_the_network",
-        |_| async {
-            let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
-            assert_eq!(cluster.len(), 3);
-            assert!(!cluster.is_empty());
-            for i in 0..cluster.len() {
-                cluster.start(i).await.unwrap();
-            }
-            for i in 0..cluster.len() {
-                health(&cluster.internal_address(i)).await.unwrap();
-                health(&cluster.public_address(i)).await.unwrap();
-            }
-            let ip = cluster.machine(2).ip();
-            assert_eq!(cluster.internal_address(2), format!("{ip}:6649"));
-            assert_eq!(cluster.public_address(2), format!("{ip}:6648"));
-            assert_eq!(
-                format!("{cluster:?}"),
-                "Cluster { running: [true, true, true], .. }"
-            );
-        },
-    );
+    crate::test("test_cluster_starts_its_servers_on_the_network", || async {
+        let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
+        assert_eq!(cluster.len(), 3);
+        assert!(!cluster.is_empty());
+        for i in 0..cluster.len() {
+            cluster.start(i).await.unwrap();
+        }
+        for i in 0..cluster.len() {
+            health(&cluster.internal_address(i)).await.unwrap();
+            health(&cluster.public_address(i)).await.unwrap();
+        }
+        let ip = cluster.machine(2).ip();
+        assert_eq!(cluster.internal_address(2), format!("{ip}:6649"));
+        assert_eq!(cluster.public_address(2), format!("{ip}:6648"));
+        assert_eq!(
+            format!("{cluster:?}"),
+            "Cluster { running: [true, true, true], .. }"
+        );
+    });
 }
 
 #[test]
 fn test_cluster_crash_ends_the_server_and_keeps_what_its_disk_synced() {
     crate::test(
         "test_cluster_crash_ends_the_server_and_keeps_what_its_disk_synced",
-        |_| async {
+        || async {
             let cluster = Cluster::new(1, NonZeroUsize::MIN);
             cluster.start(0).await.unwrap();
             cluster.crash(0);
@@ -78,7 +75,7 @@ fn test_cluster_crash_ends_the_server_and_keeps_what_its_disk_synced() {
 
 #[test]
 fn test_cluster_start_fails_as_the_server() {
-    crate::test("test_cluster_start_fails_as_the_server", |_| async {
+    crate::test("test_cluster_start_fails_as_the_server", || async {
         let cluster = Cluster::new(2, NonZeroUsize::MIN);
         cluster.disk(0).fail_at(1, libc::EIO, OpFilter::any());
         let error = cluster.start(0).await.unwrap_err();
@@ -109,7 +106,7 @@ fn test_cluster_start_fails_as_the_server() {
 #[test]
 #[should_panic(expected = "server 0 runs already")]
 fn test_cluster_start_refuses_a_server_that_runs() {
-    crate::test("test_cluster_start_refuses_a_server_that_runs", |_| async {
+    crate::test("test_cluster_start_refuses_a_server_that_runs", || async {
         let cluster = Cluster::new(1, NonZeroUsize::MIN);
         cluster.start(0).await.unwrap();
         let _ = cluster.start(0).await;

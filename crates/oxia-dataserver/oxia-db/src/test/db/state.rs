@@ -14,6 +14,7 @@
 
 use super::*;
 use crate::split::filter::SplitFilter;
+use oxia_rt::block_on_compio;
 
 #[test]
 fn test_new_db_fails_on_invalid_namespace() {
@@ -377,11 +378,11 @@ fn test_db_checksum_updates_on_write() {
 /// writes have the same checksum.
 #[test]
 fn test_db_checksum_deterministic() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let request = puts(vec![put("a", "1"), put("b", "2"), put("c", "3")]);
         let mut checksums = Vec::new();
         for _ in 0..2 {
-            let stores = Stores::new(runtime.clone(), false);
+            let stores = Stores::new(false);
             let mut db = stores.open(Encoder::Natural).await;
             db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
             write(&mut db, &request, 0).await.unwrap();

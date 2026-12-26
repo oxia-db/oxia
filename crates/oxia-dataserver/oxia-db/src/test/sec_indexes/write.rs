@@ -15,7 +15,7 @@
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, PutRequest, Status, WriteRequest};
 use oxia_proto::replication::Feature;
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 
 use crate::Database;
 use crate::sec_indexes::tests::*;
@@ -54,9 +54,9 @@ fn test_secondary_index_name_validation() {
             Status::INVALID_ARGUMENT,
         ),
     ];
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         for (name, enabled, secondary_indexes, expected) in cases {
-            let stores = Stores::new(runtime.clone(), false);
+            let stores = Stores::new(false);
             let mut db = stores.open(Encoder::Natural).await;
             if enabled {
                 db.reader
@@ -82,7 +82,7 @@ fn test_secondary_index_name_validation() {
 /// session manager writes, without the manager.
 #[test]
 fn test_secondary_indices_session_end() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let entry = |name, secondary_key, key: &[u8]| text(&index_key_of(key, name, secondary_key));
         let cases = [
             (
@@ -105,7 +105,7 @@ fn test_secondary_indices_session_end() {
             ),
         ];
         for (name, features, entries, my_index, other_index) in cases {
-            let stores = Stores::new(runtime.clone(), false);
+            let stores = Stores::new(false);
             let mut db = stores.open(Encoder::Hierarchical).await;
             for &feature in &features {
                 db.reader.inner.enable_feature(feature);

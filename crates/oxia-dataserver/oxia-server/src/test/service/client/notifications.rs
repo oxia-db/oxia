@@ -56,7 +56,7 @@ fn test_public_rpc_server_get_notifications() {
 
         // The client goes away
         drop(caller);
-        served.await;
+        served.await.unwrap();
         led.close().await.unwrap();
     });
 }
@@ -79,7 +79,7 @@ fn test_public_rpc_server_get_notifications_leader_closed() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceUnavailable)
         );
-        served.await;
+        served.await.unwrap();
         led.close().await.unwrap();
     });
 }
@@ -148,7 +148,7 @@ fn test_public_rpc_server_get_sequence_updates() {
             led.close().await.unwrap();
             let (_, status) = finish(&caller).await;
             assert_eq!(status.code(), Code::Ok, "{}", status.message());
-            served.await;
+            served.await.unwrap();
             led.close().await.unwrap();
         })
     });
@@ -172,7 +172,7 @@ fn test_public_rpc_server_get_sequence_updates_stream_done() {
         let (caller, served) = calls.stream(&led, "GetSequenceUpdates", Some(message(&request)));
         oxia_rt::sleep(Duration::from_secs(1)).await;
         drop(caller);
-        served.await;
+        served.await.unwrap();
         led.close().await.unwrap();
     });
 }

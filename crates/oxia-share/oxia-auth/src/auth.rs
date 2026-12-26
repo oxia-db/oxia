@@ -16,7 +16,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
-use oxia_rt::Runtime;
 use serde::Deserialize;
 
 use oxia_yaml::{fill_unset, null_as_default};
@@ -31,7 +30,7 @@ pub const PROVIDER_OIDC: &str = "oidc";
 
 /// The provider of `options`, as Go's `NewAuthenticationProvider`. The OIDC
 /// provider fetches the discovery document of each issuer that has no static
-/// key file with `client`, and keys in tasks of `runtime`.
+/// key file with `client`, and keys in tasks of the thread.
 ///
 /// A provider keeps the tokens that it verified and the keys that it fetched
 /// for itself: each core of a server makes its own.
@@ -41,13 +40,12 @@ pub const PROVIDER_OIDC: &str = "oidc";
 /// [`ProviderError::NotImplemented`] for a provider other than
 /// [`PROVIDER_OIDC`], which includes none, and those of [`OidcProvider::try_new`].
 pub async fn new_authentication_provider(
-    runtime: &Runtime,
     client: &HttpClient,
     options: &AuthOptions,
 ) -> Result<Rc<dyn AuthenticationProvider>, ProviderError> {
     match options.provider.as_str() {
         PROVIDER_OIDC => {
-            let provider = OidcProvider::try_new(runtime, client, &options.provider_params).await?;
+            let provider = OidcProvider::try_new(client, &options.provider_params).await?;
             Ok(Rc::new(provider))
         }
         _ => Err(ProviderError::NotImplemented),

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use oxia_rt::block_on_compio;
 use std::sync::Arc;
 
 use crate::maelstrom::grpc_provider::GrpcProvider;
@@ -121,13 +122,7 @@ fn test_maelstrom_replicate_server_stream_closes_when_the_server_ends_it_without
 #[test]
 fn test_maelstrom_replicate_server_stream_closes_when_the_server_is_unreachable() {
     run(|env| async move {
-        let provider = GrpcProvider::new(
-            &env.runtime,
-            Arc::clone(&env.output_arc),
-            "%zz",
-            "%zz",
-            "maelstrom",
-        );
+        let provider = GrpcProvider::new(Arc::clone(&env.output_arc), "%zz", "%zz", "maelstrom");
 
         provider.handle_oxia_stream_request(&append_message("n3", 5, 0), entry_append(0));
 
@@ -157,7 +152,7 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     let db = dir.join("db");
-    oxia_rt::Runtime::block_on_compio(|_| async {
+    block_on_compio(async {
         let manifest = Manifest::open(FileFs, &db).await.unwrap();
         manifest.set_instance_id("maelstrom").await.unwrap();
     })
@@ -169,7 +164,7 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
     config.storage.database.dir = db;
     config.storage.wal.dir = dir.join("wal");
     config.observability.metric.enabled = Some(false);
-    oxia_rt::Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let server = Server::new(CancellationToken::new(), config);
         let server = server.bootstrap().await.unwrap();
         let (internal, public) = (server.internal_port(), server.public_port());
@@ -177,7 +172,7 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
         let output = Arc::new(Output::new("n2", buffer.clone()));
         let internal = format!("127.0.0.1:{internal}");
         let public = format!("127.0.0.1:{public}");
-        let provider = GrpcProvider::new(&runtime, output, &internal, &public, "maelstrom");
+        let provider = GrpcProvider::new(output, &internal, &public, "maelstrom");
         let new_term = NewTermRequest {
             namespace: "default".to_owned(),
             term: 1,
@@ -247,11 +242,11 @@ fn test_maelstrom_replicate_server_stream_send_fails_once_closed() {
 
 #[test]
 fn test_maelstrom_replicate_server_stream_recv_discards_entries_after_close() {
-    run(|env| async move {
+    run(|_| async move {
         let (stream, mut requests) = ReplicateServerStream::new("n3", 5, 1);
-        stream.deliver(&env.runtime, 0, entry_append(0));
+        stream.deliver(0, entry_append(0));
         stream.close();
-        stream.deliver(&env.runtime, 1, entry_append(1));
+        stream.deliver(1, entry_append(1));
 
         assert_eq!(requests.try_recv().unwrap(), entry_append(0));
         assert!(requests.try_recv().is_err());
@@ -260,11 +255,11 @@ fn test_maelstrom_replicate_server_stream_recv_discards_entries_after_close() {
 
 #[test]
 fn test_maelstrom_replicate_server_stream_deliver_skips_duplicates() {
-    run(|env| async move {
+    run(|_| async move {
         let (stream, mut requests) = ReplicateServerStream::new("n3", 5, 1);
-        stream.deliver(&env.runtime, 0, entry_append(0));
-        stream.deliver(&env.runtime, 0, entry_append(0));
-        stream.deliver(&env.runtime, 1, entry_append(1));
+        stream.deliver(0, entry_append(0));
+        stream.deliver(0, entry_append(0));
+        stream.deliver(1, entry_append(1));
 
         assert_eq!(requests.try_recv().unwrap(), entry_append(0));
         assert_eq!(requests.try_recv().unwrap(), entry_append(1));
@@ -275,10 +270,10 @@ fn test_maelstrom_replicate_server_stream_deliver_skips_duplicates() {
 #[test]
 fn test_maelstrom_replicate_server_stream_deliver_closes_stream_on_overflow() {
     let logs = capture_logs(|| {
-        run(|env| async move {
+        run(|_| async move {
             let (stream, _requests) = ReplicateServerStream::new("n3", 5, 1);
             for seq in 0..=i64::try_from(REPLICATE_STREAM_CAPACITY).unwrap() {
-                stream.deliver(&env.runtime, seq, entry_append(seq));
+                stream.deliver(seq, entry_append(seq));
             }
 
             assert!(stream.is_closed());
@@ -293,9 +288,9 @@ fn test_maelstrom_replicate_server_stream_deliver_closes_stream_on_overflow() {
 
 #[test]
 fn test_maelstrom_replicate_server_stream_on_gap_timeout_ignores_closed_stream() {
-    run(|env| async move {
+    run(|_| async move {
         let (stream, _requests) = ReplicateServerStream::new("n3", 5, 1);
-        stream.deliver(&env.runtime, 1, entry_append(1));
+        stream.deliver(1, entry_append(1));
         stream.close();
 
         stream.on_gap_timeout(0);
@@ -307,10 +302,10 @@ fn test_maelstrom_replicate_server_stream_on_gap_timeout_ignores_closed_stream()
 
 #[test]
 fn test_maelstrom_replicate_server_stream_on_gap_timeout_ignores_a_filled_gap() {
-    run(|env| async move {
+    run(|_| async move {
         let (stream, _requests) = ReplicateServerStream::new("n3", 5, 1);
-        stream.deliver(&env.runtime, 2, entry_append(2));
-        stream.deliver(&env.runtime, 0, entry_append(0));
+        stream.deliver(2, entry_append(2));
+        stream.deliver(0, entry_append(0));
 
         stream.on_gap_timeout(0);
 

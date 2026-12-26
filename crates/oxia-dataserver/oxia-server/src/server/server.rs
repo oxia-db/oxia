@@ -17,21 +17,19 @@
 use std::fmt;
 use std::net::SocketAddr;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use grpc_compio::server::{Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
 use oxia_async::CancellationToken;
 use oxia_ctl::manifest::Manifest;
 use oxia_metrics::PrometheusMetrics;
 use oxia_net::resolve_bind_address;
-use oxia_rt::FirstPanic;
 use oxia_shard::rpc::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_shard::{Director, ShardDirector};
 use oxia_tls::{TlsError, TlsOptions};
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
 
-use super::running::ServerSlots;
+use super::running::close_slots;
 use super::{RunningServer, StandaloneShards};
 use crate::config::Config;
 use crate::error::DataServerError;
@@ -139,9 +137,13 @@ where
     ///
     /// The caller then waits for the context, and [closes](crate::DataServer::close) the server,
     /// which doesn't close by itself. The context ends for whoever cancels it, and if the server
-    /// fails, which takes a bug, such as a panic: a slot that ends, or a task of one that panics,
-    /// cancels it, and the close says why. The other slots go on until that close, and so does the
-    /// slot of the task, with a shard that may be half-updated: the caller shouldn't take long.
+    /// fails: a slot that ends, as when a port can accept no more, cancels it, and the close says
+    /// why. The other slots go on until that close.
+    ///
+    /// A panic is a bug, which may leave a shard half-updated: a binary should end on it, wherever
+    /// it comes, as `oxia-rs` does with `oxia_panic::exit_on_panic`. The server doesn't choose that
+    /// for whoever embeds it, whose process would end. Without it, the panic of a task goes
+    /// unnoticed, and its slot goes on.
     ///
     /// # Errors
     ///
@@ -194,10 +196,9 @@ where
         let metric_options = config.observability.metric.clone();
         let data_slots = config.server.cores().get();
 
-        let panicked = FirstPanic::default();
         let bridge = SlotBridge::<CtlSlot<Director<F, R>>, DataSlot<Director<F, R>>>::new();
         let (assignments, latest) = oxia_async::watch();
-        let slot_config = SlotConfig::new(config, fs, new_rpc, latest, Arc::clone(&panicked));
+        let slot_config = SlotConfig::new(config, fs, new_rpc, latest);
         let (data_ctx, ctl_ctx) = (ctx.clone(), ctx.clone());
         let mut data = Slots::new("data", data_slots)
             .mailbox(move |_: SlotContext| DataSlot::new(data_ctx.clone(), &slot_config))
@@ -231,22 +232,17 @@ where
             Ok(Some(PrometheusMetrics::start(address, tls).await?))
         };
         let started = started.await;
-        let slots = ServerSlots {
-            data,
-            ctl,
-            panicked,
-        };
         let metrics = match started {
             Ok(metrics) => metrics,
             Err(error) => {
                 // Shards may still open: that ends too
                 ctx.cancel();
-                slots.close().await?;
+                close_slots(data, ctl).await?;
                 return Err(error);
             }
         };
         // The public one, and the internal one if the server has it
-        let addresses = slots.data.local_addrs();
+        let addresses = data.local_addrs();
         // As Go: some tests wait for this line of a server in a container
         for (name, address) in ["public", "internal"].iter().zip(&addresses) {
             tracing::info!(grpc_server = name, bind_address = %address, "Started Grpc server");
@@ -255,7 +251,8 @@ where
         Ok(RunningServer {
             public_port: port(0),
             internal_port: port(1),
-            slots,
+            data,
+            ctl,
             metrics,
         })
     }
@@ -276,7 +273,7 @@ impl<F, R> fmt::Debug for Server<F, R> {
 /// # Errors
 ///
 /// Why a slot failed, or a shard didn't lead, or [`DataServerError::Cancelled`] once `ctx` is
-/// cancelled first, as a task of a slot that panics does too.
+/// cancelled first.
 pub(super) async fn wait_started<D: ShardDirector + 'static>(
     ctx: &CancellationToken,
     data: &SlotsHandle<DataSlot<D>>,

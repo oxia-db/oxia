@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use oxia_rt::block_on_compio;
 
 /// A sequential put generates its key: its prefix, the put's key, then each
 /// value of the last key of the sequence plus the put's delta for it. A put
@@ -233,7 +234,7 @@ fn test_db_sequential_keys_tail_not_of_the_sequence() {
 /// way, the waiters of the sequence get no key.
 #[test]
 fn test_db_sequence_key_validation() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let no_partition = PutRequest {
             partition_key: None,
             ..sequential("a", &[1])
@@ -261,7 +262,7 @@ fn test_db_sequence_key_validation() {
             ),
         ];
         for (name, sequential_put, reason) in cases {
-            let stores = Stores::new(runtime.clone(), false);
+            let stores = Stores::new(false);
             let mut db = stores.open(Encoder::Natural).await;
             // A sequence close to the max, and a key with the prefix of a
             // sequence that is not part of it
@@ -401,11 +402,11 @@ fn test_db_sequential_keys_notification_rejected_write() {
 /// Go tests.
 #[test]
 fn test_db_sequential_keys_notification_failed_write() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let request = puts(vec![sequential("a", &[1])]);
         let mut failures = 0;
         for n in 1.. {
-            let stores = Stores::new(runtime.clone(), true);
+            let stores = Stores::new(true);
             let mut db = stores.open(Encoder::Natural).await;
             let mut waiter = db.reader().sequence_updates(b"a").await.unwrap();
             let ops = stores.fs.ops();

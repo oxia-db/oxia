@@ -36,7 +36,7 @@ use oxia_metrics::gather;
 use oxia_proto::services::find_call_type;
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
-use oxia_rt::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, block_on_compio, spawn};
 use oxia_server::port::build_server;
 use oxia_tls::rustls::ServerConfig;
 use oxia_tls::tests::TempDir;
@@ -51,8 +51,8 @@ const ECHO: &str = "/io.oxia.proto.v1.OxiaClient/KeepAlive";
 /// takes by default.
 #[test]
 fn test_build_server_takes_large_messages() {
-    run(|runtime| async move {
-        let server = TestServer::start(&runtime, None, None).await;
+    run(async move {
+        let server = TestServer::start(None, None).await;
         let message: Bytes = (0..6 << 20).map(|i: u32| i as u8).collect();
         let client = server.client(None);
         let answered = client.invoke(ECHO, message.clone(), HeaderMap::new(), None);
@@ -64,8 +64,8 @@ fn test_build_server_takes_large_messages() {
 /// A header longer than the 16 KiB that grpc-compio takes by default.
 #[test]
 fn test_build_server_takes_long_headers() {
-    run(|runtime| async move {
-        let server = TestServer::start(&runtime, None, None).await;
+    run(async move {
+        let server = TestServer::start(None, None).await;
         let token = HeaderValue::try_from("a".repeat(64 << 10)).unwrap();
         let headers = HeaderMap::from_iter([(http::header::AUTHORIZATION, token)]);
         let client = server.client(None);
@@ -77,8 +77,8 @@ fn test_build_server_takes_long_headers() {
 
 #[test]
 fn test_build_server_checks_the_token() {
-    run(|runtime| async move {
-        let server = TestServer::start(&runtime, None, Some(Rc::new(TokenProvider))).await;
+    run(async move {
+        let server = TestServer::start(None, Some(Rc::new(TokenProvider))).await;
         let client = server.client(None);
         for (token, refused) in [
             (Some("good"), None),
@@ -103,10 +103,10 @@ fn test_build_server_checks_the_token() {
 
 #[test]
 fn test_build_server_serves_calls_over_tls() {
-    run(|runtime| async move {
+    run(async move {
         let files = TempDir::new("grpc-server");
         let tls = files.key_pair("localhost").try_into_server_tls_conf();
-        let server = TestServer::start(&runtime, tls.unwrap(), None).await;
+        let server = TestServer::start(tls.unwrap(), None).await;
         let options = TlsOptions {
             enabled: Some(true),
             insecure_skip_verify: true,
@@ -124,9 +124,9 @@ fn test_build_server_serves_calls_over_tls() {
 /// grpc-compio that opens it, which another release may rename.
 #[test]
 fn test_build_server_opens_no_span_per_call_at_info() {
-    run(|runtime| async move {
+    run(async move {
         let spans = Spans::default();
-        let server = TestServer::serve(&runtime, build_server(None, None), spans.clone()).await;
+        let server = TestServer::serve(build_server(None, None), spans.clone()).await;
         let client = server.client(None);
         for level in [Level::DEBUG, Level::INFO] {
             configure_logger(level, false);
@@ -142,8 +142,8 @@ fn test_build_server_opens_no_span_per_call_at_info() {
 #[test]
 fn test_calls_are_counted() {
     const CLIENT: &str = "/io.oxia.proto.v1.OxiaClient";
-    run(|runtime| async move {
-        let server = TestServer::start(&runtime, None, None).await;
+    run(async move {
+        let server = TestServer::start(None, None).await;
         let client = server.client(None);
         // The last is none of Oxia's
         for (path, messages, code) in [
@@ -204,8 +204,8 @@ fn test_calls_are_counted() {
     assert!(!gather().contains("grpc_method=\"Other\""));
 }
 
-fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
-    Runtime::block_on_compio(test).unwrap();
+fn run(test: impl Future<Output = ()>) {
+    block_on_compio(test).unwrap();
 }
 
 /// The value of a counter of the calls to `method`, 0 without one.
@@ -286,7 +286,7 @@ impl AuthenticationProvider for TokenProvider {
 /// socket that doesn't listen.
 #[test]
 fn test_build_server_fails_when_its_socket_fails() {
-    run(|_| async move {
+    run(async move {
         let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         socket.bind(&address.into()).unwrap();
@@ -306,21 +306,20 @@ struct TestServer {
 impl TestServer {
     /// A server of [`Echo`].
     async fn start(
-        runtime: &Runtime,
         tls: Option<Arc<ServerConfig>>,
         authentication: Option<Rc<dyn AuthenticationProvider>>,
     ) -> TestServer {
-        TestServer::serve(runtime, build_server(tls, authentication), Echo).await
+        TestServer::serve(build_server(tls, authentication), Echo).await
     }
 
-    async fn serve(runtime: &Runtime, server: Server, service: impl Service) -> TestServer {
+    async fn serve(server: Server, service: impl Service) -> TestServer {
         let address = SocketAddr::from(([127, 0, 0, 1], 0));
         let listener = Listener::bind(address, ListenerOptions::new());
         let listener = listener.await.unwrap();
         let address = listener.local_addr().unwrap();
         let router = server.listener(listener).fallback(service);
         let (close, closed) = oneshot::channel();
-        let serving = runtime.spawn(async move {
+        let serving = spawn(async move {
             let closed = async { drop(closed.await) };
             router.serve_with_shutdown(closed).await.unwrap();
         });
@@ -339,6 +338,6 @@ impl TestServer {
     /// Stops the server, once the calls left have ended.
     async fn close(self) {
         drop(self.close);
-        self.serving.await;
+        self.serving.await.unwrap();
     }
 }

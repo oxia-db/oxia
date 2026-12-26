@@ -357,7 +357,7 @@ fn test_follower_controller_install_snapshot_fails_when_response_fails() {
         new_term(&fc, 1).await.unwrap();
         let chunks = env.snapshot_chunks(1).await;
         let (caller, (requests, replies), sender) = env.send_snapshot(&chunks);
-        sender.await;
+        sender.await.unwrap();
         drop(caller);
 
         let err = install(&fc, None, requests, replies).await.unwrap_err();

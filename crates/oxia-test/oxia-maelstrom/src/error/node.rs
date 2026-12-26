@@ -48,7 +48,4 @@ pub enum NodeError {
     /// The data server stopped with an error.
     #[error("the dataserver failed: {0}")]
     Close(#[source] DataServerError),
-    /// A task of the node panicked, with this message.
-    #[error("a task of the node panicked: {0}")]
-    Panicked(String),
 }

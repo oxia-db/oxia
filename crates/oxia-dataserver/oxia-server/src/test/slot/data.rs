@@ -27,7 +27,7 @@ use oxia_ctl::{Assignments, Binding};
 use oxia_db::tests::poll_now;
 use oxia_error::Code;
 use oxia_proto::replication::KeySortingType;
-use oxia_rt::FirstPanic;
+use oxia_rt::block_on_compio;
 use oxia_shard::Shard;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{ReplicateStreamProvider, ReplicationRpcProvider};
@@ -49,7 +49,7 @@ use crate::slot::tests::fixtures::{
 #[test]
 fn test_data_slot_learn_keeps_the_first_instance() {
     let wal_dir = TempDir::new("data-slot");
-    Runtime::block_on_compio(|_| async {
+    block_on_compio(async {
         let standalone = new_data_slot(&wal_dir.0, watch().1);
         assert_eq!(standalone.status(), SlotStatus::Pending);
         standalone.learn_instance_id(None);
@@ -233,7 +233,7 @@ fn test_data_slot_release_shard() {
 #[test]
 fn test_data_slot_takes_the_assignments() {
     let wal_dir = TempDir::new("data-slot");
-    Runtime::block_on_compio(|_| async {
+    block_on_compio(async {
         let (publisher, latest) = watch();
         let publish = |leader| publisher.publish(Arc::new(Assignments::from(leading(leader))));
         for leader in ["server1", "server2"] {
@@ -301,15 +301,9 @@ fn test_director_config_takes_the_interval_of_the_checksums() {
         let mut config = Config::default();
         config.scheduler.checksum.interval = oxia_config::Duration::from_secs(seconds);
         let new_rpc = |_| ReplicationRpcProvider::new(None, String::new);
-        let slot_config = SlotConfig::new(
-            config,
-            FileFs,
-            Box::new(new_rpc),
-            watch().1,
-            FirstPanic::default(),
-        );
+        let slot_config = SlotConfig::new(config, FileFs, Box::new(new_rpc), watch().1);
         let rpc = ReplicationRpcProvider::new(None, String::new);
-        let director_config = director_config(&slot_config, &Runtime::compio(), rpc);
+        let director_config = director_config(&slot_config, rpc);
         assert_eq!(director_config.checksum_interval, expected);
     }
 }

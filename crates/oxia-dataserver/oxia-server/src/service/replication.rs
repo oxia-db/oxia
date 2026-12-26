@@ -30,7 +30,6 @@ use oxia_rpc::headers::{
     METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64, read_split_hash_range,
     read_split_parent_hash_range, read_term,
 };
-use oxia_rt::Runtime;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{Replies, Requests};
 use oxia_shard::{Shard, ShardDirector, SplitRange};
@@ -47,7 +46,6 @@ const ENTRIES_AHEAD: usize = 64;
 #[derive(Debug)]
 pub(crate) struct ReplicationService<D: ShardDirector + 'static> {
     /// Runs the handlers of the streams.
-    runtime: Runtime,
     director: Rc<D>,
 }
 
@@ -57,7 +55,6 @@ impl<D: ShardDirector + 'static> ReplicationService<D> {
     pub(crate) fn new(slot_ctx: &SlotContext<DataSlot<D>>) -> Self {
         let slot = slot_ctx.local();
         ReplicationService {
-            runtime: slot.runtime().clone(),
             director: Rc::clone(slot.director()),
         }
     }
@@ -80,7 +77,6 @@ impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
         let headers = request.metadata().clone().into_headers();
         let entries = request.into_inner();
         Ok(Response::new(stream_apart(
-            &self.runtime,
             entries,
             ENTRIES_AHEAD,
             |requests, replies| async move { replicate(&*director, &headers, requests, replies).await },
@@ -95,7 +91,7 @@ impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
         let headers = request.metadata().clone().into_headers();
         let chunks = request.into_inner();
         // One chunk at a time: they are large
-        let installed = stream_apart(&self.runtime, chunks, 1, |requests, replies| async move {
+        let installed = stream_apart(chunks, 1, |requests, replies| async move {
             send_snapshot(&*director, &headers, requests, replies).await
         });
         installed.into_single().await.map(Response::new)

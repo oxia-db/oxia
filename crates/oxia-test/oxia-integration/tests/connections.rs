@@ -34,7 +34,6 @@ use http::HeaderMap;
 use oxia_error::{Code, Status};
 use oxia_rpc::client::{Client, ClientPool};
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
-use oxia_rt::Runtime;
 use oxia_server::port::build_server;
 
 /// The port that the servers of the machines listen on.
@@ -56,7 +55,7 @@ const HANG: &str = "/test.Fake/Hang";
 fn test_connection_reconnects_to_new_address_of_restarted_server() {
     simulated(
         "test_connection_reconnects_to_new_address_of_restarted_server",
-        |_| async move {
+        || async move {
             let old = machine::add("old", machine::add_datacenter());
             let new = machine::add("new", machine::add_datacenter());
             net::add_host("oxia.test", old.ip());
@@ -81,7 +80,7 @@ fn test_connection_reconnects_to_new_address_of_restarted_server() {
 fn test_client_pool_reaches_a_server_soon_after_an_outage() {
     simulated(
         "test_client_pool_reaches_a_server_soon_after_an_outage",
-        |_| async move {
+        || async move {
             let machine = machine::add("server", machine::add_datacenter());
             let server = serve_on(machine);
             let (_pool, client) = connect(&target_of(machine));
@@ -114,7 +113,7 @@ fn test_client_pool_reaches_a_server_soon_after_an_outage() {
 fn test_connection_keepalive_fails_a_connection_whose_server_doesnt_answer() {
     simulated(
         "test_connection_keepalive_fails_a_connection_whose_server_doesnt_answer",
-        |_| async move {
+        || async move {
             let server = machine::add("server", machine::add_datacenter());
             let _process = serve_on(server);
             let (_pool, client) = connect(&target_of(server));
@@ -140,7 +139,7 @@ fn test_connection_keepalive_fails_a_connection_whose_server_doesnt_answer() {
 fn test_connection_keepalive_keeps_a_connection_whose_server_answers() {
     simulated(
         "test_connection_keepalive_keeps_a_connection_whose_server_answers",
-        |_| async move {
+        || async move {
             let server = machine::add("server", machine::add_datacenter());
             let _process = serve_on(server);
             let (_pool, client) = connect(&target_of(server));
@@ -161,7 +160,7 @@ fn test_connection_keepalive_keeps_a_connection_whose_server_answers() {
 fn test_connection_invoke_fails_with_unavailable_when_the_dial_times_out() {
     simulated(
         "test_connection_invoke_fails_with_unavailable_when_the_dial_times_out",
-        |_| async move {
+        || async move {
             let server = machine::add("server", machine::add_datacenter());
             let _process = serve_on(server);
             net::partition(Group::outside(), server);
@@ -187,7 +186,7 @@ fn test_connection_invoke_fails_with_unavailable_when_the_dial_times_out() {
 fn test_build_server_takes_the_pings_of_oxias_clients() {
     simulated(
         "test_build_server_takes_the_pings_of_oxias_clients",
-        |_| async move {
+        || async move {
             let machine = machine::add("server", machine::add_datacenter());
             let _process = serve_on(machine);
             let pinging = |interval| {
@@ -254,7 +253,7 @@ impl Service for Fake {
 /// logs, from the debug level, going nowhere: so that they are written.
 fn simulated<F, Fut>(name: &str, test: F)
 where
-    F: Fn(Runtime) -> Fut + Sync,
+    F: Fn() -> Fut + Sync,
     Fut: Future<Output = ()>,
 {
     // With a second subscriber, each log asks the subscriber of its thread

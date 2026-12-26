@@ -33,7 +33,6 @@ use oxia_net::resolve_bind_address;
 use oxia_rpc::grpc::{
     MAX_HEADER_LIST_SIZE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL, TCP_KEEPALIVE_RETRIES,
 };
-use oxia_rt::Runtime;
 
 use crate::config::PortConfig;
 use crate::error::DataServerError;
@@ -78,12 +77,12 @@ impl Port {
         })
     }
 
-    /// The server of the port on the data slot of `runtime`.
-    pub(crate) async fn build_server(self, runtime: &Runtime) -> Result<Server, BoxError> {
+    /// The server of the port on a data slot.
+    pub(crate) async fn build_server(self) -> Result<Server, BoxError> {
         let mut provider = None;
         if self.authentication.is_enabled() {
             let (client, options) = (HttpClient::system(), &self.authentication);
-            let made = new_authentication_provider(runtime, &client, options).await;
+            let made = new_authentication_provider(&client, options).await;
             let made = made.inspect_err(|error| {
                 tracing::error!(?options, %error, "Failed to init authentication provider");
             })?;

@@ -33,7 +33,7 @@ use opentelemetry_sdk::metrics::reader::MetricReader;
 use opentelemetry_sdk::metrics::{InstrumentKind, ManualReader, Pipeline, Temporality};
 use oxia_key::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use roble::sim::SimFs;
 use roble::{Disk, FileFs, Fs, WriteBuf};
 
@@ -69,12 +69,12 @@ pub(crate) fn simulate_on<F: Fs + 'static, T>(
     test: impl AsyncFnOnce(Factory<F>, F) -> T,
 ) -> T {
     crate::tests::logged(|| {
-        Runtime::block_on_compio(async move |runtime| {
+        block_on_compio(async move {
             let config = FactoryConfig {
                 cache_size_mb: 1,
                 ..FactoryConfig::default()
             };
-            let factory = Factory::new(fs.clone(), runtime, config);
+            let factory = Factory::new(fs.clone(), config);
             test(factory, fs).await
         })
         .expect("compio starts")
@@ -243,10 +243,10 @@ pub(crate) async fn new_cold_kv(factory: &Factory<SimFs>, shard: i64, keys: &[&[
 /// A factory of its own over the same files, whose caches are empty: the reads of its stores wait
 /// on the disk, and fail when it fails.
 pub(crate) fn cold<F: Fs>(factory: &Factory<F>) -> Factory<F> {
-    let (fs, runtime) = (factory.env.fs.clone(), factory.env.runtime.clone());
+    let fs = factory.env.fs.clone();
     Factory {
         wal: factory.wal,
-        ..Factory::new(fs, runtime, factory.config.clone())
+        ..Factory::new(fs, factory.config.clone())
     }
 }
 
@@ -561,14 +561,14 @@ impl MetricReader for Reader {
 pub(crate) fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Factory<FaultFs>, FaultFs) -> T) -> T {
     let dir = TempDir::new(name);
     crate::tests::logged(|| {
-        Runtime::block_on_compio(async |runtime| {
+        block_on_compio(async {
             let fs = FaultFs::default();
             let config = FactoryConfig {
                 data_dir: dir.0.join("data"),
                 cache_size_mb: 1,
                 ..FactoryConfig::default()
             };
-            let factory = Factory::new(fs.clone(), runtime, config);
+            let factory = Factory::new(fs.clone(), config);
             test(factory, fs).await
         })
         .unwrap()

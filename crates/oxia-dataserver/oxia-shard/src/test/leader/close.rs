@@ -33,7 +33,7 @@ use oxia_db::tests::{poll_now, put, puts};
 use oxia_db::{CheckpointState, DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
-use oxia_rt::yield_now;
+use oxia_rt::{spawn, yield_now};
 use roble::Fs;
 use std::time::Duration;
 
@@ -171,7 +171,7 @@ fn test_leader_controller_ends_for_its_clients_first() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let reading = lc.reading().await.unwrap();
-        let deleting = env.runtime.spawn({
+        let deleting = spawn({
             let lc = Rc::clone(&lc);
             async move { delete_shard(&lc, 1).await }
         });
@@ -185,7 +185,7 @@ fn test_leader_controller_ends_for_its_clients_first() {
         );
 
         drop(reading);
-        deleting.await.unwrap();
+        deleting.await.unwrap().unwrap();
         let err = write(&lc, "a").await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
     });

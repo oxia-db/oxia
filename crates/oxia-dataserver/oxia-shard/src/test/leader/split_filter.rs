@@ -28,6 +28,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::proto::SessionMetadata;
 use oxia_proto::replication::{LogEntry, SnapshotResponse};
+use oxia_rt::spawn;
 
 use super::*;
 use crate::leader::quorum::append_value;
@@ -184,7 +185,7 @@ fn test_leader_controller_apply_deferred_split_filter() {
             let stopped = Rc::new(Cell::new(false));
             let deletion = {
                 let stopped = Rc::clone(&stopped);
-                env.runtime.spawn(async move {
+                spawn(async move {
                     delete_records(&quorum, &db).await;
                     stopped.set(true);
                 })
@@ -192,7 +193,7 @@ fn test_leader_controller_apply_deferred_split_filter() {
             oxia_rt::sleep(Duration::from_secs(1)).await;
             assert!(!stopped.get(), "the deletion stopped while the shard leads");
             new_term(&lc, 3).await.unwrap();
-            deletion.await;
+            deletion.await.unwrap();
             let err = failure.await.unwrap_err();
             assert!(matches!(err, ShardError::NotApplied { .. }), "{err}");
 
@@ -228,7 +229,7 @@ fn test_leader_controller_apply_deferred_split_filter_frozen() {
             let stopped = Rc::new(Cell::new(false));
             let deletion = {
                 let (quorum, stopped) = (Rc::clone(&quorum), Rc::clone(&stopped));
-                env.runtime.spawn(async move {
+                spawn(async move {
                     delete_records(&quorum, &db).await;
                     stopped.set(true);
                 })
@@ -236,7 +237,7 @@ fn test_leader_controller_apply_deferred_split_filter_frozen() {
             oxia_rt::sleep(Duration::from_secs(1)).await;
             assert!(!stopped.get(), "the deletion stopped while the shard leads");
             new_term(&lc, 3).await.unwrap();
-            deletion.await;
+            deletion.await.unwrap();
 
             assert!(stopped.get());
             let err = delete_next_records(&quorum).await.unwrap_err();
@@ -537,7 +538,7 @@ fn observer(name: &str, term: i64, shard: i64, range: HashRange) -> NewFollower 
 /// Loads the snapshot that the leader sends as the database of the child, on a filesystem of its
 /// own, which renames directories.
 async fn install_split_snapshot(env: &Env) -> Db<DirFs> {
-    let databases = databases(DirFs::default(), env.runtime.clone(), "data");
+    let databases = databases(DirFs::default(), "data");
     let loader = databases.load_snapshot(NAMESPACE, CHILD_SHARD).await;
     let mut loader = loader.unwrap();
     while let SnapshotEvent::Chunk(chunk) = env.rpc.snapshot_event().await {

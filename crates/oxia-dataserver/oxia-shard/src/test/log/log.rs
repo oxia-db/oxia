@@ -29,7 +29,7 @@ use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
 use oxia_proto::proto::__buffa::oneof::log_entry_value;
 use oxia_proto::proto::{LogEntryValue, WriteRequests};
 use oxia_proto::replication::EntryId;
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use roble::sim::SimFs;
 
 use super::*;
@@ -91,25 +91,25 @@ pub fn log_config_with(dir: &Path, segment_size: u64) -> LogConfig {
 }
 
 /// The databases in `data_dir` of `fs`, with a cache of their own, which is empty.
-pub fn databases<F: Fs>(fs: F, runtime: Runtime, data_dir: impl Into<PathBuf>) -> Rc<Factory<F>> {
+pub fn databases<F: Fs>(fs: F, data_dir: impl Into<PathBuf>) -> Rc<Factory<F>> {
     let config = FactoryConfig {
         data_dir: data_dir.into(),
         cache_size_mb: 1,
         close_grace: CLOSE_GRACE,
         ..FactoryConfig::default()
     };
-    Rc::new(Factory::new(fs, runtime, config))
+    Rc::new(Factory::new(fs, config))
 }
 
 /// The database of the shard 0 in `fs`, which the hooks of a log flush.
-pub async fn open_db(runtime: &Runtime, fs: &SimFs) -> Db<SimFs> {
-    let databases = databases(fs.clone(), runtime.clone(), "data");
+pub async fn open_db(fs: &SimFs) -> Db<SimFs> {
+    let databases = databases(fs.clone(), "data");
     databases.open(NAMESPACE, 0, None).await.unwrap()
 }
 
 /// A handle on a database that is closed: there is nothing to flush.
 async fn closed_db() -> WeakDbReader<SimFs> {
-    let db = open_db(&Runtime::compio(), &SimFs::new()).await;
+    let db = open_db(&SimFs::new()).await;
     let closed = db.reader().downgrade();
     db.close().await.unwrap();
     closed
@@ -167,9 +167,9 @@ pub fn entry_id(term: i64, offset: i64) -> EntryId {
 }
 
 /// Runs `test` on a runtime of compio, with a directory of its own.
-pub fn run<F: Future<Output = ()>>(name: &str, test: impl FnOnce(Runtime, PathBuf) -> F) {
+pub fn run<F: Future<Output = ()>>(name: &str, test: impl FnOnce(PathBuf) -> F) {
     let dir = TempDir::new(name);
-    Runtime::block_on_compio(|runtime| test(runtime, dir.0.clone())).unwrap();
+    block_on_compio(test(dir.0.clone())).unwrap();
 }
 
 impl LogReader {
@@ -269,7 +269,7 @@ fn record_size(entry: &LogEntry) -> usize {
 /// segments, chained across them, are the first bytes of the log's segment.
 #[test]
 fn test_shard_log_writes_the_go_wal_bytes() {
-    run("golden", async |_, dir| {
+    run("golden", async |dir| {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
         append_all(&wal, (0..20).map(go_log_entry)).await;
         wal.close().await.unwrap();
@@ -291,7 +291,7 @@ fn test_shard_log_writes_the_go_wal_bytes() {
 /// format before V1 included, with their CRCs.
 #[test]
 fn test_shard_log_reads_the_go_wal() {
-    run("go-logs", async |_, dir| {
+    run("go-logs", async |dir| {
         for (shard, entries) in [(0, 20), (1, 12)] {
             copy_go_wal(shard, &shard_dir(&dir, shard));
             // Without a commit offset: the log would trim what it applied
@@ -313,7 +313,7 @@ fn test_shard_log_reads_the_go_wal() {
 /// whole log reads back, Go's entries and the new ones.
 #[test]
 fn test_shard_log_appends_to_a_go_wal_in_its_format() {
-    run("go-append", async |_, dir| {
+    run("go-append", async |dir| {
         let target = shard_dir(&dir, 0);
         copy_go_wal(0, &target);
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
@@ -365,7 +365,7 @@ fn test_shard_log_appends_to_a_go_wal_in_its_format() {
 /// before.
 #[test]
 fn test_shard_log_chains_the_crcs() {
-    run("crcs", async |_, dir| {
+    run("crcs", async |dir| {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
         let mut previous = 0;
         for offset in 0..5 {
@@ -381,7 +381,7 @@ fn test_shard_log_chains_the_crcs() {
 /// A truncation never drops an entry that a quorum committed.
 #[test]
 fn test_shard_log_truncate_keeps_the_committed_entries() {
-    run("truncate", async |_, dir| {
+    run("truncate", async |dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
         let mut log = opened.unwrap();
@@ -403,10 +403,10 @@ fn test_shard_log_truncate_keeps_the_committed_entries() {
 #[test]
 fn test_shard_log_trims_the_applied_segments_after_a_flush() {
     for fails in [false, true] {
-        run("trim", async |runtime, dir| {
+        run("trim", async |dir| {
             let config = log_config_with(&dir, SEGMENT_SIZE);
             let fs = SimFs::new();
-            let mut db = open_db(&runtime, &fs).await;
+            let mut db = open_db(&fs).await;
             let hooks = ShardHooks::new(NAMESPACE, 0, db.reader().downgrade());
             let applied = WatchedOffset::at(INVALID_OFFSET);
             let opened = Log::open(&config, &log_buffer(), hooks, &applied).await;
@@ -434,7 +434,7 @@ fn test_shard_log_trims_the_applied_segments_after_a_flush() {
                 assert!(log.reader().start_offset() > 0, "{:?}", log.wal());
                 fs.crash();
                 drop(db);
-                let db = open_db(&runtime, &fs).await;
+                let db = open_db(&fs).await;
                 assert_eq!(db.reader().applied_offset(), 39);
             }
             log.close().await.unwrap();
@@ -446,7 +446,7 @@ fn test_shard_log_trims_the_applied_segments_after_a_flush() {
 /// snapshot, starts over after them.
 #[test]
 fn test_wal_open_starts_over_a_log_behind_the_database() {
-    run("behind", async |_, dir| {
+    run("behind", async |dir| {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
         append_all(&wal, (0..5).map(|o| entry(1, o, 10))).await;
         wal.close().await.unwrap();
@@ -462,7 +462,7 @@ fn test_wal_open_starts_over_a_log_behind_the_database() {
 /// offset, as after a snapshot, and never starts at a committed entry.
 #[test]
 fn test_shard_log_starts_over_at_an_offset_after_a_crc() {
-    run("start-at", async |_, dir| {
+    run("start-at", async |dir| {
         let wal = open(&dir, 0, 2).await.unwrap();
         append_all(&wal, (3..5).map(|o| entry(1, o, 10))).await;
         let committed = wal.reset(2, 0).await.unwrap_err();
@@ -484,7 +484,7 @@ fn test_shard_log_starts_over_at_an_offset_after_a_crc() {
 /// offset, and fails on damage up to it.
 #[test]
 fn test_wal_open_discards_a_damaged_tail_past_the_commit_offset() {
-    run("damaged", async |_, dir| {
+    run("damaged", async |dir| {
         let entries: Vec<_> = (0..10).map(go_log_entry).collect();
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
         append_all(&wal, entries.clone()).await;
@@ -523,7 +523,7 @@ fn test_shard_dir_rejects_an_invalid_namespace() {
 /// or is missing. It takes no offset, and the next one is as it was.
 #[test]
 fn test_shard_log_append_refuses_another_offset_than_the_next() {
-    run("out-of-order", async |_, dir| {
+    run("out-of-order", async |dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
         let mut log = opened.unwrap();
@@ -542,7 +542,7 @@ fn test_shard_log_append_refuses_another_offset_than_the_next() {
 /// What a leader told a member is no commit offset of its own, and goes back only to that.
 #[test]
 fn test_shard_log_hears_of_more_than_it_commits() {
-    run("heard", async |_, dir| {
+    run("heard", async |dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         let mut log = open_log(&config, NAMESPACE, 0, 1).await.unwrap();
         let both = |log: &Log| (log.reader().quorum_commit_offset(), log.heard_offset());
@@ -562,7 +562,7 @@ fn test_shard_log_hears_of_more_than_it_commits() {
 /// nor any of its namespace.
 #[test]
 fn test_remove_log_removes_its_files() {
-    run("remove", async |_, dir| {
+    run("remove", async |dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         Log::remove(&config, NAMESPACE, 0).await.unwrap();
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
@@ -586,9 +586,9 @@ fn test_remove_log_removes_its_files() {
 fn test_delete_log_removes_its_files() {
     use crate::files::tests::open_in;
 
-    run("delete", async |runtime: Runtime, dir| {
+    run("delete", async |dir| {
         for (shard, closed) in [(0, false), (1, true)] {
-            let Files { log, .. } = open_in(runtime.clone(), &dir, shard).await;
+            let Files { log, .. } = open_in(&dir, shard).await;
             append_all(log.wal(), (0..3).map(|o| entry(1, o, 10))).await;
             if closed {
                 log.wal().clone().close().await.unwrap();

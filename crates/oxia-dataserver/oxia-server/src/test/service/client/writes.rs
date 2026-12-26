@@ -141,7 +141,7 @@ fn test_write_client_close() {
         let (responses, status) = finish(&caller).await;
         assert!(responses.is_empty());
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
-        served.await;
+        served.await.unwrap();
         led.close().await.unwrap();
     });
 }
@@ -190,7 +190,7 @@ fn test_write_stream_rejects_key_that_is_not_valid_utf8() {
         write_on(&caller, &puts(vec![put(b"\xff\xffoxia/term", "v")])).await;
         let (_, status) = finish(&caller).await;
         assert_eq!(status.code(), Code::InvalidArgument, "{}", status.message());
-        served.await;
+        served.await.unwrap();
         led.close().await.unwrap();
     });
 }
@@ -213,7 +213,7 @@ fn test_write_stream_leader_controller_closed() {
         let (_, status) = finish(&caller).await;
         let error = ProtocolError::from_status(&status);
         assert_eq!(error, Some(ProtocolError::NodeIsNotLeader), "{status:?}");
-        served.await;
+        served.await.unwrap();
         led.close().await.unwrap();
     });
 }
@@ -227,7 +227,7 @@ fn test_write_stream_ends_when_the_client_cancels() {
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         write_on(&caller, &puts(vec![put("a", "v")])).await;
         drop(caller);
-        served.await;
+        served.await.unwrap();
         led.close().await.unwrap();
     });
 }
@@ -296,7 +296,7 @@ fn test_write_stream_slow_client_does_not_block_write_callbacks() {
         let (responses, status) = finish(&caller).await;
         assert!(responses.is_empty());
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
-        served.await;
+        served.await.unwrap();
         led.close().await.unwrap();
     });
 }
@@ -324,7 +324,7 @@ fn test_write_stream_sends_no_response_after_a_failed_write() {
                 status.message().contains("invalid sequential key"),
                 "{n}: {status}"
             );
-            served.await;
+            served.await.unwrap();
             let (_, status) = calls.call(&led, "Write", &puts(vec![put("b", "v")])).await;
             assert_eq!(status.code(), Code::Ok, "{n}: {}", status.message());
             if led.applied_offset().await == 2 {
@@ -355,7 +355,7 @@ fn test_write_stream_ends_at_once_when_a_write_fails() {
             Some(ProtocolError::NodeIsNotLeader),
             "{status}"
         );
-        served.await;
+        served.await.unwrap();
         let pending = leader.get_status().await.unwrap();
         assert_eq!((pending.head_offset, pending.commit_offset), (0, -1));
         led.close().await.unwrap();
@@ -374,7 +374,7 @@ fn test_write_stream_ends_while_waiting_for_a_response() {
         assert_eq!((pending.head_offset, pending.commit_offset), (0, -1));
 
         drop(caller);
-        served.await;
+        served.await.unwrap();
         led.close().await.unwrap();
     });
 }
@@ -393,7 +393,7 @@ fn test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write() {
         assert!(sent > MAX_WRITE_STREAM_PENDING_WRITES, "{sent}");
 
         drop(caller);
-        assert!(within(served).await);
+        assert!(within(async { served.await.unwrap() }).await);
         led.close().await.unwrap();
     });
 }
@@ -411,7 +411,7 @@ fn test_write_stream_ends_when_cancelled_after_the_client_closed_its_side() {
         settle().await;
 
         drop(caller);
-        assert!(within(served).await);
+        assert!(within(async { served.await.unwrap() }).await);
         led.close().await.unwrap();
     });
 }
@@ -437,7 +437,7 @@ fn test_write_stream_client_closes_while_waiting_for_a_pending_write() {
         let (responses, status) = finish(&caller).await;
         assert_eq!(received + responses.len(), sent);
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
-        served.await;
+        served.await.unwrap();
         led.close().await.unwrap();
     });
 }

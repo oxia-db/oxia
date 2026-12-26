@@ -34,7 +34,7 @@ use oxia_error::Status;
 use oxia_proto::replication::HandshakeRequest;
 use oxia_proto::services::BytesCodec;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
-use oxia_rt::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, block_on_compio, spawn};
 use oxia_shard::tests::TempDir;
 use roble::sim::SimFs;
 use tokio::sync::mpsc;
@@ -46,8 +46,8 @@ use crate::slot::tests::fixtures::{TestCtl, TestData, new_data_slot};
 
 /// Runs `test` with a server that no handshake has bound yet.
 pub(super) fn run<F: Future<Output = ()>>(test: impl FnOnce(TestServer) -> F) {
-    Runtime::block_on_compio(|runtime| async move {
-        test(TestServer::start(runtime).await).await;
+    block_on_compio(async move {
+        test(TestServer::start().await).await;
     })
     .unwrap();
 }
@@ -55,7 +55,6 @@ pub(super) fn run<F: Future<Output = ()>>(test: impl FnOnce(TestServer) -> F) {
 /// A server of one data slot. Its ctl slot starts with
 /// [`start_ctl`](Self::start_ctl): until then, what is mailed to it waits.
 pub(super) struct TestServer {
-    runtime: Runtime,
     pub(super) data: SlotsHandle<TestData>,
     bridge: SlotBridge<TestCtl, TestData>,
     /// For the ctl slot, until it starts.
@@ -69,7 +68,7 @@ pub(super) struct TestServer {
 }
 
 impl TestServer {
-    async fn start(runtime: Runtime) -> Self {
+    async fn start() -> Self {
         let bridge = SlotBridge::new();
         let (assignments, latest) = watch();
         let (seen, leaders) = mpsc::unbounded_channel();
@@ -82,13 +81,13 @@ impl TestServer {
             .bridge(&bridge)
             .add_server(move |slot_ctx: SlotContext<TestData>| {
                 let watch = watch_leaders(slot_ctx.clone(), seen.clone());
-                slot_ctx.local().runtime().spawn(watch).detach();
+                spawn(watch).detach();
                 let logs = slot_logs.clone();
                 let logged = async move {
                     let _logged = capture_logs(&logs);
                     pending::<()>().await;
                 };
-                slot_ctx.local().runtime().spawn(logged).detach();
+                spawn(logged).detach();
                 let service = CoordinationService::new(slot_ctx);
                 let mut server = Server::builder().listen((Ipv4Addr::LOCALHOST, 0).into());
                 async move { Ok(server.add_service(OxiaCoordinationServer::new(service))) }
@@ -98,7 +97,6 @@ impl TestServer {
         let [address]: [SocketAddr; 1] = data.local_addrs().try_into().unwrap();
         let endpoint = Endpoint::from_shared(format!("http://{address}")).unwrap();
         TestServer {
-            runtime,
             data,
             bridge,
             assignments: Cell::new(Some(assignments)),
@@ -158,7 +156,7 @@ impl TestServer {
     pub(super) fn push(&self) -> Push {
         let (requests, mut sent) = mpsc::unbounded_channel();
         let client = self.client.clone();
-        let answer = self.runtime.spawn(async move {
+        let answer = spawn(async move {
             let requests = Request::new(poll_fn(move |cx| sent.poll_recv(cx)));
             let path = "/replication.OxiaCoordination/PushShardAssignments";
             let response = client.client_streaming(requests, path, BytesCodec).await?;
@@ -220,13 +218,13 @@ impl Push {
 
     /// The answer of the server, which ends the stream itself.
     pub(super) async fn answer(self) -> Result<Bytes, Status> {
-        self.answer.await
+        self.answer.await.unwrap()
     }
 
     /// Ends the stream, and returns the answer.
     pub(super) async fn finish(self) -> Result<Bytes, Status> {
         drop(self.requests);
-        self.answer.await
+        self.answer.await.unwrap()
     }
 }
 

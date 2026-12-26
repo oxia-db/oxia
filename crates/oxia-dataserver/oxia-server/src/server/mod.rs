@@ -18,8 +18,8 @@
 //! It starts two sets of slots, threads of grpc-compio's, joined by a bridge: the data slots
 //! ([`DataSlot`](crate::slot::DataSlot)), which run the shards and serve the ports, and
 //! the ctl slot ([`CtlSlot`](crate::slot::CtlSlot)). It has no task of its own: each slot cancels
-//! the context of the server as it ends, or as a task of it panics, and whoever started the server
-//! waits for that context, and closes it.
+//! the context of the server as it ends, and whoever started the server waits for that context, and
+//! closes it.
 
 mod running;
 mod server;

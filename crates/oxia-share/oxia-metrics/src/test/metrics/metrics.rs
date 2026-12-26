@@ -25,7 +25,7 @@ use opentelemetry::metrics::MeterProvider;
 
 use super::*;
 use crate::{METER_NAME, Unit, labels_for_shard, new_bytes_histogram, new_count_histogram};
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use oxia_tls::TlsOptions;
 use oxia_tls::tests::{Authority, TempDir};
 
@@ -423,7 +423,7 @@ fn test_start_and_accept_when_the_files_run_out() {
         return;
     }
     // Its files are open before they run out
-    Runtime::block_on_compio(async |_| {
+    block_on_compio(async {
         let logs = Logs::of_the_process();
         let limit = getrlimit(Resource::Nofile);
         let lowered = Rlimit {
@@ -578,13 +578,13 @@ fn start(
     address: SocketAddr,
     tls: Option<Arc<ServerConfig>>,
 ) -> Result<PrometheusMetrics, StartError> {
-    Runtime::block_on_compio(|_| PrometheusMetrics::start(address, tls)).unwrap()
+    block_on_compio(PrometheusMetrics::start(address, tls)).unwrap()
 }
 
 /// [`PrometheusMetrics::close`], on a runtime of its own. A close that hangs
 /// fails the test.
 fn close(metrics: PrometheusMetrics) {
-    Runtime::block_on_compio(async |_| {
+    block_on_compio(async {
         let closed = oxia_rt::timeout(Duration::from_secs(30), metrics.close());
         closed.await.expect("the close hangs");
     })

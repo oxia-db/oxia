@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 
 use super::*;
 
@@ -20,7 +20,7 @@ use super::*;
 /// replies and theirs, and each side that hears that the other is gone.
 #[test]
 fn test_local_client() {
-    Runtime::block_on_compio(|_| async {
+    block_on_compio(async {
         let (client, mut requests, replies) = LocalClient::open(1);
         client.send("a").await;
         let request = requests.next().await.unwrap();

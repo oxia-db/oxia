@@ -15,7 +15,6 @@
 //! The tests of what the data slots start from.
 
 use oxia_async::watch;
-use oxia_rt::FirstPanic;
 use oxia_shard::rpc::ReplicationRpcProvider;
 use roble::FileFs;
 
@@ -28,12 +27,6 @@ fn test_slot_config_sizes_the_cache_of_the_logs() {
     let mut config = Config::default();
     config.storage.wal.cache_size_mb = 3;
     let new_rpc = |_| ReplicationRpcProvider::new(None, String::new);
-    let slot_config = SlotConfig::new(
-        config,
-        FileFs,
-        Box::new(new_rpc),
-        watch().1,
-        FirstPanic::default(),
-    );
+    let slot_config = SlotConfig::new(config, FileFs, Box::new(new_rpc), watch().1);
     assert_eq!(slot_config.permits.memory_limit(), 3 << 20);
 }

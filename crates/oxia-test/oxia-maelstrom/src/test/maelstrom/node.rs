@@ -253,18 +253,31 @@ async fn test_run_fails_when_init_ok_cant_be_sent() {
     );
 }
 
-/// A task that panics, here as it answers a health check, ends the node with an error.
+/// A task that panics, here as it answers a health check, ends the process of the node, with the
+/// message of the panic. The process is another run of this test.
 #[compio::test]
-async fn test_run_fails_when_a_task_panics() {
-    let dir = DataDir::new("panics");
-    let health = r#"{"src":"n1","dest":"n2","body":{"type":"health","msg_id":3,"m":{}}}"#;
-    let input = Cursor::new([&init_message("n2"), health].join("\n"));
-
-    let error = run(input, PanicsOnHealth, &dir.0, Path::new("cat"))
-        .await
-        .unwrap_err();
-
-    assert_eq!(error.to_string(), "a task of the node panicked: a bug");
+async fn test_run_ends_the_process_when_a_task_panics() {
+    const CHILD: &str = "OXIA_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        oxia_panic::exit_on_panic();
+        let dir = DataDir::new("panics");
+        let health = r#"{"src":"n1","dest":"n2","body":{"type":"health","msg_id":3,"m":{}}}"#;
+        let input = Cursor::new([&init_message("n2"), health].join("\n"));
+        let _ = run(input, PanicsOnHealth, &dir.0, Path::new("cat")).await;
+        return;
+    }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "maelstrom::node::tests::test_run_ends_the_process_when_a_task_panics",
+            "--exact",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("a bug"), "{stderr}");
 }
 
 #[test]

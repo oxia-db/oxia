@@ -153,7 +153,7 @@ fn test_public_rpc_server_call_with_a_request_that_does_not_decode() {
                 caller.send(request).await;
             }
             let (_, status) = finish(&caller).await;
-            served.await;
+            served.await.unwrap();
             assert_eq!(status.code(), Code::Internal, "{method}");
             assert!(
                 status
@@ -256,7 +256,7 @@ fn test_public_rpc_server_logs_the_failed_calls() {
             let (caller, served) = calls.stream(&led, "WriteStream", None);
             write_on(&caller, &write).await;
             finish(&caller).await;
-            served.await;
+            served.await.unwrap();
             calls.call(&led, "Read", &ReadRequest::default()).await;
             calls.call(&led, "List", &ListRequest::default()).await;
             let scan = RangeScanRequest::default();

@@ -53,7 +53,7 @@ const SCANNED: usize = 10;
 fn test_close_closes_the_shards_before_the_ports() {
     scenario(
         "test_close_closes_the_shards_before_the_ports",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(1, CORES);
             let (coordinator, client) = (Coordinator::new(&cluster), Client::new(&cluster));
             let mut history = History::new();
@@ -109,7 +109,7 @@ fn test_close_closes_the_shards_before_the_ports() {
 fn test_close_gives_the_clients_a_moment_to_read_on() {
     scenario(
         "test_close_gives_the_clients_a_moment_to_read_on",
-        |_| async move {
+        || async move {
             let mut failures = Vec::new();
             for reads_after in [Duration::ZERO, GRACE / 2, GRACE * 3 / 2, 4 * GRACE] {
                 let cluster = Cluster::new(1, CORES);

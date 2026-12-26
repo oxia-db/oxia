@@ -32,6 +32,7 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use oxia_logging::{self as logging, configure_logger};
+use oxia_panic::exit_on_panic;
 use tracing::Level;
 
 use crate::common::version::Info;
@@ -87,11 +88,12 @@ enum Command {
     Health(health::Cmd),
 }
 
-/// 0 when the command succeeds, 1 when it fails, and 2 on a usage error, which
-/// clap reports. A compio that can't start, as when the process may open no more
+/// 0 when the command succeeds, 1 when it fails, or as any thread panics, and 2 on a usage error,
+/// which clap reports. A compio that can't start, as when the process may open no more
 /// files, panics with its error, which exits with 101: the macro has no other way.
 #[compio::main]
 async fn main() -> ExitCode {
+    exit_on_panic();
     let cli = Cli::parse();
     configure_logger(cli.log_level, cli.log_json);
     match run(cli, &mut io::stdout()).await {

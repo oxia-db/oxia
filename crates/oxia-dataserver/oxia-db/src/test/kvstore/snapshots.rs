@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use oxia_key::compare::Encoder;
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use roble::{Disk, FileFs, Fs, WriteBuf};
 
 use super::super::*;
@@ -553,13 +553,13 @@ fn test_snapshot_loader_fails_on_filesystem_errors() {
 #[test]
 fn test_snapshot_loader_on_files() {
     let dir = std::env::temp_dir().join(format!("oxia-snapshot-loader-{}", std::process::id()));
-    Runtime::block_on_compio(async |runtime| {
+    block_on_compio(async {
         let config = FactoryConfig {
             data_dir: dir.clone(),
             cache_size_mb: 1,
             ..FactoryConfig::default()
         };
-        let factory = Factory::new(FileFs, runtime, config);
+        let factory = Factory::new(FileFs, config);
         let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
         loader.add_chunk("a", 0, 2, b"first").await.unwrap();
         loader.close().await.unwrap();
@@ -598,7 +598,7 @@ fn test_kv_snapshot() {
             data_dir: PathBuf::from("copy"),
             ..factory.config.clone()
         };
-        let copy = Factory::new(fs.clone(), factory.env.runtime.clone(), config);
+        let copy = Factory::new(fs.clone(), config);
         let copy_dir = copy.dir(NAMESPACE, 1);
         let mut offsets = std::collections::HashMap::new();
         for chunk in read_snapshot(&mut snapshot).await {

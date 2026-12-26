@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use oxia_rt::block_on_compio;
 
 /// A control request whose commit fails leaves the database as it was: its
 /// features and its commit offset, and the request then applies. Go fails each
@@ -21,11 +22,11 @@ use super::*;
 /// the log of a store that keeps one.
 #[test]
 fn test_db_process_control_request_fails_when_write_fails() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let checksum = Feature::FEATURE_DB_CHECKSUM;
         let mut failures = 0;
         for n in 1.. {
-            let stores = Stores::new(runtime.clone(), true);
+            let stores = Stores::new(true);
             let mut db = stores.open(Encoder::Natural).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);

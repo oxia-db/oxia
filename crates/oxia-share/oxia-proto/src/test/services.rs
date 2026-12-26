@@ -17,7 +17,7 @@ use std::net::{Ipv4Addr, TcpListener};
 use futures_util::stream::{self, Iter};
 use grpc_compio::client::{Endpoint, Grpc};
 use grpc_compio::server::{Listener, Server};
-use oxia_rt::Runtime;
+use oxia_rt::{block_on_compio, spawn};
 
 use super::compat::oxia_client_server::OxiaClientServer as CompatServer;
 use super::v1::oxia_client_server::{OxiaClient, OxiaClientServer};
@@ -119,14 +119,14 @@ async fn collect(response: Response<Streaming<Bytes>>) -> Vec<Bytes> {
 /// these is a protobuf message, but the empty one.
 #[test]
 fn test_oxia_client_serves_bytes_under_both_names() {
-    let served = Runtime::block_on_compio(|runtime| async move {
+    let served = block_on_compio(async move {
         let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let address = socket.local_addr().unwrap();
         let router = Server::builder()
             .add_service(OxiaClientServer::new(Echo))
             .add_service(CompatServer::new(Echo))
             .listener(Listener::from_std(socket).unwrap());
-        let _server = runtime.spawn(async move { router.serve().await.unwrap() });
+        let _server = spawn(async move { router.serve().await.unwrap() });
         let endpoint = Endpoint::from_shared(format!("http://{address}")).unwrap();
         let client = Grpc::new(endpoint.connect().await.unwrap());
         let messages = [

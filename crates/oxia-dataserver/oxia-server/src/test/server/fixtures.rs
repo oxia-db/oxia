@@ -23,7 +23,6 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::process::Command;
-use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -43,14 +42,14 @@ use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::NewTermRequest;
 use oxia_rpc::client::{Client, ClientStream, build_endpoint};
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use oxia_shard::Director;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
 use roble::FileFs;
 
 use crate::config::Config;
 use crate::slot::{CtlSlot, DataSlot};
-use crate::{CancellationToken, RunningServer, Server};
+use crate::{CancellationToken, Server};
 
 pub(super) type TestDirector = Director<FileFs, FakeReplicationRpc>;
 pub(super) type TestData = DataSlot<TestDirector>;
@@ -71,8 +70,8 @@ pub(super) const WATCH: &str = "/grpc.health.v1.Health/Watch";
 /// cluster carries it.
 pub(super) const INSTANCE: [(&str, &str); 1] = [("instance-id", "cluster-a")];
 
-pub(super) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
-    Runtime::block_on_compio(test).unwrap();
+pub(super) fn run(test: impl Future<Output = ()>) {
+    block_on_compio(test).unwrap();
 }
 
 /// Whether no server listens on `ports`.
@@ -97,35 +96,15 @@ pub(super) fn new_server(config: Config) -> Server {
     Server::new(CancellationToken::new(), config)
 }
 
-/// A server whose leaders panic as they call a follower.
-pub(super) async fn start_panicking(
-    ctx: CancellationToken,
-    config: Config,
-) -> RunningServer<FileFs, FakeReplicationRpc> {
-    let server = Server::new(ctx, config).rpc(|_| {
-        let rpc = FakeReplicationRpc::default();
-        *rpc.get_replicate_stream.borrow_mut() =
-            Box::new(|follower| panic!("the call of {follower}"));
-        Rc::new(rpc)
-    });
-    server.bootstrap().await.unwrap()
-}
-
-/// The slots of a server that never serve: the data slots, and the ctl slot, which drops `held` as
-/// it stops.
-pub(super) fn pending_slots(
-    held: impl Send + 'static,
-) -> (SlotsHandle<TestData>, SlotHandle<TestCtl>) {
+/// The slots of a server that never serve: the data slots, and the ctl slot.
+pub(super) fn pending_slots() -> (SlotsHandle<TestData>, SlotHandle<TestCtl>) {
     let bridge = SlotBridge::<TestCtl, TestData>::new();
     let data = Slots::new("data", 1)
         .mailbox(|_: SlotContext| pending::<Result<TestData, BoxError>>())
         .bridge(&bridge)
         .serve();
     let ctl = Slot::new("ctl")
-        .mailbox(move |_: SlotContext| async move {
-            let _held = held;
-            pending::<Result<TestCtl, BoxError>>().await
-        })
+        .mailbox(|_: SlotContext| pending::<Result<TestCtl, BoxError>>())
         .bridge(&bridge)
         .serve();
     (data, ctl)
@@ -154,12 +133,12 @@ pub(super) fn seed_shard(
     entries: RangeInclusive<i64>,
     applied: i64,
 ) {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
         manifest.set_instance_id("cluster-a").await.unwrap();
         let key_sorting = Some(Encoder::Hierarchical);
         // The entries record notifications, as those of a term that has them
-        let mut db = open(&databases(&runtime, dir), namespace, 0, key_sorting).await;
+        let mut db = open(&databases(dir), namespace, 0, key_sorting).await;
         let wal = open_log(dir, namespace, *entries.start(), 1).await;
         for offset in 0..=entries.end().max(&applied).to_owned() {
             let entry = write_entry(offset, puts(vec![put(format!("key-{offset}"), "value")]));
@@ -181,13 +160,13 @@ pub(super) fn seed_shard(
 }
 
 /// What opens the databases of the server in `dir`, as the server does.
-pub(super) fn databases(runtime: &Runtime, dir: &DataDir) -> Factory {
+pub(super) fn databases(dir: &DataDir) -> Factory {
     let config = FactoryConfig {
         data_dir: dir.0.clone(),
         cache_size_mb: 1,
         ..FactoryConfig::default()
     };
-    Factory::new(FileFs, runtime.clone(), config)
+    Factory::new(FileFs, config)
 }
 
 /// Opens the log of the shard 0 of `namespace` of the server in `dir`, in the
@@ -212,7 +191,7 @@ pub(super) async fn open_log(
 /// Binds the server of `dir` to the instance of [`INSTANCE`], before it
 /// starts, without any shard.
 pub(super) fn bind_instance(dir: &DataDir) {
-    Runtime::block_on_compio(|_| async {
+    block_on_compio(async {
         let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
         manifest.set_instance_id("cluster-a").await.unwrap();
     })

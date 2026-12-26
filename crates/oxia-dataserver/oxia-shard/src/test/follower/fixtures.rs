@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use buffa::Message;
 use oxia_proto::replication::{Ack, Append, LogEntry, SnapshotChunk};
-use oxia_rt::JoinHandle;
+use oxia_rt::{JoinHandle, block_on_compio, spawn};
 use roble::{Access, Disk, ReadBuf};
 
 use std::rc::Rc;
@@ -26,7 +26,6 @@ use oxia_async::CancellationToken;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::SnapshotResponse;
-use oxia_rt::Runtime;
 use roble::Fs;
 
 use crate::error::ShardError;
@@ -64,25 +63,23 @@ pub(super) struct Env<F: Fs = DirFs> {
     pub(super) log_buffer: Buffer,
     /// The directory of the logs, on the disk: fanwal writes no other.
     pub(super) wal_dir: Rc<WalDir>,
-    pub(super) runtime: Runtime,
     pub(super) fs: F,
 }
 
 impl<F: Fs + 'static> Env<F> {
-    pub(super) fn new(fs: F, runtime: Runtime, base_dir: &Path) -> Self {
-        Self::with_log(fs, runtime, base_dir, Rc::new(WalDir::new("follower")))
+    pub(super) fn new(fs: F, base_dir: &Path) -> Self {
+        Self::with_log(fs, base_dir, Rc::new(WalDir::new("follower")))
     }
 
     /// As [`new`](Self::new), with the logs in `wal_dir`.
-    fn with_log(fs: F, runtime: Runtime, base_dir: &Path, wal_dir: Rc<WalDir>) -> Self {
-        let databases_in = |dir| databases(fs.clone(), runtime.clone(), base_dir.join(dir));
+    fn with_log(fs: F, base_dir: &Path, wal_dir: Rc<WalDir>) -> Self {
+        let databases_in = |dir| databases(fs.clone(), base_dir.join(dir));
         Env {
             databases: databases_in("data"),
             leader_databases: databases_in("leader"),
             wal: log_config_with(&wal_dir.0, 128 * 1024),
             log_buffer: log_buffer(),
             wal_dir,
-            runtime,
             fs,
         }
     }
@@ -99,13 +96,13 @@ impl<F: Fs + 'static> Env<F> {
 
     /// The shard, which no call opened yet.
     pub(super) fn shard(&self) -> Rc<Fc<F>> {
-        let config = config(&self.runtime, &self.databases, &self.wal, &self.log_buffer);
+        let config = config(&self.databases, &self.wal, &self.log_buffer);
         Director::new(config).get_or_create(SHARD).unwrap()
     }
 
     /// The files of the shard, for a test of a role that no shard runs.
     pub(super) async fn open_files(&self) -> Files<F, FakeReplicationRpc> {
-        let config = config(&self.runtime, &self.databases, &self.wal, &self.log_buffer);
+        let config = config(&self.databases, &self.wal, &self.log_buffer);
         let ctx = CancellationToken::new();
         let env = ShardEnv::new(ctx, NAMESPACE, SHARD, Rc::new(config), Rc::default());
         Files::open(Rc::new(env), None).await.unwrap()
@@ -186,7 +183,7 @@ impl<F: Fs + 'static> Env<F> {
     ) -> ReplicateStream {
         let (caller, requests, replies) = LocalClient::open(AHEAD);
         let fc = Rc::clone(fc);
-        let handler = self.runtime.spawn(async move {
+        let handler = spawn(async move {
             let ended = fc.append_entries(NAMESPACE, term, split, requests, replies);
             ended.await
         });
@@ -211,10 +208,9 @@ impl<F: Fs + 'static> Env<F> {
         let (caller, (requests, replies), sender) = self.send_snapshot(chunks);
         let handler = {
             let fc = Rc::clone(fc);
-            self.runtime
-                .spawn(async move { install(&fc, split, requests, replies).await })
+            spawn(async move { install(&fc, split, requests, replies).await })
         };
-        let result = handler.await;
+        let result = handler.await.unwrap();
         drop(sender);
         while let Some(message) = caller.next().await {
             let response = SnapshotResponse::decode_from_slice(&message).unwrap();
@@ -234,7 +230,7 @@ impl<F: Fs + 'static> Env<F> {
         let sender = {
             let caller = Rc::clone(&caller);
             let chunks = chunks.to_vec();
-            self.runtime.spawn(async move {
+            spawn(async move {
                 for chunk in chunks {
                     caller.send(chunk.encode_to_vec()).await;
                 }
@@ -349,26 +345,23 @@ impl ReplicateStream {
     }
 
     pub(super) async fn join(self) -> Result<(), ShardError> {
-        self.handler.await
+        self.handler.await.unwrap()
     }
 
     pub(super) async fn end(self) -> Result<(), ShardError> {
         self.caller.finish().await;
-        self.handler.await
+        self.handler.await.unwrap()
     }
 
     pub(super) async fn cancel(self) -> Result<(), ShardError> {
         drop(self.caller);
-        self.handler.await
+        self.handler.await.unwrap()
     }
 }
 
 /// Runs `test` on compio, with an environment on [`DirFs`].
 pub(super) fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
-    logged_test(move |runtime| {
-        let test = test.clone();
-        async move { test(Env::sim(runtime)).await }
-    });
+    logged_test(async move { test(Env::sim()).await });
 }
 
 pub(super) fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Env<FaultFs>) -> T) -> T {
@@ -395,10 +388,8 @@ pub(super) fn run_with_log<F: Fs + 'static, T>(
     test: impl AsyncFnOnce(Env<F>) -> T,
 ) -> T {
     oxia_db::tests::logged(|| {
-        Runtime::block_on_compio(async |runtime| {
-            test(Env::with_log(fs, runtime, base_dir, Rc::clone(wal_dir))).await
-        })
-        .unwrap()
+        block_on_compio(async { test(Env::with_log(fs, base_dir, Rc::clone(wal_dir))).await })
+            .unwrap()
     })
 }
 
@@ -532,19 +523,18 @@ pub(super) async fn assert_split_test_keys<F: Fs + 'static>(fc: &Fc<F>, expected
 }
 
 impl Env<DirFs> {
-    pub(super) fn sim(runtime: Runtime) -> Self {
-        Env::new(DirFs::default(), runtime, Path::new(""))
+    pub(super) fn sim() -> Self {
+        Env::new(DirFs::default(), Path::new(""))
     }
 
     pub(super) fn crash(&self, fc: Rc<Fc>) -> Crashed {
         self.fs.crash();
         std::mem::forget(fc);
         Crashed {
-            databases: databases(self.fs.clone(), self.runtime.clone(), "data"),
+            databases: databases(self.fs.clone(), "data"),
             wal: log_config_with(&self.wal_dir.0, 128 * 1024),
             log_buffer: log_buffer(),
             _wal_dir: Rc::clone(&self.wal_dir),
-            runtime: self.runtime.clone(),
         }
     }
 }
@@ -554,7 +544,6 @@ pub(super) struct Crashed {
     pub(super) wal: LogConfig,
     pub(super) log_buffer: Buffer,
     pub(super) _wal_dir: Rc<WalDir>,
-    pub(super) runtime: Runtime,
 }
 
 impl Crashed {
@@ -566,20 +555,18 @@ impl Crashed {
 
     /// The shard on what is on disk, which no call opened yet.
     pub(super) fn shard(&self) -> Rc<Fc> {
-        let config = config(&self.runtime, &self.databases, &self.wal, &self.log_buffer);
+        let config = config(&self.databases, &self.wal, &self.log_buffer);
         Director::new(config).get_or_create(SHARD).unwrap()
     }
 }
 
 /// The configuration of the director of the shard.
 fn config<F: Fs + 'static>(
-    runtime: &Runtime,
     databases: &Rc<Factory<F>>,
     wal: &LogConfig,
     log_buffer: &Buffer,
 ) -> DirectorConfig<F, FakeReplicationRpc> {
     DirectorConfig {
-        runtime: runtime.clone(),
         databases: Rc::clone(databases),
         log_config: wal.clone(),
         log_buffer: log_buffer.clone(),

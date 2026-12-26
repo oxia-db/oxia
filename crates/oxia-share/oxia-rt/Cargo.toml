@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-rt"
-description = "What Oxia adds to compio: the tasks of a thread, whose panics end it, and a timeout that a simulation replays"
+description = "What Oxia adds to compio: the tasks give way to one another, and a timeout that a simulation replays"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -24,8 +24,6 @@ publish.workspace = true
 
 [dependencies]
 thiserror.workspace = true
-# The context that the first panic of a task cancels
-tokio-util.workspace = true
 
 # compio, or under `--cfg compio_sim` the same release with compio-sim's hooks
 # (compio-dst, whose library is still `compio`). `polling` beside the default

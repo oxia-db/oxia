@@ -24,7 +24,7 @@ use std::time::Duration;
 use buffa::EnumValue;
 use oxia_db::tests::{CapturedLogs, get_value, poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
-use oxia_rt::{JoinHandle, Runtime, yield_now};
+use oxia_rt::{JoinHandle, expect_panics, spawn, yield_now};
 
 use super::*;
 use crate::leader::tests::{
@@ -44,7 +44,7 @@ fn a_later_term_ends_an_election_that_waits_for_its_followers() {
 
         let fenced = new_term(&lc, 3).await.unwrap();
         assert_eq!(fenced.head_entry_id.term, 2, "the no-op of the election");
-        let err = electing.await.unwrap_err();
+        let err = electing.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::Cancelled), "{err}");
         assert_eq!(err.to_string(), "context canceled");
         assert_eq!((lc.role().await, lc.term().await), (Role::Fenced, 3));
@@ -64,7 +64,7 @@ fn a_later_term_ends_the_wait_for_a_new_follower() {
         let leadership = become_leader_request(2, 3, &[("f1", 1, 0)]);
         become_leader_with(&lc, &leadership).await.unwrap();
         env.rpc.block_truncate.set(true);
-        let adding = env.runtime.spawn({
+        let adding = spawn({
             let lc = Rc::clone(&lc);
             async move { add_follower(&lc, 2, "f2", (0, 5), None).await }
         });
@@ -78,7 +78,7 @@ fn a_later_term_ends_the_wait_for_a_new_follower() {
         lc.close_session(session).await.unwrap();
 
         new_term(&lc, 3).await.unwrap();
-        let err = adding.await.unwrap_err();
+        let err = adding.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::Cancelled), "{err}");
         lc.close().await.unwrap();
     });
@@ -92,19 +92,18 @@ fn a_term_that_is_not_later_waits_for_the_change() {
         let electing = elect(&env, &lc).await;
         let [same, earlier] = [2, 1].map(|term| {
             let lc = Rc::clone(&lc);
-            env.runtime
-                .spawn(async move { new_term(&lc, term).await.unwrap_err() })
+            spawn(async move { new_term(&lc, term).await.unwrap_err() })
         });
         oxia_rt::sleep(Duration::from_millis(50)).await;
 
         commit(&env);
-        electing.await.unwrap();
-        let (same, role) = (same.await, Role::Leader);
+        electing.await.unwrap().unwrap();
+        let (same, role) = (same.await.unwrap(), Role::Leader);
         assert!(
             matches!(same, ShardError::InvalidStatus { role: r } if r == role),
             "{same}"
         );
-        let earlier = earlier.await;
+        let earlier = earlier.await.unwrap();
         assert!(
             matches!(
                 earlier,
@@ -139,7 +138,7 @@ fn a_later_term_goes_ahead_of_the_calls_that_wait() {
         assert!(poll_now(third.as_mut()).is_pending());
 
         assert_eq!(new_term(&lc, 4).await.unwrap().head_entry_id.term, 2);
-        let err = electing.await.unwrap_err();
+        let err = electing.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::Cancelled), "{err}");
         for (term, refused) in [
             (2, installing.await),
@@ -176,7 +175,7 @@ fn a_later_term_ends_the_calls_without_a_term_that_it_overtakes() {
             pin!(lc.install_snapshot(NAMESPACE, INVALID_TERM, None, requests, replies));
         assert!(poll_now(installing.as_mut()).is_pending());
         new_term(&lc, 3).await.unwrap();
-        electing.await.unwrap_err();
+        electing.await.unwrap().unwrap_err();
         for ended in [streaming.await, installing.await] {
             let err = ended.unwrap_err();
             assert!(matches!(err, ShardError::StreamEnded), "{err}");
@@ -204,7 +203,7 @@ fn a_call_that_would_be_refused_ends_nothing() {
         oxia_rt::sleep(Duration::from_millis(50)).await;
 
         commit(&env);
-        electing.await.unwrap();
+        electing.await.unwrap().unwrap();
         let err = fencing.await.unwrap_err();
         assert!(
             matches!(err, ShardError::UnsupportedFeatures { term: 3, .. }),
@@ -233,7 +232,7 @@ fn a_deletion_ends_a_change_that_waits_for_another_server() {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
         lc.delete(NAMESPACE, 2).await.unwrap();
-        let err = electing.await.unwrap_err();
+        let err = electing.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::Cancelled), "{err}");
         let err = lc.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
@@ -251,7 +250,7 @@ fn the_calls_that_wait_start_in_their_order() {
         let calls: Vec<_> = (0..5)
             .map(|call| {
                 let (lc, ended) = (Rc::clone(&lc), Rc::clone(&ended));
-                env.runtime.spawn(async move {
+                spawn(async move {
                     let role = match call {
                         1 => {
                             freeze(&lc, 2, true).await.unwrap();
@@ -272,9 +271,9 @@ fn the_calls_that_wait_start_in_their_order() {
         assert!(ended.borrow().is_empty(), "{ended:?}");
 
         commit(&env);
-        electing.await.unwrap();
+        electing.await.unwrap().unwrap();
         for call in calls {
-            call.await;
+            call.await.unwrap();
         }
         let expected = [
             (0, Some(Role::Leader)),
@@ -374,11 +373,11 @@ fn the_status_does_not_wait_for_a_change() {
         };
         assert_eq!(status(&lc), before);
         commit(&env);
-        electing.await.unwrap();
+        electing.await.unwrap().unwrap();
 
         // The next follower never truncates its log
         env.rpc.block_truncate.set(true);
-        let adding = env.runtime.spawn({
+        let adding = spawn({
             let lc = Rc::clone(&lc);
             async move { add_observer(&lc, 2, "f2", (0, 5), None).await }
         });
@@ -395,7 +394,7 @@ fn the_status_does_not_wait_for_a_change() {
         assert!(leading.stats.is_some());
 
         lc.close().await.unwrap();
-        adding.await.unwrap_err();
+        adding.await.unwrap().unwrap_err();
         let closed = poll_now(lc.get_status());
         assert!(matches!(closed, Poll::Ready(Err(ShardError::Closed))));
     });
@@ -414,7 +413,7 @@ fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
             key_sorting: Some(Encoder::Natural),
             ..NewTermConfig::default()
         };
-        let fencing = env.runtime.spawn({
+        let fencing = spawn({
             let lc = Rc::clone(&lc);
             async move { lc.new_term(NAMESPACE, 2, Some(config)).await }
         });
@@ -426,7 +425,7 @@ fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
 
         drop(reading);
         // The disk of these tests renames no directory
-        let err = fencing.await.unwrap_err();
+        let err = fencing.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
         lc.close().await.unwrap();
     });
@@ -553,7 +552,7 @@ fn a_shard_closes_while_its_files_open() {
                 std::fs::write(shards.join(format!("shard-{SHARD}")), b"").unwrap();
             }
             let lc = env.shard();
-            let opening = env.runtime.spawn({
+            let opening = spawn({
                 let lc = Rc::clone(&lc);
                 async move { lc.open(NAMESPACE, None).await }
             });
@@ -561,7 +560,7 @@ fn a_shard_closes_while_its_files_open() {
                 yield_now().await;
             }
             lc.close().await.unwrap();
-            match opening.await {
+            match opening.await.unwrap() {
                 Err(ShardError::Closed) => refused += 1,
                 opened => assert_eq!(opened.is_err(), fails, "{opened:?}"),
             }
@@ -590,12 +589,11 @@ fn a_shard_closes_with_its_last_handle() {
 }
 
 /// A change that panics, which ends the run of its slot, doesn't hold up the close of the shard:
-/// the server waits for it. The shard has a runtime of its own here, as the test would end with
-/// that of [`simulate`].
+/// the server waits for it.
 #[test]
 fn a_change_that_panics_does_not_hold_up_the_close() {
-    simulate(async |mut env| {
-        env.runtime = Runtime::compio();
+    simulate(async |env| {
+        expect_panics();
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
         new_term(&lc, 2).await.unwrap();
@@ -622,8 +620,8 @@ fn a_shard_whose_replica_panicked_fails_to_close() {
             panic!("the client that waits for the answer");
         }
     }
-    simulate(async |mut env| {
-        env.runtime = Runtime::compio();
+    simulate(async |env| {
+        expect_panics();
         let lc = env.leader(1).await;
         let mut written = pin!(lc.write(puts(vec![put("a", "a")])).await.unwrap());
         let waker = Waker::from(Arc::new(Panics));
@@ -711,7 +709,7 @@ async fn uncommitted(env: &Env) -> Rc<Lc> {
 /// acknowledgements of `f1`.
 async fn elect(env: &Env, lc: &Rc<Lc>) -> JoinHandle<Result<(), ShardError>> {
     env.rpc.manual_acks.set(true);
-    let electing = env.runtime.spawn({
+    let electing = spawn({
         let lc = Rc::clone(lc);
         let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
         async move { become_leader_with(&lc, &leadership).await }

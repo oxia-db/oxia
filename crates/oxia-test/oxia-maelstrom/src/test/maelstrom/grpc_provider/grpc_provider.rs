@@ -169,13 +169,7 @@ fn test_maelstrom_grpc_provider_handle_oxia_request_replies_error_on_unknown_typ
 #[test]
 fn test_maelstrom_grpc_provider_handle_oxia_request_fails_on_an_unreachable_server() {
     run(|env| async move {
-        let provider = GrpcProvider::new(
-            &env.runtime,
-            Arc::clone(&env.output_arc),
-            "%zz",
-            "%zz",
-            "maelstrom",
-        );
+        let provider = GrpcProvider::new(Arc::clone(&env.output_arc), "%zz", "%zz", "maelstrom");
         let proto = OxiaProto::NewTermRequest(NewTermRequest::default());
 
         provider

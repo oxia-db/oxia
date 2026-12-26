@@ -280,7 +280,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
         is_install: bool,
         work: impl Future<Output = Event<F, R>> + 'static,
     ) {
-        let tasks = Tasks::new(ctx, self.config.runtime.clone());
+        let tasks = Tasks::new(ctx);
         let (resolver, event) = promise();
         tasks.spawn(async move { resolver.resolve(work.await) });
         self.under_way = Some(UnderWay {

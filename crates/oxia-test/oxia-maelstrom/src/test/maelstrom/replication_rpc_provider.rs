@@ -14,7 +14,7 @@
 
 use std::future::Future;
 
-use oxia_rt::Runtime;
+use oxia_rt::{block_on_compio, spawn};
 use serde_json::{Value, json};
 
 use super::*;
@@ -117,13 +117,7 @@ fn test_maelstrom_replication_rpc_provider_truncate_forwards_to_follower() {
             ));
         };
 
-        let response = answered(
-            &env.runtime,
-            env.buffer.clone(),
-            rpc.truncate("n3", &request),
-            answer,
-        )
-        .await;
+        let response = answered(env.buffer.clone(), rpc.truncate("n3", &request), answer).await;
 
         assert_eq!(response.unwrap().head_entry_id.offset, 9);
         assert!(env.provider.lock_requests().is_empty());
@@ -142,7 +136,6 @@ fn test_maelstrom_replication_rpc_provider_truncate_returns_follower_error() {
         };
 
         let response = answered(
-            &env.runtime,
             env.buffer.clone(),
             rpc.truncate("n3", &pb::TruncateRequest::default()),
             answer,
@@ -169,7 +162,6 @@ fn test_maelstrom_replication_rpc_provider_truncate_fails_on_an_unexpected_answe
         };
 
         let response = answered(
-            &env.runtime,
             env.buffer.clone(),
             rpc.truncate("n3", &pb::TruncateRequest::default()),
             answer,
@@ -273,7 +265,6 @@ fn test_maelstrom_replicate_client_send_fails_on_closed_stdout() {
 }
 
 struct Env<W: io::Write> {
-    runtime: Runtime,
     buffer: Buffer,
     provider: Arc<ReplicationRpcProvider<W>>,
 }
@@ -304,32 +295,26 @@ fn run_env<W: io::Write + Send + 'static, F: Future<Output = ()>>(
     buffer: Buffer,
     test: impl FnOnce(Rc<Env<W>>) -> F,
 ) {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let provider = ReplicationRpcProvider::new(Arc::new(Output::new("n2", writer)));
-        test(Rc::new(Env {
-            runtime,
-            buffer,
-            provider,
-        }))
-        .await;
+        test(Rc::new(Env { buffer, provider })).await;
     })
     .expect("compio starts");
 }
 
 /// Runs `answer` once `buffer` has a line, beside `call`.
 async fn answered<A>(
-    runtime: &Runtime,
     buffer: Buffer,
     call: impl Future<Output = A>,
     answer: impl FnOnce(String) + 'static,
 ) -> A {
-    let answering = runtime.spawn(async move {
+    let answering = spawn(async move {
         while buffer.lines().is_empty() {
             oxia_rt::sleep(Duration::from_millis(1)).await;
         }
         answer(buffer.lines().remove(0));
     });
     let response = call.await;
-    answering.await;
+    answering.await.unwrap();
     response
 }

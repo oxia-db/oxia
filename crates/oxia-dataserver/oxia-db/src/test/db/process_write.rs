@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use oxia_rt::block_on_compio;
 
 /// A write whose commit fails leaves the database as it was: its commit
 /// offset, its checksum and the version id of the next put, which the write
@@ -22,11 +23,11 @@ use super::*;
 /// keeps one.
 #[test]
 fn test_db_process_write_fails_when_write_fails() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let request = puts(vec![put("a", "v")]);
         let checksum = Feature::FEATURE_DB_CHECKSUM;
         // The checksum once the write is applied, with nothing failing
-        let stores = Stores::new(runtime.clone(), false);
+        let stores = Stores::new(false);
         let mut db = stores.open(Encoder::Natural).await;
         enable_features(&mut db, &[checksum], 0).await.unwrap();
         write(&mut db, &request, 1).await.unwrap();
@@ -35,7 +36,7 @@ fn test_db_process_write_fails_when_write_fails() {
 
         let mut failures = 0;
         for n in 1.. {
-            let stores = Stores::new(runtime.clone(), true);
+            let stores = Stores::new(true);
             let mut db = stores.open(Encoder::Natural).await;
             enable_features(&mut db, &[checksum], 0).await.unwrap();
             let before = db.checksum();
@@ -74,7 +75,7 @@ fn test_db_process_write_fails_when_write_fails() {
 /// of a store that keeps one.
 #[test]
 fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         // A sequential put without a partition key is rejected
         let no_partition = PutRequest {
             partition_key: None,
@@ -83,7 +84,7 @@ fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
         let request = puts(vec![no_partition]);
         let mut failures = 0;
         for n in 1.. {
-            let stores = Stores::new(runtime.clone(), true);
+            let stores = Stores::new(true);
             let mut db = stores.open(Encoder::Natural).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
@@ -244,7 +245,7 @@ fn test_db_process_write_reuses_response() {
 /// tests.
 #[test]
 fn test_db_process_write_failure_clears_response() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let earlier = puts(vec![put("a", "v"), put("b", "v")]);
         let cases = [
             (
@@ -264,7 +265,7 @@ fn test_db_process_write_failure_clears_response() {
             ("failed", puts(vec![put("c", "v"), put("x", "v")]), 0),
         ];
         for (name, request, applied) in cases {
-            let stores = Stores::new(runtime.clone(), false);
+            let stores = Stores::new(false);
             let mut db = stores.open(Encoder::Natural).await;
             put_raw(&db, b"x", &[0x08, 0x01]).await;
             let mut response = WriteResponse::default();

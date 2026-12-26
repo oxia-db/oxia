@@ -15,11 +15,9 @@
 //! A data server that runs, and how it closes.
 
 use std::fmt;
-use std::time::Duration;
 
 use grpc_compio::server::{SlotHandle, SlotsHandle};
 use oxia_metrics::PrometheusMetrics;
-use oxia_rt::FirstPanic;
 use oxia_shard::rpc::ReplicationRpc;
 use oxia_shard::{Director, ShardDirector};
 use roble::Fs;
@@ -35,7 +33,8 @@ pub struct RunningServer<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> {
     pub(super) public_port: u16,
     pub(super) internal_port: u16,
     /// Dropped, they close by themselves.
-    pub(super) slots: ServerSlots<Director<F, R>>,
+    pub(super) data: SlotsHandle<DataSlot<Director<F, R>>>,
+    pub(super) ctl: SlotHandle<CtlSlot<Director<F, R>>>,
     pub(super) metrics: Option<PrometheusMetrics>,
 }
 
@@ -53,7 +52,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataServer for Runnin
     }
 
     async fn close(self) -> Result<(), DataServerError> {
-        let closed = self.slots.close().await;
+        let closed = close_slots(self.data, self.ctl).await;
         if let Err(error) = &closed {
             tracing::error!(%error, "The data server stopped");
         }
@@ -75,42 +74,19 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> fmt::Debug for Runnin
     }
 }
 
-/// The slots of a server: the data slots, and the ctl slot.
-pub(super) struct ServerSlots<D: ShardDirector + 'static> {
-    pub(super) data: SlotsHandle<DataSlot<D>>,
-    pub(super) ctl: SlotHandle<CtlSlot<D>>,
-    /// The first panic of a task of a data slot. The slot itself goes on, with a shard that may be
-    /// half-updated.
-    pub(super) panicked: FirstPanic,
-}
-
-impl<D: ShardDirector + 'static> ServerSlots<D> {
-    /// Closes the slots, as Go's `Close`, and waits until they have ended. Each data slot closes
-    /// its assignments and its shards, then the ports give the calls left a moment to end. If a
-    /// slot failed, or a task of one panicked, they stop at once instead.
-    ///
-    /// # Errors
-    ///
-    /// Why a slot failed, before the close or in the middle of it.
-    pub(super) async fn close(self) -> Result<(), DataServerError> {
-        // First, as only its end says whether it failed, and the first shutdown of the data slots
-        // is the one that counts. It has little to end, and they refuse every change without it
-        self.ctl.shutdown();
-        let ctl = self.ctl.await;
-        if ctl.is_err() || self.panicked.get().is_some() {
-            self.data.shutdown_with_grace(Duration::ZERO);
-        } else {
-            // Data slots that failed have stopped at once already
-            self.data.shutdown();
-        }
-        let data = self.data.await;
-        // It says more than the slot that stopped for it
-        if let Some(panic) = self.panicked.get() {
-            return Err(DataServerError::Panicked {
-                slot: panic.thread.clone(),
-                message: panic.message.clone(),
-            });
-        }
-        Ok(data.and(ctl)?)
-    }
+/// Closes the slots, as Go's `Close`, and waits until they have ended. Each data slot closes its
+/// assignments and its shards, then the ports give the calls left a moment to end. The ctl slot
+/// refuses every change meanwhile.
+///
+/// # Errors
+///
+/// Why a slot failed, before the close or in the middle of it.
+pub(super) async fn close_slots<D: ShardDirector + 'static>(
+    data: SlotsHandle<DataSlot<D>>,
+    ctl: SlotHandle<CtlSlot<D>>,
+) -> Result<(), DataServerError> {
+    data.shutdown();
+    ctl.shutdown();
+    let (data, ctl) = (data.await, ctl.await);
+    Ok(data.and(ctl)?)
 }

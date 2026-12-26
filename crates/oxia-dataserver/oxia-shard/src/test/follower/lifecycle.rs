@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::log::tests::entry_at;
+use oxia_rt::spawn;
 use std::path::Path;
 use std::time::Duration;
 
@@ -304,7 +305,7 @@ fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock()
             let generation = env.databases.generation(NAMESPACE, SHARD);
             let passing = {
                 let fc = Rc::clone(&fc);
-                env.runtime.spawn(async move {
+                spawn(async move {
                     let used = async |_: &Path| released.await.unwrap();
                     fc.with_database(generation, used).await.unwrap();
                 })
@@ -312,14 +313,13 @@ fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock()
             oxia_rt::sleep(Duration::from_millis(1)).await;
             let converting = {
                 let fc = Rc::clone(&fc);
-                env.runtime
-                    .spawn(async move { new_term_with(&fc, 1, &natural()).await })
+                spawn(async move { new_term_with(&fc, 1, &natural()).await })
             };
             oxia_rt::sleep(Duration::from_millis(1)).await;
             let result = {
                 let fc = Rc::clone(&fc);
                 let (_caller, requests, replies) = LocalClient::open(AHEAD);
-                env.runtime.spawn(async move {
+                spawn(async move {
                     match call {
                         0 => {
                             fc.append_entries(NAMESPACE, 1, None, requests, replies)
@@ -334,13 +334,13 @@ fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock()
             oxia_rt::sleep(Duration::from_millis(1)).await;
             let close = {
                 let fc = Rc::clone(&fc);
-                env.runtime.spawn(async move { fc.close().await })
+                spawn(async move { fc.close().await })
             };
-            assert!(matches!(result.await, Err(ShardError::Closed)));
+            assert!(matches!(result.await.unwrap(), Err(ShardError::Closed)));
             release.send(()).unwrap();
-            passing.await;
-            converting.await.unwrap();
-            close.await.unwrap();
+            passing.await.unwrap();
+            converting.await.unwrap().unwrap();
+            close.await.unwrap().unwrap();
         });
     }
 }

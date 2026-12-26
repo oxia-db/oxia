@@ -26,7 +26,7 @@ use oxia_db::{Database, DatabaseReader, Db, Factory, INVALID_OFFSET, TermConfig}
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{NotificationBatch, NotificationsRequestView};
 use oxia_proto::replication::{Feature, LogEntry};
-use oxia_rt::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, block_on_compio, spawn};
 use roble::Fs;
 use roble::sim::SimFs;
 
@@ -53,7 +53,6 @@ pub(crate) struct Env {
     pub(in crate::leader) log_buffer: Buffer,
     /// The directory of the logs, which the copies of the environment share.
     pub(crate) wal_dir: Rc<TempDir>,
-    pub(crate) runtime: Runtime,
     pub(crate) rpc: Rc<FakeReplicationRpc>,
     pub(in crate::leader) checksum_interval: Option<Duration>,
 }
@@ -61,7 +60,6 @@ pub(crate) struct Env {
 impl Env {
     pub(crate) fn config(&self) -> DirectorConfig<SimFs, FakeReplicationRpc> {
         DirectorConfig {
-            runtime: self.runtime.clone(),
             databases: Rc::clone(&self.databases),
             log_config: self.wal.clone(),
             log_buffer: self.log_buffer.clone(),
@@ -243,22 +241,20 @@ impl Env {
 
 pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
     oxia_db::tests::logged(|| {
-        Runtime::block_on_compio(async move |runtime| test(Env::new(runtime)).await)
-            .expect("compio starts")
+        block_on_compio(async move { test(Env::new()).await }).expect("compio starts")
     })
 }
 
 impl Env {
-    fn new(runtime: Runtime) -> Self {
+    fn new() -> Self {
         let fs = SimFs::new();
         let wal_dir = Rc::new(TempDir::new("leader"));
         Env {
-            databases: databases(fs.clone(), runtime.clone(), "data"),
+            databases: databases(fs.clone(), "data"),
             fs,
             wal: log_config(&wal_dir.0),
             log_buffer: log_buffer(),
             wal_dir,
-            runtime,
             rpc: Rc::default(),
             checksum_interval: None,
         }
@@ -361,7 +357,7 @@ impl Env {
     ) -> (Subscription, Rc<RefCell<Vec<NotificationBatch>>>) {
         let batches = Rc::new(RefCell::new(Vec::new()));
         let ended = Rc::new(RefCell::new(None));
-        let task = self.runtime.spawn({
+        let task = spawn({
             let (lc, batches, ended) = (Rc::clone(lc), Rc::clone(&batches), Rc::clone(&ended));
             async move {
                 let request = NotificationsRequestView {
@@ -410,12 +406,11 @@ impl Env {
 
     pub(crate) fn cold(&self) -> Env {
         Env {
-            databases: databases(self.fs.clone(), self.runtime.clone(), "data"),
+            databases: databases(self.fs.clone(), "data"),
             fs: self.fs.clone(),
             wal: log_config(&self.wal_dir.0),
             log_buffer: self.log_buffer.clone(),
             wal_dir: Rc::clone(&self.wal_dir),
-            runtime: self.runtime.clone(),
             rpc: Rc::clone(&self.rpc),
             checksum_interval: self.checksum_interval,
         }

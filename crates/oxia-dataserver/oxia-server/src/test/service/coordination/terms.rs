@@ -102,7 +102,7 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
     fake.manual_acks.set(true);
     let rpc = {
         let fake = Rc::clone(&fake);
-        move |_| fake
+        move || fake
     };
     simulate_with(rpc, async |env| {
         let log = open(&env.wal_dir.0, 1, INVALID_OFFSET).await.unwrap();

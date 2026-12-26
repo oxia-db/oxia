@@ -222,7 +222,7 @@ fn test_filter_db_for_split_secondary_index_keys_with_separator() {
 /// partition key, is placed by the hash of its key.
 #[test]
 fn test_filter_db_for_split_partitioned_record_internal_keys() {
-    logged_test(|runtime| async move {
+    logged_test(async move {
         let (left, right) = split_ranges();
         let partition_key = key_in_range("pk-{}", &left);
         let session_id = 5;
@@ -240,7 +240,7 @@ fn test_filter_db_for_split_partitioned_record_internal_keys() {
             (&left, true, &hashing_left),
             (&right, false, &hashing_right),
         ] {
-            let stores = Stores::new(runtime.clone(), false);
+            let stores = Stores::new(false);
             let db = stores.open(Encoder::Hierarchical).await;
             for key in &records {
                 let entry = StorageEntry {
@@ -283,12 +283,12 @@ fn test_filter_db_for_split_partitioned_record_internal_keys() {
 
 #[test]
 fn test_filter_db_for_split_dangling_internal_keys() {
-    logged_test(|runtime| async move {
+    logged_test(async move {
         let (left, right) = split_ranges();
         let idx_key = index_entry_key("myidx", b"sec", "missing");
         let shadow = shadow_key(1, "missing");
         for hash_range in [&left, &right] {
-            let stores = Stores::new(runtime.clone(), false);
+            let stores = Stores::new(false);
             let db = stores.open(Encoder::Hierarchical).await;
             put_raw(&db, &idx_key, b"").await;
             put_raw(&db, &shadow, b"").await;
@@ -470,10 +470,10 @@ fn test_filter_db_for_split_chunked_commits() {
 /// changes, as they fit in one chunk.
 #[test]
 fn test_filter_db_for_split_read_failure() {
-    logged_test(|runtime| async move {
+    logged_test(async move {
         let mut failures = 0;
         for n in 1..=30 {
-            let stores = Stores::new(runtime.clone(), false);
+            let stores = Stores::new(false);
             let (left, right) = split_ranges();
             let other_key = key_in_range("other-{}", &right);
             let db = stores.open(Encoder::Hierarchical).await;
@@ -554,10 +554,10 @@ fn test_filter_db_for_split_fails_on_corrupted_notification_batch() {
 /// they fit in one chunk.
 #[test]
 fn test_filter_db_for_split_fails_when_storage_fails() {
-    logged_test(|runtime| async move {
+    logged_test(async move {
         let mut failures = 0;
         for n in 1..=20 {
-            let stores = Stores::new(runtime.clone(), true);
+            let stores = Stores::new(true);
             let (left, right) = split_ranges();
             let other_key = key_in_range("other-{}", &right);
             let db = stores.open(Encoder::Hierarchical).await;
@@ -582,10 +582,10 @@ fn test_filter_db_for_split_fails_when_storage_fails() {
 /// A chunk that fails to commit fails the filter.
 #[test]
 fn test_filter_db_for_split_fails_when_chunk_fails_to_be_committed() {
-    logged_test(|runtime| async move {
+    logged_test(async move {
         let mut failures = 0;
         for n in 1..=20 {
-            let stores = Stores::new(runtime.clone(), true);
+            let stores = Stores::new(true);
             let (left, right) = split_ranges();
             let db = stores.open(Encoder::Hierarchical).await;
             for i in 0..3 {
@@ -632,10 +632,10 @@ fn test_filter_db_for_split_logs() {
 
 #[test]
 fn test_db_set_split_filter_fails_when_write_fails() {
-    logged_test(|runtime| async move {
+    logged_test(async move {
         let mut failures = 0;
         for n in 1..=10 {
-            let stores = Stores::new(runtime.clone(), true);
+            let stores = Stores::new(true);
             let mut db = stores.open(Encoder::Hierarchical).await;
             let filter = SplitFilter {
                 max_hash: u32::MAX / 2,

@@ -25,7 +25,6 @@ use oxia_metrics::{KeyValue, Unit, new_sync_gauge};
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::Append;
 use oxia_proto::replication::LogEntry;
-use oxia_rt::Runtime;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -320,13 +319,13 @@ pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
 /// starts after them.
 pub(super) fn simulate_after(writes: &[WriteRequest], test: impl AsyncFn(Env) + Sync) {
     let test = &test;
-    oxia_db::tests::logged_test(|runtime| with_env(runtime, writes, test));
+    oxia_db::tests::logged_test(with_env(writes, test));
 }
 
-async fn with_env(runtime: Runtime, writes: &[WriteRequest], test: &impl AsyncFn(Env)) {
+async fn with_env(writes: &[WriteRequest], test: &impl AsyncFn(Env)) {
     let fs = SimFs::new();
     if !writes.is_empty() {
-        let databases = databases(fs.clone(), runtime.clone(), "data");
+        let databases = databases(fs.clone(), "data");
         let key_sorting = Some(Encoder::Hierarchical);
         let mut db = databases.open(NAMESPACE, SHARD, key_sorting).await.unwrap();
         for (offset, request) in (0..).zip(writes) {
@@ -340,7 +339,7 @@ async fn with_env(runtime: Runtime, writes: &[WriteRequest], test: &impl AsyncFn
     provider.manual_acks.set(true);
     *provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
     let rpc = Rc::clone(&provider);
-    let opened = open_files(runtime, fs.clone(), log_config, rpc, SHARD).await;
+    let opened = open_files(fs.clone(), log_config, rpc, SHARD).await;
     let Files { log, replica } = opened;
     let (log, replica) = (Rc::new(RefCell::new(log)), Rc::new(replica));
     test(Env {

@@ -19,7 +19,7 @@ use std::future::Future;
 use std::process::{Command, Output, Stdio};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use tracing::subscriber::DefaultGuard;
 
 use crate::tests::Logs;
@@ -93,12 +93,8 @@ pub fn logged<T>(run: impl FnOnce() -> T) -> T {
 
 /// Runs the async test `body` on compio, with its logs written to nowhere as
 /// in [`logged`].
-pub fn logged_test<F, Fut>(body: F)
-where
-    F: FnOnce(Runtime) -> Fut,
-    Fut: Future<Output = ()>,
-{
-    logged(|| Runtime::block_on_compio(body).expect("compio starts"));
+pub fn logged_test(body: impl Future<Output = ()>) {
+    logged(|| block_on_compio(body).expect("compio starts"));
 }
 
 /// Writes the logs of this thread to nowhere, at the trace level, while the

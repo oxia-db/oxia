@@ -18,6 +18,8 @@
 
 use std::process::{Command, Output};
 
+use oxia_rt::block_on_compio;
+
 fn oxia_rs(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_oxia-rs"))
         .args(args)
@@ -523,7 +525,7 @@ fn call(port: u16, method: &str, message: &'static [u8]) {
         HeaderName::from_static("instance-id"),
         HeaderValue::from_static("a"),
     );
-    oxia_rt::Runtime::block_on_compio(|_| async {
+    block_on_compio(async {
         let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), None).unwrap();
         let client = Client::new(endpoint.connect_lazy());
         let headers = HeaderMap::from_iter([instance]);

@@ -24,7 +24,6 @@ use std::sync::Arc;
 use std::thread;
 
 use oxia_ctl::manifest::Manifest;
-use oxia_rt::{FirstPanic, Runtime};
 use oxia_server::config::Config;
 use oxia_server::{CancellationToken, DataServer, RunningServer, Server};
 use roble::FileFs;
@@ -62,7 +61,7 @@ pub const INSTANCE_ID: &str = "maelstrom";
 ///
 /// If the input ends before `init`, if a message is malformed or can't be
 /// taken, as an answer to no call, if the data server can't start or fails,
-/// if a task of the node panics, or if the coordinator's process can't start or fails.
+/// or if the coordinator's process can't start or fails.
 pub async fn run<W: Write + Send + 'static>(
     input: impl BufRead + Send + 'static,
     writer: W,
@@ -102,20 +101,11 @@ pub async fn run<W: Write + Send + 'static>(
     let (sender, mut received) = mpsc::unbounded_channel();
     thread::spawn(move || lines.into_iter().try_for_each(|line| sender.send(line)));
     let ctx = CancellationToken::new();
-    // A task that panics ends the node, with an error
-    let panicked = FirstPanic::default();
-    let runtime = Runtime::new(ctx.clone(), Arc::clone(&panicked));
     let server = start_data_server(ctx.clone(), &dir, &replication).await?;
     let internal = format!("127.0.0.1:{}", server.internal_port());
     let public = format!("127.0.0.1:{}", server.public_port());
-    let grpc_provider = GrpcProvider::new(
-        &runtime,
-        Arc::clone(&output),
-        &internal,
-        &public,
-        INSTANCE_ID,
-    );
-    let dispatcher = Dispatcher::new(&runtime, output, grpc_provider, replication);
+    let grpc_provider = GrpcProvider::new(Arc::clone(&output), &internal, &public, INSTANCE_ID);
+    let dispatcher = Dispatcher::new(output, grpc_provider, replication);
     let dispatching = async {
         while let Some(line) = received.recv().await {
             let (msg_type, msg, proto) = parse_request(&line?)?;
@@ -127,9 +117,6 @@ pub async fn run<W: Write + Send + 'static>(
     let served = ctx.run_until_cancelled(dispatching).await;
     let served = served.unwrap_or(Ok(()));
     let closed = server.close().await;
-    if let Some(panic) = panicked.get() {
-        return Err(NodeError::Panicked(panic.message.clone()));
-    }
     served.and(closed.map_err(NodeError::Close))
 }
 

@@ -82,7 +82,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     ) -> Self {
         let (calls, to_take) = mpsc::unbounded_channel();
         let published = Rc::default();
-        let tasks = Tasks::new(ctx.clone(), config.runtime.clone());
+        let tasks = Tasks::new(ctx.clone());
         let actor = Actor::new(ctx, id, config, metrics, Rc::clone(&published), to_take);
         let (resolver, closed) = promise();
         tasks.spawn(async move { resolver.resolve(actor.run().await) });

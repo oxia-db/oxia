@@ -16,7 +16,6 @@ use std::collections::HashMap;
 use std::time::SystemTime;
 
 use jsonwebtoken::DecodingKey;
-use oxia_rt::Runtime;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -138,18 +137,14 @@ impl OidcProvider {
     /// The provider of the parameters `json_param`, as Go's
     /// `NewOIDCProvider`. It fetches the discovery document of each issuer
     /// that has no static key file with `client`, and its keys when the first
-    /// token needs them, in a task of `runtime`.
+    /// token needs them, in a task of the thread.
     ///
     /// # Errors
     ///
     /// Parameters that aren't JSON, or that [`OidcOptions::validate`]
     /// refuses; a file of static keys that can't be loaded, or an issuer whose
     /// discovery document can't be fetched.
-    pub async fn try_new(
-        runtime: &Runtime,
-        client: &HttpClient,
-        json_param: &str,
-    ) -> Result<OidcProvider, OidcError> {
+    pub async fn try_new(client: &HttpClient, json_param: &str) -> Result<OidcProvider, OidcError> {
         let options: OidcOptions = serde_json::from_str(json_param)?;
         options.validate()?;
         let mut issuers = HashMap::new();
@@ -167,8 +162,8 @@ impl OidcProvider {
                         issuer: url.clone(),
                         reason,
                     })?;
-                    let (runtime, client) = (runtime.clone(), client.clone());
-                    IssuerKeys::Remote(RemoteKeySet::new(runtime, client, metadata, &audiences))
+                    let client = client.clone();
+                    IssuerKeys::Remote(RemoteKeySet::new(client, metadata, &audiences))
                 }
             };
             let user_name_claim = match config.user_name_claim.is_empty() {

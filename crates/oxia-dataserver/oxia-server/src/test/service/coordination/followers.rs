@@ -123,7 +123,7 @@ fn test_internal_add_follower_to_the_leader() {
     let fake = Rc::new(FakeReplicationRpc::default());
     let rpc = {
         let fake = Rc::clone(&fake);
-        move |_| fake
+        move || fake
     };
     simulate_with(rpc, async |env| {
         let shard = env.shard(1);

@@ -23,7 +23,7 @@ use crate::rpc::LocalClient;
 use oxia_db::Database;
 use oxia_db::tests::{CapturedLogs, logged_test, poll_now};
 use oxia_proto::replication::Append;
-use oxia_rt::{Runtime, yield_now};
+use oxia_rt::{spawn, yield_now};
 use roble::sim::SimFs;
 
 use super::*;
@@ -80,7 +80,7 @@ fn test_upstream_close_ends_the_acks_that_wait_for_room() {
         let upstream = env.upstream().await;
         let sending = {
             let caller = Rc::clone(&env.caller);
-            env.runtime.spawn(async move {
+            spawn(async move {
                 for offset in 0..count {
                     caller.send(append(offset).encode_to_vec()).await;
                 }
@@ -521,7 +521,6 @@ type TestFiles = Files<SimFs, FakeReplicationRpc>;
 
 /// A follower in term 1, and a call of its leader.
 struct Env {
-    runtime: Runtime,
     shard: Rc<ShardEnv<SimFs, FakeReplicationRpc>>,
     /// The files, but while an upstream has them.
     files: Rc<RefCell<Option<TestFiles>>>,
@@ -716,29 +715,25 @@ fn advertisement(commit_offset: i64) -> Append {
 }
 
 fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
-    logged_test(move |runtime| {
-        let test = test.clone();
-        async move {
-            let wal_dir = TempDir::new("upstream");
-            let opened = open_in(runtime.clone(), &wal_dir.0, 0).await;
-            opened.replica.publish(Role::Fenced);
-            let (shard, reader) = (Rc::clone(opened.replica.env()), opened.log.reader().clone());
-            let files = Rc::new(RefCell::new(Some(opened)));
-            let (caller, requests, replies) = LocalClient::open(AHEAD);
-            test(Env {
-                runtime,
-                shard,
-                files: Rc::clone(&files),
-                reader,
-                caller: Rc::new(caller),
-                end: RefCell::new(Some(Stream { requests, replies })),
-            })
-            .await;
-            let Files { log, replica } = files.take().expect("the test closed its upstream");
-            let db = replica.into_db().await;
-            // A test may have closed it
-            let _ = log.close().await;
-            db.close().await.unwrap();
-        }
+    logged_test(async move {
+        let wal_dir = TempDir::new("upstream");
+        let opened = open_in(&wal_dir.0, 0).await;
+        opened.replica.publish(Role::Fenced);
+        let (shard, reader) = (Rc::clone(opened.replica.env()), opened.log.reader().clone());
+        let files = Rc::new(RefCell::new(Some(opened)));
+        let (caller, requests, replies) = LocalClient::open(AHEAD);
+        test(Env {
+            shard,
+            files: Rc::clone(&files),
+            reader,
+            caller: Rc::new(caller),
+            end: RefCell::new(Some(Stream { requests, replies })),
+        })
+        .await;
+        let Files { log, replica } = files.take().expect("the test closed its upstream");
+        let db = replica.into_db().await;
+        // A test may have closed it
+        let _ = log.close().await;
+        db.close().await.unwrap();
     });
 }

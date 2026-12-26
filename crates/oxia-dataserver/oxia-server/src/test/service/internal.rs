@@ -29,7 +29,7 @@ use oxia_proto::replication::{
     ServingStatus, TruncateRequest,
 };
 use oxia_rpc::client::{Client, ClientStream};
-use oxia_rt::Runtime;
+use oxia_rt::spawn;
 use oxia_shard::tests::NAMESPACE;
 
 use crate::route::tests::fixtures::{
@@ -225,7 +225,6 @@ fn test_internal_services_change_the_shards() {
 #[test]
 fn test_become_leader_ends_as_the_coordinator_goes_away() {
     with_server(Start::Serving, async |server| {
-        let runtime = Runtime::compio();
         let client = internal(server, 0);
         call(&client, NEW_TERM, new_term(1, 1)).await.unwrap();
         drop(replicate(&client, 1, 1).await);
@@ -235,7 +234,7 @@ fn test_become_leader_ends_as_the_coordinator_goes_away() {
         let follower = TcpListener::bind("127.0.0.1:0").unwrap();
         follower.set_nonblocking(true).unwrap();
         let address = follower.local_addr().unwrap().to_string();
-        let leading = runtime.spawn({
+        let leading = spawn({
             let client = client.clone();
             let request = become_leader(1, 2, Some(address));
             async move { call(&client, BECOME_LEADER, request).await }
@@ -261,12 +260,11 @@ fn test_become_leader_ends_as_the_coordinator_goes_away() {
 #[test]
 fn test_delete_shard_leaves_the_slot_when_the_coordinator_goes_away_in_between() {
     with_server(Start::Serving, async |server| {
-        let runtime = Runtime::compio();
         let client = internal(server, 0);
         call(&client, NEW_TERM, new_term(1, 5)).await.unwrap();
 
         let held = server.hold_ctl_slot().await;
-        let mut deleting = runtime.spawn({
+        let mut deleting = spawn({
             let client = client.clone();
             async move { call(&client, DELETE_SHARD, delete_shard(1, 5)).await }
         });

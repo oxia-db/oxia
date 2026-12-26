@@ -21,25 +21,20 @@ use std::task::{Context, Wake, Waker};
 use buffa::Message;
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::MailboxRef;
-use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::CapturedLogs;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
-use oxia_proto::replication::{
-    BecomeLeaderRequest, EntryId, KeySortingType, NewTermRequest, NewTermResponse,
-};
-use oxia_rt::{FirstPanic, TaskPanic};
+use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
+use oxia_rt::spawn;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
-use roble::FileFs;
 use tokio::sync::oneshot;
 
 use super::fixtures::{
-    BECOME_LEADER, DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, TestDirector, WATCH,
-    are_free, assert_ready, bind, config, connect, coordinate, health, new_server,
-    new_term_request, pending_slots, ports, run, start, start_panicking, wait_free,
+    DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, are_free, assert_ready, bind,
+    config, connect, coordinate, health, new_server, new_term_request, ports, run, start,
+    wait_free,
 };
-use crate::server::running::ServerSlots;
 use crate::slot::{ToCtl, ToData};
-use crate::{CancellationToken, DataServer, RunningServer, Server, StandaloneShards};
+use crate::{CancellationToken, DataServer, Server, StandaloneShards};
 
 /// The close ends the health checks, which say `NOT_SERVING` first, and the
 /// stream of the coordinator, closes the shards, and frees the ports. A server
@@ -48,7 +43,7 @@ use crate::{CancellationToken, DataServer, RunningServer, Server, StandaloneShar
 fn test_server_close_ends_the_streams_and_frees_the_ports() {
     let _ports = ports();
     let dir = DataDir::new("slots-close");
-    run(async |runtime| {
+    run(async {
         let server = new_server(config(2, &dir)).bootstrap().await.unwrap();
         let ports = [server.public_port(), server.internal_port()];
         let client = connect(server.internal_port());
@@ -64,10 +59,10 @@ fn test_server_close_ends_the_streams_and_frees_the_ports() {
         pushed.end().await.unwrap();
         assert_ready(&public).await;
 
-        let closed = runtime.spawn(server.close());
+        let closed = spawn(server.close());
         assert_eq!(watch.next().await, Some(health(ServingStatus::NOT_SERVING)));
         assert!(watch.end().await.unwrap().is_empty());
-        closed.await.unwrap();
+        closed.await.unwrap().unwrap();
         assert!(are_free(ports));
 
         let server = new_server(config(1, &dir)).bootstrap().await.unwrap();
@@ -89,7 +84,7 @@ fn test_server_close_ends_the_streams_and_frees_the_ports() {
 fn test_server_close_as_soon_as_it_starts() {
     let _ports = ports();
     let dir = DataDir::new("slots-close-at-once");
-    run(async |_| {
+    run(async {
         for _ in 0..20 {
             let server = new_server(config(2, &dir)).bootstrap().await.unwrap();
             let ports = [server.public_port(), server.internal_port()];
@@ -105,7 +100,7 @@ fn test_server_close_as_soon_as_it_starts() {
 fn test_server_close_goes_in_order_once_its_context_is_cancelled() {
     let _ports = ports();
     let dir = DataDir::new("slots-cancelled");
-    run(async |runtime| {
+    run(async {
         let ctx = CancellationToken::new();
         let server = Server::new(ctx.clone(), config(2, &dir));
         let server = server.bootstrap().await.unwrap();
@@ -115,10 +110,10 @@ fn test_server_close_goes_in_order_once_its_context_is_cancelled() {
         assert_eq!(watch.next().await, Some(health(ServingStatus::SERVING)));
 
         ctx.cancel();
-        let closed = runtime.spawn(server.close());
+        let closed = spawn(server.close());
         assert_eq!(watch.next().await, Some(health(ServingStatus::NOT_SERVING)));
         assert!(watch.end().await.unwrap().is_empty());
-        closed.await.unwrap();
+        closed.await.unwrap().unwrap();
         assert!(are_free(ports));
     });
 }
@@ -128,7 +123,7 @@ fn test_server_close_goes_in_order_once_its_context_is_cancelled() {
 fn test_server_drop_closes() {
     let _ports = ports();
     let dir = DataDir::new("slots-drop");
-    run(async |_| {
+    run(async {
         let ctx = CancellationToken::new();
         let server = Server::new(ctx.clone(), config(1, &dir));
         let server = server.bootstrap().await.unwrap();
@@ -140,85 +135,13 @@ fn test_server_drop_closes() {
     });
 }
 
-/// A task of a slot that panics, here a leader that calls its follower, cancels
-/// the context of the server, whose close stops every slot and says why.
-#[test]
-fn test_server_stops_when_a_task_panics() {
-    let _ports = ports();
-    let panicked = "data-0 panicked: the call of follower:6649";
-    let dir = DataDir::new("slots-task-heard");
-    run(async |_| {
-        let ctx = CancellationToken::new();
-        let server = start_panicking(ctx.clone(), config(2, &dir)).await;
-        let ports = [server.public_port(), server.internal_port()];
-        assert!(!ctx.is_cancelled());
-        call_follower(server.internal_port()).await;
-        ctx.cancelled().await;
-        assert_eq!(server.close().await.unwrap_err().to_string(), panicked);
-        assert!(are_free(ports));
-    });
-    // Its close says so too if it comes first
-    let dir = DataDir::new("slots-task-closed");
-    run(async |_| {
-        let server = start_panicking(CancellationToken::new(), config(2, &dir)).await;
-        call_follower(server.internal_port()).await;
-        assert_eq!(server.close().await.unwrap_err().to_string(), panicked);
-    });
-}
-
-/// The server logs why it failed, as it closes.
-#[test]
-fn test_server_close_logs_a_failure() {
-    let logs = CapturedLogs::new(tracing::Level::ERROR);
-    run(async |_| {
-        let (data, ctl) = pending_slots(());
-        let panicked = FirstPanic::default();
-        panicked.set(panicked_task()).unwrap();
-        let server = with_slots(ServerSlots {
-            data,
-            ctl,
-            panicked,
-        });
-        let error = server.close().await.unwrap_err();
-        assert_eq!(error.to_string(), "data-0 panicked: a bug");
-    });
-    let logged = logs.lines("The data server stopped error=data-0 panicked: a bug");
-    assert_eq!(logged.len(), 1, "{logged:?}");
-}
-
-/// A task of a slot that panics in the middle of the close doesn't cut it, and the
-/// close says why.
-#[test]
-fn test_server_close_reports_a_task_that_panics_meanwhile() {
-    /// Keeps a panic as it is dropped.
-    struct Panicking(FirstPanic);
-
-    impl Drop for Panicking {
-        fn drop(&mut self) {
-            self.0.set(panicked_task()).unwrap();
-        }
-    }
-
-    run(async |_| {
-        let panicked = FirstPanic::default();
-        let (data, ctl) = pending_slots(Panicking(Arc::clone(&panicked)));
-        let server = with_slots(ServerSlots {
-            data,
-            ctl,
-            panicked,
-        });
-        let error = server.close().await.unwrap_err();
-        assert_eq!(error.to_string(), "data-0 panicked: a bug");
-    });
-}
-
 /// A slot that panics in the middle of the close ends it too, and the close says
 /// why: here as it closes its calls to the followers, once its shards are closed.
 #[test]
 fn test_server_close_reports_a_slot_that_panics_meanwhile() {
     let _ports = ports();
     let dir = DataDir::new("slots-close-panic");
-    run(async |_| {
+    run(async {
         let config = config(2, &dir);
         let started = new_server(config)
             .rpc(|_| {
@@ -238,12 +161,13 @@ fn test_server_close_reports_a_slot_that_panics_meanwhile() {
 }
 
 /// A slot that ends cancels the context of the server, whose close stops the other slots and says
-/// why: the ctl slot, or a data slot.
+/// why, and logs it: the ctl slot, or a data slot. Here they panic, in a process that goes on.
 #[test]
 fn test_server_stops_when_a_slot_fails() {
+    let logs = CapturedLogs::new(tracing::Level::ERROR);
     let _ports = ports();
     let dir = DataDir::new("slots-failed");
-    run(async |_| {
+    run(async {
         for (name, waits) in [("ctl", true), ("ctl", false), ("data-0", true)] {
             let ctx = CancellationToken::new();
             let server = Server::new(ctx.clone(), config(2, &dir));
@@ -251,9 +175,9 @@ fn test_server_stops_when_a_slot_fails() {
             let ports = [server.public_port(), server.internal_port()];
             assert!(!ctx.is_cancelled());
             if name == "ctl" {
-                fail_ctl_slot(&server.slots.ctl.mailbox()).await;
+                fail_ctl_slot(&server.ctl.mailbox()).await;
             } else {
-                fail_data_slot(&server.slots.data.mailbox(SlotId::new(0))).await;
+                fail_data_slot(&server.data.mailbox(SlotId::new(0))).await;
             }
             // Its close says so too if it comes first
             if waits {
@@ -265,24 +189,8 @@ fn test_server_stops_when_a_slot_fails() {
             wait_free(ports).await;
         }
     });
-}
-
-/// The panic of a task of the first data slot.
-fn panicked_task() -> TaskPanic {
-    TaskPanic {
-        thread: "data-0".to_owned(),
-        message: "a bug".to_owned(),
-    }
-}
-
-/// A server that has nothing but `slots`.
-fn with_slots(slots: ServerSlots<TestDirector>) -> RunningServer<FileFs, FakeReplicationRpc> {
-    RunningServer {
-        public_port: 0,
-        internal_port: 0,
-        slots,
-        metrics: None,
-    }
+    let logged = logs.lines("The data server stopped error=");
+    assert_eq!(logged.len(), 3, "{logged:?}");
 }
 
 /// Has the ctl slot of the mailbox `ctl` panic, as it answers a message.
@@ -341,32 +249,6 @@ fn panicking_reply<T>() -> (oneshot::Sender<T>, PanickingReply<T>) {
         sent,
     };
     (reply, panicking)
-}
-
-/// Has the shard 0 of the server on `port` lead with the follower
-/// `follower:6649`.
-async fn call_follower(port: u16) {
-    let client = connect(port);
-    bind(&client).await;
-    let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term(0, 1)).await;
-    let no_entry = EntryId {
-        term: -1,
-        offset: -1,
-        ..Default::default()
-    };
-    let request = BecomeLeaderRequest {
-        namespace: DEFAULT_NAMESPACE.into(),
-        shard: 0,
-        term: 1,
-        replication_factor: 2,
-        follower_maps: [("follower:6649".to_owned(), no_entry)]
-            .into_iter()
-            .collect(),
-        ..Default::default()
-    };
-    let request = request.encode_to_vec();
-    let led = start(&client, BECOME_LEADER, &INSTANCE, &[&request]).await;
-    let _ = led.end().await;
 }
 
 fn new_term(shard: i64, term: i64) -> NewTermRequest {

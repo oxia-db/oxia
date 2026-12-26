@@ -16,12 +16,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use oxia_rt::block_on_compio;
+
 use super::*;
 
 #[test]
 fn a_close_cancels_the_tasks_and_waits_for_them() {
-    Runtime::block_on_compio(|runtime| async move {
-        let tasks = Tasks::new(CancellationToken::new(), runtime);
+    block_on_compio(async move {
+        let tasks = Tasks::new(CancellationToken::new());
         let ended = Rc::new(Cell::new(0));
         for _ in 0..3 {
             let (ctx, ended) = (tasks.ctx().clone(), Rc::clone(&ended));
@@ -44,11 +46,11 @@ fn a_close_cancels_the_tasks_and_waits_for_them() {
 
 #[test]
 fn a_context_cancels_the_tasks_below_it_and_not_those_beside_it() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let shard = CancellationToken::new();
-        let role = Tasks::new(shard.child_token(), runtime.clone());
-        let other = Tasks::new(shard.child_token(), runtime.clone());
-        let below = Tasks::new(role.ctx().child_token(), runtime.clone());
+        let role = Tasks::new(shard.child_token());
+        let other = Tasks::new(shard.child_token());
+        let below = Tasks::new(role.ctx().child_token());
         role.close().await;
         assert!(below.ctx().is_cancelled());
         assert!(!other.ctx().is_cancelled());
@@ -61,8 +63,8 @@ fn a_context_cancels_the_tasks_below_it_and_not_those_beside_it() {
 
 #[test]
 fn dropped_tasks_are_cancelled() {
-    Runtime::block_on_compio(|runtime| async move {
-        let tasks = Tasks::new(CancellationToken::new(), runtime);
+    block_on_compio(async move {
+        let tasks = Tasks::new(CancellationToken::new());
         let ctx = tasks.ctx().clone();
         drop(tasks);
         assert!(ctx.is_cancelled());

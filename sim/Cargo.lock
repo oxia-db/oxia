@@ -2434,6 +2434,7 @@ dependencies = [
  "oxia-file",
  "oxia-logging",
  "oxia-metrics",
+ "oxia-panic",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
@@ -2610,6 +2611,7 @@ dependencies = [
  "oxia-config",
  "oxia-ctl",
  "oxia-error",
+ "oxia-panic",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
@@ -2662,6 +2664,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-panic"
+version = "0.0.0-dev"
+dependencies = [
+ "signal-hook",
+]
+
+[[package]]
 name = "oxia-proto"
 version = "0.0.0-dev"
 dependencies = [
@@ -2707,7 +2716,6 @@ dependencies = [
  "thiserror",
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
- "tokio-util",
 ]
 
 [[package]]

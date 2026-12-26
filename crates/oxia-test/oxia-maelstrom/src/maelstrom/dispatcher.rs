@@ -23,7 +23,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::{io, mem};
 
-use oxia_rt::Runtime;
+use oxia_rt::spawn;
 use serde::Serialize;
 
 use crate::error::DispatchError;
@@ -50,7 +50,6 @@ struct ProxiedRequest {
 /// and runs the calls that it starts on the thread's runtime.
 #[derive(Debug)]
 pub struct Dispatcher<W: io::Write> {
-    runtime: Runtime,
     output: Arc<Output<W>>,
     grpc_provider: Rc<GrpcProvider<W>>,
     replication_provider: Arc<ReplicationRpcProvider<W>>,
@@ -64,15 +63,13 @@ pub struct Dispatcher<W: io::Write> {
 
 impl<W: io::Write + Send + 'static> Dispatcher<W> {
     /// The dispatcher of the node that writes to `output`, whose calls the
-    /// providers serve, on `runtime`.
+    /// providers serve, on the thread.
     pub fn new(
-        runtime: &Runtime,
         output: Arc<Output<W>>,
         grpc_provider: Rc<GrpcProvider<W>>,
         replication_provider: Arc<ReplicationRpcProvider<W>>,
     ) -> Self {
         Dispatcher {
-            runtime: runtime.clone(),
             output,
             grpc_provider,
             replication_provider,
@@ -102,7 +99,7 @@ impl<W: io::Write + Send + 'static> Dispatcher<W> {
             (Parsed::Oxia(msg), proto) if msg_type.is_oxia_request() => {
                 let provider = Rc::clone(&self.grpc_provider);
                 let serve = async move { provider.handle_oxia_request(&msg, proto).await };
-                self.runtime.spawn(serve).detach();
+                spawn(serve).detach();
             }
             (Parsed::Oxia(msg), Some(proto)) => {
                 let in_reply_to = msg.body.base.in_reply_to.unwrap_or_default();
@@ -221,7 +218,7 @@ impl<W: io::Write + Send + 'static> Dispatcher<W> {
             self.output.send_error_with_code(msg_id, &msg.src, 11, text);
         } else if leader == self.output.this_node() {
             let serving = serve(Rc::clone(&self.grpc_provider), msg);
-            self.runtime.spawn(serving).detach();
+            spawn(serving).detach();
         } else {
             let proxy_msg_id = self.output.next_msg_id();
             let request = ProxiedRequest {

@@ -19,7 +19,7 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{Notification, NotificationBatch, NotificationEntry};
 use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::Feature;
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use roble::sim::SimFs;
 
 use super::*;
@@ -237,14 +237,14 @@ fn test_notifications_trimmer_trim_notifications_fails_on_client_entry() {
 /// batch fail, the reads of the binary search, and the commit.
 #[test]
 fn test_notifications_trimmer_trim_notifications_fails_when_storage_fails() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         // A key longer than a block of a table, of 16 KiB, and one longer than
         // the cache, of 1 MiB
         let key = vec![b'k'; 20 * 1024];
         let last_key = vec![b'k'; 2 << 20];
         let mut failed_ops = Vec::new();
         for n in 1.. {
-            let stores = Stores::new(runtime.clone(), true);
+            let stores = Stores::new(true);
             let mut db = stores.open(Encoder::Natural).await;
             enable_notifications(&db, false);
             write(&mut db, &puts(vec![put("a", "v")]), 0).await.unwrap();

@@ -20,7 +20,7 @@ use std::rc::Rc;
 
 use oxia_db::kvstore::tests::{FaultFs, Op, TempDir};
 use oxia_error::Status;
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 
 use crate::director::tests::{NAMESPACE, new_director};
 use crate::error::ShardError;
@@ -85,9 +85,9 @@ fn test_shards_director_open_fails_when_its_old_snapshots_cannot_be_removed() {
 fn on_disk(name: &str, test: impl AsyncFnOnce(Rc<DiskDirector>, FaultFs, &Path)) {
     let dir = TempDir::new(name);
     oxia_db::tests::logged(|| {
-        Runtime::block_on_compio(async |runtime| {
+        block_on_compio(async {
             let fs = FaultFs::default();
-            let director = new_director(fs.clone(), runtime, &dir.0, &dir.0.join("wal"));
+            let director = new_director(fs.clone(), &dir.0, &dir.0.join("wal"));
             test(director, fs, &dir.0).await;
         })
         .expect("compio starts");

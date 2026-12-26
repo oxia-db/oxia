@@ -285,35 +285,43 @@ async fn test_watch_config_returns_when_the_file_cant_be_watched() {
 /// Longer than a change of the file takes to be applied.
 const SETTLED: Duration = Duration::from_secs(1);
 
-/// The process ends, with an error, once a task of a slot has panicked, though
-/// no signal comes: here a leader's, as it logs that its follower is away.
+/// The process ends once a task of a slot has panicked, with the message of the panic: here a
+/// leader's, as it logs that its follower is away.
 #[compio::test]
-async fn test_exec_fails_when_a_slot_panics() {
-    let test = "test_exec_fails_when_a_slot_panics";
-    if let Some(dir) = std::env::var_os(CHILD) {
-        let error =
-            exec_with_a_bug(Path::new(&dir), "Error while pushing entries to follower").await;
-        assert_eq!(error.unwrap_err().to_string(), "data-0 panicked: a bug");
-        return;
-    }
-    let output = run_alone(test);
-    assert!(output.status.success(), "{output:?}");
+async fn test_exec_ends_the_process_when_a_slot_panics() {
+    assert_exits_on_a_bug(
+        "test_exec_ends_the_process_when_a_slot_panics",
+        "Error while pushing entries to follower",
+    )
+    .await;
 }
 
-/// So it does once the command itself has: here as it logs that the configuration
-/// changed.
+/// So it does once a task of the main thread has: here the one that applies the changes of the
+/// configuration, as it logs one.
 #[compio::test]
-async fn test_exec_ends_the_process_when_it_panics() {
-    let test = "test_exec_ends_the_process_when_it_panics";
+async fn test_exec_ends_the_process_when_a_task_panics() {
+    assert_exits_on_a_bug(
+        "test_exec_ends_the_process_when_a_task_panics",
+        "configuration file has changed",
+    )
+    .await;
+}
+
+/// Runs the test `test` again, in a process of its own, which runs the command as the binary does,
+/// with a logger that panics on the line `bug`.
+async fn assert_exits_on_a_bug(test: &str, bug: &'static str) {
     if let Some(dir) = std::env::var_os(CHILD) {
-        let ended = exec_with_a_bug(Path::new(&dir), "configuration file has changed").await;
+        oxia_panic::exit_on_panic();
+        let ended = exec_with_a_bug(Path::new(&dir), bug).await;
         println!("the command returned {ended:?}");
         return;
     }
     let output = run_alone(test);
-    assert_eq!(output.status.code(), Some(101), "{output:?}");
-    let output = String::from_utf8(output.stdout).unwrap();
-    assert!(!output.contains("the command returned"), "{output}");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(!stdout.contains("the command returned"), "{stdout}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("a bug"), "{stderr}");
 }
 
 /// Where the child process of [`run_alone`] keeps its files.
@@ -326,6 +334,7 @@ fn run_alone(test: &str) -> std::process::Output {
         .args([&format!("server::tests::{test}"), "--exact", "--nocapture"])
         .env(CHILD, &dir.0)
         .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     for _ in 0..600 {

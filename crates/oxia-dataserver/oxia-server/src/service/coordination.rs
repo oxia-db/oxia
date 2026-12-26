@@ -194,7 +194,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
 
     async fn delete_shard(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
         let (slot_ctx, message) = (self.slot_ctx.clone(), request.into_inner());
-        let deleted = run_to_end(self.slot_ctx.local().runtime(), async move {
+        let deleted = run_to_end(async move {
             // Both steps, so that no client that goes away leaves a deleted shard
             // in its slot
             let leave = async |shard| DataSlot::release_shard(&slot_ctx, shard).await;

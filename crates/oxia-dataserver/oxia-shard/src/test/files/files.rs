@@ -18,7 +18,6 @@ use std::path::Path;
 
 use oxia_async::CancellationToken;
 use oxia_db::Factory;
-use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
@@ -29,27 +28,24 @@ use crate::{DirectorConfig, LogConfig};
 /// The files of `shard` in term 1, which no role has yet: a log in `log_config`, and a new database
 /// on `fs`. The member calls the others through `rpc`.
 pub(crate) async fn open_files(
-    runtime: Runtime,
     fs: SimFs,
     log_config: LogConfig,
     rpc: Rc<FakeReplicationRpc>,
     shard: i64,
 ) -> Files<SimFs, FakeReplicationRpc> {
-    let databases = databases(fs, runtime.clone(), "data");
-    open_on(databases, runtime, log_config, rpc, shard).await
+    let databases = databases(fs, "data");
+    open_on(databases, log_config, rpc, shard).await
 }
 
 /// As [`open_files`], with a database of `databases`.
 pub(crate) async fn open_on(
     databases: Rc<Factory<SimFs>>,
-    runtime: Runtime,
     log_config: LogConfig,
     rpc: Rc<FakeReplicationRpc>,
     shard: i64,
 ) -> Files<SimFs, FakeReplicationRpc> {
     let config = DirectorConfig {
         databases,
-        runtime,
         log_config,
         log_buffer: log_buffer(),
         rpc,
@@ -64,11 +60,7 @@ pub(crate) async fn open_on(
 }
 
 /// The files of `shard` in term 1, with the log in `dir`.
-pub(crate) async fn open_in(
-    runtime: Runtime,
-    dir: &Path,
-    shard: i64,
-) -> Files<SimFs, FakeReplicationRpc> {
+pub(crate) async fn open_in(dir: &Path, shard: i64) -> Files<SimFs, FakeReplicationRpc> {
     let log_config = log_config_with(dir, SEGMENT_SIZE);
-    open_files(runtime, SimFs::new(), log_config, Rc::default(), shard).await
+    open_files(SimFs::new(), log_config, Rc::default(), shard).await
 }

@@ -20,6 +20,8 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
+use oxia_rt::spawn;
+
 use crate::slot::ShardAssignmentsDispatcher;
 use buffa::Message;
 use bytes::Bytes;
@@ -75,8 +77,8 @@ pub(super) async fn lead_cold(env: Env) -> (Env, Rc<Sd>) {
         led.write_and_wait(request).await.unwrap();
     }
     led.close().await.unwrap();
-    let (runtime, dir) = (env.director.runtime().clone(), Path::new(""));
-    let director = new_director(env.fs.clone(), runtime, dir, &env.wal_dir.0);
+    let dir = Path::new("");
+    let director = new_director(env.fs.clone(), dir, &env.wal_dir.0);
     let env = Env { director, ..env };
     let led = lead(&env, &[]).await;
     (env, led)
@@ -189,7 +191,6 @@ pub(super) async fn stream_of<F: Fs + 'static>(
     request: Bytes,
 ) -> ReplyStream {
     let service = ClientService {
-        runtime: handlers.director.runtime().clone(),
         handlers: Rc::clone(handlers),
     };
     let request = Request::new(request);
@@ -326,8 +327,7 @@ impl Calls {
     ) -> (CallerEnd, oxia_rt::JoinHandle<()>) {
         let (caller, end) = self.open(led, method, request);
         let led = Rc::clone(led);
-        let runtime = self.0.director.runtime();
-        let served = runtime.spawn(async move { serve(&led, end).await });
+        let served = spawn(async move { serve(&led, end).await });
         (caller, served)
     }
 
@@ -335,7 +335,7 @@ impl Calls {
     pub(super) async fn end_of(&self, led: &Rc<Sd>, method: &str, request: &Bytes) -> Status {
         let (caller, served) = self.stream(led, method, Some(request.clone()));
         let (_, status) = finish(&caller).await;
-        served.await;
+        served.await.unwrap();
         status
     }
 
@@ -349,7 +349,7 @@ impl Calls {
     ) -> (Vec<Bytes>, Status) {
         let (caller, served) = self.stream(led, method, Some(message(request)));
         let answer = finish(&caller).await;
-        served.await;
+        served.await.unwrap();
         answer
     }
 }

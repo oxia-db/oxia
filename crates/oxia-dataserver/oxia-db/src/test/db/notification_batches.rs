@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use oxia_rt::block_on_compio;
 
 /// Each write records the notifications of its keys in a batch of its own,
 /// at its offset, with the shard and the time of the write, and for each key
@@ -571,7 +572,7 @@ fn test_db_delete_range_regular_and_internal_keys() {
 /// notification of them.
 #[test]
 fn test_db_notifications_internal_keys() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let requests = [
             (
                 puts(vec![
@@ -596,7 +597,7 @@ fn test_db_notifications_internal_keys() {
         ];
         for encoder in [Encoder::Natural, Encoder::Hierarchical] {
             for enabled in [false, true] {
-                let stores = Stores::new(runtime.clone(), false);
+                let stores = Stores::new(false);
                 let name = format!("{encoder:?}, enabled: {enabled}");
                 let mut db = stores.open(encoder).await;
                 if enabled {

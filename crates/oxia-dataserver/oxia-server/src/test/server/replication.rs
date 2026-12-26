@@ -74,7 +74,7 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
             0..=follower_head,
             follower_head,
         );
-        run(async |runtime| {
+        run(async {
             let servers = [
                 new_server(config(1, &leader_dir))
                     .bootstrap()
@@ -115,7 +115,7 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
 
             // The follower holds the records of the snapshot
             let key_sorting = Some(Encoder::Hierarchical);
-            let db = databases(&runtime, &follower_dir)
+            let db = databases(&follower_dir)
                 .open(DEFAULT_NAMESPACE, 0, key_sorting)
                 .await
                 .unwrap();
@@ -161,7 +161,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
         .chain((0..10).map(|i| format!("written-{i}")))
         .collect();
 
-    run(async |_| {
+    run(async {
         let mut servers = Vec::new();
         for dir in &dirs {
             let mut config = config(1, dir);
@@ -348,8 +348,8 @@ fn test_server_split_as_the_coordinator_drives_it() {
     });
 
     for ((dir, child), (min, max)) in dirs[1..].iter().zip(CHILDREN).zip(ranges) {
-        run(async |runtime| {
-            let db = databases(&runtime, dir)
+        run(async {
+            let db = databases(dir)
                 .open(DEFAULT_NAMESPACE, child, None)
                 .await
                 .unwrap();
@@ -392,7 +392,7 @@ fn test_server_start_with_rpc_calls_the_followers_through_it() {
             Rc::new(rpc)
         }
     };
-    run(async |_| {
+    run(async {
         let server = new_server(config(1, &dir)).rpc(new_rpc).bootstrap().await;
         let server = server.unwrap();
         let client = connect(server.internal_port());

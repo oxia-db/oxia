@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The slots of the server, threads of grpc-compio's with a runtime of their own: the data
+//! The slots of the server, threads of grpc-compio's: the data
 //! slots, which run the shards and serve the ports ([`DataSlot`]), and the ctl slot, which
 //! places the shards and changes the whole server ([`CtlSlot`]). The data slots start from one
 //! [`SlotConfig`], and watch the assignments that the ctl slot gives. The slots share nothing

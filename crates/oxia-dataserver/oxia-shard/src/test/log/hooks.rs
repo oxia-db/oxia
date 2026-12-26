@@ -26,9 +26,9 @@ use crate::log::tests::{NAMESPACE, open_db, run};
 #[test]
 fn test_shard_hooks_log_what_happens_to_the_log() {
     let logs = CapturedLogs::new(tracing::Level::INFO);
-    run("hooks", async |runtime, _| {
+    run("hooks", async |_| {
         let fs = SimFs::new();
-        let mut db = open_db(&runtime, &fs).await;
+        let mut db = open_db(&fs).await;
         let entry = write_entry(0, puts(vec![put("k", "v")]));
         follow(&mut db, &entry).await.unwrap();
         fs.fail_at(1);
@@ -54,8 +54,8 @@ fn test_shard_hooks_log_what_happens_to_the_log() {
 /// goes on.
 #[test]
 fn test_shard_hooks_flush_nothing_once_the_database_closed() {
-    run("closed", async |runtime, _| {
-        let db = open_db(&runtime, &SimFs::new()).await;
+    run("closed", async |_| {
+        let db = open_db(&SimFs::new()).await;
         let hooks = ShardHooks::new(NAMESPACE, 0, db.reader().downgrade());
         db.close().await.unwrap();
         hooks.before_trim(0).await.unwrap();

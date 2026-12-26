@@ -20,7 +20,7 @@ use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, GetResponse, KeyComparisonType, PutRequest, Status, WriteRequest,
 };
 use oxia_proto::replication::Feature;
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 
 use crate::sec_indexes::tests::*;
 use crate::tests::{
@@ -231,7 +231,7 @@ fn test_secondary_indices_list_follows_key_sorting() {
 /// The session is only the key that a leader writes for it.
 #[test]
 fn test_secondary_index_list_and_range_scan_end_inclusive() {
-    Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let secondary_keys = [
             "k-1", "k-12", "k-1:a", "k-1_b", "k-1~", "k-1\x00", "k-1\x01", "k-1\x01x", "k-0",
             "k-2", "", "/", "//", "a/b", "a/b/c", "a//", "/a", "/a//", "z",
@@ -263,7 +263,7 @@ fn test_secondary_index_list_and_range_scan_end_inclusive() {
                 a.cmp(encoder.encode(b.as_bytes(), &mut b_buf))
             };
             {
-                let stores = Stores::new(runtime.clone(), false);
+                let stores = Stores::new(false);
                 let mut db = stores.open(encoder).await;
                 enable_feature(&db, Feature::FEATURE_RANGE_END_INCLUSIVE);
                 let session = session_of(SESSION_ID);

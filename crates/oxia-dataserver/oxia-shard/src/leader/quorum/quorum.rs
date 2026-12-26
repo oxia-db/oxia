@@ -86,7 +86,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
         replication_factor: u32,
     ) -> (Started<F, R>, Actor<F, R>) {
         let env = Rc::clone(replica.env());
-        let tasks = Tasks::new(ctx, env.config.runtime.clone());
+        let tasks = Tasks::new(ctx);
         let (calls, to_answer) = mpsc::unbounded_channel();
         let (proposals, to_append) = mpsc::channel(MAX_WAITING_PROPOSALS);
         let (to_apply, answers) = mpsc::unbounded_channel();

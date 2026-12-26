@@ -89,14 +89,6 @@ pub enum DataServerError {
     /// starts.
     #[error(transparent)]
     Slot(#[from] transport::Error),
-    /// A task of a slot panicked: a shard may be half-updated.
-    #[error("{slot} panicked: {message}")]
-    Panicked {
-        /// The name of the slot.
-        slot: String,
-        /// The message of the panic.
-        message: String,
-    },
     /// A slot has stopped, and no longer answers.
     #[error("the data server has stopped")]
     Stopped,

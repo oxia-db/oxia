@@ -37,7 +37,6 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
-use oxia_rt::Runtime;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{Replies, Requests};
 use oxia_shard::{Promise, Role, Shard, ShardDirector, ShardReader, ShardWriter};
@@ -63,7 +62,6 @@ const MAX_TOTAL_READ_VALUE_SIZE: usize = 2 << (10 * 2);
 #[derive(Debug)]
 pub(crate) struct ClientService<D: ShardDirector + 'static> {
     /// Runs the handlers of the write streams.
-    runtime: Runtime,
     handlers: Rc<Handlers<D>>,
 }
 
@@ -73,7 +71,6 @@ impl<D: ShardDirector + 'static> ClientService<D> {
     pub(crate) fn new(slot_ctx: &SlotContext<DataSlot<D>>) -> Self {
         let slot = slot_ctx.local();
         ClientService {
-            runtime: slot.runtime().clone(),
             handlers: Rc::new(Handlers {
                 director: Rc::clone(slot.director()),
                 assignments: Rc::clone(slot.assignments()),
@@ -128,7 +125,6 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
         refuse_authority(&request, &[])?;
         let (handlers, writes) = (Rc::clone(&self.handlers), request.into_inner());
         Ok(Response::new(stream_apart(
-            &self.runtime,
             writes,
             WRITES_AHEAD,
             |requests, replies| async move { handlers.write_stream(shard, requests, replies).await },

@@ -23,6 +23,7 @@ use opentelemetry::KeyValue;
 use opentelemetry_sdk::metrics::{ManualReader, SdkMeterProvider};
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
+use oxia_rt::block_on_compio;
 use roble::sim::SimFs;
 
 use super::*;
@@ -39,13 +40,13 @@ use crate::tests::poll_now;
 /// of the snapshots, which the shard asks for before it opens its database.
 #[test]
 fn test_factory_uses_default_options() {
-    simulate(async |factory, fs| {
+    simulate(async |_, fs| {
         let config = FactoryConfig {
             data_dir: PathBuf::new(),
             cache_size_mb: 0,
             ..FactoryConfig::default()
         };
-        let factory = Factory::new(fs.clone(), factory.env.runtime.clone(), config);
+        let factory = Factory::new(fs.clone(), config);
         assert_eq!(factory.config.cache_size_mb, 100);
         // The log of the shard holds the writes
         assert_eq!(factory.wal, Wal::Off);
@@ -87,7 +88,7 @@ fn test_factory_meter_provider_exports_roble_metrics() {
             meter_provider: Some(Arc::new(provider)),
             ..factory.config.clone()
         };
-        let factory = Factory::new(fs, factory.env.runtime.clone(), config);
+        let factory = Factory::new(fs, config);
         assert!(format!("{factory:?}").contains("metered: true"));
         let kv = new_kv(&factory, Encoder::Hierarchical).await;
         put_all(&kv, &[b"a", b"b", b"c"]).await;
@@ -346,7 +347,7 @@ fn test_cleanup_snapshots() {
     std::fs::create_dir_all(snapshots.join("shard-2")).unwrap();
     std::fs::write(snapshots.join("shard-2").join("b"), b"b").unwrap();
 
-    let cleanup = || Runtime::block_on_compio(|runtime| remove_snapshots(runtime, &dir)).unwrap();
+    let cleanup = || block_on_compio(remove_snapshots(&dir)).unwrap();
     cleanup().unwrap();
     assert!(
         !snapshots
@@ -374,7 +375,7 @@ fn test_cleanup_snapshots_fails_when_snapshots_cannot_be_removed() {
     std::fs::write(shard.join("file"), b"").unwrap();
     std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o500)).unwrap();
 
-    let removed = Runtime::block_on_compio(|runtime| remove_snapshots(runtime, &dir)).unwrap();
+    let removed = block_on_compio(remove_snapshots(&dir)).unwrap();
     std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     if rustix::process::geteuid().is_root() {
@@ -388,12 +389,10 @@ fn test_cleanup_snapshots_fails_when_snapshots_cannot_be_removed() {
 
 /// Removes the snapshots of shard 1, as the shard does before it opens its
 /// database in `dir`.
-async fn remove_snapshots(runtime: Runtime, dir: &Path) -> Result<(), DbError> {
+async fn remove_snapshots(dir: &Path) -> Result<(), DbError> {
     let config = FactoryConfig {
         data_dir: dir.to_owned(),
         ..FactoryConfig::default()
     };
-    Factory::new(FileFs, runtime, config)
-        .remove_snapshots(1)
-        .await
+    Factory::new(FileFs, config).remove_snapshots(1).await
 }

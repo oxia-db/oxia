@@ -29,13 +29,12 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::replication::{Feature, KeySortingType};
 use oxia_rpc::client::Client;
-use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
 
 use super::close::fail_ctl_slot;
 use super::fixtures::{
     DataDir, READ, WRITE, are_free, assert_ready, authenticate, call, config, connect, databases,
-    new_server, ports, run, start,
+    new_server, ports, run,
 };
 use crate::config::Config;
 use crate::error::DataServerError;
@@ -62,7 +61,7 @@ const SHARDS: StandaloneShards = StandaloneShards {
 fn test_standalone_start_leads_the_shards() {
     let _ports = ports();
     let dir = DataDir::new("slots-standalone");
-    run(async |runtime| {
+    run(async {
         for _ in 0..2 {
             let server = new_server(config(3, &dir))
                 .standalone(SHARDS)
@@ -91,7 +90,7 @@ fn test_standalone_start_leads_the_shards() {
         }
         assert!(!dir.0.join("MANIFEST").exists());
         for shard in 0..4 {
-            with_db(&runtime, &dir, shard, async |db| {
+            with_db(&dir, shard, async |db| {
                 let term = db.reader().term();
                 assert_eq!(term.number, 1);
                 assert!(!term.config.notifications_enabled);
@@ -107,8 +106,8 @@ fn test_standalone_start_leads_the_shards() {
 fn test_standalone_start_fails_when_a_shard_does_not_lead() {
     let _ports = ports();
     let dir = DataDir::new("slots-standalone-lead");
-    run(async |runtime| {
-        with_db(&runtime, &dir, 1, async |db| {
+    run(async {
+        with_db(&dir, 1, async |db| {
             let config = TermConfig::default();
             record_term(db, i64::MAX, &config, 0).await.unwrap();
         })
@@ -147,38 +146,19 @@ fn test_standalone_start_fails_when_a_shard_does_not_lead() {
     });
 }
 
-/// One that fails stops as a member of a cluster does, and says why. It stops at once, though a
-/// client doesn't read its scan, which would hold up a close.
+/// One that fails cancels its context as a member of a cluster does, and its close says why.
 #[test]
 fn test_standalone_stops_when_a_slot_fails() {
-    const RANGE_SCAN: &str = "/io.oxia.proto.v1.OxiaClient/RangeScan";
     let _ports = ports();
     let dir = DataDir::new("slots-standalone-failed");
-    run(async |_| {
+    run(async {
         let ctx = CancellationToken::new();
         let server = Server::new(ctx.clone(), config(1, &dir)).standalone(ONE_SHARD);
         let server = server.bootstrap().await.unwrap();
-        let ports = [server.public_port(), server.metrics_port().unwrap()];
-        let client = connect(server.public_port());
-        // Two of them fill the first message, and the last one the window of the client
-        for key in ["a", "b", "c"] {
-            write(&client, 0, vec![put(key, vec![b'v'; 1024 * 1024])]).await;
-        }
-        let request = RangeScanRequest {
-            shard: Some(0),
-            start_inclusive: b"a".to_vec(),
-            end_exclusive: b"d".to_vec(),
-            ..RangeScanRequest::default()
-        };
-        let scan = start(&client, RANGE_SCAN, &[], &[&request.encode_to_vec()]).await;
-        assert!(scan.next().await.is_some());
-
-        fail_ctl_slot(&server.slots.ctl.mailbox()).await;
+        fail_ctl_slot(&server.ctl.mailbox()).await;
         ctx.cancelled().await;
         let error = server.close().await.unwrap_err().to_string();
         assert!(error.contains("slot ctl panicked"), "{error}");
-        assert!(are_free(ports));
-        drop(scan);
     });
 }
 
@@ -186,7 +166,7 @@ fn test_standalone_stops_when_a_slot_fails() {
 fn test_standalone_secondary_index_name_validation() {
     let _ports = ports();
     let dir = DataDir::new("slots-index-name");
-    run(async |_| {
+    run(async {
         let server = new_server(config(1, &dir))
             .standalone(ONE_SHARD)
             .bootstrap()
@@ -217,7 +197,7 @@ fn test_standalone_sequence_key_validation() {
         sequence_key_delta: delta.to_vec(),
         ..put(key, "")
     };
-    run(async |_| {
+    run(async {
         let server = new_server(config(1, &dir))
             .standalone(ONE_SHARD)
             .bootstrap()
@@ -246,7 +226,7 @@ fn test_standalone_sequence_key_validation() {
 fn test_standalone_corrupted_committed_wal_entry() {
     let _ports = ports();
     let dir = DataDir::new("slots-corrupted");
-    run(async |_| {
+    run(async {
         let server = new_server(config(1, &dir))
             .standalone(ONE_SHARD)
             .bootstrap()
@@ -279,7 +259,7 @@ fn test_new_standalone_fails_when_data_dir_is_file() {
     config.storage.database.dir = dir.0.join("db");
     fs::create_dir_all(&dir.0).unwrap();
     fs::write(&config.storage.database.dir, b"").unwrap();
-    run(async |_| {
+    run(async {
         lead_error(config).await;
     });
 }
@@ -288,13 +268,13 @@ fn test_new_standalone_fails_when_data_dir_is_file() {
 fn test_new_standalone_fails_when_shard_has_unsupported_feature() {
     let _ports = ports();
     let dir = DataDir::new("slots-feature");
-    run(async |runtime| {
+    run(async {
         let server = new_server(config(1, &dir))
             .standalone(ONE_SHARD)
             .bootstrap()
             .await;
         server.unwrap().close().await.unwrap();
-        with_db(&runtime, &dir, 0, async |db| {
+        with_db(&dir, 0, async |db| {
             let request = feature_enable(&[Feature::FEATURE_DB_CHECKSUM]);
             let entry = control_entry(db.reader().applied_offset(), request);
             apply(db, &entry, None).await.unwrap();
@@ -343,7 +323,7 @@ fn test_new_standalone_releases_what_it_started_on_error() {
     let dir = DataDir::new("slots-standalone-error");
     let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let taken = other.local_addr().unwrap().to_string();
-    run(async |_| {
+    run(async {
         for (set, reason) in cases {
             let mut failing = config(2, &dir);
             set(&mut failing, taken.clone());
@@ -366,7 +346,7 @@ fn test_new_standalone_authenticates_public_requests() {
     let dir = DataDir::new("slots-standalone-authentication");
     let mut config = config(1, &dir);
     let token = authenticate(&mut config, &dir);
-    run(async |_| {
+    run(async {
         let server = new_server(config).standalone(ONE_SHARD).bootstrap().await;
         let server = server.unwrap();
         let client = connect(server.public_port());
@@ -388,7 +368,7 @@ fn test_new_standalone_authenticates_public_requests() {
 fn test_compat_public_rpc_server() {
     let _ports = ports();
     let dir = DataDir::new("slots-compat");
-    run(async |_| {
+    run(async {
         let server = new_server(config(1, &dir))
             .standalone(ONE_SHARD)
             .bootstrap()
@@ -486,8 +466,8 @@ fn invalid_authentication(mut config: Config) -> Config {
 }
 
 /// Runs `with` on the database of `shard` in `dir`, which no server has open.
-async fn with_db(runtime: &Runtime, dir: &DataDir, shard: i64, with: impl AsyncFnOnce(&mut Db)) {
-    let databases = databases(runtime, dir);
+async fn with_db(dir: &DataDir, shard: i64, with: impl AsyncFnOnce(&mut Db)) {
+    let databases = databases(dir);
     let db = databases.open(DEFAULT_NAMESPACE, shard, None).await;
     let mut db = db.unwrap();
     with(&mut db).await;

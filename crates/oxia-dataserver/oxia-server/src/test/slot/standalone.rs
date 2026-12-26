@@ -23,7 +23,7 @@ use oxia_ctl::Ctl;
 use oxia_db::tests::poll_now;
 use oxia_error::{ProtocolError, Status};
 use oxia_proto::replication::KeySortingType;
-use oxia_rt::Runtime;
+use oxia_rt::block_on_compio;
 use oxia_shard::tests::{NAMESPACE, simulate};
 use roble::sim::SimFs;
 
@@ -35,15 +35,15 @@ const SHARDS: StandaloneShards = StandaloneShards {
     notifications_enabled: true,
 };
 
-fn run(test: impl AsyncFnOnce()) {
-    Runtime::block_on_compio(async |_| test().await).unwrap();
+fn run(test: impl Future<Output = ()>) {
+    block_on_compio(test).unwrap();
 }
 
 /// Each data slot leads its part of the shards of a standalone server, and only then do they
 /// get the assignments. The first failure ends the start.
 #[test]
 fn test_ctl_lead_standalone() {
-    run(async || {
+    run(async {
         for failing in [None, Some(1)] {
             let (assignments, mut latest) = watch();
             let ctl = Ctl::<SimFs>::new(2, None, assignments);
@@ -87,7 +87,7 @@ fn test_ctl_lead_standalone() {
 /// drops what it is asked, or once the ctl places no shard any more.
 #[test]
 fn test_ctl_lead_standalone_as_the_server_stops() {
-    run(async || {
+    run(async {
         let ctl = || Ctl::<SimFs>::new(2, None, watch().0);
         let stopped = lead_standalone(&ctl(), 2, SHARDS, async |_, _| {}).await;
         let stopped = stopped.unwrap_err();

@@ -103,7 +103,7 @@ impl<'c> Stalled<'c> {
 fn test_stalled_scan_does_not_hold_up_a_new_term() {
     scenario(
         "test_stalled_scan_does_not_hold_up_a_new_term",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, CORES);
             let stalled = Stalled::new(&cluster).await;
             let elected = stalled.coordinator.transfer((stalled.leader + 1) % 3);
@@ -119,7 +119,7 @@ fn test_stalled_scan_does_not_hold_up_a_new_term() {
 fn test_stalled_scan_does_not_hold_up_a_deletion() {
     scenario(
         "test_stalled_scan_does_not_hold_up_a_deletion",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, CORES);
             let stalled = Stalled::new(&cluster).await;
             let deleted = stalled.coordinator.delete(stalled.leader);
@@ -135,7 +135,7 @@ fn test_stalled_scan_does_not_hold_up_a_deletion() {
 fn test_stalled_scan_does_not_hold_up_the_shutdown() {
     scenario(
         "test_stalled_scan_does_not_hold_up_the_shutdown",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, CORES);
             let stalled = Stalled::new(&cluster).await;
             // The database gives the scan 5 s, then its port as long
@@ -157,7 +157,7 @@ fn test_stalled_scan_does_not_hold_up_the_shutdown() {
 fn test_stalled_scan_does_not_hold_up_an_install() {
     costly_scenario(
         "test_stalled_scan_does_not_hold_up_an_install",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, CORES);
             let mut stalled = Stalled::new(&cluster).await;
             let (coordinator, follower) = (&stalled.coordinator, stalled.leader);
@@ -202,7 +202,7 @@ const VERIFIES: Duration = Duration::from_secs(3);
 fn test_follower_tells_its_status_while_it_installs_a_snapshot() {
     costly_scenario(
         "test_follower_tells_its_status_while_it_installs_a_snapshot",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, CORES);
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);

@@ -18,6 +18,7 @@ use std::time::Duration;
 use oxia_error::Code;
 use oxia_proto::replication as pb;
 use oxia_rpc::tests::TestServer;
+use oxia_rt::{block_on_compio, spawn};
 use oxia_shard::rpc::{ReplicateClient, ReplicateStreamProvider};
 use serde_json::{Value, json};
 
@@ -185,12 +186,7 @@ fn test_dispatcher_received_message_serves_oxia_requests() {
 fn test_dispatcher_received_message_routes_replicate_streams() {
     run("n2", |follower| async move {
         let leader_output = Buffer::default();
-        let leader = new_dispatcher(
-            &follower.runtime,
-            leader_output.clone(),
-            "n1",
-            "127.0.0.1:1",
-        );
+        let leader = new_dispatcher(leader_output.clone(), "n1", "127.0.0.1:1");
         let rpc = leader.replication_provider.for_core();
         let client = rpc
             .get_replicate_stream("n2", "default", 0, 1, &[])
@@ -361,7 +357,7 @@ fn test_dispatcher_received_message_ignores_answers_to_no_proxied_request() {
 fn test_dispatcher_received_message_answers_calls_of_the_leaders() {
     run("n2", |env| async move {
         let provider = Arc::clone(&env.dispatcher.replication_provider);
-        let call = env.runtime.spawn(async move {
+        let call = spawn(async move {
             provider
                 .rpc_request("n3", MsgType::TruncateRequest, &json!({}))
                 .await
@@ -369,17 +365,20 @@ fn test_dispatcher_received_message_answers_calls_of_the_leaders() {
         let msg_id = serde_json::from_str::<Value>(&env.wait_for_lines(1).await[0]).unwrap()["body"]["msg_id"].clone();
 
         env.deliver(&json!({"src": "n3", "dest": "n2", "body": {"type": "truncate-resp", "in_reply_to": msg_id, "m": {}}}).to_string()).unwrap();
-        assert!(matches!(call.await, Ok(OxiaProto::TruncateResponse(_))));
+        assert!(matches!(
+            call.await.unwrap(),
+            Ok(OxiaProto::TruncateResponse(_))
+        ));
 
         let provider = Arc::clone(&env.dispatcher.replication_provider);
-        let call = env.runtime.spawn(async move {
+        let call = spawn(async move {
             provider
                 .rpc_request("n3", MsgType::TruncateRequest, &json!({}))
                 .await
         });
         let msg_id = serde_json::from_str::<Value>(&env.wait_for_lines(2).await[1]).unwrap()["body"]["msg_id"].clone();
         env.deliver(&json!({"src": "n3", "dest": "n2", "body": {"type": "error", "in_reply_to": msg_id, "code": 1000, "text": "invalid term"}}).to_string()).unwrap();
-        assert_eq!(call.await, Err("invalid term".to_owned()));
+        assert_eq!(call.await.unwrap(), Err("invalid term".to_owned()));
         assert_eq!(env.lines().len(), 2);
     });
 }
@@ -407,7 +406,6 @@ fn test_dispatcher_received_message_fails_on_invalid_response_id() {
 }
 
 struct Env<W: io::Write> {
-    runtime: Runtime,
     buffer: Buffer,
     dispatcher: Dispatcher<W>,
     fake: Rc<FakeDataServer>,
@@ -444,16 +442,14 @@ fn deliver<W: io::Write + Send + 'static>(
 }
 
 fn new_dispatcher<W: io::Write + Send + 'static>(
-    runtime: &Runtime,
     writer: W,
     node: &str,
     address: &str,
 ) -> Dispatcher<W> {
     let output = Arc::new(Output::new(node, writer));
-    let grpc_provider =
-        GrpcProvider::new(runtime, Arc::clone(&output), address, address, "maelstrom");
+    let grpc_provider = GrpcProvider::new(Arc::clone(&output), address, address, "maelstrom");
     let replication_provider = ReplicationRpcProvider::new(Arc::clone(&output));
-    Dispatcher::new(runtime, output, grpc_provider, replication_provider)
+    Dispatcher::new(output, grpc_provider, replication_provider)
 }
 
 fn assignments(stream_id: i64, msg_id: i64, leader: &str) -> String {
@@ -481,13 +477,12 @@ fn run_env<W: io::Write + Send + 'static, F: Future<Output = ()>>(
     node: &str,
     test: impl FnOnce(Rc<Env<W>>) -> F,
 ) {
-    oxia_rt::Runtime::block_on_compio(|runtime| async move {
+    block_on_compio(async move {
         let fake = Rc::new(FakeDataServer::default());
-        let server = TestServer::start(&runtime, Rc::clone(&fake)).await;
+        let server = TestServer::start(Rc::clone(&fake)).await;
         let address = format!("127.0.0.1:{}", server.port());
-        let dispatcher = new_dispatcher(&runtime, writer, node, &address);
+        let dispatcher = new_dispatcher(writer, node, &address);
         test(Rc::new(Env {
-            runtime,
             buffer,
             dispatcher,
             fake,

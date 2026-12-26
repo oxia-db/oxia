@@ -21,16 +21,18 @@ On top of the guide, the module files and the names of the API follow the conven
 (its `style/api.md`), the gRPC library that the Rust servers use.
 
 Read the clock with std (`Instant::now()`, `SystemTime::now()`) and wait with `oxia_rt::{sleep, sleep_until, timeout}`:
-the simulation replaces both. Only what starts tasks takes a `Runtime`: the slot makes it, and hands it
-down, and the first panic of its tasks cancels the context of the server. A binary has an async main
-(`#[compio::main]`), and a library never starts a runtime but for the slots: `Runtime::block_on_compio` is for the tests (`test-util`).
+the simulation replaces both. Start a task with `oxia_rt::spawn`, which is compio's: it
+runs on the thread that calls it, and no function takes a runtime. A panic ends the process of a binary, whose `main`
+starts with `oxia_panic::exit_on_panic()`; a library never sets a hook. A binary has an async main (`#[compio::main]`),
+and a library never starts a runtime but for the slots: `block_on_compio` is for the tests (`test-util`), and ends one on
+the panic of any of its tasks.
 
 ## Crates
 
 The crates are small and named after their function; there is no `common` or `utils` crate. They form layers,
 each using only the ones above it ([docs/rust/implementation-plan.md](../../../docs/rust/implementation-plan.md) §2):
 - foundation: `oxia-rt`, `oxia-async`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-crc`, `oxia-backoff`, `oxia-yaml`;
-- infrastructure: `oxia-net`, `oxia-signal`, `oxia-file`, `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`,
+- infrastructure: `oxia-net`, `oxia-panic`, `oxia-signal`, `oxia-file`, `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`,
   `oxia-banner`;
 - storage: `oxia-db`; the log is fanwal (crates.io), which `oxia-shard` opens;
 - the server: `oxia-shard`, the shards of a slot; `oxia-ctl`, what changes the whole server, which knows no shard; and

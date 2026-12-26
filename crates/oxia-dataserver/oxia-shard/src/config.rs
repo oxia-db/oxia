@@ -20,14 +20,12 @@ use std::time::Duration;
 
 use fanwal::Buffer;
 use oxia_db::Factory;
-use oxia_rt::Runtime;
 use roble::Fs;
 
 /// What a [`Director`](crate::Director) is made from, which its shards run with.
 #[derive(Debug)]
 pub struct DirectorConfig<F: Fs, R> {
     /// Runs the tasks of the shards, on the thread of their slot.
-    pub runtime: Runtime,
     /// Opens the databases of the shards.
     pub databases: Rc<Factory<F>>,
     /// Where the logs of the shards are, and the size of their segments.
