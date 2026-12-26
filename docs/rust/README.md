@@ -36,9 +36,9 @@ Each document ends with its open questions.
 ## 2. Decisions
 
 D1 to D47 were made by Matteo Merli from 2026-12-01 to 2026-12-18, D48 and D49 on
-2026-12-20, when the simulation moved out of the unit tests, and D50 and D51 on
+2026-12-20, when the simulation moved out of the unit tests, and D50 to D52 on
 2026-12-25, in the review of the data server. The other documents refer to them as D1 to
-D51.
+D52.
 D1 to D7 were stated as decisions. D8 to D11 were said more loosely, as answers to a
 proposal, and are recorded with the words used: they are the direction, and still open
 to change. D12 to D14, D17 and D18 came from the review of the [goals](1-goals.md), D15
@@ -103,6 +103,7 @@ implementation, and D48 and D49 from the first weeks of the simulation
 | D49 | The Rust code is covered 100%, in lines, regions and functions, by the unit tests alone; a block that no test can reach is marked `// coverage-ignore: <reason>`, as in Go, for process termination and what CI can't provide ([testing](5-testing.md) §6). | "And then the unit test should be 100". Of the measure: lines, regions and functions. |
 | D50 | The servers read std's clocks, sleep on compio's timers and draw the system's random numbers, all of which compio-sim simulates, with no seam of Oxia's own. A data slot owns its runtime, which hears of the panics of its tasks, and hands it only to what starts them ([implementation plan](implementation-plan.md) §3). | Of the runtime that every function took: "I think we don't need it". "we could give the runtime to the slot. and then pass from slot to the following if someone really need it". |
 | D51 | The data server is three crates. `oxia-server` has its life, its slots, the routing of the calls and the services, one file per service with its logic. `oxia-shard` has the shards, which the server calls only through their director. `oxia-ctl` has what changes the whole server. Each has one error ([architecture](2-architecture.md) §1). | "every proto service should be a file with the logics". "we could simply only expose the shard director from here. and maybe the crate could be rename to oxia-shard". "we could merge shard handle logics into the service directly and the service can hold the shard director". "I think we should use single error for oxia-dataserver". Of the three crates: "the oxia-shard only focus a single shard thing. and the slot will be server side resources. and the ctl only communicate with the server". |
+| D52 | The crates of the data server have formal APIs. The root of each has only `lib.rs`, with its trait, and `error.rs`, with its one error; its directories are alike, and a configuration is apart from what is made of it. The director of the shards only holds them: a call gets its shard, and calls it. Each state of a shard is a directory, and the log has none: the storage of the shard and the quorum hold it. What a leader wants to change is a `Proposal`, which can fail until a majority holds it. What changes the database is a `Change`, which is committed, through its only write method, one at a time and in the order of the log; the rest of its trait reads. "Database" is its only name. The ctl keeps the assignments in one watch, which the data slots read. | "for every crate in the dataserver. we should better only have a lib.rs with the trait in the file". "split the config and instance". "every crate should only have single error type". "we should let director only the shard holder". Of the states: "make it as a new dir like lead or follow". "I don't think we still need wal dir". Of the database: "a more formal to avoid too casual", "only have single write method. and then rest of them are read", "get rid off state machine". Of a `Proposal` for the leader and a `Change` for the database: "LGTM". Of the assignments: "store assignments at the ctl", "that value watch can be shared across slot". |
 
 D4 and D8 together: "the current release" is the Go release at the commit the port
 matches. That was `v0.18.1-rc3` when the work began, and it moves with `main`, so a
@@ -117,7 +118,7 @@ compatibility is broken. What those coordinators write stays the same
 
 Three kinds of statements appear in these documents, and they shouldn't be read alike:
 
-- **Decided.** A statement followed by one of D1 to D51.
+- **Decided.** A statement followed by one of D1 to D52.
 - **Proposed.** Everything else. It is a proposal for review, however plainly it is
   written: who owns the table of shards, the queues between cores, where a request is
   decoded, the crates, the phases.
