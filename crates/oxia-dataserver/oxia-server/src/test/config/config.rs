@@ -15,11 +15,15 @@
 use std::io::ErrorKind;
 use std::{env, fs};
 
+use oxia_auth::AuthOptions;
 use oxia_config::{LogOptions, MetricOptions};
-use oxia_db::tests::CapturedLogs;
+use oxia_tls::TlsOptions;
 use oxia_yaml::CodecError;
 
 use super::*;
+use crate::config::{
+    ChecksumSchedulerConfig, DatabaseConfig, NotificationConfig, PortConfig, WalConfig,
+};
 
 /// The case of Go's `TestServer_ConfigurationLoading`, in `cmd/server`: every
 /// key that the file sets, and the defaults of the others.
@@ -91,7 +95,7 @@ observability:
                 auth: AuthOptions::default(),
                 tls: tls("/path/to/internal-cert.pem", "/path/to/internal-key.pem"),
             },
-            cores: default_cores().get(),
+            cores: PortsConfig::default().cores().get(),
         },
         replication: ReplicationConfig {
             tls: tls("/path/to/peer-cert.pem", "/path/to/peer-key.pem"),
@@ -239,7 +243,7 @@ fn test_config_read_cores() {
 
     assert_eq!(config.server.cores, 4);
     let config = Config::read(&dir.write("server:\n  cores: 0\n"), Config::default()).unwrap();
-    assert_eq!(config.server.cores, default_cores().get());
+    assert_eq!(config.server.cores, PortsConfig::default().cores().get());
     for cores in ["-1", "all"] {
         let path = dir.write(&format!("server:\n  cores: {cores}\n"));
         let error = Config::read(&path, Config::default()).unwrap_err();
@@ -294,7 +298,7 @@ fn test_config_fill_defaults() {
                 bind_address: "0.0.0.0:6649".to_owned(),
                 ..PortConfig::default()
             },
-            cores: default_cores().get(),
+            cores: PortsConfig::default().cores().get(),
         },
         replication: ReplicationConfig::default(),
         storage: StorageConfig {
@@ -379,46 +383,6 @@ fn test_config_validate_rejects_a_negative_wal_cache_size() {
         "{err}"
     );
     assert_eq!(err.to_string(), "wal cacheSizeMB must be positive, got -1");
-}
-
-#[test]
-fn test_ports_config_cores() {
-    assert_eq!(PortsConfig::default().cores(), default_cores());
-    let config = PortsConfig {
-        cores: 3,
-        ..PortsConfig::default()
-    };
-    assert_eq!(config.cores().get(), 3);
-}
-
-#[test]
-fn test_default_cores() {
-    assert_eq!(default_cores().get(), num_cpus::get());
-}
-
-/// The case of Go's `TestWALOptionsIsSyncEnabled`.
-#[test]
-fn test_wal_options_is_sync_enabled() {
-    let config = |sync| WalConfig {
-        sync,
-        ..WalConfig::default()
-    };
-    // Unset, the WAL syncs its writes
-    assert!(config(None).is_sync_enabled());
-    assert!(!config(Some(false)).is_sync_enabled());
-    assert!(config(Some(true)).is_sync_enabled());
-}
-
-/// The case of Go's `TestFeatureFlagsOptionsIsAuthorityValidationEnabled`.
-#[test]
-fn test_feature_flags_options_is_authority_validation_enabled() {
-    let config = |authority_validation| FeatureFlagsConfig {
-        authority_validation,
-    };
-    // Unset, the authority is validated
-    assert!(config(None).is_authority_validation_enabled());
-    assert!(!config(Some(false)).is_authority_validation_enabled());
-    assert!(config(Some(true)).is_authority_validation_enabled());
 }
 
 /// Each key, whatever its section, takes the value of the other configuration
@@ -559,24 +523,4 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-/// The keys of the log that the Rust server takes and ignores are logged
-/// when they ask for another behaviour than its own: every write waits for the
-/// disk, and a log trims a segment once it is applied. Not in Go.
-#[test]
-fn test_wal_config_warn_ignored() {
-    let logs = CapturedLogs::new(tracing::Level::WARN);
-    let mut wal = WalConfig::default();
-    wal.warn_ignored();
-    wal.sync = Some(true);
-    wal.retention = Duration::from_secs(60 * 60);
-    wal.warn_ignored();
-    assert!(logs.lines("is ignored").is_empty());
-    wal.sync = Some(false);
-    wal.retention = Duration::from_secs(60);
-    wal.warn_ignored();
-    assert_eq!(logs.lines("storage.wal.sync is ignored").len(), 1);
-    assert_eq!(logs.lines("storage.wal.retention is ignored").len(), 1);
-    assert_eq!(logs.lines("is ignored").len(), 2);
 }

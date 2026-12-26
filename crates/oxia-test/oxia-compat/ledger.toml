@@ -1413,8 +1413,8 @@ TestReadInstanceIDCorruptedFile = { ported = "oxia_ctl::manifest::manifest::test
 TestManifestGolden = { ported = "oxia_ctl::manifest::manifest::tests::test_manifest_golden" }
 
 ["oxiad/dataserver/option"]
-TestWALOptionsIsSyncEnabled = { ported = "oxia_server::config::config::tests::test_wal_options_is_sync_enabled" }
-TestFeatureFlagsOptionsIsAuthorityValidationEnabled = { ported = "oxia_server::config::config::tests::test_feature_flags_options_is_authority_validation_enabled" }
+TestWALOptionsIsSyncEnabled = { ported = "oxia_server::config::wal::tests::test_wal_options_is_sync_enabled" }
+TestFeatureFlagsOptionsIsAuthorityValidationEnabled = { ported = "oxia_server::config::feature_flags::tests::test_feature_flags_options_is_authority_validation_enabled" }
 TestStorageOptionsRejectsSameWalAndDataDir = { ported = "oxia_config::dirs::tests::test_is_same_dir" }
 TestStorageOptionsValidateUnresolvableDir = { ported = "oxia_config::dirs::tests::test_is_same_dir_unresolvable_dir" }
 

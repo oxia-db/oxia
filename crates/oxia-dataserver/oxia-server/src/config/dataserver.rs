@@ -24,7 +24,7 @@ use super::Config;
 use crate::error::DataServerError;
 
 #[cfg(test)]
-#[path = "../test/config/source.rs"]
+#[path = "../test/config/dataserver.rs"]
 mod tests;
 
 /// The configuration of a data server, and where it comes from: a [`Config`], which never changes,
