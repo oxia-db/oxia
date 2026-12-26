@@ -18,7 +18,8 @@ use std::cell::{Cell, RefCell};
 use std::future::poll_fn;
 use std::path::Path;
 use std::pin::pin;
-use std::task::Poll;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use buffa::EnumValue;
@@ -574,6 +575,33 @@ fn a_change_that_panics_does_not_hold_up_the_close() {
         assert!(matches!(err, ShardError::NotMember), "{err}");
         let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
         closed.expect("it waits for the change").unwrap();
+    });
+}
+
+/// A task of a role that panics takes what the role lent it, here the database: the shard doesn't
+/// say that it closed its files.
+#[test]
+fn a_shard_whose_replica_panicked_fails_to_close() {
+    struct Panics;
+    impl Wake for Panics {
+        fn wake(self: Arc<Self>) {
+            panic!("the client that waits for the answer");
+        }
+    }
+    simulate(async |mut env| {
+        env.runtime = Runtime::compio();
+        let lc = env.leader(1).await;
+        let mut written = pin!(lc.write(puts(vec![put("a", "a")])).await.unwrap());
+        let waker = Waker::from(Arc::new(Panics));
+        let answered = written.as_mut().poll(&mut Context::from_waker(&waker));
+        assert!(answered.is_pending());
+        env.eventually(async || lc.applied_offset().await == 0)
+            .await;
+
+        let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
+        let err = closed.expect("it waits for the task").unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        lc.close().await.unwrap();
     });
 }
 

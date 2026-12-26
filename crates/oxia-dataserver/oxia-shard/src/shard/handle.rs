@@ -399,7 +399,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
     async fn close(&self) -> Result<(), ShardError> {
         self.actor.close().await;
         match self.closed.take() {
-            Some(closed) => closed.await.unwrap_or(Ok(())),
+            Some(closed) => closed.await.unwrap_or(Err(ShardError::Closed)),
             None => Ok(()),
         }
     }

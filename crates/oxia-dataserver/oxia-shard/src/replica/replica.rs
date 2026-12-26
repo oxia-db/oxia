@@ -90,7 +90,7 @@ impl<F: Fs> Task<F> {
     async fn end(&mut self) -> Db<F> {
         self.tasks.close().await;
         let db = (&mut self.db).await;
-        db.expect("the task gives the database back as it ends")
+        db.expect("the task that had the database panicked")
     }
 }
 

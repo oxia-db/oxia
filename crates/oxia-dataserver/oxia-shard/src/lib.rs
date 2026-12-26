@@ -449,8 +449,8 @@ pub trait Shard:
     ///
     /// # Errors
     ///
-    /// Those of the log and of the database, which are logged too. Both close even if one of them
-    /// fails to, and the shard is closed all the same.
+    /// Those of the log and of the database, which are logged too: both close even if one of them
+    /// fails to. [`ShardError::Closed`] if a task that had them panicked. It closes all the same.
     async fn close(&self) -> Result<(), ShardError>;
 }
 
