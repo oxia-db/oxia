@@ -24,9 +24,10 @@ import (
 // reconciles the cluster configuration, assigns the shards to the data
 // servers, elects their leaders, and balances and splits them.
 //
-// A coordinator that loses the metadata leadership exits the process, so that
-// it can't act alongside the new leader: a restart rejoins the election. Only
-// the raft and configmap metadata providers can lose it.
+// A coordinator that loses the metadata leadership stops coordinating and then
+// exits the process, so that it can't act alongside the new leader: a restart
+// rejoins the election. Only the raft and configmap metadata providers can
+// lose it.
 type Coordinator interface {
 	// Close stops the coordination and the servers, and releases the metadata.
 	// It releases them once: a later call, or a concurrent one, returns nil.
