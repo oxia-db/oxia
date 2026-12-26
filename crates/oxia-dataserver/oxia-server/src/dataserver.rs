@@ -30,13 +30,14 @@ use oxia_ctl::manifest::Manifest;
 use oxia_lifecycle::Lifecycle;
 use oxia_metrics::PrometheusMetrics;
 use oxia_net::resolve_bind_address;
+use oxia_rt::spawn;
 use oxia_shard::rpc::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_shard::{Director, ShardDirector};
 use oxia_tls::{TlsError, TlsOptions};
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
 
-use crate::config::{Config, StandaloneShards};
+use crate::config::{Config, DataServerConfig, StandaloneShards};
 use crate::error::DataServerError;
 use crate::port::{Port, without_port};
 use crate::route::{internal_router, public_router};
@@ -60,7 +61,7 @@ where
 {
     /// Cancelled by the host, or by the slots of the server as they end.
     ctx: CancellationToken,
-    config: Config,
+    config: DataServerConfig,
     fs: F,
     rpc: RpcOfConfig<R>,
     /// The shards that the server leads by itself, without a coordinator.
@@ -86,9 +87,13 @@ impl DataServer {
     /// A member of a cluster, as Go's `New`, whose coordinator gives it its shards, unless it is
     /// [`standalone`](Self::standalone). Its files are on the disk.
     ///
+    /// The `config` is a [`Config`], which never changes, or a [`DataServerConfig`] of a file: the
+    /// server watches it once it has started, and applies what it can of each version, the level of
+    /// the logs.
+    ///
     /// The context goes both ways. The host cancels `ctx` to have the server close, or stop its
     /// start. The server cancels it as it ends, as when it fails. So each has one of its own.
-    pub fn new(ctx: CancellationToken, config: Config) -> Self {
+    pub fn new(ctx: CancellationToken, config: impl Into<DataServerConfig>) -> Self {
         let rpc = |config: &Config| {
             let tls = config.replication.tls.try_into_client_tls_conf()?;
             let new_rpc = move |instance_id: Box<dyn Fn() -> String>| {
@@ -98,7 +103,7 @@ impl DataServer {
         };
         DataServer {
             ctx,
-            config,
+            config: config.into(),
             fs: FileFs,
             rpc: Box::new(rpc),
             standalone: None,
@@ -216,7 +221,7 @@ where
             return Ok(self);
         }
         let (ctx, standalone) = (&self.ctx, self.standalone);
-        let (mut config, fs) = (self.config.clone(), self.fs.clone());
+        let (mut config, fs) = (self.config.config().clone(), self.fs.clone());
         if ctx.is_cancelled() {
             return Err(DataServerError::Cancelled);
         }
@@ -301,6 +306,7 @@ where
             tracing::info!(grpc_server = name, bind_address = %address, "Started Grpc server");
         }
         let port = |server: usize| addresses.get(server).map(SocketAddr::port);
+        spawn(self.config.clone().follow(ctx.clone())).detach();
         self.running = Some(Running {
             public_port: port(0),
             internal_port: port(1),
@@ -334,7 +340,7 @@ where
 impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> fmt::Debug for DataServer<F, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DataServer")
-            .field("config", &self.config)
+            .field("config", self.config.config())
             .field("standalone", &self.standalone)
             .finish_non_exhaustive()
     }

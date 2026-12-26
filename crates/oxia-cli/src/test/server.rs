@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::thread;
 use std::time::Duration;
+use std::{fs, thread};
 
 use buffa::Message;
 use bytes::Bytes;
@@ -23,7 +23,6 @@ use oxia_ctl::manifest::Manifest;
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, HandshakeRequest, NewTermRequest};
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
-use oxia_rt::sleep;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tracing::field::{Field as LogField, Visit};
 use tracing::{Event, Subscriber};
@@ -225,66 +224,6 @@ async fn test_instance_id_unknown() {
     assert_eq!(instance_id(&dir.0).await, "unknown");
 }
 
-/// The changes that a data server applies, from the flags and the file that it started with.
-#[compio::test]
-async fn test_watch_config_applies_the_changes_of_the_config_file() {
-    let dir = TempDir::new("sconfig");
-    let path = dir.0.join("dataserver.yaml");
-    let level = |level: &str| format!("observability:\n  log:\n    level: {level}\n");
-    fs::write(&path, level("info")).unwrap();
-    let flags = parse(&["--wal-dir=logs"]).flags();
-    let (publish, mut changes) = unbounded_channel();
-    let apply = |config| publish.send(config).unwrap();
-    let (ctx, content) = (CancellationToken::new(), fs::read(&path).ok());
-    // Before the watch begins
-    fs::write(&path, level("warn")).unwrap();
-
-    let watching = watch_config(&ctx, &path, &flags, content, apply);
-    let edits = async {
-        let mut applied = async |expected: &str| {
-            let current: Config = changes.recv().await.unwrap();
-            assert_eq!(current.observability.log.level, expected);
-            // The flags still fill what the file leaves out
-            assert_eq!(current.storage.wal.dir, Path::new("logs"));
-        };
-        applied("warn").await;
-
-        // Refused, then saved again: the empty file, a configuration too, is not one to apply
-        fs::write(&path, "server: [").unwrap();
-        sleep(SETTLED).await;
-        fs::write(&path, "").unwrap();
-        fs::write(&path, level("debug")).unwrap();
-        applied("debug").await;
-
-        // Gone, then back
-        fs::remove_file(&path).unwrap();
-        sleep(SETTLED).await;
-        replace(&path, &level("error"));
-        applied("error").await;
-
-        // Saved with the same content
-        replace(&path, &level("error"));
-        sleep(SETTLED).await;
-        assert!(changes.try_recv().is_err());
-        ctx.cancel();
-    };
-    tokio::join!(watching, edits);
-}
-
-/// Without a watch, as when the system gives no more, the server serves.
-#[compio::test]
-async fn test_watch_config_returns_when_the_file_cant_be_watched() {
-    let (ctx, path) = (
-        CancellationToken::new(),
-        Path::new("/nonexistent/oxia.yaml"),
-    );
-    let apply = |_| unreachable!("nothing tells of a change");
-    watch_config(&ctx, path, &Config::default(), None, apply).await;
-}
-
-/// Longer than a change of the file takes to be applied.
-const SETTLED: Duration = Duration::from_secs(1);
-
 /// The process ends once a task of a slot has panicked, with the message of the panic: here a
 /// leader's, as it logs that its follower is away.
 #[compio::test]
@@ -296,8 +235,8 @@ async fn test_exec_ends_the_process_when_a_slot_panics() {
     .await;
 }
 
-/// So it does once a task of the main thread has: here the one that applies the changes of the
-/// configuration, as it logs one.
+/// So it does once a task of the main thread has: here the server's, which follows the
+/// file of the configuration, as it logs a change.
 #[compio::test]
 async fn test_exec_ends_the_process_when_a_task_panics() {
     assert_exits_on_a_bug(
@@ -364,7 +303,7 @@ async fn exec_with_a_bug(dir: &Path, bug: &'static str) -> io::Result<()> {
     let cmd = parse(&[&format!("--sconfig={}", path.display())]);
     let change = async {
         lead_with_a_follower(port.recv().await.unwrap()).await;
-        replace(&path, &format!("{config}# changed\n"));
+        replace(&path, &config.replace("cores: 1", "cores: 2"));
         std::future::pending().await
     };
     tokio::select! {

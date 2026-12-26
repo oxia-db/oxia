@@ -14,8 +14,6 @@
 
 //! The files of the Oxia servers that others change while they run, from Go's `oxiad/common/file`.
 
-mod error;
 mod watch;
 
-pub use self::error::WatchError;
-pub use self::watch::{FileChanges, watch_file};
+pub use self::watch::watch_file;

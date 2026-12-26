@@ -112,6 +112,11 @@ thing, the latest assignments. For the rest, they send each other the messages o
   more. Whoever started the server waits for that one context, which a signal
   cancels too, and then closes the server, which says why it failed, if it did. Until then
   the other slots go on.
+- **The server follows its configuration.** It is given a `Config`, which never changes, or a
+  `DataServerConfig` of a file and of the flags under it. Once it has started, a task watches
+  the file (`oxia-file`), until the context ends, reads each version over the same flags, and
+  applies what a server can while it runs, the level of the logs. A warning says that the rest
+  applies once it starts again.
 - **A panic ends the process** of a binary, as Go's does on that of a goroutine, and TiKV's.
   It is a bug, and may leave a shard half-updated, while compio's executor keeps the panic
   of a task for its handle. The binaries set a hook first thing (`oxia-panic`), which exits

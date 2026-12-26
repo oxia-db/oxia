@@ -2431,7 +2431,6 @@ dependencies = [
  "oxia-config",
  "oxia-ctl",
  "oxia-error",
- "oxia-file",
  "oxia-logging",
  "oxia-metrics",
  "oxia-panic",
@@ -2544,7 +2543,6 @@ dependencies = [
  "notify",
  "oxia-async",
  "oxia-rt",
- "thiserror",
  "tokio",
  "tracing",
 ]
@@ -2743,6 +2741,7 @@ dependencies = [
  "oxia-ctl",
  "oxia-db",
  "oxia-error",
+ "oxia-file",
  "oxia-key",
  "oxia-lifecycle",
  "oxia-logging",

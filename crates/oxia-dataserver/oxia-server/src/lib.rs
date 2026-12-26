@@ -41,7 +41,7 @@ mod route;
 mod service;
 mod slot;
 
-pub use self::config::StandaloneShards;
+pub use self::config::{DataServerConfig, StandaloneShards};
 pub use self::dataserver::DataServer;
 /// The context of a server, as Go's `context.Context`.
 pub use oxia_async::CancellationToken;

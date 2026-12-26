@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -20,11 +19,9 @@ use clap::{ArgAction, Args};
 use oxia_banner::Banner;
 use oxia_config::Duration as DurationFlag;
 use oxia_ctl::manifest::read_instance_id;
-use oxia_file::watch_file;
-use oxia_logging::reconfigure_logger;
 use oxia_server::config::Config;
 use oxia_server::error::DataServerError;
-use oxia_server::{CancellationToken, DataServer, Lifecycle};
+use oxia_server::{DataServer, DataServerConfig, Lifecycle};
 use oxia_signal::notify_context;
 use oxia_tls::TlsOptions;
 use roble::FileFs;
@@ -154,24 +151,20 @@ impl Cmd {
     /// Runs the data server until SIGINT or SIGTERM, once it has printed its
     /// banner to `out`, if any.
     pub(crate) async fn exec(&self, out: Option<&mut impl Write>) -> io::Result<()> {
-        // Before the configuration, for the changes that come once it is read
-        let content = self.sconfig.as_ref().and_then(|path| fs::read(path).ok());
-        // Checked before the banner, as Go does
-        let flags = self.flags();
+        // Checked before the banner, as Go does. The server follows the file as it changes
         let config = match &self.sconfig {
-            Some(path) => Config::read(path, flags.clone()),
-            None => flags.clone().complete(),
+            Some(path) => DataServerConfig::read(path, self.flags()),
+            None => self.flags().complete().map(DataServerConfig::from),
         };
         let config = config.map_err(io::Error::other)?;
         if let Some(out) = out {
-            let banner = banner(&config).await;
+            let banner = banner(config.config()).await;
             // As in Go, a banner that can't be written doesn't stop the server
             let _ = write!(out, "{banner}");
         }
         let signalled = notify_context()?;
         version::register_metric(&Info::current());
         let ctx = signalled.child_token();
-        let mut previous = config.clone();
         let started = DataServer::new(ctx.clone(), config).bootstrap().await;
         // A signal that comes during the start ends the process as one that comes after it
         if let Err(DataServerError::Cancelled) = started {
@@ -183,18 +176,6 @@ impl Cmd {
             internal_port = server.internal_port(),
             "Started the data server"
         );
-        if let Some(path) = &self.sconfig {
-            // As Go's `backgroundHandleConfChange`, all that applies while the server runs
-            let apply = |current: Config| {
-                tracing::info!(?previous, ?current, "configuration file has changed.");
-                let log = &current.observability.log;
-                if reconfigure_logger(log) {
-                    tracing::info!(options = ?log, "reconfigured log options");
-                }
-                previous = current;
-            };
-            watch_config(&ctx, path, &flags, content, apply).await;
-        }
         ctx.cancelled().await;
         // A server that fails cancels it too, and its close says why
         if signalled.is_cancelled() {
@@ -285,43 +266,6 @@ async fn instance_id(data_dir: &Path) -> String {
         Ok(Some(instance_id)) => instance_id,
         Ok(None) => "unassigned".to_owned(),
         Err(_) => "unknown".to_owned(),
-    }
-}
-
-/// Has `apply` take the configuration of the file at `path`, over the `flags`, each
-/// time that its content changes, first from `content`, until `ctx` is
-/// cancelled, as Go's watch of the file. A configuration that is refused is
-/// left out, with a warning, and so are all of them if the file can't be
-/// watched, as in Go: the server goes on with the one that it has.
-async fn watch_config(
-    ctx: &CancellationToken,
-    path: &Path,
-    flags: &Config,
-    mut content: Option<Vec<u8>>,
-    mut apply: impl FnMut(Config),
-) {
-    let mut changes = match watch_file(ctx.clone(), path) {
-        Ok(changes) => changes,
-        Err(error) => {
-            tracing::warn!(%error, "The changes of the configuration file won't be applied");
-            return;
-        }
-    };
-    while let Some(()) = changes.next().await {
-        let read = fs::read(path).ok();
-        if read == content {
-            continue;
-        }
-        let current = Config::read(path, flags.clone());
-        if fs::read(path).ok() != read {
-            // Written meanwhile, it may have been read by halves: it has changed again
-            continue;
-        }
-        content = read;
-        match current {
-            Ok(current) => apply(current),
-            Err(err) => tracing::warn!(%err, "parse updated configuration file failed"),
-        }
     }
 }
 

@@ -425,8 +425,8 @@ TestEnabledErrorMatchesFeaturesChanged = { not_applicable = "Coordinator-side, p
 
 ["oxiad/common/file"]
 TestWatchFileSignalsWriteAndClosesOnCancel = { ported = "oxia_file::watch::tests::test_watch_file_signals_write_and_closes_on_cancel" }
-TestWatchFileReturnsErrorForMissingDirectory = { ported = "oxia_file::watch::tests::test_watch_file_returns_error_for_missing_directory" }
-TestWatchFileReturnsWatcherCreationError = { not_applicable = "A failpoint fails the creation of the watcher, and Rust has none. watch_file returns that error as the one of a directory that can't be watched, which test_watch_file_returns_error_for_missing_directory checks." }
+TestWatchFileReturnsErrorForMissingDirectory = { ported = "oxia_file::watch::tests::test_watch_file_returns_for_missing_directory" }
+TestWatchFileReturnsWatcherCreationError = { not_applicable = "A failpoint fails the creation of the watcher, and Rust has none. watch_file says so and returns, as for a directory that can't be watched, which test_watch_file_returns_for_missing_directory checks." }
 TestWatchFileClosesWhenTheWatchFails = { ported = "oxia_file::watch::tests::test_watch_file_closes_when_the_watch_fails" }
 TestWatchFileClosesWhenTheWatcherFails = { not_applicable = "fsnotify reports an overflow of inotify's queue as an error, on which Go ends the watch. notify reports it as an event, which counts as a change of the file, and the watch goes on: test_watch_file_signals_the_loss_of_events." }
 TestWatchFileClosesWhenTheWatcherFailsToClose = { not_applicable = "A failpoint fails the close of the watcher. notify's closes as it is dropped, and reports no error." }
@@ -547,9 +547,9 @@ TestRemoveFileIfExists = { not_applicable = "The oxia-wal crate was removed: the
 TestOSFSMapRejectsFileNotOpenedByIt = { not_applicable = "The Rust log reads and writes its files through roble's Fs, without mmap: there is no Map, to give a file that another filesystem opened." }
 
 ["oxiad/common/watch"]
-TestWatchLoad = { not_applicable = "Rust has no such Watch: oxia-rs applies a change of the configuration file itself as it reads it, which test_watch_config_applies_the_changes_of_the_config_file checks." }
+TestWatchLoad = { not_applicable = "Rust has no such Watch: the data server applies a change of its configuration file as it reads it, which test_data_server_config_follows_its_file checks." }
 TestWatchLoadPanicsWithoutValue = { not_applicable = "A tokio watch channel is created with its value, so it always holds one: only a Go Watch not built by New has none." }
-TestSubscribePublish = { not_applicable = "Rust has no such Watch: oxia-rs applies a change of the configuration file itself as it reads it, which test_watch_config_applies_the_changes_of_the_config_file checks." }
+TestSubscribePublish = { not_applicable = "Rust has no such Watch: the data server applies a change of its configuration file as it reads it, which test_data_server_config_follows_its_file checks." }
 
 ["oxiad/dataserver"]
 TestInternalHealthCheckRemainsOpenWhileUninitialized = { ported = "oxia_server::route::tests::refusals::test_internal_calls_are_refused_before_a_handshake" }

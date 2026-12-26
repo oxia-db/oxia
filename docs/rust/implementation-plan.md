@@ -102,7 +102,8 @@ oxia-server       DataServer: what it starts from, how it starts, and how it clo
   service           a file per service of the protocol
     stream          how a handler runs, and what it streams
   port              the gRPC server of a port, and the address that it listens on
-  config            the configuration, its defaults and its checks
+  config            the configuration, its defaults and its checks, and how the server
+                    follows its file
 
 oxia-ctl          ServerCtl, CtlError
   ctl               the Ctl, and the table of the shards

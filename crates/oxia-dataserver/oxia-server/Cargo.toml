@@ -23,6 +23,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The configuration file, and the level of the logs, which follows it
+oxia-file.workspace = true
+oxia-logging.workspace = true
 oxia-lifecycle.workspace = true
 buffa.workspace = true
 bytes.workspace = true
@@ -53,7 +56,6 @@ tokio = { workspace = true, features = ["macros", "sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
-oxia-logging.workspace = true
 futures-util.workspace = true
 oxia-shard = { workspace = true, features = ["test-util"] }
 serde_json.workspace = true

@@ -27,7 +27,6 @@ publish.workspace = true
 notify.workspace = true
 oxia-async.workspace = true
 oxia-rt.workspace = true
-thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 

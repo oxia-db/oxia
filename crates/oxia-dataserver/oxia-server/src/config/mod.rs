@@ -19,6 +19,7 @@
 //! default replaces it: a key that is `0` or empty has its default too.
 
 mod config;
+mod source;
 mod standalone;
 
 pub use self::config::{
@@ -26,4 +27,5 @@ pub use self::config::{
     NotificationConfig, PortConfig, PortsConfig, ReplicationConfig, SchedulerConfig, StorageConfig,
     WalConfig,
 };
+pub use self::source::DataServerConfig;
 pub use self::standalone::StandaloneShards;

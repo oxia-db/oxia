@@ -34,8 +34,6 @@ oxia-metrics.workspace = true
 oxia-panic.workspace = true
 oxia-logging.workspace = true
 oxia-config.workspace = true
-# The changes of the file of --sconfig
-oxia-file.workspace = true
 # The messages and the call of `health`
 buffa.workspace = true
 bytes.workspace = true

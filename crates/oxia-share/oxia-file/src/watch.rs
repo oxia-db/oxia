@@ -24,8 +24,6 @@ use oxia_async::CancellationToken;
 use oxia_rt::timeout;
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 
-use crate::error::WatchError;
-
 #[cfg(test)]
 #[path = "test/watch.rs"]
 mod tests;
@@ -34,73 +32,64 @@ mod tests;
 /// the file may be empty, or half-written, between two of them.
 const QUIET: Duration = Duration::from_millis(100);
 
-/// The changes of a file, which [`watch_file`] watches. Dropped, it ends the watch.
-#[derive(Debug)]
-pub struct FileChanges {
-    ctx: CancellationToken,
-    /// An event of the file, whatever their number since the last one was taken. Closed once the
-    /// watch has failed.
-    events: Receiver<()>,
-    _watcher: RecommendedWatcher,
-}
-
 /// Watches the file at `path`, which may not exist yet, until `ctx` is cancelled, as Go's
-/// `WatchFile`.
+/// `WatchFile`, and calls `on_change` once its content has changed, and has stopped changing for a
+/// short while. The changes that come together are one, a save that leaves the content as it was is
+/// none, and a file that goes is one.
+///
+/// The first call comes at once, without a change: the file may have changed since the caller read
+/// it, before the watch began. So `on_change` has nothing to do when it reads what it knows. If the
+/// file changes again while it reads, it is called again.
+///
+/// It returns early, with a warning, if the directory of the file can't be watched, as when there is
+/// none or when the system gives no more watches, or once the watch has failed. A caller that would
+/// rather wait for the changes, as in a `select!`, sends to a channel from `on_change`.
 ///
 /// It is the directory of the file that is watched, for the file to be replaced, or removed and
 /// made again. If the path is a symbolic link, what it leads to counts too, as in viper: the files
 /// of a Kubernetes `ConfigMap` change by a link of their directory, `..data`, which all of them go
 /// through. What changes in place in the directory that a link leads to is not seen, nor is, on a
 /// network file system, what another machine changes.
-///
-/// # Errors
-///
-/// If the directory of the file can't be watched, as when there is none, or when the system
-/// gives no more watches.
-pub fn watch_file(ctx: CancellationToken, path: &Path) -> Result<FileChanges, WatchError> {
-    let watch_error = |source| WatchError {
-        path: path.to_owned(),
-        source,
-    };
-    let (sender, events) = channel(1);
-    // The first change, of what came before the watch
+pub async fn watch_file(ctx: CancellationToken, path: &Path, mut on_change: impl FnMut()) {
+    let (sender, mut events) = channel(1);
+    // For the first call
     let _ = sender.try_send(());
-    let mut filter = EventFilter::new(path, sender);
+    let _watcher = match start_watcher(path, sender) {
+        Ok(watcher) => watcher,
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "The file can't be watched: its changes won't be seen");
+            return;
+        }
+    };
+    let mut content = None;
+    while let Some(Some(())) = ctx.run_until_cancelled(next_change(&mut events)).await {
+        let read = Some(fs::read(path).ok());
+        if read != content {
+            content = read;
+            on_change();
+        }
+    }
+}
+
+/// Sends to `events` as the file at `path` changes, until the watcher is dropped.
+fn start_watcher(path: &Path, events: Sender<()>) -> notify::Result<RecommendedWatcher> {
+    let mut filter = EventFilter::new(path, events);
     // Not the reads of the file, which would tell of a change at each one
     let config = Config::default().with_event_kinds(EventKindMask::CORE);
-    let mut watcher =
-        RecommendedWatcher::new(move |event| filter.handle(event), config).map_err(watch_error)?;
+    let mut watcher = RecommendedWatcher::new(move |event| filter.handle(event), config)?;
     let dir = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
     };
-    let watched = watcher.watch(dir, RecursiveMode::NonRecursive);
-    watched.map_err(watch_error)?;
-    Ok(FileChanges {
-        ctx,
-        events,
-        _watcher: watcher,
-    })
+    watcher.watch(dir, RecursiveMode::NonRecursive)?;
+    Ok(watcher)
 }
 
-impl FileChanges {
-    /// Waits until the file has changed since the last call, and has stopped changing for a short
-    /// while. The changes that come together are one. Its content may be the same, and the file may
-    /// be gone.
-    ///
-    /// The first call doesn't wait for a change, only for the file to have stopped changing: a
-    /// caller that read the file before the watch began looks then whether it changed meanwhile.
-    ///
-    /// Returns None once the context is cancelled, or once the watch has failed, which is logged.
-    pub async fn next(&mut self) -> Option<()> {
-        let events = &mut self.events;
-        let changed = self.ctx.run_until_cancelled(async {
-            events.recv().await?;
-            while let Ok(Some(())) = timeout(QUIET, events.recv()).await {}
-            Some(())
-        });
-        changed.await.flatten()
-    }
+/// Waits until `events` has one, and then until they have stopped. None once the watch has failed.
+async fn next_change(events: &mut Receiver<()>) -> Option<()> {
+    events.recv().await?;
+    while let Ok(Some(())) = timeout(QUIET, events.recv()).await {}
+    Some(())
 }
 
 /// What keeps the events of a directory that are of a file, on the thread of the watcher.
