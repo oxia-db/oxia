@@ -15,19 +15,21 @@
 //! The shards of a data slot, as `oxiad/dataserver` has those of the server in Go. A
 //! [`ShardDirector`] holds them, by their id: a call gets its [`Shard`] there, and then calls it.
 //!
+//! The clients write to it as to a [`ShardWriter`].
+//! The arguments and the results of the coordinator's calls, such as [`Leadership`] and
+//! [`FencedHead`], are of the crate: the data server decodes the calls into them, and encodes the
+//! results into the responses.
+//!
 //! A shard is an actor: one task alone has its state, and takes the calls that change it one at a
-//! time. The callers have a handle on it, the [`ShardHandle`]. Its status doesn't wait for those
-//! calls.
+//! time. The callers have a handle on it, the [`ShardHandle`]. The clients of the shard, and its
+//! status, don't wait for those calls.
 //!
-//! The state is the role that the shard has in its term, as Go's leader and follower controllers. So
-//! far, there are three: `NotMember` before its first term, `Fenced` between two leaders, and a
-//! `Follower` of the leader of its term (`follower`). The `Log` and the `Replica`, this member's
-//! copy of the shard with its [database](oxia_db), go from one role to the next, open. The calls
-//! between the members are in [`rpc`]. What a leader will write its log with is there too, its
-//! `Quorum` (`leader`).
-//!
-//! The arguments and the results of the coordinator's calls, such as [`FencedHead`], are of the
-//! crate: the data server decodes the calls into them, and encodes the results into the responses.
+//! The state is the role that the shard has in its term, as Go's leader and follower controllers:
+//! `NotMember` before its first term, `Fenced` between two leaders, a `Follower` of the leader of its
+//! term (`follower`), or its `Leader` (`leader`), which has the `Quorum`. So far, a leader sends its
+//! entries to no other member. The `Log` and the `Replica`, this member's copy of the shard with
+//! its [database](oxia_db), go from one role to the next, open. The calls between the members are
+//! in [`rpc`].
 //!
 //! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data server
 //! runs their calls on the shards.
@@ -65,11 +67,13 @@ use std::rc::Rc;
 
 use oxia_db::Checkpoint;
 use oxia_key::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use roble::Fs;
 
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::Director;
 pub use self::fenced::FencedHead;
+pub use self::leader::Leadership;
 pub use self::shard::{Promise, Role, ShardHandle, ShardStatus};
 /// What the coordinator sets for a new term, beyond its number.
 pub use oxia_db::NewTermConfig;
@@ -77,7 +81,8 @@ pub use oxia_db::NewTermConfig;
 use self::error::ShardError;
 use self::rpc::{Replies, Requests};
 
-/// What takes the writes of a shard, in the order in which they come: the quorum of its leader.
+/// What takes the writes of a shard, in the order in which they come: the quorum of its leader, and
+/// the shard itself, which passes those of its clients on to it.
 pub trait ShardWriter {
     /// What it writes.
     type Request;
@@ -92,6 +97,7 @@ pub trait ShardWriter {
     /// Why it doesn't take it. What fails later comes with the promise.
     ///
     /// - [`ShardError::NotLeader`]: it doesn't lead.
+    /// - [`ShardError::Closed`]: the shard is closed.
     /// - [`ShardError::EntryTooLarge`]: the write doesn't fit in a segment of the log.
     async fn write(&self, request: Self::Request) -> Result<Promise<Self::Response>, ShardError>;
 }
@@ -100,11 +106,14 @@ pub trait ShardWriter {
 ///
 /// The calls of the coordinator and of the leaders of other servers open it, and move it from one
 /// role to the next, one at a time, in the order in which they come. A call goes on to its end even
-/// if its caller goes away. [`get_status`](Self::get_status) doesn't wait for them.
+/// if its caller goes away, but for [`become_leader`](Self::become_leader).
+///
+/// The calls of the clients don't wait for those: they go to the leader, or hear at once that
+/// there is none. Nor does [`get_status`](Self::get_status).
 ///
 /// Once it is [closed](Self::close), or [deleted](Self::delete), or once the server closes, it
 /// refuses every call, with [`ShardError::Closed`].
-pub trait Shard {
+pub trait Shard: ShardWriter<Request = WriteRequest, Response = WriteResponse> {
     /// The file system of the database.
     type Fs: Fs + 'static;
 
@@ -114,13 +123,14 @@ pub trait Shard {
 
     // The coordinator
 
-    /// Fences the shard in `term`, as Go's `NewTerm`: it stops following the leader of the term
+    /// Fences the shard in `term`, as Go's `NewTerm`: it stops leading or following the term
     /// before, records the term, with `config`, if the call has one, and returns where its log ends
     /// and its commit offset, for the election.
     ///
     /// # Errors
     ///
     /// - [`ShardError::InvalidTerm`]: the term is before the shard's.
+    /// - [`ShardError::InvalidStatus`]: the shard leads the term already.
     /// - [`ShardError::UnsupportedFeatures`]: the term pins features that this binary doesn't
     ///   support.
     /// - [`ShardError::Unavailable`]: the database didn't take the key sorting of the term, which
@@ -133,8 +143,26 @@ pub trait Shard {
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError>;
 
+    /// Leads the shard in the term of `leadership`, as Go's `BecomeLeader`: it commits the
+    /// entries of its log, applies those that its database doesn't hold, and serves the clients
+    /// from then on. The shard stays fenced on a failure. Dropped, it waits for a majority to hold
+    /// its entries no longer, and ends, as Go's with the context of its call.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::InvalidStatus`]: the shard has no term, or leads it already.
+    /// - [`ShardError::InvalidTerm`]: the term isn't the shard's.
+    /// - [`ShardError::MissingFeatures`]: the database enabled features that the ensemble doesn't
+    ///   support.
+    /// - Those of the log, and of the entries that don't apply.
+    async fn become_leader(
+        &self,
+        namespace: &str,
+        leadership: Leadership,
+    ) -> Result<(), ShardError>;
+
     /// The status of the shard, as Go's `GetStatus`. While a change is under way, it is the one
-    /// from before it.
+    /// from before it, but that a leader that ends doesn't say that it leads.
     ///
     /// # Errors
     ///
@@ -153,7 +181,8 @@ pub trait Shard {
     // The leaders of other servers
 
     /// Truncates the log after `head_offset`, which the leader of `term` chose, as Go's `Truncate`,
-    /// and makes the fenced shard a follower. Returns the offset of the last entry left.
+    /// and makes the fenced shard a follower. Returns the offset of the last entry left. A leader
+    /// of the term steps down first.
     ///
     /// # Errors
     ///
@@ -173,7 +202,7 @@ pub trait Shard {
     /// Serves the replication stream of the leader of the shard in `term`, or of a leader that
     /// doesn't send its term when it is -1, as Go's `AppendEntries`: the shard appends the entries
     /// that the leader sends, and acks them once durable, until the stream ends. A stream of the
-    /// leader of the term replaces the one it opened before.
+    /// leader of the term replaces the one it opened before. A leader of the term steps down first.
     ///
     /// # Errors
     ///

@@ -24,7 +24,7 @@ use crate::follower::snapshot;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
-use crate::{FencedHead, NewTermConfig, Role};
+use crate::{FencedHead, Leadership, NewTermConfig, Role};
 
 /// A shard that has no term yet: a leader called this member before the coordinator did,
 /// or the member lost its files. It takes a new term, or the snapshot of a leader.
@@ -57,6 +57,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
             return (Some(self.into()), Err(error));
         }
         fence(self.files, term, config).await
+    }
+
+    async fn become_leader(self, _: &Leadership, _: &CancellationToken) -> Changed<F, R, ()> {
+        let role = Role::NotMember;
+        (Some(self.into()), Err(ShardError::InvalidStatus { role }))
     }
 
     async fn truncate(self, _: i64, _: i64) -> Changed<F, R, i64> {

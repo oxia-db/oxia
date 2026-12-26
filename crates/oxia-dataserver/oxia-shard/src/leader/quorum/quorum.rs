@@ -59,7 +59,19 @@ pub(crate) type Started<F, R> = (Quorum<F, R>, Answers, Given<Log>);
 
 impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     /// Leads the term of `replica`, which applies the entries that it writes to `log`, in an
-    /// ensemble of `replication_factor` members, once its loop runs, which comes with it.
+    /// ensemble of `replication_factor` members.
+    pub(crate) fn start(
+        ctx: CancellationToken,
+        replica: &Replica<F, R>,
+        log: Log,
+        replication_factor: u32,
+    ) -> Started<F, R> {
+        let (started, actor) = Self::new(ctx, replica, log, replication_factor);
+        started.0.tasks.spawn(actor.run());
+        started
+    }
+
+    /// The quorum of [`start`](Self::start), and its loop, which doesn't run yet.
     pub(super) fn new(
         ctx: CancellationToken,
         replica: &Replica<F, R>,

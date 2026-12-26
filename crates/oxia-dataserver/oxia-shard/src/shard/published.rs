@@ -16,21 +16,26 @@
 
 use std::cell::RefCell;
 
+use roble::Fs;
+
 use crate::error::ShardError;
+use crate::leader::Serving;
 use crate::log::LogReader;
 use crate::{Role, ShardStatus};
 
 /// What a shard publishes, for the calls that don't wait for its changes: its status, for the
-/// coordinator.
+/// coordinator, and what its leader serves the clients with.
 ///
 /// The roles own it, one at a time, through their [`ShardEnv`](super::ShardEnv). Each publishes
 /// itself as it starts, and stays there until the next one does: the status of a shard that
-/// changes is the one from before the change. A shard that is deleted says so before its files go.
-/// The [`ShardHandle`](super::ShardHandle) reads it.
-pub(crate) struct Published(RefCell<Seen>);
+/// changes is the one from before the change. A leader is the exception. It withdraws before
+/// anything else as it stops, for its clients, and for a coordinator that checks that the shard
+/// has one. A shard that is deleted says so before its files go. The
+/// [`ShardHandle`](super::ShardHandle) reads it, and closes it with the last handle.
+pub(crate) struct Published<F: Fs, R>(RefCell<Seen<F, R>>);
 
 /// What the calls see.
-enum Seen {
+enum Seen<F: Fs, R> {
     /// The files of the shard aren't open: it has no member here.
     Closed,
     /// A member that doesn't lead, with its log.
@@ -39,16 +44,23 @@ enum Seen {
         term: i64,
         log: LogReader,
     },
+    /// The leader, which serves the clients.
+    Leader(Serving<F, R>),
 }
 
-impl Default for Published {
+impl<F: Fs, R> Default for Published<F, R> {
     /// Of a shard that no call opened.
     fn default() -> Self {
         Published(RefCell::new(Seen::Closed))
     }
 }
 
-impl Published {
+impl<F: Fs, R> Published<F, R> {
+    /// The shard leads, and serves its clients with `serving` from now on.
+    pub(crate) fn lead(&self, serving: Serving<F, R>) {
+        self.0.replace(Seen::Leader(serving));
+    }
+
     /// The shard has `role` in `term`, which isn't the leader's, with `log`.
     pub(crate) fn join(&self, role: Role, term: i64, log: LogReader) {
         self.0.replace(Seen::Member { role, term, log });
@@ -70,9 +82,28 @@ impl Published {
         match *self.0.borrow() {
             Seen::Closed => Role::NotMember,
             Seen::Member { role, .. } => role,
+            Seen::Leader(_) => Role::Leader,
         }
     }
 
+    /// What `take` takes of what the leader serves its clients with. The call goes on with it
+    /// while the shard changes.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`], with the role of the shard, which tells the client where to go.
+    pub(crate) fn ask_leader<T>(
+        &self,
+        take: impl FnOnce(&Serving<F, R>) -> T,
+    ) -> Result<T, ShardError> {
+        if let Seen::Leader(serving) = &*self.0.borrow() {
+            return Ok(take(serving));
+        }
+        Err(ShardError::NotLeader { role: self.role() })
+    }
+}
+
+impl<F: Fs + 'static, R: 'static> Published<F, R> {
     /// The status of the shard.
     ///
     /// # Errors
@@ -86,7 +117,10 @@ impl Published {
                 role: *role,
                 head_offset: log.next_offset() - 1,
                 commit_offset: log.applied_offset(),
+                // Only a leader reports them
+                term_features: None,
             }),
+            Seen::Leader(serving) => Ok(serving.status()),
         }
     }
 }

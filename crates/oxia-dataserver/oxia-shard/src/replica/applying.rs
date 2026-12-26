@@ -23,7 +23,7 @@ use buffa::MessageView;
 use fanwal::Cursor;
 use oxia_async::{CancellationToken, Resolver};
 use oxia_backoff::backoff::new_back_off;
-use oxia_db::{Database, DatabaseReader, Db};
+use oxia_db::{Applied, Database, DatabaseReader, Db};
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
@@ -89,12 +89,18 @@ impl Drop for Answer {
 pub(crate) type Answers = mpsc::UnboundedReceiver<Answer>;
 
 /// Applies the committed entries of the log of a [`Replica`] to its database, one at a time and
-/// in the order of their offsets, in the task of the replica. Each role makes its own.
+/// in the order of their offsets: a new leader up to its last entry, before it serves its
+/// clients, and then the task of the replica. Each role makes its own, and whoever has the database
+/// lends it.
 pub(crate) struct Applying<F: Fs, R> {
     env: Rc<ShardEnv<F, R>>,
     term: i64,
     log: LogReader,
     applied: WatchedOffset,
+    /// The answers of the proposals of the term, on a leader.
+    answers: Option<Answers>,
+    /// The next answer, taken before its entry is applied.
+    answer: Option<Answer>,
     /// At the next entry, once it read one.
     cursor: Option<Cursor>,
 }
@@ -107,8 +113,29 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
             term: replica.term().number,
             log: replica.log().clone(),
             applied: replica.applied().clone(),
+            answers: None,
+            answer: None,
             cursor: None,
         }
+    }
+
+    /// Gives `answers`, once their entries are applied.
+    pub(crate) fn answering(mut self, answers: Answers) -> Self {
+        self.answers = Some(answers);
+        self
+    }
+
+    /// Applies the entries up to `offset`, which are committed, to `db`, and fails on the first
+    /// that doesn't apply.
+    pub(super) async fn apply_up_to(
+        &mut self,
+        db: &mut Db<F>,
+        offset: i64,
+    ) -> Result<(), ShardError> {
+        while next_offset(db) <= offset {
+            self.apply_next(db).await?;
+        }
+        Ok(())
     }
 
     /// Applies the entries to `db` as they are committed, and trims its old notifications as that
@@ -160,6 +187,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
             );
             retry_at = Some(Instant::now() + retry_after);
         }
+        self.leave_answers();
         db
     }
 
@@ -178,17 +206,38 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     /// Applies the next entry to `db`: it is committed, and this member holds it.
     async fn apply_next(&mut self, db: &mut Db<F>) -> Result<(), ShardError> {
         let offset = next_offset(db);
-        if let Err(error) = self.read_and_apply(db, offset).await {
-            // Another cursor, which reads the entry again
-            self.cursor = None;
-            return Err(error);
+        if self.answer.is_none() {
+            self.answer = self.answers.as_mut().and_then(|a| a.try_recv().ok());
         }
+        let is_awaited = self.answer.as_ref().is_some_and(|a| a.offset == offset);
+        let mut response = is_awaited.then(WriteResponse::default);
+        let applied = match self.read_and_apply(db, offset, response.as_mut()).await {
+            Ok(applied) => applied,
+            Err(error) => {
+                // Another cursor, which reads the entry again
+                self.cursor = None;
+                return Err(error);
+            }
+        };
         self.applied.set(offset);
+        if let Some(answer) = self.answer.take_if(|answer| answer.offset == offset) {
+            let result = match applied {
+                Applied::Rejected(rejection) => Err(ShardError::WriteRejected(rejection)),
+                Applied::Done | Applied::Control(_) => Ok(response.unwrap_or_default()),
+            };
+            answer.give(&self.env, result);
+        }
         Ok(())
     }
 
-    /// Reads the entry at `offset`, and applies it to `db`.
-    async fn read_and_apply(&mut self, db: &mut Db<F>, offset: i64) -> Result<(), ShardError> {
+    /// Reads the entry at `offset`, and applies it to `db`. The response of its write goes to
+    /// `response`, if someone waits for it.
+    async fn read_and_apply(
+        &mut self,
+        db: &mut Db<F>,
+        offset: i64,
+        response: Option<&mut WriteResponse>,
+    ) -> Result<Applied, ShardError> {
         tracing::debug!(
             namespace = self.env.namespace,
             shard = self.env.shard,
@@ -202,8 +251,18 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         let read = cursor.next().await?.ok_or(fanwal::Error::Closed)?;
         let entry = LogEntryView::decode_view(&read);
         let entry = entry.map_err(|source| ShardError::InvalidEntry { offset, source })?;
-        db.apply(&entry, None).await?;
-        Ok(())
+        Ok(db.apply(&entry, response).await?)
+    }
+
+    /// The role ended before the entries left were applied: the next leader decides.
+    fn leave_answers(&mut self) {
+        let left = self.answer.take();
+        let mut answers = self.answers.take();
+        let queued = std::iter::from_fn(|| answers.as_mut()?.try_recv().ok());
+        for answer in left.into_iter().chain(queued) {
+            let offset = answer.offset;
+            answer.give(&self.env, Err(ShardError::NotApplied { offset }));
+        }
     }
 }
 

@@ -22,14 +22,15 @@
 //!   are messages (`call`) to its main loop (`actor`), which takes them one at a time, in the order
 //!   in which they come. A change runs in a task of its own, with the state of the shard, and gives
 //!   it back in its next role: the loop never waits for anything but the next message.
-//! - The status doesn't go through the loop, nor wait for a change: it is what the shard
-//!   [publishes](Published).
+//! - Those of the clients (`clients`), and the status, don't go through the loop, nor wait for a
+//!   change: they take what the shard [publishes](Published).
 //!
 //! The shard closes with its context, which the loop waits for too: the change that is under way
 //! ends, then the role, and then the files close.
 
 mod actor;
 mod call;
+mod clients;
 mod env;
 mod handle;
 mod promise;
@@ -51,7 +52,7 @@ use crate::error::ShardError;
 use crate::files::Files;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
-use crate::{FencedHead, NewTermConfig};
+use crate::{FencedHead, Leadership, NewTermConfig};
 
 /// What a change of a shard gives back: the shard in its next role, or as it was if it
 /// refused the change, or none if its files are closed; and the answer to the call.
@@ -59,7 +60,8 @@ pub(crate) type Changed<F, R, T> = (Option<ShardState<F, R>>, Result<T, ShardErr
 
 /// What a shard does in a role. A change consumes the role, and gives the next one.
 ///
-/// One that waits for another server does so as long as `ctx` lasts: cancelled, it waits no longer.
+/// One that waits for another server does so in its own context, `ctx`: cancelled, it waits no
+/// longer. The role that it starts lives in the context of the shard, and outlasts it.
 pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
     Sized + Into<ShardState<F, R>>
 {
@@ -82,6 +84,13 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
     /// log ends, for the election.
     async fn new_term(self, term: i64, config: Option<&NewTermConfig>)
     -> Changed<F, R, FencedHead>;
+
+    /// Leads the shard in the term of `leadership`, once a majority holds its entries.
+    async fn become_leader(
+        self,
+        leadership: &Leadership,
+        ctx: &CancellationToken,
+    ) -> Changed<F, R, ()>;
 
     /// Drops the entries of the log after `head_offset`, the last one in common with the
     /// leader of `term`, and returns the offset of the last one left.

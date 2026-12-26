@@ -18,7 +18,6 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use oxia_db::INVALID_OFFSET;
 use oxia_db::kvstore::tests::{FaultFs, Op, TempDir};
 use oxia_error::Status;
 use oxia_rt::Runtime;
@@ -26,7 +25,7 @@ use oxia_rt::Runtime;
 use crate::director::tests::{NAMESPACE, new_director};
 use crate::error::ShardError;
 use crate::rpc::ReplicationRpcProvider;
-use crate::{Director, Shard, ShardDirector};
+use crate::{Director, Leadership, Shard, ShardDirector, ShardHandle};
 
 /// A shard removes the snapshots that a previous run left of it, and of no
 /// other shard, before it first opens, and leaves those that it makes later as it
@@ -46,7 +45,7 @@ fn test_shards_director_removes_its_old_snapshots_once() {
         assert!(!taken.is_empty());
         for term in 1..=2 {
             sd.new_term(NAMESPACE, term, None).await.unwrap();
-            sd.truncate(NAMESPACE, term, INVALID_OFFSET).await.unwrap();
+            lead(&sd, term).await;
             assert_eq!(files(checkpoint.snapshot.base_path()), taken);
         }
         assert_eq!(files(&other), ["a"]);
@@ -112,4 +111,14 @@ fn files(dir: &Path) -> Vec<OsString> {
     let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
     names.sort();
     names
+}
+
+/// Has the shard lead `term` alone.
+async fn lead(sd: &ShardHandle<FaultFs, ReplicationRpcProvider>, term: i64) {
+    let leadership = Leadership {
+        term,
+        replication_factor: 1,
+        ..Leadership::default()
+    };
+    sd.become_leader(NAMESPACE, leadership).await.unwrap();
 }

@@ -16,10 +16,10 @@
 
 use std::path::Path;
 
-use oxia_db::tests::CapturedLogs;
+use oxia_db::tests::{CapturedLogs, put, puts};
 
 use crate::Shard;
-use crate::director::tests::{NAMESPACE, follow_with_entry, simulate, simulate_once};
+use crate::director::tests::{NAMESPACE, follow_with_entry, lead, simulate, simulate_once};
 use crate::error::ShardError;
 
 #[test]
@@ -76,17 +76,29 @@ fn test_shards_director_with_database_fails_when_closed() {
 /// A shard that fails to close is closed all the same.
 #[test]
 fn test_shards_director_close_when_the_database_fails_to_close() {
-    for n in 1..=40 {
-        simulate_once(async |env| {
-            let sd = env.shard(1);
-            sd.new_term(NAMESPACE, 1, None).await.unwrap();
-            let fs = env.fs.clone();
-            fs.fail_at(n);
-            let _ = sd.close().await;
-            fs.stop_failing();
-            let err = sd.get_status().await.unwrap_err();
-            assert!(matches!(err, ShardError::Closed), "{err}");
-        });
+    for leading in [true, false] {
+        let mut failures = 0;
+        for n in 1..=40 {
+            simulate_once(async |env| {
+                let sd = if leading {
+                    let sd = lead(&env, 1, 1, None).await;
+                    sd.write_and_wait(puts(vec![put("k", "v")])).await.unwrap();
+                    sd
+                } else {
+                    let sd = env.shard(1);
+                    sd.new_term(NAMESPACE, 1, None).await.unwrap();
+                    sd
+                };
+                let fs = env.fs.clone();
+                fs.fail_at(n);
+                let closed = sd.close().await;
+                fs.stop_failing();
+                failures += usize::from(closed.is_err());
+                let err = sd.get_status().await.unwrap_err();
+                assert!(matches!(err, ShardError::Closed), "{err}");
+            });
+        }
+        assert!(failures > 0 || !leading, "no close failed");
     }
 }
 

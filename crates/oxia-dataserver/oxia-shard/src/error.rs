@@ -15,7 +15,7 @@
 //! The error of the shards.
 
 use buffa::{DecodeError, EnumValue};
-use oxia_db::DbError;
+use oxia_db::{DbError, Rejection};
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_key::error::KeyError;
 use oxia_proto::replication::Feature;
@@ -65,6 +65,20 @@ pub enum ShardError {
         ProtocolError::UnsupportedFeatures
     )]
     UnsupportedFeatures {
+        /// The term.
+        term: i64,
+        /// The features.
+        features: Vec<EnumValue<Feature>>,
+    },
+    /// The database enabled features that the ensemble of the term doesn't
+    /// all support, as Go's wrapped `ErrUnsupportedFeatures`: a member without
+    /// them would apply the entries differently.
+    #[error(
+        "cannot lead term {term}: features {features:?} are enabled in the database but not \
+         supported by the whole ensemble: {}",
+        ProtocolError::UnsupportedFeatures
+    )]
+    MissingFeatures {
         /// The term.
         term: i64,
         /// The features.
@@ -137,7 +151,8 @@ pub enum ShardError {
         ProtocolError::ResourceUnavailable
     )]
     Rewound,
-    /// The entry was appended, but not applied by this term: it ended. As Go's wrapped
+    /// The entry was appended, but not applied by this term: it ended, or an
+    /// entry before it failed to apply. As Go's wrapped
     /// `ErrResourceUnavailable`.
     #[error(
         "oxia: the term ended before applying the entry {offset}: {}",
@@ -147,7 +162,8 @@ pub enum ShardError {
         /// The offset of the entry.
         offset: i64,
     },
-    /// The client of the call is gone, as Go's `context.Canceled`.
+    /// The client of the call is gone, or the shard gave up on the server that the call waited for,
+    /// as Go's `context.Canceled`.
     #[error("context canceled")]
     Cancelled,
     /// The database of the shard was replaced since a checkpoint, as Go's
@@ -183,6 +199,9 @@ pub enum ShardError {
         #[source]
         source: DecodeError,
     },
+    /// Every member rejects the write alike: its entry is applied, with no effect.
+    #[error("{0}")]
+    WriteRejected(Rejection),
     /// The database failed.
     #[error("{0}")]
     Db(#[from] DbError),
@@ -209,7 +228,9 @@ impl ShardError {
             ShardError::NotLeader { .. } => ProtocolError::NodeIsNotLeader,
             ShardError::InvalidTerm { .. } => ProtocolError::InvalidTerm,
             ShardError::InvalidStatus { .. } => ProtocolError::InvalidStatus,
-            ShardError::UnsupportedFeatures { .. } => ProtocolError::UnsupportedFeatures,
+            ShardError::UnsupportedFeatures { .. } | ShardError::MissingFeatures { .. } => {
+                ProtocolError::UnsupportedFeatures
+            }
             ShardError::TruncateBelowCommitOffset { .. } | ShardError::Replicating => {
                 ProtocolError::ResourceConflict
             }
@@ -217,14 +238,15 @@ impl ShardError {
             ShardError::InvalidMessage(_) => return Status::new(Code::Internal, self.to_string()),
             ShardError::TooManyFollowers { .. }
             | ShardError::AckOffsetPastHead { .. }
-            | ShardError::EntryTooLarge { .. }
             | ShardError::InvalidNextOffset { .. }
             | ShardError::StreamEnded
+            | ShardError::EntryTooLarge { .. }
             | ShardError::DatabaseReplaced
             | ShardError::Snapshots(_)
             | ShardError::Log(_)
             | ShardError::InvalidNamespace(_)
             | ShardError::InvalidEntry { .. }
+            | ShardError::WriteRejected(_)
             | ShardError::Db(_) => return Status::new(Code::Unknown, self.to_string()),
         };
         protocol.status(self.to_string(), None)

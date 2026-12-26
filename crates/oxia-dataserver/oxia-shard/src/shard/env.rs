@@ -23,6 +23,7 @@ use roble::Fs;
 
 use super::Published;
 use crate::DirectorConfig;
+use crate::error::ShardError;
 
 /// What the parts of a shard on this server share, whatever its role: its name, what it runs
 /// with, its context, what it publishes and its metrics.
@@ -34,20 +35,20 @@ pub(crate) struct ShardEnv<F: Fs, R> {
     /// The context of the shard: the parent of those of its roles, cancelled as it
     /// closes.
     pub(crate) ctx: CancellationToken,
-    /// What the others see of the shard, which its role owns.
-    pub(crate) published: Rc<Published>,
+    /// What the clients see of the shard, which its role owns.
+    pub(crate) published: Rc<Published<F, R>>,
     pub(crate) metrics: ShardMetrics,
 }
 
 impl<F: Fs, R> ShardEnv<F, R> {
-    /// The environment of `shard` of `namespace`, in the context `ctx`, which publishes itself in
+    /// The environment of `shard` of `namespace`, in the context `ctx`, whose clients see
     /// `published`.
     pub(crate) fn new(
         namespace: &str,
         shard: i64,
         config: Rc<DirectorConfig<F, R>>,
         ctx: CancellationToken,
-        published: Rc<Published>,
+        published: Rc<Published<F, R>>,
     ) -> Self {
         ShardEnv {
             namespace: namespace.to_owned(),
@@ -56,6 +57,16 @@ impl<F: Fs, R> ShardEnv<F, R> {
             ctx,
             published,
             metrics: ShardMetrics::new(namespace, shard),
+        }
+    }
+
+    /// Why a change whose context is cancelled waits for another server no longer: the shard
+    /// closes, or no one wants the change any more.
+    pub(crate) fn interrupted(&self) -> ShardError {
+        if self.ctx.is_cancelled() {
+            ShardError::Closed
+        } else {
+            ShardError::Cancelled
         }
     }
 

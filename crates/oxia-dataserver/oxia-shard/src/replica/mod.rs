@@ -18,12 +18,14 @@
 //! - it has the database, which stays open meanwhile, and the term that the database recorded;
 //! - its task applies the committed entries of the log to the database, one at a time and in their
 //!   order, as [`Applying`] does, and trims the old notifications between two of them. Each role
-//!   with a term starts one, and stops it as it ends;
+//!   with a term starts one, and stops it as it ends. On a leader, it answers each proposal with
+//!   what its entry did;
 //! - one owner at a time has the database, and alone changes it: the task while it runs, and the
 //!   replica between two roles, which record a term there. Everyone else [reads](Replica::reader)
 //!   it.
 //!
-//! It only reads the [log](crate::log). Who writes to that one has nothing of the database.
+//! It only reads the [log](crate::log). Who writes to that one, the quorum of a leader or the upstream
+//! of a follower, has nothing of the database.
 
 mod applying;
 mod replica;

@@ -23,10 +23,11 @@ use crate::error::ShardError;
 use crate::fenced::Fenced;
 use crate::files::Files;
 use crate::follower::Follower;
+use crate::leader::Leader;
 use crate::notmember::NotMember;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
-use crate::{FencedHead, NewTermConfig};
+use crate::{FencedHead, Leadership, NewTermConfig};
 
 /// A shard whose files are open, in the role that it has in its term.
 pub(crate) enum ShardState<F: Fs + 'static, R: ReplicationRpc + 'static> {
@@ -36,6 +37,8 @@ pub(crate) enum ShardState<F: Fs + 'static, R: ReplicationRpc + 'static> {
     Fenced(Fenced<F, R>),
     /// It takes the entries of the leader of its term.
     Follower(Follower<F, R>),
+    /// It leads its term.
+    Leader(Leader<F, R>),
 }
 
 macro_rules! from_role {
@@ -48,7 +51,7 @@ macro_rules! from_role {
     )*};
 }
 
-from_role!(NotMember, Fenced, Follower);
+from_role!(NotMember, Fenced, Follower, Leader);
 
 /// The shard of `files`, which has no role: fenced in the term that its database recorded, or no
 /// member of it without one.
@@ -68,6 +71,7 @@ macro_rules! in_role {
             ShardState::NotMember($role) => $call,
             ShardState::Fenced($role) => $call,
             ShardState::Follower($role) => $call,
+            ShardState::Leader($role) => $call,
         }
     };
 }
@@ -88,6 +92,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for ShardStat
         config: Option<&NewTermConfig>,
     ) -> Changed<F, R, FencedHead> {
         in_role!(self, role => role.new_term(term, config).await)
+    }
+
+    async fn become_leader(
+        self,
+        leadership: &Leadership,
+        ctx: &CancellationToken,
+    ) -> Changed<F, R, ()> {
+        in_role!(self, role => role.become_leader(leadership, ctx).await)
     }
 
     async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {

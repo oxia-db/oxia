@@ -12,8 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of a shard that leads, with their shared fixtures.
+//! The tests of a shard that leads, through its calls, one file per behavior, with
+//! their shared fixtures.
 
+mod close;
 mod fixtures;
+mod requests;
+mod status;
+mod term;
+mod write;
 
-pub(crate) use self::fixtures::{Env, SHARD, simulate};
+pub(crate) use self::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
+pub(crate) use self::requests::{become_leader, new_term, write};
