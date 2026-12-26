@@ -345,33 +345,103 @@ fn test_power_loss_after_a_kill_while_a_snapshot_takes_its_place_keeps_the_write
             cluster.kill(restarted);
             let started = cluster.start(restarted).await;
             started.expect("the killed server starts");
-
-            let point = if chance(0.5) {
-                CrashPoint::Before
-            } else {
-                CrashPoint::After
-            };
-            disk.crash_at(1 + below(OPENING), point, OpFilter::any());
-            let power_loss = async {
-                let lost = wait_until(CATCH_UP, "the power loss", async || disk.is_crashed()).await;
-                cluster.kill(restarted);
-                disk.restart();
-                let started = cluster.start(restarted).await;
-                started.expect("the crashed server starts");
-                lost
-            };
             // The election opens the shard
-            let (_, lost) = join(child.elect_with_retries(), power_loss).await;
-            if let Err(failure) = lost {
-                return vec![failure];
-            }
+            let power_loss = lose_power(&cluster, restarted, OPENING);
+            join(child.elect_with_retries(), power_loss).await;
             go_on_without(leader, &cluster, child, &mut history).await
         },
     );
 }
 
-/// The operations of a disk, about, that finish the install of a snapshot and open its shard.
+/// The same follower stops at an operation of its disk, whichever, from the first write of the
+/// snapshot on: its process dies, or its machine loses power. So it may, up to twice more, as it
+/// opens the shard again. Its leader dies too. The followers elect one of them, which has every
+/// acknowledged write.
+#[test]
+fn test_stops_at_any_operation_of_an_install_keep_the_writes() {
+    scenario(
+        "test_stops_at_any_operation_of_an_install_keep_the_writes",
+        |_| async move {
+            let cluster = Cluster::new(3, CORES);
+            let parent = Coordinator::new(&cluster);
+            let mut history = History::new();
+            cluster.start_all().await.expect("the servers start");
+            let leader = parent.elect_and_add_followers().await;
+            let split = Split::new(&parent, once(0..=u32::MAX));
+            let child = split.child(0);
+            let seeded = seed_child(&cluster, &parent, &split, leader, &mut history).await;
+            let [_, restarted] = match seeded {
+                Ok(followers) => followers,
+                Err(failure) => return vec![failure],
+            };
+
+            let installs = installs_of(child.shard());
+            net::heal(cluster.machine(leader), cluster.machine(restarted));
+            let disk = cluster.disk(restarted);
+            if let Err(failure) = hold(disk, 1, &installs, HELD_INSTALL).await {
+                return vec![failure];
+            }
+            stop(&cluster, restarted, INSTALLING).await;
+            cluster.kill(leader);
+            let stops = below(3);
+            let more_stops = async {
+                for _ in 0..stops {
+                    stop(&cluster, restarted, OPENING).await;
+                }
+            };
+            join(child.elect_with_retries(), more_stops).await;
+            go_on_without(leader, &cluster, child, &mut history).await
+        },
+    );
+}
+
+/// The operations of a disk, about, that install a small snapshot and open its shard.
+const INSTALLING: u64 = 200;
+
+/// Those that finish the install of a snapshot and open its shard.
 const OPENING: u64 = 70;
+
+/// How long a disk has nothing to do once an install or an election is over.
+const RESTS: Duration = Duration::from_secs(3);
+
+/// Stops server `i` at one of the next `steps` operations of its disk, which the seed picks, and
+/// starts it again: its process dies before the operation, or its machine [loses
+/// power](lose_power).
+async fn stop(cluster: &Cluster, i: usize, steps: u64) {
+    if chance(0.5) {
+        return lose_power(cluster, i, steps).await;
+    }
+    let (disk, any) = (cluster.disk(i), OpFilter::any());
+    let n = 1 + below(steps);
+    disk.pause_at(n, HINDERED, any.clone());
+    let nth = disk.ops(&any) + n;
+    let _ = wait_until(RESTS, "the operation", async || disk.ops(&any) >= nth).await;
+    cluster.kill(i);
+    disk.stop_failing();
+    let started = cluster.start(i).await;
+    started.expect("the killed server starts");
+}
+
+/// The machine of server `i` loses power before or after one of the next `steps` operations of its
+/// disk, which the seed picks, or once the disk has nothing to do. The server then starts again.
+async fn lose_power(cluster: &Cluster, i: usize, steps: u64) {
+    let disk = cluster.disk(i);
+    let point = if chance(0.5) {
+        CrashPoint::Before
+    } else {
+        CrashPoint::After
+    };
+    disk.crash_at(1 + below(steps), point, OpFilter::any());
+    let _ = wait_until(RESTS, "the power loss", async || disk.is_crashed()).await;
+    cluster.kill(i);
+    if !disk.is_crashed() {
+        disk.stop_failing();
+        disk.power_loss();
+    }
+    disk.restart();
+    let started = cluster.start(i).await;
+    started.expect("the crashed server starts");
+}
 
 /// Elects a leader of `child` while its former one, `dead`, is down: it has every write that
 /// `history` says. Then `child` goes on with its log, and with `dead`.
