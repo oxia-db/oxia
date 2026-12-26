@@ -48,6 +48,22 @@ fn a_promise_breaks_without_its_resolver() {
 }
 
 #[test]
+fn a_resolver_hears_that_its_promise_is_dropped() {
+    Runtime::block_on_compio(|runtime| async move {
+        let (mut resolver, promise) = promise::<i32>();
+        let waited = oxia_rt::timeout(Duration::from_millis(1), resolver.abandoned()).await;
+        assert!(waited.is_err(), "someone waits for the promise");
+
+        runtime.spawn(async move { drop(promise) }).detach();
+        resolver.abandoned().await;
+        // And from then on
+        resolver.abandoned().await;
+        resolver.resolve(7);
+    })
+    .expect("compio starts");
+}
+
+#[test]
 fn a_promise_that_no_one_waits_for_is_kept_all_the_same() {
     let (resolver, promise) = promise();
     drop(promise);

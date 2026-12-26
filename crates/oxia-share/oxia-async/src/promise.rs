@@ -51,6 +51,12 @@ impl<T> Resolver<T> {
     pub fn resolve(self, value: T) {
         let _ = self.0.send(value);
     }
+
+    /// Waits until whoever waited for the promise is gone: it dropped it. What makes the value can
+    /// stop then, as Go's work that ends with the context of its caller.
+    pub async fn abandoned(&mut self) {
+        self.0.closed().await;
+    }
 }
 
 impl<T> Future for Promise<T> {
