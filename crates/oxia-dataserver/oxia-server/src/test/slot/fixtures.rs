@@ -33,7 +33,7 @@ use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
 use oxia_shard::Director;
-use oxia_shard::replication::GrpcReplicationProvider;
+use oxia_shard::replication::{GrpcReplicationProvider, ReplicationProviderFactory};
 use oxia_shard::tests::TempDir;
 use roble::sim::SimFs;
 use tokio::sync::{Barrier, oneshot};
@@ -55,12 +55,12 @@ pub(crate) fn new_data_slot(wal_dir: &Path, assignments: Watch<Arc<Assignments>>
     config.storage.wal.dir = wal_dir.to_path_buf();
     config.storage.database.dir = PathBuf::from("db");
     config.fill_defaults();
-    let new_replication_provider = Arc::new(GrpcReplicationProvider::new);
+    let replication_provider_factory =
+        ReplicationProviderFactory::new(GrpcReplicationProvider::new);
     let slot_config = SlotConfig::new(
         config,
         SimFs::new(),
-        new_replication_provider,
-        None,
+        replication_provider_factory,
         assignments,
     );
     DataSlot::new(CancellationToken::new(), &slot_config)

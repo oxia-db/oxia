@@ -22,7 +22,6 @@
 use std::fmt;
 use std::net::SocketAddr;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use grpc_compio::server::{
     Listener, Routes, Server, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
@@ -34,7 +33,7 @@ use oxia_metrics::PrometheusMetrics;
 use oxia_net::resolve_bind_address;
 use oxia_rt::spawn;
 use oxia_shard::replication::{
-    GrpcReplicationProvider, InstanceIdSource, NewReplicationProvider, ReplicationProvider,
+    GrpcReplicationProvider, InstanceIdSource, ReplicationProvider, ReplicationProviderFactory,
 };
 use oxia_shard::{Director, ShardDirector};
 use oxia_tls::{ClientTlsConfig, TlsOptions};
@@ -73,7 +72,8 @@ where
     ctx: CancellationToken,
     config: DataServerConfig,
     fs: F,
-    replication_provider: NewReplicationProvider<R>,
+    /// Without the TLS of the replication, which the start loads.
+    replication_provider_factory: ReplicationProviderFactory<R>,
     /// The shards that the server leads by itself, without a coordinator.
     standalone: Option<StandaloneShards>,
     /// None until the slots start. Dropped, they close by themselves.
@@ -99,7 +99,9 @@ impl DataServer {
             ctx,
             config: config.into(),
             fs: FileFs,
-            replication_provider: Arc::new(GrpcReplicationProvider::new),
+            replication_provider_factory: ReplicationProviderFactory::new(
+                GrpcReplicationProvider::new,
+            ),
             standalone: None,
             data: None,
             ctl: None,
@@ -115,7 +117,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataServer<F, R>
             ctx: self.ctx,
             config: self.config,
             fs,
-            replication_provider: self.replication_provider,
+            replication_provider_factory: self.replication_provider_factory,
             standalone: self.standalone,
             data: None,
             ctl: None,
@@ -138,7 +140,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataServer<F, R>
             ctx: self.ctx,
             config: self.config,
             fs: self.fs,
-            replication_provider: Arc::new(new_replication_provider),
+            replication_provider_factory: ReplicationProviderFactory::new(new_replication_provider),
             standalone: self.standalone,
             data: None,
             ctl: None,
@@ -238,8 +240,9 @@ where
             config.replication.tls = TlsOptions::default();
             tracing::info!(options = ?config, ?shards, "Starting Oxia standalone");
         }
-        let new_replication_provider = Arc::clone(&self.replication_provider);
         let replication_tls = config.replication.tls.try_into_client_tls_conf()?;
+        let replication_provider_factory =
+            self.replication_provider_factory.with_tls(replication_tls);
         config.storage.wal.warn_ignored();
         config.fill_defaults();
         config.validate()?;
@@ -264,13 +267,7 @@ where
 
         let bridge = SlotBridge::<CtlSlot<Director<F, R>>, DataSlot<Director<F, R>>>::new();
         let (assignments, latest) = oxia_async::watch();
-        let slot_config = SlotConfig::new(
-            config,
-            fs,
-            new_replication_provider,
-            replication_tls,
-            latest,
-        );
+        let slot_config = SlotConfig::new(config, fs, replication_provider_factory, latest);
         let (data_ctx, ctl_ctx) = (ctx.clone(), ctx.clone());
         let mut data = Slots::new("data", data_slots)
             .mailbox(move |_: SlotContext| DataSlot::new(data_ctx.clone(), &slot_config))

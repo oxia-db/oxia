@@ -22,18 +22,16 @@
 //! they stay statuses, which a caller reads with
 //! [`ProtocolError::from_status`](oxia_error::ProtocolError::from_status).
 
+mod factory;
 mod provider;
 mod stream;
-
-use std::rc::Rc;
-use std::sync::Arc;
 
 use oxia_error::Status;
 use oxia_proto::replication::{
     Ack, Append, SnapshotChunk, SnapshotResponse, TruncateRequest, TruncateResponse,
 };
-use oxia_tls::ClientTlsConfig;
 
+pub use self::factory::ReplicationProviderFactory;
 pub use self::provider::{GrpcReplicationProvider, TypedStream};
 #[cfg(any(test, feature = "test-util"))]
 pub use self::stream::LocalClient;
@@ -43,11 +41,6 @@ pub use self::stream::{Replies, Requests};
 /// Gives the id of the instance that the server is bound to, empty until it is known, which each
 /// call to a follower names.
 pub type InstanceIdSource = Box<dyn Fn() -> String>;
-
-/// Makes the [`ReplicationProvider`] of the leaders of a data slot, on its thread, whose calls go
-/// over the TLS, if any: [`GrpcReplicationProvider::new`], outside of the tests.
-pub type NewReplicationProvider<R> =
-    Arc<dyn Fn(Option<ClientTlsConfig>, InstanceIdSource) -> Rc<R> + Send + Sync>;
 
 /// Opens the streams of a leader to its followers, as Go's
 /// `ReplicateStreamProvider`.

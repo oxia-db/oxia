@@ -92,8 +92,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
         let instance_id = InstanceId::default();
         let known = Rc::clone(&instance_id);
         let instance = Box::new(move || known.get().cloned().unwrap_or_default());
-        let replication_provider =
-            (config.new_replication_provider)(config.replication_tls.clone(), instance);
+        let replication_provider = config.replication_provider_factory.make(instance);
         let director = Rc::new(Director::new(director_config(config, replication_provider)));
         let assignments = Rc::new(ShardAssignmentsDispatcher::new());
         let (followed, latest) = (Rc::clone(&assignments), config.assignments.clone());
@@ -359,21 +358,21 @@ fn director_config<F: Fs + Clone + 'static, R: ReplicationProvider + 'static>(
             base_dir: storage.wal.dir.clone(),
             ..LogConfig::default()
         },
-        log_buffer: slot_buffer(&config.permits),
+        log_buffer: slot_buffer(&config.log_buffer_permits),
         replication_provider,
         checksum_interval: config.checksum_interval,
     }
 }
 
-/// The buffer of the logs of a data slot, over the server's `permits`: with
+/// The buffer of the logs of a data slot, over the server's `log_buffer_permits`: with
 /// the minimum that fanwal reserves for it when the permits have room, and
 /// none otherwise.
-fn slot_buffer(permits: &Permits) -> Buffer {
-    match Buffer::new(permits) {
+fn slot_buffer(log_buffer_permits: &Permits) -> Buffer {
+    match Buffer::new(log_buffer_permits) {
         Ok(buffer) => buffer,
         Err(error) => {
             tracing::warn!(%error, "The wal cache is too small to reserve memory for each slot");
-            Buffer::builder(permits)
+            Buffer::builder(log_buffer_permits)
                 .min(0)
                 .build()
                 .expect("a buffer without a minimum takes nothing from its permits")

@@ -29,7 +29,9 @@ use oxia_error::Code;
 use oxia_proto::replication::KeySortingType;
 use oxia_shard::Shard;
 use oxia_shard::error::ShardError;
-use oxia_shard::replication::{GrpcReplicationProvider, ReplicateStreamProvider};
+use oxia_shard::replication::{
+    GrpcReplicationProvider, ReplicateStreamProvider, ReplicationProviderFactory,
+};
 use oxia_shard::tests::{NAMESPACE, TempDir};
 use roble::FileFs;
 use tokio::sync::Barrier;
@@ -293,9 +295,9 @@ fn test_director_config_takes_the_interval_of_the_checksums() {
     for (seconds, expected) in [(300, Some(Duration::from_secs(300))), (-1, None)] {
         let mut config = Config::default();
         config.scheduler.checksum.interval = oxia_config::Duration::from_secs(seconds);
-        let new_replication_provider = Arc::new(GrpcReplicationProvider::new);
-        let slot_config =
-            SlotConfig::new(config, FileFs, new_replication_provider, None, watch().1);
+        let replication_provider_factory =
+            ReplicationProviderFactory::new(GrpcReplicationProvider::new);
+        let slot_config = SlotConfig::new(config, FileFs, replication_provider_factory, watch().1);
         let replication_provider = GrpcReplicationProvider::new(None, String::new);
         let director_config = director_config(&slot_config, replication_provider);
         assert_eq!(director_config.checksum_interval, expected);
