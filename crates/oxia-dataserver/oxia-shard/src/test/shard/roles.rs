@@ -267,7 +267,7 @@ fn test_shards_director_debug() {
     simulate(async |env| {
         let sd = env.shard(1);
         let director = format!("{:?}", env.director);
-        assert!(director.contains("Shard { id: 1, .. }"), "{director}");
+        assert!(director.contains("ShardHandle { id: 1, .. }"), "{director}");
         sd.close().await.unwrap();
     });
 }

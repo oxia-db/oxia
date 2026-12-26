@@ -42,8 +42,8 @@ pub(super) enum Call<F: Fs + 'static, R: ReplicationRpc + 'static> {
 /// closed.
 pub(super) type Answer<T> = Resolver<Result<T, ShardError>>;
 
-/// A change that a caller asks for: the method of the [`Shard`](super::Shard) that has its name,
-/// with its arguments, and what gives its answer.
+/// A change that a caller asks for: the method of the [`ShardHandle`](super::ShardHandle) that has
+/// its name, with its arguments, and what gives its answer.
 pub(super) enum Change {
     Open {
         namespace: String,

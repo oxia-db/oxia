@@ -31,11 +31,11 @@ use crate::leader::quorum::Quorum;
 use crate::leader::session::Sessions;
 use crate::replica::ShardLog;
 use crate::rpc::ReplicationRpc;
-use crate::shard::{Shard, ShardRole, ShardState};
+use crate::shard::{ShardHandle, ShardRole, ShardState};
 use crate::{Keys, Role, ShardReader, ShardWriter};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     pub async fn read_each(
         &self,
         request: &ReadRequestView<'_>,
@@ -118,7 +118,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
 
 /// What the tests ask a shard, which it answers between two changes. One that no call opened, or
 /// that is closed, looks like one that is no member.
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     pub(crate) async fn ask<T: 'static>(
         &self,
         look: impl FnOnce(&ShardState<F, R>) -> T + 'static,

@@ -23,7 +23,7 @@ use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
 use oxia_rt::Runtime;
 use oxia_shard::rpc::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_shard::tests::{TempDir, log_buffer, log_config};
-use oxia_shard::{Director, DirectorConfig, Leadership, Shard, ShardDirector};
+use oxia_shard::{Director, DirectorConfig, Leadership, ShardDirector, ShardHandle};
 use roble::sim::SimFs;
 
 use crate::service::coordination;
@@ -77,7 +77,7 @@ pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
         .collect()
 }
 
-pub(super) type Sd<R = ReplicationRpcProvider> = Shard<SimFs, R>;
+pub(super) type Sd<R = ReplicationRpcProvider> = ShardHandle<SimFs, R>;
 
 pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
     pub(super) fs: SimFs,

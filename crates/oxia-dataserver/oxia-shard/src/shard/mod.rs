@@ -16,8 +16,8 @@
 //! the shard has in its term, with what belongs to it. [`ShardRole`] is what a shard does in each
 //! of them.
 //!
-//! - The [`Shard`] is the handle on it, that its [director](crate::ShardDirector) holds: every call
-//!   to the shard is a method of it.
+//! - The [`ShardHandle`] is the handle on it, that its [director](crate::ShardDirector) holds:
+//!   every call to the shard is a method of it.
 //! - Those that move the shard from one role to the next (`changes`), or that need its database in
 //!   any role, are messages (`call`) to its main loop (`actor`), which takes them one at a time, in
 //!   the order in which they come, but for a later term, which goes ahead. A change runs in a task
@@ -34,9 +34,9 @@ mod call;
 mod changes;
 mod clients;
 mod env;
+mod handle;
 mod promise;
 mod published;
-mod shard;
 mod state;
 mod status;
 
@@ -44,10 +44,10 @@ use oxia_async::CancellationToken;
 use roble::Fs;
 
 pub(crate) use self::env::ShardEnv;
+pub use self::handle::ShardHandle;
 pub(crate) use self::promise::Committed;
 pub use self::promise::Promise;
 pub(crate) use self::published::Published;
-pub use self::shard::Shard;
 pub(crate) use self::state::ShardState;
 pub use self::status::{Role, ShardStatus};
 use crate::error::ShardError;

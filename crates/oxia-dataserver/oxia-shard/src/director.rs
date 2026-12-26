@@ -24,7 +24,7 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::metrics::DirectorMetrics;
 use crate::rpc::ReplicationRpc;
-use crate::{DirectorConfig, Role, Shard, ShardDirector};
+use crate::{DirectorConfig, Role, ShardDirector, ShardHandle};
 
 /// The [`ShardDirector`] of a data slot, which owns it.
 ///
@@ -32,7 +32,7 @@ use crate::{DirectorConfig, Role, Shard, ShardDirector};
 /// wait.
 #[derive(Debug)]
 pub struct Director<F: Fs + 'static, R: ReplicationRpc + 'static> {
-    shards: RefCell<BTreeMap<i64, Rc<Shard<F, R>>>>,
+    shards: RefCell<BTreeMap<i64, Rc<ShardHandle<F, R>>>>,
     /// The context of the shards, cancelled as the server closes.
     ctx: CancellationToken,
     config: Rc<DirectorConfig<F, R>>,
@@ -56,7 +56,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector for Director<F,
     type Fs = F;
     type Rpc = R;
 
-    fn get(&self, id: i64, role: Option<Role>) -> Result<Rc<Shard<F, R>>, ShardError> {
+    fn get(&self, id: i64, role: Option<Role>) -> Result<Rc<ShardHandle<F, R>>, ShardError> {
         let shard = self.shards.borrow().get(&id).cloned();
         let Some(shard) = shard else {
             return Err(match role {
@@ -73,14 +73,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector for Director<F,
         Ok(shard)
     }
 
-    fn get_or_create(&self, id: i64) -> Result<Rc<Shard<F, R>>, ShardError> {
+    fn get_or_create(&self, id: i64) -> Result<Rc<ShardHandle<F, R>>, ShardError> {
         if self.ctx.is_cancelled() {
             return Err(ShardError::Closed);
         }
         let mut shards = self.shards.borrow_mut();
         let shard = shards.entry(id).or_insert_with(|| {
             let (config, metrics) = (Rc::clone(&self.config), Rc::clone(&self.metrics));
-            Rc::new(Shard::new(id, config, metrics, self.ctx.child_token()))
+            Rc::new(ShardHandle::new(
+                id,
+                config,
+                metrics,
+                self.ctx.child_token(),
+            ))
         });
         Ok(Rc::clone(shard))
     }

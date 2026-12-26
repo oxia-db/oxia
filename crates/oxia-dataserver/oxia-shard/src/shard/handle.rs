@@ -47,7 +47,7 @@ use crate::{DirectorConfig, Role};
 ///
 /// Once it is [closed](Self::close), or [deleted](Self::delete), or once the server closes, it
 /// refuses every call, with [`ShardError::Closed`]. It closes as its last handle is dropped too.
-pub struct Shard<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub struct ShardHandle<F: Fs + 'static, R: ReplicationRpc + 'static> {
     id: i64,
     /// The calls to the actor, which takes them in their order.
     calls: mpsc::UnboundedSender<Call<F, R>>,
@@ -60,7 +60,7 @@ pub struct Shard<F: Fs + 'static, R: ReplicationRpc + 'static> {
     closed: Cell<Option<Promise<Result<(), ShardError>>>>,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Drop for Shard<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Drop for ShardHandle<F, R> {
     /// No client is left to serve. What the leader published has a handle on the database, and on
     /// the quorum, whose environment has a handle on it: nothing else would free them if the actor
     /// goes before it closes the shard, as when its server fails to start.
@@ -69,15 +69,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Drop for Shard<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> fmt::Debug for Shard<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> fmt::Debug for ShardHandle<F, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Shard")
+        f.debug_struct("ShardHandle")
             .field("id", &self.id)
             .finish_non_exhaustive()
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     /// The shard `id` of the director of `config` and `metrics`, which no call opened yet.
     /// `ctx` is its context.
     pub(crate) fn new(
@@ -92,7 +92,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         let actor = Actor::new(id, config, metrics, Rc::clone(&published), ctx, to_take);
         let (resolver, closed) = promise();
         tasks.spawn(async move { resolver.resolve(actor.run().await) });
-        Shard {
+        ShardHandle {
             id,
             calls,
             published,

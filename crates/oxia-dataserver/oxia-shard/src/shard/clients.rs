@@ -23,7 +23,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use roble::Fs;
 
-use super::{Promise, Shard};
+use super::{Promise, ShardHandle};
 use crate::error::ShardError;
 use crate::leader::quorum::Proposal;
 use crate::leader::session::Sessions;
@@ -31,7 +31,7 @@ use crate::leader::{ReplicaReader, Serving};
 use crate::rpc::ReplicationRpc;
 use crate::{Notifications, ShardReader, ShardWriter};
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     /// What `take` takes of what the leader of the shard serves its clients with.
     fn ask_leader<T>(&self, take: impl FnOnce(&Serving<F, R>) -> T) -> Result<T, ShardError> {
         self.check_open()?;
@@ -111,7 +111,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
 }
 
 /// The writes of the clients go to the quorum of the leader.
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardWriter for Shard<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardWriter for ShardHandle<F, R> {
     type Request = WriteRequest;
     type Response = WriteResponse;
 
@@ -123,7 +123,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardWriter for Shard<F, R> {
 }
 
 /// The reads of the clients go to the replica of the leader.
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardReader for Shard<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardReader for ShardHandle<F, R> {
     type Fs = F;
 
     async fn read<'request>(

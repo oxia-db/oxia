@@ -22,7 +22,7 @@ use oxia_db::{Checkpoint, DatabaseReader, DbReader};
 use roble::Fs;
 
 use super::call::Change;
-use super::{Shard, ShardEnv, ShardRole};
+use super::{ShardEnv, ShardHandle, ShardRole};
 use crate::error::ShardError;
 use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, ShardStatus, SplitRange};
@@ -30,7 +30,7 @@ use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, ShardStatus, Spl
 /// A reader of the database of a shard, with the environment that names it.
 type OpenDatabase<F, R> = (Rc<ShardEnv<F, R>>, DbReader<F>);
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     /// Fences the shard in `term`, as Go's `NewTerm`: it stops leading or following the
     /// term before, records the term, with `config`, if the call has one, and returns where
     /// its log ends and its commit offset, for the election.

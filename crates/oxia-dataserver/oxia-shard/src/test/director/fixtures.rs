@@ -28,7 +28,7 @@ use roble::sim::SimFs;
 
 use crate::replica::tests::{TempDir, databases, log_buffer, log_config};
 use crate::rpc::{LocalClient, ReplicationRpc, ReplicationRpcProvider};
-use crate::{Director, DirectorConfig, Leadership, NewTermConfig, Shard, ShardDirector};
+use crate::{Director, DirectorConfig, Leadership, NewTermConfig, ShardDirector, ShardHandle};
 
 pub const NAMESPACE: &str = "default";
 
@@ -79,7 +79,7 @@ pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Enco
     sd
 }
 
-pub type Sd = Shard<SimFs, ReplicationRpcProvider>;
+pub type Sd = ShardHandle<SimFs, ReplicationRpcProvider>;
 
 pub struct Env {
     pub fs: SimFs,

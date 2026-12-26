@@ -13,15 +13,15 @@
 // limitations under the License.
 
 //! The shards of a data slot, as `oxiad/dataserver` has those of the server in Go. A
-//! [`ShardDirector`] holds them, by their id: a call gets its [`Shard`] there, and then calls
+//! [`ShardDirector`] holds them, by their id: a call gets its [`ShardHandle`] there, and then calls
 //! it. The clients write to it as to a [`ShardWriter`], and read from it as from a
 //! [`ShardReader`]. The arguments and the results of the coordinator's calls, such as
 //! [`Leadership`] and [`FencedHead`], are of the crate: the data server decodes the calls into
 //! them, and encodes the results into the responses.
 //!
 //! A shard is an actor: one task alone has its state, and takes the calls that change it one at a
-//! time. The [`Shard`] is the handle on it, and those calls are its methods. The clients of the
-//! shard, and its status, don't wait for them.
+//! time. The [`ShardHandle`] is the handle on it, and those calls are its methods. The clients of
+//! the shard, and its status, don't wait for them.
 //!
 //! The state is the role that the shard has in its term, as Go's leader and follower
 //! controllers: `NotMember` before its first term, `Fenced` between two leaders, a
@@ -55,7 +55,7 @@ pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::Director;
 pub use self::fenced::FencedHead;
 pub use self::leader::{FollowerHead, Leadership, NewFollower, Notifications, Observer};
-pub use self::shard::{Promise, Role, Shard, ShardStatus};
+pub use self::shard::{Promise, Role, ShardHandle, ShardStatus};
 /// The features that the shards support, which the server announces to
 /// the coordinator.
 pub use oxia_db::feature;
@@ -172,7 +172,7 @@ pub trait ShardReader {
 }
 
 /// A shard, as its director `D` gives it.
-pub type ShardOf<D> = Rc<Shard<<D as ShardDirector>::Fs, <D as ShardDirector>::Rpc>>;
+pub type ShardOf<D> = Rc<ShardHandle<<D as ShardDirector>::Fs, <D as ShardDirector>::Rpc>>;
 
 /// The shards of a data slot, by their id, as Go's `ShardsDirector`. It only holds them: a call
 /// gets its shard here, and then calls it.
@@ -206,7 +206,7 @@ pub trait ShardDirector {
     /// [`ShardError::Closed`] once the server closes.
     fn get_or_create(&self, id: i64) -> Result<ShardOf<Self>, ShardError>;
 
-    /// Forgets the shard `id`, once it is [deleted](Shard::delete).
+    /// Forgets the shard `id`, once it is [deleted](ShardHandle::delete).
     fn remove(&self, id: i64);
 
     /// Closes the shards, all together, then the calls to the followers. Every shard refuses its

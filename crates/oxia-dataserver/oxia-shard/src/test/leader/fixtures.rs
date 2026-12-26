@@ -38,13 +38,13 @@ use crate::replica::tests::{
 };
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::shard::{ShardEnv, ShardRole, ShardState};
-use crate::{Director, DirectorConfig, LogConfig, Shard, ShardDirector};
+use crate::{Director, DirectorConfig, LogConfig, ShardDirector, ShardHandle};
 
 pub(crate) const NAMESPACE: &str = "default";
 
 pub(crate) const SHARD: i64 = 1;
 
-pub(crate) type Lc<F = SimFs> = Shard<F, FakeReplicationRpc>;
+pub(crate) type Lc<F = SimFs> = ShardHandle<F, FakeReplicationRpc>;
 
 pub(crate) struct Env {
     pub(crate) databases: Rc<Factory<SimFs>>,

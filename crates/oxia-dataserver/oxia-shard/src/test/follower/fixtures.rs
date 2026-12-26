@@ -38,7 +38,7 @@ use crate::rpc::tests::FakeReplicationRpc;
 use crate::rpc::{LocalClient, Replies, Requests};
 use crate::shard::{ShardEnv, ShardState};
 use crate::{
-    Director, DirectorConfig, FencedHead, LogConfig, NewTermConfig, Shard, ShardDirector,
+    Director, DirectorConfig, FencedHead, LogConfig, NewTermConfig, ShardDirector, ShardHandle,
     ShardStatus, SplitRange,
 };
 use fanwal::Buffer;
@@ -50,7 +50,7 @@ use oxia_db::{Database, Db, Factory, INVALID_OFFSET, INVALID_TERM, TermConfig};
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 0;
 
-pub(super) type Fc<F = DirFs> = Shard<F, FakeReplicationRpc>;
+pub(super) type Fc<F = DirFs> = ShardHandle<F, FakeReplicationRpc>;
 
 /// The messages that wait for either end of a call: those of a test that reads the acks
 /// once it has sent every entry.
