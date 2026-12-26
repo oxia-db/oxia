@@ -15,24 +15,20 @@
 //! What the data slots of a server start from.
 
 use std::num::NonZeroUsize;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use fanwal::Permits;
 use oxia_async::Watch;
 use oxia_ctl::Assignments;
+use oxia_shard::rpc::NewReplicationRpc;
+use oxia_tls::ClientTlsConfig;
 
 use crate::config::{Config, StorageConfig};
 
 #[cfg(test)]
 #[path = "../test/slot/config.rs"]
 mod tests;
-
-/// Makes on a data slot the provider through which its leaders call their followers: from
-/// a function that gives the id of the instance that the server is bound to, empty until the
-/// slot knows it.
-pub(crate) type NewRpc<R> = Arc<dyn Fn(Box<dyn Fn() -> String>) -> Rc<R> + Send + Sync>;
 
 /// What each data slot of a server starts from. The slots share it: each makes what is its own
 /// from it, on its own thread.
@@ -46,7 +42,10 @@ pub(crate) struct SlotConfig<F, R> {
     pub(crate) checksum_interval: Option<Duration>,
     /// Where the databases and the logs are.
     pub(crate) fs: F,
-    pub(crate) new_rpc: NewRpc<R>,
+    /// How the leaders of a slot call their followers: each slot makes its own.
+    pub(crate) new_rpc: NewReplicationRpc<R>,
+    /// The TLS of those calls, if any.
+    pub(crate) rpc_tls: Option<ClientTlsConfig>,
     /// The memory that the logs of the server cache their entries in, which the slots share.
     pub(crate) permits: Permits,
     /// The assignments that the ctl slot gives, which each data slot follows.
@@ -59,7 +58,8 @@ impl<F, R> SlotConfig<F, R> {
     pub(crate) fn new(
         config: Config,
         fs: F,
-        new_rpc: NewRpc<R>,
+        new_rpc: NewReplicationRpc<R>,
+        rpc_tls: Option<ClientTlsConfig>,
         assignments: Watch<Arc<Assignments>>,
     ) -> Self {
         let Config {
@@ -76,6 +76,7 @@ impl<F, R> SlotConfig<F, R> {
             checksum_interval: (!checksum_interval.is_zero()).then_some(checksum_interval),
             fs,
             new_rpc,
+            rpc_tls,
             permits: Permits::new(cache_size_mb.saturating_mul(1024 * 1024)),
             assignments,
         }

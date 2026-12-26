@@ -33,7 +33,9 @@ use oxia_proto::replication::{
 };
 use oxia_rpc::client::Client;
 use oxia_shard::INVALID_OFFSET;
+use oxia_shard::rpc::InstanceIdSource;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
+use oxia_tls::ClientTlsConfig;
 
 use super::fixtures::{
     BECOME_LEADER, DataDir, GET_STATUS, NEW_TERM, READ, WRITE, bind, bind_instance, call, config,
@@ -377,7 +379,7 @@ async fn test_server_start_with_rpc_calls_the_followers_through_it() {
     let (events, received) = mpsc::channel();
     let new_rpc = {
         let events = Mutex::new(events);
-        move |instance_id: Box<dyn Fn() -> String>| {
+        move |_: Option<ClientTlsConfig>, instance_id: InstanceIdSource| {
             let rpc = FakeReplicationRpc::default();
             let opened = events.lock().unwrap().clone();
             let closed = opened.clone();

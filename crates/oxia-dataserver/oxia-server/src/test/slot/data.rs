@@ -294,8 +294,8 @@ fn test_director_config_takes_the_interval_of_the_checksums() {
     for (seconds, expected) in [(300, Some(Duration::from_secs(300))), (-1, None)] {
         let mut config = Config::default();
         config.scheduler.checksum.interval = oxia_config::Duration::from_secs(seconds);
-        let new_rpc = |_| ReplicationRpcProvider::new(None, String::new);
-        let slot_config = SlotConfig::new(config, FileFs, Arc::new(new_rpc), watch().1);
+        let new_rpc = Arc::new(ReplicationRpcProvider::new);
+        let slot_config = SlotConfig::new(config, FileFs, new_rpc, None, watch().1);
         let rpc = ReplicationRpcProvider::new(None, String::new);
         let director_config = director_config(&slot_config, rpc);
         assert_eq!(director_config.checksum_interval, expected);

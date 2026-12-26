@@ -146,7 +146,7 @@ async fn test_server_close_reports_a_slot_that_panics_meanwhile() {
     let dir = DataDir::new("slots-close-panic");
     let config = config(2, &dir);
     let started = new_server(config)
-        .rpc(|_| {
+        .rpc(|_, _| {
             let rpc = FakeReplicationRpc::default();
             *rpc.close.borrow_mut() = Box::new(|| panic!("the close of the calls"));
             Rc::new(rpc)

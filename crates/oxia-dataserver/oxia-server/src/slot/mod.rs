@@ -28,7 +28,7 @@ mod placement;
 mod standalone;
 
 pub(crate) use self::assignment::ShardAssignmentsDispatcher;
-pub(crate) use self::config::{NewRpc, SlotConfig};
+pub(crate) use self::config::SlotConfig;
 pub(crate) use self::ctl::CtlSlot;
 pub(crate) use self::data::DataSlot;
 #[cfg(test)]

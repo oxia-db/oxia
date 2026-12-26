@@ -26,7 +26,7 @@ use super::*;
 fn test_slot_config_sizes_the_cache_of_the_logs() {
     let mut config = Config::default();
     config.storage.wal.cache_size_mb = 3;
-    let new_rpc = |_| ReplicationRpcProvider::new(None, String::new);
-    let slot_config = SlotConfig::new(config, FileFs, Arc::new(new_rpc), watch().1);
+    let new_rpc = Arc::new(ReplicationRpcProvider::new);
+    let slot_config = SlotConfig::new(config, FileFs, new_rpc, None, watch().1);
     assert_eq!(slot_config.permits.memory_limit(), 3 << 20);
 }

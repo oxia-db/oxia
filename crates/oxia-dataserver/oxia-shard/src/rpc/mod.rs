@@ -25,16 +25,29 @@
 mod provider;
 mod stream;
 
+use std::rc::Rc;
+use std::sync::Arc;
+
 use oxia_error::Status;
 use oxia_proto::replication::{
     Ack, Append, SnapshotChunk, SnapshotResponse, TruncateRequest, TruncateResponse,
 };
+use oxia_tls::ClientTlsConfig;
 
 pub use self::provider::{ReplicationRpcProvider, TypedStream};
 #[cfg(any(test, feature = "test-util"))]
 pub use self::stream::LocalClient;
 pub(crate) use self::stream::Stream;
 pub use self::stream::{Replies, Requests};
+
+/// Gives the id of the instance that the server is bound to, empty until it is known, which each
+/// call to a follower names.
+pub type InstanceIdSource = Box<dyn Fn() -> String>;
+
+/// Makes the [`ReplicationRpc`] of the leaders of a data slot, on its thread, whose calls go over
+/// the TLS, if any: [`ReplicationRpcProvider::new`], outside of the tests.
+pub type NewReplicationRpc<R> =
+    Arc<dyn Fn(Option<ClientTlsConfig>, InstanceIdSource) -> Rc<R> + Send + Sync>;
 
 /// Opens the streams of a leader to its followers, as Go's
 /// `ReplicateStreamProvider`.

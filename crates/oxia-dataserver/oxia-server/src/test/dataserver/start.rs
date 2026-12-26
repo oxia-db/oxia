@@ -32,8 +32,9 @@ use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::spawn;
 use oxia_shard::Director;
+use oxia_shard::rpc::InstanceIdSource;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
-use oxia_tls::TlsOptions;
+use oxia_tls::{ClientTlsConfig, TlsOptions};
 use roble::FileFs;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
@@ -255,7 +256,7 @@ async fn test_server_start_rejects_same_wal_and_data_dir() {
     let dir = DataDir::new("slots-same-dir");
     let mut config = config(1, &dir);
     config.storage.wal.dir.clone_from(&dir.0);
-    let rpc = |_: Box<dyn Fn() -> String>| -> Rc<FakeReplicationRpc> {
+    let rpc = |_: Option<ClientTlsConfig>, _: InstanceIdSource| -> Rc<FakeReplicationRpc> {
         unreachable!("the configuration is refused")
     };
     let started = new_server(config.clone()).rpc(rpc).bootstrap().await;
@@ -419,7 +420,7 @@ async fn test_server_start_fails_when_a_slot_panics() {
     let dir = DataDir::new("slots-panic");
     let config = config(2, &dir);
     let started = new_server(config)
-        .rpc(|_| -> Rc<FakeReplicationRpc> { panic!("the calls of a slot") })
+        .rpc(|_, _| -> Rc<FakeReplicationRpc> { panic!("the calls of a slot") })
         .bootstrap();
     let error = started.await.unwrap_err().to_string();
     // Either of them first

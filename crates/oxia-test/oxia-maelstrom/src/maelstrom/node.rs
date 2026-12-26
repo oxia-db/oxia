@@ -140,7 +140,7 @@ async fn start_data_server<W: Write + Send + 'static>(
     let manifest = Manifest::open(FileFs, &config.storage.database.dir).await?;
     manifest.set_instance_id(INSTANCE_ID).await?;
     let replication = Arc::clone(replication);
-    let server = DataServer::new(ctx, config).rpc(move |_| replication.for_core());
+    let server = DataServer::new(ctx, config).rpc(move |_, _| replication.for_core());
     server.bootstrap().await.map_err(NodeError::Start)
 }
 

@@ -33,16 +33,18 @@ use oxia_lifecycle::Lifecycle;
 use oxia_metrics::PrometheusMetrics;
 use oxia_net::resolve_bind_address;
 use oxia_rt::spawn;
-use oxia_shard::rpc::{ReplicationRpc, ReplicationRpcProvider};
+use oxia_shard::rpc::{
+    InstanceIdSource, NewReplicationRpc, ReplicationRpc, ReplicationRpcProvider,
+};
 use oxia_shard::{Director, ShardDirector};
-use oxia_tls::{TlsError, TlsOptions};
+use oxia_tls::{ClientTlsConfig, TlsOptions};
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
 
-use crate::config::{Config, DataServerConfig, StandaloneShards};
+use crate::config::{DataServerConfig, StandaloneShards};
 use crate::error::DataServerError;
 use crate::grpc::{GrpcServer, internal_router, public_router};
-use crate::slot::{CtlSlot, DataSlot, NewRpc, SlotConfig, ToCtl};
+use crate::slot::{CtlSlot, DataSlot, SlotConfig, ToCtl};
 
 #[cfg(test)]
 #[path = "test/dataserver/mod.rs"]
@@ -64,7 +66,7 @@ where
     ctx: CancellationToken,
     config: DataServerConfig,
     fs: F,
-    rpc: RpcOfConfig<R>,
+    rpc: NewReplicationRpc<R>,
     /// The shards that the server leads by itself, without a coordinator.
     standalone: Option<StandaloneShards>,
     /// None until the slots start. Dropped, they close by themselves.
@@ -75,32 +77,22 @@ where
     metrics: Option<PrometheusMetrics>,
 }
 
-/// Makes the [`NewRpc`] of a server from its configuration, whose TLS it may refuse.
-type RpcOfConfig<R> = Box<dyn Fn(&Config) -> Result<NewRpc<R>, TlsError> + Send>;
-
 impl DataServer {
     /// A member of a cluster, as Go's `New`, whose coordinator gives it its shards, unless it is
     /// [`standalone`](Self::standalone). Its files are on the disk.
     ///
-    /// The `config` is a [`Config`], which never changes, or a [`DataServerConfig`] of a file: the
-    /// server watches it once it has started, and applies what it can of each version, the level of
-    /// the logs.
+    /// The `config` is a [`Config`](crate::config::Config), which never changes, or a
+    /// [`DataServerConfig`] of a file: the server watches it once it has started, and applies what
+    /// it can of each version, the level of the logs.
     ///
     /// The context goes both ways. The host cancels `ctx` to have the server close, or stop its
     /// start. The server cancels it as it ends, as when it fails. So each has one of its own.
     pub fn new(ctx: CancellationToken, config: impl Into<DataServerConfig>) -> Self {
-        let rpc = |config: &Config| {
-            let tls = config.replication.tls.try_into_client_tls_conf()?;
-            let new_rpc = move |instance_id: Box<dyn Fn() -> String>| {
-                ReplicationRpcProvider::new(tls.clone(), instance_id)
-            };
-            Ok(Arc::new(new_rpc) as NewRpc<_>)
-        };
         DataServer {
             ctx,
             config: config.into(),
             fs: FileFs,
-            rpc: Box::new(rpc),
+            rpc: Arc::new(ReplicationRpcProvider::new),
             standalone: None,
             data: None,
             ctl: None,
@@ -125,19 +117,18 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataServer<F, R> {
     }
 
     /// Has the leaders call their followers through the provider that `new_rpc` makes on each data
-    /// slot, as Go's `NewWithGrpcProvider` takes its `ReplicationRpcProvider`: from a function that
-    /// gives the id of the instance that the server is bound to, empty until the slot knows it. The
-    /// server closes each provider once the shards of its slot are.
+    /// slot, as Go's `NewWithGrpcProvider` takes its `ReplicationRpcProvider`: from the TLS of the
+    /// replication, if any, and from the source of the id of the instance that the server is bound
+    /// to. The server closes each provider once the shards of its slot are.
     pub fn rpc<S: ReplicationRpc + 'static>(
         self,
-        new_rpc: impl Fn(Box<dyn Fn() -> String>) -> Rc<S> + Send + Sync + 'static,
+        new_rpc: impl Fn(Option<ClientTlsConfig>, InstanceIdSource) -> Rc<S> + Send + Sync + 'static,
     ) -> DataServer<F, S> {
-        let new_rpc = Arc::new(new_rpc);
         DataServer {
             ctx: self.ctx,
             config: self.config,
             fs: self.fs,
-            rpc: Box::new(move |_| Ok(Arc::clone(&new_rpc) as NewRpc<S>)),
+            rpc: Arc::new(new_rpc),
             standalone: self.standalone,
             data: None,
             ctl: None,
@@ -237,7 +228,8 @@ where
             config.replication.tls = TlsOptions::default();
             tracing::info!(options = ?config, ?shards, "Starting Oxia standalone");
         }
-        let new_rpc = (self.rpc)(&config)?;
+        let new_rpc = Arc::clone(&self.rpc);
+        let rpc_tls = config.replication.tls.try_into_client_tls_conf()?;
         config.storage.wal.warn_ignored();
         config.fill_defaults();
         config.validate()?;
@@ -262,7 +254,7 @@ where
 
         let bridge = SlotBridge::<CtlSlot<Director<F, R>>, DataSlot<Director<F, R>>>::new();
         let (assignments, latest) = oxia_async::watch();
-        let slot_config = SlotConfig::new(config, fs, new_rpc, latest);
+        let slot_config = SlotConfig::new(config, fs, new_rpc, rpc_tls, latest);
         let (data_ctx, ctl_ctx) = (ctx.clone(), ctx.clone());
         let mut data = Slots::new("data", data_slots)
             .mailbox(move |_: SlotContext| DataSlot::new(data_ctx.clone(), &slot_config))

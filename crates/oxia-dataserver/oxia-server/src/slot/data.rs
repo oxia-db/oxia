@@ -91,7 +91,8 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataSlot<Director<F, 
     pub(crate) fn new(ctx: CancellationToken, config: &SlotConfig<F, R>) -> Self {
         let instance_id = InstanceId::default();
         let known = Rc::clone(&instance_id);
-        let rpc = (config.new_rpc)(Box::new(move || known.get().cloned().unwrap_or_default()));
+        let instance = Box::new(move || known.get().cloned().unwrap_or_default());
+        let rpc = (config.new_rpc)(config.rpc_tls.clone(), instance);
         let director = Rc::new(Director::new(director_config(config, rpc)));
         let assignments = Rc::new(ShardAssignmentsDispatcher::new());
         let (followed, latest) = (Rc::clone(&assignments), config.assignments.clone());
