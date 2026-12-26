@@ -33,15 +33,12 @@ pub(crate) struct NotMember<F: Fs, R> {
 
 impl<F: Fs, R> NotMember<F, R> {
     pub(crate) fn new(replica: Replica<F, R>) -> Self {
+        replica.env().published.set_role(Role::NotMember);
         NotMember { replica }
     }
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember<F, R> {
-    fn role(&self) -> Role {
-        Role::NotMember
-    }
-
     fn replica(&self) -> &Replica<F, R> {
         &self.replica
     }
@@ -51,7 +48,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
     }
 
     async fn status(&self) -> ShardStatus {
-        self.replica.status(Role::NotMember)
+        self.replica.status()
     }
 
     async fn new_term(

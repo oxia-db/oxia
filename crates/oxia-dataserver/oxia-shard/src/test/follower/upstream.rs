@@ -112,7 +112,7 @@ fn test_upstream_commit_offset_advertisement() {
             assert_eq!(env.log.offsets().commit_offset(), committed);
         }
         // An advertisement alone makes no follower
-        assert!(!env.joined.get());
+        assert_ne!(env.shard.published.role(), Role::Follower);
         upstream.close().await;
         assert!(env.responses().await.is_empty());
     });
@@ -133,7 +133,7 @@ fn test_upstream_chains_the_first_entry_after_the_crc_of_the_leader() {
             env.add_request(request).await;
             assert_eq!(env.get_response().await, offset);
         }
-        assert!(env.joined.get());
+        assert_eq!(env.shard.published.role(), Role::Follower);
         let first = entry_at(env.log.wal(), 10).await;
         assert_eq!(first.meta().previous_checksum, Some(1234));
         let second = entry_at(env.log.wal(), 11).await;
@@ -283,8 +283,6 @@ struct Env {
     runtime: Runtime,
     shard: Rc<ShardEnv<SimFs, FakeReplicationRpc>>,
     log: ShardLog,
-    /// Whether the member has something of the leader.
-    joined: Rc<Cell<bool>>,
     caller: Rc<LocalClient>,
     end: RefCell<Option<Stream>>,
 }
@@ -312,7 +310,6 @@ impl Env {
             Rc::clone(&self.shard),
             1,
             self.log.clone(),
-            Rc::clone(&self.joined),
             self.end.borrow_mut().take().unwrap(),
         );
         Serving { upstream, ended }
@@ -402,7 +399,6 @@ fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
                 runtime,
                 shard: Rc::clone(replica.env()),
                 log: replica.log().clone(),
-                joined: Rc::default(),
                 caller: Rc::new(caller),
                 end: RefCell::new(Some(Stream { requests, replies })),
             })

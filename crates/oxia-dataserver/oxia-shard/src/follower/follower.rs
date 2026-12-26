@@ -14,7 +14,6 @@
 
 //! A shard that follows the leader of its term.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise};
@@ -37,9 +36,6 @@ pub(crate) struct Follower<F: Fs, R> {
     replica: Replica<F, R>,
     /// The last stream of the leader, which may have ended.
     upstream: Option<Upstream>,
-    /// Whether the member has something of the leader: a stream alone makes no follower, as in
-    /// Go, but its first entry does.
-    joined: Rc<Cell<bool>>,
     /// The range of the split child that the member observes the parent for, in this term.
     split: Option<SplitRange>,
 }
@@ -50,6 +46,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
     pub(crate) fn new(mut replica: Replica<F, R>, split: Option<SplitRange>) -> Self {
         // Another member leads: the streams that the clients opened here end
         replica.env().end_streams();
+        // A stream alone makes no follower, as in Go, but its first entry does
+        replica.env().published.set_role(Role::Fenced);
         let ctx = replica.env().ctx.child_token();
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
         let applying = Applying::new(&replica).filter(hash_range);
@@ -57,14 +55,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
         Follower {
             replica,
             upstream: None,
-            joined: Rc::default(),
             split,
         }
     }
 
     /// The leader truncated the log, or sent a snapshot: the shard reports that it follows.
     pub(crate) fn join(&self) {
-        self.joined.set(true);
+        self.replica.env().published.set_role(Role::Follower);
     }
 
     /// Takes the entries of `stream`, once the one before has ended.
@@ -75,7 +72,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
             Rc::clone(replica.env()),
             replica.term().number,
             replica.log().clone(),
-            Rc::clone(&self.joined),
             stream,
         );
         self.upstream = Some(upstream);
@@ -89,14 +85,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<F, R> {
-    fn role(&self) -> Role {
-        if self.joined.get() {
-            Role::Follower
-        } else {
-            Role::Fenced
-        }
-    }
-
     fn replica(&self) -> &Replica<F, R> {
         &self.replica
     }
@@ -110,7 +98,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
     }
 
     async fn status(&self) -> ShardStatus {
-        self.replica.status(self.role())
+        self.replica.status()
     }
 
     async fn new_term(
@@ -138,7 +126,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
     async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
         let truncated = if self.is_streaming() {
             Err(ShardError::Replicating)
-        } else if self.joined.get() {
+        } else if self.role() == Role::Follower {
             let role = Role::Follower;
             Err(ShardError::InvalidStatus { role })
         } else {
@@ -180,9 +168,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
             upstream.close().await;
         }
         if split.is_some() && split != self.split {
-            let joined = self.joined.get();
+            let role = self.role();
             self = Follower::new(self.stop().await, split);
-            if joined {
+            if role == Role::Follower {
                 self.join();
             }
         }

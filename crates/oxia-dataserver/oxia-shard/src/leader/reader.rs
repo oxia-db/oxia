@@ -29,8 +29,8 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
+use super::Serving;
 use crate::error::ShardError;
-use crate::replica::Replica;
 
 /// The database of a shard that leads, for the reads of a client. A change of the shard
 /// doesn't wait for them, but the close of the database does.
@@ -46,18 +46,21 @@ pub struct Reader<F: Fs> {
     commit_offset: i64,
 }
 
-impl<F: Fs> Reader<F> {
-    /// Reads the database of `replica`, the leader's.
-    pub(crate) fn new<R>(replica: &Replica<F, R>) -> Self {
+impl<F: Fs + 'static> Reader<F> {
+    /// Reads the database of the leader that serves with `serving`.
+    pub(crate) fn new<R: 'static>(serving: &Serving<F, R>) -> Self {
+        let env = serving.quorum.env();
         Reader {
-            shard: replica.env().shard,
-            db: replica.db().clone(),
-            streams: replica.env().streams(),
-            notifications_enabled: replica.term().config.notifications_enabled,
-            commit_offset: replica.log().offsets().commit_offset(),
+            shard: env.shard,
+            db: serving.db.clone(),
+            streams: env.streams(),
+            notifications_enabled: serving.notifications_enabled,
+            commit_offset: serving.offsets.commit_offset(),
         }
     }
+}
 
+impl<F: Fs> Reader<F> {
     /// Whether the database enabled `feature`.
     #[must_use]
     pub fn has_feature(&self, feature: Feature) -> bool {

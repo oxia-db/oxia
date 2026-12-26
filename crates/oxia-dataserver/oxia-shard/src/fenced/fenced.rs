@@ -53,6 +53,7 @@ pub(crate) struct Fenced<F: Fs, R> {
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Fenced<F, R> {
     /// The shard of `replica`, whose role ended, or that just opened.
     pub(crate) fn new(mut replica: Replica<F, R>) -> Self {
+        replica.env().published.set_role(Role::Fenced);
         let ctx = replica.env().ctx.child_token();
         replica.start(ctx, Applying::new(&replica));
         Fenced { replica }
@@ -89,10 +90,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Fenced<F, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F, R> {
-    fn role(&self) -> Role {
-        Role::Fenced
-    }
-
     fn replica(&self) -> &Replica<F, R> {
         &self.replica
     }
@@ -103,7 +100,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
     }
 
     async fn status(&self) -> ShardStatus {
-        self.replica.status(Role::Fenced)
+        self.replica.status()
     }
 
     async fn new_term(

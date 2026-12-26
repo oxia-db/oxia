@@ -141,8 +141,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         head_offset
     }
 
-    /// Ends the parts of the leader, and gives back the replica. The proposals not applied yet
-    /// fail, and are left to the next leader.
+    /// Ends the parts of the leader, and gives back the replica. The clients that come from now on
+    /// hear that the shard doesn't lead. The proposals not applied yet fail, and are left to the
+    /// next leader.
     pub(super) async fn close(self) -> Replica<F, R> {
         let Leader {
             mut replica,
@@ -150,6 +151,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
             sessions,
             tasks,
         } = self;
+        replica.env().published.set_role(Role::Fenced);
         sessions.stop();
         tasks.ctx().cancel();
         quorum.close().await;
@@ -173,10 +175,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F, R> {
-    fn role(&self) -> Role {
-        Role::Leader
-    }
-
     fn replica(&self) -> &Replica<F, R> {
         &self.replica
     }

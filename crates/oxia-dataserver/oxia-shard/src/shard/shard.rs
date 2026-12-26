@@ -23,7 +23,7 @@ use oxia_key::compare::Encoder;
 use roble::Fs;
 use tokio::sync::RwLock;
 
-use super::{Changed, ShardEnv, ShardRole, ShardState};
+use super::{Changed, Published, ShardEnv, ShardRole, ShardState};
 use crate::error::ShardError;
 use crate::leader::Leader;
 use crate::metrics::DirectorMetrics;
@@ -36,8 +36,8 @@ use crate::{DirectorConfig, Role};
 /// The calls of the coordinator and of the leaders of other servers open it, as Go's
 /// `GetOrCreateLeader` and `GetOrCreateFollower` do, and move it from one role to the next,
 /// one at a time. Each of them must run to its end: dropped halfway, it takes what the shard
-/// has with it, until another one opens the shard. The calls of the clients go to the leader,
-/// together, once the change that is under way ends.
+/// has with it, until another one opens the shard. The calls of the clients go to the leader, or
+/// hear at once that there is none: they don't wait for a change.
 ///
 /// Once it is [closed](Self::close), or [deleted](Self::delete), or once the server closes, it
 /// refuses every call, with [`ShardError::Closed`].
@@ -52,12 +52,22 @@ pub struct Shard<F: Fs + 'static, R: ReplicationRpc + 'static> {
     /// None while its files aren't open: no call opened the shard since the server started,
     /// or they didn't open again after a failure, or the shard is closed.
     ///
-    /// A change of the shard holds the lock alone, until it ends. The calls of the clients hold
-    /// it together, only until they have what they need of the leader.
+    /// A change of the shard holds the lock alone, until it ends.
     pub(super) state: RwLock<Option<ShardState<F, R>>>,
+    /// What the clients see of the shard, without the lock.
+    pub(super) published: Rc<Published<F, R>>,
     /// Whether the shard has removed the snapshots of a previous run, which it does before
     /// it opens anything.
     cleaned: Cell<bool>,
+}
+
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Drop for Shard<F, R> {
+    /// No client is left to serve. What the leader published has a handle on the database, and on
+    /// the quorum, whose environment has a handle on it: nothing else would free them if the shard
+    /// isn't closed first, as when its server fails to start.
+    fn drop(&mut self) {
+        self.published.set_role(Role::NotMember);
+    }
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> fmt::Debug for Shard<F, R> {
@@ -83,6 +93,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
             metrics,
             ctx,
             state: RwLock::new(None),
+            published: Rc::default(),
             cleaned: Cell::new(false),
         }
     }
@@ -151,8 +162,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         after: Option<ShardState<F, R>>,
     ) {
         self.metrics.count_of(before).dec();
-        if let Some(after) = &after {
-            self.metrics.count_of(after.role()).inc();
+        match &after {
+            Some(after) => self.metrics.count_of(after.role()).inc(),
+            None => self.published.set_role(Role::NotMember),
         }
         *state = after;
     }
@@ -168,7 +180,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
             self.cleaned.set(true);
         }
         let (config, ctx) = (Rc::clone(&self.config), self.ctx.child_token());
-        let env = ShardEnv::new(namespace, self.id, config, ctx);
+        let published = Rc::clone(&self.published);
+        let env = ShardEnv::new(namespace, self.id, config, ctx, published);
         let replica = Replica::open(Rc::new(env), key_sorting).await?;
         tracing::info!(
             namespace,
@@ -217,7 +230,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// # Errors
     ///
     /// [`ShardError::Closed`].
-    fn check_open(&self) -> Result<(), ShardError> {
+    pub(super) fn check_open(&self) -> Result<(), ShardError> {
         if self.ctx.is_cancelled() {
             return Err(ShardError::Closed);
         }

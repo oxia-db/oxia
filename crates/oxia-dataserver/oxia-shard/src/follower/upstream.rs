@@ -14,7 +14,6 @@
 
 //! The entries that a follower takes from its leader.
 
-use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
@@ -26,6 +25,7 @@ use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use roble::Fs;
 
+use crate::Role;
 use crate::error::ShardError;
 use crate::replica::ShardLog;
 use crate::rpc::Stream;
@@ -42,15 +42,14 @@ pub(super) struct Upstream {
 }
 
 impl Upstream {
-    /// Serves `stream`, of the leader of `term` of the shard of `env`, into `log`, and sets
-    /// `joined` at its first entry. The promise is kept once it ends, with how it does, for the
+    /// Serves `stream`, of the leader of `term` of the shard of `env`, into `log`: the shard follows
+    /// it from its first entry on. The promise is kept once it ends, with how it does, for the
     /// leader.
     pub(super) fn new<F: Fs + 'static, R: 'static>(
         ctx: CancellationToken,
         env: Rc<ShardEnv<F, R>>,
         term: i64,
         log: ShardLog,
-        joined: Rc<Cell<bool>>,
         stream: Stream,
     ) -> (Upstream, Promise<Result<(), ShardError>>) {
         let tasks = Tasks::new(env.config.runtime.clone(), ctx);
@@ -59,7 +58,6 @@ impl Upstream {
             env,
             term,
             log,
-            joined,
             in_flight: VecDeque::new(),
             cumulative_acks: false,
             encoded: Vec::new(),
@@ -96,7 +94,6 @@ struct Receiving<F: Fs, R> {
     /// The term of the shard, which is that of the leader.
     term: i64,
     log: ShardLog,
-    joined: Rc<Cell<bool>>,
     in_flight: VecDeque<InFlight>,
     /// Whether the leader takes an ack for the entries before it too.
     cumulative_acks: bool,
@@ -186,7 +183,7 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
             offset = entry.offset,
             "Add entry"
         );
-        self.joined.set(true);
+        env.published.set_role(Role::Follower);
 
         let next = self.log.next_offset();
         if entry.offset < next {

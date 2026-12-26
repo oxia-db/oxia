@@ -25,11 +25,12 @@ use oxia_metrics::{
 };
 use roble::Fs;
 
+use super::Published;
 use crate::DirectorConfig;
 use crate::error::ShardError;
 
 /// What the parts of a shard on this server share, whatever its role: its name, what it runs
-/// with, its contexts and its metrics.
+/// with, its contexts, what it publishes and its metrics.
 pub(crate) struct ShardEnv<F: Fs, R> {
     pub(crate) namespace: String,
     pub(crate) shard: i64,
@@ -43,16 +44,20 @@ pub(crate) struct ShardEnv<F: Fs, R> {
     /// follows another leader, [`end_streams`](Self::end_streams) has another take its place, for
     /// the streams of the next time that it leads.
     streams: RefCell<Rc<CancellationToken>>,
+    /// What the clients see of the shard, which its role owns.
+    pub(crate) published: Rc<Published<F, R>>,
     pub(crate) metrics: ShardMetrics,
 }
 
 impl<F: Fs, R> ShardEnv<F, R> {
-    /// The environment of `shard` of `namespace`, in the context `ctx`.
+    /// The environment of `shard` of `namespace`, in the context `ctx`, whose clients see
+    /// `published`.
     pub(crate) fn new(
         namespace: &str,
         shard: i64,
         config: Rc<DirectorConfig<F, R>>,
         ctx: CancellationToken,
+        published: Rc<Published<F, R>>,
     ) -> Self {
         let streams = RefCell::new(Rc::new(ctx.child_token()));
         ShardEnv {
@@ -61,6 +66,7 @@ impl<F: Fs, R> ShardEnv<F, R> {
             config,
             ctx,
             streams,
+            published,
             metrics: ShardMetrics::new(namespace, shard),
         }
     }

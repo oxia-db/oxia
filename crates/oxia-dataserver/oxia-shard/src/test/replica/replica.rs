@@ -46,7 +46,8 @@ pub(crate) async fn open_replica(
         rpc,
         checksum_interval: None,
     };
-    let env = ShardEnv::new(NAMESPACE, shard, Rc::new(config), CancellationToken::new());
+    let ctx = CancellationToken::new();
+    let env = ShardEnv::new(NAMESPACE, shard, Rc::new(config), ctx, Rc::default());
     let opened = Replica::open(Rc::new(env), Some(Encoder::Hierarchical)).await;
     let mut replica = opened.unwrap();
     replica.term.number = 1;

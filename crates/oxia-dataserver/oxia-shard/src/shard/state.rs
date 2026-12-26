@@ -26,7 +26,7 @@ use crate::leader::Leader;
 use crate::notmember::NotMember;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
-use crate::{FencedHead, Leadership, NewTermConfig, Role, ShardStatus, SplitRange};
+use crate::{FencedHead, Leadership, NewTermConfig, ShardStatus, SplitRange};
 
 /// A shard whose files are open, in the role that it has in its term.
 pub(crate) enum ShardState<F: Fs + 'static, R: ReplicationRpc + 'static> {
@@ -77,10 +77,6 @@ macro_rules! in_role {
 
 /// Passes each call to the role.
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for ShardState<F, R> {
-    fn role(&self) -> Role {
-        in_role!(self, role => role.role())
-    }
-
     fn replica(&self) -> &Replica<F, R> {
         in_role!(self, role => role.replica())
     }

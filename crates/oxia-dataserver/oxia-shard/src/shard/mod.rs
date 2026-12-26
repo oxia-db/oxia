@@ -22,6 +22,7 @@
 mod changes;
 mod clients;
 mod env;
+mod published;
 mod shard;
 mod state;
 mod status;
@@ -30,6 +31,7 @@ use oxia_async::{CancellationToken, Promise};
 use roble::Fs;
 
 pub(crate) use self::env::ShardEnv;
+pub(crate) use self::published::Published;
 pub use self::shard::Shard;
 pub(crate) use self::state::ShardState;
 pub use self::status::{Role, ShardStatus};
@@ -50,8 +52,10 @@ pub(crate) type Changed<F, R, T> = (Option<ShardState<F, R>>, Result<T, ShardErr
 pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
     Sized + Into<ShardState<F, R>>
 {
-    /// The role, as the shard reports it.
-    fn role(&self) -> Role;
+    /// The role, as the shard reports it: each [publishes](Published) its own as it starts.
+    fn role(&self) -> Role {
+        self.replica().env().published.role()
+    }
 
     /// This member's copy of the shard.
     fn replica(&self) -> &Replica<F, R>;

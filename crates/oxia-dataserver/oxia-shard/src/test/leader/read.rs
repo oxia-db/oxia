@@ -20,7 +20,6 @@ use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{GetResponse, GetSequenceUpdatesRequestView, ReadRequest};
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
-use std::pin::{Pin, pin};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -28,10 +27,12 @@ use oxia_db::tests::{get_value, poll_now, put, puts};
 
 use super::fixtures::{Env, Lc, SHARD, simulate};
 use super::requests::{
-    become_leader, capture_logs_at, head, list, new_term, new_term_with_features, range_scan,
-    read_all, read_one, scanned_keys, write,
+    become_leader, become_leader_request, become_leader_with, capture_logs_at, head, list,
+    new_term, new_term_with_features, range_scan, read_all, read_one, scanned_keys, write,
 };
+use crate::Role;
 use crate::error::ShardError;
+use crate::leader::session::tests::{close_session, create_session};
 use buffa::MessageView;
 use oxia_db::{Database, DbError, INVALID_OFFSET};
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
@@ -232,63 +233,47 @@ fn test_leader_controller_read_does_not_wait_for_stalled_append() {
     });
 }
 
-/// A read, a list and a range scan that come while the shard takes a new term
-/// wait for it, then fail, as the shard no longer leads: Go's `NewTerm` holds
-/// the lock under which they check the status. Not in the Go tests.
+/// The clients of a shard that changes hear at once that it doesn't lead, and not once the change
+/// ends: here a follower of the new leader never truncates its log. Go's wait for the lock.
 #[test]
-fn test_leader_controller_reads_wait_for_a_new_term() {
+fn test_leader_controller_clients_do_not_wait_for_a_change() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
+        let session = create_session(&lc, 60_000).await.unwrap();
+        new_term(&lc, 2).await.unwrap();
+        env.rpc.block_truncate.set(true);
+        let leading = env.runtime.spawn({
+            let lc = Rc::clone(&lc);
+            let leadership = become_leader_request(2, 2, &[("f1", 0, 5)]);
+            async move { become_leader_with(&lc, &leadership).await }
+        });
+        env.eventually(async || !env.rpc.truncates.borrow().is_empty())
+            .await;
 
-        // The new term waits for the tasks of the term it ends, with the lock: it
-        // stays there until polled again
-        let mut taking = pin!(new_term(&lc, 2));
-        assert!(poll_now(taking.as_mut()).is_pending());
-        assert!(!lc.is_open());
-
-        let ended = Rc::new(Cell::new(0));
-        let spawn = |read: Pin<Box<dyn Future<Output = Result<(), ShardError>>>>| {
-            let ended = Rc::clone(&ended);
-            env.runtime.spawn(async move {
-                let result = read.await;
-                ended.set(ended.get() + 1);
-                result
-            })
-        };
-        let reads = [
-            spawn(Box::pin({
-                let lc = Rc::clone(&lc);
-                async move { read_all(&lc, vec![get_value("a")]).await.map(drop) }
-            })),
-            spawn(Box::pin({
-                let lc = Rc::clone(&lc);
-                async move {
-                    let request = ListRequestView::default();
-                    lc.list(&request, async |_: &[u8]| Ok(())).await
-                }
-            })),
-            spawn(Box::pin({
-                let lc = Rc::clone(&lc);
-                async move {
-                    let request = RangeScanRequestView::default();
-                    let on_next = async |_: &GetResponse| Ok(());
-                    lc.range_scan(&request, on_next).await
-                }
-            })),
-        ];
-        oxia_rt::sleep(Duration::from_secs(1)).await;
-        assert_eq!(ended.get(), 0, "served during the new term");
-
-        taking.await.unwrap();
-        for read in reads {
-            let result = read.await;
+        let on_get = async |_: &GetResponse| Ok(());
+        for refused in [
+            read_all(&lc, vec![get_value("a")]).await.map(drop),
+            lc.list(&ListRequestView::default(), async |_: &[u8]| Ok(()))
+                .await,
+            lc.range_scan(&RangeScanRequestView::default(), on_get)
+                .await,
+            write(&lc, "b").await.map(drop),
+            create_session(&lc, 60_000).await.map(drop),
+            lc.keep_alive(session).await,
+            close_session(&lc, session).await,
+        ] {
+            let err = refused.unwrap_err();
+            let role = Role::Fenced;
             assert!(
-                matches!(result, Err(ShardError::NotLeader { .. })),
-                "{result:?}"
+                matches!(err, ShardError::NotLeader { role: r } if r == role),
+                "{err}"
             );
         }
+
         lc.close().await.unwrap();
+        let err = leading.await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
     });
 }
 

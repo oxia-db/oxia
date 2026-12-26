@@ -24,6 +24,7 @@ use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
+use super::Serving;
 use super::leader::Leader;
 use super::session::Sessions;
 use super::{checksums, split_filter};
@@ -103,6 +104,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     if let Err(error) = leader.start(leadership, orphaned_ephemerals).await {
         return (Some(leader.close().await.into()), Err(error));
     }
+    env.published.lead(Serving::new(&leader));
     tracing::info!(
         namespace = env.namespace,
         shard = env.shard,

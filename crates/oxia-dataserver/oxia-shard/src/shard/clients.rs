@@ -12,29 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The calls of the clients to the leader of a shard.
+//! The calls of the clients to the leader of a shard, which take what they need of what it
+//! [publishes](super::Published).
 
 use std::rc::Rc;
 
 use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use roble::Fs;
 
-use super::{Shard, ShardRole};
+use super::Shard;
 use crate::error::ShardError;
-use crate::leader::quorum::Quorum;
+use crate::leader::quorum::{Proposal, Quorum};
 use crate::leader::session::Sessions;
-use crate::leader::{Leader, Reader};
+use crate::leader::{Reader, Serving};
 use crate::rpc::ReplicationRpc;
 
 /// The sessions of a term, and the quorum that they write to.
 type TermSessions<F, R> = (Rc<Sessions>, Rc<Quorum<F, R>>);
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
-    /// What `take` takes from the leader of the shard. The call goes on with it past the
-    /// lock: a change of the shard doesn't wait for the call.
-    async fn ask_leader<T>(&self, take: impl FnOnce(&Leader<F, R>) -> T) -> Result<T, ShardError> {
-        let state = self.state.read().await;
-        Ok(take(self.leader(state.as_ref())?))
+    /// What `take` takes of what the leader of the shard serves its clients with.
+    fn ask_leader<T>(&self, take: impl FnOnce(&Serving<F, R>) -> T) -> Result<T, ShardError> {
+        self.check_open()?;
+        self.published.ask_leader(take)
     }
 
     /// The database of the shard, which leads, for the reads of a client.
@@ -44,8 +44,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// - [`ShardError::NotLeader`]: the shard doesn't lead.
     /// - [`ShardError::Closed`]: the shard is closed.
     pub async fn reader(&self) -> Result<Reader<F>, ShardError> {
-        let reader = |leader: &Leader<F, R>| Reader::new(leader.replica());
-        self.ask_leader(reader).await
+        self.ask_leader(Reader::new)
     }
 
     /// Appends `request`, a write of a client, to the log, as Go's `Write`, and returns what
@@ -67,8 +66,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         request: WriteRequest,
     ) -> Result<impl Future<Output = Result<WriteResponse, ShardError>> + use<F, R>, ShardError>
     {
-        self.ask_leader(|leader| leader.propose_write(request))
-            .await?
+        self.ask_leader(|leader| leader.quorum.propose(Proposal::Write(request)))?
     }
 
     /// Creates a session of the client `identity`, as Go's `CreateSession`, and returns its
@@ -84,7 +82,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         timeout_ms: u32,
         identity: &[u8],
     ) -> Result<i64, ShardError> {
-        let (sessions, quorum) = self.sessions().await?;
+        let (sessions, quorum) = self.sessions()?;
         sessions.create_session(&quorum, timeout_ms, identity).await
     }
 
@@ -95,7 +93,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// Those of [`reader`](Self::reader), and [`ShardError::SessionNotFound`]: the session
     /// isn't live.
     pub async fn keep_alive(&self, session_id: i64) -> Result<(), ShardError> {
-        let (sessions, _) = self.sessions().await?;
+        let (sessions, _) = self.sessions()?;
         sessions.keep_alive(session_id)
     }
 
@@ -106,15 +104,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     ///
     /// Those of [`keep_alive`](Self::keep_alive) and [`propose_write`](Self::propose_write).
     pub async fn close_session(&self, session_id: i64) -> Result<(), ShardError> {
-        let (sessions, quorum) = self.sessions().await?;
+        let (sessions, quorum) = self.sessions()?;
         sessions.close_session(&quorum, session_id).await
     }
 
     /// The sessions of the term that the shard leads, as Go's `currentSessionManager`: they
     /// refuse the calls once the term ends.
-    async fn sessions(&self) -> Result<TermSessions<F, R>, ShardError> {
-        let sessions =
-            |leader: &Leader<F, R>| (Rc::clone(leader.sessions()), Rc::clone(leader.quorum()));
-        self.ask_leader(sessions).await
+    fn sessions(&self) -> Result<TermSessions<F, R>, ShardError> {
+        self.ask_leader(|leader| (Rc::clone(&leader.sessions), Rc::clone(&leader.quorum)))
     }
 }

@@ -17,6 +17,7 @@
 use oxia_proto::io::oxia::proto::v1::Status;
 use roble::Disk;
 use std::path::Path;
+use std::rc::Rc;
 
 use super::fixtures::{NAMESPACE, SHARD, for_each_failing_op, simulate};
 use super::requests::{
@@ -47,7 +48,7 @@ fn test_leader_controller_close_waits_for_the_reads() {
 }
 
 /// The handles of a leader on the database go with its role: those of its apply, of the streams to
-/// its members, one of which gets a snapshot, and of its own tasks. The quorum has none: a call
+/// its members, one of which gets a snapshot, of its own tasks, and of what the clients see. The quorum has none: a call
 /// that still has it doesn't hold the files. Not in the Go tests.
 #[test]
 fn test_leader_controller_stop_drops_its_handles_on_the_database() {
@@ -69,9 +70,10 @@ fn test_leader_controller_stop_drops_its_handles_on_the_database() {
             .unwrap();
         env.eventually(async || env.rpc.snapshot_sends.get() == 1)
             .await;
-        // The replica, its apply, the records of the checksum, and the two members
+        // The replica, its apply, what the clients see, the records of the checksum, and the two
+        // members
         let db = lc.ask(|state| format!("{:?}", state.replica().db())).await;
-        assert_eq!(db.as_deref(), Some("Db { handles: 5, .. }"));
+        assert_eq!(db.as_deref(), Some("Db { handles: 6, .. }"));
 
         let quorum = lc.quorum().await;
         let replica = lc.stop_role().await;
@@ -81,6 +83,32 @@ fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         closed.expect("the quorum holds the database").unwrap();
         let err = quorum.propose(Proposal::NoOp).unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+    });
+}
+
+/// The clients of a leader that ends hear at once that it doesn't lead any more, while it still
+/// waits for the reads in progress. Not in the Go tests.
+#[test]
+fn test_leader_controller_ends_for_its_clients_first() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let reading = lc.reader().await.unwrap();
+        let deleting = env.runtime.spawn({
+            let lc = Rc::clone(&lc);
+            async move { delete_shard(&lc, 1).await }
+        });
+        env.eventually(async || lc.reader().await.is_err()).await;
+        let err = write(&lc, "a").await.unwrap_err();
+        let role = Role::Fenced;
+        assert!(
+            matches!(err, ShardError::NotLeader { role: r } if r == role),
+            "{err}"
+        );
+
+        drop(reading);
+        deleting.await.unwrap();
+        let err = write(&lc, "a").await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
     });
 }
 
