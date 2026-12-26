@@ -27,7 +27,7 @@ use http::HeaderMap;
 use oxia_async::watch;
 use oxia_auth::{METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC};
 use oxia_db::tests::poll_now;
-use oxia_error::Code;
+use oxia_error::{Code, ProtocolError};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
 use oxia_rpc::client::{Client, build_endpoint};
@@ -39,9 +39,9 @@ use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tokio::sync::mpsc::unbounded_channel;
 
 use super::fixtures::{
-    DataDir, HEALTH_CHECK, NEW_TERM, TestCtl, TestData, are_free, authenticate, bind_instance,
-    bootstrap, config, connect, coordinate, get_metrics, health, new_term_request, pending_slots,
-    ports, run, run_alone, value,
+    DataDir, HEALTH_CHECK, NEW_TERM, READ, TestCtl, TestData, WRITE, are_free, authenticate,
+    bind_instance, bootstrap, config, connect, coordinate, get_metrics, health, new_term_request,
+    pending_slots, ports, run, run_alone, start, value,
 };
 use crate::config::Config;
 use crate::error::DataServerError;
@@ -300,10 +300,6 @@ fn test_server_start_fills_the_defaults() {
 /// refuses it.
 #[test]
 fn test_server_start_checks_the_authority_as_its_options_say() {
-    use super::fixtures::start;
-    use oxia_error::ProtocolError;
-
-    const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
     let _ports = ports();
     let dir = DataDir::new("slots-authority");
     run(async |_| {
@@ -331,11 +327,6 @@ fn test_server_start_checks_the_authority_as_its_options_say() {
 /// names it in its headers; and the authority first for the others.
 #[test]
 fn test_server_start_checks_the_shard_before_the_authority() {
-    use super::fixtures::start;
-    use oxia_error::ProtocolError;
-
-    const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
-    const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
     const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
     const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
     let _ports = ports();

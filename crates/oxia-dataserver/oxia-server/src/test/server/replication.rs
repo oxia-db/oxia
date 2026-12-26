@@ -16,17 +16,15 @@ use std::rc::Rc;
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
-use buffa::{Message, MessageView};
+use buffa::Message;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_db::Db;
-use oxia_db::kvstore::{self, GetBuf, StoreEnv};
-use oxia_db::tests::put;
-use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
+use oxia_db::tests::{get, get_value, notification_keys, put, read_notifications};
+use oxia_db::{Database, DatabaseReader};
 use oxia_key::compare::Encoder;
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, GetRequestView, GetResponse, Int32HashRange, ReadRequest, ReadResponse,
-    Status as GetStatus, WriteRequest, WriteResponse,
+    GetRequest, GetResponse, Int32HashRange, ReadRequest, ReadResponse, Status as GetStatus,
+    WriteRequest, WriteResponse,
 };
 use oxia_proto::replication::{
     AddFollowerRequest, AddFollowerResponse, BecomeLeaderRequest, BecomeLeaderResponse, EntryId,
@@ -34,16 +32,16 @@ use oxia_proto::replication::{
     NewTermOptions, NewTermRequest, NewTermResponse, RemoveObserverRequest, RemoveObserverResponse,
 };
 use oxia_rpc::client::Client;
-use oxia_rt::Runtime;
-use oxia_wal::INVALID_OFFSET;
+use oxia_shard::INVALID_OFFSET;
+use oxia_shard::rpc::tests::FakeReplicationRpc;
 use roble::FileFs;
 
 use super::fixtures::{
-    BECOME_LEADER, DataDir, GET_STATUS, NEW_TERM, READ, WRITE, bind, bind_instance, call, connect,
-    coordinate, get_metrics, new_term_request, open_shard, options, ports, run, seed_shard, start,
-    value,
+    BECOME_LEADER, DataDir, GET_STATUS, NEW_TERM, READ, WRITE, bind, bind_instance, bootstrap,
+    call, config, connect, coordinate, databases, get_metrics, new_term_request, open_log, ports,
+    run, seed_shard, start, value,
 };
-use crate::server::Server;
+use crate::{DataServer, Server, ServerConfig};
 
 const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
 const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
@@ -79,8 +77,12 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
         );
         run(async |runtime| {
             let servers = [
-                Server::start(options(1, &leader_dir)).await.unwrap(),
-                Server::start(options(2, &follower_dir)).await.unwrap(),
+                bootstrap(ServerConfig::new(config(1, &leader_dir)))
+                    .await
+                    .unwrap(),
+                bootstrap(ServerConfig::new(config(2, &follower_dir)))
+                    .await
+                    .unwrap(),
             ];
             let [leader, follower] = servers.each_ref().map(|s| connect(s.internal_port()));
             let follower_address = format!("127.0.0.1:{}", servers[1].internal_port());
@@ -103,7 +105,7 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
                 shard: 0,
                 ..GetStatusRequest::default()
             };
-            wait_status(&runtime, &leader, 0, |status| status.commit_offset >= HEAD).await;
+            wait_status(&leader, 0, |status| status.commit_offset >= HEAD).await;
             let follower: GetStatusResponse = coordinate(&follower, GET_STATUS, &status).await;
             assert!(follower.head_offset >= HEAD, "{follower:?}");
             for server in servers {
@@ -111,32 +113,19 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
             }
 
             // The follower holds the records of the snapshot
-            let (db, wal) = open_shard(
-                &runtime,
-                &follower_dir,
-                DEFAULT_NAMESPACE,
-                Encoder::Hierarchical,
-            )
-            .await;
-            assert!(db.read_commit_offset().await.unwrap() >= APPLIED);
-            assert_eq!(wal.first_offset(), APPLIED + 1);
-            assert!(wal.last_offset() >= HEAD);
-            for offset in 0..=APPLIED {
-                let request = GetRequest {
-                    key: format!("key-{offset}").into(),
-                    include_value: true,
-                    ..GetRequest::default()
-                };
-                let bytes = request.encode_to_vec();
-                let mut response = GetResponse::default();
-                db.get(
-                    &GetRequestView::decode_view(&bytes).unwrap(),
-                    &mut GetBuf::new(),
-                    &mut response,
-                )
+            let key_sorting = Some(Encoder::Hierarchical);
+            let db = databases(&runtime, &follower_dir)
+                .open(DEFAULT_NAMESPACE, 0, key_sorting)
                 .await
                 .unwrap();
-                assert_eq!(response.value.as_deref(), Some(b"value".as_slice()));
+            assert!(db.reader().applied_offset() >= APPLIED);
+            let wal = open_log(&follower_dir, DEFAULT_NAMESPACE, 0, 0).await;
+            assert_eq!(wal.first_offset(), (APPLIED + 1) as u64);
+            assert!(wal.head() > HEAD as u64);
+            for offset in 0..=APPLIED {
+                let record = get(&db, &get_value(&format!("key-{offset}"))).await;
+                let value = record.unwrap().value;
+                assert_eq!(value.as_deref(), Some(b"value".as_slice()));
             }
             wal.close().await.unwrap();
             db.close().await.unwrap();
@@ -171,15 +160,15 @@ fn test_server_split_as_the_coordinator_drives_it() {
         .chain((0..10).map(|i| format!("written-{i}")))
         .collect();
 
-    run(async |runtime| {
+    run(async |_| {
         let mut servers = Vec::new();
         for dir in &dirs {
-            let mut options = options(1, dir);
-            options.feature_flags.authority_validation = Some(false);
-            servers.push(Server::start(options).await.unwrap());
+            let mut config = config(1, dir);
+            config.feature_flags.authority_validation = Some(false);
+            servers.push(bootstrap(ServerConfig::new(config)).await.unwrap());
         }
         let internal: Vec<_> = servers.iter().map(Server::internal_port).collect();
-        let public: Vec<_> = servers.iter().map(Server::public_port).collect();
+        let public: Vec<_> = servers.iter().map(DataServer::public_port).collect();
         let metrics_port = servers[0].metrics_port().unwrap();
         let coordinators: Vec<_> = internal.iter().map(|&port| connect(port)).collect();
         let writer = connect(public[0]);
@@ -242,7 +231,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
         assert!(frozen.head_offset >= 10, "{frozen:?}");
         for (child, coordinator) in CHILDREN.into_iter().zip(&coordinators[1..]) {
             let applied = |status: &GetStatusResponse| status.commit_offset >= frozen.head_offset;
-            wait_status(&runtime, coordinator, child, applied).await;
+            wait_status(coordinator, child, applied).await;
         }
 
         let observed = |text: &str| {
@@ -272,7 +261,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
             if observed(&text) {
                 break;
             }
-            runtime.sleep(Duration::from_millis(10)).await;
+            oxia_rt::sleep(Duration::from_millis(10)).await;
         }
         assert!(observed(&text), "{text}");
 
@@ -350,7 +339,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
         for (child, coordinator) in CHILDREN.into_iter().zip(&coordinators[1..]) {
             // The records of the other child go
             let deleted = |status: &GetStatusResponse| !status.shard_stats.split_filter_pending;
-            wait_status(&runtime, coordinator, child, deleted).await;
+            wait_status(coordinator, child, deleted).await;
         }
         for server in servers {
             server.close().await.unwrap();
@@ -359,46 +348,24 @@ fn test_server_split_as_the_coordinator_drives_it() {
 
     for ((dir, child), (min, max)) in dirs[1..].iter().zip(CHILDREN).zip(ranges) {
         run(async |runtime| {
-            let kv_factory = kvstore::Factory::new(
-                StoreEnv::new(FileFs, runtime.clone()),
-                kvstore::FactoryOptions {
-                    data_dir: dir.0.clone(),
-                    cache_size_mb: 1,
-                    use_wal: false,
-                    sync_data: false,
-                },
-            );
-            let db = Db::open(&kv_factory, DEFAULT_NAMESPACE, child, None)
+            let db = databases(&runtime, dir)
+                .open(DEFAULT_NAMESPACE, child, None)
                 .await
                 .unwrap();
-            assert!(db.deferred_split_filter().is_none());
-            let mut buf = GetBuf::new();
-            let inherited = db
-                .raw_kv()
-                .get(
-                    b"__oxia/split-notifications",
-                    kvstore::Comparison::Equal,
-                    kvstore::IteratorOpts::NO_INTERNAL_KEYS,
-                    &mut buf,
-                )
-                .await
-                .unwrap();
-            assert!(inherited, "{child}");
+            // The reads leave out the records of the other child only while they are still here
+            assert!(!db.reader().is_split_pending());
+            let in_range = |key: &str| (min..=max).contains(&xxh332(key.as_bytes()));
             for key in &records {
-                let in_range = (min..=max).contains(&xxh332(key.as_bytes()));
-                let mut buf = GetBuf::new();
-                let stored = db
-                    .raw_kv()
-                    .get(
-                        key.as_bytes(),
-                        kvstore::Comparison::Equal,
-                        kvstore::IteratorOpts::NO_INTERNAL_KEYS,
-                        &mut buf,
-                    )
-                    .await
-                    .unwrap();
-                assert_eq!(stored, in_range, "{child} {key}");
+                let record = get(&db, &get_value(key)).await.unwrap();
+                let stored = record.status == GetStatus::OK;
+                assert_eq!(stored, in_range(key), "{child} {key}");
             }
+            // It inherited the notifications of its parent, and gives those of its own records
+            let mut reader = db.reader().notifications(INVALID_OFFSET);
+            let batches = read_notifications(&mut reader).await.unwrap().unwrap();
+            let notified: Vec<_> = batches.iter().flat_map(notification_keys).collect();
+            let own = records.iter().filter(|key| in_range(key));
+            assert_eq!(notified, own.cloned().collect::<Vec<_>>(), "{child}");
             db.close().await.unwrap();
         });
     }
@@ -411,7 +378,7 @@ fn test_server_start_with_rpc_calls_the_followers_through_it() {
     let (events, received) = mpsc::channel();
     let new_rpc = {
         let events = Mutex::new(events);
-        move |_: &Runtime, instance_id: Box<dyn Fn() -> String>| {
+        move |instance_id: Box<dyn Fn() -> String>| {
             let rpc = FakeReplicationRpc::default();
             let opened = events.lock().unwrap().clone();
             let closed = opened.clone();
@@ -425,7 +392,7 @@ fn test_server_start_with_rpc_calls_the_followers_through_it() {
         }
     };
     run(async |_| {
-        let server = Server::start_with_rpc(options(1, &dir), FileFs, new_rpc).await;
+        let server = bootstrap(ServerConfig::with_rpc(config(1, &dir), FileFs, new_rpc)).await;
         let server = server.unwrap();
         let client = connect(server.internal_port());
         bind(&client).await;
@@ -453,12 +420,7 @@ fn test_server_start_with_rpc_calls_the_followers_through_it() {
 }
 
 /// Waits until the status of `shard` on the server of `client` is as `expected`.
-async fn wait_status(
-    runtime: &Runtime,
-    client: &Client,
-    shard: i64,
-    expected: impl Fn(&GetStatusResponse) -> bool,
-) {
+async fn wait_status(client: &Client, shard: i64, expected: impl Fn(&GetStatusResponse) -> bool) {
     let request = GetStatusRequest {
         shard,
         ..GetStatusRequest::default()
@@ -469,7 +431,7 @@ async fn wait_status(
         if expected(&status) {
             return;
         }
-        runtime.sleep(Duration::from_millis(10)).await;
+        oxia_rt::sleep(Duration::from_millis(10)).await;
     }
     panic!("the shard {shard} never got there: {status:?}");
 }
