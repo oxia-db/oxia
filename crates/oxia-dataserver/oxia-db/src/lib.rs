@@ -60,8 +60,8 @@ use roble::Fs;
 
 pub use self::db::feature;
 pub use self::db::{
-    Applied, Db, DbReader, Gets, INVALID_OFFSET, INVALID_TERM, Keys, NewTermConfig, Records,
-    Rejection, Stats, Term, TermConfig, WeakDbReader,
+    Applied, Db, DbReader, EndOnClose, Gets, INVALID_OFFSET, INVALID_TERM, Keys, NewTermConfig,
+    Records, Rejection, Stats, Term, TermConfig, WeakDbReader,
 };
 pub use self::error::DbError;
 pub use self::factory::{Checkpoint, CheckpointState, Factory, FactoryConfig};
@@ -181,8 +181,8 @@ pub trait Database {
     fn next_trim(&self) -> Instant;
 
     /// Closes the database, which flushes it, once every reader is dropped, with the reads in
-    /// progress, which have one each. The readers of its notifications and of its sequences hold
-    /// none: they end.
+    /// progress, which have one each. It [ends](DbReader::end_on_close) those that asked for it
+    /// first. The readers of its notifications and of its sequences hold none: they end.
     ///
     /// # Errors
     ///
@@ -195,6 +195,13 @@ pub trait Database {
     ///
     /// Those of the store.
     async fn delete(self) -> Result<(), DbError>;
+}
+
+/// A read in progress that a database can end, as it closes: one of a client that may stop taking
+/// the results. Nothing runs the read then, not even to end it, and the database would wait for it.
+pub trait ReadInProgress {
+    /// Ends the read: drops all that it has of the database, before this returns.
+    fn end(&self);
 }
 
 /// What reads the [`Database`] of a shard: for the clients of its leader, for a new leader, for a

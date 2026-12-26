@@ -138,6 +138,7 @@ impl<F: Fs> Db<F> {
             term: RefCell::new(term),
             notifications_tracker,
             sequence_waiters: SequenceWaiters::default(),
+            in_progress: Rc::default(),
             read_ops_total: Cell::new(0),
             write_ops_total: Cell::new(0),
             deferred_split_filter: RefCell::new(deferred_split_filter.map(Rc::new)),

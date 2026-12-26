@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The readers of a database, and how its close waits for them.
+//! The readers of a database, and how its close ends them, or waits for them.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::rc::{Rc, Weak};
 
@@ -27,7 +28,8 @@ use super::inner::Inner;
 use super::{Gets, Keys, Records, Stats, Term};
 use crate::feature::Features;
 use crate::{
-    DatabaseReader, DbError, NotificationsReader, SequenceUpdates, Snapshot, StoredSessions,
+    DatabaseReader, DbError, NotificationsReader, ReadInProgress, SequenceUpdates, Snapshot,
+    StoredSessions,
 };
 
 /// The [`DatabaseReader`] of a [`Db`](super::Db).
@@ -75,9 +77,17 @@ impl<F: Fs> DbReader<F> {
         }
     }
 
-    /// What the readers share, once every other one is dropped.
+    /// Has the database [end](ReadInProgress::end) `read` as it closes, unless what this returns is
+    /// dropped by then. It waits for any other reader, however long that takes.
+    pub fn end_on_close(&self, read: Rc<dyn ReadInProgress>) -> EndOnClose {
+        self.inner.in_progress.add(read)
+    }
+
+    /// What the readers share, once every other one is dropped, those of the reads that it
+    /// [ends](Self::end_on_close) first.
     pub(super) async fn into_inner(self) -> Inner<F> {
         let DbReader { mut inner, handle } = self;
+        inner.in_progress.end();
         let handles = handle.task_tracker().clone();
         drop(handle);
         // The tracker waits for more handles until it's closed
@@ -175,6 +185,74 @@ impl<F: Fs> DatabaseReader for DbReader<F> {
 
     async fn flush(&self) -> Result<(), DbError> {
         self.inner.kv.flush().await
+    }
+}
+
+/// The reads in progress that a database ends as it closes.
+#[derive(Default)]
+pub(crate) struct InProgress(RefCell<Places>);
+
+/// A place for each of them. The next one takes a place that is free, so that a read allocates
+/// nothing (D39).
+#[derive(Default)]
+struct Places {
+    reads: Vec<Option<Rc<dyn ReadInProgress>>>,
+    free: Vec<usize>,
+}
+
+impl InProgress {
+    /// Ends `read` with the others, until what this returns is dropped.
+    fn add(self: &Rc<Self>, read: Rc<dyn ReadInProgress>) -> EndOnClose {
+        let mut places = self.0.borrow_mut();
+        let place = places.free.pop().unwrap_or(places.reads.len());
+        if place == places.reads.len() {
+            places.reads.push(None);
+        }
+        places.reads[place] = Some(read);
+        EndOnClose {
+            in_progress: Rc::clone(self),
+            place,
+        }
+    }
+
+    /// Ends the reads.
+    fn end(&self) {
+        // Out of the borrow, as each of them leaves its place as it ends
+        let reads: Vec<_> = {
+            let mut places = self.0.borrow_mut();
+            places.reads.iter_mut().filter_map(Option::take).collect()
+        };
+        for read in reads {
+            read.end();
+        }
+    }
+}
+
+impl fmt::Debug for InProgress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let places = self.0.borrow();
+        f.debug_struct("InProgress")
+            .field("reads", &(places.reads.len() - places.free.len()))
+            .finish()
+    }
+}
+
+/// Has a database [end](DbReader::end_on_close) a read as it closes, until this is dropped.
+#[derive(Debug)]
+#[must_use = "the database only ends the read as long as it lives"]
+pub struct EndOnClose {
+    in_progress: Rc<InProgress>,
+    place: usize,
+}
+
+impl Drop for EndOnClose {
+    fn drop(&mut self) {
+        let mut places = self.in_progress.0.borrow_mut();
+        places.free.push(self.place);
+        let read = places.reads[self.place].take();
+        // The borrow goes first: the read may be dropped with this
+        drop(places);
+        drop(read);
     }
 }
 

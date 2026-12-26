@@ -19,7 +19,7 @@
 //!   (`operations`), and the internal keys that follow the records (`internal_keys`).
 //! - A `DbReader` keeps the database open, and a [`WeakDbReader`] doesn't. It reads for the
 //!   clients, which get the [`Gets`], the [`Keys`] or the [`Records`] that they ask for one at a
-//!   time (`cursors`).
+//!   time (`cursors`). A database that closes [ends](EndOnClose) the reads of those who may stop.
 //! - The database keeps records for itself, such as its [features](feature) and its [`Term`].
 
 mod apply;
@@ -46,7 +46,8 @@ pub(super) use self::inner::{
 };
 pub use self::inner::{INVALID_OFFSET, Stats};
 pub(super) use self::iter::PrefixIter;
-pub use self::reader::{DbReader, WeakDbReader};
+pub(super) use self::reader::InProgress;
+pub use self::reader::{DbReader, EndOnClose, WeakDbReader};
 pub(super) use self::records::{
     PointReader, decode_entry, push_hex16, put_internal, put_number, read_number, set_found,
     set_not_found,
