@@ -21,7 +21,7 @@ use buffa::MessageView;
 use fanwal::Cursor;
 use oxia_async::{CancellationToken, Resolver};
 use oxia_backoff::backoff::new_back_off;
-use oxia_db::{Change, Database, Db, Written};
+use oxia_db::{Change, Database, DatabaseReader, Db, Written};
 use oxia_proto::io::oxia::proto::v1::{HashRange, WriteResponse};
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
@@ -111,7 +111,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
             env: Rc::clone(replica.env()),
             term: replica.term().number,
             log: replica.log().clone(),
-            db: replica.db().clone(),
+            db: replica.writer().clone(),
             split_hash_range: None,
             answers: None,
             answer: None,
@@ -142,7 +142,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
 
     /// The offset of the next entry to apply.
     fn next_offset(&self) -> i64 {
-        self.db.applied_offset() + 1
+        self.db.reader().applied_offset() + 1
     }
 
     /// Applies the entries as they are committed, until `ctx` is cancelled: it then ends after

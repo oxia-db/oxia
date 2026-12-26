@@ -34,7 +34,7 @@ use crate::Role;
 use crate::error::ShardError;
 use crate::leader::session::tests::{close_session, create_session};
 use buffa::MessageView;
-use oxia_db::{Database, DbError, INVALID_OFFSET};
+use oxia_db::{DatabaseReader, DbError, INVALID_OFFSET};
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
 use oxia_rt::JoinHandle;
 use std::cell::Cell;

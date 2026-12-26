@@ -106,9 +106,9 @@ fn test_db_records_its_metrics() {
         get(&db, &get_value("b")).await.unwrap();
         list(&db, &list_range("a", "z")).await;
         range_scan(&db, &RangeScanRequest::default()).await;
-        drop(db.inner.list_prefix(b"x", b"").unwrap());
-        db.sequence_updates(b"seq").await.unwrap();
-        let mut reader = db.notifications(-1);
+        drop(db.reader.inner.list_prefix(b"x", b"").unwrap());
+        db.reader().sequence_updates(b"seq").await.unwrap();
+        let mut reader = db.reader().notifications(-1);
         assert!(reader.read().await.unwrap());
 
         let value = |name| kv_metric(name, "db-metrics");
@@ -293,7 +293,7 @@ fn test_db_random_writes_match_a_model() {
                     .collect();
                 assert_eq!(found, expected_found, "offset {offset}");
                 match random.below(50) {
-                    0 => db.inner.kv.flush().await.unwrap(),
+                    0 => db.reader.inner.kv.flush().await.unwrap(),
                     1 => {
                         db.close().await.unwrap();
                         db = stores.open(encoder).await;
@@ -525,7 +525,9 @@ fn test_db_ordered_writes() {
         simulate(async move |stores| {
             let db = stores.open(Encoder::Natural).await;
             if enabled {
-                db.inner.enable_feature(Feature::FEATURE_ORDERED_WRITES);
+                db.reader
+                    .inner
+                    .enable_feature(Feature::FEATURE_ORDERED_WRITES);
             }
             let response = write(&db, &request(with_op_index), 0).await.unwrap();
             assert_eq!(put_statuses(&response), expected_statuses, "{name}");

@@ -122,7 +122,7 @@ fn test_db_process_write_delete_range_fails_when_storage_fails() {
         for key in [b"a", b"b"] {
             put_raw(&db, key, &entry_of("")).await;
         }
-        db.inner.kv.flush().await.unwrap();
+        db.reader.inner.kv.flush().await.unwrap();
         flush_notification_batch(&db).await;
         db.close().await.unwrap();
 
@@ -319,7 +319,7 @@ fn test_db_process_write_allocations() {
         let [db, raw] = <[Db<SimFs>; 2]>::try_from(dbs).unwrap();
         // A waiter of the sequence, which holds its last key, in a buffer that
         // the write reuses
-        let mut waiter = db.sequence_updates(b"s").await.unwrap();
+        let mut waiter = db.reader().sequence_updates(b"s").await.unwrap();
 
         let bytes = request(2).encode_to_vec();
         let view = WriteRequestView::decode_view(&bytes).unwrap();
@@ -348,7 +348,7 @@ fn test_db_process_write_allocations() {
                 let value: &[u8] = &values[i];
                 batch.put_with(keys[i], value.len(), |buf| buf.copy_from_slice(value))
             };
-            let mut batch = raw.inner.kv.write_batch();
+            let mut batch = raw.reader.inner.kv.write_batch();
             batch.get(b"a").await?;
             put(&mut batch, 0)?;
             batch.find_lower(sequence_end.as_bytes()).await?;

@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use buffa::EnumValue;
 use oxia_async::{CancellationToken, Tasks};
-use oxia_db::{Database, StoredSessions, feature};
+use oxia_db::{DatabaseReader, StoredSessions, feature};
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, WriteRequest};
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
 use oxia_proto::replication::Feature;
@@ -130,7 +130,7 @@ async fn catch_up<F: Fs + 'static, R: ReplicationRpc + 'static>(
     commit_log(replica, quorum, ctx).await?;
     let commit_offset = replica.log().offsets().commit_offset();
     applying.apply_up_to(commit_offset).await?;
-    let sessions = replica.db().sessions().await;
+    let sessions = replica.reader().sessions().await;
     let sessions = sessions.inspect_err(|error| {
         tracing::error!(
             namespace = replica.env().namespace,
@@ -174,7 +174,7 @@ fn check_features<F: Fs + 'static, R>(
     replica: &Replica<F, R>,
     supported: &[EnumValue<Feature>],
 ) -> Result<(), ShardError> {
-    let enabled = replica.db().features();
+    let enabled = replica.reader().features();
     let features = feature::missing(enabled.iter().map(EnumValue::from), supported);
     if features.is_empty() {
         return Ok(());
@@ -197,7 +197,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         leadership: &Leadership,
         orphaned_ephemerals: Vec<Vec<u8>>,
     ) -> Result<(), ShardError> {
-        let (env, db) = (self.replica.env(), self.replica.db());
+        let (env, db) = (self.replica.env(), self.replica.reader());
         let applied_offset = self.replica.log().offsets().applied_offset();
         self.enable_features(&leadership.features_supported).await?;
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
@@ -215,7 +215,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
     /// Enables the features that the ensemble supports, ahead of every write of the term:
     /// its entries are applied with the same ones throughout.
     async fn enable_features(&self, supported: &[EnumValue<Feature>]) -> Result<(), ShardError> {
-        let enabled = self.replica.db().features();
+        let enabled = self.replica.reader().features();
         let disabled =
             |f: &EnumValue<_>| feature::supported(*f).is_some_and(|f| !enabled.contains(f));
         let features: Vec<_> = supported.iter().copied().filter(disabled).collect();

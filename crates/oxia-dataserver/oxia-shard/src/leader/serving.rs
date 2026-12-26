@@ -16,7 +16,7 @@
 
 use std::rc::Rc;
 
-use oxia_db::{Db, Term};
+use oxia_db::{DbReader, Term};
 use roble::Fs;
 
 use super::Leader;
@@ -34,7 +34,7 @@ pub(crate) struct Serving<F: Fs, R> {
     pub(crate) quorum: Rc<Quorum<F, R>>,
     pub(crate) sessions: Rc<Sessions>,
     /// For the reads: what a [`Reader`](super::Reader) is made of.
-    pub(crate) db: Db<F>,
+    pub(crate) db: DbReader<F>,
     pub(super) offsets: Offsets,
     pub(super) term: Term,
 }
@@ -46,7 +46,7 @@ impl<F: Fs + 'static, R: 'static> Serving<F, R> {
         Serving {
             quorum: Rc::clone(&leader.quorum),
             sessions: Rc::clone(&leader.sessions),
-            db: replica.db().clone(),
+            db: replica.reader().clone(),
             offsets: replica.log().offsets().clone(),
             term: replica.term().clone(),
         }

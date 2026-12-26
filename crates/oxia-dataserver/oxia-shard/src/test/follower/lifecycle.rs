@@ -37,8 +37,12 @@ use crate::rpc::{LocalClient, Stream};
 use crate::shard::{ShardRole, ShardState};
 use buffa::Message;
 use oxia_db::kvstore::tests::kv_metric;
-use oxia_db::tests::{control_entry, put, put_raw, puts, record_term, write_entry};
-use oxia_db::{CheckpointState, Database, DbError, INVALID_OFFSET, INVALID_TERM, TermConfig};
+use oxia_db::tests::{
+    control_entry, put, put_raw, puts, record_term, stored_checksum, write_entry,
+};
+use oxia_db::{
+    CheckpointState, Database, DatabaseReader, DbError, INVALID_OFFSET, INVALID_TERM, TermConfig,
+};
 use tokio::sync::oneshot;
 
 #[test]
@@ -81,11 +85,14 @@ fn test_follower_stop_drops_its_handles_on_the_database() {
         assert!(leader.next().await.is_some(), "no ack");
         let state = state.unwrap();
         assert!(matches!(&state, ShardState::Follower(f) if f.is_streaming()));
-        let db = format!("{:?}", state.replica().db());
-        assert_eq!(db, "Db { handles: 2, .. }");
+        let db = format!("{:?}", state.replica().reader());
+        assert_eq!(db, "DbReader { handles: 2, .. }");
 
         let replica = state.stop().await;
-        assert_eq!(format!("{:?}", replica.db()), "Db { handles: 1, .. }");
+        assert_eq!(
+            format!("{:?}", replica.reader()),
+            "DbReader { handles: 1, .. }"
+        );
         assert_eq!(replica.log().last_offset(), 0);
         assert!(matches!(ended.await, Ok(Err(ShardError::StreamEnded))));
         replica.close().await.unwrap();
@@ -368,9 +375,10 @@ fn test_follower_reports_its_checksums() {
 
         let read = entry_at(&fc.wal().await, 1).await;
         let entry_crc = read.meta().checksum.unwrap();
+        let checksum = stored_checksum(&fc.db().await.unwrap()).await;
         assert_eq!(
             kv_metric("oxia_dataserver_db_checksum_count", namespace),
-            Some(f64::from(fc.db().await.unwrap().checksum().0))
+            Some(f64::from(checksum.0))
         );
         assert_eq!(
             kv_metric("oxia_dataserver_wal_checksum_count", namespace),
@@ -391,7 +399,8 @@ fn test_follower_controller_reports_the_features_and_the_checksum_of_the_databas
     simulate(async |env| {
         let fc = env.open().await;
         assert!(!fc.has_feature(Feature::FEATURE_DB_CHECKSUM).await);
-        assert_eq!(fc.db().await.unwrap().checksum(), Checksum(0));
+        let checksum = stored_checksum(&fc.db().await.unwrap()).await;
+        assert_eq!(checksum, Checksum(0));
         fc.close().await.unwrap();
     });
 }

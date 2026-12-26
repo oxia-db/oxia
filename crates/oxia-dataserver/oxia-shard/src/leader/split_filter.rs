@@ -15,14 +15,14 @@
 //! What a split child seeded with all the data of its parent does once it leads, from
 //! `split_deferred_filter.go`: it deletes the records outside its hash range, through the
 //! log, in steps, until none is left (see
-//! [`is_split_pending`](oxia_db::Database::is_split_pending)). None of it runs on a shard that
-//! doesn't hold such records.
+//! [`is_split_pending`](oxia_db::DatabaseReader::is_split_pending)). None of it runs on a shard
+//! that doesn't hold such records.
 
 use std::rc::Rc;
 use std::time::Duration;
 
 use oxia_backoff::backoff::new_back_off;
-use oxia_db::{Database, Db};
+use oxia_db::{DatabaseReader, DbReader};
 use oxia_proto::proto::{ControlRequest, SplitFilterRequest};
 use oxia_proto::replication::Feature;
 use roble::Fs;
@@ -45,7 +45,7 @@ const SPLIT_FILTER_STEP_BYTES: u32 = 4 * 1024 * 1024;
 /// entries up to `offset`, the last one applied when the member became the leader.
 pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
     quorum: Rc<Quorum<F, R>>,
-    db: Db<F>,
+    db: DbReader<F>,
     offset: i64,
 ) {
     if !db.is_split_pending() {
@@ -86,7 +86,7 @@ pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// later one goes on from there. A step that fails is retried, with a backoff.
 pub(super) async fn delete_records<F: Fs + 'static, R: ReplicationRpc + 'static>(
     quorum: &Quorum<F, R>,
-    db: &Db<F>,
+    db: &DbReader<F>,
 ) {
     let (env, term) = (quorum.env(), quorum.term());
     tracing::info!(

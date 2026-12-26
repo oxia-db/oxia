@@ -188,7 +188,7 @@ impl LiveSessions {
     }
 
     /// Starts, at `now`, the sessions that the database of a new leader
-    /// [holds](oxia_db::Database::sessions). Returns the keys of the ephemeral
+    /// [holds](oxia_db::DatabaseReader::sessions). Returns the keys of the ephemeral
     /// records whose session is gone, which the leader deletes.
     pub(super) fn initialize(&mut self, stored: StoredSessions, now: Instant) -> Vec<Vec<u8>> {
         for (id, session) in stored.sessions {

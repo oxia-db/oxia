@@ -18,11 +18,11 @@ use oxia_proto::io::oxia::proto::v1::{DeleteRequest, PutRequest, Status, WriteRe
 use oxia_proto::proto::{SessionMetadata, StorageEntry};
 
 use super::*;
-use crate::Database;
 use crate::tests::{
     CapturedLogs, EPHEMERAL_KEYS_ABOVE_SLASH, EPHEMERAL_KEYS_BELOW_SLASH, NAMESPACE, open, put,
     put_raw, put_statuses, puts, session_of, shadow_of, simulate, write,
 };
+use crate::{Database, DatabaseReader};
 
 /// The session of the tests.
 const SESSION_ID: i64 = 12345;
@@ -48,7 +48,7 @@ fn test_read_sessions_follows_key_sorting() {
             let response = write(&db, &puts(requests), 0).await.unwrap();
             assert_eq!(put_statuses(&response), [Status::OK; 4]);
 
-            let stored = db.sessions().await.unwrap();
+            let stored = db.reader().sessions().await.unwrap();
             let session = StoredSession {
                 timeout_ms: 2_000,
                 client_identity: b"client".to_vec().into(),
@@ -106,7 +106,7 @@ fn test_read_sessions_skips_malformed_sessions() {
             put_raw(&db, key, &record_of_9).await;
         }
 
-        let stored = db.sessions().await.unwrap();
+        let stored = db.reader().sessions().await.unwrap();
         assert!(stored.orphaned_records.is_empty());
         assert_eq!(stored.sessions.keys().collect::<Vec<_>>(), [&SESSION_ID]);
         db.close().await.unwrap();
@@ -131,7 +131,7 @@ fn test_read_sessions_fails_on_damaged_record() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         put_raw(&db, &session_of(SESSION_ID), &[0xff]).await;
-        let err = db.sessions().await.unwrap_err();
+        let err = db.reader().sessions().await.unwrap_err();
         assert!(
             matches!(&err, DbError::CorruptedRecord { key, .. }
                 if *key == session_of(SESSION_ID)),
@@ -189,7 +189,7 @@ fn test_read_sessions_orphaned_records() {
             write(&db, request, offset).await.unwrap();
         }
 
-        let stored = db.sessions().await.unwrap();
+        let stored = db.reader().sessions().await.unwrap();
         let mut orphaned = stored.orphaned_records;
         orphaned.sort();
         let mut expected: Vec<Vec<u8>> = EPHEMERAL_KEYS_ABOVE_SLASH
@@ -258,7 +258,7 @@ fn test_read_sessions_fails_when_reads_fail() {
             let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let stored = db.sessions().await;
+            let stored = db.reader().sessions().await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             match stored {

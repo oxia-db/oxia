@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use buffa::{Message, MessageView};
 use fanwal::{Append, Buffer, Cursor, Format, Hooks, Log, Recovery};
-use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM, WeakDb};
+use oxia_db::{DatabaseReader, INVALID_OFFSET, INVALID_TERM, WeakDbReader};
 use oxia_key::validation::validate_namespace;
 use oxia_metrics::{labels_for_shard, meter_provider};
 use oxia_proto::replication::{EntryId, LogEntry, LogEntryView};
@@ -258,12 +258,12 @@ pub(super) struct ShardHooks<F: Fs> {
     namespace: String,
     shard: i64,
     /// The log holds no handle that keeps it open: it closes before the database.
-    db: WeakDb<F>,
+    db: WeakDbReader<F>,
 }
 
 impl<F: Fs> ShardHooks<F> {
     /// The hooks of the log of `shard` of `namespace`, whose entries `db` applies.
-    pub(super) fn new(namespace: &str, shard: i64, db: WeakDb<F>) -> Self {
+    pub(super) fn new(namespace: &str, shard: i64, db: WeakDbReader<F>) -> Self {
         ShardHooks {
             namespace: namespace.to_owned(),
             shard,

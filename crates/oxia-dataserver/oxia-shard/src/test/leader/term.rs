@@ -34,7 +34,7 @@ use super::requests::{
 use crate::error::ShardError;
 use crate::leader::quorum::NO_OP_VALUE;
 use buffa::{EnumValue, MessageView};
-use oxia_db::{Database, DbError, INVALID_OFFSET, INVALID_TERM};
+use oxia_db::{Database, DatabaseReader, DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{Feature, LogEntryView};
 
 #[test]

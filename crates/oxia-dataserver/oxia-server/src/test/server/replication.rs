@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use buffa::Message;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_db::Database;
 use oxia_db::tests::{get, get_value, notification_keys, put, read_notifications};
+use oxia_db::{Database, DatabaseReader};
 use oxia_key::compare::Encoder;
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
@@ -118,7 +118,7 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
                 .open(DEFAULT_NAMESPACE, 0, key_sorting)
                 .await
                 .unwrap();
-            assert!(db.applied_offset() >= APPLIED);
+            assert!(db.reader().applied_offset() >= APPLIED);
             let wal = open_log(&follower_dir, DEFAULT_NAMESPACE, 0, 0).await;
             assert_eq!(wal.first_offset(), (APPLIED + 1) as u64);
             assert!(wal.head() > HEAD as u64);
@@ -353,7 +353,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
                 .await
                 .unwrap();
             // The reads leave out the records of the other child only while they are still here
-            assert!(!db.is_split_pending());
+            assert!(!db.reader().is_split_pending());
             let in_range = |key: &str| (min..=max).contains(&xxh332(key.as_bytes()));
             for key in &records {
                 let record = get(&db, &get_value(key)).await.unwrap();
@@ -361,7 +361,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
                 assert_eq!(stored, in_range(key), "{child} {key}");
             }
             // It inherited the notifications of its parent, and gives those of its own records
-            let mut reader = db.notifications(INVALID_OFFSET);
+            let mut reader = db.reader().notifications(INVALID_OFFSET);
             let batches = read_notifications(&mut reader).await.unwrap().unwrap();
             let notified: Vec<_> = batches.iter().flat_map(notification_keys).collect();
             let own = records.iter().filter(|key| in_range(key));

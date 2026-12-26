@@ -80,7 +80,7 @@ fn test_replica_goes_on_with_its_files_once_started_again() {
 
         offsets.set_commit(3);
         oxia_rt::sleep(Duration::from_millis(50)).await;
-        assert_eq!(replica.db().applied_offset(), 1);
+        assert_eq!(replica.reader().applied_offset(), 1);
 
         replica.start(CancellationToken::new(), Applying::new(&replica));
         applied_up_to(&replica, 3).await;
@@ -100,9 +100,15 @@ fn test_replica_stop_drops_the_handles_of_its_task() {
         let mut replica = open_in(runtime, &dir, 0).await;
         for _ in 0..2 {
             replica.start(CancellationToken::new(), Applying::new(&replica));
-            assert_eq!(format!("{:?}", replica.db()), "Db { handles: 2, .. }");
+            assert_eq!(
+                format!("{:?}", replica.reader()),
+                "DbReader { handles: 2, .. }"
+            );
             replica.stop().await;
-            assert_eq!(format!("{:?}", replica.db()), "Db { handles: 1, .. }");
+            assert_eq!(
+                format!("{:?}", replica.reader()),
+                "DbReader { handles: 1, .. }"
+            );
         }
         // There is nothing to stop any more
         replica.stop().await;
@@ -116,7 +122,7 @@ fn test_replica_stop_drops_the_handles_of_its_task() {
 /// Waits until `replica` applied the entries up to `offset`.
 async fn applied_up_to<F: Fs + 'static, R: 'static>(replica: &Replica<F, R>, offset: i64) {
     for _ in 0..1000 {
-        if replica.db().applied_offset() == offset {
+        if replica.reader().applied_offset() == offset {
             return;
         }
         oxia_rt::sleep(Duration::from_millis(10)).await;

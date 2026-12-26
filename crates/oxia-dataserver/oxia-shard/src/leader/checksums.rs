@@ -18,7 +18,7 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use oxia_db::{Database, Db};
+use oxia_db::{DatabaseReader, DbReader};
 use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
 use oxia_proto::replication::Feature;
 use roble::Fs;
@@ -29,7 +29,7 @@ use crate::leader::quorum::{Proposal, Quorum};
 /// Records the checksum of `db` every `interval`, if it has the feature, while `quorum` leads.
 pub(super) async fn run<F: Fs + 'static, R: 'static>(
     quorum: Rc<Quorum<F, R>>,
-    db: Db<F>,
+    db: DbReader<F>,
     interval: Duration,
 ) {
     let mut tick = Instant::now() + interval;

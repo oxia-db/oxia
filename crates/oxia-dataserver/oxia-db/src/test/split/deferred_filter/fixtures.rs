@@ -31,7 +31,7 @@ use crate::split::filter::tests::{key_in_range, split_ranges};
 use crate::tests::{
     NAMESPACE, Stores, control_at, enable_features, index, open, put, session_of, text, write,
 };
-use crate::{Database, Db};
+use crate::{Database, DatabaseReader, Db};
 
 pub struct DeferredSplitRecord {
     pub key: String,
@@ -116,7 +116,7 @@ pub fn sort_keys(db: &Db<SimFs>, keys: &mut [String]) {
 }
 
 pub fn compare(db: &Db<SimFs>, a: &str, b: &str) -> Ordering {
-    let encoder = db.key_sorting();
+    let encoder = db.reader().key_sorting();
     let (mut a_buf, mut b_buf) = (Vec::new(), Vec::new());
     let a = encoder.encode(a.as_bytes(), &mut a_buf);
     a.cmp(encoder.encode(b.as_bytes(), &mut b_buf))
@@ -130,7 +130,8 @@ pub async fn set_left_child_filter(db: &Db<SimFs>) {
         parent_term: 1,
         cursor: Vec::new(),
     };
-    db.inner
+    db.reader
+        .inner
         .set_deferred_split_filter(filter, None, 0)
         .await
         .unwrap();
@@ -168,6 +169,7 @@ pub fn get_request(key: &str, comparison: KeyComparisonType) -> GetRequest {
 
 pub async fn held_keys(db: &Db<SimFs>) -> Vec<String> {
     let mut it = db
+        .reader
         .inner
         .kv
         .range_scan(b"", b"", IteratorConfig::NO_INTERNAL_KEYS)
@@ -302,6 +304,7 @@ pub async fn cold(stores: &Stores, db: Db<SimFs>) -> Db<SimFs> {
 /// Reads the entries of the index "idx" into the cache.
 pub async fn warm_index(db: &Db<SimFs>) {
     let mut it = db
+        .reader
         .inner
         .key_prefix_iterator(b"__oxia/idx/idx/", b"")
         .unwrap();

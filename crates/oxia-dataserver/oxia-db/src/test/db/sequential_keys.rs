@@ -81,7 +81,7 @@ fn test_db_sequential_keys_read_failure() {
         for value in [1, 2] {
             put_raw(&db, seq_key("a", &[value]).as_bytes(), &entry_of("x")).await;
         }
-        db.inner.kv.flush().await.unwrap();
+        db.reader.inner.kv.flush().await.unwrap();
         flush_notification_batch(&db).await;
         db.close().await.unwrap();
 
@@ -174,7 +174,8 @@ fn test_db_sequence_tail_shared_prefix() {
             simulate(async move |stores| {
                 let db = stores.open(encoder).await;
                 if enabled {
-                    db.inner
+                    db.reader
+                        .inner
                         .enable_feature(Feature::FEATURE_SEQUENCE_LAST_KEY_SEPARATOR);
                 }
                 let plain = puts(vec![
@@ -207,7 +208,8 @@ fn test_db_sequential_keys_tail_not_of_the_sequence() {
             simulate(async move |stores| {
                 let db = stores.open(encoder).await;
                 if enabled {
-                    db.inner
+                    db.reader
+                        .inner
                         .enable_feature(Feature::FEATURE_SEQUENCE_LAST_KEY_SEPARATOR);
                 }
                 write(&db, &puts(vec![put("seq-05", "")]), 0).await.unwrap();
@@ -264,7 +266,11 @@ fn test_db_sequence_key_validation() {
             let setup = puts(vec![sequential("max", &[u64::MAX - 1]), put("plain-", "")]);
             write(&db, &setup, 0).await.unwrap();
             let mut keys = list_all(&db).await;
-            let mut waiter = db.sequence_updates(&sequential_put.key).await.unwrap();
+            let mut waiter = db
+                .reader()
+                .sequence_updates(&sequential_put.key)
+                .await
+                .unwrap();
             // Drop the last key of the sequence
             let _ = receive_now(&mut waiter);
 
@@ -277,7 +283,8 @@ fn test_db_sequence_key_validation() {
             );
             assert_eq!(list_all(&db).await, keys, "{name}");
 
-            db.inner
+            db.reader
+                .inner
                 .enable_feature(Feature::FEATURE_SEQUENCE_KEY_VALIDATION);
             let response = write(&db, &request, 2).await.unwrap();
             let statuses = put_statuses(&response);
@@ -307,7 +314,8 @@ fn test_db_sequence_key_missing_deltas() {
             Err(Rejection::InvalidSequentialKey("missing sequence deltas"))
         );
 
-        db.inner
+        db.reader
+            .inner
             .enable_feature(Feature::FEATURE_SEQUENCE_KEY_VALIDATION);
         let key = sequential_key(&db, sequential("a", &[1]), 2).await;
         assert_eq!(key, Ok(seq_key("a", &[2, 2, 3])));
@@ -325,7 +333,7 @@ fn test_db_sequence_key_missing_deltas() {
 fn test_db_sequential_keys_notification() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        let mut waiter = db.sequence_updates(b"a").await.unwrap();
+        let mut waiter = db.reader().sequence_updates(b"a").await.unwrap();
         assert_eq!(receive_now(&mut waiter), Poll::Pending);
 
         let key = sequential_key(&db, sequential("a", &[3]), 0).await;
@@ -344,7 +352,7 @@ fn test_db_sequential_keys_notification() {
         assert_eq!(receive_now(&mut waiter), Poll::Pending);
         drop(waiter);
 
-        let mut waiter = db.sequence_updates(b"a").await.unwrap();
+        let mut waiter = db.reader().sequence_updates(b"a").await.unwrap();
         assert_eq!(receive_now(&mut waiter), received(seq_key("a", &[18])));
         db.close().await.unwrap();
         // Closing the database ends its waiters
@@ -360,7 +368,7 @@ fn test_db_sequential_keys_notification() {
 fn test_db_sequential_keys_notification_rejected_write() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        let mut waiter = db.sequence_updates(b"a").await.unwrap();
+        let mut waiter = db.reader().sequence_updates(b"a").await.unwrap();
         let key = sequential_key(&db, sequential("a", &[1, 1]), 0).await;
         assert_eq!(key, Ok(seq_key("a", &[1, 1])));
         assert_eq!(receive_now(&mut waiter), received(seq_key("a", &[1, 1])));
@@ -397,7 +405,7 @@ fn test_db_sequential_keys_notification_failed_write() {
         for n in 1.. {
             let stores = Stores::new(runtime.clone(), true);
             let db = stores.open(Encoder::Natural).await;
-            let mut waiter = db.sequence_updates(b"a").await.unwrap();
+            let mut waiter = db.reader().sequence_updates(b"a").await.unwrap();
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
             let written = write(&db, &request, 0).await;
@@ -437,7 +445,7 @@ fn test_db_get_sequence_updates_above_max_int64() {
                     .await
                     .unwrap();
             }
-            let mut waiter = db.sequence_updates(b"a").await.unwrap();
+            let mut waiter = db.reader().sequence_updates(b"a").await.unwrap();
             let last = seq_key("a", &[5 + (1 << 63)]);
             assert_eq!(receive_now(&mut waiter), received(last), "{encoder:?}");
             db.close().await.unwrap();
@@ -457,7 +465,7 @@ fn test_db_get_sequence_updates_read_failure() {
         for value in [1, 2] {
             put_raw(&db, seq_key("a", &[value]).as_bytes(), &entry_of("x")).await;
         }
-        db.inner.kv.flush().await.unwrap();
+        db.reader.inner.kv.flush().await.unwrap();
         flush_notification_batch(&db).await;
         db.close().await.unwrap();
 
@@ -466,7 +474,7 @@ fn test_db_get_sequence_updates_read_failure() {
             let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let waiter = db.sequence_updates(b"a").await;
+            let waiter = db.reader().sequence_updates(b"a").await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             match waiter {
@@ -476,7 +484,10 @@ fn test_db_get_sequence_updates_read_failure() {
                 }
                 Err(err) => {
                     assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
-                    assert!(sequences(&db.inner.sequence_waiters).is_empty(), "{n}");
+                    assert!(
+                        sequences(&db.reader.inner.sequence_waiters).is_empty(),
+                        "{n}"
+                    );
                     failures += 1;
                 }
             }

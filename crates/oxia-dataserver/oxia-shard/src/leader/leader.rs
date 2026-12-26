@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use buffa::EnumValue;
 use oxia_async::{CancellationToken, Promise, Tasks};
-use oxia_db::{Database, INVALID_TERM, feature};
+use oxia_db::{DatabaseReader, INVALID_TERM, feature};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
@@ -70,7 +70,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
             self.check_features(&head.name, supported)?;
         }
         if let Some(observer) = &new_follower.observer {
-            if observer.split_hash_range.is_some() && self.replica.db().is_split_pending() {
+            if observer.split_hash_range.is_some() && self.replica.reader().is_split_pending() {
                 return Err(ShardError::SplitFilterPending);
             }
             return quorum
@@ -92,7 +92,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
     ) -> Result<(), ShardError> {
         let (env, term) = (self.replica.env(), self.replica.term());
         let mut required = term.config.features.clone();
-        let enabled = self.replica.db().features();
+        let enabled = self.replica.reader().features();
         required.extend(enabled.iter().map(EnumValue::from));
         required.sort_by_key(EnumValue::to_i32);
         required.dedup();

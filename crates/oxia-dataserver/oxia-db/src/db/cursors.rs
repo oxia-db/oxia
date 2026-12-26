@@ -32,7 +32,8 @@ use crate::sec_indexes::{
 };
 
 impl<F: Fs> Inner<F> {
-    /// The records of the gets of `request`: see [`Database::read`](crate::Database::read).
+    /// The records of the gets of `request`: see
+    /// [`DatabaseReader::read`](crate::DatabaseReader::read).
     pub(super) fn read<'a>(&'a self, request: &'a ReadRequestView<'a>) -> Gets<'a, F> {
         Gets {
             db: self,
@@ -43,7 +44,8 @@ impl<F: Fs> Inner<F> {
         }
     }
 
-    /// The keys in the range of `request`: see [`Database::list`](crate::Database::list).
+    /// The keys in the range of `request`: see
+    /// [`DatabaseReader::list`](crate::DatabaseReader::list).
     pub(super) async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<'_, F>, DbError> {
         let it = if request.secondary_index_name.is_some() {
             KeyIter::Index(secondary_index_list(self, request).await?)
@@ -54,7 +56,7 @@ impl<F: Fs> Inner<F> {
     }
 
     /// The records in the range of `request`: see
-    /// [`Database::range_scan`](crate::Database::range_scan).
+    /// [`DatabaseReader::range_scan`](crate::DatabaseReader::range_scan).
     pub(super) async fn range_scan(
         &self,
         request: &RangeScanRequestView<'_>,

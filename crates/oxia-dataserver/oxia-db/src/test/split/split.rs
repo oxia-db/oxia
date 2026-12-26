@@ -25,7 +25,7 @@ use crate::tests::{
     Stores, control_entry, feature_enable, follow, key_exists, put, puts, record_term, simulate,
     status_of, write_entry,
 };
-use crate::{Change, Database, Db, TermConfig, Written};
+use crate::{Change, Database, DatabaseReader, Db, TermConfig, Written};
 
 /// The left child of a parent that has every hash.
 fn left_child() -> SplitRange {
@@ -94,10 +94,10 @@ fn a_split_deletes_the_records_of_the_other_child() {
                 max_hash: range.max,
                 parent_term: 3,
             };
-            assert_eq!(db.inner.split_filter.get(), Some(filter));
+            assert_eq!(db.reader.inner.split_filter.get(), Some(filter));
             assert_eq!(db.checksum(), Checksum(0));
-            assert!(!db.is_split_pending());
-            assert_eq!(db.applied_offset(), 1);
+            assert!(!db.reader().is_split_pending());
+            assert_eq!(db.reader().applied_offset(), 1);
         };
         check(&db).await;
         db.close().await.unwrap();
@@ -124,19 +124,22 @@ fn a_split_with_the_deferred_filter_keeps_the_records_of_the_other_child() {
             }
             assert_eq!(status_of(db, &kept).await, Status::OK);
             assert_eq!(status_of(db, &other).await, Status::KEY_NOT_FOUND);
-            assert!(db.is_split_pending());
-            let filter = db.inner.deferred_split_filter().unwrap();
+            assert!(db.reader().is_split_pending());
+            let filter = db.reader.inner.deferred_split_filter().unwrap();
             assert_eq!(filter.hash_range(), left_child().hash_range);
             assert_eq!(filter.parent_term, 3);
-            assert_eq!(db.inner.split_filter.get(), None);
+            assert_eq!(db.reader.inner.split_filter.get(), None);
             let inherited = InheritedNotificationsSplit {
                 last_offset: INHERITED_NOTIFICATIONS_OPEN,
                 min_hash: 0,
                 max_hash: left_child().hash_range.max,
             };
-            assert_eq!(*db.inner.inherited_notifications.borrow(), [inherited]);
+            assert_eq!(
+                *db.reader.inner.inherited_notifications.borrow(),
+                [inherited]
+            );
             assert_eq!(db.checksum(), checksum);
-            assert_eq!(db.applied_offset(), 1);
+            assert_eq!(db.reader().applied_offset(), 1);
         };
         check(&db).await;
         db.close().await.unwrap();

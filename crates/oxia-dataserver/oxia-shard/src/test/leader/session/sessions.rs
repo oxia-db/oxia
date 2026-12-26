@@ -706,7 +706,7 @@ async fn is_stored(state: &State, id: i64) -> bool {
         key: session_of(id),
         ..GetRequest::default()
     };
-    let response = oxia_db::tests::get(state.replica().db(), &request).await;
+    let response = oxia_db::tests::get(state.replica().reader(), &request).await;
     response.unwrap().status == Status::OK
 }
 

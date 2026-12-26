@@ -20,7 +20,7 @@ use oxia_db::tests::{
     control_entry, feature_enable, follow, index, index_key_of, key_exists, notification_batch,
     read_notifications, record_term, session_of, shadow_of, text, write, write_entry,
 };
-use oxia_db::{Change, Db, TermConfig};
+use oxia_db::{Change, Database, Db, TermConfig};
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, HashRange, Int32HashRange, PutRequest, Status, WriteRequest,
@@ -286,7 +286,7 @@ fn test_leader_controller_split_child_copies_parent() {
         *env.rpc.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
         lc.add_follower(child_observer_request()).await.unwrap();
         let child = install_split_snapshot(&env).await;
-        let snapshot_offset = child.applied_offset();
+        let snapshot_offset = child.reader().applied_offset();
 
         write(vec![put(&right[1], None), put(&left[1], None)]).await;
         write(vec![put(&right[2], None)]).await;
@@ -348,7 +348,7 @@ fn test_leader_controller_split_child_copies_parent() {
         }
         assert!(recorded > 0);
 
-        let mut reader = child.notifications(snapshot_offset);
+        let mut reader = child.reader().notifications(snapshot_offset);
         let mut delivered = 0;
         while let Some(batches) = read_notifications(&mut reader).await.unwrap() {
             for batch in batches {
@@ -370,13 +370,15 @@ fn test_leader_controller_split_child_copies_parent() {
         }
         assert_eq!(delivered, recorded);
 
-        let next = WriteRequest {
-            puts: vec![put(&left[4], None)],
+        let next = vec![put(&left[4], None)];
+        let request = WriteRequest {
+            puts: next.clone(),
             ..WriteRequest::default()
         };
+        let response = write(next).await;
         assert_eq!(
-            put_version(&parent, &next, head + 1).await,
-            put_version(&child, &next, head + 1).await
+            response.puts[0].version.version_id,
+            put_version(&child, &request, head + 1).await
         );
 
         child.close().await.unwrap();
@@ -500,7 +502,7 @@ async fn split<F: Fs>(db: &Db<F>) {
         timestamp: 0,
     };
     db.write(split).await.unwrap();
-    assert!(db.is_split_pending());
+    assert!(db.reader().is_split_pending());
 }
 
 fn observer_request() -> NewFollower {
@@ -552,7 +554,7 @@ async fn install_split_snapshot(env: &Env) -> Db<DirFs> {
     let child = databases.open(NAMESPACE, CHILD_SHARD, None).await.unwrap();
     split(&child).await;
     env.rpc.respond_snapshot(Ok(SnapshotResponse {
-        ack_offset: child.applied_offset(),
+        ack_offset: child.reader().applied_offset(),
         ..SnapshotResponse::default()
     }));
     child

@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use buffa::EnumValue;
 use oxia_async::{CancellationToken, Promise};
-use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM, feature};
+use oxia_db::{DatabaseReader, INVALID_OFFSET, INVALID_TERM, feature};
 use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
@@ -80,7 +80,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Fenced<F, R> {
             commit_offset,
             "Shard successfully initialized in new term"
         );
-        let features = self.replica.db().features();
+        let features = self.replica.reader().features();
         Ok(FencedHead {
             head_entry_id,
             features_enabled: features.iter().map(EnumValue::from).collect(),
@@ -170,7 +170,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationRpc + 'static>(
     term: i64,
     config: Option<&NewTermConfig>,
 ) -> Changed<F, R, FencedHead> {
-    let current = replica.db().key_sorting();
+    let current = replica.reader().key_sorting();
     let key_sorting = config.and_then(|config| config.key_sorting);
     if let Some(key_sorting) = key_sorting.filter(|wanted| *wanted != current) {
         // The files open again, and the member still knows what the leader told it

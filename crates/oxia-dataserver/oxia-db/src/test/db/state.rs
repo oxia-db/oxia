@@ -135,19 +135,19 @@ fn test_new_db_fails_on_corrupted_internal_record() {
 fn test_db_set_split_filter() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.inner.split_filter.get(), None);
+        assert_eq!(db.reader.inner.split_filter.get(), None);
 
         let filter = SplitFilter {
             min_hash: 100,
             max_hash: 200,
             parent_term: 3,
         };
-        db.inner.set_split_filter(filter, 0).await.unwrap();
-        assert_eq!(db.inner.split_filter.get(), Some(filter));
+        db.reader.inner.set_split_filter(filter, 0).await.unwrap();
+        assert_eq!(db.reader.inner.split_filter.get(), Some(filter));
         db.close().await.unwrap();
 
         let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.inner.split_filter.get(), Some(filter));
+        assert_eq!(db.reader.inner.split_filter.get(), Some(filter));
         db.close().await.unwrap();
     });
 }
@@ -156,14 +156,18 @@ fn test_db_set_split_filter() {
 fn test_db_reset_checksum_keeps_feature_enabled() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        db.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+        db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
         write(&db, &puts(vec![put("a", "value-a")]), 0)
             .await
             .unwrap();
 
-        db.inner.reset_checksum();
+        db.reader.inner.reset_checksum();
         assert_eq!(db.checksum(), Checksum(0));
-        assert!(db.features().contains(Feature::FEATURE_DB_CHECKSUM));
+        assert!(
+            db.reader()
+                .features()
+                .contains(Feature::FEATURE_DB_CHECKSUM)
+        );
         db.close().await.unwrap();
     });
 }
@@ -184,7 +188,7 @@ fn test_new_db_fails_when_read_fails() {
             .await
             .unwrap();
         write(&db, &puts(vec![put("a", "a")]), 1).await.unwrap();
-        db.inner.kv.flush().await.unwrap();
+        db.reader.inner.kv.flush().await.unwrap();
         put_raw(&db, &batch_key(2), b"").await;
         db.close().await.unwrap();
 
@@ -235,7 +239,7 @@ fn test_db_feature_flags_read_failure() {
         enable_features(&db, &[Feature::FEATURE_DB_CHECKSUM], 0)
             .await
             .unwrap();
-        db.inner.kv.flush().await.unwrap();
+        db.reader.inner.kv.flush().await.unwrap();
         db.close().await.unwrap();
 
         for n in 1.. {
@@ -244,7 +248,12 @@ fn test_db_feature_flags_read_failure() {
             let opened = Db::open(&stores.cold_factory(), NAMESPACE, 1, None).await;
             stores.fs.stop_failing();
             if let Ok(db) = opened {
-                assert!(db.features().contains(Feature::FEATURE_DB_CHECKSUM), "{n}");
+                assert!(
+                    db.reader()
+                        .features()
+                        .contains(Feature::FEATURE_DB_CHECKSUM),
+                    "{n}"
+                );
                 db.close().await.unwrap();
             }
             if stores.fs.ops() - ops < n {
@@ -311,14 +320,14 @@ fn test_db_enabled_feature_persistence() {
     for feature in feature::SUPPORTED {
         simulate(async move |stores| {
             let db = stores.open(Encoder::Natural).await;
-            assert!(!db.features().contains(feature), "{feature:?}");
+            assert!(!db.reader().features().contains(feature), "{feature:?}");
 
             enable_features(&db, &[feature], 7).await.unwrap();
-            assert!(db.features().contains(feature), "{feature:?}");
+            assert!(db.reader().features().contains(feature), "{feature:?}");
             db.close().await.unwrap();
 
             let db = stores.open(Encoder::Natural).await;
-            assert!(db.features().contains(feature), "{feature:?}");
+            assert!(db.reader().features().contains(feature), "{feature:?}");
             assert_eq!(commit_offset(&db).await, 7, "{feature:?}");
             db.close().await.unwrap();
         });
@@ -329,7 +338,7 @@ fn test_db_enabled_feature_persistence() {
 fn test_db_checksum_persistence() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        db.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+        db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
         assert_eq!(db.checksum(), Checksum(0));
 
         write(&db, &puts(vec![put("a", "value-a")]), 0)
@@ -349,7 +358,7 @@ fn test_db_checksum_persistence() {
 fn test_db_checksum_updates_on_write() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        db.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+        db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
         let mut checksums = vec![db.checksum()];
         for i in 0..5 {
             let request = puts(vec![put(format!("key-{i}"), format!("value-{i}"))]);
@@ -375,7 +384,7 @@ fn test_db_checksum_deterministic() {
         for _ in 0..2 {
             let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Natural).await;
-            db.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+            db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
             write(&db, &request, 0).await.unwrap();
             checksums.push(db.checksum());
             db.close().await.unwrap();
@@ -416,15 +425,15 @@ fn test_db_stats() {
         get(&db, &get_value("a")).await.unwrap();
         list(&db, &ListRequest::default()).await;
         range_scan(&db, &RangeScanRequest::default()).await;
-        let mut it = db.inner.key_prefix_iterator(b"p/", b"").unwrap();
+        let mut it = db.reader.inner.key_prefix_iterator(b"p/", b"").unwrap();
         it.seek_ge(b"p/").await.unwrap();
         it.record(b"a", b"", false, &mut GetResponse::default())
             .await
             .unwrap();
         drop(it);
-        db.inner.list_prefix(b"p/", b"").unwrap();
+        db.reader.inner.list_prefix(b"p/", b"").unwrap();
 
-        let stats = db.stats().await;
+        let stats = db.reader().stats().await;
         assert!(stats.db_size_bytes > 0);
         assert_eq!(stats.read_ops_total, 5);
         assert_eq!(stats.write_ops_total, 4);
@@ -445,7 +454,7 @@ fn test_db_stats_without_the_size_of_the_files() {
         };
         write(&db, &request, 0).await.unwrap();
         fs.fail_when(|op, _| op == Op::DiskUsage);
-        let stats = db.stats().await;
+        let stats = db.reader().stats().await;
         assert_eq!(stats.db_size_bytes, 0);
         assert_eq!(stats.write_ops_total, 1);
         fs.heal();

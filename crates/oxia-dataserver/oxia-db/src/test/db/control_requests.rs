@@ -35,11 +35,11 @@ fn test_db_process_control_request_fails_when_write_fails() {
             let errored = enabled.is_err();
             if let Err(err) = enabled {
                 assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
-                assert!(!db.features().contains(checksum), "{n}");
+                assert!(!db.reader().features().contains(checksum), "{n}");
                 assert_eq!(commit_offset(&db).await, INVALID_OFFSET, "{n}");
                 enable_features(&db, &[checksum], 0).await.unwrap();
             }
-            assert!(db.features().contains(checksum), "{n}");
+            assert!(db.reader().features().contains(checksum), "{n}");
             assert_eq!(commit_offset(&db).await, 0, "{n}");
             db.close().await.unwrap();
             failures += usize::from(errored);
@@ -73,11 +73,11 @@ fn test_db_process_control_request_rejects_unsupported_feature() {
         assert!(rejected, "{err}");
         let expected = "features not supported by this binary: [Unknown(999)]";
         assert_eq!(err.to_string(), expected);
-        assert_eq!(db.features(), Features::NONE);
+        assert_eq!(db.reader().features(), Features::NONE);
         db.close().await.unwrap();
 
         let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.features(), Features::NONE);
+        assert_eq!(db.reader().features(), Features::NONE);
         db.close().await.unwrap();
     });
 }

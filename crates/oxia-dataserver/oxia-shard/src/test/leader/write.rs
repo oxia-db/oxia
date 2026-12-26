@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use crate::leader::session::tests::{close_session, create_session};
 use oxia_db::tests::{commit_offset, get_value, put, puts, write_entry};
-use oxia_db::{Database, Rejection};
+use oxia_db::{DatabaseReader, Rejection};
 
 use super::fixtures::simulate;
 use super::requests::{

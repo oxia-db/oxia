@@ -29,7 +29,7 @@ use super::{
 };
 use crate::db::{Inner, put_number};
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig, Kv};
-use crate::{DbError, WeakDb};
+use crate::{DbError, WeakDbReader};
 
 const MIN_NOTIFICATION_TRIMMING_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_NOTIFICATION_TRIMMING_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -42,7 +42,7 @@ const FIRST_NOTIFICATION_KEY: &[u8] = b"__oxia/notifications/0000000000000000";
 /// 5 minutes, until `ctx` is cancelled, as Go's `notificationsTrimmer`: the task of a database, from
 /// its open to its close. It keeps the database open through a pass only, which runs to its end.
 pub(crate) async fn trim_periodically<F: Fs>(
-    db: WeakDb<F>,
+    db: WeakDbReader<F>,
     ctx: CancellationToken,
     retention: Duration,
 ) {

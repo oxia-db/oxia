@@ -30,7 +30,7 @@ use crate::split::deferred_filter::tests::{new_split_child_db, split_keys_with};
 use crate::tests::{
     get, index, new_kv, poll_now, put, put_records, put_statuses, puts, session_of, simulate, write,
 };
-use crate::{Database, DbError};
+use crate::{Database, DatabaseReader, DbError};
 
 #[test]
 fn test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_split_child() {
@@ -223,12 +223,22 @@ fn test_secondary_index_get_returns_record_as_of_entry() {
         let view = GetRequestView::decode_view(&bytes).unwrap();
         let mut buf = IndexGetBuf::default();
         buf.set_index(b"my-idx");
-        let mut it = db.inner.key_prefix_iterator(&buf.prefix, b"").unwrap();
+        let mut it = db
+            .reader
+            .inner
+            .key_prefix_iterator(&buf.prefix, b"")
+            .unwrap();
         write(&db, &put_at("1"), 1).await.unwrap();
         let mut response = GetResponse::default();
-        get_from(&mut it, db.key_sorting(), &view, &mut buf, &mut response)
-            .await
-            .unwrap();
+        get_from(
+            &mut it,
+            db.reader().key_sorting(),
+            &view,
+            &mut buf,
+            &mut response,
+        )
+        .await
+        .unwrap();
         assert_eq!(got(&response), found("/a", "0"));
         assert_eq!(response.value.as_deref(), Some(&b"0"[..]));
         drop(it);
@@ -331,6 +341,7 @@ fn test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys() {
             let db = open_cold(&stores).await;
             let ops = stores.fs.ops();
             let mut it = db
+                .reader
                 .inner
                 .key_prefix_iterator(b"__oxia/idx/idx/", b"")
                 .unwrap();
@@ -461,7 +472,7 @@ fn test_secondary_index_get_allocations() {
         write(&db, &puts(indexed.into()), 0).await.unwrap();
         // The longest record grows the response of the moves
         let mut raw_response = GetResponse::default();
-        let mut it = db.inner.key_prefix_iterator(b"", b"").unwrap();
+        let mut it = db.reader.inner.key_prefix_iterator(b"", b"").unwrap();
         let read = it.record(b"/aaaaaaaa", b"aaaaaaaa", false, &mut raw_response);
         read.await.unwrap();
         drop(it);
@@ -517,7 +528,7 @@ fn test_secondary_index_get_allocations() {
             let mut response = GetResponse::default();
             // The first get grows the working space and the response
             let first = poll_now(secondary_index_get(
-                &db.inner,
+                &db.reader.inner,
                 &view,
                 &mut buf,
                 &mut response,
@@ -527,7 +538,7 @@ fn test_secondary_index_get_allocations() {
             assert_eq!(got(&response), expected, "{context}");
             let (allocated, done) = allocated_bytes(|| {
                 poll_now(secondary_index_get(
-                    &db.inner,
+                    &db.reader.inner,
                     &view,
                     &mut buf,
                     &mut response,
@@ -536,6 +547,7 @@ fn test_secondary_index_get_allocations() {
             assert!(matches!(done, Poll::Ready(Ok(()))), "{context}");
             let (moved, read) = allocated_bytes(|| {
                 let mut it = db
+                    .reader
                     .inner
                     .key_prefix_iterator(b"__oxia/idx/idx/", b"")
                     .unwrap();

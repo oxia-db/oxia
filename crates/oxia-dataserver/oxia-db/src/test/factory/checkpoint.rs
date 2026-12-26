@@ -16,7 +16,7 @@ use oxia_key::compare::Encoder;
 
 use super::*;
 use crate::tests::{put, puts, record_term, simulate, write};
-use crate::{Database, TermConfig};
+use crate::{Database, DatabaseReader, TermConfig};
 
 /// As Go's `TestReadCheckpointReturnsTheCommitOffsetAndTermOfTheFiles`.
 #[test]
@@ -32,7 +32,7 @@ fn test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files() {
                 .unwrap();
         }
 
-        let snapshot = db.snapshot().await.unwrap();
+        let snapshot = db.reader().snapshot().await.unwrap();
         // The files are what the checkpoint is: a later write doesn't change
         // them
         write(&db, &puts(vec![put("k", "w")]), 5).await.unwrap();

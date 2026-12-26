@@ -17,7 +17,9 @@
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Tasks};
-use oxia_db::{Change, Database, Db, INVALID_OFFSET, Term, TermConfig};
+use oxia_db::{
+    Change, Database, DatabaseReader, Db, DbError, DbReader, INVALID_OFFSET, Term, TermConfig,
+};
 use oxia_key::compare::Encoder;
 use roble::Fs;
 
@@ -25,7 +27,7 @@ use super::log::ShardHooks;
 use super::{Applying, ShardLog};
 use crate::error::ShardError;
 use crate::shard::ShardEnv;
-use crate::{NewTermConfig, Role};
+use crate::{NewTermConfig, Role, SplitRange};
 
 /// This member's copy of a shard, in its term: its log, its database, and the task that applies
 /// the committed entries of the one to the other. While it runs, nothing else changes the
@@ -61,7 +63,13 @@ impl<F: Fs, R> Replica<F, R> {
         &self.log
     }
 
-    pub(crate) fn db(&self) -> &Db<F> {
+    /// The database, for everyone who reads it.
+    pub(crate) fn reader(&self) -> &DbReader<F> {
+        self.db.reader()
+    }
+
+    /// The database, for the task that applies.
+    pub(super) fn writer(&self) -> &Db<F> {
         &self.db
     }
 
@@ -97,13 +105,13 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
         let log = ShardLog::open(
             &env.config.log_config,
             &env.config.log_buffer,
-            ShardHooks::new(&env.namespace, env.shard, db.downgrade()),
-            db.applied_offset(),
+            ShardHooks::new(&env.namespace, env.shard, db.reader().downgrade()),
+            db.reader().applied_offset(),
         );
         match log.await {
             Ok(log) => Ok(Replica {
                 env,
-                term: db.term(),
+                term: db.reader().term(),
                 log,
                 db,
                 applying: None,
@@ -178,6 +186,15 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
             config,
         };
         Ok(())
+    }
+
+    /// Keeps the records of the split child of `range`: the database holds a snapshot of the parent.
+    pub(crate) async fn split(&mut self, range: &SplitRange) -> Result<(), DbError> {
+        let split = self.db.write(Change::Split {
+            range,
+            timestamp: self.env.now_millis(),
+        });
+        split.await.map(drop)
     }
 
     /// Drops the entries of the log after `head_offset`, the last one that it has in common with

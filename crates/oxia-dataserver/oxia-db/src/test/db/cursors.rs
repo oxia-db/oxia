@@ -25,7 +25,7 @@ use crate::tests::{
     assert_read_failures, get_by, get_value, index, list_range, put, put_raw, puts, scan_range,
     simulate, status, text, write,
 };
-use crate::{Database, Db};
+use crate::{Database, DatabaseReader, Db};
 
 /// The records "a" to "d", with the values and the secondary keys "3" to "0".
 fn records() -> WriteRequest {
@@ -61,7 +61,7 @@ fn a_read_gives_the_record_of_each_get() {
         };
         let bytes = request.encode_to_vec();
         let view = ReadRequestView::decode_view(&bytes).unwrap();
-        let mut gets = db.read(&view);
+        let mut gets = db.reader().read(&view);
         let mut read = Vec::new();
         while let Some(record) = gets.next().await.unwrap() {
             let bytes = |bytes: &Option<Vec<u8>>| bytes.as_deref().map(text);
@@ -161,11 +161,11 @@ fn a_damaged_record_fails_the_cursor() {
         };
         let bytes = request.encode_to_vec();
         let view = ReadRequestView::decode_view(&bytes).unwrap();
-        assert!(damaged(db.read(&view).next().await.unwrap_err()));
+        assert!(damaged(db.reader().read(&view).next().await.unwrap_err()));
 
         let bytes = scan_range("a", "c").encode_to_vec();
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-        let mut records = db.range_scan(&view).await.unwrap();
+        let mut records = db.reader().range_scan(&view).await.unwrap();
         let first = records.next().await.unwrap().unwrap();
         assert_eq!(first.key.as_deref(), Some(&b"a"[..]));
         assert!(damaged(records.next().await.unwrap_err()));
@@ -178,7 +178,7 @@ fn a_damaged_record_fails_the_cursor() {
 async fn listed(db: &Db<SimFs>, request: &ListRequest) -> Result<Vec<String>, DbError> {
     let bytes = request.encode_to_vec();
     let view = ListRequestView::decode_view(&bytes).unwrap();
-    let mut cursor = db.list(&view).await?;
+    let mut cursor = db.reader().list(&view).await?;
     let mut keys = Vec::new();
     while let Some(key) = cursor.next().await? {
         keys.push(text(key));
@@ -191,7 +191,7 @@ async fn listed(db: &Db<SimFs>, request: &ListRequest) -> Result<Vec<String>, Db
 async fn scanned(db: &Db<SimFs>, request: &RangeScanRequest) -> Result<Vec<String>, DbError> {
     let bytes = request.encode_to_vec();
     let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-    let mut cursor = db.range_scan(&view).await?;
+    let mut cursor = db.reader().range_scan(&view).await?;
     let mut keys = Vec::new();
     while let Some(record) = cursor.next().await? {
         assert_eq!(status(record.status), Status::OK);

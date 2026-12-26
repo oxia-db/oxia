@@ -44,7 +44,7 @@ fn test_db_delete_range_error_closes_iterator() {
         write(&db, &puts(vec![put("a", "a"), put("b", "b")]), 0)
             .await
             .unwrap();
-        db.inner.kv.flush().await.unwrap();
+        db.reader.inner.kv.flush().await.unwrap();
 
         // Without an end, the range reaches the internal keys, and the
         // notification batch is not a storage entry
@@ -162,7 +162,8 @@ fn test_db_delete_range_without_end() {
                     };
                     record_term(&db, 1, &config, 0).await.unwrap();
                     if enabled {
-                        db.inner
+                        db.reader
+                            .inner
                             .enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
                     }
                     // A key before the range, and the keys in it, up to a key

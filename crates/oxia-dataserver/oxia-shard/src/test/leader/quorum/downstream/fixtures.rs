@@ -14,7 +14,7 @@
 
 use crate::leader::quorum::downstream::{Downstream, Target, split_metadata};
 use crate::leader::quorum::votes::{Votes, tests::votes};
-use crate::replica::tests::{TempDir, append_all, log_config_with};
+use crate::replica::tests::{TempDir, append_all, databases, log_config_with};
 use crate::replica::{Replica, open_replica};
 use fanwal::Log;
 use oxia_async::CancellationToken;
@@ -35,8 +35,11 @@ use roble::Fs;
 use roble::sim::SimFs;
 
 use crate::rpc::tests::{FakeReplicationRpc, SnapshotEvent};
-use oxia_db::Db;
+use oxia_db::Database;
 use oxia_db::kvstore::tests::metric;
+use oxia_db::tests::write;
+use oxia_key::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::WriteRequest;
 
 pub(super) use crate::replica::tests::NAMESPACE;
 
@@ -47,7 +50,6 @@ pub(super) struct Env {
     /// The copy of a leader of term 1, whose log and commit offset the test moves by hand.
     pub(super) replica: Rc<Replica<SimFs, FakeReplicationRpc>>,
     pub(super) wal: Log,
-    pub(super) db: Db<SimFs>,
     pub(super) provider: Rc<FakeReplicationRpc>,
     pub(super) appended: usize,
 }
@@ -237,12 +239,27 @@ impl Env {
 }
 
 pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
-    let test = &test;
-    oxia_db::tests::logged_test(|runtime| with_env(runtime, test));
+    simulate_after(&[], test);
 }
 
-async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
+/// As [`simulate`], on a replica whose database applied `writes`, from the offset 0 on: its log
+/// starts after them.
+pub(super) fn simulate_after(writes: &[WriteRequest], test: impl AsyncFn(Env) + Sync) {
+    let test = &test;
+    oxia_db::tests::logged_test(|runtime| with_env(runtime, writes, test));
+}
+
+async fn with_env(runtime: Runtime, writes: &[WriteRequest], test: &impl AsyncFn(Env)) {
     let fs = SimFs::new();
+    if !writes.is_empty() {
+        let databases = databases(fs.clone(), runtime.clone(), "data");
+        let key_sorting = Some(Encoder::Hierarchical);
+        let db = databases.open(NAMESPACE, SHARD, key_sorting).await.unwrap();
+        for (offset, request) in (0..).zip(writes) {
+            write(&db, request, offset).await.unwrap();
+        }
+        db.close().await.unwrap();
+    }
     let wal_dir = Rc::new(TempDir::new("cursor"));
     let log_config = log_config_with(&wal_dir.0, 128 * 1024);
     let provider = Rc::new(FakeReplicationRpc::default());
@@ -254,7 +271,6 @@ async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
     test(Env {
         fs,
         wal: replica.log().wal().clone(),
-        db: replica.db().clone(),
         replica: Rc::clone(&replica),
         provider,
         appended: 0,

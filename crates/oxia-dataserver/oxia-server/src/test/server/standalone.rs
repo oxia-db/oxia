@@ -19,7 +19,7 @@ use buffa::{EnumValue, Message};
 use oxia_auth::METADATA_AUTHORIZATION_KEY;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::{apply, control_entry, feature_enable, put, puts, record_term};
-use oxia_db::{Database, Db, TermConfig};
+use oxia_db::{Database, DatabaseReader, Db, TermConfig};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CloseSessionResponse, CreateSessionRequest, CreateSessionResponse,
@@ -89,7 +89,7 @@ fn test_standalone_start_leads_the_shards() {
         assert!(!dir.0.join("MANIFEST").exists());
         for shard in 0..4 {
             with_db(&runtime, &dir, shard, async |db| {
-                let term = db.term();
+                let term = db.reader().term();
                 assert_eq!(term.number, 1);
                 assert!(!term.config.notifications_enabled);
             })
@@ -275,7 +275,7 @@ fn test_new_standalone_fails_when_shard_has_unsupported_feature() {
         server.unwrap().close().await.unwrap();
         with_db(&runtime, &dir, 0, async |db| {
             let request = feature_enable(&[Feature::FEATURE_DB_CHECKSUM]);
-            let entry = control_entry(db.applied_offset(), request);
+            let entry = control_entry(db.reader().applied_offset(), request);
             apply(db, &entry, None).await.unwrap();
         })
         .await;

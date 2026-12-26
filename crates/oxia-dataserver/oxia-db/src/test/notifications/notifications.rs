@@ -38,7 +38,7 @@ use crate::tests::{
     process_write, put, put_raw, puts, read_notifications, simulate, stored_value, write, write_at,
     write_notification,
 };
-use crate::{Database, Db, Written};
+use crate::{Database, DatabaseReader, Db, Written};
 
 /// The bytes of each batch are those that Go encodes, which the versions
 /// before it encoded from a map of the notifications by key: the golden bytes
@@ -247,7 +247,7 @@ fn test_parse_notification_batch() {
 fn test_db_notifications_read_from_cache() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
-        let mut reader = db.notifications(-1);
+        let mut reader = db.reader().notifications(-1);
         let mut stored = Vec::new();
         for offset in 0..3 {
             write_notification(&db, offset).await;
@@ -257,7 +257,7 @@ fn test_db_notifications_read_from_cache() {
 
         // Deleted behind the back of the tracker: only the cache has them now.
         // A read from the store would find none
-        let mut batch = db.inner.kv.write_batch();
+        let mut batch = db.reader.inner.kv.write_batch();
         batch
             .delete_range(&batch_key(0), LAST_NOTIFICATION_KEY)
             .unwrap();
@@ -284,7 +284,7 @@ fn test_db_notifications_cache_checksum() {
         let mut replicas = Vec::new();
         for namespace in ["leader", "follower"] {
             let db = open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
-            db.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+            db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
             replicas.push(db);
         }
         cache_notifications(&replicas[0]);
@@ -324,7 +324,7 @@ fn test_db_notifications_behind_the_cache() {
 
         // From the store, then from the cache
         for start in [0, total - 5] {
-            let mut reader = db.notifications(start - 1);
+            let mut reader = db.reader().notifications(start - 1);
             let batches = read_notifications(&mut reader).await.unwrap();
             let batches = batches.unwrap();
             assert!(!batches.is_empty());
@@ -343,7 +343,8 @@ fn test_db_notifications_behind_the_cache() {
 fn test_db_delete_range_notification_records_cached() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
-        db.inner
+        db.reader
+            .inner
             .enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
         cache_notifications(&db);
 
@@ -373,7 +374,8 @@ fn test_db_delete_range_notification_records_cached() {
 fn test_notifications_tracker_records_deleted_reads_the_batches_left() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
-        db.inner
+        db.reader
+            .inner
             .enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
         cache_notifications(&db);
 
@@ -391,7 +393,7 @@ fn test_notifications_tracker_records_deleted_reads_the_batches_left() {
         let response = write(&db, &request, 3).await.unwrap();
         assert_eq!(delete_range_statuses(&response), [Status::OK]);
 
-        let mut reader = db.notifications(1);
+        let mut reader = db.reader().notifications(1);
         let batches = read_notifications(&mut reader).await.unwrap();
         assert_eq!(batches.as_deref().map(offsets), Some(vec![2, 3]));
         db.close().await.unwrap();
@@ -412,7 +414,7 @@ fn test_notifications_tracker_committed_skips_disabled_notifications() {
         write(&db, &puts(vec![put("a", "v")]), 1).await.unwrap();
         enable_notifications(&db, true);
 
-        let mut reader = db.notifications(0);
+        let mut reader = db.reader().notifications(0);
         assert!(read_notifications(&mut reader).await.unwrap().is_none());
         write_notification(&db, 2).await;
         let batches = read_notifications(&mut reader).await.unwrap();
@@ -429,7 +431,10 @@ fn test_notifications_tracker_committed_wakes_the_waiting_readers() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
         let wakes: [Arc<WakeCounter>; 3] = Default::default();
-        let mut readers: Vec<_> = wakes.iter().map(|_| db.notifications(-1)).collect();
+        let mut readers: Vec<_> = wakes
+            .iter()
+            .map(|_| db.reader().notifications(-1))
+            .collect();
         for (reader, wakes) in readers.iter_mut().zip(&wakes) {
             let waker = Waker::from(Arc::clone(wakes));
             let wait = pin!(reader.wait()).poll(&mut Context::from_waker(&waker));
@@ -486,7 +491,7 @@ fn test_notifications_tracker_read_next_notifications_fails_on_corrupted_batch()
 
         // Reopened, the database reads the batch from the store
         let db = stores.open(Encoder::Natural).await;
-        let mut reader = db.notifications(-1);
+        let mut reader = db.reader().notifications(-1);
         let err = read_notifications(&mut reader).await.unwrap_err();
         assert!(
             matches!(&err, DbError::CorruptedRecord { key, .. } if *key == batch_key(0)),
@@ -514,7 +519,7 @@ fn test_notifications_tracker_read_next_notifications_logs_wait_at_debug_level()
     tracing::subscriber::with_default(subscriber, || {
         simulate(async |stores| {
             let db = stores.open(Encoder::Natural).await;
-            let mut reader = db.notifications(-1);
+            let mut reader = db.reader().notifications(-1);
             assert!(poll_now(reader.wait()).is_pending());
             db.close().await.unwrap();
         });
@@ -561,7 +566,7 @@ fn test_notifications_tracker_read_next_notifications_fails_when_read_fails() {
             let batch = seal_and_encode(&mut notifications);
             put_raw(&db, &batch_key(offset), &batch).await;
         }
-        db.inner.kv.flush().await.unwrap();
+        db.reader.inner.kv.flush().await.unwrap();
         write_notification(&db, 12).await;
         db.close().await.unwrap();
         let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
@@ -570,7 +575,7 @@ fn test_notifications_tracker_read_next_notifications_fails_when_read_fails() {
         let mut failures = 0;
         for n in 1.. {
             let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
-            let mut reader = db.notifications(-1);
+            let mut reader = db.reader().notifications(-1);
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
             let read = reader.read().await;
@@ -649,7 +654,7 @@ fn test_notifications_tracker_cached_write_allocations() {
 fn test_notifications_tracker_cached_read_allocations() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
-        let mut reader = db.notifications(-1);
+        let mut reader = db.reader().notifications(-1);
         // Batches of the same size
         for offsets in [0..4, 4..8] {
             for offset in offsets.clone() {
@@ -682,12 +687,17 @@ fn notifications(shard: i64, offset: i64, timestamp: u64, adds: &[Add]) -> Notif
 /// Makes `db` cache the batches that it commits from then on, as its first
 /// reader does, as Go's `cacheNotifications`.
 pub fn cache_notifications(db: &Db<SimFs>) {
-    db.notifications(i64::MAX - 1);
+    db.reader().notifications(i64::MAX - 1);
 }
 
 /// Whether `db` caches the batches that it commits.
 fn caching(db: &Db<SimFs>) -> bool {
-    db.inner.notifications_tracker.cache.borrow().is_some()
+    db.reader
+        .inner
+        .notifications_tracker
+        .cache
+        .borrow()
+        .is_some()
 }
 
 /// Seals the notifications, and encodes the batch.

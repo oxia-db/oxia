@@ -72,8 +72,8 @@ use crate::notifications::{NOTIFICATIONS_PREFIX, notification_key};
 use crate::sequences::waiters::tests::{receive_now, received, sequences};
 use crate::split::deferred_filter::tests::set_left_child_filter;
 use crate::{
-    Database, DbError, Factory, FactoryConfig, NewTermConfig, NotificationsReader, TermConfig,
-    notifications,
+    Database, DatabaseReader, DbError, Factory, FactoryConfig, NewTermConfig, NotificationsReader,
+    TermConfig, notifications,
 };
 
 pub use self::fixtures::*;

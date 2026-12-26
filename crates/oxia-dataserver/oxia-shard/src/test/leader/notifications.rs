@@ -26,7 +26,7 @@ use oxia_db::tests::{put, puts};
 use super::fixtures::{Env, NAMESPACE, SHARD, simulate};
 use super::requests::{become_leader, new_term, read_all, write};
 use crate::error::ShardError;
-use oxia_db::{Database, DbError, Factory, FactoryConfig, INVALID_OFFSET};
+use oxia_db::{DatabaseReader, DbError, Factory, FactoryConfig, INVALID_OFFSET};
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::NotificationsRequestView;

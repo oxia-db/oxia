@@ -115,7 +115,9 @@ fn test_split_child_record_internal_keys_follow_partition_key() {
             }
             write(&db, &request, session_id).await.unwrap();
 
-            filter_db_for_split(&db.inner.kv, &child).await.unwrap();
+            filter_db_for_split(&db.reader.inner.kv, &child)
+                .await
+                .unwrap();
 
             let owner = (child.min..=child.max).contains(&xxh332(partition_key.as_bytes()));
             for record in &records {
@@ -305,9 +307,10 @@ fn test_session_shadow_skip_same_session_checksum() {
     let checksums = |enabled: bool| {
         compute(false, async move |stores| {
             let db = stores.open(Encoder::Hierarchical).await;
-            db.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+            db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
             if enabled {
-                db.inner
+                db.reader
+                    .inner
                     .enable_feature(Feature::FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION);
             }
             let ephemeral = |value| PutRequest {
@@ -395,7 +398,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session(
             let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Natural).await;
             for &feature in &features {
-                db.inner.enable_feature(feature);
+                db.reader.inner.enable_feature(feature);
             }
             let ephemeral = |key: &str, id| PutRequest {
                 session_id: Some(id),

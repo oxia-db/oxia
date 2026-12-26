@@ -19,7 +19,7 @@ use std::rc::Rc;
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_async::CancellationToken;
-use oxia_db::{Change, Database, DbError, INVALID_TERM, SnapshotLoader};
+use oxia_db::{DbError, INVALID_TERM, SnapshotLoader};
 use oxia_proto::replication::{SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
 
@@ -84,7 +84,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
         Err(error) => return (Some(replica.into()), Err(error)),
     };
     let heard = replica.log().offsets().heard_offset();
-    let replica = match replace(replica, loaded).await {
+    let mut replica = match replace(replica, loaded).await {
         Ok(replica) => replica,
         Err(error) => {
             let recovered = Replica::recover(env).await;
@@ -92,7 +92,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
             return (recovered.map(ShardState::from), Err(error));
         }
     };
-    if let Err(error) = take(&replica, split.as_ref(), &replies).await {
+    if let Err(error) = take(&mut replica, split.as_ref(), &replies).await {
         return (Some(replica.into()), Err(error));
     }
     let follower = Follower::new(replica, split);
@@ -188,18 +188,13 @@ async fn replace<F: Fs + 'static, R: 'static>(
 
 /// Keeps only the records of the range of `split`, if any, and tells the leader what the
 /// snapshot holds.
-async fn take<F: Fs + 'static, R>(
-    replica: &Replica<F, R>,
+async fn take<F: Fs + 'static, R: 'static>(
+    replica: &mut Replica<F, R>,
     split: Option<&SplitRange>,
     replies: &Replies,
 ) -> Result<(), ShardError> {
     if let Some(split) = split {
-        let timestamp = replica.env().now_millis();
-        let filtered = replica.db().write(Change::Split {
-            range: split,
-            timestamp,
-        });
-        let filtered = filtered.await;
+        let filtered = replica.split(split).await;
         filtered.map_err(failed("failed to filter snapshot for split"))?;
     }
     let response = SnapshotResponse {

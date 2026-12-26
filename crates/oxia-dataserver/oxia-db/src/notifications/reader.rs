@@ -17,7 +17,7 @@
 use roble::{FileFs, Fs};
 
 use super::{Cursor, NotificationBatches};
-use crate::{DbError, WeakDb};
+use crate::{DbError, WeakDbReader};
 
 /// The notifications of a database, from an offset on, as a subscriber reads them with Go's
 /// `ReadNextNotifications`.
@@ -26,13 +26,13 @@ use crate::{DbError, WeakDb};
 /// that waits, which it ends.
 #[derive(Debug)]
 pub struct NotificationsReader<F: Fs = FileFs> {
-    db: WeakDb<F>,
+    db: WeakDbReader<F>,
     cursor: Cursor,
     pub(crate) batches: NotificationBatches,
 }
 
 impl<F: Fs> NotificationsReader<F> {
-    pub(crate) fn new(db: WeakDb<F>, cursor: Cursor) -> Self {
+    pub(crate) fn new(db: WeakDbReader<F>, cursor: Cursor) -> Self {
         NotificationsReader {
             db,
             cursor,

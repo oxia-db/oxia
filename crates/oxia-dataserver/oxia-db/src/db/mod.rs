@@ -12,15 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The database itself, as Go's `db.go`. A [`Db`] is a handle on it, and a [`WeakDb`] one that doesn't
-//! keep it open:
+//! The database itself, as Go's `db.go`: the [`Db`], and its [`DbReader`]s.
 //!
-//! - it makes each [`Change`], one at a time (`write`): an entry's in the batch that the Go database
-//!   commits for it (`process`), with what each operation writes (`operations`), and the internal
-//!   keys that follow the records (`internal_keys`);
-//! - it reads for the clients, which get the [`Gets`], the [`Keys`] or the [`Records`] that they ask
-//!   for one at a time (`cursors`);
-//! - it keeps records for itself, such as its [features](feature) and its [`Term`].
+//! - A `Db` makes each [`Change`], one at a time (`write`): an entry's in the batch that the Go
+//!   database commits for it (`process`), with what each operation writes (`operations`), and the
+//!   internal keys that follow the records (`internal_keys`).
+//! - A `DbReader` keeps the database open, and a [`WeakDbReader`] doesn't. It reads for the clients,
+//!   which get the [`Gets`], the [`Keys`] or the [`Records`] that they ask for one at a time
+//!   (`cursors`).
+//! - The database keeps records for itself, such as its [features](feature) and its [`Term`].
 
 mod cursors;
 mod db;
@@ -32,17 +32,19 @@ mod metrics;
 mod operations;
 mod process;
 mod read;
+mod reader;
 mod records;
 pub(crate) mod term;
 mod write;
 
 pub use self::cursors::{Gets, Keys, Records};
-pub use self::db::{Db, WeakDb};
+pub use self::db::Db;
 pub(super) use self::inner::{
     CHECKSUM_KEY, COMMIT_OFFSET_KEY, FEATURE_FLAG_PREFIX, Inner, LAST_VERSION_ID_KEY, Scratch,
 };
 pub use self::inner::{INVALID_OFFSET, Stats};
 pub(super) use self::iter::PrefixIter;
+pub use self::reader::{DbReader, WeakDbReader};
 pub(super) use self::records::{
     PointReader, decode_entry, push_hex16, put_internal, put_number, read_number, set_found,
     set_not_found,

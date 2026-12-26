@@ -29,7 +29,7 @@ use crate::tests::{
     poll_now, put, put_raw, puts, read_notifications, simulate, simulate_with_wal, stored_value,
     write, write_at,
 };
-use crate::{Database, Db, Factory};
+use crate::{Database, DatabaseReader, Db, Factory};
 
 /// The time of the passes that find every batch past its retention, in
 /// milliseconds since the epoch, and that retention, as Go's
@@ -132,12 +132,12 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
             assert_untrimmed(&db, "").await;
             put_batch(&db, 0, 0).await;
             for _ in 0..100 {
-                if db.trimmed_notifications_offset() == 1 {
+                if db.reader().trimmed_notifications_offset() == 1 {
                     break;
                 }
                 oxia_rt::sleep(MIN_NOTIFICATION_TRIMMING_INTERVAL / 5).await;
             }
-            assert_eq!(db.trimmed_notifications_offset(), 1);
+            assert_eq!(db.reader().trimmed_notifications_offset(), 1);
             db.close().await.unwrap();
         });
     });
@@ -185,7 +185,7 @@ fn test_notifications_trimmer_ends_once_the_store_is_gone() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let ctx = CancellationToken::new();
-        let trimming = trim_periodically(db.downgrade(), ctx, IDLE_RETENTION);
+        let trimming = trim_periodically(db.reader().downgrade(), ctx, IDLE_RETENTION);
         db.close().await.unwrap();
         // Its next pass is 500 ms on
         oxia_rt::timeout(Duration::from_secs(10), trimming)
@@ -203,13 +203,13 @@ fn test_notifications_trimmer_close_waits_for_the_pass() {
         put_batch(&db, 0, 0).await;
         let ctx = CancellationToken::new();
         let mut trimming = pin!(trim_periodically(
-            db.downgrade(),
+            db.reader().downgrade(),
             ctx.clone(),
             IDLE_RETENTION
         ));
         // The first pass waits on the disk, in its commit, and holds the changes
         stores.fs.pause_at(1);
-        while db.inner.scratch.try_lock().is_ok() {
+        while db.reader.inner.scratch.try_lock().is_ok() {
             assert!(poll_now(trimming.as_mut()).is_pending());
             oxia_rt::sleep(MIN_NOTIFICATION_TRIMMING_INTERVAL / 50).await;
         }
@@ -224,7 +224,7 @@ fn test_notifications_trimmer_close_waits_for_the_pass() {
         trimming.await;
         close.await.unwrap();
         let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.trimmed_notifications_offset(), 0);
+        assert_eq!(db.reader().trimmed_notifications_offset(), 0);
         db.close().await.unwrap();
     });
 }
@@ -240,7 +240,11 @@ fn test_notifications_trimmer_trim_notifications() {
             }
             let retention = Duration::from_millis(10);
             // A pass with no batch deletes none
-            db.inner.trim_notifications(at(0), retention).await.unwrap();
+            db.reader
+                .inner
+                .trim_notifications(at(0), retention)
+                .await
+                .unwrap();
             for offset in 0..100 {
                 write_notification_at(&db, offset, offset as u64).await;
             }
@@ -249,7 +253,8 @@ fn test_notifications_trimmer_trim_notifications() {
             // Go's trimmer runs a pass every tenth of the retention: the
             // second one at the time 15 finds the first batch left retained
             for (now, first) in [(0, 0), (3, 0), (15, 6), (15, 6), (75, 66), (120, -1)] {
-                db.inner
+                db.reader
+                    .inner
                     .trim_notifications(at(now), retention)
                     .await
                     .unwrap();
@@ -257,7 +262,7 @@ fn test_notifications_trimmer_trim_notifications() {
                 assert_eq!(first_notification(&db).await, first, "{name}");
             }
             // With every batch deleted, a read from one of them fails
-            let mut reader = db.notifications(-1);
+            let mut reader = db.reader().notifications(-1);
             let err = read_notifications(&mut reader).await.unwrap_err();
             let trimmed = matches!(
                 err,
@@ -281,18 +286,19 @@ fn test_notifications_trimmer_trimmed_offset() {
     for cached in [false, true] {
         simulate(async move |stores| {
             let db = stores.open(Encoder::Natural).await;
-            db.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+            db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
             if cached {
                 cache_notifications(&db);
             }
-            assert_eq!(db.trimmed_notifications_offset(), -1);
+            assert_eq!(db.reader().trimmed_notifications_offset(), -1);
             for offset in 0..10 {
                 write_notification_at(&db, offset, offset as u64).await;
             }
             let checksum = db.checksum();
 
             // The batches up to offset 4 are past the retention
-            db.inner
+            db.reader
+                .inner
                 .trim_notifications(at(14), Duration::from_millis(10))
                 .await
                 .unwrap();
@@ -325,6 +331,7 @@ fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_first_batch(
         put_batch(&db, 1, 1000).await;
 
         let trimmed = db
+            .reader
             .inner
             .trim_notifications(at(IDLE_NOW), IDLE_RETENTION)
             .await;
@@ -348,6 +355,7 @@ fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_batch_in_bin
         put_raw(&db, &batch_key(2), &[0xff]).await;
 
         let trimmed = db
+            .reader
             .inner
             .trim_notifications(at(IDLE_NOW), IDLE_RETENTION)
             .await;
@@ -382,6 +390,7 @@ fn test_notifications_trimmer_trim_notifications_fails_on_client_entry() {
             write_at(&db, &request, 5, 1000).await.unwrap();
 
             let trimmed = db
+                .reader
                 .inner
                 .trim_notifications(at(IDLE_NOW), IDLE_RETENTION)
                 .await;
@@ -424,7 +433,7 @@ fn test_notifications_trimmer_trim_notifications_fails_when_storage_fails() {
                 let key = if offset == 4 { &last_key } else { &key };
                 put_raw(&db, &batch_key(offset), &batch_of(offset, 1000, key)).await;
             }
-            db.inner.kv.flush().await.unwrap();
+            db.reader.inner.kv.flush().await.unwrap();
             db.close().await.unwrap();
 
             let factory = stores.cold_factory();
@@ -432,6 +441,7 @@ fn test_notifications_trimmer_trim_notifications_fails_when_storage_fails() {
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
             let trimmed = db
+                .reader
                 .inner
                 .trim_notifications(at(IDLE_NOW), IDLE_RETENTION)
                 .await;
@@ -441,12 +451,13 @@ fn test_notifications_trimmer_trim_notifications_fails_when_storage_fails() {
             if let Some(err) = &error {
                 assert!(err.contains("simulated failure"), "{n}: {err}");
                 assert_untrimmed(&db, &format!("{n}")).await;
-                db.inner
+                db.reader
+                    .inner
                     .trim_notifications(at(IDLE_NOW), IDLE_RETENTION)
                     .await
                     .unwrap();
             }
-            assert_eq!(db.trimmed_notifications_offset(), 4, "{n}");
+            assert_eq!(db.reader().trimmed_notifications_offset(), 4, "{n}");
             assert_eq!(stored_value(&db, &batch_key(4)).await, None, "{n}");
             db.close().await.unwrap();
             if let Some(err) = error {
@@ -496,6 +507,7 @@ fn test_notifications_trimmer_get_first_last_fails_on_invalid_key() {
             }
 
             let trimmed = db
+                .reader
                 .inner
                 .trim_notifications(at(IDLE_NOW), IDLE_RETENTION)
                 .await;
@@ -505,7 +517,7 @@ fn test_notifications_trimmer_get_first_last_fails_on_invalid_key() {
                     if *key == expected),
                 "{name}: {trimmed:?}"
             );
-            assert_eq!(db.trimmed_notifications_offset(), -1, "{name}");
+            assert_eq!(db.reader().trimmed_notifications_offset(), -1, "{name}");
             for suffix in suffixes {
                 let key = [NOTIFICATIONS_PREFIX, suffix].concat();
                 let suffix = suffix.escape_ascii();
@@ -526,11 +538,12 @@ fn test_notifications_trimmer_trim_notifications_with_sparse_offsets() {
         // Within the retention
         put_batch(&db, 10, IDLE_NOW).await;
 
-        db.inner
+        db.reader
+            .inner
             .trim_notifications(at(IDLE_NOW), IDLE_RETENTION)
             .await
             .unwrap();
-        assert_eq!(db.trimmed_notifications_offset(), 0);
+        assert_eq!(db.reader().trimmed_notifications_offset(), 0);
         assert_eq!(stored_value(&db, &batch_key(0)).await, None);
         assert!(stored_value(&db, &batch_key(10)).await.is_some());
         db.close().await.unwrap();
@@ -561,11 +574,12 @@ fn test_notifications_trimmer_trims_batches_of_any_size() {
         put_raw(&db, &batch_key(0), &batch).await;
         put_batch(&db, 1, IDLE_NOW).await;
 
-        db.inner
+        db.reader
+            .inner
             .trim_notifications(at(IDLE_NOW), IDLE_RETENTION)
             .await
             .unwrap();
-        assert_eq!(db.trimmed_notifications_offset(), 0);
+        assert_eq!(db.reader().trimmed_notifications_offset(), 0);
         assert_eq!(stored_value(&db, &batch_key(0)).await, None);
         db.close().await.unwrap();
     });
@@ -621,9 +635,9 @@ fn batch_of(offset: i64, timestamp: u64, key: &[u8]) -> Vec<u8> {
 /// Checks that the retention deleted the batches up to offset 4, of those
 /// from 0 to 9 that `db` stored.
 async fn assert_trimmed(db: &Db<SimFs>, name: &str) {
-    assert_eq!(db.trimmed_notifications_offset(), 4, "{name}");
+    assert_eq!(db.reader().trimmed_notifications_offset(), 4, "{name}");
     for start in [-1, 0, 4] {
-        let mut reader = db.notifications(start - 1);
+        let mut reader = db.reader().notifications(start - 1);
         let err = read_notifications(&mut reader).await.unwrap_err();
         let trimmed = matches!(err, DbError::NotificationsTrimmed { trimmed: 4, start: from }
             if from == start);
@@ -633,7 +647,7 @@ async fn assert_trimmed(db: &Db<SimFs>, name: &str) {
         );
         assert_eq!(err.to_string(), expected, "{name}");
     }
-    let mut reader = db.notifications(4);
+    let mut reader = db.reader().notifications(4);
     let batches = read_notifications(&mut reader).await.unwrap().unwrap();
     assert_eq!(offsets(&batches), [5, 6, 7, 8, 9], "{name}");
 }
@@ -641,7 +655,7 @@ async fn assert_trimmed(db: &Db<SimFs>, name: &str) {
 /// Checks that a pass deleted none of the batches that `db` stores from
 /// offset 0 on, nor recorded a trimmed offset.
 async fn assert_untrimmed(db: &Db<SimFs>, name: &str) {
-    assert_eq!(db.trimmed_notifications_offset(), -1, "{name}");
+    assert_eq!(db.reader().trimmed_notifications_offset(), -1, "{name}");
     assert!(stored_value(db, &batch_key(0)).await.is_some(), "{name}");
 }
 

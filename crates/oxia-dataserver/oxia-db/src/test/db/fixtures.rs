@@ -41,21 +41,34 @@ pub async fn open<F: Fs>(
     db
 }
 
+/// The fixtures read a database through any of its handles.
+impl<F: Fs> AsRef<DbReader<F>> for Db<F> {
+    fn as_ref(&self) -> &DbReader<F> {
+        &self.reader
+    }
+}
+
+impl<F: Fs> AsRef<DbReader<F>> for DbReader<F> {
+    fn as_ref(&self) -> &DbReader<F> {
+        self
+    }
+}
+
 impl<F: Fs> Db<F> {
     /// The checksum of the writes, once an entry enabled `FEATURE_DB_CHECKSUM`, or zero.
     pub fn checksum(&self) -> Checksum {
-        self.inner.committed_checksum.get()
+        self.reader.inner.committed_checksum.get()
     }
 }
 
 /// Enables the notifications of the writes of `db` from now on, or disables them, as a term does.
 pub fn enable_notifications<F: Fs>(db: &Db<F>, enabled: bool) {
-    db.inner.notifications_tracker.set_enabled(enabled);
+    db.reader.inner.notifications_tracker.set_enabled(enabled);
 }
 
 /// Enables `feature`, for the writes of `db` from now on, without an entry that enables it.
 pub fn enable_feature<F: Fs>(db: &Db<F>, feature: Feature) {
-    db.inner.enable_feature(feature);
+    db.reader.inner.enable_feature(feature);
 }
 
 /// Records `term`, with its `config`, at the time `timestamp`.
@@ -74,13 +87,20 @@ pub async fn record_term<F: Fs>(
 }
 
 /// The term that the store of `db` records, with its configuration.
-pub async fn stored_term<F: Fs>(db: &Db<F>) -> Result<Term, DbError> {
-    read_term(&db.inner.kv, &mut GetBuf::new()).await
+pub async fn stored_term<F: Fs>(db: &impl AsRef<DbReader<F>>) -> Result<Term, DbError> {
+    read_term(&db.as_ref().inner.kv, &mut GetBuf::new()).await
+}
+
+/// The checksum of the writes, as the store of `db` records it, or zero without any.
+pub async fn stored_checksum<F: Fs>(db: &impl AsRef<DbReader<F>>) -> Checksum {
+    let checksum = read_number(&db.as_ref().inner.kv, CHECKSUM_KEY, &mut GetBuf::new()).await;
+    Checksum(checksum.unwrap().unwrap_or(0) as u32)
 }
 
 /// The offset of the last entry applied, as the store of `db` records it.
-pub async fn commit_offset<F: Fs>(db: &Db<F>) -> i64 {
-    let offset = read_number(&db.inner.kv, COMMIT_OFFSET_KEY, &mut GetBuf::new()).await;
+pub async fn commit_offset<F: Fs>(db: &impl AsRef<DbReader<F>>) -> i64 {
+    let kv = &db.as_ref().inner.kv;
+    let offset = read_number(kv, COMMIT_OFFSET_KEY, &mut GetBuf::new()).await;
     offset.unwrap().unwrap_or(INVALID_OFFSET)
 }
 
@@ -200,10 +220,11 @@ pub async fn process_write<F: Fs>(
     timestamp: u64,
     response: &mut WriteResponse,
 ) -> Result<Written, DbError> {
-    let filter = db.inner.deferred_split_filter();
-    let mut scratch = db.inner.scratch.lock().await;
+    let filter = db.reader.inner.deferred_split_filter();
+    let mut scratch = db.reader.inner.scratch.lock().await;
     let filter = filter.as_deref();
-    db.inner
+    db.reader
+        .inner
         .process_write(request, offset, timestamp, filter, &mut scratch, response)
         .await
 }
@@ -245,8 +266,9 @@ pub async fn write_of_parent<F: Fs>(
     let bytes = request.encode_to_vec();
     let view = WriteRequestView::decode_view(&bytes).unwrap();
     let mut response = WriteResponse::default();
-    let mut scratch = db.inner.scratch.lock().await;
+    let mut scratch = db.reader.inner.scratch.lock().await;
     let written = db
+        .reader
         .inner
         .process_write(view, offset, 0, None, &mut scratch, &mut response);
     assert_eq!(written.await.unwrap(), Written::Done);
@@ -281,8 +303,9 @@ pub async fn apply_answered<F: Fs>(
     range: Option<&HashRange>,
     response: &mut WriteResponse,
 ) -> Result<Written, DbError> {
-    let mut scratch = db.inner.scratch.lock().await;
-    db.inner
+    let mut scratch = db.reader.inner.scratch.lock().await;
+    db.reader
+        .inner
         .apply(&view(entry), range, &mut scratch, response)
         .await
 }
@@ -296,8 +319,9 @@ pub async fn control_at(
 ) -> Result<Checksum, DbError> {
     let bytes = request.encode_to_vec();
     let view = ControlRequestView::decode_view(&bytes).unwrap();
-    let mut scratch = db.inner.scratch.lock().await;
-    db.inner
+    let mut scratch = db.reader.inner.scratch.lock().await;
+    db.reader
+        .inner
         .process_control_request(view, offset, timestamp, &mut scratch)
         .await
 }
@@ -312,13 +336,15 @@ pub async fn enable_features(
 }
 
 /// Reads what `request` asks for.
-pub async fn get<F: Fs>(db: &Db<F>, request: &GetRequest) -> Result<GetResponse, DbError> {
+pub async fn get<F: Fs>(
+    db: &impl AsRef<DbReader<F>>,
+    request: &GetRequest,
+) -> Result<GetResponse, DbError> {
     let bytes = request.encode_to_vec();
     let view = GetRequestView::decode_view(&bytes).unwrap();
-    let mut response = GetResponse::default();
-    db.inner
-        .get(&view, &mut GetBuf::new(), &mut response)
-        .await?;
+    let (mut buf, mut response) = (GetBuf::new(), GetResponse::default());
+    let read = db.as_ref().inner.get(&view, &mut buf, &mut response);
+    read.await?;
     Ok(response)
 }
 
@@ -331,10 +357,10 @@ pub async fn status_of(db: &Db<SimFs>, key: &str) -> Status {
 }
 
 /// The keys that `request` lists, as text.
-pub async fn list<F: Fs>(db: &Db<F>, request: &ListRequest) -> Vec<String> {
+pub async fn list<F: Fs>(db: &impl AsRef<DbReader<F>>, request: &ListRequest) -> Vec<String> {
     let bytes = request.encode_to_vec();
     let view = ListRequestView::decode_view(&bytes).unwrap();
-    let mut it = db.inner.list_records(&view).await.unwrap();
+    let mut it = db.as_ref().inner.list_records(&view).await.unwrap();
     let mut keys = Vec::new();
     while it.is_valid() {
         keys.push(text(it.key()));
@@ -353,7 +379,7 @@ pub async fn list_all(db: &Db<SimFs>) -> Vec<String> {
 pub async fn range_scan(db: &Db<SimFs>, request: &RangeScanRequest) -> Vec<GetResponse> {
     let bytes = request.encode_to_vec();
     let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-    let mut it = db.inner.scan_records(&view).await.unwrap();
+    let mut it = db.reader.inner.scan_records(&view).await.unwrap();
     let mut records = Vec::new();
     while it.is_valid() {
         let mut record = GetResponse::default();
@@ -370,7 +396,7 @@ pub async fn scan_keys(
     db: &Db<SimFs>,
     request: &RangeScanRequestView<'_>,
 ) -> Result<Vec<String>, DbError> {
-    let mut it = db.inner.scan_records(request).await?;
+    let mut it = db.reader.inner.scan_records(request).await?;
     let mut record = GetResponse::default();
     let mut keys = Vec::new();
     while it.is_valid() {
@@ -408,8 +434,8 @@ pub fn key_or_empty(key: Result<String, Rejection>) -> String {
 }
 
 /// Puts `value` in `key` as it is, past the database, as Go's `putRawKey`.
-pub async fn put_raw(db: &Db<SimFs>, key: &[u8], value: &[u8]) {
-    let mut batch = db.inner.kv.write_batch();
+pub async fn put_raw<F: Fs>(db: &impl AsRef<DbReader<F>>, key: &[u8], value: &[u8]) {
+    let mut batch = db.as_ref().inner.kv.write_batch();
     batch.put(key, value).unwrap();
     batch.commit().await.unwrap();
 }
@@ -418,6 +444,7 @@ pub async fn put_raw(db: &Db<SimFs>, key: &[u8], value: &[u8]) {
 /// is stored, in the order of the store.
 pub async fn dump(db: &Db<SimFs>) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut it = db
+        .reader
         .inner
         .kv
         .range_scan(b"", b"", IteratorConfig::SHOW_INTERNAL_KEYS)
@@ -436,26 +463,22 @@ pub async fn dump(db: &Db<SimFs>) -> Vec<(Vec<u8>, Vec<u8>)> {
 /// rather than a block of those records, which stay out of its cache.
 pub async fn flush_notification_batch(db: &Db<SimFs>) {
     write(db, &WriteRequest::default(), 0).await.unwrap();
-    db.inner.kv.flush().await.unwrap();
+    db.reader.inner.kv.flush().await.unwrap();
 }
 
 /// Whether the store holds `key`, as Go's `keyExists`.
-pub async fn key_exists(db: &Db<SimFs>, key: &[u8]) -> bool {
+pub async fn key_exists<F: Fs>(db: &impl AsRef<DbReader<F>>, key: &[u8]) -> bool {
     stored_value(db, key).await.is_some()
 }
 
 /// The value of `key` as it is stored, or `None` if the store doesn't hold
 /// it.
-pub async fn stored_value(db: &Db<SimFs>, key: &[u8]) -> Option<Vec<u8>> {
+pub async fn stored_value<F: Fs>(db: &impl AsRef<DbReader<F>>, key: &[u8]) -> Option<Vec<u8>> {
     let config = IteratorConfig::SHOW_INTERNAL_KEYS;
     let mut buf = GetBuf::new();
-    let found = db
-        .inner
-        .kv
-        .get(key, Comparison::Equal, config, &mut buf)
-        .await
-        .unwrap();
-    found.then(|| buf.value().to_vec())
+    let kv = &db.as_ref().inner.kv;
+    let found = kv.get(key, Comparison::Equal, config, &mut buf).await;
+    found.unwrap().then(|| buf.value().to_vec())
 }
 
 /// Polls `future` once: a read that the cache serves, and a commit without a
@@ -466,24 +489,21 @@ pub fn poll_now<F: Future>(future: F) -> Poll<F::Output> {
 
 /// The notification batch that the write at `offset` recorded, if it is
 /// stored, as Go's `readNotificationBatch`.
-pub async fn notification_batch<F: Fs>(db: &Db<F>, offset: i64) -> Option<NotificationBatch> {
-    let mut buf = GetBuf::new();
-    let config = IteratorConfig::SHOW_INTERNAL_KEYS;
-    let key = batch_key(offset);
-    let found = db
-        .inner
-        .kv
-        .get(&key, Comparison::Equal, config, &mut buf)
-        .await
-        .unwrap();
-    found.then(|| NotificationBatch::decode_from_slice(buf.value()).unwrap())
+pub async fn notification_batch<F: Fs>(
+    db: &impl AsRef<DbReader<F>>,
+    offset: i64,
+) -> Option<NotificationBatch> {
+    let batch = stored_value(db, &batch_key(offset)).await?;
+    Some(NotificationBatch::decode_from_slice(&batch).unwrap())
 }
 
 /// The offset of the first notification batch retained, or -1 if none is, as
 /// Go's `firstNotification`: it reads from the batch after the last one that
 /// the retention deleted, which waits once every batch is deleted.
 pub async fn first_notification(db: &Db<SimFs>) -> i64 {
-    let mut reader = db.notifications(db.trimmed_notifications_offset());
+    let mut reader = db
+        .reader()
+        .notifications(db.reader().trimmed_notifications_offset());
     match read_notifications(&mut reader).await.unwrap() {
         Some(batches) => batches[0].offset,
         None => -1,

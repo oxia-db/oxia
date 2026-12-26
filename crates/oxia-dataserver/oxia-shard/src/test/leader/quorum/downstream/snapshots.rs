@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_db::{Database, INVALID_OFFSET};
+use oxia_db::{DatabaseReader, INVALID_OFFSET};
 use std::cell::Cell;
 
 use oxia_error::{Code, ProtocolError, Status};
@@ -26,19 +26,14 @@ use roble::Fs;
 
 use super::fixtures::*;
 use oxia_db::kvstore::tests::metric;
-use oxia_db::tests::{put, puts, write};
+use oxia_db::tests::{put, puts};
 
 #[test]
 fn test_follower_cursor_send_snapshot() {
-    simulate(async |mut env| {
-        let n = 10;
-        for offset in 0..n {
-            let key = format!("key-{offset}");
-            let value = format!("value-{offset}");
-            write(&env.db, &puts(vec![put(&key, &value)]), offset)
-                .await
-                .unwrap();
-        }
+    let n = 10;
+    let writes = (0..n).map(|i| puts(vec![put(format!("key-{i}"), format!("value-{i}"))]));
+    let writes: Vec<_> = writes.collect();
+    simulate_after(&writes, async |mut env| {
         let entry = LogEntry {
             term: 1,
             offset: n,
@@ -73,10 +68,8 @@ fn test_follower_cursor_send_snapshot() {
 
 #[test]
 fn test_follower_cursor_close_waits_for_in_flight_snapshot() {
-    simulate(async |env| {
-        write(&env.db, &puts(vec![put("key", "value")]), 0)
-            .await
-            .unwrap();
+    let written = [puts(vec![put("key", "value")])];
+    simulate_after(&written, async |env| {
         env.start_after(0).await;
         env.provider.block_snapshot.set(true);
         let votes = env.votes(3, 0, 0);
@@ -119,13 +112,12 @@ fn test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal() {
 #[test]
 fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
     for fail_read in [false, true] {
-        simulate(async |env| {
-            write(&env.db, &puts(vec![put("a", "a")]), 0).await.unwrap();
-            env.db.flush().await.unwrap();
+        let written = [puts(vec![put("a", "a")])];
+        simulate_after(&written, async |env| {
             env.start_after(0).await;
             if fail_read {
                 let before = env.fs.ops();
-                let snapshot = env.db.snapshot().await.unwrap();
+                let snapshot = env.replica.reader().snapshot().await.unwrap();
                 let ops = env.fs.ops() - before;
                 snapshot.close().await.unwrap();
                 env.fs.fail_at(ops + 1);
@@ -158,10 +150,8 @@ fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
 #[test]
 fn test_follower_cursor_records_its_snapshots() {
     for observer in [false, true] {
-        simulate(async |mut env| {
-            write(&env.db, &puts(vec![put("key", "value")]), 0)
-                .await
-                .unwrap();
+        let written = [puts(vec![put("key", "value")])];
+        simulate_after(&written, async |mut env| {
             let entry = LogEntry {
                 term: 1,
                 offset: 1,

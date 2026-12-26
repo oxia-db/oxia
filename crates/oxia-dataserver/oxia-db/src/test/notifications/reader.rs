@@ -19,7 +19,7 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::tests::{batch_key, enable_notifications, poll_now, simulate, write_notification};
-use crate::{Database, INVALID_OFFSET};
+use crate::{Database, DatabaseReader, INVALID_OFFSET};
 
 /// The offsets of the next batches of `reader`.
 async fn next(reader: &mut NotificationsReader<SimFs>) -> Result<Vec<i64>, DbError> {
@@ -35,7 +35,7 @@ fn a_reader_gives_the_batches_after_its_offset() {
         for offset in 0..3 {
             write_notification(&db, offset).await;
         }
-        let mut reader = db.notifications(0);
+        let mut reader = db.reader().notifications(0);
         assert_eq!(next(&mut reader).await.unwrap(), [1, 2]);
 
         let mut waiting = pin!(next(&mut reader));
@@ -43,7 +43,7 @@ fn a_reader_gives_the_batches_after_its_offset() {
         write_notification(&db, 3).await;
         assert_eq!(waiting.await.unwrap(), [3]);
 
-        let mut all = db.notifications(INVALID_OFFSET);
+        let mut all = db.reader().notifications(INVALID_OFFSET);
         assert_eq!(next(&mut all).await.unwrap(), [0, 1, 2, 3]);
         db.close().await.unwrap();
     });
@@ -56,11 +56,11 @@ fn a_reader_waits_again_when_its_batches_are_gone() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
         write_notification(&db, 0).await;
-        let mut batch = db.inner.kv.write_batch();
+        let mut batch = db.reader.inner.kv.write_batch();
         batch.delete(&batch_key(0)).unwrap();
         batch.commit().await.unwrap();
 
-        let mut reader = db.notifications(INVALID_OFFSET);
+        let mut reader = db.reader().notifications(INVALID_OFFSET);
         let mut waiting = pin!(next(&mut reader));
         assert!(poll_now(waiting.as_mut()).is_pending());
         write_notification(&db, 1).await;
@@ -76,8 +76,8 @@ fn a_reader_ends_once_the_database_is_closed() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
         write_notification(&db, 0).await;
-        let mut waiting = db.notifications(0);
-        let mut reader = db.notifications(INVALID_OFFSET);
+        let mut waiting = db.reader().notifications(0);
+        let mut reader = db.reader().notifications(INVALID_OFFSET);
         let (waited, closed) = tokio::join!(next(&mut waiting), db.close());
         closed.unwrap();
         assert!(matches!(waited, Err(DbError::Closed)), "{waited:?}");
@@ -94,7 +94,7 @@ fn a_reader_fails_while_the_notifications_are_disabled() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
         enable_notifications(&db, false);
-        let mut reader = db.notifications(INVALID_OFFSET);
+        let mut reader = db.reader().notifications(INVALID_OFFSET);
         let read = next(&mut reader).await;
         assert!(
             matches!(read, Err(DbError::NotificationsDisabled)),

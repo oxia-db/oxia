@@ -21,8 +21,8 @@ use std::time::Duration;
 use buffa::Message;
 use fanwal::{Buffer, Log};
 use oxia_async::CancellationToken;
-use oxia_db::tests::{follow, put, puts, record_term, write_entry};
-use oxia_db::{Database, Db, Factory, INVALID_OFFSET, TermConfig};
+use oxia_db::tests::{follow, put, puts, record_term, stored_checksum, write_entry};
+use oxia_db::{Database, DatabaseReader, Db, Factory, INVALID_OFFSET, TermConfig};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{NotificationBatch, NotificationsRequestView};
 use oxia_proto::replication::{Feature, LogEntry};
@@ -149,11 +149,11 @@ impl Env {
             .await;
         for entry in self.rpc.entries(follower) {
             // A stream sends again what the one before it did
-            if entry.offset > db.applied_offset() {
+            if entry.offset > db.reader().applied_offset() {
                 follow(db, &entry).await.unwrap();
             }
         }
-        assert_eq!(db.applied_offset(), last);
+        assert_eq!(db.reader().applied_offset(), last);
     }
 
     pub(super) async fn assert_same_as(&self, lc: &Lc, follower: &Db<SimFs>) {
@@ -161,7 +161,8 @@ impl Env {
         for key in ["k000", "k100", "k101", "k199"] {
             assert_eq!(get(&db, key).await, get(follower, key).await, "{key}");
         }
-        assert_eq!(db.checksum(), follower.checksum());
+        let checksum = stored_checksum(&db).await;
+        assert_eq!(checksum, stored_checksum(follower).await);
     }
 
     pub(crate) async fn leader(&self, term: i64) -> Rc<Lc> {

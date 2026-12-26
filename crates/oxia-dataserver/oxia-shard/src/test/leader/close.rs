@@ -86,11 +86,14 @@ fn test_leader_controller_stop_drops_its_handles_on_the_database() {
             .await;
         // The replica, its apply, what the clients see, the records of the checksum, and the two
         // members
-        let db = format!("{:?}", state.replica().db());
-        assert_eq!(db, "Db { handles: 6, .. }");
+        let db = format!("{:?}", state.replica().reader());
+        assert_eq!(db, "DbReader { handles: 6, .. }");
 
         let replica = state.stop().await;
-        assert_eq!(format!("{:?}", replica.db()), "Db { handles: 1, .. }");
+        assert_eq!(
+            format!("{:?}", replica.reader()),
+            "DbReader { handles: 1, .. }"
+        );
         assert_eq!(env.rpc.open.get(), 0);
         let closed = oxia_rt::timeout(Duration::from_secs(10), replica.close()).await;
         closed.expect("the quorum holds the database").unwrap();

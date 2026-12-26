@@ -34,7 +34,8 @@ fn test_deferred_split_filter_child_write_keeps_internal_keys() {
         let db = stores.open(Encoder::Natural).await;
         let key = "__oxia/internal";
         put_raw(&db, key.as_bytes(), &entry_of("v")).await;
-        db.inner
+        db.reader
+            .inner
             .set_deferred_split_filter(filter_excluding(key), None, 0)
             .await
             .unwrap();
@@ -56,7 +57,7 @@ fn test_deferred_split_filter_child_write_keeps_internal_keys() {
 fn test_deferred_split_filter_recovery() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        assert!(db.inner.deferred_split_filter().is_none());
+        assert!(db.reader.inner.deferred_split_filter().is_none());
 
         put_raw(&db, SPLIT_FILTER_KEY, &entry_of("{}")).await;
         let filter = DeferredSplitFilter {
@@ -65,15 +66,22 @@ fn test_deferred_split_filter_recovery() {
             parent_term: 5,
             cursor: Vec::new(),
         };
-        db.inner
+        db.reader
+            .inner
             .set_deferred_split_filter(filter.clone(), None, 0)
             .await
             .unwrap();
-        assert_eq!(db.inner.deferred_split_filter().as_deref(), Some(&filter));
+        assert_eq!(
+            db.reader.inner.deferred_split_filter().as_deref(),
+            Some(&filter)
+        );
         db.close().await.unwrap();
 
         let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.inner.deferred_split_filter().as_deref(), Some(&filter));
+        assert_eq!(
+            db.reader.inner.deferred_split_filter().as_deref(),
+            Some(&filter)
+        );
         db.close().await.unwrap();
     });
 }
@@ -265,10 +273,14 @@ fn test_db_set_deferred_split_filter_fails_when_write_fails() {
                 ..DeferredSplitFilter::default()
             };
             stores.fs.fail_at(n);
-            let result = db.inner.set_deferred_split_filter(filter, None, 0).await;
+            let result = db
+                .reader
+                .inner
+                .set_deferred_split_filter(filter, None, 0)
+                .await;
             stores.fs.stop_failing();
             if result.is_err() {
-                assert!(db.inner.deferred_split_filter().is_none());
+                assert!(db.reader.inner.deferred_split_filter().is_none());
             }
             let _ = db.close().await;
             failures += usize::from(result.is_err());

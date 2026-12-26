@@ -428,6 +428,7 @@ fn test_secondary_index_list_end_inclusive_seeks_to_end_key() {
         let db = open_cold(&stores).await;
         let ops = stores.fs.ops();
         let mut it = db
+            .reader
             .inner
             .key_prefix_iterator(b"__oxia/idx/idx/", b"__oxia/idx/idx/a//\x02")
             .unwrap();

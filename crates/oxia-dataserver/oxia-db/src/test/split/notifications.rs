@@ -30,7 +30,7 @@ use crate::split::filter::tests::split_ranges;
 use crate::tests::{
     Stores, control_at, put, read_notifications, simulate, text, write, write_of_parent,
 };
-use crate::{Database, Db};
+use crate::{Database, DatabaseReader, Db};
 
 #[test]
 fn test_split_notifications_range() {
@@ -195,6 +195,7 @@ fn test_db_inherited_notifications() {
 
         write(&child, &put_keys(&keys, None), 0).await.unwrap();
         child
+            .reader
             .inner
             .set_deferred_split_filter(filter_of(&right, 1), Some(&whole), 0)
             .await
@@ -235,13 +236,14 @@ fn test_db_inherited_notifications_filter_completion() {
         let (keys, _) = quarter_keys();
         let (_, right) = split_ranges();
         write(&db, &put_keys(&keys, None), 0).await.unwrap();
-        db.inner
+        db.reader
+            .inner
             .set_deferred_split_filter(filter_of(&right, 1), Some(&range(0, u32::MAX)), 0)
             .await
             .unwrap();
 
         let mut offset = 1;
-        while db.inner.deferred_split_filter().is_some() {
+        while db.reader.inner.deferred_split_filter().is_some() {
             apply_split_filter_step(&db, offset, 1, 0).await;
             offset += 1;
         }
@@ -266,7 +268,8 @@ fn test_db_inherited_notifications_child_of_child() {
         let (_, high) = split_ranges();
 
         write(&db, &put_keys(&keys, None), 0).await.unwrap();
-        db.inner
+        db.reader
+            .inner
             .set_deferred_split_filter(filter_of(&high, 1), Some(&range(0, u32::MAX)), 0)
             .await
             .unwrap();
@@ -274,7 +277,8 @@ fn test_db_inherited_notifications_child_of_child() {
             .await
             .unwrap();
 
-        db.inner
+        db.reader
+            .inner
             .set_deferred_split_filter(filter_of(&quarters[2], 2), Some(&high), 0)
             .await
             .unwrap();
@@ -300,7 +304,8 @@ fn test_db_close_inherited_notifications_fails_when_write_fails() {
             let stores = Stores::new(runtime.clone(), true);
             let db = stores.open(Encoder::Natural).await;
             let (left, _) = split_ranges();
-            db.inner
+            db.reader
+                .inner
                 .set_deferred_split_filter(filter_of(&left, 1), None, 0)
                 .await
                 .unwrap();
@@ -308,7 +313,8 @@ fn test_db_close_inherited_notifications_fails_when_write_fails() {
             let request = put_keys(&["a".to_owned()], None);
             let result = write(&db, &request, 0).await;
             stores.fs.stop_failing();
-            let failed = result.is_err() && is_open(&db.inner.inherited_notifications.borrow());
+            let failed =
+                result.is_err() && is_open(&db.reader.inner.inherited_notifications.borrow());
             let _ = db.close().await;
             failures += usize::from(failed);
         }
@@ -328,17 +334,18 @@ fn test_db_process_control_request_fails_when_closing_inherited_notifications_fa
             let stores = Stores::new(runtime.clone(), true);
             let db = stores.open(Encoder::Natural).await;
             let (left, _) = split_ranges();
-            db.inner
+            db.reader
+                .inner
                 .set_deferred_split_filter(filter_of(&left, 1), None, 0)
                 .await
                 .unwrap();
-            let filter = db.inner.deferred_split_filter();
+            let filter = db.reader.inner.deferred_split_filter();
             stores.fs.fail_at(n);
             let result = control_at(&db, &step_request(100, 0), 0, 0).await;
             stores.fs.stop_failing();
             if result.is_err() {
-                assert_eq!(db.inner.deferred_split_filter(), filter);
-                assert!(is_open(&db.inner.inherited_notifications.borrow()));
+                assert_eq!(db.reader.inner.deferred_split_filter(), filter);
+                assert!(is_open(&db.reader.inner.inherited_notifications.borrow()));
             }
             let _ = db.close().await;
             failures += usize::from(result.is_err());
@@ -417,7 +424,7 @@ fn key_in_range(format: &str, hash_range: &HashRange) -> String {
 }
 
 async fn read_notified_keys(db: &Db<SimFs>, start: i64) -> BTreeMap<i64, Vec<String>> {
-    let mut reader = db.notifications(start - 1);
+    let mut reader = db.reader().notifications(start - 1);
     let batches = read_notifications(&mut reader).await.unwrap().unwrap();
     batches
         .iter()

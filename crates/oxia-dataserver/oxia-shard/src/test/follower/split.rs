@@ -19,7 +19,7 @@ use oxia_db::tests::{
     batch_key, get, get_value, notification_keys, put, put_raw, puts, read_notifications,
     write_entry,
 };
-use oxia_db::{Database, INVALID_OFFSET, TermConfig};
+use oxia_db::{Database, DatabaseReader, INVALID_OFFSET, TermConfig};
 use oxia_proto::io::oxia::proto::v1::{
     HashRange, NotificationBatch, NotificationEntry, PutRequest,
 };

@@ -35,7 +35,7 @@ use crate::sec_indexes::{
 use crate::split::filter::is_hash_in_range;
 use crate::split::filter::tests::split_ranges;
 use crate::tests::{index, index_key_of, poll_now, simulate, text, write};
-use crate::{Database, Db};
+use crate::{Database, DatabaseReader, Db};
 
 #[test]
 fn test_secondary_indexes_deferred_split_filter() {
@@ -125,12 +125,14 @@ fn test_secondary_indexes_deferred_split_filter_racing_last_step() {
 
         let request = list_request(Some("idx"), "sec-", "sec-~", false);
         let bytes = request.encode_to_vec();
-        let mut it =
-            secondary_index_list(&db.inner, &ListRequestView::decode_view(&bytes).unwrap())
-                .await
-                .unwrap();
+        let mut it = secondary_index_list(
+            &db.reader.inner,
+            &ListRequestView::decode_view(&bytes).unwrap(),
+        )
+        .await
+        .unwrap();
         apply_split_filter_step(&db, 2, write.puts.len() as u32, 0).await;
-        assert!(db.inner.deferred_split_filter().is_none());
+        assert!(db.reader.inner.deferred_split_filter().is_none());
         let mut listed = Vec::new();
         while it.is_valid() {
             listed.push(text(it.key()));
@@ -157,7 +159,7 @@ fn test_secondary_indexes_deferred_split_filter_racing_last_step_floor() {
             let mut get = pin!(index_get(&db, "sec-06", KeyComparisonType::FLOOR));
             assert!(poll_now(get.as_mut()).is_pending());
             apply_split_filter_step(&db, 2, write.puts.len() as u32, 0).await;
-            assert!(db.inner.deferred_split_filter().is_none());
+            assert!(db.reader.inner.deferred_split_filter().is_none());
             get.await
         };
         assert_eq!(response.status, Status::OK);
@@ -176,9 +178,10 @@ fn test_secondary_indexes_deferred_split_filter_replaced_record() {
         let (left, right) = split_keys_with("key-{}", 5);
         let request = split_child_records(5, &left, &right);
         let db = new_split_child_db(&stores, &request).await;
-        let filter = db.inner.deferred_split_filter().unwrap();
+        let filter = db.reader.inner.deferred_split_filter().unwrap();
 
         let mut it = db
+            .reader
             .inner
             .key_prefix_iterator(b"__oxia/idx/idx/", b"")
             .unwrap();
@@ -224,7 +227,9 @@ fn test_secondary_indexes_deferred_split_filter_racing_writes() {
                 let request = scan_request(Some("idx"), "sec-", "sec-~", false);
                 let bytes = request.encode_to_vec();
                 let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-                let mut it = secondary_index_range_scan(&db.inner, &view).await.unwrap();
+                let mut it = secondary_index_range_scan(&db.reader.inner, &view)
+                    .await
+                    .unwrap();
                 write(&db, &race, 2).await.unwrap();
                 while it.is_valid() {
                     let record = it.record();
@@ -245,7 +250,7 @@ fn test_secondary_indexes_deferred_split_filter_racing_writes() {
                 let request = list_request(Some("idx"), "sec-", "sec-~", false);
                 let bytes = request.encode_to_vec();
                 let view = ListRequestView::decode_view(&bytes).unwrap();
-                let mut it = secondary_index_list(&db.inner, &view).await.unwrap();
+                let mut it = secondary_index_list(&db.reader.inner, &view).await.unwrap();
                 write(&db, &race, 2).await.unwrap();
                 while it.is_valid() {
                     keys.push(text(it.key()));
@@ -292,7 +297,7 @@ fn test_secondary_indexes_deferred_split_filter_racing_writes_get() {
         stores.fs.pause_at(1);
         {
             let mut get = pin!(secondary_index_get(
-                &db.inner,
+                &db.reader.inner,
                 &view,
                 &mut buf,
                 &mut response
@@ -333,14 +338,14 @@ fn test_secondary_indexes_deferred_split_filter_query_end() {
         }
         let db = cold(&stores, new_split_child_db(&stores, &write).await).await;
         warm_index(&db).await;
-        let reads = db.stats().await.read_ops_total;
+        let reads = db.reader().stats().await.read_ops_total;
         let ops = stores.fs.ops();
         assert_eq!(
             index_list(&db, "a", "b", false).await,
             vec![left[0].clone()]
         );
         assert_eq!(stores.fs.ops(), ops + 1);
-        assert_eq!(db.stats().await.read_ops_total, reads + 1);
+        assert_eq!(db.reader().stats().await.read_ops_total, reads + 1);
         let ops = stores.fs.ops();
         for comparison in [KeyComparisonType::EQUAL, KeyComparisonType::FLOOR] {
             let response = index_get(&db, "a", comparison).await;
@@ -367,7 +372,7 @@ fn test_kept_index_entries_iterator_fails_when_entry_check_fails() {
         let request = list_request(Some("idx"), "sec-", "sec-~", false);
         let bytes = request.encode_to_vec();
         let view = ListRequestView::decode_view(&bytes).unwrap();
-        let listed = secondary_index_list(&db.inner, &view).await;
+        let listed = secondary_index_list(&db.reader.inner, &view).await;
         stores.fs.stop_failing();
         let err = listed.unwrap_err();
         assert!(err.to_string().contains("simulated failure"), "{err}");

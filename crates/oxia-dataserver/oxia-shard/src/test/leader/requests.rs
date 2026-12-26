@@ -27,7 +27,7 @@ use super::fixtures::{Lc, NAMESPACE, SHARD};
 use crate::error::ShardError;
 use crate::{FencedHead, FollowerHead, Leadership, NewFollower, NewTermConfig, Observer};
 use buffa::{EnumValue, MessageView};
-use oxia_db::Db;
+use oxia_db::DbReader;
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
 };
@@ -101,7 +101,7 @@ pub(super) fn head(response: &FencedHead) -> (i64, i64) {
     (response.head_entry_id.term, response.head_entry_id.offset)
 }
 
-pub(crate) async fn get<F: Fs>(db: &Db<F>, key: &str) -> GetResponse {
+pub(crate) async fn get<F: Fs>(db: &impl AsRef<DbReader<F>>, key: &str) -> GetResponse {
     oxia_db::tests::get(db, &get_value(key)).await.unwrap()
 }
 

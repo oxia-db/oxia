@@ -33,7 +33,7 @@ use crate::tests::{
     get_value, key_exists, open, put, put_raw, put_statuses, puts, read_notifications, simulate,
     status_of, write_entry,
 };
-use crate::{Database, Db, DbError, INVALID_OFFSET};
+use crate::{Database, DatabaseReader, Db, DbError, INVALID_OFFSET};
 
 /// A write applies as the follower receives it from the leader.
 #[test]
@@ -56,12 +56,12 @@ fn test_apply_log_entry_control_request() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let feature = Feature::FEATURE_DB_CHECKSUM;
-        assert!(!db.features().contains(feature));
+        assert!(!db.reader().features().contains(feature));
 
         let entry = control_entry(0, feature_enable(&[feature]));
         let written = apply(&db, &entry, None).await.unwrap();
         assert_eq!(written, Written::Control(db.checksum()));
-        assert!(db.features().contains(feature));
+        assert!(db.reader().features().contains(feature));
         db.close().await.unwrap();
     });
 }
@@ -89,7 +89,8 @@ fn test_apply_log_entry_deferred_split_filter() {
                 parent_term: 1,
                 ..Default::default()
             };
-            db.inner
+            db.reader
+                .inner
                 .set_deferred_split_filter(filter, None, 0)
                 .await
                 .unwrap();
@@ -198,7 +199,7 @@ fn test_apply_log_entry_split_filter() {
             max_hash: 0x7fff_ffff,
             parent_term: 1,
         };
-        db.inner.set_split_filter(filter, 0).await.unwrap();
+        db.reader.inner.set_split_filter(filter, 0).await.unwrap();
         for (term, offset, value) in [(1, 0, "parent"), (2, 1, "child")] {
             let mut entry = write_entry(offset, puts(vec![put("a", value), put("d", value)]));
             entry.term = term;
@@ -225,7 +226,7 @@ fn test_apply_log_entry_multiple_entries() {
         let feature = Feature::FEATURE_DB_CHECKSUM;
         let entry = control_entry(0, feature_enable(&[feature]));
         apply(&db, &entry, None).await.unwrap();
-        assert!(db.features().contains(feature));
+        assert!(db.reader().features().contains(feature));
         for (offset, (key, value)) in [("x", "1"), ("y", "2")].into_iter().enumerate() {
             let entry = write_entry(offset as i64 + 1, puts(vec![put(key, value)]));
             apply(&db, &entry, None).await.unwrap();
@@ -321,7 +322,7 @@ fn test_apply_log_entry_unknown_type() {
 fn test_apply_log_entry_without_writes() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        db.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+        db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
         let mut response = WriteResponse::default();
         let entry = write_entry(0, puts(vec![put("a", "v")]));
         apply_answered(&db, &entry, None, &mut response)
@@ -349,7 +350,7 @@ fn test_apply_log_entry_with_split_filter_control_request() {
         let entry = control_entry(3, feature_enable(&[feature]));
         let written = apply(&db, &entry, Some(&lower_half())).await.unwrap();
         assert!(matches!(written, Written::Control(_)));
-        assert!(db.features().contains(feature));
+        assert!(db.reader().features().contains(feature));
         assert_eq!(commit_offset(&db).await, 3);
         db.close().await.unwrap();
     });
@@ -439,20 +440,26 @@ fn test_notifications_trimmer_gap_from_control_requests() {
         let retention = Duration::from_millis(10);
         let at = |millis| SystemTime::UNIX_EPOCH + Duration::from_millis(millis);
 
-        db.inner
+        db.reader
+            .inner
             .trim_notifications(at(30), retention)
             .await
             .unwrap();
-        let mut reader = db.notifications(db.trimmed_notifications_offset());
+        let mut reader = db
+            .reader()
+            .notifications(db.reader().trimmed_notifications_offset());
         let batches = read_notifications(&mut reader).await.unwrap().unwrap();
         let offsets: Vec<_> = batches.iter().map(|batch| batch.offset).collect();
         assert_eq!(offsets, [21, 22, 23, 24]);
 
-        db.inner
+        db.reader
+            .inner
             .trim_notifications(at(100), retention)
             .await
             .unwrap();
-        let mut reader = db.notifications(db.trimmed_notifications_offset());
+        let mut reader = db
+            .reader()
+            .notifications(db.reader().trimmed_notifications_offset());
         assert_eq!(read_notifications(&mut reader).await.unwrap(), None);
         db.close().await.unwrap();
     });
@@ -479,12 +486,12 @@ fn test_apply_proposal_control_feature_enable() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let feature = Feature::FEATURE_DB_CHECKSUM;
-        assert!(!db.features().contains(feature));
+        assert!(!db.reader().features().contains(feature));
 
         let entry = control_entry(0, feature_enable(&[feature]));
         let (_, response) = answered(&db, &entry).await;
         assert_eq!(response, WriteResponse::default());
-        assert!(db.features().contains(feature));
+        assert!(db.reader().features().contains(feature));
         db.close().await.unwrap();
     });
 }

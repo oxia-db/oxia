@@ -15,7 +15,7 @@
 //! The tests of the records of the checksums, which Go has none of.
 
 use buffa::Message;
-use oxia_db::tests::commit_offset;
+use oxia_db::tests::{commit_offset, stored_checksum};
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use oxia_proto::proto::LogEntryValue;
 
@@ -118,7 +118,7 @@ fn test_leader_controller_propose_record_checksum() {
         become_leader(&lc, 1, 1, &checksum).await.unwrap();
         write(&lc, "a").await.unwrap();
         let db = lc.db().await.unwrap();
-        let before = db.checksum();
+        let before = stored_checksum(&db).await;
         assert!(!before.is_zero());
 
         let quorum = lc.quorum().await;
@@ -134,7 +134,7 @@ fn test_leader_controller_propose_record_checksum() {
             Some(control_request::Value::RecordChecksum(_))
         ));
         assert_eq!(commit_offset(&db).await, last.offset);
-        assert_eq!(db.checksum(), before);
+        assert_eq!(stored_checksum(&db).await, before);
         drop(db);
         lc.close().await.unwrap();
     });

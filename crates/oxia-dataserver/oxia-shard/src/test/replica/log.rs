@@ -25,7 +25,7 @@ use std::time::Duration;
 use buffa::Message;
 use fanwal::{Buffer, Permits};
 use oxia_db::tests::{follow, put, puts, write_entry};
-use oxia_db::{Db, Factory, FactoryConfig, INVALID_OFFSET};
+use oxia_db::{Database, Db, Factory, FactoryConfig, INVALID_OFFSET};
 use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
 use oxia_proto::proto::__buffa::oneof::log_entry_value;
 use oxia_proto::proto::{LogEntryValue, WriteRequests};
@@ -107,9 +107,9 @@ pub async fn open_db(runtime: &Runtime, fs: &SimFs) -> Db<SimFs> {
 }
 
 /// A handle on a database that is closed: there is nothing to flush.
-async fn closed_db() -> WeakDb<SimFs> {
+async fn closed_db() -> WeakDbReader<SimFs> {
     let db = open_db(&Runtime::compio(), &SimFs::new()).await;
-    let closed = db.downgrade();
+    let closed = db.reader().downgrade();
     db.close().await.unwrap();
     closed
 }
@@ -399,7 +399,7 @@ fn test_shard_log_trims_the_applied_segments_after_a_flush() {
             let config = log_config_with(&dir, SEGMENT_SIZE);
             let fs = SimFs::new();
             let db = open_db(&runtime, &fs).await;
-            let hooks = ShardHooks::new(NAMESPACE, 0, db.downgrade());
+            let hooks = ShardHooks::new(NAMESPACE, 0, db.reader().downgrade());
             let opened = ShardLog::open(&config, &log_buffer(), hooks, INVALID_OFFSET).await;
             let log = opened.unwrap();
             for offset in 0..40 {
@@ -424,7 +424,8 @@ fn test_shard_log_trims_the_applied_segments_after_a_flush() {
                 assert!(log.start_offset() > 0, "{:?}", log.wal());
                 fs.crash();
                 drop(db);
-                assert_eq!(open_db(&runtime, &fs).await.applied_offset(), 39);
+                let db = open_db(&runtime, &fs).await;
+                assert_eq!(db.reader().applied_offset(), 39);
             }
             log.close().await.unwrap();
         });
@@ -521,7 +522,7 @@ fn test_shard_hooks_log_what_happens_to_the_log() {
         let entry = write_entry(0, puts(vec![put("k", "v")]));
         follow(&db, &entry).await.unwrap();
         fs.fail_at(1);
-        let hooks = ShardHooks::new(NAMESPACE, 0, db.downgrade());
+        let hooks = ShardHooks::new(NAMESPACE, 0, db.reader().downgrade());
         let flushed = hooks.before_trim(0).await.unwrap_err();
         assert!(flushed.to_string().contains("simulated failure"));
         hooks.on_disk_full().await;
@@ -547,7 +548,7 @@ fn test_shard_hooks_flush_nothing_once_the_database_closed() {
 
     run("closed", async |runtime, _| {
         let db = open_db(&runtime, &SimFs::new()).await;
-        let hooks = ShardHooks::new(NAMESPACE, 0, db.downgrade());
+        let hooks = ShardHooks::new(NAMESPACE, 0, db.reader().downgrade());
         db.close().await.unwrap();
         hooks.before_trim(0).await.unwrap();
     });

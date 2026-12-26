@@ -18,7 +18,7 @@
 use std::path::Path;
 use std::rc::Rc;
 
-use oxia_db::{Checkpoint, Database, Db};
+use oxia_db::{Checkpoint, DatabaseReader, DbReader};
 use roble::Fs;
 
 use super::call::Change;
@@ -27,8 +27,8 @@ use crate::error::ShardError;
 use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, ShardStatus, SplitRange};
 
-/// The database of a shard, with the environment that names it.
-type OpenDatabase<F, R> = (Rc<ShardEnv<F, R>>, Db<F>);
+/// A reader of the database of a shard, with the environment that names it.
+type OpenDatabase<F, R> = (Rc<ShardEnv<F, R>>, DbReader<F>);
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// Fences the shard in `term`, as Go's `NewTerm`: it stops leading or following the
@@ -339,12 +339,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         Ok(used)
     }
 
-    /// The database of the shard, with its environment. The shard waits for the handle to be
+    /// A reader of the database of the shard, with its environment. The shard waits for it to be
     /// dropped before it closes the database, or replaces it.
     async fn database(&self) -> Result<OpenDatabase<F, R>, ShardError> {
         self.look(|state| {
             let replica = state.replica();
-            (Rc::clone(replica.env()), replica.db().clone())
+            (Rc::clone(replica.env()), replica.reader().clone())
         })
         .await
     }

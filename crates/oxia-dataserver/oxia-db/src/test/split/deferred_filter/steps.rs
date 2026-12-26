@@ -20,9 +20,9 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 
 use super::fixtures::*;
-use crate::Database;
 use crate::split::filter::tests::{key_in_range, split_ranges};
 use crate::tests::{commit_offset, get, list, put, put_raw, simulate, text, write};
+use crate::{Database, DatabaseReader};
 
 #[test]
 fn test_deferred_split_filter_steps() {
@@ -35,11 +35,11 @@ fn test_deferred_split_filter_steps() {
         let mut all: Vec<String> = records.iter().map(|record| record.key.clone()).collect();
         sort_keys(&db, &mut all);
         let kept = kept_keys(&db, &records);
-        assert!(db.stats().await.split_filter_pending);
+        assert!(db.reader().stats().await.split_filter_pending);
 
         let mut offset = 100;
         let mut step = 1;
-        while db.inner.deferred_split_filter().is_some() {
+        while db.reader.inner.deferred_split_filter().is_some() {
             assert!(
                 step <= all.len().div_ceil(STEP_RECORDS as usize),
                 "too many steps"
@@ -54,25 +54,25 @@ fn test_deferred_split_filter_steps() {
                 .collect();
             assert_eq!(held_keys(&db).await, expected, "step {step}");
             if step == 2 {
-                let filter = db.inner.deferred_split_filter().unwrap();
+                let filter = db.reader.inner.deferred_split_filter().unwrap();
                 assert!(!filter.cursor.is_empty());
                 db.close().await.unwrap();
                 db = stores.open(Encoder::Natural).await;
-                assert_eq!(db.inner.deferred_split_filter(), Some(filter));
+                assert_eq!(db.reader.inner.deferred_split_filter(), Some(filter));
             }
             step += 1;
         }
         assert_eq!(held_keys(&db).await, kept);
-        assert!(!db.stats().await.split_filter_pending);
+        assert!(!db.reader().stats().await.split_filter_pending);
         assert_eq!(commit_offset(&db).await, offset - 1);
 
         apply_split_filter_step(&db, offset, STEP_RECORDS, 0).await;
-        assert!(db.inner.deferred_split_filter().is_none());
+        assert!(db.reader.inner.deferred_split_filter().is_none());
         assert_eq!(held_keys(&db).await, kept);
         db.close().await.unwrap();
 
         let db = stores.open(Encoder::Natural).await;
-        assert!(db.inner.deferred_split_filter().is_none());
+        assert!(db.reader.inner.deferred_split_filter().is_none());
         assert_eq!(held_keys(&db).await, kept);
         db.close().await.unwrap();
     });
@@ -99,10 +99,10 @@ fn test_deferred_split_filter_step_bytes() {
         for key in &all[..2] {
             assert_eq!(kept.contains(key), held.contains(key), "{key}");
         }
-        assert!(db.inner.deferred_split_filter().is_some());
+        assert!(db.reader.inner.deferred_split_filter().is_some());
 
         apply_split_filter_step(&db, 102, max_records, 0).await;
-        assert!(db.inner.deferred_split_filter().is_none());
+        assert!(db.reader.inner.deferred_split_filter().is_none());
         assert_eq!(held_keys(&db).await, kept);
         db.close().await.unwrap();
     });
@@ -131,7 +131,7 @@ fn test_deferred_split_filter_steps_hierarchical_keys() {
         set_left_child_filter(&db).await;
 
         let mut offset = 100;
-        while db.inner.deferred_split_filter().is_some() {
+        while db.reader.inner.deferred_split_filter().is_some() {
             assert!(offset < 103, "too many steps");
             apply_split_filter_step(&db, offset, 1, 0).await;
             offset += 1;
@@ -167,7 +167,7 @@ fn test_deferred_split_filter_step_keeps_child_records() {
         write(&db, &request, 100).await.unwrap();
 
         apply_split_filter_step(&db, 101, records.len() as u32, 0).await;
-        assert!(db.inner.deferred_split_filter().is_none());
+        assert!(db.reader.inner.deferred_split_filter().is_none());
         let response = get(&db, &get_request(replaced, KeyComparisonType::EQUAL))
             .await
             .unwrap();
@@ -193,7 +193,7 @@ fn test_deferred_split_filter_unreadable_record() {
             vec![kept_key.clone()]
         );
         apply_split_filter_step(&db, 100, 10, 0).await;
-        assert!(db.inner.deferred_split_filter().is_none());
+        assert!(db.reader.inner.deferred_split_filter().is_none());
         assert_eq!(held_keys(&db).await, vec![kept_key]);
         db.close().await.unwrap();
     });
@@ -211,10 +211,10 @@ fn test_deferred_split_filter_range_scan_racing_last_step() {
         let request = RangeScanRequest::default().encode_to_vec();
         let view =
             oxia_proto::io::oxia::proto::v1::RangeScanRequestView::decode_view(&request).unwrap();
-        let mut it = db.inner.scan_records(&view).await.unwrap();
+        let mut it = db.reader.inner.scan_records(&view).await.unwrap();
         apply_split_filter_step(&db, 100, records.len() as u32, 0).await;
         assert!(
-            db.inner.deferred_split_filter().is_none(),
+            db.reader.inner.deferred_split_filter().is_none(),
             "the last step didn't run"
         );
         let mut scanned = Vec::new();

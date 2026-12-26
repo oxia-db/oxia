@@ -25,7 +25,7 @@ use buffa::Message;
 use fanwal::{Cursor, Entry};
 use oxia_async::CancellationToken;
 use oxia_backoff::backoff::new_back_off;
-use oxia_db::{Database, Db, INVALID_OFFSET, Snapshot};
+use oxia_db::{DatabaseReader, DbReader, INVALID_OFFSET, Snapshot};
 use oxia_error::Code;
 use oxia_metrics::SyncGauge;
 use oxia_proto::replication::{Append, LogEntry, SnapshotChunk};
@@ -45,7 +45,7 @@ pub(super) struct Sending<F: Fs, R> {
     term: i64,
     log: ShardLog,
     /// What a snapshot is taken of.
-    db: Db<F>,
+    db: DbReader<F>,
     member: String,
     target: Target,
     /// The shard of the member: that of the leader, unless it observes for another.
@@ -79,7 +79,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             env: Rc::clone(env),
             term: replica.term().number,
             log: replica.log().clone(),
-            db: replica.db().clone(),
+            db: replica.reader().clone(),
             member,
             target,
             shard,

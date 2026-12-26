@@ -129,7 +129,7 @@ fn test_db_rejected_write() {
             let stores = Stores::new(runtime.clone(), false);
             let open = async |namespace| {
                 let db = open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
-                db.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+                db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
                 db
             };
             let mut rejecting = open("rejecting").await;

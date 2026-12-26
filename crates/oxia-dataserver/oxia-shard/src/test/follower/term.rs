@@ -25,7 +25,8 @@ use crate::error::ShardError;
 use crate::leader::tests::become_leader;
 use crate::replica::tests::append_all;
 use oxia_db::kvstore::tests::Op;
-use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
+use oxia_db::tests::put_raw;
+use oxia_db::{DatabaseReader, INVALID_OFFSET, INVALID_TERM};
 use roble::Fs;
 
 #[test]
@@ -219,7 +220,8 @@ fn test_follower_controller_new_term_recovers_from_failed_conversion() {
             let dir = env.databases.dir(NAMESPACE, SHARD);
             let fc = env.open().await;
             if case == "flush" {
-                apply(&fc.db().await.unwrap(), &entry(1, 0)).await;
+                // A record for the close to flush
+                put_raw(&fc.db().await.unwrap(), b"a", b"").await;
                 env.fs.fail_when(move |op, path| {
                     op == Op::Create
                         && path.parent() == Some(&dir)

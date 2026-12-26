@@ -16,10 +16,11 @@
 //! `oxiad/dataserver/database` is in Go, on a roble store where the Go server has Pebble
 //! (`docs/rust/2-architecture.md` §5).
 //!
-//! [`Database`] is what the shard has of it, and [`Db`] its instance, which a [`Factory`] opens. A
-//! write is a batch of its own: the one that the Go database commits for it, byte for byte, which
-//! the checksum of the database chains to the ones before. The tests hold it to the databases that
-//! the Go database writes, and to the batches that it commits.
+//! A shard writes to its [`Database`], and everyone else reads it, with a [`DatabaseReader`]: a [`Db`]
+//! and its [`DbReader`]s, which a [`Factory`] opens. A write is a batch of its own: the one that the
+//! Go database commits for it, byte for byte, which the checksum of the database chains to the ones
+//! before. The tests hold it to the databases that the Go database writes, and to the batches that
+//! it commits.
 //!
 //! A write also keeps what follows from its records: the entries of their secondary indexes
 //! (`sec_indexes`), the keys by which the end of a session deletes its ephemeral records
@@ -54,8 +55,8 @@ use roble::Fs;
 
 pub use self::db::feature;
 pub use self::db::{
-    Change, Db, Gets, INVALID_OFFSET, INVALID_TERM, Keys, NewTermConfig, Records, Rejection, Stats,
-    Term, TermConfig, WeakDb, Written,
+    Change, Db, DbReader, Gets, INVALID_OFFSET, INVALID_TERM, Keys, NewTermConfig, Records,
+    Rejection, Stats, Term, TermConfig, WeakDbReader, Written,
 };
 pub use self::error::DbError;
 pub use self::factory::{Checkpoint, CheckpointState, Factory, FactoryConfig};
@@ -78,13 +79,13 @@ oxia_rt::test_global_allocator!();
 /// `DB`.
 ///
 /// [`write`](Self::write) is the only way to change it: one change at a time, and the entries of the
-/// log in their order, whoever calls it. Everything else reads; a read that runs beside a write sees
-/// the database as it was before it. Two members that applied the same entries hold the same
-/// records, which their checksums tell.
+/// log in their order, whoever calls it. Two members that applied the same entries hold the same
+/// records, which their checksums tell. Everything else reads, with a clone of its
+/// [`reader`](Self::reader).
 ///
-/// A clone is another handle on the same database, which keeps it open: [`close`](Self::close) and
-/// [`delete`](Self::delete) wait until the others are dropped, and so for the reads in progress,
-/// which borrow one.
+/// A clone is another handle on the same database, which keeps it open, as a reader does:
+/// [`close`](Self::close) and [`delete`](Self::delete) wait until the others are dropped, and so for
+/// the reads in progress, which borrow one.
 #[allow(
     async_fn_in_trait,
     reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
@@ -92,6 +93,11 @@ oxia_rt::test_global_allocator!();
 pub trait Database: Clone {
     /// The file system of its files.
     type Fs: Fs;
+    /// What reads it.
+    type Reader: DatabaseReader<Fs = Self::Fs>;
+
+    /// What reads the database: whoever reads it beside the shard takes a clone.
+    fn reader(&self) -> &Self::Reader;
 
     /// Makes `change`, and returns what it did. Changes that are asked for at once are made one
     /// after the other, in the order of the calls. A call must run to its end: dropped before, its
@@ -113,6 +119,39 @@ pub trait Database: Clone {
     ///   is damaged.
     /// - Those of the store.
     async fn write(&self, change: Change<'_>) -> Result<Written, DbError>;
+
+    /// Closes the database, which flushes it, once every other handle is dropped. The readers of
+    /// its notifications and of its sequences hold none: they end.
+    ///
+    /// # Errors
+    ///
+    /// Those of the store, which is closed all the same.
+    ///
+    /// # Panics
+    ///
+    /// If two handles close the database, or delete it, at once: each would wait for the other.
+    async fn close(self) -> Result<(), DbError>;
+
+    /// Closes the database, as [`close`](Self::close) does, and removes its files.
+    ///
+    /// # Errors
+    ///
+    /// Those of the store.
+    async fn delete(self) -> Result<(), DbError>;
+}
+
+/// What reads the [`Database`] of a shard: for the clients of its leader, for a new leader, for a
+/// member that starts from its files, and for the log, which has it flushed.
+///
+/// A read that runs beside a write sees the database as it was before it. A clone is another
+/// reader, and each keeps the database open.
+#[allow(
+    async_fn_in_trait,
+    reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
+)]
+pub trait DatabaseReader: Clone {
+    /// The file system of the files of the database.
+    type Fs: Fs;
 
     /// The offset of the last entry applied, or [`INVALID_OFFSET`] without any.
     fn applied_offset(&self) -> i64;
@@ -193,23 +232,4 @@ pub trait Database: Clone {
     ///
     /// Those of the store.
     async fn flush(&self) -> Result<(), DbError>;
-
-    /// Closes the database, which flushes it, once every other handle is dropped. The readers of
-    /// its notifications and of its sequences hold none: they end.
-    ///
-    /// # Errors
-    ///
-    /// Those of the store, which is closed all the same.
-    ///
-    /// # Panics
-    ///
-    /// If two handles close the database, or delete it, at once: each would wait for the other.
-    async fn close(self) -> Result<(), DbError>;
-
-    /// Closes the database, as [`close`](Self::close) does, and removes its files.
-    ///
-    /// # Errors
-    ///
-    /// Those of the store.
-    async fn delete(self) -> Result<(), DbError>;
 }

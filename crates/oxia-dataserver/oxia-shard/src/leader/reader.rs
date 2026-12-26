@@ -20,8 +20,8 @@ use std::rc::Rc;
 use buffa::Message;
 use oxia_async::CancellationToken;
 use oxia_db::{
-    Database, Db, DbError, Gets, INVALID_OFFSET, Keys, NotificationBatches, NotificationsReader,
-    Records, SequenceUpdates,
+    DatabaseReader, DbError, DbReader, Gets, INVALID_OFFSET, Keys, NotificationBatches,
+    NotificationsReader, Records, SequenceUpdates,
 };
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, NotificationBatch, RangeScanRequestView, ReadRequestView,
@@ -37,7 +37,7 @@ use crate::error::ShardError;
 #[derive(Debug)]
 pub struct Reader<F: Fs> {
     shard: i64,
-    db: Db<F>,
+    db: DbReader<F>,
     /// The context of the streams that the clients opened when this one came.
     streams: Rc<CancellationToken>,
     /// Whether the term has notifications.

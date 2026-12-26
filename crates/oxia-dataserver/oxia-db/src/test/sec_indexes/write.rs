@@ -59,7 +59,8 @@ fn test_secondary_index_name_validation() {
             let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Natural).await;
             if enabled {
-                db.inner
+                db.reader
+                    .inner
                     .enable_feature(Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION);
             }
             let request = PutRequest {
@@ -107,7 +108,7 @@ fn test_secondary_indices_session_end() {
             let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Hierarchical).await;
             for &feature in &features {
-                db.inner.enable_feature(feature);
+                db.reader.inner.enable_feature(feature);
             }
             let session = session_of(SESSION_ID);
             let setup = puts(vec![put(&session, "")]);

@@ -63,8 +63,9 @@ pub enum Change<'a> {
     ///
     /// If the term of the parent, which the snapshot records, pins
     /// `FEATURE_SPLIT_DEFERRED_FILTER`, the child holds the other records until its leader proposes
-    /// the steps that delete them ([`is_split_pending`](crate::Database::is_split_pending)). Without
-    /// it, this deletes them: after an error, some are left, and the same change deletes them.
+    /// the steps that delete them
+    /// ([`is_split_pending`](crate::DatabaseReader::is_split_pending)). Without it, this deletes
+    /// them: after an error, some are left, and the same change deletes them.
     Split {
         /// The range of the child.
         range: &'a SplitRange,

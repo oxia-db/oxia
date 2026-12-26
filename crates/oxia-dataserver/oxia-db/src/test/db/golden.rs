@@ -174,7 +174,7 @@ fn test_db_golden() {
                         }
                     }
                     if flush {
-                        db.inner.kv.flush().await.unwrap();
+                        db.reader.inner.kv.flush().await.unwrap();
                     }
                     if reopen {
                         db.close().await.unwrap();
@@ -192,7 +192,7 @@ fn test_db_golden() {
 
                 let context = format!("shard {shard}, reopen {reopen}");
                 let term = Term { number: 1, config };
-                assert_eq!(db.term(), term, "{context}");
+                assert_eq!(db.reader().term(), term, "{context}");
                 let records = dump(&db).await;
                 let go_records = go_records(shard);
                 assert_eq!(records.len(), go_records.len(), "{context}");

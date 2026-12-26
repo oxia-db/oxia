@@ -30,7 +30,7 @@ use crate::tests::{
     commit_offset, control_entry, dump, follow, get, get_value, open, poll_now, process_write, put,
     put_statuses, puts, sequential, simulate, simulate_with_wal, value_of, view, write_entry,
 };
-use crate::{Database, INVALID_OFFSET};
+use crate::{Database, DatabaseReader, INVALID_OFFSET};
 
 /// The entry at `offset` that puts `value` in the key "a", over the version that the one before it
 /// wrote, if there is one: the version of the key is then the offset.
@@ -51,11 +51,11 @@ fn overwrite(offset: i64, value: &str) -> LogEntry {
 fn an_entry_out_of_order_is_refused() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.applied_offset(), INVALID_OFFSET);
+        assert_eq!(db.reader().applied_offset(), INVALID_OFFSET);
         for offset in 0..3 {
             let written = follow(&db, &overwrite(offset, "v")).await.unwrap();
             assert_eq!(written, Written::Done);
-            assert_eq!(db.applied_offset(), offset);
+            assert_eq!(db.reader().applied_offset(), offset);
         }
 
         let records = dump(&db).await;
@@ -67,15 +67,15 @@ fn an_entry_out_of_order_is_refused() {
             assert!(refused, "{offset}: {err}");
             let message = format!("the entry of offset {offset} was appended at offset 3");
             assert_eq!(err.to_string(), message);
-            assert_eq!(db.applied_offset(), 2, "{offset}");
+            assert_eq!(db.reader().applied_offset(), 2, "{offset}");
             assert_eq!(dump(&db).await, records, "{offset}");
         }
 
         db.close().await.unwrap();
         let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.applied_offset(), 2);
+        assert_eq!(db.reader().applied_offset(), 2);
         follow(&db, &overwrite(3, "v")).await.unwrap();
-        assert_eq!(db.applied_offset(), 3);
+        assert_eq!(db.reader().applied_offset(), 3);
         db.close().await.unwrap();
     });
 }
@@ -103,7 +103,7 @@ fn every_entry_moves_the_last_applied() {
             let written = follow(&db, entry).await.unwrap();
             assert_eq!(matches!(written, Written::Control(_)), offset == 0);
             assert_eq!(matches!(written, Written::Rejected(_)), offset == 1);
-            assert_eq!(db.applied_offset(), offset);
+            assert_eq!(db.reader().applied_offset(), offset);
             assert_eq!(commit_offset(&db).await, offset);
         }
 
@@ -116,11 +116,11 @@ fn every_entry_moves_the_last_applied() {
             matches!(err, DbError::InvalidEntry { offset: 3, .. }),
             "{err}"
         );
-        assert_eq!(db.applied_offset(), 2);
+        assert_eq!(db.reader().applied_offset(), 2);
         follow(&db, &write_entry(3, puts(vec![put("a", "v")])))
             .await
             .unwrap();
-        assert_eq!(db.applied_offset(), 3);
+        assert_eq!(db.reader().applied_offset(), 3);
         db.close().await.unwrap();
     });
 }
@@ -141,12 +141,12 @@ fn entries_written_at_once_apply_one_after_the_other() {
             assert!(poll_now(first.as_mut()).is_pending());
             let mut second = pin!(follow(&db, &entries[1]));
             assert!(poll_now(second.as_mut()).is_pending());
-            assert_eq!(db.applied_offset(), INVALID_OFFSET);
+            assert_eq!(db.reader().applied_offset(), INVALID_OFFSET);
             let (second, first) = tokio::join!(second, first);
             assert_eq!(first.unwrap(), Written::Done);
             assert_eq!(second.unwrap(), Written::Done);
         }
-        assert_eq!(db.applied_offset(), 1);
+        assert_eq!(db.reader().applied_offset(), 1);
         let a = get(&db, &get_value("a")).await.unwrap();
         assert_eq!((value_of(&a), a.version.version_id), ("1".to_owned(), 1));
 
@@ -163,7 +163,7 @@ fn entries_written_at_once_apply_one_after_the_other() {
         );
         assert!(refused, "{early:?}");
         assert_eq!(next.unwrap(), Written::Done);
-        assert_eq!(db.applied_offset(), 2);
+        assert_eq!(db.reader().applied_offset(), 2);
         db.close().await.unwrap();
     });
 }
@@ -177,7 +177,7 @@ fn an_entry_and_a_pass_of_the_trimmer_wait_for_each_other() {
         let retention = Duration::from_millis(10);
         let trim = |now| {
             let now = SystemTime::UNIX_EPOCH + Duration::from_millis(now);
-            db.inner.trim_notifications(now, retention)
+            db.reader.inner.trim_notifications(now, retention)
         };
         for offset in 0..10 {
             follow(&db, &overwrite(offset, "v")).await.unwrap();
@@ -191,13 +191,13 @@ fn an_entry_and_a_pass_of_the_trimmer_wait_for_each_other() {
             assert!(poll_now(pass.as_mut()).is_pending());
             let mut entry = pin!(follow(&db, &entry));
             assert!(poll_now(entry.as_mut()).is_pending());
-            assert_eq!(db.applied_offset(), 9);
+            assert_eq!(db.reader().applied_offset(), 9);
             let (entry, pass) = tokio::join!(entry, pass);
             pass.unwrap();
             assert_eq!(entry.unwrap(), Written::Done);
         }
-        assert_eq!(db.applied_offset(), 10);
-        assert_eq!(db.trimmed_notifications_offset(), 4);
+        assert_eq!(db.reader().applied_offset(), 10);
+        assert_eq!(db.reader().trimmed_notifications_offset(), 4);
 
         stores.fs.pause_at(1);
         let entry = overwrite(11, "v");
@@ -206,13 +206,13 @@ fn an_entry_and_a_pass_of_the_trimmer_wait_for_each_other() {
             assert!(poll_now(entry.as_mut()).is_pending());
             let mut pass = pin!(trim(20));
             assert!(poll_now(pass.as_mut()).is_pending());
-            assert_eq!(db.trimmed_notifications_offset(), 4);
+            assert_eq!(db.reader().trimmed_notifications_offset(), 4);
             let (pass, entry) = tokio::join!(pass, entry);
             pass.unwrap();
             assert_eq!(entry.unwrap(), Written::Done);
         }
-        assert_eq!(db.applied_offset(), 11);
-        assert_eq!(db.trimmed_notifications_offset(), 10);
+        assert_eq!(db.reader().applied_offset(), 11);
+        assert_eq!(db.reader().trimmed_notifications_offset(), 10);
         db.close().await.unwrap();
     });
 }

@@ -483,7 +483,15 @@ fn test_follower_controller_install_snapshot_recovers_from_failures() {
                     let env = Env::sim(runtime.clone());
                     let fc = if with_records {
                         let fc = env.follower_with_records().await;
-                        apply(&fc.db().await.unwrap(), &entry(1, 2)).await;
+                        // An entry for the close to flush
+                        let stream = env.append_entries(&fc, 1);
+                        stream
+                            .add_request(add_request(1, 2, &[("a", "2")], 2))
+                            .await;
+                        assert_eq!(stream.get_response().await, 2);
+                        env.eventually(async || fc.applied_offset().await == 2)
+                            .await;
+                        stream.end().await.unwrap();
                         fc
                     } else {
                         let fc = env.open().await;

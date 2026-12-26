@@ -13,14 +13,15 @@
 // limitations under the License.
 
 use std::pin::pin;
-use std::time::Duration;
 
+use oxia_key::compare::Encoder;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::tests::{NAMESPACE, get, get_value, open, poll_now, put, puts, simulate, write};
+use crate::Database;
+use crate::tests::{get, get_value, poll_now, put, puts, simulate, write};
 
-async fn value(db: &Db<SimFs>, key: &str) -> Option<Vec<u8>> {
+async fn value(db: &impl AsRef<DbReader<SimFs>>, key: &str) -> Option<Vec<u8>> {
     get(db, &get_value(key)).await.unwrap().value
 }
 
@@ -31,8 +32,11 @@ fn it_closes_once_every_other_handle_is_dropped() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
         write(&db, &puts(vec![put("a", "1")]), 0).await.unwrap();
-        let reading = db.clone();
-        assert_eq!(format!("{db:?}"), "Db { handles: 2, .. }");
+        let reading = db.reader().clone();
+        assert_eq!(
+            format!("{db:?}"),
+            "Db { reader: DbReader { handles: 2, .. } }"
+        );
 
         let mut close = pin!(db.close());
         assert!(poll_now(close.as_mut()).is_pending());
@@ -51,7 +55,7 @@ fn it_removes_its_files_once_every_other_handle_is_dropped() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
         write(&db, &puts(vec![put("a", "1")]), 0).await.unwrap();
-        let reading = db.clone();
+        let reading = db.reader().clone();
         let mut delete = pin!(db.delete());
         assert!(poll_now(delete.as_mut()).is_pending());
         drop(reading);
@@ -60,64 +64,6 @@ fn it_removes_its_files_once_every_other_handle_is_dropped() {
         let db = stores.open(Encoder::Natural).await;
         assert_eq!(value(&db, "a").await, None);
         db.close().await.unwrap();
-    });
-}
-
-/// The log flushes the writes that it trims through a weak handle, and a crash then keeps them. The
-/// database closes without waiting for the weak handle, which finds nothing left to flush.
-#[test]
-fn a_weak_handle_flushes_the_database_while_it_is_open() {
-    simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        let weak = db.downgrade();
-        write(&db, &puts(vec![put("flushed", "1")]), 0)
-            .await
-            .unwrap();
-        weak.upgrade().unwrap().flush().await.unwrap();
-        write(&db, &puts(vec![put("lost", "1")]), 1).await.unwrap();
-        stores.fs.crash();
-        std::mem::forget(db);
-
-        let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
-        assert_eq!(value(&db, "flushed").await.as_deref(), Some(&b"1"[..]));
-        assert_eq!(value(&db, "lost").await, None);
-
-        let weak = db.downgrade();
-        write(&db, &puts(vec![put("lost", "1")]), 1).await.unwrap();
-        stores.fs.fail_at(1);
-        let error = weak.upgrade().unwrap().flush().await.unwrap_err();
-        stores.fs.stop_failing();
-        assert!(error.to_string().contains("simulated failure"), "{error}");
-        let _ = db.close().await;
-        assert!(weak.upgrade().is_none());
-    });
-}
-
-/// A weak handle can be upgraded until the last of the others is gone, even as it goes: the close
-/// waits for the new handle too.
-#[test]
-fn a_close_waits_for_the_handle_that_a_weak_one_gives_meanwhile() {
-    simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        write(&db, &puts(vec![put("a", "1")]), 0).await.unwrap();
-        let weak = db.downgrade();
-        let reading = db.clone();
-        let mut close = pin!(db.close());
-        // Its tasks end first
-        while !reading.inner.tasks.is_empty() {
-            assert!(poll_now(close.as_mut()).is_pending());
-            oxia_rt::sleep(Duration::from_millis(1)).await;
-        }
-        assert!(poll_now(close.as_mut()).is_pending());
-
-        // The close is woken, and finds another handle
-        drop(reading);
-        let upgraded = weak.upgrade().unwrap();
-        assert!(poll_now(close.as_mut()).is_pending());
-        assert_eq!(value(&upgraded, "a").await.as_deref(), Some(&b"1"[..]));
-        drop(upgraded);
-        close.await.unwrap();
-        assert!(weak.upgrade().is_none());
     });
 }
 

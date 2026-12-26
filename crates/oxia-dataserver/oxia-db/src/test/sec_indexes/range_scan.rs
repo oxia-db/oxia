@@ -115,7 +115,9 @@ fn test_secondary_index_range_scan_returns_records_as_of_start() {
 
         let bytes = scan_request(Some("my-idx"), "0", "9", false).encode_to_vec();
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-        let mut it = secondary_index_range_scan(&db.inner, &view).await.unwrap();
+        let mut it = secondary_index_range_scan(&db.reader.inner, &view)
+            .await
+            .unwrap();
         // Once the scan started
         let request = WriteRequest {
             puts: vec![PutRequest {
@@ -190,7 +192,9 @@ fn test_secondary_index_range_scan_iterator_key_is_primary_key() {
 
         let bytes = scan_request(Some("idx"), "a", "z", false).encode_to_vec();
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-        let mut it = secondary_index_range_scan(&db.inner, &view).await.unwrap();
+        let mut it = secondary_index_range_scan(&db.reader.inner, &view)
+            .await
+            .unwrap();
         assert!(it.is_valid());
         assert_eq!(it.record().key.as_deref(), Some(&b"/a"[..]));
         assert!(!it.next().await.unwrap());
