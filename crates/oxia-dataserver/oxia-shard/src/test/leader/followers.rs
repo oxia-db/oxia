@@ -118,6 +118,13 @@ fn test_leader_controller_add_follower_repeated() {
             .await
             .unwrap();
         assert_eq!(lc.quorum().await.members().await, ["f1"]);
+        // Even once the replication factor has no room for another
+        for follower in ["f2", "f1"] {
+            add_follower(&lc, 5, follower, (INVALID_TERM, INVALID_OFFSET), None)
+                .await
+                .unwrap();
+        }
+        assert_eq!(lc.quorum().await.members().await, ["f1", "f2"]);
         lc.close().await.unwrap();
     });
 }
