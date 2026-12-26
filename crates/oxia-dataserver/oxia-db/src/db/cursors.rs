@@ -13,7 +13,8 @@
 // limitations under the License.
 
 //! The reads of the clients: a cursor for each, over the records, or through a secondary index if
-//! the request names one.
+//! the request names one. It has a reader of its own, so that whoever has the cursor has all of the
+//! read, and ends it by dropping it.
 
 use std::{mem, slice};
 
@@ -22,21 +23,30 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use roble::{FileFs, Fs};
 
-use super::inner::Inner;
 use super::iter::{ListIter, RangeScanIter};
-use crate::DbError;
 use crate::kvstore::GetBuf;
 use crate::sec_indexes::{
     IndexGetBuf, IndexListIter, IndexRangeScanIter, secondary_index_get, secondary_index_list,
     secondary_index_range_scan,
 };
+use crate::{DbError, DbReader};
 
-impl<F: Fs> Inner<F> {
-    /// The records of the gets of `request`: see
-    /// [`DatabaseReader::read`](crate::DatabaseReader::read).
-    pub(super) fn read<'a>(&'a self, request: &'a ReadRequestView<'a>) -> Gets<'a, F> {
+/// The records of the gets of a read, in the order of the gets.
+#[derive(Debug)]
+pub struct Gets<'request, F: Fs = FileFs> {
+    db: DbReader<F>,
+    requests: slice::Iter<'request, GetRequestView<'request>>,
+    buf: GetBuf,
+    index_buf: IndexGetBuf,
+    /// A get writes every field of it, in the buffers that the gets before it grew (D39).
+    response: GetResponse,
+}
+
+impl<'request, F: Fs> Gets<'request, F> {
+    /// Those of `request`, which `db` reads.
+    pub(super) fn new(db: DbReader<F>, request: &'request ReadRequestView<'request>) -> Self {
         Gets {
-            db: self,
+            db,
             requests: request.gets.iter(),
             buf: GetBuf::new(),
             index_buf: IndexGetBuf::default(),
@@ -44,44 +54,6 @@ impl<F: Fs> Inner<F> {
         }
     }
 
-    /// The keys in the range of `request`: see
-    /// [`DatabaseReader::list`](crate::DatabaseReader::list).
-    pub(super) async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<'_, F>, DbError> {
-        let it = if request.secondary_index_name.is_some() {
-            KeyIter::Index(secondary_index_list(self, request).await?)
-        } else {
-            KeyIter::Records(self.list_records(request).await?)
-        };
-        Ok(Keys { it, given: false })
-    }
-
-    /// The records in the range of `request`: see
-    /// [`DatabaseReader::range_scan`](crate::DatabaseReader::range_scan).
-    pub(super) async fn range_scan(
-        &self,
-        request: &RangeScanRequestView<'_>,
-    ) -> Result<Records<'_, F>, DbError> {
-        let it = if request.secondary_index_name.is_some() {
-            RecordIter::Index(secondary_index_range_scan(self, request).await?)
-        } else {
-            RecordIter::Records(self.scan_records(request).await?, GetResponse::default())
-        };
-        Ok(Records { it, given: false })
-    }
-}
-
-/// The records of the gets of a read, in the order of the gets.
-#[derive(Debug)]
-pub struct Gets<'a, F: Fs = FileFs> {
-    db: &'a Inner<F>,
-    requests: slice::Iter<'a, GetRequestView<'a>>,
-    buf: GetBuf,
-    index_buf: IndexGetBuf,
-    /// A get writes every field of it, in the buffers that the gets before it grew (D39).
-    response: GetResponse,
-}
-
-impl<F: Fs> Gets<'_, F> {
     /// Reads the record of the next get, or none after the last one.
     ///
     /// # Errors
@@ -92,9 +64,12 @@ impl<F: Fs> Gets<'_, F> {
             return Ok(None);
         };
         if get.secondary_index_name.is_some() {
-            secondary_index_get(self.db, get, &mut self.index_buf, &mut self.response).await?;
+            secondary_index_get(&self.db, get, &mut self.index_buf, &mut self.response).await?;
         } else {
-            self.db.get(get, &mut self.buf, &mut self.response).await?;
+            self.db
+                .inner
+                .get(get, &mut self.buf, &mut self.response)
+                .await?;
         }
         Ok(Some(&self.response))
     }
@@ -102,8 +77,8 @@ impl<F: Fs> Gets<'_, F> {
 
 /// The keys of a list, in their order.
 #[derive(Debug)]
-pub struct Keys<'a, F: Fs = FileFs> {
-    it: KeyIter<'a, F>,
+pub struct Keys<F: Fs = FileFs> {
+    it: KeyIter<F>,
     /// Whether `next` gave the key that the iterator is on.
     given: bool,
 }
@@ -113,12 +88,25 @@ pub struct Keys<'a, F: Fs = FileFs> {
     clippy::large_enum_variant,
     reason = "a list has one, on its own frame: a box would take an allocation"
 )]
-enum KeyIter<'a, F: Fs> {
-    Records(ListIter<'a, F>),
-    Index(IndexListIter<'a, F>),
+enum KeyIter<F: Fs> {
+    Records(ListIter<F>),
+    Index(IndexListIter<F>),
 }
 
-impl<F: Fs> Keys<'_, F> {
+impl<F: Fs> Keys<F> {
+    /// Those in the range of `request`, which `db` reads.
+    pub(super) async fn new(
+        db: &DbReader<F>,
+        request: &ListRequestView<'_>,
+    ) -> Result<Self, DbError> {
+        let it = if request.secondary_index_name.is_some() {
+            KeyIter::Index(secondary_index_list(db, request).await?)
+        } else {
+            KeyIter::Records(db.list_records(request).await?)
+        };
+        Ok(Keys { it, given: false })
+    }
+
     /// The next key, or none after the last one.
     ///
     /// # Errors
@@ -145,8 +133,8 @@ impl<F: Fs> Keys<'_, F> {
 
 /// The records of a range scan, in their order.
 #[derive(Debug)]
-pub struct Records<'a, F: Fs = FileFs> {
-    it: RecordIter<'a, F>,
+pub struct Records<F: Fs = FileFs> {
+    it: RecordIter<F>,
     /// Whether `next` gave the record that the iterator is on.
     given: bool,
 }
@@ -156,14 +144,27 @@ pub struct Records<'a, F: Fs = FileFs> {
     clippy::large_enum_variant,
     reason = "a scan has one, on its own frame: a box would take an allocation"
 )]
-enum RecordIter<'a, F: Fs> {
+enum RecordIter<F: Fs> {
     /// With the record that it is on, which writes every field, in the buffers that the
     /// records before it grew (D39).
-    Records(RangeScanIter<'a, F>, GetResponse),
-    Index(IndexRangeScanIter<'a, F>),
+    Records(RangeScanIter<F>, GetResponse),
+    Index(IndexRangeScanIter<F>),
 }
 
-impl<F: Fs> Records<'_, F> {
+impl<F: Fs> Records<F> {
+    /// Those in the range of `request`, which `db` reads.
+    pub(super) async fn new(
+        db: &DbReader<F>,
+        request: &RangeScanRequestView<'_>,
+    ) -> Result<Self, DbError> {
+        let it = if request.secondary_index_name.is_some() {
+            RecordIter::Index(secondary_index_range_scan(db, request).await?)
+        } else {
+            RecordIter::Records(db.scan_records(request).await?, GetResponse::default())
+        };
+        Ok(Records { it, given: false })
+    }
+
     /// The next record, or none after the last one.
     ///
     /// # Errors

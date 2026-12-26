@@ -69,7 +69,10 @@ impl<F: Fs> Reader<F> {
 
     /// The records of the gets of `request`, as Go's `Read`.
     #[must_use]
-    pub fn read<'a>(&'a self, request: &'a ReadRequestView<'a>) -> Gets<'a, F> {
+    pub fn read<'request>(
+        &self,
+        request: &'request ReadRequestView<'request>,
+    ) -> Gets<'request, F> {
         tracing::debug!(shard = self.shard, "Received read request");
         self.db.read(request)
     }
@@ -80,7 +83,7 @@ impl<F: Fs> Reader<F> {
     /// # Errors
     ///
     /// Those of the database.
-    pub async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<'_, F>, ShardError> {
+    pub async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<F>, ShardError> {
         tracing::debug!(
             shard = self.shard,
             start_inclusive = %request.start_inclusive.escape_ascii(),
@@ -99,7 +102,7 @@ impl<F: Fs> Reader<F> {
     pub async fn range_scan(
         &self,
         request: &RangeScanRequestView<'_>,
-    ) -> Result<Records<'_, F>, ShardError> {
+    ) -> Result<Records<F>, ShardError> {
         tracing::debug!(
             shard = self.shard,
             start_inclusive = %request.start_inclusive.escape_ascii(),

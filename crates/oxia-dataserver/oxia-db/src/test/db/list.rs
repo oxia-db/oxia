@@ -29,7 +29,7 @@ fn test_db_list_fails_when_scan_fails() {
         let bytes = ListRequest::default().encode_to_vec();
         let view = ListRequestView::decode_view(&bytes).unwrap();
         assert_read_failures(&stores, async |db| {
-            let it = db.reader.inner.list_records(&view).await?;
+            let it = db.reader.list_records(&view).await?;
             Ok(text(it.key()))
         })
         .await;
@@ -194,8 +194,7 @@ fn test_db_range_scan_reads_one_point_in_time() {
 
         let bytes = scan_range("a", "z").encode_to_vec();
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-        let reader = db.reader().clone();
-        let mut it = reader.inner.scan_records(&view).await.unwrap();
+        let mut it = db.reader.scan_records(&view).await.unwrap();
         let request = WriteRequest {
             puts: vec![put("b", "new"), put("b2", "b2")],
             deletes: vec![delete("c")],
@@ -213,7 +212,6 @@ fn test_db_range_scan_reads_one_point_in_time() {
         }
         assert_eq!(records, ["a=a", "b=b", "c=c"]);
         drop(it);
-        drop(reader);
         let records = range_scan(&db, &scan_range("a", "z")).await;
         assert_eq!(keys_of(&records), ["a", "b", "b2"]);
         db.close().await.unwrap();
@@ -317,7 +315,7 @@ fn test_db_range_scan_fails_on_corrupted_record() {
 
         let bytes = scan_range("a", "b").encode_to_vec();
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-        let it = db.reader.inner.scan_records(&view).await.unwrap();
+        let it = db.reader.scan_records(&view).await.unwrap();
         assert!(it.is_valid());
         let err = it.record(&mut GetResponse::default()).unwrap_err();
         drop(it);
@@ -362,7 +360,7 @@ fn test_db_range_scan_allocations() {
         let mut counts = Vec::new();
         for _ in 0..2 {
             counts.clear();
-            let mut it = db.reader.inner.scan_records(&view).await.unwrap();
+            let mut it = db.reader.scan_records(&view).await.unwrap();
             for record in &records {
                 let (n, read) = allocated_bytes(|| it.record(&mut response));
                 read.unwrap();
@@ -384,7 +382,7 @@ fn test_db_range_scan_allocations() {
         // it keeps. Once that has grown, a record allocates what it does in a
         // range scan, and a key without a record nothing. The record after it,
         // "a", allocates its value again: KEY_NOT_FOUND unsets the value
-        let mut it = db.reader.inner.key_prefix_iterator(b"", b"").unwrap();
+        let mut it = db.reader.key_prefix_iterator(b"", b"").unwrap();
         let mut counts = Vec::new();
         for _ in 0..2 {
             counts.clear();
@@ -422,8 +420,7 @@ fn test_db_key_prefix_iterator() {
         ]);
         write(&mut db, &request, 0).await.unwrap();
 
-        let reader = db.reader().clone();
-        let mut it = reader.inner.key_prefix_iterator(b"p/", b"").unwrap();
+        let mut it = db.reader.key_prefix_iterator(b"p/", b"").unwrap();
         assert!(!it.is_valid());
         assert!(it.seek_ge(b"p/").await.unwrap());
         assert_eq!(it.key(), b"p/1");
@@ -465,7 +462,6 @@ fn test_db_key_prefix_iterator() {
         }
         assert_eq!(it.key(), b"p/1");
         drop(it);
-        drop(reader);
         db.close().await.unwrap();
     });
 }
@@ -487,7 +483,7 @@ fn test_prefix_iterator_record_fails_on_read_error() {
         let mut failures = 0;
         for n in 1.. {
             let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
-            let mut it = db.reader.inner.key_prefix_iterator(b"", b"").unwrap();
+            let mut it = db.reader.key_prefix_iterator(b"", b"").unwrap();
             let mut response = GetResponse::default();
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);

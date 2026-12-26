@@ -211,8 +211,7 @@ fn test_deferred_split_filter_range_scan_racing_last_step() {
         let request = RangeScanRequest::default().encode_to_vec();
         let view =
             oxia_proto::io::oxia::proto::v1::RangeScanRequestView::decode_view(&request).unwrap();
-        let reader = db.reader().clone();
-        let mut it = reader.inner.scan_records(&view).await.unwrap();
+        let mut it = db.reader.scan_records(&view).await.unwrap();
         apply_split_filter_step(&mut db, 100, records.len() as u32, 0).await;
         assert!(
             db.reader.inner.deferred_split_filter().is_none(),
@@ -227,7 +226,6 @@ fn test_deferred_split_filter_range_scan_racing_last_step() {
         }
         assert_eq!(scanned, kept);
         drop(it);
-        drop(reader);
         db.close().await.unwrap();
     });
 }

@@ -21,17 +21,17 @@ use roble::Fs;
 use super::keys::{
     ENTRIES_END, INDEX_KEY_PREFIX, SEPARATOR, parse_secondary_index_key, range_bound,
 };
-use crate::DbError;
-use crate::db::{Inner, PrefixIter};
+use crate::db::PrefixIter;
+use crate::{DbError, DbReader};
 
 /// Lists the keys of the records whose entry in the index of `request` has a
 /// secondary key in the range of the request, positioned on the first, as
 /// Go's `newSecondaryIndexListIterator`: in the order of the secondary keys,
 /// and a record once for each of its entries in the range.
-pub(crate) async fn secondary_index_list<'a, F: Fs>(
-    db: &'a Inner<F>,
+pub(crate) async fn secondary_index_list<F: Fs>(
+    db: &DbReader<F>,
     request: &ListRequestView<'_>,
-) -> Result<IndexListIter<'a, F>, DbError> {
+) -> Result<IndexListIter<F>, DbError> {
     IndexListIter::new(
         db,
         request.secondary_index_name.unwrap_or_default(),
@@ -48,9 +48,9 @@ pub(crate) async fn secondary_index_list<'a, F: Fs>(
 /// and returns whether it is on an entry: it is on none past the end of the
 /// range, and after an error.
 #[derive(Debug)]
-pub(crate) struct IndexListIter<'a, F: Fs> {
+pub(crate) struct IndexListIter<F: Fs> {
     /// The entries of the index, from the start of the range to its end.
-    pub(super) it: PrefixIter<'a, F>,
+    pub(super) it: PrefixIter<F>,
     /// The encoding of the keys, which gives their order in the store.
     encoder: Encoder,
     /// With an inclusive end, the start of the entries of the end key, which
@@ -73,18 +73,18 @@ pub(crate) struct IndexListIter<'a, F: Fs> {
     pub(super) valid: bool,
 }
 
-impl<'a, F: Fs> IndexListIter<'a, F> {
+impl<F: Fs> IndexListIter<F> {
     /// The entries of the index `name` whose secondary key is in [`start`,
     /// `end`), followed, if `end_inclusive` and `start` is not after `end`, by
     /// the entries of `end`, positioned on the first.
     pub(super) async fn new(
-        db: &'a Inner<F>,
+        db: &DbReader<F>,
         name: &[u8],
         start: &[u8],
         end: &[u8],
         end_inclusive: bool,
     ) -> Result<Self, DbError> {
-        let encoder = db.kv.encoder();
+        let encoder = db.inner.kv.encoder();
         let (mut a, mut b) = (Vec::new(), Vec::new());
         // The iterator only visits the entries of the index. With the
         // hierarchical key sorting, they are not contiguous: they are grouped
@@ -106,7 +106,7 @@ impl<'a, F: Fs> IndexListIter<'a, F> {
             encoded_end_key_entries = encoder.encode(&end_key_entries, &mut b).to_vec();
             read_end = [&prefix, end, &[ENTRIES_END]].concat();
         }
-        let split_filter = db.deferred_split_filter();
+        let split_filter = db.inner.deferred_split_filter();
         let mut entries = db.list_prefix(&prefix, &read_end)?;
         entries.keep_index_entries(split_filter, b"");
         let mut it = Self {

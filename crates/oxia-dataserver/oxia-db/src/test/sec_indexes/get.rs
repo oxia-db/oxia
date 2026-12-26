@@ -225,18 +225,16 @@ fn test_secondary_index_get_returns_record_as_of_entry() {
         let view = GetRequestView::decode_view(&bytes).unwrap();
         let mut buf = IndexGetBuf::default();
         buf.set_index(b"my-idx");
-        let reader = db.reader().clone();
-        let mut it = reader.inner.key_prefix_iterator(&buf.prefix, b"").unwrap();
+        let mut it = db.reader.key_prefix_iterator(&buf.prefix, b"").unwrap();
         write(&mut db, &put_at("1"), 1).await.unwrap();
         let mut response = GetResponse::default();
-        let encoder = reader.key_sorting();
+        let encoder = db.reader().key_sorting();
         get_from(&mut it, encoder, &view, &mut buf, &mut response)
             .await
             .unwrap();
         assert_eq!(got(&response), found("/a", "0"));
         assert_eq!(response.value.as_deref(), Some(&b"0"[..]));
         drop(it);
-        drop(reader);
 
         // The record has moved since
         assert_eq!(got(&get_index(&db, &request).await.unwrap()), None);
@@ -337,7 +335,6 @@ fn test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys() {
             let ops = stores.fs.ops();
             let mut it = db
                 .reader
-                .inner
                 .key_prefix_iterator(b"__oxia/idx/idx/", b"")
                 .unwrap();
             it.seek_ge(b"__oxia/idx/idx/a\x01").await.unwrap();
@@ -467,7 +464,7 @@ fn test_secondary_index_get_allocations() {
         write(&mut db, &puts(indexed.into()), 0).await.unwrap();
         // The longest record grows the response of the moves
         let mut raw_response = GetResponse::default();
-        let mut it = db.reader.inner.key_prefix_iterator(b"", b"").unwrap();
+        let mut it = db.reader.key_prefix_iterator(b"", b"").unwrap();
         let read = it.record(b"/aaaaaaaa", b"aaaaaaaa", false, &mut raw_response);
         read.await.unwrap();
         drop(it);
@@ -523,7 +520,7 @@ fn test_secondary_index_get_allocations() {
             let mut response = GetResponse::default();
             // The first get grows the working space and the response
             let first = poll_now(secondary_index_get(
-                &db.reader.inner,
+                &db.reader,
                 &view,
                 &mut buf,
                 &mut response,
@@ -533,7 +530,7 @@ fn test_secondary_index_get_allocations() {
             assert_eq!(got(&response), expected, "{context}");
             let (allocated, done) = allocated_bytes(|| {
                 poll_now(secondary_index_get(
-                    &db.reader.inner,
+                    &db.reader,
                     &view,
                     &mut buf,
                     &mut response,
@@ -543,7 +540,6 @@ fn test_secondary_index_get_allocations() {
             let (moved, read) = allocated_bytes(|| {
                 let mut it = db
                     .reader
-                    .inner
                     .key_prefix_iterator(b"__oxia/idx/idx/", b"")
                     .unwrap();
                 for step in moves {

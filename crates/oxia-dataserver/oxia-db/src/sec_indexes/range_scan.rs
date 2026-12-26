@@ -18,16 +18,15 @@ use oxia_proto::io::oxia::proto::v1::{GetResponse, RangeScanRequestView, Status}
 use roble::Fs;
 
 use super::list::IndexListIter;
-use crate::DbError;
-use crate::db::Inner;
+use crate::{DbError, DbReader};
 
 /// Scans the records whose entry in the index of `request` has a secondary
 /// key in the range of the request, positioned on the first, as Go's
 /// `newSecondaryIndexRangeScanIterator`.
-pub(crate) async fn secondary_index_range_scan<'a, F: Fs>(
-    db: &'a Inner<F>,
+pub(crate) async fn secondary_index_range_scan<F: Fs>(
+    db: &DbReader<F>,
     request: &RangeScanRequestView<'_>,
-) -> Result<IndexRangeScanIter<'a, F>, DbError> {
+) -> Result<IndexRangeScanIter<F>, DbError> {
     let list = IndexListIter::new(
         db,
         request.secondary_index_name.unwrap_or_default(),
@@ -54,14 +53,14 @@ pub(crate) async fn secondary_index_range_scan<'a, F: Fs>(
 /// returns whether it is on a record: it is on none past the end of the range,
 /// and after an error.
 #[derive(Debug)]
-pub(crate) struct IndexRangeScanIter<'a, F: Fs> {
-    list: IndexListIter<'a, F>,
+pub(crate) struct IndexRangeScanIter<F: Fs> {
+    list: IndexListIter<F>,
     include_values: bool,
     /// The record of the entry it is on.
     record: GetResponse,
 }
 
-impl<F: Fs> IndexRangeScanIter<'_, F> {
+impl<F: Fs> IndexRangeScanIter<F> {
     /// Whether it is on a record.
     pub(crate) fn is_valid(&self) -> bool {
         self.list.is_valid()

@@ -125,9 +125,8 @@ fn test_secondary_indexes_deferred_split_filter_racing_last_step() {
 
         let request = list_request(Some("idx"), "sec-", "sec-~", false);
         let bytes = request.encode_to_vec();
-        let reader = db.reader().clone();
         let view = ListRequestView::decode_view(&bytes).unwrap();
-        let mut it = secondary_index_list(&reader.inner, &view).await.unwrap();
+        let mut it = secondary_index_list(&db.reader, &view).await.unwrap();
         apply_split_filter_step(&mut db, 2, write.puts.len() as u32, 0).await;
         assert!(db.reader.inner.deferred_split_filter().is_none());
         let mut listed = Vec::new();
@@ -136,7 +135,6 @@ fn test_secondary_indexes_deferred_split_filter_racing_last_step() {
             it.next().await.unwrap();
         }
         drop(it);
-        drop(reader);
         let mut expected = left.clone();
         expected.sort();
         listed.sort();
@@ -180,11 +178,8 @@ fn test_secondary_indexes_deferred_split_filter_replaced_record() {
         let mut db = new_split_child_db(&stores, &request).await;
         let filter = db.reader.inner.deferred_split_filter().unwrap();
 
-        let reader = db.reader().clone();
-        let mut it = reader
-            .inner
-            .key_prefix_iterator(b"__oxia/idx/idx/", b"")
-            .unwrap();
+        let prefix = b"__oxia/idx/idx/";
+        let mut it = db.reader.key_prefix_iterator(prefix, b"").unwrap();
         let replace = WriteRequest {
             puts: vec![PutRequest {
                 key: right[0].as_bytes().to_vec(),
@@ -198,7 +193,6 @@ fn test_secondary_indexes_deferred_split_filter_replaced_record() {
         let entry = index_key_of(right[0].as_bytes(), "idx", "sec-05");
         assert!(!it.keeps_index_entry(&filter, &entry).await.unwrap());
         drop(it);
-        drop(reader);
         assert!(index_list(&db, "sec-05", "sec-06", false).await.is_empty());
         db.close().await.unwrap();
     });
@@ -223,15 +217,12 @@ fn test_secondary_indexes_deferred_split_filter_racing_writes() {
                 }],
                 ..WriteRequest::default()
             };
-            let reader = db.reader().clone();
             let mut keys = Vec::new();
             if scan {
                 let request = scan_request(Some("idx"), "sec-", "sec-~", false);
                 let bytes = request.encode_to_vec();
                 let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-                let mut it = secondary_index_range_scan(&reader.inner, &view)
-                    .await
-                    .unwrap();
+                let mut it = secondary_index_range_scan(&db.reader, &view).await.unwrap();
                 write(&mut db, &race, 2).await.unwrap();
                 while it.is_valid() {
                     let record = it.record();
@@ -252,7 +243,7 @@ fn test_secondary_indexes_deferred_split_filter_racing_writes() {
                 let request = list_request(Some("idx"), "sec-", "sec-~", false);
                 let bytes = request.encode_to_vec();
                 let view = ListRequestView::decode_view(&bytes).unwrap();
-                let mut it = secondary_index_list(&reader.inner, &view).await.unwrap();
+                let mut it = secondary_index_list(&db.reader, &view).await.unwrap();
                 write(&mut db, &race, 2).await.unwrap();
                 while it.is_valid() {
                     keys.push(text(it.key()));
@@ -260,7 +251,6 @@ fn test_secondary_indexes_deferred_split_filter_racing_writes() {
                 }
             }
             assert_eq!(keys, left, "scan: {scan}");
-            drop(reader);
             db.close().await.unwrap();
         });
     }
@@ -300,12 +290,7 @@ fn test_secondary_indexes_deferred_split_filter_racing_writes_get() {
         let reader = db.reader().clone();
         stores.fs.pause_at(1);
         {
-            let mut get = pin!(secondary_index_get(
-                &reader.inner,
-                &view,
-                &mut buf,
-                &mut response
-            ));
+            let mut get = pin!(secondary_index_get(&reader, &view, &mut buf, &mut response));
             assert!(poll_now(get.as_mut()).is_pending());
             write(&mut db, &race, 2).await.unwrap();
             get.await.unwrap();
@@ -377,7 +362,7 @@ fn test_kept_index_entries_iterator_fails_when_entry_check_fails() {
         let request = list_request(Some("idx"), "sec-", "sec-~", false);
         let bytes = request.encode_to_vec();
         let view = ListRequestView::decode_view(&bytes).unwrap();
-        let listed = secondary_index_list(&db.reader.inner, &view).await;
+        let listed = secondary_index_list(&db.reader, &view).await;
         stores.fs.stop_failing();
         let err = listed.unwrap_err();
         assert!(err.to_string().contains("simulated failure"), "{err}");

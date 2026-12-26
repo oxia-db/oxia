@@ -13,48 +13,47 @@
 // limitations under the License.
 
 //! The iterators of the reads. Each goes over the store as it was when it was made: the writes
-//! committed after it don't change what it returns.
+//! committed after it don't change what it returns. It has a reader of its own, which keeps the
+//! database open.
 
 use std::rc::Rc;
 use std::time::Instant;
 
-use oxia_metrics::LatencyHistogram;
 use oxia_proto::io::oxia::proto::v1::GetResponse;
 use oxia_proto::proto::StorageEntryView;
 use roble::Fs;
 
-use super::inner::{Inner, SCANNED_AS_STORED_PREFIX};
+use super::inner::SCANNED_AS_STORED_PREFIX;
 use super::records::{add_one, decode_entry, set_found, set_not_found};
-use crate::DbError;
 use crate::kvstore::{self, KeyIter};
 use crate::sec_indexes::keys::parse_secondary_index_key;
 use crate::split::deferred_filter::{self, DeferredSplitFilter};
+use crate::{DbError, DbReader};
 
-/// Times a list or a range scan until its caller drops the iterator, as Go records the latency of
-/// one once its iterator is closed.
+/// The records of a list, from [`DbReader::list_records`], as Go's `listIterator`. On a split child
+/// that still holds records of the other child, it skips those, as Go's `keptRecordsIterator`, but
+/// for the internal keys.
 #[derive(Debug)]
-pub(super) struct ListTimer<'a> {
-    pub(super) histogram: &'a LatencyHistogram,
-    pub(super) start: Instant,
+pub(crate) struct ListIter<F: Fs> {
+    pub(super) db: DbReader<F>,
+    pub(super) it: KeyIter<F>,
+    pub(super) filter: Option<Rc<DeferredSplitFilter>>,
+    /// When it was made, which its latency runs from.
+    pub(super) made_at: Instant,
 }
 
-impl Drop for ListTimer<'_> {
+/// Records the latency of the list, as Go does once its iterator is closed.
+impl<F: Fs> Drop for ListIter<F> {
     fn drop(&mut self) {
-        self.histogram.record(self.start.elapsed());
+        self.db
+            .inner
+            .metrics
+            .list_latency
+            .record(self.made_at.elapsed());
     }
 }
 
-/// The records of a list, from [`Inner::list_records`], as Go's `listIterator`. On a split child that
-/// still holds records of the other child, it skips those, as Go's `keptRecordsIterator`, but for
-/// the internal keys.
-#[derive(Debug)]
-pub(crate) struct ListIter<'a, F: Fs> {
-    pub(super) it: KeyIter<F>,
-    pub(super) filter: Option<Rc<DeferredSplitFilter>>,
-    pub(super) _timer: ListTimer<'a>,
-}
-
-impl<F: Fs> ListIter<'_, F> {
+impl<F: Fs> ListIter<F> {
     /// Whether it is on a record: it is on none past the end of the range, and after an error.
     pub(crate) fn is_valid(&self) -> bool {
         self.it.is_valid()
@@ -92,14 +91,14 @@ pub(super) async fn skip_records<F: Fs>(
     Ok(())
 }
 
-/// The records of a range scan, from [`Inner::scan_records`].
+/// The records of a range scan, from [`DbReader::scan_records`].
 #[derive(Debug)]
-pub(crate) struct RangeScanIter<'a, F: Fs> {
-    pub(super) it: ListIter<'a, F>,
+pub(crate) struct RangeScanIter<F: Fs> {
+    pub(super) it: ListIter<F>,
     pub(super) include_values: bool,
 }
 
-impl<F: Fs> RangeScanIter<'_, F> {
+impl<F: Fs> RangeScanIter<F> {
     /// Whether it is on a record: it is on none past the end of the range, and after an error.
     pub(crate) fn is_valid(&self) -> bool {
         self.it.is_valid()
@@ -133,22 +132,35 @@ impl<F: Fs> RangeScanIter<'_, F> {
     }
 }
 
-/// The keys that start with a prefix, from [`Inner::key_prefix_iterator`], which
+/// The keys that start with a prefix, from [`DbReader::key_prefix_iterator`], which
 /// also reads the records as the store held them when the iterator was made:
 /// the reads of an index find the records of its entries at the same point in
 /// time as the entries. A method that moves it returns whether it is on a key.
 #[derive(Debug)]
-pub(crate) struct PrefixIter<'a, F: Fs> {
-    pub(super) db: &'a Inner<F>,
+pub(crate) struct PrefixIter<F: Fs> {
+    pub(super) db: DbReader<F>,
     pub(super) it: kvstore::PrefixIter<F>,
     /// The filter that the moves apply to the entries of an index, and the encoded key where
     /// they stop applying it, or an empty one.
     pub(super) kept: Option<(Rc<DeferredSplitFilter>, Vec<u8>)>,
-    /// The timer of the list that it is, if it is one.
-    pub(super) _timer: Option<ListTimer<'a>>,
+    /// When it was made for a list, if it was, which the latency of the list runs from.
+    pub(super) listed_at: Option<Instant>,
 }
 
-impl<F: Fs> PrefixIter<'_, F> {
+/// Records the latency of the list, if it is one, as [`ListIter`] does.
+impl<F: Fs> Drop for PrefixIter<F> {
+    fn drop(&mut self) {
+        if let Some(listed_at) = self.listed_at {
+            self.db
+                .inner
+                .metrics
+                .list_latency
+                .record(listed_at.elapsed());
+        }
+    }
+}
+
+impl<F: Fs> PrefixIter<F> {
     /// Makes the moves skip the entries of the secondary indexes that a split
     /// child with `filter` doesn't keep (see [`PrefixIter::keeps_index_entry`]),
     /// but those from `end` on, if not empty, which the reads of an index
@@ -164,7 +176,8 @@ impl<F: Fs> PrefixIter<'_, F> {
             let encoded = if end.is_empty() {
                 Vec::new()
             } else {
-                self.db.kv.encoder().encode(end, &mut buf).to_vec()
+                let encoder = self.db.inner.kv.encoder();
+                encoder.encode(end, &mut buf).to_vec()
             };
             (filter, encoded)
         });
@@ -208,10 +221,11 @@ impl<F: Fs> PrefixIter<'_, F> {
         end: &[u8],
         forward: bool,
     ) -> Result<bool, DbError> {
+        let encoder = self.db.inner.kv.encoder();
         let mut encoded = Vec::new();
         while self.it.is_valid() {
             let key = self.it.key().to_vec();
-            if !end.is_empty() && self.db.kv.encoder().encode(&key, &mut encoded) >= end {
+            if !end.is_empty() && encoder.encode(&key, &mut encoded) >= end {
                 return Ok(true);
             }
             if self.keeps_index_entry(filter, &key).await? {
@@ -273,8 +287,8 @@ impl<F: Fs> PrefixIter<'_, F> {
         include_value: bool,
         response: &mut GetResponse,
     ) -> Result<(), DbError> {
-        add_one(&self.db.read_ops_total);
-        self.db.metrics.gets.inc();
+        add_one(&self.db.inner.read_ops_total);
+        self.db.inner.metrics.gets.inc();
         match self.it.lookup(key).await? {
             Some(value) => {
                 let entry = decode_entry(key, value)?;

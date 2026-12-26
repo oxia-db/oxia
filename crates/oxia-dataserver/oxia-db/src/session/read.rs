@@ -23,9 +23,9 @@ use oxia_proto::proto::SessionMetadataView;
 use roble::Fs;
 
 use super::keys::{SESSION_KEY_LENGTH, as_session_key, key_to_id};
-use crate::DbError;
-use crate::db::{Inner, decode_entry};
+use crate::db::decode_entry;
 use crate::kvstore::GetBuf;
+use crate::{DbError, DbReader};
 
 /// The sessions that a database holds, which a new leader restores.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -45,7 +45,7 @@ pub struct StoredSession {
     pub client_identity: Box<[u8]>,
 }
 
-impl<F: Fs> Inner<F> {
+impl<F: Fs> DbReader<F> {
     /// The sessions that a new leader restores, as Go's `readSessions`: their keys, and their
     /// metadata, which it reads with them, where Go reads it again with a get. It skips, with a
     /// warning, a session whose id or metadata doesn't parse, rather than fail the leader.
@@ -53,7 +53,7 @@ impl<F: Fs> Inner<F> {
     /// # Errors
     ///
     /// Those of the store, and a damaged record.
-    pub(crate) async fn sessions(&self) -> Result<StoredSessions, DbError> {
+    pub(crate) async fn read_sessions(&self) -> Result<StoredSessions, DbError> {
         let request = ListRequestView {
             start_inclusive: b"__oxia/session/",
             // Not "__oxia/session//": with the natural key sorting, '/' sorts
@@ -153,7 +153,7 @@ impl<F: Fs> Inner<F> {
                 key: &key,
                 ..Default::default()
             };
-            self.get(&request, &mut buf, &mut response).await?;
+            self.inner.get(&request, &mut buf, &mut response).await?;
             // Only the record of the session, if it exists
             let version = response.version.as_option();
             if version.and_then(|version| version.session_id) == Some(id) {

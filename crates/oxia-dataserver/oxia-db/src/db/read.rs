@@ -22,11 +22,11 @@ use oxia_proto::io::oxia::proto::v1::{
 use roble::Fs;
 
 use super::inner::Inner;
-use super::iter::{ListIter, ListTimer, PrefixIter, RangeScanIter, skip_records};
+use super::iter::{ListIter, PrefixIter, RangeScanIter, skip_records};
 use super::records::{add_one, decode_entry, set_found, set_not_found};
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig};
 use crate::notifications::Cursor;
-use crate::{DbError, NotificationBatches, SequenceUpdates, sequences, split};
+use crate::{DbError, DbReader, NotificationBatches, SequenceUpdates, sequences, split};
 
 impl<F: Fs> Inner<F> {
     /// Reads the record that `request` asks for, and writes it to `response`:
@@ -89,15 +89,17 @@ impl<F: Fs> Inner<F> {
         set_found(response, key, None, &entry, request.include_value);
         Ok(())
     }
+}
 
+impl<F: Fs> DbReader<F> {
     /// The records that `request` lists by their keys, whatever index it names, positioned on
     /// the first. A split child that holds records it doesn't keep skips them, as of its filter
     /// when the list starts.
     pub(crate) async fn list_records(
         &self,
         request: &ListRequestView<'_>,
-    ) -> Result<ListIter<'_, F>, DbError> {
-        self.metrics.lists.inc();
+    ) -> Result<ListIter<F>, DbError> {
+        self.inner.metrics.lists.inc();
         let (start, end) = (request.start_inclusive, request.end_exclusive);
         let config = IteratorConfig {
             include_internal_keys: request.include_internal_keys,
@@ -111,8 +113,8 @@ impl<F: Fs> Inner<F> {
     pub(crate) async fn scan_records(
         &self,
         request: &RangeScanRequestView<'_>,
-    ) -> Result<RangeScanIter<'_, F>, DbError> {
-        self.metrics.range_scans.inc();
+    ) -> Result<RangeScanIter<F>, DbError> {
+        self.inner.metrics.range_scans.inc();
         let (start, end) = (request.start_inclusive, request.end_exclusive);
         let config = IteratorConfig {
             include_internal_keys: request.include_internal_keys,
@@ -130,15 +132,17 @@ impl<F: Fs> Inner<F> {
         start: &[u8],
         end: &[u8],
         config: IteratorConfig,
-    ) -> Result<ListIter<'_, F>, DbError> {
-        add_one(&self.read_ops_total);
-        let filter = self.deferred_split_filter();
-        let mut it = self.kv.range_scan(start, end, config).await?;
+    ) -> Result<ListIter<F>, DbError> {
+        let inner = &self.inner;
+        add_one(&inner.read_ops_total);
+        let filter = inner.deferred_split_filter();
+        let mut it = inner.kv.range_scan(start, end, config).await?;
         skip_records(&mut it, filter.as_deref()).await?;
         Ok(ListIter {
+            db: self.clone(),
             it,
             filter,
-            _timer: self.list_timer(),
+            made_at: Instant::now(),
         })
     }
 
@@ -150,30 +154,28 @@ impl<F: Fs> Inner<F> {
         &self,
         prefix: &[u8],
         end: &[u8],
-    ) -> Result<PrefixIter<'_, F>, DbError> {
+    ) -> Result<PrefixIter<F>, DbError> {
         Ok(PrefixIter {
-            db: self,
-            it: self.kv.key_prefix_iterator(prefix, end)?,
+            db: self.clone(),
+            it: self.inner.kv.key_prefix_iterator(prefix, end)?,
             kept: None,
-            _timer: None,
+            listed_at: None,
         })
     }
 
     /// The iterator of [`key_prefix_iterator`](Self::key_prefix_iterator), for
     /// the list of an index, as Go's `ListPrefix`: it counts as a read and as
     /// a list, whose latency it records once dropped.
-    pub(crate) fn list_prefix(
-        &self,
-        prefix: &[u8],
-        end: &[u8],
-    ) -> Result<PrefixIter<'_, F>, DbError> {
-        self.metrics.lists.inc();
-        add_one(&self.read_ops_total);
+    pub(crate) fn list_prefix(&self, prefix: &[u8], end: &[u8]) -> Result<PrefixIter<F>, DbError> {
+        self.inner.metrics.lists.inc();
+        add_one(&self.inner.read_ops_total);
         let mut it = self.key_prefix_iterator(prefix, end)?;
-        it._timer = Some(self.list_timer());
+        it.listed_at = Some(Instant::now());
         Ok(it)
     }
+}
 
+impl<F: Fs> Inner<F> {
     /// The last key of `sequence`, as Go's `GetSequenceUpdates`: the one that the database holds,
     /// if any, then the key of every write that commits one.
     pub(super) async fn sequence_updates(
@@ -214,12 +216,5 @@ impl<F: Fs> Inner<F> {
         let inherited = self.inherited_notifications.borrow().clone();
         split::notifications::filter(&inherited, batches)?;
         Ok(read)
-    }
-
-    fn list_timer(&self) -> ListTimer<'_> {
-        ListTimer {
-            histogram: &self.metrics.list_latency,
-            start: Instant::now(),
-        }
     }
 }

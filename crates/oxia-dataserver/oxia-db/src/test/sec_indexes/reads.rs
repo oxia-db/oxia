@@ -122,7 +122,7 @@ fn test_secondary_index_reads_allocations() {
         // end, skipping the one of "/d"
         let bytes = list_request(Some("idx"), "a", "b", true).encode_to_vec();
         let view = ListRequestView::decode_view(&bytes).unwrap();
-        let mut it = secondary_index_list(&db.reader.inner, &view).await.unwrap();
+        let mut it = secondary_index_list(&db.reader, &view).await.unwrap();
         assert_eq!(it.key(), b"/aaaaaaaa");
         let (to_c, moved) = allocated_bytes(|| poll_now(it.next()));
         assert!(matches!(moved, Poll::Ready(Ok(true))));
@@ -135,7 +135,6 @@ fn test_secondary_index_reads_allocations() {
         let prefix = b"__oxia/idx/idx/";
         let mut raw = db
             .reader
-            .inner
             .key_prefix_iterator(prefix, b"__oxia/idx/idx/b\x02")
             .unwrap();
         let start = poll_now(raw.seek_ge(b"__oxia/idx/idx/a"));
@@ -156,13 +155,11 @@ fn test_secondary_index_reads_allocations() {
 
         let bytes = scan_request(Some("idx"), "a", "c", false).encode_to_vec();
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-        let mut scan = secondary_index_range_scan(&db.reader.inner, &view)
-            .await
-            .unwrap();
+        let mut scan = secondary_index_range_scan(&db.reader, &view).await.unwrap();
         let bytes = list_request(Some("idx"), "a", "c", false).encode_to_vec();
         let view = ListRequestView::decode_view(&bytes).unwrap();
-        let mut list = secondary_index_list(&db.reader.inner, &view).await.unwrap();
-        let mut reader = db.reader.inner.key_prefix_iterator(b"", b"").unwrap();
+        let mut list = secondary_index_list(&db.reader, &view).await.unwrap();
+        let mut reader = db.reader.key_prefix_iterator(b"", b"").unwrap();
         let mut response = GetResponse::default();
         // The first record grows the buffers of the response
         let read = poll_now(reader.record(b"/aaaaaaaa", b"aaaaaaaa", true, &mut response));

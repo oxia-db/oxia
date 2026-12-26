@@ -14,6 +14,8 @@
 
 use std::pin::pin;
 
+#[cfg(not(target_env = "msvc"))]
+use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::*;
@@ -55,6 +57,19 @@ fn a_weak_handle_flushes_the_database_while_it_is_open() {
         assert!(error.to_string().contains("simulated failure"), "{error}");
         let _ = db.close().await;
         assert!(weak.upgrade().is_none());
+    });
+}
+
+/// Each read has a reader of its own: a clone of one, which allocates nothing (D39).
+#[test]
+#[cfg(not(target_env = "msvc"))]
+fn a_clone_allocates_nothing() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        let (allocated, reader) = allocated_bytes(|| db.reader().clone());
+        assert_eq!(allocated, 0);
+        drop(reader);
+        db.close().await.unwrap();
     });
 }
 

@@ -137,19 +137,16 @@ impl<F: Fs> DatabaseReader for DbReader<F> {
         self.inner.stats().await
     }
 
-    fn read<'a>(&'a self, request: &'a ReadRequestView<'a>) -> Gets<'a, F> {
-        self.inner.read(request)
+    fn read<'request>(&self, request: &'request ReadRequestView<'request>) -> Gets<'request, F> {
+        Gets::new(self.clone(), request)
     }
 
-    async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<'_, F>, DbError> {
-        self.inner.list(request).await
+    async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<F>, DbError> {
+        Keys::new(self, request).await
     }
 
-    async fn range_scan(
-        &self,
-        request: &RangeScanRequestView<'_>,
-    ) -> Result<Records<'_, F>, DbError> {
-        self.inner.range_scan(request).await
+    async fn range_scan(&self, request: &RangeScanRequestView<'_>) -> Result<Records<F>, DbError> {
+        Records::new(self, request).await
     }
 
     async fn sequence_updates(&self, sequence: &[u8]) -> Result<SequenceUpdates, DbError> {
@@ -169,7 +166,7 @@ impl<F: Fs> DatabaseReader for DbReader<F> {
     }
 
     async fn sessions(&self) -> Result<StoredSessions, DbError> {
-        self.inner.sessions().await
+        self.read_sessions().await
     }
 
     async fn snapshot(&self) -> Result<Snapshot<F>, DbError> {

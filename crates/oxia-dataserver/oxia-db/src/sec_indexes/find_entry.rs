@@ -33,7 +33,7 @@ use crate::db::PrefixIter;
 /// extends with the separator or NUL, whose entries the walk back from the
 /// search key misses.
 pub(super) async fn find_entry<F: Fs>(
-    it: &mut PrefixIter<'_, F>,
+    it: &mut PrefixIter<F>,
     encoder: Encoder,
     request: &GetRequestView<'_>,
     buf: &mut IndexGetBuf,
@@ -152,7 +152,7 @@ fn compare_secondary_keys(
 /// hasn't, or if there is none, `buf` keeps the keys it held, and LOWER
 /// answers as without the shorter keys, as Go's does.
 async fn last_entry_of_shorter_key<F: Fs>(
-    it: &mut PrefixIter<'_, F>,
+    it: &mut PrefixIter<F>,
     encoder: Encoder,
     after_entry: bool,
     buf: &mut IndexGetBuf,
@@ -211,7 +211,7 @@ async fn last_entry_of_shorter_key<F: Fs>(
 /// one. The entries of the keys that extend it with the separator sort among
 /// its own: it seeks back over them, to the keys it holds in `skip_to`.
 async fn seek_last_entry_of<F: Fs>(
-    it: &mut PrefixIter<'_, F>,
+    it: &mut PrefixIter<F>,
     search_key: &[u8],
     skip_to: &mut Vec<u8>,
 ) -> Result<bool, DbError> {

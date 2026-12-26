@@ -427,13 +427,13 @@ fn test_db_stats() {
         get(&db, &get_value("a")).await.unwrap();
         list(&db, &ListRequest::default()).await;
         range_scan(&db, &RangeScanRequest::default()).await;
-        let mut it = db.reader.inner.key_prefix_iterator(b"p/", b"").unwrap();
+        let mut it = db.reader.key_prefix_iterator(b"p/", b"").unwrap();
         it.seek_ge(b"p/").await.unwrap();
         it.record(b"a", b"", false, &mut GetResponse::default())
             .await
             .unwrap();
         drop(it);
-        db.reader.inner.list_prefix(b"p/", b"").unwrap();
+        db.reader.list_prefix(b"p/", b"").unwrap();
 
         let stats = db.reader().stats().await;
         assert!(stats.db_size_bytes > 0);

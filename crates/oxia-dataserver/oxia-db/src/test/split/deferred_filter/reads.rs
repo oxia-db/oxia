@@ -161,11 +161,7 @@ fn test_prefix_iterator_keeps_index_entry() {
             max_hash: u32::MAX,
             ..DeferredSplitFilter::default()
         };
-        let mut it = db
-            .reader
-            .inner
-            .key_prefix_iterator(b"__oxia/idx/", b"")
-            .unwrap();
+        let mut it = db.reader.key_prefix_iterator(b"__oxia/idx/", b"").unwrap();
         for (name, key, kept) in [
             ("entry-of-record", index_entry_key("idx", b"x", "a"), true),
             ("not-an-index-entry", b"a".to_vec(), true),
@@ -275,11 +271,7 @@ fn test_prefix_iterator_keeps_index_entry_fails_when_record_read_fails() {
         };
         let key = index_entry_key("idx", b"x", "k-150a");
         assert_read_failures(&stores, async |db| {
-            let mut it = db
-                .reader
-                .inner
-                .key_prefix_iterator(b"__oxia/idx/", b"")
-                .unwrap();
+            let mut it = db.reader.key_prefix_iterator(b"__oxia/idx/", b"").unwrap();
             it.keeps_index_entry(&filter, &key).await
         })
         .await;
@@ -345,7 +337,7 @@ fn test_kept_records_iterator_fails_when_value_read_fails() {
         let bytes = ListRequest::default().encode_to_vec();
         let view = ListRequestView::decode_view(&bytes).unwrap();
         assert_read_failures(&stores, async |db| {
-            let mut it = db.reader.inner.list_records(&view).await?;
+            let mut it = db.reader.list_records(&view).await?;
             let mut keys = Vec::new();
             while it.is_valid() {
                 keys.push(text(it.key()));

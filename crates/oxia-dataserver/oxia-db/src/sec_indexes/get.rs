@@ -20,8 +20,8 @@ use roble::Fs;
 
 use super::find_entry::find_entry;
 use super::keys::{ENTRIES_END, INDEX_KEY_PREFIX, NUL, SEPARATOR};
-use crate::DbError;
-use crate::db::{Inner, PrefixIter, set_not_found};
+use crate::db::{PrefixIter, set_not_found};
+use crate::{DbError, DbReader};
 
 /// Writes to `response` the record whose entry in the index of `request` the
 /// comparison of the request finds from its key, as Go's `secondaryIndexGet`:
@@ -32,7 +32,7 @@ use crate::db::{Inner, PrefixIter, set_not_found};
 /// the store. Fails on an entry whose key of a record doesn't unescape, and, as
 /// Go's does, with an unknown comparison once it is on an entry.
 pub(crate) async fn secondary_index_get<F: Fs>(
-    db: &Inner<F>,
+    db: &DbReader<F>,
     request: &GetRequestView<'_>,
     buf: &mut IndexGetBuf,
     response: &mut GetResponse,
@@ -40,13 +40,13 @@ pub(crate) async fn secondary_index_get<F: Fs>(
     buf.set_index(request.secondary_index_name.unwrap_or_default());
     // The iterator only visits the entries of the index, which the
     // hierarchical key sorting groups by level (see `IndexListIter::new`)
-    let split_filter = db.deferred_split_filter();
+    let split_filter = db.inner.deferred_split_filter();
     let mut it = db.key_prefix_iterator(&buf.prefix, b"")?;
     if split_filter.is_some() {
         let end = secondary_get_skip_end(&buf.prefix, request);
         it.keep_index_entries(split_filter, &end);
     }
-    get_from(&mut it, db.kv.encoder(), request, buf, response).await
+    get_from(&mut it, db.inner.kv.encoder(), request, buf, response).await
 }
 
 /// Where the get of `request` stops skipping the entries that a split child doesn't keep, or an
@@ -110,7 +110,7 @@ impl IndexGetBuf {
 /// whose prefix `buf` holds: it finds the entry, and reads its record from
 /// `it`, at the point in time of the entry.
 async fn get_from<F: Fs>(
-    it: &mut PrefixIter<'_, F>,
+    it: &mut PrefixIter<F>,
     encoder: Encoder,
     request: &GetRequestView<'_>,
     buf: &mut IndexGetBuf,
@@ -156,7 +156,7 @@ async fn get_from<F: Fs>(
 /// not on an entry of the requested key, and FLOOR to the last entry before
 /// the search key if it is on none.
 async fn seek_search_key<F: Fs>(
-    it: &mut PrefixIter<'_, F>,
+    it: &mut PrefixIter<F>,
     comparison: Option<KeyComparisonType>,
     buf: &mut IndexGetBuf,
 ) -> Result<(), DbError> {
@@ -183,7 +183,7 @@ async fn seek_search_key<F: Fs>(
 /// NUL, which the entries of the keys that extend it with NUL start with: they
 /// sort before its search key, which `buf` holds.
 async fn seek_nul_extensions<F: Fs>(
-    it: &mut PrefixIter<'_, F>,
+    it: &mut PrefixIter<F>,
     buf: &mut IndexGetBuf,
 ) -> Result<(), DbError> {
     let IndexGetBuf {
@@ -202,7 +202,7 @@ async fn seek_nul_extensions<F: Fs>(
 /// `search_key`, as Go's `isEntryOfKey`: the escaped key of a record has no
 /// separator, so an entry with one after the search key is one of a longer
 /// key.
-fn is_entry_of_key<F: Fs>(it: &PrefixIter<'_, F>, search_key: &[u8]) -> bool {
+fn is_entry_of_key<F: Fs>(it: &PrefixIter<F>, search_key: &[u8]) -> bool {
     it.is_valid()
         && it
             .key()
@@ -216,7 +216,7 @@ fn is_entry_of_key<F: Fs>(it: &PrefixIter<'_, F>, search_key: &[u8]) -> bool {
 /// requested key has no entry, it moves back to the search key, where the get
 /// goes on.
 async fn skip_longer_secondary_keys<F: Fs>(
-    it: &mut PrefixIter<'_, F>,
+    it: &mut PrefixIter<F>,
     buf: &mut IndexGetBuf,
 ) -> Result<(), DbError> {
     let mut skipped = false;

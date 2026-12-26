@@ -181,8 +181,8 @@ pub trait Database {
     fn next_trim(&self) -> Instant;
 
     /// Closes the database, which flushes it, once every reader is dropped, with the reads in
-    /// progress, which borrow one. The readers of its notifications and of its sequences hold none:
-    /// they end.
+    /// progress, which have one each. The readers of its notifications and of its sequences hold
+    /// none: they end.
     ///
     /// # Errors
     ///
@@ -201,7 +201,8 @@ pub trait Database {
 /// member that starts from its files, and for the log, which has it flushed.
 ///
 /// A read that runs beside a change sees the database as it was before it. A clone is another
-/// reader, and each keeps the database open.
+/// reader, and each keeps the database open. So does the cursor of a read, which has a reader of
+/// its own: dropping it ends the read, wherever that was.
 #[allow(
     async_fn_in_trait,
     reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
@@ -232,7 +233,10 @@ pub trait DatabaseReader: Clone {
 
     /// The records of the gets of `request`, in their order, each through its index if it names
     /// one.
-    fn read<'a>(&'a self, request: &'a ReadRequestView<'a>) -> Gets<'a, Self::Fs>;
+    fn read<'request>(
+        &self,
+        request: &'request ReadRequestView<'request>,
+    ) -> Gets<'request, Self::Fs>;
 
     /// The keys in the range of `request`, through its index if it names one: those of the records
     /// as they are when it starts.
@@ -240,7 +244,7 @@ pub trait DatabaseReader: Clone {
     /// # Errors
     ///
     /// Those of the store, and a record that is damaged.
-    async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<'_, Self::Fs>, DbError>;
+    async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<Self::Fs>, DbError>;
 
     /// The records in the range of `request`, through its index if it names one, as they are when
     /// it starts.
@@ -251,7 +255,7 @@ pub trait DatabaseReader: Clone {
     async fn range_scan(
         &self,
         request: &RangeScanRequestView<'_>,
-    ) -> Result<Records<'_, Self::Fs>, DbError>;
+    ) -> Result<Records<Self::Fs>, DbError>;
 
     /// The last key of `sequence`, if it has one, then the key of each write that commits one.
     ///

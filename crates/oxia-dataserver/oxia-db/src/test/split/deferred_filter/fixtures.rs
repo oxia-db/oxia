@@ -301,7 +301,6 @@ pub async fn cold(stores: &Stores, db: Db<SimFs>) -> Db<SimFs> {
 pub async fn warm_index(db: &Db<SimFs>) {
     let mut it = db
         .reader
-        .inner
         .key_prefix_iterator(b"__oxia/idx/idx/", b"")
         .unwrap();
     it.seek_ge(b"__oxia/idx/idx/").await.unwrap();

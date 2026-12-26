@@ -106,7 +106,7 @@ fn test_db_records_its_metrics() {
         get(&db, &get_value("b")).await.unwrap();
         list(&db, &list_range("a", "z")).await;
         range_scan(&db, &RangeScanRequest::default()).await;
-        drop(db.reader.inner.list_prefix(b"x", b"").unwrap());
+        drop(db.reader.list_prefix(b"x", b"").unwrap());
         db.reader().sequence_updates(b"seq").await.unwrap();
         let mut reader = db.reader().notifications(-1);
         assert!(reader.read().await.unwrap());

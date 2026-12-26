@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::pin::pin;
+
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
@@ -22,10 +24,10 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::tests::{
-    assert_read_failures, get_by, get_value, index, list_range, put, put_raw, puts, scan_range,
-    simulate, status, text, write,
+    NAMESPACE, Stores, assert_read_failures, get_by, get_value, index, list_range, open, poll_now,
+    put, put_raw, puts, scan_range, simulate, status, text, write,
 };
-use crate::{Database, DatabaseReader, Db};
+use crate::{Database, DatabaseReader};
 
 /// The records "a" to "d", with the values and the secondary keys "3" to "0".
 fn records() -> WriteRequest {
@@ -82,6 +84,7 @@ fn a_read_gives_the_record_of_each_get() {
             ]
         );
         assert!(gets.next().await.unwrap().is_none());
+        drop(gets);
         db.close().await.unwrap();
     });
 }
@@ -113,22 +116,118 @@ fn a_list_and_a_range_scan_go_over_their_range() {
     });
 }
 
+/// A cursor has a reader of its own: it goes on once the one that it came from is dropped, and the
+/// database closes once every cursor is dropped too.
+#[test]
+fn a_cursor_keeps_the_database_open_by_itself() {
+    simulate(async |stores| {
+        for index in [None, Some(b"idx".to_vec())] {
+            let mut db = stores.open(Encoder::Natural).await;
+            write(&mut db, &records(), 0).await.unwrap();
+            let read = ReadRequest {
+                gets: vec![GetRequest {
+                    secondary_index_name: index.clone(),
+                    ..get_by("a", KeyComparisonType::LOWER)
+                }],
+                ..Default::default()
+            };
+            let list = ListRequest {
+                secondary_index_name: index.clone(),
+                ..list_range("0", "z")
+            };
+            let scan = RangeScanRequest {
+                secondary_index_name: index,
+                ..scan_range("0", "z")
+            };
+            let (read, list) = (read.encode_to_vec(), list.encode_to_vec());
+            let read = ReadRequestView::decode_view(&read).unwrap();
+            let reader = db.reader().clone();
+            let mut gets = reader.read(&read);
+            let mut keys = {
+                let request = ListRequestView::decode_view(&list).unwrap();
+                reader.list(&request).await.unwrap()
+            };
+            let mut records = {
+                let scan = scan.encode_to_vec();
+                let request = RangeScanRequestView::decode_view(&scan).unwrap();
+                reader.range_scan(&request).await.unwrap()
+            };
+            drop(reader);
+
+            let mut close = pin!(db.close());
+            assert!(poll_now(close.as_mut()).is_pending());
+            assert!(gets.next().await.unwrap().is_some());
+            drop(gets);
+            assert!(poll_now(close.as_mut()).is_pending());
+            assert!(keys.next().await.unwrap().is_some());
+            drop(keys);
+            assert!(poll_now(close.as_mut()).is_pending());
+            assert!(records.next().await.unwrap().is_some());
+            drop(records);
+            close.await.unwrap();
+        }
+    });
+}
+
+/// Whoever runs a read ends it by dropping it, even where it waits for the disk: nothing of it is
+/// left, and the database closes.
+#[test]
+fn a_read_that_is_dropped_lets_the_database_close() {
+    simulate(async |stores| {
+        long_records(&stores).await;
+        for (name, start, end) in [(None, "k", "l"), (Some("idx"), "0", "3")] {
+            let name = name.map(|name: &str| name.as_bytes().to_vec());
+            let get = GetRequest {
+                secondary_index_name: name.clone(),
+                ..get_by(start, KeyComparisonType::CEILING)
+            };
+            let read = ReadRequest {
+                gets: vec![get; 2],
+                ..Default::default()
+            };
+            assert_ends_dropped(&stores, async |db| got(&db, &read).await).await;
+            let list = ListRequest {
+                secondary_index_name: name.clone(),
+                ..list_range(start, end)
+            };
+            assert_ends_dropped(&stores, async |db| listed(&db, &list).await).await;
+            let scan = RangeScanRequest {
+                secondary_index_name: name,
+                ..scan_range(start, end)
+            };
+            assert_ends_dropped(&stores, async |db| scanned(&db, &scan).await).await;
+        }
+    });
+}
+
+/// Drops `read` at each of the operations of the disk that it waits for in turn, from a cache that
+/// is empty, while the database closes.
+async fn assert_ends_dropped(
+    stores: &Stores,
+    read: impl AsyncFn(DbReader<SimFs>) -> Result<Vec<String>, DbError>,
+) {
+    for n in 1.. {
+        let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
+        let mut reading = Box::pin(read(db.reader().clone()));
+        stores.fs.pause_at(n);
+        let waits = poll_now(reading.as_mut()).is_pending();
+        let mut close = pin!(db.close());
+        assert!(poll_now(close.as_mut()).is_pending());
+        drop(reading);
+        close.await.unwrap();
+        if !waits {
+            assert!(n > 1, "the read waits for no operation");
+            break;
+        }
+    }
+}
+
 /// A read that fails gives its error, rather than an end: a list and a range scan as they
 /// start or as they move, by the keys and through an index.
 #[test]
 fn a_read_of_the_disk_that_fails_fails_the_cursor() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
-        // Longer than a block of a table, so that each record takes a read of its own
-        let long = "x".repeat(20 * 1024);
-        let puts = (0..3).map(|i| indexed(&format!("k{i}"), &format!("{i}{long}")));
-        let request = WriteRequest {
-            puts: puts.collect(),
-            ..Default::default()
-        };
-        write(&mut db, &request, 0).await.unwrap();
-        db.close().await.unwrap();
-
+        long_records(&stores).await;
         for (name, start, end) in [(None, "k", "l"), (Some("idx"), "0", "3")] {
             let name = name.map(|name: &str| name.as_bytes().to_vec());
             let list = ListRequest {
@@ -174,11 +273,40 @@ fn a_damaged_record_fails_the_cursor() {
     });
 }
 
+/// Writes the records "k0" to "k2" to a database, and closes it. Each is longer than a block of a
+/// table, as is its secondary key, which starts with its number: it takes a read of its own.
+async fn long_records(stores: &Stores) {
+    let mut db = stores.open(Encoder::Natural).await;
+    let long = "x".repeat(20 * 1024);
+    let puts = (0..3).map(|i| indexed(&format!("k{i}"), &format!("{i}{long}")));
+    let request = WriteRequest {
+        puts: puts.collect(),
+        ..Default::default()
+    };
+    write(&mut db, &request, 0).await.unwrap();
+    db.close().await.unwrap();
+}
+
+/// The keys of the records that the gets of `request` find, as text.
+async fn got(db: &DbReader<SimFs>, request: &ReadRequest) -> Result<Vec<String>, DbError> {
+    let bytes = request.encode_to_vec();
+    let view = ReadRequestView::decode_view(&bytes).unwrap();
+    let mut cursor = db.read(&view);
+    let mut keys = Vec::new();
+    while let Some(record) = cursor.next().await? {
+        keys.push(text(record.key.as_deref().unwrap()));
+    }
+    Ok(keys)
+}
+
 /// The keys that `request` lists, as text.
-async fn listed(db: &Db<SimFs>, request: &ListRequest) -> Result<Vec<String>, DbError> {
+async fn listed(
+    db: &impl AsRef<DbReader<SimFs>>,
+    request: &ListRequest,
+) -> Result<Vec<String>, DbError> {
     let bytes = request.encode_to_vec();
     let view = ListRequestView::decode_view(&bytes).unwrap();
-    let mut cursor = db.reader().list(&view).await?;
+    let mut cursor = db.as_ref().list(&view).await?;
     let mut keys = Vec::new();
     while let Some(key) = cursor.next().await? {
         keys.push(text(key));
@@ -188,10 +316,13 @@ async fn listed(db: &Db<SimFs>, request: &ListRequest) -> Result<Vec<String>, Db
 }
 
 /// The keys of the records that `request` scans, as text.
-async fn scanned(db: &Db<SimFs>, request: &RangeScanRequest) -> Result<Vec<String>, DbError> {
+async fn scanned(
+    db: &impl AsRef<DbReader<SimFs>>,
+    request: &RangeScanRequest,
+) -> Result<Vec<String>, DbError> {
     let bytes = request.encode_to_vec();
     let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-    let mut cursor = db.reader().range_scan(&view).await?;
+    let mut cursor = db.as_ref().range_scan(&view).await?;
     let mut keys = Vec::new();
     while let Some(record) = cursor.next().await? {
         assert_eq!(status(record.status), Status::OK);

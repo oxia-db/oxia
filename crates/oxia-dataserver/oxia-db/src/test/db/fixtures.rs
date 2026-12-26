@@ -346,7 +346,7 @@ pub async fn status_of(db: &Db<SimFs>, key: &str) -> Status {
 pub async fn list<F: Fs>(db: &impl AsRef<DbReader<F>>, request: &ListRequest) -> Vec<String> {
     let bytes = request.encode_to_vec();
     let view = ListRequestView::decode_view(&bytes).unwrap();
-    let mut it = db.as_ref().inner.list_records(&view).await.unwrap();
+    let mut it = db.as_ref().list_records(&view).await.unwrap();
     let mut keys = Vec::new();
     while it.is_valid() {
         keys.push(text(it.key()));
@@ -365,7 +365,7 @@ pub async fn list_all(db: &Db<SimFs>) -> Vec<String> {
 pub async fn range_scan(db: &Db<SimFs>, request: &RangeScanRequest) -> Vec<GetResponse> {
     let bytes = request.encode_to_vec();
     let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-    let mut it = db.reader.inner.scan_records(&view).await.unwrap();
+    let mut it = db.reader.scan_records(&view).await.unwrap();
     let mut records = Vec::new();
     while it.is_valid() {
         let mut record = GetResponse::default();
@@ -382,7 +382,7 @@ pub async fn scan_keys(
     db: &Db<SimFs>,
     request: &RangeScanRequestView<'_>,
 ) -> Result<Vec<String>, DbError> {
-    let mut it = db.reader.inner.scan_records(request).await?;
+    let mut it = db.reader.scan_records(request).await?;
     let mut record = GetResponse::default();
     let mut keys = Vec::new();
     while it.is_valid() {
