@@ -31,6 +31,15 @@ const FILE_NAME: &str = "MANIFEST";
 /// owner, and [`Fs::create`] truncates what a failed write left.
 const TEMP_FILE_NAME: &str = ".MANIFEST.tmp";
 
+/// What a call to bind the server to an instance found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Binding {
+    /// The server was bound to none: the call bound it.
+    Bound,
+    /// The server was bound to this instance already.
+    AlreadyBound,
+}
+
 /// The `MANIFEST` of a data server.
 ///
 /// It has one owner, which binds it, one call at a time, so it takes no lock.
@@ -69,16 +78,15 @@ impl<F: Fs> Manifest<F> {
         self.instance_id.get().map(String::as_str)
     }
 
-    /// Binds the server to the instance `id`, and returns whether this call
-    /// bound it: binding it to its own id again does nothing, and to another id
-    /// fails with [`CtlError::OtherInstanceId`].
+    /// Binds the server to the instance `id`: binding it to its own id again does
+    /// nothing, and to another id fails with [`CtlError::OtherInstanceId`].
     ///
     /// The server stays unbound if the write fails, even when only the sync of
     /// the directory failed, and the new `MANIFEST` is in place, as in Go.
     ///
     /// The caller waits for a call to end before the next one: two at once could
     /// leave another id in the `MANIFEST` than the one that the server has.
-    pub async fn set_instance_id(&self, id: &str) -> Result<bool, CtlError> {
+    pub async fn set_instance_id(&self, id: &str) -> Result<Binding, CtlError> {
         if id.is_empty() {
             return Err(CtlError::EmptyInstanceId);
         }
@@ -86,9 +94,9 @@ impl<F: Fs> Manifest<F> {
             None => {
                 write(&self.fs, &self.dir, Some(id)).await?;
                 let _ = self.instance_id.set(id.to_owned());
-                Ok(true)
+                Ok(Binding::Bound)
             }
-            Some(bound) if bound == id => Ok(false),
+            Some(bound) if bound == id => Ok(Binding::AlreadyBound),
             Some(bound) => Err(CtlError::OtherInstanceId {
                 id: id.to_owned(),
                 bound: bound.clone(),

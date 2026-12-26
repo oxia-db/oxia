@@ -75,10 +75,18 @@ pub enum DataServerError {
     /// The port of the metrics can't be bound.
     #[error(transparent)]
     Metrics(#[from] oxia_metrics::StartError),
-    /// The `MANIFEST` can't be opened, or a standalone server failed to lead one of its
-    /// shards, as Go's `NewStandalone` fails when a shard refuses its term or its leadership.
+    /// The `MANIFEST` can't be opened.
     #[error(transparent)]
     Ctl(#[from] CtlError),
+    /// A standalone server failed to lead one of its shards, as Go's `NewStandalone` fails when
+    /// a shard refuses its term or its leadership.
+    #[error("failed to lead shard {shard}: {source}")]
+    Lead {
+        /// The shard.
+        shard: i64,
+        /// Why: the status that the error of the shard is to the clients.
+        source: Status,
+    },
     /// A slot failed, such as one that can't configure the authentication of a port as it
     /// starts.
     #[error(transparent)]

@@ -17,7 +17,6 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::future::pending;
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -27,23 +26,20 @@ use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_async::Watch;
 use oxia_ctl::error::CtlError;
-use oxia_ctl::{Assignments, Found, ToCtl, ToData};
+use oxia_ctl::{Assignments, Found};
 use oxia_db::kvstore::{self, StoreEnv};
 use oxia_metrics as metric;
-use oxia_proto::replication::Feature;
 use oxia_rt::Runtime;
-use oxia_shard::error::ShardError;
 use oxia_shard::rpc::ReplicationRpc;
-use oxia_shard::term::{Leadership, TermConfig};
 use oxia_shard::wal::WalOptions;
 use oxia_shard::{Director, DirectorConfig, ShardDirector};
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use super::Data;
+use super::standalone::lead_shards;
+use super::{Data, ToCtl, ToData};
 use crate::assignment::ShardAssignmentsDispatcher;
 use crate::option::Options;
-use crate::service::key_encoder;
 
 #[cfg(test)]
 #[path = "../test/slot/data.rs"]
@@ -63,6 +59,9 @@ pub(crate) enum SlotStatus {
 
 /// A shard that no server has.
 const NO_SHARD: i64 = i64::MIN;
+
+/// The ctl slot, the only one of its set.
+const CTL_SLOT: SlotId = SlotId::new(0);
 
 /// The id of the instance that the server is bound to, as a data slot knows
 /// it, once it does.
@@ -166,7 +165,7 @@ where
         let director = &state.director;
         loop {
             let (removed, left) = (director.removed(), state.left.get());
-            let owner = Self::ask_ctl(slot_ctx, shard, may_open, instance_id.clone()).await?;
+            let owner = Self::locate(slot_ctx, shard, may_open, instance_id.clone()).await?;
             if owner != slot_ctx.id() {
                 if state.left.get() == left {
                     state.others.borrow_mut().insert(shard, owner);
@@ -195,44 +194,59 @@ where
         let state = slot_ctx.local();
         if state.status() == SlotStatus::Pending {
             // The answer comes with it, whatever the shard
-            Self::ask_ctl(slot_ctx, NO_SHARD, false, None).await;
+            Self::locate(slot_ctx, NO_SHARD, false, None).await;
         }
         state.instance_id()
     }
 
-    async fn ask_ctl(
+    /// The slot that the ctl slot says to have `shard`, as [`find_slot`](Self::find_slot) asks.
+    /// The slot learns the instance of the server from the answer.
+    async fn locate(
         slot_ctx: &SlotContext<Self>,
         shard: i64,
         may_open: bool,
         instance_id: Option<String>,
     ) -> Option<SlotId> {
-        let (reply, answer) = oneshot::channel();
-        let question = ToCtl::Find {
+        let found = Self::ask_ctl(slot_ctx, |reply| ToCtl::Find {
             shard,
             may_open,
             instance_id,
             reply,
-        };
-        let ctl = slot_ctx.bridge().mailbox(SlotId::new(0));
-        // Fails, as the answer then does, if the ctl slot has stopped
-        let _ = ctl.mail(question).await;
+        });
+        let found = found.await;
         let state = slot_ctx.local();
-        let Ok(found) = answer.await else {
-            // The ctl slot has stopped, and so the server stops
-            state.status.set(SlotStatus::Closing);
-            return None;
-        };
         match found {
-            Found::Slot { slot, instance_id } => {
+            Ok(Found::Slot { slot, instance_id }) => {
                 state.learn_instance_id(instance_id);
                 Some(slot)
             }
-            Found::None { instance_id } => {
+            Ok(Found::None { instance_id }) => {
                 state.learn_instance_id(instance_id);
                 None
             }
-            Found::NotInitialized => None,
+            Ok(Found::NotInitialized) => None,
+            // The ctl slot has stopped, and so the server stops
+            Err(_) => {
+                state.status.set(SlotStatus::Closing);
+                None
+            }
         }
+    }
+
+    /// The answer of the ctl slot to the message that `ask` makes, with what takes the answer.
+    ///
+    /// # Errors
+    ///
+    /// [`CtlError::Closing`] once the ctl slot has stopped, and so the server.
+    pub(crate) async fn ask_ctl<T>(
+        slot_ctx: &SlotContext<Self>,
+        ask: impl FnOnce(oneshot::Sender<T>) -> ToCtl,
+    ) -> Result<T, CtlError> {
+        let (reply, answer) = oneshot::channel();
+        let ctl = slot_ctx.bridge().mailbox(CTL_SLOT);
+        // Fails, as the answer then does, if the ctl slot has stopped
+        let _ = ctl.mail(ask(reply)).await;
+        answer.await.map_err(|_| CtlError::Closing)
     }
 
     /// Takes `shard`, whose files are deleted, off its slot, once the ctl
@@ -244,7 +258,7 @@ where
     /// hear that the shard is here, and make it again, while the ctl slot
     /// then gives it to another slot too.
     pub(crate) async fn release_shard(slot_ctx: &SlotContext<Self>, shard: i64) {
-        let ctl = slot_ctx.bridge().mailbox(SlotId::new(0));
+        let ctl = slot_ctx.bridge().mailbox(CTL_SLOT);
         // Fails only once the ctl slot has stopped, and so the server
         let _ = ctl.mail(ToCtl::Left { shard }).await;
         slot_ctx.local().director.remove(shard);
@@ -278,16 +292,10 @@ where
             }
             ToData::Lead {
                 shards,
-                key_sorting,
-                notifications_enabled,
+                standalone,
                 reply,
             } => {
-                let config = TermConfig {
-                    notifications_enabled,
-                    key_sorting: key_encoder(key_sorting.into()),
-                    features: Vec::new(),
-                };
-                let led = lead_shards(&*self.director, shards, &config).await;
+                let led = lead_shards(&*self.director, shards, standalone).await;
                 // The ctl slot may have stopped
                 let _ = reply.send(led);
             }
@@ -420,61 +428,4 @@ fn slot_buffer(permits: &Permits) -> Buffer {
                 .expect("a buffer without a minimum takes nothing from its permits")
         }
     }
-}
-
-/// The namespace of the shards of a standalone server.
-const NAMESPACE: &str = "default";
-
-/// The features that a standalone server enables on its shards, as Go's: those
-/// that are safe on one node, without those of a cluster, such as the
-/// checksums of the databases.
-const FEATURES: [Feature; 10] = [
-    Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION,
-    Feature::FEATURE_ORDERED_WRITES,
-    Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP,
-    Feature::FEATURE_SEQUENCE_LAST_KEY_SEPARATOR,
-    Feature::FEATURE_EPHEMERAL_CLEANUP_NATURAL_SORTING,
-    Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS,
-    Feature::FEATURE_SEQUENCE_KEY_VALIDATION,
-    Feature::FEATURE_SECONDARY_INDEX_SKIP_UNCHANGED,
-    Feature::FEATURE_RANGE_END_INCLUSIVE,
-    Feature::FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION,
-];
-
-/// Leads `shards` on the slot of `director`, in their order, each in a new
-/// term with `config`, as Go's `initializeShards`, until one fails.
-async fn lead_shards(
-    director: &impl ShardDirector,
-    shards: Vec<i64>,
-    config: &TermConfig,
-) -> Result<(), CtlError> {
-    for shard in shards {
-        let led = lead_shard(director, shard, config).await;
-        led.map_err(|error| CtlError::Lead {
-            shard,
-            source: error.into(),
-        })?;
-    }
-    Ok(())
-}
-
-/// The term is the one after the shard's, with a replication factor of one and
-/// the features of [`FEATURES`].
-async fn lead_shard(
-    director: &impl ShardDirector,
-    shard: i64,
-    config: &TermConfig,
-) -> Result<(), ShardError> {
-    let shard = director.create(shard)?;
-    let term = shard.open(NAMESPACE, config.key_sorting).await?;
-    let term = term.wrapping_add(1);
-    shard.new_term(NAMESPACE, term, Some(config)).await?;
-    let leadership = Leadership {
-        term,
-        replication_factor: 1,
-        followers: Vec::new(),
-        features_supported: FEATURES.iter().map(|&feature| feature.into()).collect(),
-    };
-    let led = shard.become_leader(NAMESPACE, &leadership, pending());
-    led.await
 }

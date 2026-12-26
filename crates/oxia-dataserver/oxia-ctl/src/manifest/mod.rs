@@ -24,4 +24,4 @@
 mod json;
 mod manifest;
 
-pub use self::manifest::{Manifest, read_instance_id};
+pub use self::manifest::{Binding, Manifest, read_instance_id};

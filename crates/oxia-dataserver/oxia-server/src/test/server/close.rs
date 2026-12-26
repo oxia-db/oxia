@@ -21,7 +21,6 @@ use std::time::Duration;
 
 use buffa::Message;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_ctl::ToCtl;
 use oxia_db::tests::poll_now;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, NewTermRequest, NewTermResponse};
@@ -35,6 +34,7 @@ use super::fixtures::{
     start_panicking,
 };
 use crate::error::DataServerError;
+use crate::slot::ToCtl;
 use crate::{DataServer, Server, ServerConfig};
 
 /// The close ends the health checks, which say `NOT_SERVING` first, and the

@@ -20,7 +20,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Wake, Waker};
 
-use crate::slot::{CtlSlot, Data};
+use crate::slot::{CtlSlot, Data, ToCtl};
 use bytes::Bytes;
 use grpc_compio::BoxError;
 use grpc_compio::server::{
@@ -29,8 +29,8 @@ use grpc_compio::server::{
 };
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_async::watch;
+use oxia_ctl::Found;
 use oxia_ctl::manifest::Manifest;
-use oxia_ctl::{Found, ToCtl};
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_rpc::client::{Client, build_endpoint};

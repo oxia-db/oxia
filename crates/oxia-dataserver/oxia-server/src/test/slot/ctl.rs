@@ -26,7 +26,7 @@ use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Routes, Server, Slot, SlotBridge, SlotHandle, Slots};
 use oxia_async::{Publisher, watch};
 use oxia_ctl::error::CtlError;
-use oxia_ctl::{Assignments, Found, StandaloneShards};
+use oxia_ctl::{Assignments, Binding, Found};
 use oxia_db::tests::poll_now;
 use oxia_proto::io::oxia::proto::v1::{KeySorting, ShardAssignments};
 use oxia_proto::replication::KeySortingType;
@@ -38,6 +38,8 @@ use roble::sim::SimFs;
 use tokio::sync::{Barrier, oneshot};
 
 use super::*;
+use crate::error::DataServerError;
+use crate::server::StandaloneShards;
 use crate::service::tests::fixtures::leading;
 use crate::slot::SlotStatus;
 
@@ -118,15 +120,12 @@ fn on_data_slots(
     .unwrap();
 }
 
-/// The answer of the ctl slot to a message that a data slot sends.
+/// The answer of the ctl slot, which runs, to a message that a data slot sends.
 async fn ask<T>(
     slot_ctx: &SlotContext<TestData>,
     message: impl FnOnce(oneshot::Sender<T>) -> ToCtl,
 ) -> T {
-    let (reply, answer) = oneshot::channel();
-    let ctl = slot_ctx.bridge().mailbox(SlotId::new(0));
-    ctl.mail(message(reply)).await.unwrap();
-    answer.await.unwrap()
+    TestData::ask_ctl(slot_ctx, message).await.unwrap()
 }
 
 /// Opens `shard`, as a call of the server's instance does.
@@ -267,8 +266,8 @@ fn test_ctl_slot_bind() {
                 let refused = bind("").await.unwrap_err();
                 assert!(matches!(refused, CtlError::EmptyInstanceId));
                 assert_eq!(open(slot_ctx, 1).await, None);
-                assert!(bind(INSTANCE).await.unwrap());
-                assert!(!bind(INSTANCE).await.unwrap());
+                assert_eq!(bind(INSTANCE).await.unwrap(), Binding::Bound);
+                assert_eq!(bind(INSTANCE).await.unwrap(), Binding::AlreadyBound);
                 let refused = bind("cluster-b").await.unwrap_err();
                 assert!(matches!(refused, CtlError::OtherInstanceId { .. }));
             }
@@ -386,7 +385,7 @@ fn shards(count: u32) -> StandaloneShards {
     }
 }
 
-async fn lead(slot_ctx: &SlotContext<TestData>, count: u32) -> Result<(), CtlError> {
+async fn lead(slot_ctx: &SlotContext<TestData>, count: u32) -> Result<(), DataServerError> {
     let shards = shards(count);
     ask(slot_ctx, |reply| ToCtl::Lead { shards, reply }).await
 }
@@ -464,7 +463,7 @@ fn test_ctl_slot_lead_standalone_leads_one_shard_at_least() {
             let message = ToCtl::Lead { shards, reply };
             ctl.mailbox().mail(message).await.unwrap();
             let error = led.await.unwrap().unwrap_err();
-            assert_eq!(error.to_string(), "a data slot stopped");
+            assert!(matches!(error, DataServerError::Stopped), "{error}");
         },
     );
 }

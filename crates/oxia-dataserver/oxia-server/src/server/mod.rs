@@ -21,9 +21,7 @@
 
 mod server;
 
-pub use oxia_ctl::StandaloneShards;
-
-pub use self::server::{Server, ServerConfig};
+pub use self::server::{Server, ServerConfig, StandaloneShards};
 use crate::error::DataServerError;
 
 #[cfg(test)]

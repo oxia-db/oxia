@@ -22,15 +22,14 @@ use std::rc::Rc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use crate::slot::{CtlSlot, Data};
+use crate::slot::{CtlSlot, Data, ToCtl};
 use grpc_compio::server::{Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
 use grpc_compio::transport;
 use oxia_config::MetricOptions;
-use oxia_ctl::error::CtlError;
 use oxia_ctl::manifest::Manifest;
-use oxia_ctl::{StandaloneShards, ToCtl};
 use oxia_logging::reconfigure_logger;
 use oxia_metrics::PrometheusMetrics;
+use oxia_proto::replication::KeySortingType;
 use oxia_rt::{JoinHandle, Runtime};
 use oxia_shard::rpc::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_tls::TlsError;
@@ -55,6 +54,17 @@ pub struct ServerConfig<F: Fs = FileFs, R = ReplicationRpcProvider> {
     standalone: Option<StandaloneShards>,
 }
 
+/// The shards of a standalone server, which leads them from the start.
+#[derive(Debug, Clone, Copy)]
+pub struct StandaloneShards {
+    /// How many shards, from shard 0: 0 is taken as 1, as Go does.
+    pub count: u32,
+    /// How their keys sort. The shards created before keep their own.
+    pub key_sorting: KeySortingType,
+    /// Whether they keep the notifications of their changes for the clients.
+    pub notifications_enabled: bool,
+}
+
 /// Makes the [`NewRpc`] of a server from its options, whose TLS it may refuse.
 type RpcOfOptions<R> = Box<dyn FnOnce(&Options) -> Result<NewRpc<R>, TlsError> + Send>;
 
@@ -71,7 +81,7 @@ impl ServerConfig {
     /// leads them.
     ///
     /// They lead before it serves: once a client connects, the server is ready. A shard that
-    /// can't be opened or refuses to lead fails the start with [`CtlError::Lead`], such as
+    /// can't be opened or refuses to lead fails the start with [`DataServerError::Lead`], such as
     /// one whose log is corrupted, one that has enabled a feature that this binary doesn't
     /// support, or one at the last term.
     ///
@@ -396,13 +406,13 @@ async fn wait_started<F: Fs + 'static, R: ReplicationRpc + 'static>(
 async fn lead_standalone<F: Fs + 'static, R: ReplicationRpc + 'static>(
     ctl: &SlotHandle<CtlSlot<F, R>>,
     shards: StandaloneShards,
-) -> Result<(), CtlError> {
+) -> Result<(), DataServerError> {
     let (reply, led) = oneshot::channel();
     // Fails, as the answer then does, if the ctl slot has stopped
     let _ = ctl.mailbox().mail(ToCtl::Lead { shards, reply }).await;
     match led.await {
         // Of a slot that stopped, the wait for the slots says why
-        Ok(Err(CtlError::SlotStopped)) | Err(_) => Ok(()),
+        Ok(Err(DataServerError::Stopped)) | Err(_) => Ok(()),
         Ok(led) => led,
     }
 }

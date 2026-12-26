@@ -19,7 +19,6 @@ use std::path::Path;
 use buffa::{EnumValue, Message, MessageView};
 use oxia_auth::METADATA_AUTHORIZATION_KEY;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_ctl::error::CtlError;
 use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use oxia_db::tests::{put, puts};
 use oxia_db::{Db, NoOpCallback, TermOptions};
@@ -118,7 +117,7 @@ fn test_standalone_start_fails_when_a_shard_does_not_lead() {
         let mut options = options(2, &dir);
         let started = Server::bootstrap(ServerConfig::standalone(options.clone(), SHARDS)).await;
         let error = started.unwrap_err();
-        let DataServerError::Ctl(CtlError::Lead { shard, source }) = error else {
+        let DataServerError::Lead { shard, source } = error else {
             panic!("{error}")
         };
         assert_eq!(shard, 1);
@@ -443,7 +442,7 @@ async fn write(client: &Client, shard: i64, written: Vec<PutRequest>) -> WriteRe
 /// The status of the shard that fails the start of a server with `options`.
 async fn lead_error(options: Options) -> oxia_error::Status {
     let error = Server::bootstrap(ServerConfig::standalone(options, ONE_SHARD)).await;
-    let DataServerError::Ctl(CtlError::Lead { shard, source }) = error.unwrap_err() else {
+    let DataServerError::Lead { shard, source } = error.unwrap_err() else {
         panic!("not a shard");
     };
     assert_eq!(shard, 0);

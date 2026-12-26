@@ -18,4 +18,4 @@
 mod ctl;
 mod route_table;
 
-pub use self::ctl::Ctl;
+pub use self::ctl::{Ctl, Found};

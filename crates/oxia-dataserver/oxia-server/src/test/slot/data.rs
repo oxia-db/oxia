@@ -24,7 +24,7 @@ use grpc_compio::BoxError;
 use grpc_compio::server::{Routes, Server, Slot as SingleSlot, SlotBridge, Slots};
 use oxia_async::watch;
 use oxia_db::tests::poll_now;
-use oxia_error::{Code, ProtocolError};
+use oxia_error::Code;
 use oxia_proto::replication::KeySortingType;
 use oxia_rt::Runtime;
 use roble::FileFs;
@@ -32,7 +32,10 @@ use roble::sim::SimFs;
 use tokio::sync::{Mutex, Semaphore, mpsc};
 
 use super::*;
+use crate::error::DataServerError;
+use crate::server::StandaloneShards;
 use crate::service::tests::fixtures::leading;
+use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{ReplicateStreamProvider, ReplicationRpcProvider};
 use oxia_shard::tests::{Env, NAMESPACE, simulate};
 
@@ -144,12 +147,16 @@ fn on_data_slot(check: impl AsyncFn(&SlotContext<Slot>, &Script) + Send + Sync +
 }
 
 /// Has the slot lead `shards`, as the ctl slot of a standalone server asks.
-async fn lead(slot_ctx: &SlotContext<Slot>, shards: Vec<i64>) -> Result<(), CtlError> {
+async fn lead(slot_ctx: &SlotContext<Slot>, shards: Vec<i64>) -> Result<(), DataServerError> {
     let (reply, led) = oneshot::channel();
-    let message = ToData::Lead {
-        shards,
+    let standalone = StandaloneShards {
+        count: 1,
         key_sorting: KeySortingType::HIERARCHICAL,
         notifications_enabled: true,
+    };
+    let message = ToData::Lead {
+        shards,
+        standalone,
         reply,
     };
     slot_ctx.local().on_message(slot_ctx, message).await;
@@ -322,35 +329,6 @@ fn test_data_slot_takes_the_assignments() {
     });
 }
 
-/// Each shard leads in a new term, until one fails: here at the last term.
-#[test]
-fn test_data_slot_leads_the_shards_of_a_standalone_server() {
-    on_data_slot(async |slot_ctx, _| {
-        let director = slot_ctx.local().director();
-        let shard = |id| director.get(id).unwrap();
-        let term_of = async |id| shard(id).get_status().await.unwrap().term;
-        lead(slot_ctx, vec![1, 2]).await.unwrap();
-        let term = term_of(1).await;
-        assert_eq!(term_of(2).await, term);
-        lead(slot_ctx, vec![1]).await.unwrap();
-        assert_eq!(term_of(1).await, term + 1);
-
-        let second = shard(2);
-        second.new_term(NAMESPACE, i64::MAX, None).await.unwrap();
-        let error = lead(slot_ctx, vec![1, 2, 3]).await.unwrap_err();
-        let CtlError::Lead { shard, source } = &error else {
-            panic!("{error}")
-        };
-        assert_eq!(*shard, 2);
-        let protocol = ProtocolError::from_status(source);
-        assert_eq!(protocol, Some(ProtocolError::InvalidTerm));
-        let message = error.to_string();
-        assert!(message.starts_with("failed to lead shard 2: "), "{message}");
-        assert_eq!(term_of(1).await, term + 2);
-        assert!(director.get(3).is_err());
-    });
-}
-
 /// A slot that shuts down makes no shard, closes those that it has, and ends what would keep
 /// the ports from closing, with its connections, here one to a follower that doesn't answer. To
 /// stop it then does nothing.
@@ -378,10 +356,10 @@ fn test_data_slot_shuts_down() {
         // The answer of the ctl slot doesn't have it serve again
         assert_eq!(state.status(), SlotStatus::Closing);
         let error = lead(slot_ctx, vec![1]).await.unwrap_err();
-        assert!(
-            matches!(&error, CtlError::Lead { source, .. } if source.code() == Code::Unavailable),
-            "{error}"
-        );
+        let DataServerError::Lead { source, .. } = &error else {
+            panic!("{error}")
+        };
+        assert_eq!(source.code(), Code::Unavailable);
         state.stop(slot_ctx).await;
     });
 }
@@ -393,7 +371,7 @@ fn test_slot_factory_takes_the_interval_of_the_checksums() {
         let mut options = Options::default();
         options.scheduler.checksum.interval = oxia_config::Duration::from_secs(seconds);
         let new_rpc = |_: &Runtime, _| ReplicationRpcProvider::new(None, String::new);
-        let factory = SlotFactory::new(options, FileFs, Box::new(new_rpc));
+        let factory = SlotFactory::new(options, FileFs, Box::new(new_rpc), watch().1);
         let rpc = ReplicationRpcProvider::new(None, String::new);
         let config = factory.director_config(&Runtime::compio(), rpc);
         assert_eq!(config.checksum_interval, expected);

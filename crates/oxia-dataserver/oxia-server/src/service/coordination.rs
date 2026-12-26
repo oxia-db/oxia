@@ -28,10 +28,9 @@ use std::task::Poll;
 use buffa::{EnumValue, Message, MessageView};
 use bytes::Bytes;
 use grpc_compio::codec::Streaming;
-use grpc_compio::routing::SlotId;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
-use oxia_ctl::ToCtl;
+use oxia_ctl::Binding;
 use oxia_ctl::error::CtlError;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::__buffa::view::Int32HashRangeView;
@@ -53,10 +52,9 @@ use oxia_shard::term::{
 };
 use oxia_shard::{Director, ShardDirector, feature};
 use roble::Fs;
-use tokio::sync::oneshot;
 
 use crate::error::decode_error;
-use crate::slot::{Data, DataSlot};
+use crate::slot::{Data, DataSlot, ToCtl};
 use crate::stream::{change, run_to_end, run_to_end_with};
 
 /// The service of the coordinator on a data slot.
@@ -84,19 +82,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> CoordinationService<F, R> {
         let slot = self.slot_ctx.local();
         change(slot.runtime(), slot.director(), request, handler).await
     }
-
-    /// Asks the ctl slot for a change of the server.
-    async fn ask_ctl<T>(
-        &self,
-        change: impl FnOnce(oneshot::Sender<Result<T, CtlError>>) -> ToCtl,
-    ) -> Result<T, CtlError> {
-        let (reply, answer) = oneshot::channel();
-        let ctl = self.slot_ctx.bridge().mailbox(SlotId::new(0));
-        // Fails, as the answer then does, if the ctl slot has stopped
-        let _ = ctl.mail(change(reply)).await;
-        let answered = answer.await;
-        answered.unwrap_or(Err(CtlError::Closing))
-    }
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for CoordinationService<F, R> {
@@ -112,10 +97,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for Coordina
         tracing::info!(instance_id = %instance_id.escape_ascii(), "Received Handshake request");
         let instance_id = String::from_utf8(instance_id)
             .map_err(|_| Status::invalid_argument("instance id must be UTF-8"))?;
-        let bound = self.ask_ctl(|reply| ToCtl::Bind { instance_id, reply });
-        let status = match bound.await {
-            Ok(true) => HandshakeStatus::HANDSHAKE_STATUS_BOUND,
-            Ok(false) => HandshakeStatus::HANDSHAKE_STATUS_ALREADY_BOUND,
+        let bind = |reply| ToCtl::Bind { instance_id, reply };
+        let bound = DataSlot::ask_ctl(&self.slot_ctx, bind).await;
+        let status = match bound.flatten() {
+            Ok(Binding::Bound) => HandshakeStatus::HANDSHAKE_STATUS_BOUND,
+            Ok(Binding::AlreadyBound) => HandshakeStatus::HANDSHAKE_STATUS_ALREADY_BOUND,
             Err(CtlError::OtherInstanceId { .. }) => HandshakeStatus::HANDSHAKE_STATUS_MISMATCH,
             Err(error @ (CtlError::Closing | CtlError::EmptyInstanceId)) => {
                 return Err(error.into());
@@ -163,8 +149,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for Coordina
             while let Some(message) = requests.message().await? {
                 let assignments = ShardAssignments::decode_from_slice(&message);
                 let assignments = Box::new(assignments.map_err(decode_error)?);
-                let assigned = self.ask_ctl(|reply| ToCtl::Assign { assignments, reply });
-                assigned.await?;
+                let assign = |reply| ToCtl::Assign { assignments, reply };
+                DataSlot::ask_ctl(&self.slot_ctx, assign).await??;
             }
             Ok(())
         });

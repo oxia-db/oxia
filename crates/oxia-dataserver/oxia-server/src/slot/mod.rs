@@ -12,18 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The slots of the server, threads of grpc-compio's with a runtime of their own, which share
-//! nothing: the data slots, which run the shards and serve the ports ([`DataSlot`]), and the
-//! ctl slot, which places the shards and changes the whole server ([`CtlSlot`]). A bridge of
-//! grpc-compio passes their messages ([`oxia_ctl`]).
+//! The slots of the server, threads of grpc-compio's with a runtime of their own: the data
+//! slots, which run the shards and serve the ports ([`DataSlot`]), and the
+//! ctl slot, which places the shards and changes the whole server ([`CtlSlot`]). They share
+//! nothing but the assignments, which the ctl slot gives and each data slot watches: a bridge of
+//! grpc-compio passes their messages ([`ToCtl`], [`ToData`]).
 
 mod ctl;
 mod data;
+mod messages;
+mod standalone;
 
 pub(crate) use self::ctl::CtlSlot;
 #[cfg(test)]
 pub(crate) use self::data::SlotStatus;
 pub(crate) use self::data::{DataSlot, NewRpc, SlotFactory};
+pub(crate) use self::messages::{ToCtl, ToData};
 
 /// The data slot at the other side of the bridge of a [`CtlSlot`].
 pub(crate) type Data<F, R> = DataSlot<F, R, CtlSlot<F, R>>;

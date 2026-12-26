@@ -109,12 +109,14 @@ fn test_manifest_set_instance_id() {
     simulate(async |fs| {
         let manifest = open(&fs).await;
         let ops = fs.ops();
-        assert!(manifest.set_instance_id("instance-1").await.unwrap());
+        let bound = manifest.set_instance_id("instance-1").await.unwrap();
+        assert_eq!(bound, Binding::Bound);
         assert_eq!(fs.ops() - ops, SYNC_DIR);
         assert_eq!(manifest.instance_id(), Some("instance-1"));
 
         // Setting the same id again is a no-op
-        assert!(!manifest.set_instance_id("instance-1").await.unwrap());
+        let again = manifest.set_instance_id("instance-1").await.unwrap();
+        assert_eq!(again, Binding::AlreadyBound);
         assert_eq!(fs.ops() - ops, SYNC_DIR);
 
         // The id survives a restart
@@ -166,7 +168,8 @@ fn test_manifest_set_instance_id_write_error() {
             );
             assert_eq!(manifest.instance_id(), None, "{op}");
 
-            assert!(manifest.set_instance_id("instance-1").await.unwrap());
+            let bound = manifest.set_instance_id("instance-1").await.unwrap();
+            assert_eq!(bound, Binding::Bound);
             assert_eq!(files(&fs).await, [(FILE_NAME.into(), BOUND.to_vec())]);
         });
     }
@@ -355,7 +358,7 @@ fn test_manifest_crash_at_each_operation() {
             fs.stop_failing();
             fs.crash();
             let (durable, instance_id): (&[u8], _) = if op == SYNC_DIR {
-                assert!(bound.unwrap());
+                assert_eq!(bound.unwrap(), Binding::Bound);
                 (BOUND, Some("instance-1"))
             } else {
                 assert!(bound.is_err(), "{op}");
@@ -384,7 +387,7 @@ async fn open(fs: &SimFs) -> Manifest<SimFs> {
 
 /// Binds a new manifest to "instance-1" with the operation `op` of the write
 /// failing, and returns what the bind returned, and the manifest.
-async fn bind_failing_at(fs: &SimFs, op: u64) -> (Result<bool, CtlError>, Manifest<SimFs>) {
+async fn bind_failing_at(fs: &SimFs, op: u64) -> (Result<Binding, CtlError>, Manifest<SimFs>) {
     let manifest = open(fs).await;
     fs.fail_at(op);
     let bound = manifest.set_instance_id("instance-1").await;

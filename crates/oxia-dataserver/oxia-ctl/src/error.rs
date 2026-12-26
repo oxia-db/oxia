@@ -60,17 +60,6 @@ pub enum CtlError {
         /// The id it is bound to.
         bound: String,
     },
-    /// A data slot of a standalone server failed to lead one of its shards.
-    #[error("failed to lead shard {shard}: {source}")]
-    Lead {
-        /// The shard.
-        shard: i64,
-        /// Why: the status that the error of the shard is to the clients.
-        source: Status,
-    },
-    /// A data slot stopped before it led its shards.
-    #[error("a data slot stopped")]
-    SlotStopped,
 }
 
 impl From<CtlError> for Status {

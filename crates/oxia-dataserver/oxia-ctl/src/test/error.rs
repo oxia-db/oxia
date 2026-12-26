@@ -87,7 +87,11 @@ fn test_error_status() {
     assert_eq!(status.code(), Code::InvalidArgument);
     assert_eq!(status.message(), "instance id must not be empty");
 
-    let status = Status::from(CtlError::SlotStopped);
+    let status = Status::from(CtlError::OtherInstanceId {
+        id: "instance-2".to_owned(),
+        bound: "instance-1".to_owned(),
+    });
     assert_eq!(status.code(), Code::Unknown);
-    assert_eq!(status.message(), "a data slot stopped");
+    let message = r#"failed precondition: instance id "instance-2", bound to "instance-1""#;
+    assert_eq!(status.message(), message);
 }

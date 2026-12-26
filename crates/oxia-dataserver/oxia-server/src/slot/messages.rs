@@ -14,27 +14,28 @@
 
 //! What the ctl slot and the data slots tell each other.
 
-use grpc_compio::routing::SlotId;
+use oxia_ctl::error::CtlError;
+use oxia_ctl::{Binding, Found};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
-use oxia_proto::replication::KeySortingType;
 use tokio::sync::oneshot;
 
-use crate::error::CtlError;
+use crate::error::DataServerError;
+use crate::server::StandaloneShards;
 
 /// What the ctl slot is told, by a data slot or for a call that the slot serves. The mailbox of
 /// the ctl slot gives the changes of the server one order: two coordinators may call at once, as
 /// one takes over from the other.
 #[derive(Debug)]
-pub enum ToCtl {
+pub(crate) enum ToCtl {
     /// Where is `shard`?
     Find {
         /// The shard of a call.
         shard: i64,
         /// Whether the call opens the shard: if no slot has it, the ctl
-        /// slot assigns it one.
+        /// slot places it on one.
         may_open: bool,
         /// The instance that a call of the internal port names, which must be
-        /// the server's for the shard to be assigned.
+        /// the server's for the shard to be placed.
         instance_id: Option<String>,
         /// Gets the answer.
         reply: oneshot::Sender<Found>,
@@ -49,7 +50,7 @@ pub enum ToCtl {
     Assign {
         /// A new version, whole.
         assignments: Box<ShardAssignments>,
-        /// Told once they are the latest that every data slot sees.
+        /// Told once they are the latest, for every data slot.
         reply: oneshot::Sender<Result<(), CtlError>>,
     },
     /// Have the data slots lead `shards`. Only in a standalone server, until
@@ -58,42 +59,21 @@ pub enum ToCtl {
         /// All the shards of the server.
         shards: StandaloneShards,
         /// Told once they lead, and the data slots have their assignments.
-        reply: oneshot::Sender<Result<(), CtlError>>,
+        reply: oneshot::Sender<Result<(), DataServerError>>,
     },
     /// Bind the server to `instance_id`, from `Handshake`. Never in a
     /// standalone server, which has no `MANIFEST`.
     Bind {
         /// The instance.
         instance_id: String,
-        /// Gets whether the handshake bound the server, as
-        /// [`Manifest::set_instance_id`](crate::manifest::Manifest::set_instance_id) says.
-        reply: oneshot::Sender<Result<bool, CtlError>>,
+        /// Gets whether the handshake bound the server.
+        reply: oneshot::Sender<Result<Binding, CtlError>>,
     },
-}
-
-/// Where a shard is, and the instance that the server is bound to, which the
-/// data slot keeps.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Found {
-    /// On `slot`.
-    Slot {
-        /// The slot of the shard.
-        slot: SlotId,
-        /// None in a standalone server.
-        instance_id: Option<String>,
-    },
-    /// On no slot.
-    None {
-        /// None in a standalone server.
-        instance_id: Option<String>,
-    },
-    /// Unknown: no handshake has bound the server yet.
-    NotInitialized,
 }
 
 /// What a data slot is told by the ctl slot.
 #[derive(Debug)]
-pub enum ToData {
+pub(crate) enum ToData {
     /// `shard` was deleted, and so left its slot: it may come back on another
     /// one. It goes to every data slot, before the shard has a slot again.
     Left {
@@ -103,24 +83,11 @@ pub enum ToData {
     /// Lead `shards`. Only in a standalone server, until its coordinator is
     /// embedded in it.
     Lead {
-        /// The shards, which the ctl slot assigned to the slot.
+        /// The shards that the ctl slot placed on the slot.
         shards: Vec<i64>,
-        /// How their keys sort.
-        key_sorting: KeySortingType,
-        /// Whether they keep the notifications of their changes.
-        notifications_enabled: bool,
+        /// All the shards of the server, with what these start with.
+        standalone: StandaloneShards,
         /// Gets the first failure, or that all of them lead.
-        reply: oneshot::Sender<Result<(), CtlError>>,
+        reply: oneshot::Sender<Result<(), DataServerError>>,
     },
-}
-
-/// The shards of a standalone server, which leads them from the start.
-#[derive(Debug, Clone, Copy)]
-pub struct StandaloneShards {
-    /// How many shards, from shard 0: 0 is taken as 1, as Go does.
-    pub count: u32,
-    /// How their keys sort. The shards created before keep their own.
-    pub key_sorting: KeySortingType,
-    /// Whether they keep the notifications of their changes for the clients.
-    pub notifications_enabled: bool,
 }

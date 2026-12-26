@@ -15,21 +15,76 @@
 //! What changes the whole data server, whose calls the coordinator makes: the
 //! [`MANIFEST`](manifest) that a `Handshake` binds to an instance, the
 //! [`Assignments`] that every data slot watches, and the table of the shards, which says
-//! which data slot has each. [`Ctl`] owns them, and makes one change at a time.
+//! which data slot has each. A server has one [`ServerCtl`] of them, a [`Ctl`].
 //!
 //! It knows nothing of the shards, of the slots' threads and of gRPC. The server
-//! (`oxia-server`) runs it on a slot of its own, and passes the messages between it and
-//! the data slots: [`ToCtl`] and [`ToData`].
+//! (`oxia-server`) runs it on a slot of its own, which tells the data slots what they need to
+//! hear of a change.
 
 mod assignments;
 mod ctl;
 pub mod error;
 pub mod manifest;
-mod messages;
+
+use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 
 pub use self::assignments::{Assignments, generate_assignments};
-pub use self::ctl::Ctl;
-pub use self::messages::{Found, StandaloneShards, ToCtl, ToData};
+pub use self::ctl::{Ctl, Found};
+use self::error::CtlError;
+pub use self::manifest::Binding;
+
+/// What changes a whole data server: the instance that it is bound to, the assignments, and the
+/// data slot of each shard.
+///
+/// Its owner makes one change at a time: two coordinators may call at once, as one takes over
+/// from the other.
+pub trait ServerCtl {
+    /// Binds the server to the instance `instance_id`, for good: once this returns, the
+    /// `MANIFEST` has it.
+    ///
+    /// # Errors
+    ///
+    /// The server stays as it was:
+    /// - [`CtlError::Closing`]: it closes.
+    /// - [`CtlError::EmptyInstanceId`]: the id is empty.
+    /// - [`CtlError::OtherInstanceId`]: it is bound to another instance.
+    /// - [`CtlError::WriteManifest`]: the `MANIFEST` can't be written.
+    ///
+    /// # Panics
+    ///
+    /// On a standalone server, which no coordinator calls.
+    #[allow(
+        async_fn_in_trait,
+        reason = "the ctl runs on the thread of its slot: its futures are not sent"
+    )]
+    async fn bind(&self, instance_id: &str) -> Result<Binding, CtlError>;
+
+    /// Gives the data slots, which watch them, a new version of the `assignments`, with what the
+    /// calls look up in it.
+    ///
+    /// # Errors
+    ///
+    /// [`CtlError::Closing`]: the server closes, and the data slots keep the version before.
+    fn assign(&self, assignments: ShardAssignments) -> Result<(), CtlError>;
+
+    /// Where `shard` is.
+    fn find_shard(&self, shard: i64) -> Found;
+
+    /// Where `shard` is, for a call that opens it: a shard that no data slot has goes to the one
+    /// with the fewest shards, the first one of them, and stays there until it is
+    /// [removed](Self::remove_shard).
+    ///
+    /// Only a call of the server's own instance places a shard, which `instance_id` names, or
+    /// None on a standalone server, and only until the server closes. For another, this is
+    /// [`find_shard`](Self::find_shard).
+    fn place_shard(&self, shard: i64, instance_id: Option<&str>) -> Found;
+
+    /// Forgets the data slot of `shard`, which was deleted there.
+    fn remove_shard(&self, shard: i64);
+
+    /// Changes nothing from now on: the server closes.
+    fn close(&self);
+}
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();
