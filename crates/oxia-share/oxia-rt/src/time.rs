@@ -12,9 +12,31 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::future::poll_fn;
 use std::ops::{Add, Sub};
+use std::pin::pin;
 use std::sync::LazyLock;
+use std::task::Poll;
 use std::time::Duration;
+
+use compio::time::sleep_until;
+
+use crate::error::Elapsed;
+
+/// Runs `future` for at most `duration` from now. If it hasn't finished by then,
+/// it is dropped, and the result is [`Elapsed`].
+///
+/// One that finishes at the deadline wins. compio's `timeout` polls the two in a
+/// random order, which a simulation doesn't replay.
+pub async fn timeout<F: Future>(duration: Duration, future: F) -> Result<F::Output, Elapsed> {
+    let mut future = pin!(future);
+    let mut deadline = pin!(sleep_until(std::time::Instant::now() + duration));
+    poll_fn(|cx| match future.as_mut().poll(cx) {
+        Poll::Ready(output) => Poll::Ready(Ok(output)),
+        Poll::Pending => deadline.as_mut().poll(cx).map(|()| Err(Elapsed)),
+    })
+    .await
+}
 
 /// A point in time, as a [`Runtime`](crate::Runtime) counts it: in production, from
 /// when the process first read the clock; in a simulation, from the start of the
