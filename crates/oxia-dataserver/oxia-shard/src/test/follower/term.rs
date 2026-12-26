@@ -628,6 +628,31 @@ fn test_follower_refuses_the_calls_of_another_term() {
     });
 }
 
+/// A member that has an entry of the leader of its term follows it: the leader doesn't truncate its
+/// log any more. Not in the Go tests.
+#[test]
+fn test_follower_refuses_a_truncate_once_it_has_an_entry_of_the_leader() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let stream = env.append_entries(&fc, 1);
+        stream
+            .add_request(add_request(1, 0, &[("a", "0")], INVALID_OFFSET))
+            .await;
+        assert_eq!(stream.get_response().await, 0);
+        stream.end().await.unwrap();
+
+        let err = truncate(&fc, 1, INVALID_OFFSET).await.unwrap_err();
+        let role = Role::Follower;
+        assert!(
+            matches!(err, ShardError::InvalidStatus { role: r } if r == role),
+            "{err}"
+        );
+        assert_eq!(fc.log().await.last_offset(), 0);
+        fc.close().await.unwrap();
+    });
+}
+
 /// A stream alone makes no follower: the leader still truncates the log of a member whose
 /// stream ended before its first entry. Not in the Go tests.
 #[test]

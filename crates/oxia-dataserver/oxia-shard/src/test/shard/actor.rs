@@ -26,7 +26,7 @@ use oxia_rt::{JoinHandle, Runtime};
 
 use super::*;
 use crate::leader::tests::{
-    Env, Lc, NAMESPACE, add_follower, add_observer, become_leader, become_leader_request,
+    Env, Lc, NAMESPACE, SHARD, add_follower, add_observer, become_leader, become_leader_request,
     become_leader_with, freeze, new_term, read_all, simulate, write,
 };
 use crate::rpc::LocalClient;
@@ -418,6 +418,94 @@ fn a_client_that_comes_right_after_the_answer_finds_the_next_role() {
         );
         lc.close().await.unwrap();
     });
+}
+
+/// A shard that no call opened refuses the calls that only its leader takes, and doesn't open for
+/// them.
+#[test]
+fn a_shard_that_no_call_opened_does_not_open_for_a_call_to_its_leader() {
+    simulate(async |env| {
+        let lc = env.shard();
+        for refused in [
+            add_follower(&lc, 1, "f1", (0, 0), None).await,
+            lc.remove_observer(1, "f1", 2).await,
+            freeze(&lc, 1, true).await.map(drop),
+        ] {
+            let err = refused.unwrap_err();
+            let role = Role::NotMember;
+            assert!(
+                matches!(err, ShardError::NotLeader { role: r } if r == role),
+                "{err}"
+            );
+        }
+        let err = lc.commit_offset().await.unwrap_err();
+        assert!(matches!(err, ShardError::NotMember), "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
+/// Each call that opens a shard hears why its files don't open, and the next one tries again.
+#[test]
+fn a_call_hears_why_the_files_of_the_shard_do_not_open() {
+    simulate(async |env| {
+        let (lc, namespace) = (env.shard(), "../escaped");
+        let stream = || LocalClient::open(1);
+        let (_first, requests, replies) = stream();
+        let replicated = lc.append_entries(namespace, 1, None, requests, replies);
+        let replicated = replicated.await;
+        let (_second, requests, replies) = stream();
+        let installed = lc.install_snapshot(namespace, 1, None, requests, replies);
+        let installed = installed.await;
+        for refused in [
+            lc.open(namespace, None).await.map(drop),
+            lc.new_term(namespace, 1, None).await.map(drop),
+            lc.become_leader(namespace, become_leader_request(1, 1, &[]))
+                .await,
+            lc.truncate(namespace, 1, 0).await.map(drop),
+            replicated,
+            installed,
+            lc.delete(namespace, 1).await,
+        ] {
+            let err = refused.unwrap_err();
+            assert!(err.to_string().contains("invalid path"), "{err}");
+        }
+        new_term(&lc, 1).await.unwrap();
+        lc.close().await.unwrap();
+    });
+}
+
+/// A shard that closes while its files open waits for them, whether they open or not, and the call
+/// that opened it doesn't start.
+#[test]
+fn a_shard_closes_while_its_files_open() {
+    let mut refused = 0;
+    for (fails, turns) in [false, true]
+        .iter()
+        .flat_map(|&f| (0..8).map(move |t| (f, t)))
+    {
+        simulate(async |env| {
+            if fails {
+                // A file where the directory of the log goes
+                let shards = env.wal_dir.0.join(NAMESPACE);
+                std::fs::create_dir_all(&shards).unwrap();
+                std::fs::write(shards.join(format!("shard-{SHARD}")), b"").unwrap();
+            }
+            let lc = env.shard();
+            let opening = env.runtime.spawn({
+                let lc = Rc::clone(&lc);
+                async move { lc.open(NAMESPACE, None).await }
+            });
+            for _ in 0..turns {
+                yield_now().await;
+            }
+            lc.close().await.unwrap();
+            match opening.await {
+                Err(ShardError::Closed) => refused += 1,
+                opened => assert_eq!(opened.is_err(), fails, "{opened:?}"),
+            }
+        });
+    }
+    assert!(refused > 0);
 }
 
 /// A shard closes its files once its last handle goes, as no one is left to close it.

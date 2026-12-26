@@ -393,6 +393,19 @@ fn test_follower_split_hash_range_starts_with_the_stream() {
         assert_eq!(fc.role().await, Role::Follower);
         assert_split_test_keys(&fc, &[("a", "wal-a")]).await;
         stream.end().await.unwrap();
+
+        // A stream of another range takes its place, and the member still follows
+        let mut other = split_test_range();
+        other.as_mut().unwrap().hash_range.max = u32::MAX;
+        let stream = env.append_entries_of(&fc, 1, other);
+        let entry = add_request(1, 1, &[("d", "wal-d")], 1);
+        env.eventually(async || is_streaming(&fc).await).await;
+        assert_eq!(fc.role().await, Role::Follower);
+        stream.add_request(entry).await;
+        env.eventually(async || fc.applied_offset().await == 1)
+            .await;
+        assert_split_test_keys(&fc, &[("a", "wal-a"), ("d", "wal-d")]).await;
+        stream.end().await.unwrap();
         fc.close().await.unwrap();
     });
 }

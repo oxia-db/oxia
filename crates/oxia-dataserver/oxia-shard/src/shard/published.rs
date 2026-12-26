@@ -124,3 +124,7 @@ impl<F: Fs + 'static, R: 'static> Published<F, R> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../test/shard/published.rs"]
+mod tests;
