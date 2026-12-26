@@ -639,7 +639,7 @@ TestNewWithGrpcProviderRejectsSameWalAndDataDir = { ported = "oxia_server::serve
 TestNewReleasesWhatItStartedOnError = { ported = "oxia_server::server::tests::start::test_server_start_releases_what_it_started_on_error" }
 TestNewRejectsNilOptions = { not_applicable = "Go's New takes a pointer to its options, which can be nil, and refuses one that is. Server::bootstrap takes its configuration by value: the compiler checks that it is there." }
 TestNewWithOptionsWatchManifestError = { ported = "oxia_server::server::tests::start::test_server_start_fails_without_its_manifest" }
-TestServerReconfiguresLogLevel = { ported = "oxia_server::server::tests::config::test_server_watch_options_changes_the_level_of_the_logs" }
+TestServerReconfiguresLogLevel = { ported = "oxia_server::server::tests::config::test_server_watch_config_changes_the_level_of_the_logs" }
 TestNewReleasesWhatItStartedOnStartupError = { ported = "oxia_server::server::tests::start::test_server_start_releases_what_it_started_on_error" }
 TestNewServer = { ported = "oxia_server::server::tests::start::test_server_start_serves_the_metrics" }
 TestNewStandaloneAuthenticatesPublicRequests = { ported = "oxia_server::server::tests::standalone::test_new_standalone_authenticates_public_requests" }
@@ -1341,7 +1341,7 @@ TestPebbleBatchGetFailsWhenValueCannotBeRead = { not_applicable = "As TestPebble
 TestPebbleIteratorValueFailsWhenValueCannotBeRead = { not_applicable = "As TestPebbleScanFailsWhenValueCannotBeRead." }
 TestPebbleReverseIteratorValueFailsWhenValueCannotBeRead = { not_applicable = "As TestPebbleScanFailsWhenValueCannotBeRead." }
 TestPebblePrefixIteratorLookupFailsWhenValueCannotBeRead = { not_applicable = "As TestPebbleScanFailsWhenValueCannotBeRead." }
-TestPebbleBatchCommitFailsWhenPebbleRejectsTheBatch = { not_applicable = "Pebble refuses to sync a commit to a store without a log. The factory gives a store no log without use_wal, whatever sync_data says, which test_factory_options_wal checks, and the data server opens its stores without either." }
+TestPebbleBatchCommitFailsWhenPebbleRejectsTheBatch = { not_applicable = "Pebble refuses to sync a commit to a store without a log. The data server opens its stores without one, which test_factory_uses_default_options checks, and never asks to sync a commit: roble has no such option." }
 TestPebbleKeyPrefixIteratorSeeksOverOtherKeys = { ported = "oxia_db::kvstore::tests::iterators::test_kv_key_prefix_iterator_seeks_over_other_keys" }
 TestPebbleHierarchicalScanStop = { ported = "oxia_db::kvstore::tests::range_scan::test_kv_hierarchical_scan_stop" }
 TestPebbleBatchChecksum = { ported = "oxia_db::kvstore::tests::write_batch::test_kv_batch_checksum" }

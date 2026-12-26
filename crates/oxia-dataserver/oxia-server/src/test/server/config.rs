@@ -35,7 +35,7 @@ fn test_server_config_debug() {
 /// The level of the logs, which is the process's, follows the configuration while the
 /// server runs, and no longer once it has closed.
 #[test]
-fn test_server_watch_options_changes_the_level_of_the_logs() {
+fn test_server_watch_config_changes_the_level_of_the_logs() {
     let _ports = ports();
     let dir = DataDir::new("slots-config");
     let config = config(1, &dir);
