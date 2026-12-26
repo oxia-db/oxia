@@ -28,8 +28,9 @@ use compio_sim::fs::{DiskOp, OpFilter};
 use compio_sim::net::{self, Group};
 use oxia_integration::{
     Client, Cluster, Coordinator, DATABASE_DIR, History, WAL_DIR, check_history, costly_scenario,
-    counter, join, join_all, scenario, wait_caught_up,
+    counter, join, join_all, scenario, wait_caught_up, wait_until,
 };
+use oxia_proto::io::oxia::proto::v1::PutRequest;
 use oxia_proto::replication::ServingStatus;
 
 const CATCH_UP: Duration = Duration::from_secs(120);
@@ -161,6 +162,111 @@ fn test_followers_learn_the_commit_offset_with_the_next_entry_or_alone() {
                     ));
                 }
             }
+            if let Err(caught_up) = wait_caught_up(&cluster, &coordinator, CATCH_UP).await {
+                failures.extend(caught_up);
+            }
+            failures.extend(check_history(&client, &history, leader).await);
+            failures
+        },
+    );
+}
+
+/// The reads of the applies that the disks of the followers hold, and for how
+/// long: the election and the start of the new leader wait for several of them.
+const HELD_READS: u64 = 12;
+
+const HELD_READ: Duration = Duration::from_secs(1);
+
+const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Both followers hold the writes that the leader acknowledged, and know that
+/// they are committed, but their disks hold back the applies. The leader
+/// crashes, and one of them leads: it applies what it knows is committed before
+/// it serves. The clients that read at once see every write, and the session that
+/// one of these entries created is live, with its record.
+#[test]
+fn test_new_leader_applies_what_is_committed_before_it_serves() {
+    scenario(
+        "test_new_leader_applies_what_is_committed_before_it_serves",
+        |_| async move {
+            let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
+            let coordinator = Coordinator::new(&cluster);
+            let client = Client::new(&cluster);
+            let mut history = History::new();
+            cluster.start_all().await.expect("the servers start");
+            let leader = coordinator.elect_and_add_followers().await;
+            let large = vec![b'v'; MIB];
+            let keys = ["k0", "k1", "k2", "k3"];
+            for key in keys {
+                let written = client.write(leader, key, &large).await;
+                history.record(key, &large, &written);
+            }
+            // With nothing cached, an apply reads the record that it replaces from
+            // the disk
+            cluster
+                .restart_all()
+                .await
+                .expect("the servers start again");
+            let leader = coordinator.elect_and_add_followers().await;
+
+            let reads = OpFilter::any().under(DATABASE_DIR).kinds([DiskOp::Read]);
+            for follower in (0..cluster.len()).filter(|i| *i != leader) {
+                for n in 1..=HELD_READS {
+                    let disk = cluster.disk(follower);
+                    disk.pause_at(n, HELD_READ, reads.clone());
+                }
+            }
+            for key in keys {
+                let written = client.write(leader, key, b"v1").await;
+                history.record(key, b"v1", &written);
+            }
+            let session = client.create_session(leader, SESSION_TIMEOUT).await;
+            let session = session.expect("the leader creates a session");
+            let ephemeral = PutRequest {
+                key: "ephemeral".into(),
+                value: b"v".to_vec(),
+                session_id: Some(session),
+                ..PutRequest::default()
+            };
+            let written = client.write_record(leader, ephemeral).await;
+            written.expect("the leader writes the record of a session");
+            // The followers hear that the last entry is committed
+            oxia_rt::sleep(Duration::from_millis(200)).await;
+
+            let mut failures = Vec::new();
+            let head = match coordinator.check_status(leader).await {
+                Ok(status) => status.head_offset,
+                Err(status) => return vec![format!("leader {leader} answers {status}")],
+            };
+            for follower in (0..cluster.len()).filter(|i| *i != leader) {
+                match coordinator.check_status(follower).await {
+                    Ok(status) if status.head_offset == head && status.commit_offset < head => {}
+                    status => failures.push(format!(
+                        "follower {follower} holds up to, and applied up to, {:?}, not all up to \
+                         {head} and less",
+                        status.map(|status| (status.head_offset, status.commit_offset))
+                    )),
+                }
+            }
+            cluster.crash(leader);
+            let new_leader = coordinator.elect_with_retries().await;
+            if let Err(status) = client.keep_alive(new_leader, session).await {
+                failures.push(format!("the session isn't live: {status}"));
+            }
+            match client.get(new_leader, "ephemeral").await {
+                Ok(Some(value)) if value == b"v" => {}
+                read => failures.push(format!("the record of the session is {read:?}")),
+            }
+            failures.extend(check_history(&client, &history, new_leader).await);
+
+            let ended = async || matches!(client.get(new_leader, "ephemeral").await, Ok(None));
+            let ended = wait_until(2 * SESSION_TIMEOUT, "the end of the session", ended);
+            failures.extend(ended.await.err());
+            cluster
+                .start(leader)
+                .await
+                .expect("the crashed leader starts");
+            let leader = coordinator.elect_and_add_followers().await;
             if let Err(caught_up) = wait_caught_up(&cluster, &coordinator, CATCH_UP).await {
                 failures.extend(caught_up);
             }

@@ -271,6 +271,13 @@ the real compio. It appears in no test of theirs.
   (`wait_caught_up`, `check_history`), and compare the records of the members, each of
   which leads in turn (`check_members`). A nightly run also draws the shape of the cluster
   from the seed.
+
+  These scenarios hold the shard to what its design relies on:
+
+  | What happens | What must hold | In |
+  |---|---|---|
+  | A leader crashes, whose followers have committed entries left to apply | The next leader applies them before it serves: its clients miss no write and no session | `tests/races.rs` |
+
 - **Scenarios of one component**, through its public API, where only explored schedules
   find the bug: the log under crashes at each disk operation, the handshakes of the
   coordinator and of a leader with its followers, the expiry of sessions at their exact
