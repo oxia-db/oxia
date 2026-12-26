@@ -197,7 +197,7 @@ fn test_deferred_split_filter_get_fails_on_corrupted_record() {
             max_hash: u32::MAX,
             ..DeferredSplitFilter::default()
         };
-        db.set_deferred_split_filter(filter, 0).await.unwrap();
+        db.set_deferred_split_filter(filter, None, 0).await.unwrap();
         for comparison in [KeyComparisonType::EQUAL, KeyComparisonType::FLOOR] {
             let err = get(&db, &get_request("a", comparison)).await.unwrap_err();
             assert!(
@@ -294,7 +294,7 @@ fn test_deferred_split_filter_get_fails_when_read_fails() {
     let probe = keys[150].clone();
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
-        db.set_deferred_split_filter(filter_excluding("a"), 0)
+        db.set_deferred_split_filter(filter_excluding("a"), None, 0)
             .await
             .unwrap();
         for key in &keys {

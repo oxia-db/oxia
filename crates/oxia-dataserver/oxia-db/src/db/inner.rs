@@ -29,6 +29,7 @@ use crate::kvstore::Kv;
 use crate::notifications::Tracker;
 use crate::sequences::waiters::SequenceWaiters;
 use crate::split::deferred_filter::DeferredSplitFilter;
+use crate::split::notifications::InheritedNotifications;
 
 /// The statistics of a database.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -114,8 +115,13 @@ pub(crate) struct Inner<F: Fs> {
     pub(super) write_ops_total: Cell<u64>,
     /// The deferred filter of a split child that still holds records outside
     /// its hash range: its reads and its own writes skip them. The split sets
-    /// it. A read takes it before it reads the store, and keeps it.
+    /// it, and each of its steps replaces it. A read takes it before it reads
+    /// the store, and keeps it.
     pub(crate) deferred_split_filter: RefCell<Option<Rc<DeferredSplitFilter>>>,
+    /// The notification batches that a split child inherited, or none. The split
+    /// sets them, and the writes that close them replace them; the readers of the
+    /// notifications take a copy.
+    pub(crate) inherited_notifications: RefCell<InheritedNotifications>,
     pub(super) metrics: Metrics,
 }
 

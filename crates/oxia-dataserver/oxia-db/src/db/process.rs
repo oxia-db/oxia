@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The requests of the entries, each in a batch of its own.
+//! The requests of the entries, each in a batch of its own: the batch that the Go database commits
+//! for it, byte for byte.
 
 use std::rc::Rc;
 
@@ -26,12 +27,13 @@ use roble::Fs;
 
 use super::Db;
 use super::apply::{Applied, Rejection};
-use super::inner::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, LAST_VERSION_ID_KEY, LOG_TARGET};
+use super::inner::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, Inner, LAST_VERSION_ID_KEY, LOG_TARGET};
 use super::operations::Operations;
 use super::records::{feature_flag_key, put_number};
+use crate::kvstore::WriteBatch;
 use crate::notifications::NOTIFICATIONS_PREFIX;
 use crate::split::deferred_filter::DeferredSplitFilter;
-use crate::{DbError, feature};
+use crate::{DbError, feature, split};
 
 impl<F: Fs> Db<F> {
     /// Applies the write request of the log entry at `offset`, in a batch of its own, and writes
@@ -41,7 +43,8 @@ impl<F: Fs> Db<F> {
     /// On an error, nothing is committed. Either way, the response says nothing.
     ///
     /// The writes that a split child leads itself have a `split_filter` while it still holds
-    /// records of the other child: for them, those don't exist.
+    /// records of the other child: for them, those don't exist. The first one ends the
+    /// notifications that it inherited.
     pub(super) async fn process_write(
         &mut self,
         request: WriteRequestView<'_>,
@@ -50,6 +53,10 @@ impl<F: Fs> Db<F> {
         split_filter: Option<&DeferredSplitFilter>,
         response: &mut WriteResponse,
     ) -> Result<Applied, DbError> {
+        if split_filter.is_some() {
+            self.close_inherited_notifications(offset, timestamp)
+                .await?;
+        }
         // A clone, for the timer to last as long as the write, which borrows the whole database
         let inner = Rc::clone(&self.reader.inner);
         let metrics = &inner.metrics;
@@ -189,6 +196,9 @@ impl<F: Fs> Db<F> {
     /// batch of its own, and returns the checksum of the database as it was
     /// before, which the request records.
     ///
+    /// A step of the deferred filter of a split child drops the records that
+    /// the child doesn't keep, with their internal keys, and the last step ends the filter.
+    ///
     /// Fails on a request to enable a feature that this binary doesn't
     /// support: applying the entries after it with the feature off would
     /// silently diverge from the replicas that support it.
@@ -198,13 +208,16 @@ impl<F: Fs> Db<F> {
         offset: i64,
         timestamp: u64,
     ) -> Result<Checksum, DbError> {
+        let mut step = None;
         let features = match request.value {
             Some(control_request::Value::FeatureEnable(enable)) => enable.features,
             // The checksum that it records is the one returned
             Some(control_request::Value::RecordChecksum(_)) => RepeatedView::default(),
-            Some(control_request::Value::SplitFilter(_)) | None => {
-                return Err(DbError::UnsupportedControlRequest);
+            Some(control_request::Value::SplitFilter(split_filter)) => {
+                step = Some(split_filter);
+                RepeatedView::default()
             }
+            None => return Err(DbError::UnsupportedControlRequest),
         };
         let unsupported = feature::unsupported(features.iter().copied());
         if !unsupported.is_empty() {
@@ -222,6 +235,17 @@ impl<F: Fs> Db<F> {
             let value = i64::from(number);
             put_number(&mut batch, sizes, &scratch.key, value, timestamp)?;
         }
+        let mut split_filter = None;
+        let mut inherited = None;
+        if let Some(step) = &step {
+            split_filter = inner
+                .apply_split_filter(&mut batch, step, timestamp, scratch)
+                .await?;
+            if split_filter.is_none() {
+                inherited = inner
+                    .close_inherited_notifications_with_filter(&mut batch, offset, timestamp)?;
+            }
+        }
         batch.commit().await?;
         for feature in features
             .iter()
@@ -229,6 +253,54 @@ impl<F: Fs> Db<F> {
         {
             inner.enable_feature(feature);
         }
+        if step.is_some() {
+            inner
+                .deferred_split_filter
+                .replace(split_filter.map(Rc::new));
+        }
+        if let Some(inherited) = inherited {
+            inner.inherited_notifications.replace(inherited);
+        }
         Ok(self.checksum)
+    }
+
+    /// Ends the notifications that a split child inherited before the entry at `offset`, if they
+    /// haven't ended: the child delivers all those from there on.
+    async fn close_inherited_notifications(
+        &mut self,
+        offset: i64,
+        timestamp: u64,
+    ) -> Result<(), DbError> {
+        let inner = &*self.reader.inner;
+        if !split::notifications::is_open(&inner.inherited_notifications.borrow()) {
+            return Ok(());
+        }
+        let closed =
+            split::notifications::closed_at(&inner.inherited_notifications.borrow(), offset - 1);
+        let mut batch = inner.kv.write_batch();
+        split::notifications::put_inherited_notifications(&mut batch, &closed, timestamp)?;
+        batch.commit().await?;
+        inner.inherited_notifications.replace(closed);
+        Ok(())
+    }
+}
+
+impl<F: Fs> Inner<F> {
+    /// Writes to `batch`, which ends the deferred filter of a split child, that the notifications
+    /// that the child inherited end before the entry at `offset`, and returns them, or none if they
+    /// have ended already.
+    fn close_inherited_notifications_with_filter(
+        &self,
+        batch: &mut WriteBatch<'_, F>,
+        offset: i64,
+        timestamp: u64,
+    ) -> Result<Option<split::notifications::InheritedNotifications>, DbError> {
+        let inherited = self.inherited_notifications.borrow();
+        if !split::notifications::is_open(&inherited) {
+            return Ok(None);
+        }
+        let closed = split::notifications::closed_at(&inherited, offset - 1);
+        split::notifications::put_inherited_notifications(batch, &closed, timestamp)?;
+        Ok(Some(closed))
     }
 }

@@ -89,7 +89,7 @@ fn test_apply_log_entry_deferred_split_filter() {
                 parent_term: 1,
                 ..Default::default()
             };
-            db.set_deferred_split_filter(filter, 0).await.unwrap();
+            db.set_deferred_split_filter(filter, None, 0).await.unwrap();
             assert_eq!(status_of(&db, "d").await, Status::KEY_NOT_FOUND);
 
             let update = PutRequest {

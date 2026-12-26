@@ -14,6 +14,9 @@
 
 //! The batches that a read of the notifications returns.
 
+use super::notifications::parse_notification_batch;
+use crate::DbError;
+
 /// Notification batches, encoded, as they are stored, in the order of their
 /// offsets, as a read returns them. They are kept from one read to the next,
 /// with the room of their buffers (D39).
@@ -62,6 +65,15 @@ impl NotificationBatches {
         self.bytes.extend(bytes);
         self.batches.push((offset, self.bytes.len()));
         self.notifications += notifications;
+    }
+
+    /// Adds the batch at `offset`, encoded in `bytes`, counting its
+    /// notifications.
+    pub(crate) fn push_encoded(&mut self, offset: i64, bytes: &[u8]) -> Result<(), DbError> {
+        let (_, notifications) =
+            parse_notification_batch(bytes).map_err(DbError::CorruptedNotificationBatch)?;
+        self.push(offset, bytes.iter().copied(), notifications);
+        Ok(())
     }
 
     pub(super) fn clear(&mut self) {

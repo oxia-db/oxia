@@ -34,7 +34,7 @@ fn test_deferred_split_filter_child_write_keeps_internal_keys() {
         let mut db = stores.open(Encoder::Natural).await;
         let key = "__oxia/internal";
         put_raw(&db, key.as_bytes(), &entry_of("v")).await;
-        db.set_deferred_split_filter(filter_excluding(key), 0)
+        db.set_deferred_split_filter(filter_excluding(key), None, 0)
             .await
             .unwrap();
         let request = WriteRequest {
@@ -62,8 +62,9 @@ fn test_deferred_split_filter_recovery() {
             min_hash: 10,
             max_hash: 20,
             parent_term: 5,
+            cursor: Vec::new(),
         };
-        db.set_deferred_split_filter(filter.clone(), 0)
+        db.set_deferred_split_filter(filter.clone(), None, 0)
             .await
             .unwrap();
         assert_eq!(
@@ -185,9 +186,9 @@ fn test_deferred_split_filter_child_writes() {
     });
 }
 
-/// The internal keys of a record that the child doesn't keep go with it, as a write of the child
-/// finds it: its shadow key, and the entries of its indexes. Not in the Go tests, which fail the
-/// callback that deletes them.
+/// The internal keys of a record that the child doesn't keep go with it, whether a write of the
+/// child finds it, or a step goes over it: its shadow key, and the entries of its indexes. Not in
+/// the Go tests, which fail the callback that deletes them.
 #[test]
 fn the_internal_keys_of_a_dropped_record_go_with_it() {
     simulate(async move |stores| {
@@ -228,6 +229,8 @@ fn the_internal_keys_of_a_dropped_record_go_with_it() {
         assert_eq!(held(&right[0]).await, [false; 3]);
         assert_eq!(held(&right[2]).await, [true; 3]);
 
+        apply_split_filter_step(&mut db, 3, 100, 0).await;
+        assert_eq!(held(&right[2]).await, [false; 3]);
         assert_eq!(held(&left[0]).await, [true; 3]);
         drop(reader);
         db.close().await.unwrap();
@@ -268,7 +271,7 @@ fn test_db_set_deferred_split_filter_fails_when_write_fails() {
                 ..DeferredSplitFilter::default()
             };
             stores.fs.fail_at(n);
-            let result = db.set_deferred_split_filter(filter, 0).await;
+            let result = db.set_deferred_split_filter(filter, None, 0).await;
             stores.fs.stop_failing();
             if result.is_err() {
                 assert!(db.reader.inner.deferred_split_filter().is_none());

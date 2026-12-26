@@ -14,6 +14,7 @@
 
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
+use std::path::PathBuf;
 use std::task::Poll;
 
 use buffa::{Message, MessageView};
@@ -21,17 +22,22 @@ use oxia_checksum::Checksum;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 use oxia_proto::proto::StorageEntry;
+use oxia_proto::replication::LogEntry;
 use oxia_rt::Runtime;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
+use roble::roble_format::files::{FileType, parse_filename};
+use roble::roble_format::record::RecordReader;
 use roble::sim::SimFs;
 
 use super::*;
 use crate::Database;
+use crate::feature::SUPPORTED;
 use crate::kvstore::{IteratorConfig, Kv};
 use crate::tests::{
-    Stores, Write, assert_writes, index, index_key_of, keys, new_kv, poll_now, put, put_records,
-    puts, session_of, shadow_of, simulate, text, write,
+    GO_BATCH_FEATURES, NAMESPACE, Stores, Write, apply, assert_writes, compute, control_entry,
+    feature_enable, go_batches, index, index_key_of, keys, new_kv, open, poll_now, put,
+    put_records, puts, session_of, shadow_of, simulate, text, write,
 };
 
 /// The session of the tests.
@@ -39,6 +45,24 @@ const SESSION_ID: i64 = 12345;
 
 /// The key of the records of the tests.
 const KEY: &[u8] = b"/record";
+
+/// The time of the first golden entry, in milliseconds:
+/// 2026-01-01T00:00:00Z.
+const GOLDEN_TIMESTAMP: u64 = 1_767_225_600_000;
+
+/// The shard of the golden entries.
+const GOLDEN_SHARD: i64 = 1;
+
+/// The key sortings of the golden batches.
+const GOLDEN_ENCODERS: [Encoder; 2] = [Encoder::Hierarchical, Encoder::Natural];
+
+/// The features that change no batch of the golden entries: they change the
+/// batches of a split child only, or none.
+const FEATURES_WITHOUT_BATCHES: [Feature; 3] = [
+    Feature::FEATURE_SPLIT_DEFERRED_FILTER,
+    Feature::FEATURE_COMMIT_ADVERTISEMENT,
+    Feature::FEATURE_RANGE_END_INCLUSIVE,
+];
 
 /// With FEATURE_SECONDARY_INDEX_SKIP_UNCHANGED, a put that overwrites a
 /// record deletes only the entries of the indexes that it drops, and writes
@@ -358,6 +382,69 @@ fn test_wrapper_update_callback_allocations() {
 /// secondary key.
 type Indexes<'a> = &'a [(&'a str, &'a str)];
 
+/// The batches that a replica commits as it applies the golden entries
+/// are those that the Go database commits, byte for byte, with
+/// either key sorting and the features that each release enables: the
+/// batches feed the checksum, which must be the same on every replica. The
+/// entries and Go's batches are the lists of Go's
+/// `TestWrapperUpdateCallbackGolden`; a list without features doesn't enable
+/// any, and starts at offset 1.
+#[test]
+fn test_wrapper_update_callback_golden() {
+    for encoder in GOLDEN_ENCODERS {
+        for features in GO_BATCH_FEATURES {
+            let name = format!("{features}-{}.batches", encoder.name());
+            let (entries, go): (Vec<_>, Vec<_>) = go_batches(&name).into_iter().unzip();
+            let batches = apply_golden_entries(encoder, &entries);
+            assert_eq!(batches.len(), go.len(), "{name}");
+            for (line, (batch, go_batch)) in batches.iter().zip(&go).enumerate() {
+                let context = format!("{name}, line {}", line + 1);
+                // Go takes the bytes of a batch before its commit, which gives
+                // it its sequence number
+                assert_eq!(go_batch[..8], [0; 8], "{context}");
+                assert_eq!(batch, go_batch, "{context}");
+            }
+        }
+    }
+}
+
+/// The golden entries take the paths of the features: without each feature,
+/// but those that change no batch, a batch of the entries differs, with one
+/// key sorting at least. It checks that each feature gates the writes that
+/// it changes, which the lists of the three sets of features can't tell.
+#[test]
+fn test_wrapper_update_callback_golden_changes_with_each_feature() {
+    // The first entry of the lists of all the features enables them: the
+    // test enables all but one instead, and compares the batches of the
+    // others
+    let lists = GOLDEN_ENCODERS.map(|encoder| {
+        let name = format!("all-{}.batches", encoder.name());
+        let entries: Vec<_> = go_batches(&name)
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect();
+        let with_all = apply_golden_entries(encoder, &entries).split_off(1);
+        (encoder, entries, with_all)
+    });
+    let mut changing = Vec::new();
+    for feature in SUPPORTED {
+        let without: Vec<_> = SUPPORTED.into_iter().filter(|&f| f != feature).collect();
+        let changes = lists.iter().any(|(encoder, entries, with_all)| {
+            let mut entries = entries.clone();
+            entries[0] = feature_enable_entry(&without);
+            apply_golden_entries(*encoder, &entries)[1..] != with_all[..]
+        });
+        if changes {
+            changing.push(feature);
+        }
+    }
+    let expected: Vec<_> = SUPPORTED
+        .into_iter()
+        .filter(|feature| !FEATURES_WITHOUT_BATCHES.contains(feature))
+        .collect();
+    assert_eq!(changing, expected);
+}
+
 /// Writes to `batch` the internal keys of the record of `put`, over the record whose entry is
 /// `existing`, if any.
 async fn put_keys(
@@ -406,4 +493,59 @@ async fn index_entries(kv: &Kv<SimFs>) -> Vec<String> {
     }
     entries.sort();
     entries
+}
+
+/// Applies `entries`, encoded log entries, to the database of the golden
+/// shard with `encoder`, and returns the batches that its
+/// store commits, as its log holds them, with the sequence number that the
+/// store gives each at its commit, its first 8 bytes, set to 0.
+fn apply_golden_entries(encoder: Encoder, entries: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let entries = entries.to_vec();
+    compute(true, async move |stores| {
+        let mut db = open(&stores.factory, NAMESPACE, GOLDEN_SHARD, Some(encoder)).await;
+        for entry in &entries {
+            let entry = LogEntry::decode_from_slice(entry).unwrap();
+            apply(&mut db, &entry, None).await.unwrap();
+        }
+        // Before the close, whose flush lets the store drop its log
+        let batches = logged_batches(&stores, GOLDEN_SHARD).await;
+        db.close().await.unwrap();
+        batches
+    })
+}
+
+/// The batches that the store of `shard` committed, in their order, as its
+/// log holds them, with their sequence number set to 0.
+async fn logged_batches(stores: &Stores, shard: i64) -> Vec<Vec<u8>> {
+    let dir = stores.factory.dir(NAMESPACE, shard);
+    let mut logs: Vec<(u64, PathBuf)> = Vec::new();
+    for entry in stores.fs.list(&dir).await.unwrap() {
+        let name = entry.name.to_str().unwrap();
+        if let Some(parsed) =
+            parse_filename(name).filter(|parsed| parsed.file_type == FileType::Log)
+        {
+            logs.push((parsed.file_num, dir.join(name)));
+        }
+    }
+    logs.sort();
+    let mut batches = Vec::new();
+    for (number, path) in logs {
+        let log = stores.fs.durable(&path).unwrap();
+        for record in RecordReader::new(&log, u32::try_from(number).unwrap()) {
+            let mut batch = record.unwrap();
+            batch[..8].fill(0);
+            batches.push(batch);
+        }
+    }
+    batches
+}
+
+/// The log entry at offset 0 that enables `features`, as the leader writes
+/// it before any write of its term.
+fn feature_enable_entry(features: &[Feature]) -> Vec<u8> {
+    LogEntry {
+        timestamp: GOLDEN_TIMESTAMP,
+        ..control_entry(0, feature_enable(features))
+    }
+    .encode_to_vec()
 }

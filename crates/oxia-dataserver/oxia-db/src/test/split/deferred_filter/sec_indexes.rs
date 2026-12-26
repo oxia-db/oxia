@@ -24,8 +24,8 @@ use oxia_proto::replication::Feature;
 use roble::sim::SimFs;
 
 use super::fixtures::{
-    cold, compare, large_records, large_value, new_split_child_db, split_child_records,
-    split_keys_with, warm_index, with_separators,
+    apply_split_filter_step, cold, compare, large_records, large_value, new_split_child_db,
+    split_child_records, split_keys_with, warm_index, with_separators,
 };
 use crate::sec_indexes::tests::{
     get_index, get_request, list_index, list_request, scan_index, scan_request, scanned,
@@ -114,6 +114,60 @@ fn test_secondary_indexes_deferred_split_filter() {
                 assert!(in_child(response.key.as_deref().unwrap()), "{context}");
             }
         }
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_secondary_indexes_deferred_split_filter_racing_last_step() {
+    simulate(async |stores| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        let write = split_child_records(5, &left, &right);
+        let mut db = new_split_child_db(&stores, &write).await;
+
+        let request = list_request(Some("idx"), "sec-", "sec-~", false);
+        let bytes = request.encode_to_vec();
+        let view = ListRequestView::decode_view(&bytes).unwrap();
+        let mut it = secondary_index_list(&db.reader, &view).await.unwrap();
+        apply_split_filter_step(&mut db, 2, write.puts.len() as u32, 0).await;
+        assert!(db.reader.inner.deferred_split_filter().is_none());
+        let mut listed = Vec::new();
+        while it.is_valid() {
+            listed.push(text(it.key()));
+            it.next().await.unwrap();
+        }
+        drop(it);
+        let mut expected = left.clone();
+        expected.sort();
+        listed.sort();
+        assert_eq!(listed, expected);
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_secondary_indexes_deferred_split_filter_racing_last_step_floor() {
+    simulate(async |stores| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        let write = with_separators(split_child_records(5, &left, &right));
+        let mut db = cold(&stores, new_split_child_db(&stores, &write).await).await;
+
+        let reader = db.reader().clone();
+        stores.fs.pause_at(1);
+        let response = {
+            let mut get = pin!(index_get(&reader, "sec-06", KeyComparisonType::FLOOR));
+            assert!(poll_now(get.as_mut()).is_pending());
+            apply_split_filter_step(&mut db, 2, write.puts.len() as u32, 0).await;
+            assert!(db.reader.inner.deferred_split_filter().is_none());
+            get.await
+        };
+        assert_eq!(response.status, Status::OK);
+        assert_eq!(
+            response.secondary_index_key.as_deref(),
+            Some(&b"sec-04"[..])
+        );
+        assert_eq!(response.key.as_deref(), Some(left[4].as_bytes()));
+        drop(reader);
         db.close().await.unwrap();
     });
 }

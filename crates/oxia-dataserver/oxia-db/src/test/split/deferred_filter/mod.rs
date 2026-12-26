@@ -13,14 +13,19 @@
 // limitations under the License.
 
 //! The tests of the deferred split filter, one file for each behavior: the
-//! reads of a child, its writes, and the entries of the secondary indexes and
-//! the sessions of the records it doesn't keep. Their shared fixtures are in
-//! `fixtures`, whose helpers the tests of other modules use.
+//! reads of a child, its writes, the steps that delete the records it
+//! doesn't keep, and the entries of the secondary indexes and the sessions of
+//! those records. Their shared fixtures are in `fixtures`, whose helpers the
+//! tests of other modules use.
 
 mod fixtures;
 mod reads;
 mod sec_indexes;
 mod sessions;
+mod steps;
 mod writes;
 
-pub use self::fixtures::{new_split_child_db, set_left_child_filter, split_keys_with};
+pub use self::fixtures::{
+    apply_split_filter_step, new_split_child_db, partition_key_in, set_left_child_filter,
+    split_keys_with, step_request,
+};

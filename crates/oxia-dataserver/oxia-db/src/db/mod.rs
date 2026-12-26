@@ -15,8 +15,8 @@
 //! The database itself, as Go's `db.go`: the [`Db`], and its [`DbReader`]s.
 //!
 //! - The `Db` makes the changes. It [applies](crate::Database::apply) an entry of the log (`apply`)
-//!   in a batch (`process`), with what each operation writes (`operations`), and the internal keys
-//!   that follow the records (`internal_keys`).
+//!   in the batch that the Go database commits for it (`process`), with what each operation writes
+//!   (`operations`), and the internal keys that follow the records (`internal_keys`).
 //! - A `DbReader` keeps the database open, and a [`WeakDbReader`] doesn't. It reads for the
 //!   clients, which get the [`Gets`], the [`Keys`] or the [`Records`] that they ask for one at a
 //!   time (`cursors`). A database that closes [ends](EndOnClose) the reads of those who may stop.
@@ -40,6 +40,7 @@ pub(crate) mod term;
 pub use self::apply::{Applied, Rejection};
 pub use self::cursors::{Gets, Keys, Records};
 pub use self::db::Db;
+pub(super) use self::db::Scratch;
 pub(super) use self::inner::{
     CHECKSUM_KEY, COMMIT_OFFSET_KEY, FEATURE_FLAG_PREFIX, Inner, LAST_VERSION_ID_KEY,
 };

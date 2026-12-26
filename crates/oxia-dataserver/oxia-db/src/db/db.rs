@@ -38,7 +38,7 @@ use crate::notifications::{
     self, Notifications, TRIMMED_NOTIFICATIONS_KEY, Tracker, trimming_interval,
 };
 use crate::sequences::waiters::{GeneratedKeys, SequenceWaiters};
-use crate::split::deferred_filter::read_deferred_split_filter;
+use crate::split::deferred_filter::{read_deferred_split_filter, read_inherited_notifications};
 use crate::split::filter::{SplitFilter, read_split_filter};
 use crate::{Database, DbError, Factory};
 
@@ -126,6 +126,7 @@ impl<F: Fs> Db<F> {
         }
         let split_filter = read_split_filter(&kv, &mut buf).await?;
         let deferred_split_filter = read_deferred_split_filter(&kv, &mut buf).await?;
+        let inherited_notifications = read_inherited_notifications(&kv, &mut buf).await?;
         let last_notification_offset = notifications::read_last_offset(&kv, &mut buf).await?;
         let trimmed_notifications_offset = read_number(&kv, TRIMMED_NOTIFICATIONS_KEY, &mut buf)
             .await?
@@ -152,6 +153,7 @@ impl<F: Fs> Db<F> {
             read_ops_total: Cell::new(0),
             write_ops_total: Cell::new(0),
             deferred_split_filter: RefCell::new(deferred_split_filter.map(Rc::new)),
+            inherited_notifications: RefCell::new(inherited_notifications),
             metrics: Metrics::new(&labels),
         };
         let retention = factory.config.notifications_retention;

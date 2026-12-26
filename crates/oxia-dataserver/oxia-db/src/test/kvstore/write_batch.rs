@@ -16,11 +16,14 @@ use buffa::Message;
 use oxia_checksum::Checksum;
 use oxia_key::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
+use roble::roble_format::batch::Batch;
+use roble::roble_format::key::Kind;
 use roble::sim::SimFs;
 
 use super::super::*;
 use super::fixtures::*;
 use crate::kvstore::Comparison::Equal;
+use crate::tests::{GO_BATCH_FEATURES, decode_key, go_batches};
 
 #[test]
 fn test_kv_get_within_batch() {
@@ -387,5 +390,59 @@ fn test_kv_batch_checksum_chaining() {
         }
         assert_eq!(chains[0], chains[1]);
         kv.close().await.unwrap();
+    });
+}
+
+/// The batches that the Go database commits, written again with the batch's
+/// methods from the keys they decode to, have the same size and checksum, and
+/// commit. Not in the Go tests.
+#[test]
+fn test_write_batch_go_batches() {
+    simulate(async |factory, _| {
+        let mut shard = 0;
+        for encoder in [Encoder::Hierarchical, Encoder::Natural] {
+            for features in GO_BATCH_FEATURES {
+                let name = format!("{features}-{}.batches", encoder.name());
+                let kv = factory
+                    .new_kv(NAMESPACE, shard, Some(encoder))
+                    .await
+                    .unwrap();
+                shard += 1;
+                let mut checksum = Checksum(0);
+                for (line, (_, go_batch)) in go_batches(&name).iter().enumerate() {
+                    let context = format!("{name}, line {}", line + 1);
+                    let mut batch = kv.write_batch();
+                    let mut count = 0;
+                    for record in Batch::read(go_batch).unwrap() {
+                        let record = record.unwrap();
+                        let key = decode_key(encoder, record.key);
+                        match (record.kind, record.value) {
+                            (Kind::Set, Some(value)) => batch
+                                .put_with(&key, value.len(), |buf| buf.copy_from_slice(value))
+                                .unwrap(),
+                            (Kind::Delete, None) => batch.delete(&key).unwrap(),
+                            (Kind::RangeDelete, Some(end)) => {
+                                batch.delete_range(&key, &decode_key(encoder, end)).unwrap();
+                            }
+                            (kind, _) => panic!("{context}: a {} record", kind.name()),
+                        }
+                        count += 1;
+                    }
+                    assert_eq!(
+                        (batch.count(), batch.size()),
+                        (count, go_batch.len()),
+                        "{context}"
+                    );
+                    assert_eq!(
+                        batch.checksum(checksum),
+                        checksum.update(go_batch),
+                        "{context}"
+                    );
+                    checksum = batch.checksum(checksum);
+                    batch.commit().await.unwrap();
+                }
+                kv.close().await.unwrap();
+            }
+        }
     });
 }

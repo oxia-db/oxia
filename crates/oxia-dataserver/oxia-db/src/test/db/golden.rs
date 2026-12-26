@@ -17,7 +17,7 @@ use super::*;
 /// The databases that the Go database writes, and the records that Pebble
 const GO_DATABASES_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../../oxiad/dataserver/database/testdata"
+    "/../../../oxiad/dataserver/database/testdata"
 );
 
 /// The key encoding of each shard of the Go databases.
@@ -27,12 +27,12 @@ const GO_DATABASES: [Encoder; 2] = [Encoder::Hierarchical, Encoder::Natural];
 /// 2026-01-01T00:00:00Z.
 const GOLDEN_TIMESTAMP: u64 = 1_767_225_600_000;
 
-/// The batches that the Go database commits as it applies log entries with the
-/// leader's callback, from `TestWrapperUpdateCallbackGolden` in
+/// The batches that the Go database commits as it applies log entries, with the
+/// leader's sessions and secondary indexes, from `TestWrapperUpdateCallbackGolden` in
 /// `oxiad/dataserver/controller/lead/secondary_indexes_test.go`.
 const GO_BATCHES_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../../oxiad/dataserver/controller/lead/testdata"
+    "/../../../oxiad/dataserver/controller/lead/testdata"
 );
 
 /// The features that the releases enable, with which the Go database wrote the
@@ -159,42 +159,44 @@ fn test_db_golden() {
     for reopen in [false, true] {
         simulate(async move |stores| {
             for (shard, encoder) in GO_DATABASES.into_iter().enumerate() {
-                let open = async || {
-                    Db::open(&stores.factory, NAMESPACE, shard as i64, Some(encoder))
-                        .await
-                        .unwrap()
-                };
+                let open =
+                    async || open(&stores.factory, NAMESPACE, shard as i64, Some(encoder)).await;
                 let mut db = open().await;
                 for (offset, (entry, flush)) in golden_entries().into_iter().enumerate() {
                     let timestamp = GOLDEN_TIMESTAMP + offset as u64;
                     let offset = offset as i64;
                     match entry {
                         GoldenEntry::Control(request) => {
-                            control_at(&db, &request, offset, timestamp).await.unwrap();
+                            control_at(&mut db, &request, offset, timestamp)
+                                .await
+                                .unwrap();
                         }
                         GoldenEntry::Write(request) => {
-                            write_with(&db, &request, offset, timestamp, &mut NoOpCallback)
+                            write_at(&mut db, &request, offset, timestamp)
                                 .await
                                 .unwrap();
                         }
                     }
                     if flush {
-                        db.kv.flush().await.unwrap();
+                        db.reader.inner.kv.flush().await.unwrap();
                     }
                     if reopen {
                         db.close().await.unwrap();
                         db = open().await;
                     }
                 }
-                let options = golden_term_options(encoder);
-                db.update_term(1, &options, GOLDEN_TIMESTAMP).await.unwrap();
+                let config = golden_term_config(encoder);
+                record_term(&mut db, 1, &config, GOLDEN_TIMESTAMP)
+                    .await
+                    .unwrap();
                 if reopen {
                     db.close().await.unwrap();
                     db = open().await;
                 }
 
                 let context = format!("shard {shard}, reopen {reopen}");
-                assert_eq!(db.read_term().await.unwrap(), (1, options), "{context}");
+                let term = Term { number: 1, config };
+                assert_eq!(db.reader().term(), term, "{context}");
                 let records = dump(&db).await;
                 let go_records = go_records(shard);
                 assert_eq!(records.len(), go_records.len(), "{context}");
@@ -264,11 +266,11 @@ fn golden_entries() -> Vec<(GoldenEntry, bool)> {
     ]
 }
 
-/// The options of the term that the Go databases record after their entries:
-/// those that `ToDbOption` takes from a new term of the shard's key sorting
-/// with every feature.
-fn golden_term_options(encoder: Encoder) -> TermOptions {
-    let config = TermConfig {
+/// The configuration of the term that the Go databases record after their
+/// entries: the one that `ToDbOption` takes from a new term of the shard's key
+/// sorting with every feature.
+fn golden_term_config(encoder: Encoder) -> TermConfig {
+    let config = NewTermConfig {
         notifications_enabled: true,
         key_sorting: Some(encoder),
         features: feature::SUPPORTED
@@ -276,7 +278,7 @@ fn golden_term_options(encoder: Encoder) -> TermOptions {
             .map(|&feature| feature.into())
             .collect(),
     };
-    TermOptions::of_new_term(Some(&config))
+    TermConfig::of_new_term(Some(&config))
 }
 
 /// The levels of the database in `dir` that hold tables, with how many each
