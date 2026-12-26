@@ -70,6 +70,10 @@ impl NotificationBatches {
         self.notifications = 0;
     }
 
+    pub(super) fn first_offset(&self) -> Option<i64> {
+        self.batches.first().map(|&(offset, _)| offset)
+    }
+
     pub(super) fn last_offset(&self) -> Option<i64> {
         self.batches.last().map(|&(offset, _)| offset)
     }

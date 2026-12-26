@@ -47,6 +47,9 @@ const LOG_TARGET: &str = "oxia_db::notifications";
 #[derive(Debug)]
 pub(crate) struct Tracker {
     shared: Rc<Shared>,
+    /// The offset of the last batch that the retention deleted, or -1: a
+    /// reader past it misses none.
+    trimmed_offset: Cell<i64>,
     /// The cache, from the first reader on: until then, which is forever on a
     /// follower, the commits copy no batch.
     pub(super) cache: RefCell<Option<Cache>>,
@@ -84,8 +87,9 @@ impl Shared {
 
 impl Tracker {
     /// A tracker of the batches up to `last_offset`, the offset of the last
-    /// one stored, or -1.
-    pub(crate) fn new(last_offset: i64, labels: &[KeyValue]) -> Self {
+    /// one stored, or -1, of which the retention deleted the ones up to
+    /// `trimmed_offset`, or none if it is -1.
+    pub(crate) fn new(last_offset: i64, trimmed_offset: i64, labels: &[KeyValue]) -> Self {
         Tracker {
             read_counter: new_counter(
                 "oxia_server_notifications_read_count",
@@ -111,6 +115,7 @@ impl Tracker {
                 closed: Cell::new(false),
                 readers: RefCell::default(),
             }),
+            trimmed_offset: Cell::new(trimmed_offset),
             cache: RefCell::default(),
         }
     }
@@ -124,6 +129,11 @@ impl Tracker {
     /// waiting.
     pub(crate) fn set_enabled(&self, enabled: bool) {
         self.shared.enabled.set(enabled);
+    }
+
+    /// The offset of the last batch that the retention deleted, or -1.
+    pub(crate) fn trimmed_offset(&self) -> i64 {
+        self.trimmed_offset.get()
     }
 
     /// A cursor over the batches from offset `start` on: a negative one reads
@@ -159,6 +169,16 @@ impl Tracker {
         self.shared.wake_readers();
     }
 
+    /// Records that the retention deleted the batches up to `offset`,
+    /// included, once their deletion is committed: a read that would skip
+    /// them fails, and the cache drops them.
+    pub(crate) fn trimmed(&self, offset: i64) {
+        self.trimmed_offset.set(offset);
+        if let Some(cache) = self.cache.borrow_mut().as_mut() {
+            cache.drop_up_to(offset);
+        }
+    }
+
     /// Reads into `batches` the next batches of `cursor`, from `kv` when the
     /// cache doesn't hold them (see `read_next_notifications` of the database).
     pub(crate) async fn read_next<F: Fs>(
@@ -170,7 +190,7 @@ impl Tracker {
         batches.clear();
         let start = cursor.next;
         // Loaded before the scan: a write gives the tracker its batch once
-        // committed, so the scan sees every batch up to it
+        // committed, so the scan sees every batch up to it not yet trimmed
         let last_offset = self.shared.last_offset.get();
         let cached = self
             .cache
@@ -179,6 +199,13 @@ impl Tracker {
             .is_some_and(|cache| cache.read(start, batches));
         if !cached {
             scan(kv, start, &mut cursor.key, batches).await?;
+            // Loaded after the scan, which skips the batches it finds trimmed:
+            // the cache holds every batch from where it starts
+            let trimmed = self.trimmed_offset.get();
+            if trimmed >= start.max(0) && batches.first_offset().is_none_or(|first| first > trimmed)
+            {
+                return Err(DbError::NotificationsTrimmed { trimmed, start });
+            }
         }
         match batches.last_offset() {
             Some(last) => {

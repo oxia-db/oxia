@@ -34,19 +34,23 @@ pub struct FactoryConfig {
     pub data_dir: PathBuf,
     /// The size of the block cache that the databases share, in MiB.
     pub cache_size_mb: usize,
+    /// How long a database keeps its notifications: it trims those past it, every tenth of it,
+    /// within 500 ms and 5 minutes.
+    pub notifications_retention: Duration,
     /// How long a database that closes waits for the reads in progress of the clients before it
     /// ends those left. A client that still reads gets all of its results. One that takes no more
     /// of them would hold it up for ever.
     pub close_grace: Duration,
 }
 
-/// The defaults of Go's `DefaultFactoryOptions`. In Go, a database that closes waits for the reads
-/// however long they take.
+/// The defaults of Go's `DefaultFactoryOptions`, and of its `storage.notification.retention`. In Go,
+/// a database that closes waits for the reads however long they take.
 impl Default for FactoryConfig {
     fn default() -> Self {
         FactoryConfig {
             data_dir: PathBuf::from(DEFAULT_DATA_DIR),
             cache_size_mb: DEFAULT_CACHE_SIZE_MB,
+            notifications_retention: Duration::from_secs(60 * 60),
             close_grace: DEFAULT_CLOSE_GRACE,
         }
     }

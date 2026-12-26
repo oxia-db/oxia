@@ -33,6 +33,7 @@ fn test_factory_options_ensure_defaults_keeps_set_fields() {
     let mut config = FactoryConfig {
         data_dir: PathBuf::from("/my/data"),
         cache_size_mb: 7,
+        notifications_retention: Duration::from_secs(1),
         close_grace: Duration::from_secs(2),
     };
     config.ensure_defaults();

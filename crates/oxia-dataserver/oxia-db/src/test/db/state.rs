@@ -29,7 +29,7 @@ fn test_new_db_fails_on_invalid_namespace() {
 /// releases the store.
 #[test]
 fn test_new_db_fails_on_corrupted_internal_record() {
-    let cases: [(&str, &[u8], Vec<u8>, &str); 3] = [
+    let cases: [(&str, &[u8], Vec<u8>, &str); 4] = [
         (
             "commit-offset",
             COMMIT_OFFSET_KEY,
@@ -47,6 +47,12 @@ fn test_new_db_fails_on_corrupted_internal_record() {
             b"__oxia/notifications/!",
             entry_of(""),
             "invalid notification batch key",
+        ),
+        (
+            "trimmed-notifications",
+            notifications::TRIMMED_NOTIFICATIONS_KEY,
+            entry_of("abc"),
+            "holds no number",
         ),
     ];
     for (name, key, value, message) in cases {
