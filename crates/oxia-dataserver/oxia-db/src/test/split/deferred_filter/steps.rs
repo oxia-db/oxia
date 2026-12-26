@@ -24,8 +24,8 @@ use crate::split::filter::tests::{key_in_range, split_ranges};
 use crate::tests::{commit_offset, get, list, put, put_raw, simulate, text, write};
 use crate::{Database, DatabaseReader};
 
-#[test]
-fn test_deferred_split_filter_steps() {
+#[compio::test]
+async fn test_deferred_split_filter_steps() {
     const STEP_RECORDS: u32 = 5;
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
@@ -75,11 +75,12 @@ fn test_deferred_split_filter_steps() {
         assert!(db.reader.inner.deferred_split_filter().is_none());
         assert_eq!(held_keys(&db).await, kept);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_deferred_split_filter_step_bytes() {
+#[compio::test]
+async fn test_deferred_split_filter_step_bytes() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let records = deferred_split_records("key-{:03}");
@@ -105,11 +106,12 @@ fn test_deferred_split_filter_step_bytes() {
         assert!(db.reader.inner.deferred_split_filter().is_none());
         assert_eq!(held_keys(&db).await, kept);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_deferred_split_filter_steps_hierarchical_keys() {
+#[compio::test]
+async fn test_deferred_split_filter_steps_hierarchical_keys() {
     simulate(async |stores| {
         let (left, right) = split_ranges();
         let mut db = stores.open(Encoder::Hierarchical).await;
@@ -145,11 +147,12 @@ fn test_deferred_split_filter_steps_hierarchical_keys() {
         assert_eq!(response.value.as_deref(), Some(b"kept".as_slice()));
         assert_eq!(held_keys(&db).await.len(), 1);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_deferred_split_filter_step_keeps_child_records() {
+#[compio::test]
+async fn test_deferred_split_filter_step_keeps_child_records() {
     simulate(async |stores| {
         let (left, _) = split_ranges();
         let mut db = stores.open(Encoder::Natural).await;
@@ -173,11 +176,12 @@ fn test_deferred_split_filter_step_keeps_child_records() {
             .unwrap();
         assert_eq!(response.value.as_deref(), Some(b"child".as_slice()));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_deferred_split_filter_unreadable_record() {
+#[compio::test]
+async fn test_deferred_split_filter_unreadable_record() {
     simulate(async |stores| {
         let (left, right) = split_ranges();
         let mut db = stores.open(Encoder::Natural).await;
@@ -196,11 +200,12 @@ fn test_deferred_split_filter_unreadable_record() {
         assert!(db.reader.inner.deferred_split_filter().is_none());
         assert_eq!(held_keys(&db).await, vec![kept_key]);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_deferred_split_filter_range_scan_racing_last_step() {
+#[compio::test]
+async fn test_deferred_split_filter_range_scan_racing_last_step() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let records = deferred_split_records("key-{:03}");
@@ -227,5 +232,6 @@ fn test_deferred_split_filter_range_scan_racing_last_step() {
         assert_eq!(scanned, kept);
         drop(it);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }

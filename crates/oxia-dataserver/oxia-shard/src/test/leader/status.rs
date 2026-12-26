@@ -33,8 +33,8 @@ use oxia_db::{DbError, INVALID_OFFSET};
 use oxia_proto::replication::Feature;
 use oxia_rt::yield_now;
 
-#[test]
-fn test_leader_controller_is_feature_enabled() {
+#[compio::test]
+async fn test_leader_controller_is_feature_enabled() {
     simulate(async |env| {
         let lc = env.open().await;
         assert!(!lc.has_feature(Feature::FEATURE_DB_CHECKSUM).await);
@@ -46,21 +46,23 @@ fn test_leader_controller_is_feature_enabled() {
             .await;
         assert!(!lc.has_feature(Feature::FEATURE_UNKNOWN).await);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_is_feature_enabled_no_features() {
+#[compio::test]
+async fn test_leader_controller_is_feature_enabled_no_features() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
         assert!(!lc.has_feature(Feature::FEATURE_DB_CHECKSUM).await);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_get_status() {
+#[compio::test]
+async fn test_leader_controller_get_status() {
     simulate(async |env| {
         let lc = env.open().await;
         let status = lc.get_status().await.unwrap();
@@ -82,13 +84,14 @@ fn test_leader_controller_get_status() {
         assert!(stats.db_size_bytes > 0);
         assert_eq!(stats.write_ops_total, 2);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The head of a leader is the last entry that its disk holds, as Go's: the log can still drop one
 /// that is on its way there.
-#[test]
-fn test_leader_controller_get_status_has_the_head_that_the_disk_holds() {
+#[compio::test]
+async fn test_leader_controller_get_status_has_the_head_that_the_disk_holds() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (log, quorum) = (lc.log().await, lc.quorum().await);
@@ -101,12 +104,13 @@ fn test_leader_controller_get_status_has_the_head_that_the_disk_holds() {
         written.await.unwrap();
         assert_eq!(head_offset(), 0);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A closed shard has no status, and refuses its deletion.
-#[test]
-fn test_leader_controller_get_status_and_delete_shard_once_closed() {
+#[compio::test]
+async fn test_leader_controller_get_status_and_delete_shard_once_closed() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         lc.close().await.unwrap();
@@ -114,11 +118,12 @@ fn test_leader_controller_get_status_and_delete_shard_once_closed() {
         assert!(matches!(err, ShardError::Closed), "{err}");
         let err = delete_shard(&lc, 1).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_get_status_reports_term_features() {
+#[compio::test]
+async fn test_leader_controller_get_status_reports_term_features() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
@@ -136,11 +141,12 @@ fn test_leader_controller_get_status_reports_term_features() {
             Some(vec![EnumValue::from(Feature::FEATURE_DB_CHECKSUM)])
         );
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_error_messages() {
+#[compio::test]
+async fn test_leader_controller_error_messages() {
     simulate(async |env| {
         let lc = env.open().await;
         let error = ShardError::from(lc.wal().await.truncate(6).await.unwrap_err());
@@ -148,12 +154,13 @@ fn test_leader_controller_error_messages() {
         let err = ShardError::from(DbError::Closed);
         assert_eq!(err.to_string(), "the database is closed");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_logs() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_leader_controller_logs() {
+    let logs = capture_logs(async {
         simulate(async |env| {
             env.apply(&control_entry(
                 0,
@@ -177,8 +184,10 @@ fn test_leader_controller_logs() {
                 .await
                 .unwrap();
             delete_shard(&lc, 2).await.unwrap();
-        });
-    });
+        })
+        .await;
+    })
+    .await;
     // The log tells what happens to it on a task of its own, whenever that runs
     let logs: Vec<_> = logs
         .iter()
@@ -213,8 +222,8 @@ fn test_leader_controller_logs() {
     );
 }
 
-#[test]
-fn test_leader_controller_freeze() {
+#[compio::test]
+async fn test_leader_controller_freeze() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
@@ -255,14 +264,15 @@ fn test_leader_controller_freeze() {
         );
 
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestLeaderController_FreezeCoversAcceptedWrites`: the write is
 /// appended, and not synced, when the freeze comes, whose head offset covers
 /// it.
-#[test]
-fn test_leader_controller_freeze_covers_accepted_writes() {
+#[compio::test]
+async fn test_leader_controller_freeze_covers_accepted_writes() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let log = lc.log().await;
@@ -274,13 +284,14 @@ fn test_leader_controller_freeze_covers_accepted_writes() {
         written.await.unwrap();
 
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A leader refuses the writes at once before its quorum does, for a split, and until its quorum takes
 /// them again: it refuses none that it took.
-#[test]
-fn test_leader_controller_refuses_no_write_that_it_took_as_it_freezes_or_thaws() {
+#[compio::test]
+async fn test_leader_controller_refuses_no_write_that_it_took_as_it_freezes_or_thaws() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         for frozen in [true, false] {
@@ -298,15 +309,17 @@ fn test_leader_controller_refuses_no_write_that_it_took_as_it_freezes_or_thaws()
             assert_eq!(write(&lc, "b").await.is_err(), frozen);
         }
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_freeze_fails_when_closed() {
+#[compio::test]
+async fn test_leader_controller_freeze_fails_when_closed() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         lc.close().await.unwrap();
         let err = freeze(&lc, 1, true).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-    });
+    })
+    .await;
 }

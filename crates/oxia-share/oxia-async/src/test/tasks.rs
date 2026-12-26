@@ -16,58 +16,47 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use oxia_rt::block_on_compio;
-
 use super::*;
 
-#[test]
-fn a_close_cancels_the_tasks_and_waits_for_them() {
-    block_on_compio(async move {
-        let tasks = Tasks::new(CancellationToken::new());
-        let ended = Rc::new(Cell::new(0));
-        for _ in 0..3 {
-            let (ctx, ended) = (tasks.ctx().clone(), Rc::clone(&ended));
-            tasks.spawn(async move {
-                ctx.cancelled().await;
-                // What a task does before it ends, the close waits for
-                oxia_rt::sleep(Duration::from_millis(5)).await;
-                ended.set(ended.get() + 1);
-            });
-        }
-        oxia_rt::sleep(Duration::from_millis(1)).await;
-        assert_eq!(ended.get(), 0);
-        tasks.close().await;
-        assert_eq!(ended.get(), 3);
-        // Closed again, it has nothing to wait for
-        tasks.close().await;
-    })
-    .expect("compio starts");
+#[compio::test]
+async fn a_close_cancels_the_tasks_and_waits_for_them() {
+    let tasks = Tasks::new(CancellationToken::new());
+    let ended = Rc::new(Cell::new(0));
+    for _ in 0..3 {
+        let (ctx, ended) = (tasks.ctx().clone(), Rc::clone(&ended));
+        tasks.spawn(async move {
+            ctx.cancelled().await;
+            // What a task does before it ends, the close waits for
+            oxia_rt::sleep(Duration::from_millis(5)).await;
+            ended.set(ended.get() + 1);
+        });
+    }
+    oxia_rt::sleep(Duration::from_millis(1)).await;
+    assert_eq!(ended.get(), 0);
+    tasks.close().await;
+    assert_eq!(ended.get(), 3);
+    // Closed again, it has nothing to wait for
+    tasks.close().await;
 }
 
-#[test]
-fn a_context_cancels_the_tasks_below_it_and_not_those_beside_it() {
-    block_on_compio(async move {
-        let shard = CancellationToken::new();
-        let role = Tasks::new(shard.child_token());
-        let other = Tasks::new(shard.child_token());
-        let below = Tasks::new(role.ctx().child_token());
-        role.close().await;
-        assert!(below.ctx().is_cancelled());
-        assert!(!other.ctx().is_cancelled());
-        assert!(!shard.is_cancelled());
-        shard.cancel();
-        assert!(other.ctx().is_cancelled());
-    })
-    .expect("compio starts");
+#[compio::test]
+async fn a_context_cancels_the_tasks_below_it_and_not_those_beside_it() {
+    let shard = CancellationToken::new();
+    let role = Tasks::new(shard.child_token());
+    let other = Tasks::new(shard.child_token());
+    let below = Tasks::new(role.ctx().child_token());
+    role.close().await;
+    assert!(below.ctx().is_cancelled());
+    assert!(!other.ctx().is_cancelled());
+    assert!(!shard.is_cancelled());
+    shard.cancel();
+    assert!(other.ctx().is_cancelled());
 }
 
-#[test]
-fn dropped_tasks_are_cancelled() {
-    block_on_compio(async move {
-        let tasks = Tasks::new(CancellationToken::new());
-        let ctx = tasks.ctx().clone();
-        drop(tasks);
-        assert!(ctx.is_cancelled());
-    })
-    .expect("compio starts");
+#[compio::test]
+async fn dropped_tasks_are_cancelled() {
+    let tasks = Tasks::new(CancellationToken::new());
+    let ctx = tasks.ctx().clone();
+    drop(tasks);
+    assert!(ctx.is_cancelled());
 }

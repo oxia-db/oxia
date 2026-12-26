@@ -15,7 +15,6 @@
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, PutRequest, Status, WriteRequest};
 use oxia_proto::replication::Feature;
-use oxia_rt::block_on_compio;
 
 use crate::Database;
 use crate::sec_indexes::tests::*;
@@ -25,8 +24,8 @@ use crate::tests::{
 
 /// With FEATURE_SECONDARY_INDEX_NAME_VALIDATION, a put fails with
 /// INVALID_ARGUMENT if the name of one of its indexes has a '/'.
-#[test]
-fn test_secondary_index_name_validation() {
+#[compio::test]
+async fn test_secondary_index_name_validation() {
     let cases = [
         (
             "validation disabled",
@@ -54,25 +53,22 @@ fn test_secondary_index_name_validation() {
             Status::INVALID_ARGUMENT,
         ),
     ];
-    block_on_compio(async move {
-        for (name, enabled, secondary_indexes, expected) in cases {
-            let stores = Stores::new(false);
-            let mut db = stores.open(Encoder::Natural).await;
-            if enabled {
-                db.reader
-                    .inner
-                    .enable_feature(Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION);
-            }
-            let request = PutRequest {
-                secondary_indexes,
-                ..put("a", "v")
-            };
-            let response = write(&mut db, &puts(vec![request]), 0).await.unwrap();
-            assert_eq!(put_statuses(&response), [expected], "{name}");
-            db.close().await.unwrap();
+    for (name, enabled, secondary_indexes, expected) in cases {
+        let stores = Stores::new(false);
+        let mut db = stores.open(Encoder::Natural).await;
+        if enabled {
+            db.reader
+                .inner
+                .enable_feature(Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION);
         }
-    })
-    .expect("compio starts");
+        let request = PutRequest {
+            secondary_indexes,
+            ..put("a", "v")
+        };
+        let response = write(&mut db, &puts(vec![request]), 0).await.unwrap();
+        assert_eq!(put_statuses(&response), [expected], "{name}");
+        db.close().await.unwrap();
+    }
 }
 
 /// The end of a session deletes the entries of the indexes of its ephemeral
@@ -80,75 +76,72 @@ fn test_secondary_index_name_validation() {
 /// otherwise, which the lists through the indexes return. The test reads the
 /// entries from the store too. The session is the key of the session that the
 /// session manager writes, without the manager.
-#[test]
-fn test_secondary_indices_session_end() {
-    block_on_compio(async move {
-        let entry = |name, secondary_key, key: &[u8]| text(&index_key_of(key, name, secondary_key));
-        let cases = [
-            (
-                "feature enabled",
-                vec![Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP],
-                vec![entry("my-idx", "1", b"/persistent")],
-                vec!["/persistent"],
-                vec![],
-            ),
-            (
-                "feature disabled",
-                vec![],
-                vec![
-                    entry("my-idx", "0", b"/ephemeral"),
-                    entry("my-idx", "1", b"/persistent"),
-                    entry("other-idx", "0", b"/ephemeral"),
-                ],
-                vec!["/ephemeral", "/persistent"],
-                vec!["/ephemeral"],
-            ),
-        ];
-        for (name, features, entries, my_index, other_index) in cases {
-            let stores = Stores::new(false);
-            let mut db = stores.open(Encoder::Hierarchical).await;
-            for &feature in &features {
-                db.reader.inner.enable_feature(feature);
-            }
-            let session = session_of(SESSION_ID);
-            let setup = puts(vec![put(&session, "")]);
-            write(&mut db, &setup, 0).await.unwrap();
-            let request = puts(vec![
-                PutRequest {
-                    session_id: Some(SESSION_ID),
-                    secondary_indexes: vec![index("my-idx", "0"), index("other-idx", "0")],
-                    ..put("/ephemeral", "0")
-                },
-                PutRequest {
-                    secondary_indexes: vec![index("my-idx", "1")],
-                    ..put("/persistent", "1")
-                },
-            ]);
-            let response = write(&mut db, &request, 1).await.unwrap();
-            assert_eq!(put_statuses(&response), [Status::OK; 2], "{name}");
-            let end = WriteRequest {
-                deletes: vec![DeleteRequest {
-                    key: session,
-                    ..Default::default()
-                }],
-                ..Default::default()
-            };
-            write(&mut db, &end, 2).await.unwrap();
-
-            // The ephemeral record goes with its session
-            let mut expected = entries;
-            expected.push("/persistent".to_string());
-            expected.sort();
-            assert_eq!(keys(&db).await, expected, "{name}");
-            let list = |index| list_request(Some(index), "", b"\xff", false);
-            assert_eq!(list_index(&db, &list("my-idx")).await, my_index, "{name}");
-            assert_eq!(
-                list_index(&db, &list("other-idx")).await,
-                other_index,
-                "{name}"
-            );
-            db.close().await.unwrap();
+#[compio::test]
+async fn test_secondary_indices_session_end() {
+    let entry = |name, secondary_key, key: &[u8]| text(&index_key_of(key, name, secondary_key));
+    let cases = [
+        (
+            "feature enabled",
+            vec![Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP],
+            vec![entry("my-idx", "1", b"/persistent")],
+            vec!["/persistent"],
+            vec![],
+        ),
+        (
+            "feature disabled",
+            vec![],
+            vec![
+                entry("my-idx", "0", b"/ephemeral"),
+                entry("my-idx", "1", b"/persistent"),
+                entry("other-idx", "0", b"/ephemeral"),
+            ],
+            vec!["/ephemeral", "/persistent"],
+            vec!["/ephemeral"],
+        ),
+    ];
+    for (name, features, entries, my_index, other_index) in cases {
+        let stores = Stores::new(false);
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        for &feature in &features {
+            db.reader.inner.enable_feature(feature);
         }
-    })
-    .expect("compio starts");
+        let session = session_of(SESSION_ID);
+        let setup = puts(vec![put(&session, "")]);
+        write(&mut db, &setup, 0).await.unwrap();
+        let request = puts(vec![
+            PutRequest {
+                session_id: Some(SESSION_ID),
+                secondary_indexes: vec![index("my-idx", "0"), index("other-idx", "0")],
+                ..put("/ephemeral", "0")
+            },
+            PutRequest {
+                secondary_indexes: vec![index("my-idx", "1")],
+                ..put("/persistent", "1")
+            },
+        ]);
+        let response = write(&mut db, &request, 1).await.unwrap();
+        assert_eq!(put_statuses(&response), [Status::OK; 2], "{name}");
+        let end = WriteRequest {
+            deletes: vec![DeleteRequest {
+                key: session,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        write(&mut db, &end, 2).await.unwrap();
+
+        // The ephemeral record goes with its session
+        let mut expected = entries;
+        expected.push("/persistent".to_string());
+        expected.sort();
+        assert_eq!(keys(&db).await, expected, "{name}");
+        let list = |index| list_request(Some(index), "", b"\xff", false);
+        assert_eq!(list_index(&db, &list("my-idx")).await, my_index, "{name}");
+        assert_eq!(
+            list_index(&db, &list("other-idx")).await,
+            other_index,
+            "{name}"
+        );
+        db.close().await.unwrap();
+    }
 }

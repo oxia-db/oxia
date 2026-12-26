@@ -65,7 +65,6 @@ protox.workspace = true
 [dev-dependencies]
 grpc-compio.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
-oxia-rt = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["io-util"] }
 
 [lints]

@@ -13,13 +13,12 @@
 // limitations under the License.
 
 use super::*;
-use oxia_rt::block_on_compio;
 
 /// Each write records the notifications of its keys in a batch of its own,
 /// at its offset, with the shard and the time of the write, and for each key
 /// its last notification, with the version id of its put.
-#[test]
-fn test_db_notifications() {
+#[compio::test]
+async fn test_db_notifications() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let created = NotificationType::KEY_CREATED;
@@ -82,15 +81,16 @@ fn test_db_notifications() {
         )];
         assert_eq!(summaries(&db, 4).await, expected);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A batch notifies each key once, with its last operation, as Go does. A put
 /// is notified with the type of the version that it wrote: KEY_CREATED for a
 /// record never modified, KEY_MODIFIED otherwise, whatever the key held before
 /// the batch. A range delete is notified under its start key.
-#[test]
-fn test_db_notifications_type_of_the_notified_version() {
+#[compio::test]
+async fn test_db_notifications_type_of_the_notified_version() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         db.reader
@@ -184,13 +184,14 @@ fn test_db_notifications_type_of_the_notified_version() {
             [("r".into(), created, version(&w4, 0), None)]
         );
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// With the notifications disabled, a write records no batch, and a reader
 /// fails.
-#[test]
-fn test_db_notifications_disabled() {
+#[compio::test]
+async fn test_db_notifications_disabled() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         enable_notifications(&db, false);
@@ -201,13 +202,14 @@ fn test_db_notifications_disabled() {
         assert!(matches!(err, DbError::NotificationsDisabled), "{err}");
         assert_eq!(err.to_string(), "notifications disabled");
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A wait ends when it is dropped, as Go's when its context is cancelled: the
 /// reader waits again, and reads the batches once they are committed.
-#[test]
-fn test_db_notifications_cancel_wait() {
+#[compio::test]
+async fn test_db_notifications_cancel_wait() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
@@ -221,14 +223,15 @@ fn test_db_notifications_cancel_wait() {
         let batches = read_notifications(&mut reader).await.unwrap();
         assert_eq!(batches.as_deref().map(offsets), Some(vec![5]));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A commit wakes the reader that found its batch missing, as Go's wakes one
 /// between the check and the wait: the check and the wait of a reader are
 /// one poll, which a commit can't come between.
-#[test]
-fn test_db_notifications_commit_before_waiter_parks() {
+#[compio::test]
+async fn test_db_notifications_commit_before_waiter_parks() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
@@ -246,14 +249,15 @@ fn test_db_notifications_commit_before_waiter_parks() {
         let batches = read_notifications(&mut reader).await.unwrap();
         assert_eq!(batches.as_deref().map(offsets), Some(vec![1]));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Closing the database wakes the reader that waits, which fails, as Go's
 /// close wakes one between the check and the wait. A reader whose batch is
 /// committed fails too, once the database is closed.
-#[test]
-fn test_db_notifications_close_before_waiter_parks() {
+#[compio::test]
+async fn test_db_notifications_close_before_waiter_parks() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
@@ -276,14 +280,15 @@ fn test_db_notifications_close_before_waiter_parks() {
         };
         assert!(matches!(err, DbError::Closed), "{err}");
         assert_eq!(err.to_string(), "the database is closed");
-    });
+    })
+    .await;
 }
 
 /// A database whose last entries are control requests, which have no
 /// notification batch, waits for the batch after the last one it stores
 /// once it is opened again.
-#[test]
-fn test_db_notifications_wait_after_control_only_tail_reopen() {
+#[compio::test]
+async fn test_db_notifications_wait_after_control_only_tail_reopen() {
     let record_checksum = ControlRequest {
         value: RecordChecksumRequest::default().into(),
         ..Default::default()
@@ -305,14 +310,15 @@ fn test_db_notifications_wait_after_control_only_tail_reopen() {
             let batches = read_notifications(&mut reader).await.unwrap();
             assert_eq!(batches.as_deref().map(offsets), Some(vec![2]));
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// A read returns at most 100 batches, and the reader then reads the ones
 /// after them.
-#[test]
-fn test_db_notifications_read_batch_limit() {
+#[compio::test]
+async fn test_db_notifications_read_batch_limit() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let limit = notifications::MAX_READ_BATCHES as i64;
@@ -331,14 +337,15 @@ fn test_db_notifications_read_batch_limit() {
         let expected: Vec<i64> = (limit..total).collect();
         assert_eq!(rest.as_deref().map(offsets), Some(expected));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A read from where no batch is retained waits for the next one: the leader
 /// would read again at once a read that returns nothing, spinning until the
 /// next write to the shard.
-#[test]
-fn test_db_notifications_wait_when_nothing_retained() {
+#[compio::test]
+async fn test_db_notifications_wait_when_nothing_retained() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         // No batch was ever written. After i64::MAX, a reader starts from
@@ -377,13 +384,14 @@ fn test_db_notifications_wait_when_nothing_retained() {
         let batches = read_notifications(&mut reader).await.unwrap();
         assert_eq!(batches.as_deref().map(offsets), Some(vec![2]));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range deletion notifies its start, with the end of the range, and no
 /// version id.
-#[test]
-fn test_db_notifications_delete_range() {
+#[compio::test]
+async fn test_db_notifications_delete_range() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![put("a", "0"), put("b", "1"), put("c", "2")]);
@@ -405,15 +413,16 @@ fn test_db_notifications_delete_range() {
             [(1, 1, t1, vec![notification])]
         );
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The notification batches are not storage entries. Without
 /// `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`, a range deletion that covers
 /// them rejects the write, where some are left. With it, a range of internal
 /// keys deletes them.
-#[test]
-fn test_db_delete_range_notification_records() {
+#[compio::test]
+async fn test_db_delete_range_notification_records() {
     let cases = [
         (Encoder::Natural, "__oxia/notifications/~"),
         (Encoder::Hierarchical, "__oxia/notifications//"),
@@ -458,7 +467,8 @@ fn test_db_delete_range_notification_records() {
                 }
                 assert_eq!(commit_offset(&db).await, 3, "{name}");
                 db.close().await.unwrap();
-            });
+            })
+            .await;
         }
     }
 }
@@ -466,8 +476,8 @@ fn test_db_delete_range_notification_records() {
 /// Each replica trims its notification batches when it wants. A range
 /// deletion of them doesn't depend on which are left: its batch feeds the
 /// checksum, which stays the same on every replica.
-#[test]
-fn test_db_delete_range_notification_records_checksum() {
+#[compio::test]
+async fn test_db_delete_range_notification_records_checksum() {
     let cases = [
         (Encoder::Natural, "__oxia/notifications/~"),
         (Encoder::Hierarchical, "__oxia/notifications//"),
@@ -518,7 +528,8 @@ fn test_db_delete_range_notification_records_checksum() {
                 assert_eq!(first_notification(&db).await, 5, "{encoder:?}");
                 db.close().await.unwrap();
             }
-        });
+        })
+        .await;
     }
 }
 
@@ -527,8 +538,8 @@ fn test_db_delete_range_notification_records_checksum() {
 /// deletes the internal keys of a record and before its notification: it would
 /// delete the term, the features and the other internal keys with the regular
 /// ones.
-#[test]
-fn test_db_delete_range_regular_and_internal_keys() {
+#[compio::test]
+async fn test_db_delete_range_regular_and_internal_keys() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async move |stores| {
             let mut db = stores.open(encoder).await;
@@ -563,71 +574,69 @@ fn test_db_delete_range_regular_and_internal_keys() {
             assert_eq!(batches.len(), 2, "{encoder:?}");
             assert!(batches[1].notifications.is_empty(), "{encoder:?}");
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// The notifications are for the clients, which never see the internal keys:
 /// a write that creates, modifies or deletes internal keys records no
 /// notification of them.
-#[test]
-fn test_db_notifications_internal_keys() {
-    block_on_compio(async move {
-        let requests = [
-            (
-                puts(vec![
-                    put("a", "v"),
-                    put("__oxia/x", "v"),
-                    put("__oxia/y", "v"),
-                ]),
-                NotificationType::KEY_CREATED,
-            ),
-            (
-                puts(vec![put("a", "v"), put("__oxia/x", "v")]),
-                NotificationType::KEY_MODIFIED,
-            ),
-            (
-                WriteRequest {
-                    deletes: vec![delete("a"), delete("__oxia/x")],
-                    delete_ranges: vec![delete_range("__oxia/y", "__oxia/z")],
-                    ..Default::default()
-                },
-                NotificationType::KEY_DELETED,
-            ),
-        ];
-        for encoder in [Encoder::Natural, Encoder::Hierarchical] {
-            for enabled in [false, true] {
-                let stores = Stores::new(false);
-                let name = format!("{encoder:?}, enabled: {enabled}");
-                let mut db = stores.open(encoder).await;
-                if enabled {
-                    db.reader
-                        .inner
-                        .enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
-                }
-                for (offset, (request, kind)) in (0..).zip(&requests) {
-                    write(&mut db, request, offset).await.unwrap();
-                    let batch = notification_batch(&db, offset).await.unwrap();
-                    assert_eq!(notification_keys(&batch), ["a"], "{name}: {offset}");
-                    let notification = find_notification(&batch, "a").unwrap();
-                    assert_eq!(
-                        notification.r#type.as_known(),
-                        Some(*kind),
-                        "{name}: {offset}"
-                    );
-                }
-                for key in ["__oxia/x", "__oxia/y"] {
-                    assert_eq!(
-                        status_of(&db, key).await,
-                        Status::KEY_NOT_FOUND,
-                        "{name}: {key}"
-                    );
-                }
-                db.close().await.unwrap();
+#[compio::test]
+async fn test_db_notifications_internal_keys() {
+    let requests = [
+        (
+            puts(vec![
+                put("a", "v"),
+                put("__oxia/x", "v"),
+                put("__oxia/y", "v"),
+            ]),
+            NotificationType::KEY_CREATED,
+        ),
+        (
+            puts(vec![put("a", "v"), put("__oxia/x", "v")]),
+            NotificationType::KEY_MODIFIED,
+        ),
+        (
+            WriteRequest {
+                deletes: vec![delete("a"), delete("__oxia/x")],
+                delete_ranges: vec![delete_range("__oxia/y", "__oxia/z")],
+                ..Default::default()
+            },
+            NotificationType::KEY_DELETED,
+        ),
+    ];
+    for encoder in [Encoder::Natural, Encoder::Hierarchical] {
+        for enabled in [false, true] {
+            let stores = Stores::new(false);
+            let name = format!("{encoder:?}, enabled: {enabled}");
+            let mut db = stores.open(encoder).await;
+            if enabled {
+                db.reader
+                    .inner
+                    .enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
             }
+            for (offset, (request, kind)) in (0..).zip(&requests) {
+                write(&mut db, request, offset).await.unwrap();
+                let batch = notification_batch(&db, offset).await.unwrap();
+                assert_eq!(notification_keys(&batch), ["a"], "{name}: {offset}");
+                let notification = find_notification(&batch, "a").unwrap();
+                assert_eq!(
+                    notification.r#type.as_known(),
+                    Some(*kind),
+                    "{name}: {offset}"
+                );
+            }
+            for key in ["__oxia/x", "__oxia/y"] {
+                assert_eq!(
+                    status_of(&db, key).await,
+                    Status::KEY_NOT_FOUND,
+                    "{name}: {key}"
+                );
+            }
+            db.close().await.unwrap();
         }
-    })
-    .expect("compio starts");
+    }
 }
 
 /// A range deletion from a regular key can reach the internal keys. Without
@@ -639,8 +648,8 @@ fn test_db_notifications_internal_keys() {
 /// range without an end then stops before the internal keys, and its
 /// notification keeps the empty end, which the clients read as all the keys
 /// from the start on: what the range deletes.
-#[test]
-fn test_db_notifications_delete_range_internal_keys() {
+#[compio::test]
+async fn test_db_notifications_delete_range_internal_keys() {
     // The end of the range; whether, without the feature, its scan reads the
     // notification batches; whether, with it, the range covers both regular
     // and internal keys
@@ -729,14 +738,15 @@ fn test_db_notifications_delete_range_internal_keys() {
                         assert!(list_all(&db).await.is_empty(), "{name}");
                     }
                     db.close().await.unwrap();
-                });
+                })
+                .await;
             }
         }
     }
 }
 
-#[test]
-fn test_db_notifications_read_failure() {
+#[compio::test]
+async fn test_db_notifications_read_failure() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         for offset in 0..3 {
@@ -754,5 +764,6 @@ fn test_db_notifications_read_failure() {
             Ok(batches.iter().map(|batch| batch.offset).collect::<Vec<_>>())
         })
         .await;
-    });
+    })
+    .await;
 }

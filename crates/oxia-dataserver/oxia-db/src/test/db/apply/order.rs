@@ -48,8 +48,8 @@ fn overwrite(offset: i64, value: &str) -> LogEntry {
 
 /// The entries apply in the order of the log: any but the one after the last applied is refused,
 /// and changes nothing. The database knows its place once it opens again.
-#[test]
-fn an_entry_out_of_order_is_refused() {
+#[compio::test]
+async fn an_entry_out_of_order_is_refused() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         assert_eq!(db.reader().applied_offset(), INVALID_OFFSET);
@@ -78,13 +78,14 @@ fn an_entry_out_of_order_is_refused() {
         follow(&mut db, &overwrite(3, "v")).await.unwrap();
         assert_eq!(db.reader().applied_offset(), 3);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Whatever an entry holds, it is applied once the database made it: a request of the leader, a
 /// write that is rejected, and one without any operation. One that fails isn't, and applies again.
-#[test]
-fn every_entry_moves_the_last_applied() {
+#[compio::test]
+async fn every_entry_moves_the_last_applied() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let record_checksum = ControlRequest {
@@ -123,13 +124,14 @@ fn every_entry_moves_the_last_applied() {
             .unwrap();
         assert_eq!(db.reader().applied_offset(), 3);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// An entry that applies has the database alone. Whoever reads meanwhile, here while its commit
 /// waits on the disk, sees the database as it was before it.
-#[test]
-fn a_read_beside_an_entry_sees_the_database_before_it() {
+#[compio::test]
+async fn a_read_beside_an_entry_sees_the_database_before_it() {
     simulate_with_wal(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let reader = db.reader().clone();
@@ -152,14 +154,15 @@ fn a_read_beside_an_entry_sees_the_database_before_it() {
         assert_eq!(version_of("a").await, ("1".to_owned(), 1));
         drop(reader);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A pass of the trimmer of the notifications is a change as any other, between two entries: the
 /// entries go on after it from where they were. Whoever reads while its commit waits on the disk
 /// doesn't see it yet.
-#[test]
-fn a_pass_of_the_trimmer_comes_between_two_entries() {
+#[compio::test]
+async fn a_pass_of_the_trimmer_comes_between_two_entries() {
     simulate_with_wal(async |stores| {
         let mut db = stores.open_keeping(Duration::from_millis(10)).await;
         let reader = db.reader().clone();
@@ -184,13 +187,14 @@ fn a_pass_of_the_trimmer_comes_between_two_entries() {
         }
         drop(reader);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// An entry whose call is dropped where it waits, for the record that it replaces or in its commit,
 /// changes nothing. It applies again, to the database of a member that applied it at once.
-#[test]
-fn an_entry_whose_call_is_dropped_applies_again() {
+#[compio::test]
+async fn an_entry_whose_call_is_dropped_applies_again() {
     let open_cold = async |stores: &Stores, namespace: &str| {
         open(&stores.cold_factory(), namespace, 1, None).await
     };
@@ -228,16 +232,17 @@ fn an_entry_whose_call_is_dropped_applies_again() {
             }
             assert!(applied.len() > 1, "no call waits");
             assert!(applied.iter().all(|database| *database == applied[0]));
-        });
+        })
+        .await;
     }
 }
 
 /// Once the buffers of the database and of the response have grown, an entry
 /// allocates nothing of its own (D39), whether a client waits for its response or not: as many
 /// bytes as the decoding of its value and the writes of the database, which allocate.
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn an_entry_allocates_nothing_of_its_own() {
+async fn an_entry_allocates_nothing_of_its_own() {
     simulate(async |stores| {
         let mut db = open(&stores.factory, "entry", 1, Some(Encoder::Natural)).await;
         let mut raw = open(&stores.factory, "raw", 1, Some(Encoder::Natural)).await;
@@ -276,5 +281,6 @@ fn an_entry_allocates_nothing_of_its_own() {
         assert_eq!(put_statuses(&response), [Status::OK; 2]);
         db.close().await.unwrap();
         raw.close().await.unwrap();
-    });
+    })
+    .await;
 }

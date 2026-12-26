@@ -41,8 +41,8 @@ const NOTHING: [&str; 0] = [];
 
 /// The loop doesn't wait for an answer to go on with the next call: several creations are in flight
 /// at once, and each client hears of its own.
-#[test]
-fn several_creations_are_in_flight_at_once() {
+#[compio::test]
+async fn several_creations_are_in_flight_at_once() {
     simulate(async |env| {
         let term = Term::new(&env, &[]);
         let calls = ["a", "b", "c"].map(|identity| term.create(identity));
@@ -60,13 +60,14 @@ fn several_creations_are_in_flight_at_once() {
             matches!(answers, [Ok(5), Err(ShardError::Rewound), Ok(6)]),
             "{answers:?}"
         );
-    });
+    })
+    .await;
 }
 
 /// A creation and a close go on without their clients, who go away in the middle: a session whose
 /// record is written is live, or closed.
-#[test]
-fn a_call_goes_on_without_its_client() {
+#[compio::test]
+async fn a_call_goes_on_without_its_client() {
     simulate(async |env| {
         let namespace = "sessions-without-their-clients";
         let term = Term::in_namespace(&env, namespace, &[]);
@@ -98,13 +99,14 @@ fn a_call_goes_on_without_its_client() {
         term.run();
         assert_eq!(term.live(), NO_SESSION);
         assert_eq!(count("closed"), Some(2.0));
-    });
+    })
+    .await;
 }
 
 /// A session leaves the live ones as the loop takes its close: whoever closes it again hears at once
 /// that it isn't there, though the first close is in flight.
-#[test]
-fn a_session_is_closed_once() {
+#[compio::test]
+async fn a_session_is_closed_once() {
     simulate(async |env| {
         let term = Term::new(&env, &[(1, 60_000)]);
         let closing = term.close(1);
@@ -115,13 +117,14 @@ fn a_session_is_closed_once() {
         term.quorum.answer(Ok(5));
         term.run();
         answer(closing).unwrap();
-    });
+    })
+    .await;
 }
 
 /// The timeout of a session runs from the answer to its creation: the time that the majority takes
 /// to hold its record isn't the client's.
-#[test]
-fn a_session_lives_from_the_answer_to_its_creation() {
+#[compio::test]
+async fn a_session_lives_from_the_answer_to_its_creation() {
     simulate(async |env| {
         let quorum = Rc::default();
         let (_sessions, mut actor) = sessions(&env, NAMESPACE, &quorum, &[]);
@@ -139,14 +142,15 @@ fn a_session_lives_from_the_answer_to_its_creation() {
         actor.take_answer().await;
         let deadline = actor.next_expiry().unwrap();
         assert!(deadline >= answered_at + Duration::from_secs(60));
-    });
+    })
+    .await;
 }
 
 /// A write that the quorum refuses, as it is frozen for a split, is answered at once, though one
 /// from before is in flight.
-#[test]
-fn a_write_that_the_quorum_refuses_is_answered_at_once() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn a_write_that_the_quorum_refuses_is_answered_at_once() {
+    let logs = capture_logs(async {
         simulate(async |env| {
             let stored: Vec<_> = (1..=129).map(|id| (id, 0)).chain([(200, 60_000)]).collect();
             let term = Term::new(&env, &stored);
@@ -169,8 +173,10 @@ fn a_write_that_the_quorum_refuses_is_answered_at_once() {
             quorum.answer(Ok(5));
             term.run();
             assert_eq!(answer(creating).unwrap(), 5);
-        });
-    });
+        })
+        .await;
+    })
+    .await;
     let failed = "ERROR oxia_shard::leader::session::actor: Failed to delete expired sessions \
                   error=oxia: node is not leader";
     for count in [128, 1] {
@@ -181,8 +187,8 @@ fn a_write_that_the_quorum_refuses_is_answered_at_once() {
 
 /// The sessions that are due expire in batches, one at a time, in the order of their deadlines.
 /// The calls of the clients go on meanwhile.
-#[test]
-fn an_expiry_deletes_a_batch_at_a_time() {
+#[compio::test]
+async fn an_expiry_deletes_a_batch_at_a_time() {
     simulate(async |env| {
         let namespace = "sessions-batches";
         let stored: Vec<_> = (1..=266).map(|id| (id, 0)).collect();
@@ -211,13 +217,14 @@ fn an_expiry_deletes_a_batch_at_a_time() {
         assert_eq!(term.live(), [301]);
         let expired = kv_metric("oxia_server_sessions_expired_count_total", namespace);
         assert_eq!(expired, Some(266.0));
-    });
+    })
+    .await;
 }
 
 /// A client that keeps its session alive while the batch before it is in flight saves it: a batch
 /// is checked again right before it is written.
-#[test]
-fn test_session_manager_expire_sessions_skips_refreshed_batch() {
+#[compio::test]
+async fn test_session_manager_expire_sessions_skips_refreshed_batch() {
     simulate(async |env| {
         let quorum = Rc::default();
         let (_sessions, mut actor) = sessions(&env, NAMESPACE, &quorum, &[]);
@@ -235,13 +242,14 @@ fn test_session_manager_expire_sessions_skips_refreshed_batch() {
         assert_eq!(quorum.asked(), NOTHING);
         assert_eq!(actor.live.reader().ids(), [129]);
         assert_eq!(actor.next_expiry(), Some(at(21)));
-    });
+    })
+    .await;
 }
 
 /// A keep-alive that comes once the deletion of its session is in flight is too late: its client
 /// hears so from the next one, as with Go's.
-#[test]
-fn a_keep_alive_does_not_stop_a_deletion_that_is_in_flight() {
+#[compio::test]
+async fn a_keep_alive_does_not_stop_a_deletion_that_is_in_flight() {
     simulate(async |env| {
         let term = Term::new(&env, &[(1, 0)]);
         term.run();
@@ -253,13 +261,14 @@ fn a_keep_alive_does_not_stop_a_deletion_that_is_in_flight() {
         let err = term.sessions.keep_alive(1).unwrap_err();
         assert!(matches!(err, ShardError::SessionNotFound), "{err}");
         assert_eq!(term.quorum.asked(), NOTHING);
-    });
+    })
+    .await;
 }
 
 /// A client that closes its session while it expires has its key deleted twice, as with Go's,
 /// whether its batch is in flight, or waits for the one before. It leaves the live ones once.
-#[test]
-fn a_session_that_is_closed_while_it_expires_is_deleted_twice() {
+#[compio::test]
+async fn a_session_that_is_closed_while_it_expires_is_deleted_twice() {
     simulate(async |env| {
         let namespace = "sessions-closed-while-they-expire";
         let stored: Vec<_> = (1..=129).map(|id| (id, 0)).collect();
@@ -285,13 +294,14 @@ fn a_session_that_is_closed_while_it_expires_is_deleted_twice() {
         let expired = value("oxia_server_sessions_expired_count_total");
         assert_eq!(expired, Some(129.0));
         assert_eq!(value("oxia_server_session_active_count"), Some(0.0));
-    });
+    })
+    .await;
 }
 
 /// As the term ends, the quorum says what became of what is in flight, and the clients hear it. The
 /// calls that the loop didn't take yet hear that the term has ended.
-#[test]
-fn a_term_that_ends_answers_what_is_in_flight() {
+#[compio::test]
+async fn a_term_that_ends_answers_what_is_in_flight() {
     simulate(async |env| {
         let term = Term::new(&env, &[(1, 0), (2, 60_000), (3, 60_000)]);
         term.run();
@@ -323,13 +333,14 @@ fn a_term_that_ends_answers_what_is_in_flight() {
         let err = answer(closing).unwrap_err();
         assert!(matches!(err, ShardError::NotApplied { offset: 8 }), "{err}");
         assert_eq!(term.quorum.asked(), NOTHING);
-    });
+    })
+    .await;
 }
 
 /// The expiry of a term that ended deletes nothing, though sessions are due: neither the first
 /// batch nor the next. The next leader restores them.
-#[test]
-fn test_session_manager_expire_sessions_of_a_stopped_manager() {
+#[compio::test]
+async fn test_session_manager_expire_sessions_of_a_stopped_manager() {
     simulate(async |env| {
         let stored: Vec<_> = (1..=129).map(|id| (id, 0)).collect();
         for batches in [0, 1] {
@@ -343,13 +354,14 @@ fn test_session_manager_expire_sessions_of_a_stopped_manager() {
             assert!(term.run());
             assert_eq!(term.quorum.asked(), NOTHING, "after {batches}");
         }
-    });
+    })
+    .await;
 }
 
 /// Once their term ended, the sessions are dropped, and the calls for them fail with NotLeader,
 /// which the clients retry on the leader of the shard: it restores the sessions from the database.
-#[test]
-fn test_session_manager_stop() {
+#[compio::test]
+async fn test_session_manager_stop() {
     simulate(async |env| {
         let namespace = "sessions-stopped";
         let active = || kv_metric("oxia_server_session_active_count", namespace);
@@ -367,13 +379,14 @@ fn test_session_manager_stop() {
         ] {
             assert_not_leader(ended);
         }
-    });
+    })
+    .await;
 }
 
 /// A session whose entry is applied as the term ends is its client's, but it isn't live here: the
 /// leader of the next term restores it from the database.
-#[test]
-fn test_session_start_after_stop() {
+#[compio::test]
+async fn test_session_start_after_stop() {
     simulate(async |env| {
         let namespace = "sessions-started-after-the-stop";
         let term = Term::in_namespace(&env, namespace, &[]);
@@ -387,17 +400,19 @@ fn test_session_start_after_stop() {
         let value = |name| kv_metric(name, namespace);
         assert_eq!(value("oxia_server_sessions_created_count_total"), Some(1.0));
         assert_eq!(value("oxia_server_session_active_count"), Some(0.0));
-    });
+    })
+    .await;
 }
 
 /// Every shard that leads has the future of this loop.
-#[test]
-fn the_future_of_the_loop_is_small() {
+#[compio::test]
+async fn the_future_of_the_loop_is_small() {
     simulate(async |env| {
         let (_sessions, actor) = sessions(&env, NAMESPACE, &Rc::default(), &[]);
         let size = size_of_val(&actor.run());
         assert!(size <= 1536, "{size}");
-    });
+    })
+    .await;
 }
 
 /// A quorum that takes the writes, and answers them when the test says so.

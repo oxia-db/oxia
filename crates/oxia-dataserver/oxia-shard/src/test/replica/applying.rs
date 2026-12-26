@@ -82,8 +82,8 @@ async fn eventually(mut condition: impl FnMut() -> bool) {
 
 /// The task trims the notifications every tenth of the retention, within 500 ms: those past the
 /// retention go, and the later ones stay.
-#[test]
-fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
+#[compio::test]
+async fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
     for cached in [false, true] {
         run("trims", async move |dir| {
             let Files { mut log, replica } = open(&dir).await;
@@ -104,13 +104,14 @@ fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
             let offsets: Vec<_> = kept.iter().map(|(offset, _)| offset).collect();
             assert_eq!(offsets, Vec::from_iter(50..100), "cached: {cached}");
             Files { log, replica }.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// A trim that fails is logged, and the next one runs all the same.
-#[test]
-fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
+#[compio::test]
+async fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
     let logs = CapturedLogs::new(tracing::Level::WARN);
     let failed = "Failed to trim notifications";
     run("failed-trims", async |dir| {
@@ -126,7 +127,8 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
         put_raw(replica.reader(), &batch_key(0), &batch(0)).await;
         eventually(|| replica.reader().trimmed_notifications_offset() == 1).await;
         Files { log, replica }.close().await.unwrap();
-    });
+    })
+    .await;
     let error = DbError::CorruptedRecord {
         key: batch_key(0),
         source: DecodeError::UnexpectedEof,
@@ -142,8 +144,8 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
 /// The database says when the next trim is due, across the roles that have it. One that is due goes
 /// ahead of the entries that wait, however many they are. Here it fails, so that the log tells when
 /// it ran.
-#[test]
-fn test_notifications_trimmer_goes_ahead_of_the_entries() {
+#[compio::test]
+async fn test_notifications_trimmer_goes_ahead_of_the_entries() {
     let logs = CapturedLogs::new(tracing::Level::DEBUG);
     run("due", async |dir| {
         let Files { mut log, replica } = open(&dir).await;
@@ -154,7 +156,8 @@ fn test_notifications_trimmer_goes_ahead_of_the_entries() {
         let replica = started(replica);
         eventually(|| replica.reader().applied_offset() == 99).await;
         Files { log, replica }.close().await.unwrap();
-    });
+    })
+    .await;
     let lines = logs.lines(" oxia_shard::replica::applying: ");
     assert!(
         lines[0].contains("Failed to trim notifications"),
@@ -165,8 +168,8 @@ fn test_notifications_trimmer_goes_ahead_of_the_entries() {
 }
 
 /// An entry that keeps failing to apply holds back those after it, and not the trims.
-#[test]
-fn test_notifications_trimmer_goes_on_while_an_entry_fails() {
+#[compio::test]
+async fn test_notifications_trimmer_goes_on_while_an_entry_fails() {
     run("failed-entry", async |dir| {
         let damaged = LogEntry {
             value: vec![0xff],
@@ -178,13 +181,14 @@ fn test_notifications_trimmer_goes_on_while_an_entry_fails() {
         eventually(|| replica.reader().trimmed_notifications_offset() == 0).await;
         assert_eq!(replica.reader().applied_offset(), 0);
         Files { log, replica }.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A trim runs to its end, though the role ends meanwhile: the task then gives the database back.
 /// Not in the Go tests.
-#[test]
-fn test_notifications_trimmer_close_waits_for_the_pass() {
+#[compio::test]
+async fn test_notifications_trimmer_close_waits_for_the_pass() {
     run("unfinished-trim", async |dir| {
         // The commits of a store that has a log of its own wait on the disk
         let stores = Stores::new(true);
@@ -211,13 +215,14 @@ fn test_notifications_trimmer_close_waits_for_the_pass() {
         drop(reader);
         db.close().await.unwrap();
         files.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// An entry allocates as many bytes in the task as the same one that is applied alone (D39).
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn an_entry_allocates_nothing_in_the_task() {
+async fn an_entry_allocates_nothing_in_the_task() {
     run("allocations", async |dir| {
         let allocated = async |in_task: bool| {
             let stores = Stores::new(false);
@@ -255,7 +260,8 @@ fn an_entry_allocates_nothing_in_the_task() {
             allocated
         };
         assert_eq!(allocated(true).await, allocated(false).await);
-    });
+    })
+    .await;
 }
 
 /// The bytes of the batch of the entry at `offset`, of the time 0.

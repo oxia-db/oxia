@@ -24,7 +24,6 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
 
-use oxia_rt::block_on_compio;
 use roble::sim::{SimDisk, SimFs, SimLock};
 use roble::{Access, DirEntry, DiskUsage, Fs};
 
@@ -247,61 +246,54 @@ impl Stop {
 /// names are synced, and either way loses the names of its files that weren't.
 /// The file removed from the directory that the rename replaced comes back with
 /// it only.
-#[test]
-fn test_dir_fs_crash_undoes_an_unsynced_rename() {
+#[compio::test]
+async fn test_dir_fs_crash_undoes_an_unsynced_rename() {
     let (old, new) = (Path::new("a/old"), Path::new("b/new"));
     for synced in [&[][..], &["a"], &["b"], &["a", "b"]] {
-        block_on_compio(async {
-            let fs = DirFs::default();
-            for name in ["synced", "unsynced"] {
-                fs.create(&old.join(name)).await.unwrap();
-                if name == "synced" {
-                    fs.sync_dir(old).await.unwrap();
-                }
+        let fs = DirFs::default();
+        for name in ["synced", "unsynced"] {
+            fs.create(&old.join(name)).await.unwrap();
+            if name == "synced" {
+                fs.sync_dir(old).await.unwrap();
             }
-            fs.create(&new.join("replaced")).await.unwrap();
-            fs.sync_dir(new).await.unwrap();
-            fs.remove(&new.join("replaced")).await.unwrap();
-            fs.rename(old, new).await.unwrap();
+        }
+        fs.create(&new.join("replaced")).await.unwrap();
+        fs.sync_dir(new).await.unwrap();
+        fs.remove(&new.join("replaced")).await.unwrap();
+        fs.rename(old, new).await.unwrap();
+        assert_eq!(names(&fs, old).await, [""; 0]);
+        assert_eq!(names(&fs, new).await, ["synced", "unsynced"]);
+        for dir in synced {
+            fs.sync_dir(Path::new(dir)).await.unwrap();
+        }
+        fs.crash();
+        if synced == ["a", "b"] {
             assert_eq!(names(&fs, old).await, [""; 0]);
-            assert_eq!(names(&fs, new).await, ["synced", "unsynced"]);
-            for dir in synced {
-                fs.sync_dir(Path::new(dir)).await.unwrap();
-            }
-            fs.crash();
-            if synced == ["a", "b"] {
-                assert_eq!(names(&fs, old).await, [""; 0]);
-                assert_eq!(names(&fs, new).await, ["synced"]);
-            } else {
-                assert_eq!(names(&fs, old).await, ["synced"], "{synced:?}");
-                assert_eq!(names(&fs, new).await, ["replaced"], "{synced:?}");
-            }
-        })
-        .unwrap();
+            assert_eq!(names(&fs, new).await, ["synced"]);
+        } else {
+            assert_eq!(names(&fs, old).await, ["synced"], "{synced:?}");
+            assert_eq!(names(&fs, new).await, ["replaced"], "{synced:?}");
+        }
     }
 }
 
 /// As on disk, a directory that doesn't exist can't be renamed, nor one renamed
 /// to a directory that holds files.
-#[test]
-fn test_dir_fs_rename_refuses_a_missing_or_a_full_directory() {
-    block_on_compio(async {
-        let fs = DirFs::default();
-        let kind =
-            async |from: &str, to: &str| match fs.rename(Path::new(from), Path::new(to)).await {
-                Err(roble::Error::Io(e)) => Some(e.kind()),
-                renamed => renamed.map(|()| None).unwrap(),
-            };
-        fs.create(Path::new("a/file")).await.unwrap();
-        fs.create(Path::new("b/file")).await.unwrap();
-        assert_eq!(kind("c", "d").await, Some(io::ErrorKind::NotFound));
-        assert_eq!(kind("a", "b").await, Some(io::ErrorKind::DirectoryNotEmpty));
-        assert_eq!(kind("b/file", "b/other").await, None);
-        fs.remove(Path::new("b/other")).await.unwrap();
-        assert_eq!(kind("a", "b").await, None);
-        assert_eq!(names(&fs, Path::new("b")).await, ["file"]);
-    })
-    .unwrap();
+#[compio::test]
+async fn test_dir_fs_rename_refuses_a_missing_or_a_full_directory() {
+    let fs = DirFs::default();
+    let kind = async |from: &str, to: &str| match fs.rename(Path::new(from), Path::new(to)).await {
+        Err(roble::Error::Io(e)) => Some(e.kind()),
+        renamed => renamed.map(|()| None).unwrap(),
+    };
+    fs.create(Path::new("a/file")).await.unwrap();
+    fs.create(Path::new("b/file")).await.unwrap();
+    assert_eq!(kind("c", "d").await, Some(io::ErrorKind::NotFound));
+    assert_eq!(kind("a", "b").await, Some(io::ErrorKind::DirectoryNotEmpty));
+    assert_eq!(kind("b/file", "b/other").await, None);
+    fs.remove(Path::new("b/other")).await.unwrap();
+    assert_eq!(kind("a", "b").await, None);
+    assert_eq!(names(&fs, Path::new("b")).await, ["file"]);
 }
 
 async fn names(fs: &DirFs, dir: &Path) -> Vec<String> {

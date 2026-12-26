@@ -36,8 +36,8 @@ use crate::tests::{
 use crate::{Database, DatabaseReader, Db, DbError, INVALID_OFFSET};
 
 /// A write applies as the follower receives it from the leader.
-#[test]
-fn test_apply_log_entry_write_request() {
+#[compio::test]
+async fn test_apply_log_entry_write_request() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let entry = write_entry(0, puts(vec![put("follower-key", "follower-val")]));
@@ -47,12 +47,13 @@ fn test_apply_log_entry_write_request() {
         assert_eq!(response.status.as_known(), Some(Status::OK));
         assert_eq!(response.value.as_deref(), Some(&b"follower-val"[..]));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A control request applies, and returns the checksum of the database.
-#[test]
-fn test_apply_log_entry_control_request() {
+#[compio::test]
+async fn test_apply_log_entry_control_request() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let feature = Feature::FEATURE_DB_CHECKSUM;
@@ -63,15 +64,16 @@ fn test_apply_log_entry_control_request() {
         assert_eq!(applied, Applied::Control(db.checksum()));
         assert!(db.reader().features().contains(feature));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A split child that still holds the records of the other child applies the
 /// entries of its parent whole, even where the stream of its leader gives the
 /// range that it filters them to. For the entries of its own terms, the records
 /// of the other child don't exist.
-#[test]
-fn test_apply_log_entry_deferred_split_filter() {
+#[compio::test]
+async fn test_apply_log_entry_deferred_split_filter() {
     for range in [None, Some(lower_half())] {
         simulate(async move |stores| {
             let mut db = stores.open(Encoder::Natural).await;
@@ -113,13 +115,14 @@ fn test_apply_log_entry_deferred_split_filter() {
             assert_eq!(d.version.version_id, 3);
             assert_eq!(d.version.modifications_count, 0);
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// An entry whose value doesn't decode fails to apply.
-#[test]
-fn test_apply_log_entry_invalid_bytes() {
+#[compio::test]
+async fn test_apply_log_entry_invalid_bytes() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let entry = LogEntry {
@@ -136,13 +139,14 @@ fn test_apply_log_entry_invalid_bytes() {
         assert!(err.to_string().starts_with(message), "{err}");
         assert!(std::error::Error::source(&err).is_some());
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A write that the leader rejects applies on a follower, and on a split child,
 /// with no effect: the commit offset of each moves past it.
-#[test]
-fn test_apply_log_entry_rejected_write() {
+#[compio::test]
+async fn test_apply_log_entry_rejected_write() {
     let sequential_put = |deltas: &[u64]| {
         puts(vec![PutRequest {
             partition_key: Some(b"s".to_vec()),
@@ -180,14 +184,15 @@ fn test_apply_log_entry_rejected_write() {
             assert_eq!(commit_offset(&db).await, 1);
             db.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// A split child filters the entries of its parent, of the terms up to the one
 /// that its filter records, however it applies them: as when it replays its log,
 /// with no stream to give the range. Those of its own terms, it applies whole.
-#[test]
-fn test_apply_log_entry_split_filter() {
+#[compio::test]
+async fn test_apply_log_entry_split_filter() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let filter = SplitFilter {
@@ -211,12 +216,13 @@ fn test_apply_log_entry_split_filter() {
             }
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The entries apply one after the other: a control request, then writes.
-#[test]
-fn test_apply_log_entry_multiple_entries() {
+#[compio::test]
+async fn test_apply_log_entry_multiple_entries() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let feature = Feature::FEATURE_DB_CHECKSUM;
@@ -234,14 +240,15 @@ fn test_apply_log_entry_multiple_entries() {
             assert_eq!(response.value.as_deref(), Some(value.as_bytes()), "{key}");
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A control request records its offset as the commit offset, which the
 /// database reads back when it opens again: the replay of the log starts
 /// after it.
-#[test]
-fn test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay() {
+#[compio::test]
+async fn test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         for entry in [
@@ -255,13 +262,14 @@ fn test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay() 
         let db = stores.open(Encoder::Natural).await;
         assert_eq!(commit_offset(&db).await, 1);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A control request that the database fails leaves the commit offset where
 /// it was.
-#[test]
-fn test_apply_log_entry_control_request_error() {
+#[compio::test]
+async fn test_apply_log_entry_control_request_error() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let entry = control_entry(0, unsupported_feature());
@@ -273,13 +281,14 @@ fn test_apply_log_entry_control_request_error() {
         );
         assert_eq!(commit_offset(&db).await, INVALID_OFFSET);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A write that fails, here over a damaged record, fails the entry, which writes
 /// nothing. Go's callback fails it.
-#[test]
-fn test_apply_log_entry_write_error() {
+#[compio::test]
+async fn test_apply_log_entry_write_error() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         put_raw(&db, b"damaged", &[0xff]).await;
@@ -292,12 +301,13 @@ fn test_apply_log_entry_write_error() {
         assert!(!key_exists(&db, b"a").await);
         assert_eq!(commit_offset(&db).await, INVALID_OFFSET);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// An entry whose value holds no request fails to apply.
-#[test]
-fn test_apply_log_entry_unknown_type() {
+#[compio::test]
+async fn test_apply_log_entry_unknown_type() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let entry = LogEntry {
@@ -309,13 +319,14 @@ fn test_apply_log_entry_unknown_type() {
         assert!(err.to_string().contains("unknown proposal type"), "{err}");
         assert!(std::error::Error::source(&err).is_none());
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// An entry without any write only records its offset, as applied, and answers
 /// nothing. No leader appends one. Not in the Go tests.
-#[test]
-fn test_apply_log_entry_without_writes() {
+#[compio::test]
+async fn test_apply_log_entry_without_writes() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
@@ -335,11 +346,12 @@ fn test_apply_log_entry_without_writes() {
         assert_eq!(commit_offset(&db).await, 1);
         assert_eq!(db.checksum(), checksum);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_apply_log_entry_with_split_filter_control_request() {
+#[compio::test]
+async fn test_apply_log_entry_with_split_filter_control_request() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let feature = Feature::FEATURE_DB_CHECKSUM;
@@ -349,22 +361,24 @@ fn test_apply_log_entry_with_split_filter_control_request() {
         assert!(db.reader().features().contains(feature));
         assert_eq!(commit_offset(&db).await, 3);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_apply_log_entry_with_split_filter_control_request_error() {
+#[compio::test]
+async fn test_apply_log_entry_with_split_filter_control_request_error() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let entry = control_entry(0, unsupported_feature());
         let err = apply(&mut db, &entry, Some(&whole())).await.unwrap_err();
         assert!(matches!(err, DbError::UnsupportedFeatures(_)), "{err}");
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_apply_log_entry_with_split_filter_invalid_bytes() {
+#[compio::test]
+async fn test_apply_log_entry_with_split_filter_invalid_bytes() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let entry = LogEntry {
@@ -375,11 +389,12 @@ fn test_apply_log_entry_with_split_filter_invalid_bytes() {
         let err = apply(&mut db, &entry, Some(&whole())).await.unwrap_err();
         assert!(matches!(err, DbError::InvalidEntry { .. }), "{err}");
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_apply_log_entry_with_split_filter_write_error() {
+#[compio::test]
+async fn test_apply_log_entry_with_split_filter_write_error() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         put_raw(&db, b"damaged", &[0xff]).await;
@@ -390,11 +405,12 @@ fn test_apply_log_entry_with_split_filter_write_error() {
             "{err}"
         );
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_apply_log_entry_with_split_filter_skips_entry_outside_range() {
+#[compio::test]
+async fn test_apply_log_entry_with_split_filter_skips_entry_outside_range() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let entry = write_entry(4, puts(vec![put("d", "v")]));
@@ -402,11 +418,12 @@ fn test_apply_log_entry_with_split_filter_skips_entry_outside_range() {
         assert_eq!(status_of(&db, "d").await, Status::KEY_NOT_FOUND);
         assert_eq!(commit_offset(&db).await, 4);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_apply_log_entry_with_split_filter_unknown_type() {
+#[compio::test]
+async fn test_apply_log_entry_with_split_filter_unknown_type() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let entry = LogEntry {
@@ -416,11 +433,12 @@ fn test_apply_log_entry_with_split_filter_unknown_type() {
         let err = apply(&mut db, &entry, Some(&whole())).await.unwrap_err();
         assert!(matches!(err, DbError::UnknownEntryType), "{err}");
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_notifications_trimmer_gap_from_control_requests() {
+#[compio::test]
+async fn test_notifications_trimmer_gap_from_control_requests() {
     simulate(async move |stores| {
         let mut db = stores.open_keeping(Duration::from_millis(10)).await;
         for offset in 0..25 {
@@ -449,11 +467,12 @@ fn test_notifications_trimmer_gap_from_control_requests() {
             .notifications(db.reader().trimmed_notifications_offset());
         assert_eq!(read_notifications(&mut reader).await.unwrap(), None);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_apply_proposal_write() {
+#[compio::test]
+async fn test_apply_proposal_write() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let entry = write_entry(0, puts(vec![put("key1", "value1")]));
@@ -465,11 +484,12 @@ fn test_apply_proposal_write() {
         assert_eq!(read.status.as_known(), Some(Status::OK));
         assert_eq!(read.value.as_deref(), Some(&b"value1"[..]));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_apply_proposal_control_feature_enable() {
+#[compio::test]
+async fn test_apply_proposal_control_feature_enable() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let feature = Feature::FEATURE_DB_CHECKSUM;
@@ -480,11 +500,12 @@ fn test_apply_proposal_control_feature_enable() {
         assert_eq!(response, WriteResponse::default());
         assert!(db.reader().features().contains(feature));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_apply_proposal_write_multiple_keys() {
+#[compio::test]
+async fn test_apply_proposal_write_multiple_keys() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         answered(&mut db, &write_entry(0, puts(vec![put("a", "v1")]))).await;
@@ -515,11 +536,12 @@ fn test_apply_proposal_write_multiple_keys() {
             [Some(Status::KEY_NOT_FOUND), Some(Status::OK)]
         );
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_apply_proposal_then_apply_log_entry() {
+#[compio::test]
+async fn test_apply_proposal_then_apply_log_entry() {
     simulate(async move |stores| {
         let mut leader = stores.open(Encoder::Natural).await;
         let mut follower = open(&stores.factory, NAMESPACE, 2, Some(Encoder::Natural)).await;
@@ -534,13 +556,14 @@ fn test_apply_proposal_then_apply_log_entry() {
         assert_eq!(leader_read.value, follower_read.value);
         leader.close().await.unwrap();
         follower.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The entry of a request of the leader that the database fails says nothing in
 /// the response, not what an entry before it said.
-#[test]
-fn test_control_proposal_apply_returns_db_error() {
+#[compio::test]
+async fn test_control_proposal_apply_returns_db_error() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let (_, mut response) = answered(&mut db, &write_entry(0, puts(vec![put("a", "v")]))).await;
@@ -552,15 +575,16 @@ fn test_control_proposal_apply_returns_db_error() {
         assert!(failed, "{err:?}");
         assert_eq!(response, WriteResponse::default());
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The entry of a proposal applies at its offset and at its time, and answers its
 /// write, or the checksum of the database. An entry of several writes, which no
 /// leader appends, applies each, and answers the last, where Go refuses the
 /// proposal.
-#[test]
-fn test_new_proposal_from_log_entry() {
+#[compio::test]
+async fn test_new_proposal_from_log_entry() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let mut write = write_entry(3, puts(vec![put("a", "v")]));
@@ -593,7 +617,8 @@ fn test_new_proposal_from_log_entry() {
         }
         assert_eq!(commit_offset(&db).await, 5);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Applies `entry` as the leader that proposed it, which answers its client with the

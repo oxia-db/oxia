@@ -23,7 +23,6 @@ use oxia_ctl::Ctl;
 use oxia_db::tests::poll_now;
 use oxia_error::{ProtocolError, Status};
 use oxia_proto::replication::KeySortingType;
-use oxia_rt::block_on_compio;
 use oxia_shard::tests::{NAMESPACE, simulate};
 use roble::sim::SimFs;
 
@@ -35,80 +34,72 @@ const SHARDS: StandaloneShards = StandaloneShards {
     notifications_enabled: true,
 };
 
-fn run(test: impl Future<Output = ()>) {
-    block_on_compio(test).unwrap();
-}
-
 /// Each data slot leads its part of the shards of a standalone server, and only then do they
 /// get the assignments. The first failure ends the start.
-#[test]
-fn test_ctl_lead_standalone() {
-    run(async {
-        for failing in [None, Some(1)] {
-            let (assignments, mut latest) = watch();
-            let ctl = Ctl::<SimFs>::new(2, None, assignments);
-            let asked = RefCell::new(Vec::new());
-            let mail = async |slot: SlotId, message| {
-                let ToData::Lead { shards, reply, .. } = message else {
-                    panic!("{message:?}")
-                };
-                let failed = failing.filter(|shard| shards.contains(shard));
-                let error = |shard| DataServerError::Lead {
-                    shard,
-                    source: Status::aborted("x"),
-                };
-                reply.send(failed.map(error).map_or(Ok(()), Err)).unwrap();
-                asked.borrow_mut().push((slot.index(), shards));
+#[compio::test]
+async fn test_ctl_lead_standalone() {
+    for failing in [None, Some(1)] {
+        let (assignments, mut latest) = watch();
+        let ctl = Ctl::<SimFs>::new(2, None, assignments);
+        let asked = RefCell::new(Vec::new());
+        let mail = async |slot: SlotId, message| {
+            let ToData::Lead { shards, reply, .. } = message else {
+                panic!("{message:?}")
             };
-            let led = lead_standalone(&ctl, 2, SHARDS, mail).await;
-            assert_eq!(asked.take(), [(0, vec![0, 2]), (1, vec![1])]);
-            let given = poll_now(latest.next());
-            match failing {
-                None => {
-                    led.unwrap();
-                    let Poll::Ready(assignments) = given else {
-                        panic!("no assignments")
-                    };
-                    let namespace = assignments.namespace(DEFAULT_NAMESPACE).unwrap();
-                    let shards: Vec<_> = namespace.assignments.iter().map(|s| s.shard).collect();
-                    assert_eq!(shards, [0, 1, 2]);
-                }
-                Some(shard) => {
-                    let error = led.unwrap_err().to_string();
-                    assert!(error.starts_with(&format!("failed to lead shard {shard}: ")));
-                    assert!(given.is_pending());
-                }
+            let failed = failing.filter(|shard| shards.contains(shard));
+            let error = |shard| DataServerError::Lead {
+                shard,
+                source: Status::aborted("x"),
+            };
+            reply.send(failed.map(error).map_or(Ok(()), Err)).unwrap();
+            asked.borrow_mut().push((slot.index(), shards));
+        };
+        let led = lead_standalone(&ctl, 2, SHARDS, mail).await;
+        assert_eq!(asked.take(), [(0, vec![0, 2]), (1, vec![1])]);
+        let given = poll_now(latest.next());
+        match failing {
+            None => {
+                led.unwrap();
+                let Poll::Ready(assignments) = given else {
+                    panic!("no assignments")
+                };
+                let namespace = assignments.namespace(DEFAULT_NAMESPACE).unwrap();
+                let shards: Vec<_> = namespace.assignments.iter().map(|s| s.shard).collect();
+                assert_eq!(shards, [0, 1, 2]);
+            }
+            Some(shard) => {
+                let error = led.unwrap_err().to_string();
+                assert!(error.starts_with(&format!("failed to lead shard {shard}: ")));
+                assert!(given.is_pending());
             }
         }
-    });
+    }
 }
 
 /// The start of a server that stops meanwhile ends too: with a data slot that has stopped, which
 /// drops what it is asked, or once the ctl places no shard any more.
-#[test]
-fn test_ctl_lead_standalone_as_the_server_stops() {
-    run(async {
-        let ctl = || Ctl::<SimFs>::new(2, None, watch().0);
-        let stopped = lead_standalone(&ctl(), 2, SHARDS, async |_, _| {}).await;
-        let stopped = stopped.unwrap_err();
-        assert!(matches!(stopped, DataServerError::Stopped), "{stopped}");
+#[compio::test]
+async fn test_ctl_lead_standalone_as_the_server_stops() {
+    let ctl = || Ctl::<SimFs>::new(2, None, watch().0);
+    let stopped = lead_standalone(&ctl(), 2, SHARDS, async |_, _| {}).await;
+    let stopped = stopped.unwrap_err();
+    assert!(matches!(stopped, DataServerError::Stopped), "{stopped}");
 
-        let closing = ctl();
-        closing.close();
-        let asks = async |_, message| panic!("no shard is placed: {message:?}");
-        let refused = lead_standalone(&closing, 2, SHARDS, asks)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(refused, DataServerError::Ctl(CtlError::Closing)),
-            "{refused}"
-        );
-    });
+    let closing = ctl();
+    closing.close();
+    let asks = async |_, message| panic!("no shard is placed: {message:?}");
+    let refused = lead_standalone(&closing, 2, SHARDS, asks)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, DataServerError::Ctl(CtlError::Closing)),
+        "{refused}"
+    );
 }
 
 /// Each shard leads in a new term, until one fails: here at the last term.
-#[test]
-fn test_data_slot_leads_the_shards_of_a_standalone_server() {
+#[compio::test]
+async fn test_data_slot_leads_the_shards_of_a_standalone_server() {
     simulate(async |env| {
         let director = &*env.director;
         let lead = |shards| lead_shards(director, shards, SHARDS);
@@ -133,5 +124,6 @@ fn test_data_slot_leads_the_shards_of_a_standalone_server() {
         assert!(message.starts_with("failed to lead shard 2: "), "{message}");
         assert_eq!(term_of(1).await, term + 2);
         director.get(3, None).unwrap_err();
-    });
+    })
+    .await;
 }

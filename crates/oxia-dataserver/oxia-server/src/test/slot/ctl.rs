@@ -26,7 +26,6 @@ use oxia_ctl::{Binding, Found};
 use oxia_db::tests::poll_now;
 use oxia_proto::io::oxia::proto::v1::{KeySorting, ShardAssignments};
 use oxia_proto::replication::KeySortingType;
-use oxia_rt::block_on_compio;
 use oxia_shard::{Role, Shard, ShardDirector};
 use tokio::sync::oneshot;
 
@@ -70,8 +69,8 @@ async fn assign(slot_ctx: &SlotContext<TestData>, leader: &str) {
 
 /// Two data slots that ask for the same new shard at once get the same slot,
 /// which alone makes it.
-#[test]
-fn test_ctl_slot_find_places_a_new_shard_once() {
+#[compio::test]
+async fn test_ctl_slot_find_places_a_new_shard_once() {
     let found = Arc::new(Mutex::new(Vec::new()));
     let answers = Arc::clone(&found);
     on_data_slots(
@@ -87,7 +86,8 @@ fn test_ctl_slot_find_places_a_new_shard_once() {
             }
         },
         stop,
-    );
+    )
+    .await;
     let mut found = Arc::into_inner(found).unwrap().into_inner().unwrap();
     found.sort_unstable();
     let expected = (0..20).flat_map(|shard| [(shard, Some(shard as u32 % 2)); 2]);
@@ -95,8 +95,8 @@ fn test_ctl_slot_find_places_a_new_shard_once() {
 }
 
 /// Only a call that opens the shard, of the server's instance, places it.
-#[test]
-fn test_ctl_slot_find_creates_nothing_for_other_calls() {
+#[compio::test]
+async fn test_ctl_slot_find_creates_nothing_for_other_calls() {
     on_data_slots(
         Start::Bound,
         async |slot_ctx, steps| {
@@ -116,13 +116,14 @@ fn test_ctl_slot_find_creates_nothing_for_other_calls() {
             assert_eq!(find(false, None).await, Some(SlotId::new(0)));
         },
         stop,
-    );
+    )
+    .await;
 }
 
 /// A shard that left its slot goes to another one, and both slots forget the
 /// first.
-#[test]
-fn test_ctl_slot_left_places_the_shard_again() {
+#[compio::test]
+async fn test_ctl_slot_left_places_the_shard_again() {
     on_data_slots(
         Start::Bound,
         async |slot_ctx, steps| {
@@ -177,12 +178,13 @@ fn test_ctl_slot_left_places_the_shard_again() {
             }
         },
         stop,
-    );
+    )
+    .await;
 }
 
 /// Before a handshake, nothing is placed. The first instance stays.
-#[test]
-fn test_ctl_slot_bind() {
+#[compio::test]
+async fn test_ctl_slot_bind() {
     on_data_slots(
         Start::Unbound,
         async |slot_ctx, steps| {
@@ -211,13 +213,14 @@ fn test_ctl_slot_bind() {
             assert_eq!(state.instance_id(), Some(INSTANCE));
         },
         stop,
-    );
+    )
+    .await;
 }
 
 /// Each data slot gets the assignments, whichever one a coordinator pushed them to, and then
 /// each new version of them, for its clients too.
-#[test]
-fn test_ctl_slot_assign() {
+#[compio::test]
+async fn test_ctl_slot_assign() {
     on_data_slots(
         Start::Unbound,
         async |slot_ctx, steps| {
@@ -242,45 +245,43 @@ fn test_ctl_slot_assign() {
             assert_eq!(latest.leader(1), Some(b"server2".to_vec()));
         },
         stop,
-    );
+    )
+    .await;
 }
 
 /// The ctl slot refuses what a coordinator still pushes as the server closes: the data slots keep
 /// the assignments that they have.
-#[test]
-fn test_ctl_slot_refuses_the_changes_once_the_server_closes() {
-    block_on_compio(async {
-        let (assignments, mut latest) = watch();
-        let ctl = Slot::new("ctl")
-            .mailbox(move |_: SlotContext| new_ctl_slot(Start::Bound, assignments))
-            .add_server(|slot_ctx: SlotContext<TestCtl>| async move {
-                let state = slot_ctx.local();
-                let assign = async |leader| {
-                    let (reply, assigned) = oneshot::channel();
-                    let assignments = self::assignments(leader);
-                    let message = ToCtl::Assign { assignments, reply };
-                    state.on_message(&slot_ctx, message).await;
-                    assigned.await.unwrap()
-                };
-                assign("server1").await.unwrap();
-                state.on_shutdown(&slot_ctx).await;
-                let refused = assign("server2").await.unwrap_err();
-                assert!(matches!(refused, CtlError::Closing), "{refused}");
-                no_routes()
-            })
-            .serve();
-        ctl.ready().await.unwrap();
-        ctl.shutdown();
-        ctl.await.unwrap();
-        assert_eq!(latest.next().await.leader(1), Some(&b"server1"[..]));
-        assert!(poll_now(latest.next()).is_pending());
-    })
-    .unwrap();
+#[compio::test]
+async fn test_ctl_slot_refuses_the_changes_once_the_server_closes() {
+    let (assignments, mut latest) = watch();
+    let ctl = Slot::new("ctl")
+        .mailbox(move |_: SlotContext| new_ctl_slot(Start::Bound, assignments))
+        .add_server(|slot_ctx: SlotContext<TestCtl>| async move {
+            let state = slot_ctx.local();
+            let assign = async |leader| {
+                let (reply, assigned) = oneshot::channel();
+                let assignments = self::assignments(leader);
+                let message = ToCtl::Assign { assignments, reply };
+                state.on_message(&slot_ctx, message).await;
+                assigned.await.unwrap()
+            };
+            assign("server1").await.unwrap();
+            state.on_shutdown(&slot_ctx).await;
+            let refused = assign("server2").await.unwrap_err();
+            assert!(matches!(refused, CtlError::Closing), "{refused}");
+            no_routes()
+        })
+        .serve();
+    ctl.ready().await.unwrap();
+    ctl.shutdown();
+    ctl.await.unwrap();
+    assert_eq!(latest.next().await.leader(1), Some(&b"server1"[..]));
+    assert!(poll_now(latest.next()).is_pending());
 }
 
 /// The ctl slot goes on once its data slots, and whoever asked, are gone.
-#[test]
-fn test_ctl_slot_without_its_data_slots() {
+#[compio::test]
+async fn test_ctl_slot_without_its_data_slots() {
     on_data_slots(
         Start::Bound,
         async |_, _| {},
@@ -309,7 +310,8 @@ fn test_ctl_slot_without_its_data_slots() {
             assert_eq!(found.await.unwrap(), expected);
             stop(ctl_slot).await;
         },
-    );
+    )
+    .await;
 }
 
 fn shards(count: u32) -> StandaloneShards {
@@ -327,8 +329,8 @@ async fn lead(slot_ctx: &SlotContext<TestData>, count: u32) -> Result<(), DataSe
 
 /// The data slots lead the shards, and then have their assignments, which name
 /// as the leader the authority that each client connected to.
-#[test]
-fn test_ctl_slot_lead_standalone() {
+#[compio::test]
+async fn test_ctl_slot_lead_standalone() {
     on_data_slots(
         Start::Standalone,
         async |slot_ctx, steps| {
@@ -370,12 +372,13 @@ fn test_ctl_slot_lead_standalone() {
             }
         },
         stop,
-    );
+    )
+    .await;
 }
 
 /// No shards are one, as in Go.
-#[test]
-fn test_ctl_slot_lead_standalone_leads_one_shard_at_least() {
+#[compio::test]
+async fn test_ctl_slot_lead_standalone_leads_one_shard_at_least() {
     on_data_slots(
         Start::Standalone,
         async |slot_ctx, _| {
@@ -396,5 +399,6 @@ fn test_ctl_slot_lead_standalone_leads_one_shard_at_least() {
             assert!(matches!(error, DataServerError::Stopped), "{error}");
             stop(ctl).await;
         },
-    );
+    )
+    .await;
 }

@@ -19,11 +19,11 @@ use std::path::Path;
 use oxia_db::tests::{CapturedLogs, put, puts};
 
 use crate::Shard;
-use crate::director::tests::{NAMESPACE, follow_with_entry, lead, simulate, simulate_once};
+use crate::director::tests::{NAMESPACE, follow_with_entry, lead, simulate};
 use crate::error::ShardError;
 
-#[test]
-fn test_shards_director_get_or_create_follower_after_close() {
+#[compio::test]
+async fn test_shards_director_get_or_create_follower_after_close() {
     simulate(async |env| {
         let sd = env.shard(1);
         sd.close().await.unwrap();
@@ -32,33 +32,36 @@ fn test_shards_director_get_or_create_follower_after_close() {
         assert!(matches!(err, ShardError::Closed), "{err}");
         let err = sd.truncate(NAMESPACE, 1, 0).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_shards_director_checkpoint_fails_when_closed() {
+#[compio::test]
+async fn test_shards_director_checkpoint_fails_when_closed() {
     simulate(async |env| {
         let sd = env.shard(1);
         sd.close().await.unwrap();
 
         let err = sd.checkpoint().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_shards_director_commit_offset_fails_when_closed() {
+#[compio::test]
+async fn test_shards_director_commit_offset_fails_when_closed() {
     simulate(async |env| {
         let sd = env.shard(1);
         sd.close().await.unwrap();
 
         let err = sd.commit_offset().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_shards_director_with_database_fails_when_closed() {
+#[compio::test]
+async fn test_shards_director_with_database_fails_when_closed() {
     simulate(async |env| {
         let sd = env.shard(1);
         sd.close().await.unwrap();
@@ -70,16 +73,17 @@ fn test_shards_director_with_database_fails_when_closed() {
             .await
             .unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-    });
+    })
+    .await;
 }
 
 /// A shard that fails to close is closed all the same.
-#[test]
-fn test_shards_director_close_when_the_database_fails_to_close() {
+#[compio::test]
+async fn test_shards_director_close_when_the_database_fails_to_close() {
     for leading in [true, false] {
         let mut failures = 0;
         for n in 1..=40 {
-            simulate_once(async |env| {
+            simulate(async |env| {
                 let sd = if leading {
                     let sd = lead(&env, 1, 1, None).await;
                     sd.write_and_wait(puts(vec![put("k", "v")])).await.unwrap();
@@ -96,7 +100,8 @@ fn test_shards_director_close_when_the_database_fails_to_close() {
                 failures += usize::from(closed.is_err());
                 let err = sd.get_status().await.unwrap_err();
                 assert!(matches!(err, ShardError::Closed), "{err}");
-            });
+            })
+            .await;
         }
         assert!(failures > 0 || !leading, "no close failed");
     }
@@ -104,10 +109,10 @@ fn test_shards_director_close_when_the_database_fails_to_close() {
 
 /// A shard with an entry in its log that fails to close is logged, and is
 /// closed all the same.
-#[test]
-fn test_shards_director_close_logs_the_shard_that_fails_to_close() {
+#[compio::test]
+async fn test_shards_director_close_logs_the_shard_that_fails_to_close() {
     let logs = CapturedLogs::new(tracing::Level::ERROR);
-    simulate_once(async |env| {
+    simulate(async |env| {
         let sd = env.shard(1);
         follow_with_entry(&sd).await;
         sd.close_log().await;
@@ -115,7 +120,8 @@ fn test_shards_director_close_logs_the_shard_that_fails_to_close() {
         sd.close().await.unwrap_err();
         let err = sd.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-    });
+    })
+    .await;
     let logged = logs.lines("Closed the shard with error");
     assert_eq!(logged.len(), 1, "{logged:?}");
 }

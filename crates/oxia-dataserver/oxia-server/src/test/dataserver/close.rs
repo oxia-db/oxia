@@ -30,8 +30,7 @@ use tokio::sync::oneshot;
 
 use super::fixtures::{
     DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, are_free, assert_ready, bind,
-    config, connect, coordinate, health, new_server, new_term_request, ports, run, start,
-    wait_free,
+    config, connect, coordinate, health, new_server, new_term_request, ports, start, wait_free,
 };
 use crate::slot::{ToCtl, ToData};
 use crate::{CancellationToken, DataServer, Lifecycle, StandaloneShards};
@@ -39,182 +38,170 @@ use crate::{CancellationToken, DataServer, Lifecycle, StandaloneShards};
 /// The close ends the health checks, which say `NOT_SERVING` first, and the
 /// stream of the coordinator, closes the shards, and frees the ports. A server
 /// that starts again opens the shards, on whichever slots.
-#[test]
-fn test_server_close_ends_the_streams_and_frees_the_ports() {
+#[compio::test]
+async fn test_server_close_ends_the_streams_and_frees_the_ports() {
     let _ports = ports();
     let dir = DataDir::new("slots-close");
-    run(async {
+    let server = new_server(config(2, &dir)).bootstrap().await.unwrap();
+    let ports = [
+        server.public_port().unwrap(),
+        server.internal_port().unwrap(),
+    ];
+    let client = connect(server.internal_port().unwrap());
+    bind(&client).await;
+    for shard in [1, 2] {
+        let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term(shard, 5)).await;
+    }
+    let public = connect(server.public_port().unwrap());
+    let watch = start(&public, WATCH, &[], &[b""]).await;
+    assert_eq!(watch.next().await, Some(health(ServingStatus::SERVING)));
+    // Assignments without a namespace, which make the server ready
+    let pushed = start(&client, PUSH_SHARD_ASSIGNMENTS, &INSTANCE, &[b""]).await;
+    pushed.end().await.unwrap();
+    assert_ready(&public).await;
+
+    let closed = spawn(server.close());
+    assert_eq!(watch.next().await, Some(health(ServingStatus::NOT_SERVING)));
+    assert!(watch.end().await.unwrap().is_empty());
+    closed.await.unwrap().unwrap();
+    assert!(are_free(ports));
+
+    let server = new_server(config(1, &dir)).bootstrap().await.unwrap();
+    let client = connect(server.internal_port().unwrap());
+    for shard in [1, 2] {
+        // The shard knows the term that it had
+        let former = new_term(shard, 4).encode_to_vec();
+        let former = start(&client, NEW_TERM, &INSTANCE, &[&former]).await;
+        former.end().await.unwrap_err();
+        let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term(shard, 6)).await;
+    }
+    server.close().await.unwrap();
+}
+
+/// As Go's `TestGrpcServerCloseReleasesPort`: the close waits for no call, and is
+/// no failure.
+#[compio::test]
+async fn test_server_close_as_soon_as_it_starts() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-close-at-once");
+    for _ in 0..20 {
         let server = new_server(config(2, &dir)).bootstrap().await.unwrap();
         let ports = [
             server.public_port().unwrap(),
             server.internal_port().unwrap(),
         ];
-        let client = connect(server.internal_port().unwrap());
-        bind(&client).await;
-        for shard in [1, 2] {
-            let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term(shard, 5)).await;
-        }
-        let public = connect(server.public_port().unwrap());
-        let watch = start(&public, WATCH, &[], &[b""]).await;
-        assert_eq!(watch.next().await, Some(health(ServingStatus::SERVING)));
-        // Assignments without a namespace, which make the server ready
-        let pushed = start(&client, PUSH_SHARD_ASSIGNMENTS, &INSTANCE, &[b""]).await;
-        pushed.end().await.unwrap();
-        assert_ready(&public).await;
-
-        let closed = spawn(server.close());
-        assert_eq!(watch.next().await, Some(health(ServingStatus::NOT_SERVING)));
-        assert!(watch.end().await.unwrap().is_empty());
-        closed.await.unwrap().unwrap();
-        assert!(are_free(ports));
-
-        let server = new_server(config(1, &dir)).bootstrap().await.unwrap();
-        let client = connect(server.internal_port().unwrap());
-        for shard in [1, 2] {
-            // The shard knows the term that it had
-            let former = new_term(shard, 4).encode_to_vec();
-            let former = start(&client, NEW_TERM, &INSTANCE, &[&former]).await;
-            former.end().await.unwrap_err();
-            let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term(shard, 6)).await;
-        }
         server.close().await.unwrap();
-    });
-}
-
-/// As Go's `TestGrpcServerCloseReleasesPort`: the close waits for no call, and is
-/// no failure.
-#[test]
-fn test_server_close_as_soon_as_it_starts() {
-    let _ports = ports();
-    let dir = DataDir::new("slots-close-at-once");
-    run(async {
-        for _ in 0..20 {
-            let server = new_server(config(2, &dir)).bootstrap().await.unwrap();
-            let ports = [
-                server.public_port().unwrap(),
-                server.internal_port().unwrap(),
-            ];
-            server.close().await.unwrap();
-            assert!(are_free(ports));
-        }
-    });
+        assert!(are_free(ports));
+    }
 }
 
 /// The close goes in order in a context that is cancelled already: the health checks say
 /// `NOT_SERVING` before their calls end, and the metrics stop last.
-#[test]
-fn test_server_close_goes_in_order_once_its_context_is_cancelled() {
+#[compio::test]
+async fn test_server_close_goes_in_order_once_its_context_is_cancelled() {
     let _ports = ports();
     let dir = DataDir::new("slots-cancelled");
-    run(async {
-        let ctx = CancellationToken::new();
-        let server = DataServer::new(ctx.clone(), config(2, &dir));
-        let server = server.bootstrap().await.unwrap();
-        let ports = [
-            server.internal_port().unwrap(),
-            server.metrics_port().unwrap(),
-        ];
-        let public = connect(server.public_port().unwrap());
-        let watch = start(&public, WATCH, &[], &[b""]).await;
-        assert_eq!(watch.next().await, Some(health(ServingStatus::SERVING)));
+    let ctx = CancellationToken::new();
+    let server = DataServer::new(ctx.clone(), config(2, &dir));
+    let server = server.bootstrap().await.unwrap();
+    let ports = [
+        server.internal_port().unwrap(),
+        server.metrics_port().unwrap(),
+    ];
+    let public = connect(server.public_port().unwrap());
+    let watch = start(&public, WATCH, &[], &[b""]).await;
+    assert_eq!(watch.next().await, Some(health(ServingStatus::SERVING)));
 
-        ctx.cancel();
-        let closed = spawn(server.close());
-        assert_eq!(watch.next().await, Some(health(ServingStatus::NOT_SERVING)));
-        assert!(watch.end().await.unwrap().is_empty());
-        closed.await.unwrap().unwrap();
-        assert!(are_free(ports));
-    });
+    ctx.cancel();
+    let closed = spawn(server.close());
+    assert_eq!(watch.next().await, Some(health(ServingStatus::NOT_SERVING)));
+    assert!(watch.end().await.unwrap().is_empty());
+    closed.await.unwrap().unwrap();
+    assert!(are_free(ports));
 }
 
 /// A server that is dropped closes too, which nothing waits for, and cancels its context.
-#[test]
-fn test_server_drop_closes() {
+#[compio::test]
+async fn test_server_drop_closes() {
     let _ports = ports();
     let dir = DataDir::new("slots-drop");
-    run(async {
+    let ctx = CancellationToken::new();
+    let server = DataServer::new(ctx.clone(), config(1, &dir));
+    let server = server.bootstrap().await.unwrap();
+    let ports = [
+        server.public_port().unwrap(),
+        server.internal_port().unwrap(),
+    ];
+    assert!(!ctx.is_cancelled());
+    drop(server);
+    ctx.cancelled().await;
+    wait_free(ports).await;
+}
+
+/// A slot that panics in the middle of the close ends it too, and the close says
+/// why: here as it closes its calls to the followers, once its shards are closed.
+#[compio::test]
+async fn test_server_close_reports_a_slot_that_panics_meanwhile() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-close-panic");
+    let config = config(2, &dir);
+    let started = new_server(config)
+        .rpc(|_| {
+            let rpc = FakeReplicationRpc::default();
+            *rpc.close.borrow_mut() = Box::new(|| panic!("the close of the calls"));
+            Rc::new(rpc)
+        })
+        .bootstrap();
+    let server = started.await.unwrap();
+    let ports = [
+        server.public_port().unwrap(),
+        server.internal_port().unwrap(),
+    ];
+    let error = server.close().await.unwrap_err().to_string();
+    // Either of them first
+    let error = error.replace("data-1", "data-0");
+    assert!(error.contains("slot data-0 panicked"), "{error}");
+    assert!(are_free(ports));
+}
+
+/// A slot that ends cancels the context of the server, whose close stops the other slots and says
+/// why, and logs it: the ctl slot, or a data slot. Here they panic, in a process that goes on.
+#[compio::test]
+async fn test_server_stops_when_a_slot_fails() {
+    let logs = CapturedLogs::new(tracing::Level::ERROR);
+    let _ports = ports();
+    let dir = DataDir::new("slots-failed");
+    for (name, waits) in [("ctl", true), ("ctl", false), ("data-0", true)] {
         let ctx = CancellationToken::new();
-        let server = DataServer::new(ctx.clone(), config(1, &dir));
+        let server = DataServer::new(ctx.clone(), config(2, &dir));
         let server = server.bootstrap().await.unwrap();
         let ports = [
             server.public_port().unwrap(),
             server.internal_port().unwrap(),
         ];
         assert!(!ctx.is_cancelled());
-        drop(server);
-        ctx.cancelled().await;
-        wait_free(ports).await;
-    });
-}
-
-/// A slot that panics in the middle of the close ends it too, and the close says
-/// why: here as it closes its calls to the followers, once its shards are closed.
-#[test]
-fn test_server_close_reports_a_slot_that_panics_meanwhile() {
-    let _ports = ports();
-    let dir = DataDir::new("slots-close-panic");
-    run(async {
-        let config = config(2, &dir);
-        let started = new_server(config)
-            .rpc(|_| {
-                let rpc = FakeReplicationRpc::default();
-                *rpc.close.borrow_mut() = Box::new(|| panic!("the close of the calls"));
-                Rc::new(rpc)
-            })
-            .bootstrap();
-        let server = started.await.unwrap();
-        let ports = [
-            server.public_port().unwrap(),
-            server.internal_port().unwrap(),
-        ];
-        let error = server.close().await.unwrap_err().to_string();
-        // Either of them first
-        let error = error.replace("data-1", "data-0");
-        assert!(error.contains("slot data-0 panicked"), "{error}");
-        assert!(are_free(ports));
-    });
-}
-
-/// A slot that ends cancels the context of the server, whose close stops the other slots and says
-/// why, and logs it: the ctl slot, or a data slot. Here they panic, in a process that goes on.
-#[test]
-fn test_server_stops_when_a_slot_fails() {
-    let logs = CapturedLogs::new(tracing::Level::ERROR);
-    let _ports = ports();
-    let dir = DataDir::new("slots-failed");
-    run(async {
-        for (name, waits) in [("ctl", true), ("ctl", false), ("data-0", true)] {
-            let ctx = CancellationToken::new();
-            let server = DataServer::new(ctx.clone(), config(2, &dir));
-            let server = server.bootstrap().await.unwrap();
-            let ports = [
-                server.public_port().unwrap(),
-                server.internal_port().unwrap(),
-            ];
-            assert!(!ctx.is_cancelled());
-            if name == "ctl" {
-                fail_ctl_slot(&server.running.as_ref().unwrap().ctl.mailbox()).await;
-            } else {
-                fail_data_slot(
-                    &server
-                        .running
-                        .as_ref()
-                        .unwrap()
-                        .data
-                        .mailbox(SlotId::new(0)),
-                )
-                .await;
-            }
-            // Its close says so too if it comes first
-            if waits {
-                ctx.cancelled().await;
-            }
-            let error = server.close().await.unwrap_err().to_string();
-            assert!(error.contains(&format!("slot {name} panicked")), "{error}");
-            // The sockets of a slot that panicked close as its thread ends
-            wait_free(ports).await;
+        if name == "ctl" {
+            fail_ctl_slot(&server.running.as_ref().unwrap().ctl.mailbox()).await;
+        } else {
+            fail_data_slot(
+                &server
+                    .running
+                    .as_ref()
+                    .unwrap()
+                    .data
+                    .mailbox(SlotId::new(0)),
+            )
+            .await;
         }
-    });
+        // Its close says so too if it comes first
+        if waits {
+            ctx.cancelled().await;
+        }
+        let error = server.close().await.unwrap_err().to_string();
+        assert!(error.contains(&format!("slot {name} panicked")), "{error}");
+        // The sockets of a slot that panicked close as its thread ends
+        wait_free(ports).await;
+    }
     let logged = logs.lines("The data server stopped error=");
     assert_eq!(logged.len(), 3, "{logged:?}");
 }

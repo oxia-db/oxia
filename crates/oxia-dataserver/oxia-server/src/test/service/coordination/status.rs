@@ -23,8 +23,8 @@ use oxia_shard::{Shard, ShardDirector};
 
 use super::fixtures::{GET_STATUS, NAMESPACE, NEW_TERM, new_term, simulate};
 
-#[test]
-fn test_internal_get_status_follower_error() {
+#[compio::test]
+async fn test_internal_get_status_follower_error() {
     simulate(async |env| {
         let shard = env.shard(1);
         shard.close().await.unwrap();
@@ -37,13 +37,14 @@ fn test_internal_get_status_follower_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceUnavailable)
         );
-    });
+    })
+    .await;
 }
 
 /// A status asked while the shard changes doesn't wait for the change, as that of Go's follower: it
 /// is the one from before it.
-#[test]
-fn test_internal_get_status_while_the_shard_becomes_a_follower() {
+#[compio::test]
+async fn test_internal_get_status_while_the_shard_becomes_a_follower() {
     simulate(async |env| {
         let shard = env.shard(1);
         env.call(NEW_TERM, &new_term(1, 1)).await;
@@ -66,11 +67,12 @@ fn test_internal_get_status_while_the_shard_becomes_a_follower() {
         let response = GetStatusResponse::decode_from_slice(&response.unwrap()).unwrap();
         assert_eq!(response.term, 2);
         shard.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_internal_get_status_director_error() {
+#[compio::test]
+async fn test_internal_get_status_director_error() {
     simulate(async |env| {
         // Neither a follower nor a leader
         let shard = env.shard(1);
@@ -84,11 +86,12 @@ fn test_internal_get_status_director_error() {
             Some(ProtocolError::NodeIsNotMember)
         );
         shard.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_internal_get_status_of_the_leader() {
+#[compio::test]
+async fn test_internal_get_status_of_the_leader() {
     simulate(async |env| {
         let shard = env.leader(1, 1).await;
         let request = GetStatusRequest {
@@ -101,11 +104,12 @@ fn test_internal_get_status_of_the_leader() {
         assert_eq!(response.term, 1);
         assert_eq!(response.status.as_known(), Some(ServingStatus::LEADER));
         shard.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_internal_get_status_of_a_closed_follower() {
+#[compio::test]
+async fn test_internal_get_status_of_a_closed_follower() {
     simulate(async |env| {
         let shard = env.shard(1);
         shard.open(NAMESPACE, None).await.unwrap();
@@ -121,13 +125,14 @@ fn test_internal_get_status_of_a_closed_follower() {
             Some(ProtocolError::ResourceUnavailable)
         );
         shard.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A slot without the shard says that it is no member of it, and one that
 /// closes refuses the call, as those of the shards that it runs.
-#[test]
-fn test_internal_get_status_of_a_shard_that_is_not_here() {
+#[compio::test]
+async fn test_internal_get_status_of_a_shard_that_is_not_here() {
     simulate(async |env| {
         let request = GetStatusRequest {
             shard: 2,
@@ -145,5 +150,6 @@ fn test_internal_get_status_of_a_shard_that_is_not_here() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceUnavailable)
         );
-    });
+    })
+    .await;
 }

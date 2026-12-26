@@ -12,37 +12,32 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_rt::block_on_compio;
-
 use super::*;
 
 /// The two ends of a call with no server: the requests and their end, the
 /// replies and theirs, and each side that hears that the other is gone.
-#[test]
-fn test_local_client() {
-    block_on_compio(async {
-        let (client, mut requests, replies) = LocalClient::open(1);
-        client.send("a").await;
-        let request = requests.next().await.unwrap();
-        assert_eq!(request, Some(Bytes::from("a")));
-        client.finish().await;
-        assert_eq!(requests.next().await.unwrap(), None);
-        replies.send("b").await.unwrap();
-        assert_eq!(client.next().await, Some(Bytes::from("b")));
+#[compio::test]
+async fn test_local_client() {
+    let (client, mut requests, replies) = LocalClient::open(1);
+    client.send("a").await;
+    let request = requests.next().await.unwrap();
+    assert_eq!(request, Some(Bytes::from("a")));
+    client.finish().await;
+    assert_eq!(requests.next().await.unwrap(), None);
+    replies.send("b").await.unwrap();
+    assert_eq!(client.next().await, Some(Bytes::from("b")));
 
-        drop(client);
-        replies.client_gone().await;
-        for err in [
-            replies.send("c").await.unwrap_err(),
-            requests.next().await.unwrap_err(),
-        ] {
-            assert!(matches!(err, ShardError::Cancelled), "{err}");
-        }
+    drop(client);
+    replies.client_gone().await;
+    for err in [
+        replies.send("c").await.unwrap_err(),
+        requests.next().await.unwrap_err(),
+    ] {
+        assert!(matches!(err, ShardError::Cancelled), "{err}");
+    }
 
-        let (client, _, _) = LocalClient::open(1);
-        client.send("a").await;
-        client.finish().await;
-        assert_eq!(client.next().await, None);
-    })
-    .unwrap();
+    let (client, _, _) = LocalClient::open(1);
+    client.send("a").await;
+    client.finish().await;
+    assert_eq!(client.next().await, None);
 }

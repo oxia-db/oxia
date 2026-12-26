@@ -25,8 +25,8 @@ use super::fixtures::simulate;
 use super::requests::{indexed_puts, read_all, read_one};
 use oxia_key::compare::Encoder;
 
-#[test]
-fn test_secondary_indices_get() {
+#[compio::test]
+async fn test_secondary_indices_get() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         lc.write_and_wait(indexed_puts()).await.unwrap();
@@ -40,13 +40,14 @@ fn test_secondary_indices_get() {
         assert_eq!(results[0].key.as_deref(), Some(&b"/c"[..]));
         assert_eq!(results[0].value.as_deref(), Some(&b"2"[..]));
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A get through an index finds the entries of that index only, around the
 /// edges of its entries, next to which the entries of the other indexes sort.
-#[test]
-fn test_secondary_indices_get_bounded_to_requested_index() {
+#[compio::test]
+async fn test_secondary_indices_get_bounded_to_requested_index() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         // Three indexes whose entries are next to each other among the keys:
@@ -90,7 +91,8 @@ fn test_secondary_indices_get_bounded_to_requested_index() {
             assert_eq!(got(&response), expected, "{name} {comparison:?} {key}");
         }
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Every record is indexed by its own key, so a get through the index finds
@@ -100,8 +102,8 @@ fn test_secondary_indices_get_bounded_to_requested_index() {
 /// sorting groups the entries of an index by level, and other internal keys
 /// sort between the groups: here, the entries of a second index, and the
 /// shadow key of the ephemeral record.
-#[test]
-fn test_secondary_indices_get_follows_key_sorting() {
+#[compio::test]
+async fn test_secondary_indices_get_follows_key_sorting() {
     let keys = ["a.c", "a0", "b/x", "a/y/z", "/"];
     let ephemeral = "a0";
     let queries = [
@@ -146,7 +148,8 @@ fn test_secondary_indices_get_follows_key_sorting() {
                 }
             }
             lc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
@@ -154,8 +157,8 @@ fn test_secondary_indices_get_follows_key_sorting() {
 /// the requested one with the separator, which sort among the entries of the
 /// key, in either key sorting: the entries of "a\x01" sort before the one of
 /// "a", and the ones of "a\x01x" after it.
-#[test]
-fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
+#[compio::test]
+async fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
     for key_sorting in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async |env| {
             let lc = env.leader_with(key_sorting, &[]).await;
@@ -190,14 +193,15 @@ fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
                 assert_eq!(found_key.as_deref(), expected, "{context}");
             }
             lc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// A get through an index with HIGHER steps past the entries of the requested
 /// key, which many records share, in either key sorting.
-#[test]
-fn test_secondary_indices_get_higher_skips_shared_secondary_key() {
+#[compio::test]
+async fn test_secondary_indices_get_higher_skips_shared_secondary_key() {
     for key_sorting in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async |env| {
             let lc = env.leader_with(key_sorting, &[]).await;
@@ -226,7 +230,8 @@ fn test_secondary_indices_get_higher_skips_shared_secondary_key() {
                 assert_eq!(got(&response), expected, "{context}");
             }
             lc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
@@ -234,8 +239,8 @@ fn test_secondary_indices_get_higher_skips_shared_secondary_key() {
 /// requested one with the separator, whose entry sorts among the entries of
 /// the requested key, in either key sorting: it can't seek past the end of
 /// those.
-#[test]
-fn test_secondary_index_get_higher_returns_longer_key_with_separator() {
+#[compio::test]
+async fn test_secondary_index_get_higher_returns_longer_key_with_separator() {
     for key_sorting in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async |env| {
             let lc = env.leader_with(key_sorting, &[]).await;
@@ -250,6 +255,7 @@ fn test_secondary_index_get_higher_returns_longer_key_with_separator() {
             let response = read_one(&lc, get).await;
             assert_eq!(got(&response), found("/c", "a\x01x"), "{key_sorting:?}");
             lc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }

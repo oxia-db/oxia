@@ -27,8 +27,8 @@ async fn value(db: &impl AsRef<DbReader<SimFs>>, key: &str) -> Option<Vec<u8>> {
 
 /// The close waits for the read that still has a handle, and the database that opens after
 /// it has every write.
-#[test]
-fn it_closes_once_every_other_handle_is_dropped() {
+#[compio::test]
+async fn it_closes_once_every_other_handle_is_dropped() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &puts(vec![put("a", "1")]), 0).await.unwrap();
@@ -47,11 +47,12 @@ fn it_closes_once_every_other_handle_is_dropped() {
         let db = stores.open(Encoder::Natural).await;
         assert_eq!(value(&db, "a").await.as_deref(), Some(&b"1"[..]));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn it_removes_its_files_once_every_other_handle_is_dropped() {
+#[compio::test]
+async fn it_removes_its_files_once_every_other_handle_is_dropped() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &puts(vec![put("a", "1")]), 0).await.unwrap();
@@ -64,17 +65,19 @@ fn it_removes_its_files_once_every_other_handle_is_dropped() {
         let db = stores.open(Encoder::Natural).await;
         assert_eq!(value(&db, "a").await, None);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Dropped rather than closed, it lets its store go: the shard opens it again.
-#[test]
-fn it_opens_again_once_it_is_dropped() {
+#[compio::test]
+async fn it_opens_again_once_it_is_dropped() {
     simulate(async |stores| {
         for _ in 0..2 {
             let db = stores.open(Encoder::Natural).await;
             drop(db);
         }
         stores.open(Encoder::Natural).await.close().await.unwrap();
-    });
+    })
+    .await;
 }

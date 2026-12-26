@@ -85,6 +85,3 @@ pub trait ServerCtl {
     /// Changes nothing from now on: the server closes.
     fn close(&self);
 }
-
-// The allocator of the tests, whose counters `allocated_bytes` reads (D39)
-oxia_rt::test_global_allocator!();

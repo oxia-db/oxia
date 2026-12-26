@@ -37,8 +37,8 @@ use oxia_proto::replication::Feature;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-#[test]
-fn test_leader_controller_write() {
+#[compio::test]
+async fn test_leader_controller_write() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
@@ -68,11 +68,12 @@ fn test_leader_controller_write() {
         let err = write(&lc, "c").await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_rejected_write() {
+#[compio::test]
+async fn test_leader_controller_rejected_write() {
     simulate(async |env| {
         let sequential_put = |deltas: &[u64]| {
             let mut put = put("s", "s");
@@ -118,11 +119,12 @@ fn test_leader_controller_rejected_write() {
         assert_eq!(lc.applied_offset().await, 4);
         write(&lc, "c").await.unwrap();
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_write_larger_than_wal_segment() {
+#[compio::test]
+async fn test_leader_controller_write_larger_than_wal_segment() {
     simulate(async |env| {
         let env = env.with_segment_size(128 * 1024);
         // The record of an entry has a header of 12 bytes
@@ -162,11 +164,12 @@ fn test_leader_controller_write_larger_than_wal_segment() {
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 1));
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_feature_enable_is_first_entry_of_term() {
+#[compio::test]
+async fn test_leader_controller_feature_enable_is_first_entry_of_term() {
     simulate(async |env| {
         let checksum = Feature::FEATURE_DB_CHECKSUM;
         let lc = env.open().await;
@@ -211,11 +214,12 @@ fn test_leader_controller_feature_enable_is_first_entry_of_term() {
             Some(log_entry_value::Value::Requests(_))
         ));
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_concurrent_write() {
+#[compio::test]
+async fn test_leader_controller_concurrent_write() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
@@ -237,14 +241,15 @@ fn test_leader_controller_concurrent_write() {
         assert_eq!(versions, (0..10).collect::<Vec<_>>());
         assert_eq!(lc.applied_offset().await, 9);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A write is synced and applied whether its caller waits for it or not, as Go's
 /// log syncs each entry that it appends: the client of a write stream may have
 /// left.
-#[test]
-fn test_leader_controller_applies_a_write_whose_caller_left() {
+#[compio::test]
+async fn test_leader_controller_applies_a_write_whose_caller_left() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         drop(lc.write(puts(vec![put("a", "a")])).await.unwrap());
@@ -252,13 +257,14 @@ fn test_leader_controller_applies_a_write_whose_caller_left() {
         assert_eq!(lc.applied_offset().await, 0);
         assert_eq!(lc.value_of(b"a").await.as_deref(), Some(&b"a"[..]));
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The answer of a write that is applied doesn't wait for the sync of the writes
 /// proposed after it, such as the next ones of its stream.
-#[test]
-fn test_leader_controller_write_is_answered_during_a_later_sync() {
+#[compio::test]
+async fn test_leader_controller_write_is_answered_during_a_later_sync() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let propose = |key| lc.write(puts(vec![put(key, key)]));
@@ -269,12 +275,13 @@ fn test_leader_controller_write_is_answered_during_a_later_sync() {
         assert!(matches!(answered, Ok(Ok(_))));
         third.await.unwrap();
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The entries that the term ended before applying fail. Not in the Go tests.
-#[test]
-fn test_leader_controller_new_term_fails_the_entries_not_applied() {
+#[compio::test]
+async fn test_leader_controller_new_term_fails_the_entries_not_applied() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
@@ -285,11 +292,12 @@ fn test_leader_controller_new_term_fails_the_entries_not_applied() {
         let err = proposed.await.unwrap_err();
         assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_concurrent_proposals_and_state_changes() {
+#[compio::test]
+async fn test_leader_controller_concurrent_proposals_and_state_changes() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let done = Rc::new(Cell::new(false));
@@ -409,7 +417,8 @@ fn test_leader_controller_concurrent_proposals_and_state_changes() {
             }
         }
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 fn assert_proposal_error(err: &ShardError) {
@@ -425,8 +434,8 @@ fn assert_proposal_error(err: &ShardError) {
 /// The writes that the log fails to append fail with its error, as when the
 /// log is closed under the leader, and those appended after them fail with
 /// what has their clients write again. Not in the Go tests.
-#[test]
-fn test_leader_controller_writes_fail_when_the_wal_append_fails() {
+#[compio::test]
+async fn test_leader_controller_writes_fail_when_the_wal_append_fails() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         lc.close_log().await;
@@ -438,5 +447,6 @@ fn test_leader_controller_writes_fail_when_the_wal_append_fails() {
             "{err}"
         );
         let _ = lc.close().await;
-    });
+    })
+    .await;
 }

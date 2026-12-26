@@ -16,8 +16,8 @@ use super::*;
 
 /// Each range deletion of a write deletes the keys from its start up to its
 /// end, with the operations before it applied.
-#[test]
-fn test_db_delete_range() {
+#[compio::test]
+async fn test_db_delete_range() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = puts(["a", "b", "c", "d", "e"].map(|key| put(key, key)).to_vec());
@@ -31,13 +31,14 @@ fn test_db_delete_range() {
         assert_eq!(delete_range_statuses(&response), [Status::OK; 2]);
         assert_eq!(list(&db, &list_range("a", "z")).await, ["a", "e"]);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range deletion that fails while it scans a table leaves the database to
 /// close. Go flushes with an update of the term: the test flushes the store.
-#[test]
-fn test_db_delete_range_error_closes_iterator() {
+#[compio::test]
+async fn test_db_delete_range_error_closes_iterator() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &puts(vec![put("a", "a"), put("b", "b")]), 0)
@@ -58,12 +59,13 @@ fn test_db_delete_range_error_closes_iterator() {
             "{err}"
         );
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range deletion whose start sorts after its end deletes nothing.
-#[test]
-fn test_db_delete_range_inverted_range() {
+#[compio::test]
+async fn test_db_delete_range_inverted_range() {
     let cases = [
         ("natural", Encoder::Natural, "c", "a"),
         ("hierarchical", Encoder::Hierarchical, "c", "a"),
@@ -84,15 +86,16 @@ fn test_db_delete_range_inverted_range() {
             assert_eq!(delete_range_statuses(&response), [Status::OK], "{name}");
             assert_eq!(list_all(&db).await, ["a", "b", "c"], "{name}");
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// A range deletion that fails on the internal keys of one of its records fails
 /// the write, which deletes nothing: here, the end of a session, one of whose
 /// shadow keys names no record. Go's callback fails on a key.
-#[test]
-fn test_db_process_write_fails_when_delete_range_callback_fails() {
+#[compio::test]
+async fn test_db_process_write_fails_when_delete_range_callback_fails() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let session = session_of(5);
@@ -113,13 +116,14 @@ fn test_db_process_write_fails_when_delete_range_callback_fails() {
             assert!(key_exists(&db, key).await, "{}", key.escape_ascii());
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// An ephemeral put whose session doesn't exist gets a status, writes nothing
 /// and takes no version id. The rest of the write applies. Not in the Go tests.
-#[test]
-fn test_db_process_write_put_fails_without_its_session() {
+#[compio::test]
+async fn test_db_process_write_put_fails_without_its_session() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let ephemeral = PutRequest {
@@ -137,7 +141,8 @@ fn test_db_process_write_put_fails_without_its_session() {
         );
         assert_eq!(status_of(&db, "a").await, Status::KEY_NOT_FOUND);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range deletion without an end covers the keys after its start, up to the
@@ -147,8 +152,8 @@ fn test_db_process_write_put_fails_without_its_session() {
 /// notification batch; with the hierarchical one, its end is the smallest
 /// key, and it deletes nothing. Up to [`DELETE_RANGE_THRESHOLD`] keys, the
 /// range is deleted key by key, and with a range deletion past it.
-#[test]
-fn test_db_delete_range_without_end() {
+#[compio::test]
+async fn test_db_delete_range_without_end() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         for count in [2, DELETE_RANGE_THRESHOLD + 1] {
             for enabled in [false, true] {
@@ -207,7 +212,8 @@ fn test_db_delete_range_without_end() {
                     assert_eq!(first_notification(&db).await, 0, "{name}");
                     assert_eq!(commit_offset(&db).await, 1, "{name}");
                     db.close().await.unwrap();
-                });
+                })
+                .await;
             }
         }
     }
@@ -220,8 +226,8 @@ fn test_db_delete_range_without_end() {
 /// deletion from its start up to the empty key, which deletes nothing. roble
 /// refuses a range deletion whose end sorts before its start
 /// (`docs/rust/2-architecture.md` §5): the write fails, where Go applies it.
-#[test]
-fn test_db_delete_range_without_end_past_threshold() {
+#[compio::test]
+async fn test_db_delete_range_without_end_past_threshold() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         enable_notifications(&db, false);
@@ -241,5 +247,6 @@ fn test_db_delete_range_without_end_past_threshold() {
         assert!(std::error::Error::source(&err).is_some());
         assert_eq!(commit_offset(&db).await, 0);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }

@@ -15,11 +15,9 @@
 //! What the tests of the crate share.
 
 use std::cell::Cell;
-use std::future::Future;
 use std::process::{Command, Output, Stdio};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
-use oxia_rt::block_on_compio;
 use tracing::subscriber::DefaultGuard;
 
 use crate::tests::Logs;
@@ -83,23 +81,11 @@ pub fn output(command: &mut Command) -> Output {
     child.wait_with_output().unwrap()
 }
 
-/// Runs `run` with its logs written to nowhere, at the trace level, unless a
-/// test already set where they go: their fields are evaluated, as in a server
-/// that logs them.
-pub fn logged<T>(run: impl FnOnce() -> T) -> T {
-    let _logged = log_to_nowhere();
-    run()
-}
-
-/// Runs the async test `body` on compio, with its logs written to nowhere as
-/// in [`logged`].
-pub fn logged_test(body: impl Future<Output = ()>) {
-    logged(|| block_on_compio(body).expect("compio starts"));
-}
-
 /// Writes the logs of this thread to nowhere, at the trace level, while the
-/// guard lives, unless a test already set where they go.
-fn log_to_nowhere() -> Option<DefaultGuard> {
+/// guard lives, unless a test already set where they go: their fields are
+/// evaluated, as in a server that logs them.
+#[must_use]
+pub fn log_to_nowhere() -> Option<DefaultGuard> {
     let unset = tracing::dispatcher::get_default(|current| {
         current.is::<tracing::subscriber::NoSubscriber>()
     });
@@ -115,7 +101,7 @@ fn log_to_nowhere() -> Option<DefaultGuard> {
 
 /// The logs of this thread at `level` and above, kept while it lives. Made in
 /// a test body, it keeps the logs of the body and of its tasks, which run on
-/// the thread of the seed.
+/// its thread.
 pub struct CapturedLogs {
     logs: Logs,
     _guard: DefaultGuard,

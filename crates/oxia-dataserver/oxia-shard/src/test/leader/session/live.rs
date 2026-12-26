@@ -239,14 +239,15 @@ fn test_session_manager_requeue_refreshed_skips_replaced_session() {
 
 /// The starts and the closes of the sessions are logged at the debug level, and
 /// the calls for sessions that aren't live as warnings, with Go's messages.
-#[test]
-fn test_session_manager_logs() {
-    let logs = capture_logs_at(tracing::Level::DEBUG, || {
+#[compio::test]
+async fn test_session_manager_logs() {
+    let logs = capture_logs_at(tracing::Level::DEBUG, async {
         let mut live = LiveSessions::new(&[]);
         live.start_session(1, 10_000, b"client", at(0));
         live.close_session(1).unwrap();
         live.reader().keep_alive(1, at(1)).unwrap_err();
-    });
+    })
+    .await;
     let target = "oxia_shard::leader::session::live";
     assert_eq!(
         logs,

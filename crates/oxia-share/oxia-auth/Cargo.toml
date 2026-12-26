@@ -47,7 +47,6 @@ compio-tls.workspace = true
 compio-dst-tls.workspace = true
 
 [dev-dependencies]
-oxia-rt = { workspace = true, features = ["test-util"] }
 oxia-tls = { workspace = true, features = ["test-util"] }
 base64.workspace = true
 rcgen.workspace = true
@@ -55,10 +54,10 @@ ring.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(not(compio_sim))'.dev-dependencies]
-compio = { workspace = true, features = ["io", "net"] }
+compio = { workspace = true, features = ["io", "macros", "net"] }
 
 [target.'cfg(compio_sim)'.dev-dependencies]
-compio-dst = { workspace = true, features = ["io", "net"] }
+compio-dst = { workspace = true, features = ["io", "macros", "net"] }
 
 [lints]
 workspace = true

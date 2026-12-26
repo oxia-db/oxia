@@ -23,8 +23,8 @@ use super::fixtures::{
 };
 
 /// The shard that such a call would open has no slot after it.
-#[test]
-fn test_calls_of_another_instance_open_nothing() {
+#[compio::test]
+async fn test_calls_of_another_instance_open_nothing() {
     with_server(Start::Bound, async |server| {
         let other = ("instance-id", "cluster-b");
         let shard = ("shard-id", "5");
@@ -47,13 +47,14 @@ fn test_calls_of_another_instance_open_nothing() {
         assert_eq!(server.open(1, 5).await.unwrap(), "slot 0 runs [5]");
         let refused = server.call(1, GET_STATUS, &[other], b"\x08\x05").await;
         assert_eq!(refused.unwrap_err(), Code::PermissionDenied);
-    });
+    })
+    .await;
 }
 
 /// Before a handshake, the internal port takes the handshake and the probes
 /// only.
-#[test]
-fn test_internal_calls_are_refused_before_a_handshake() {
+#[compio::test]
+async fn test_internal_calls_are_refused_before_a_handshake() {
     with_server(Start::Unbound, async |server| {
         for path in [NEW_TERM, GET_INFO, "/unknown"] {
             let refused = server.call(0, path, &[ID], b"\x10\x01").await;
@@ -63,13 +64,14 @@ fn test_internal_calls_are_refused_before_a_handshake() {
             let answered = server.call(0, path, &[], b"").await;
             assert_eq!(answered.unwrap(), "slot 0 runs []", "{path}");
         }
-    });
+    })
+    .await;
 }
 
 /// A server closes once its ctl slot stops. A shard that no call opened before is refused, rather
 /// than said to have no member here: its leader would send it a snapshot.
-#[test]
-fn test_internal_calls_that_open_a_shard_are_refused_as_the_server_closes() {
+#[compio::test]
+async fn test_internal_calls_that_open_a_shard_are_refused_as_the_server_closes() {
     let shard = ("shard-id", "1");
     for (path, fields) in [
         (NEW_TERM, &[ID][..]),
@@ -90,14 +92,15 @@ fn test_internal_calls_that_open_a_shard_are_refused_as_the_server_closes() {
             }
             // It still answers what no shard has a part in
             server.call(0, GET_INFO, &[ID], b"").await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// The calls to the public port are refused until the assignments come, and
 /// then those that name an authority that isn't allowed; never the probes.
-#[test]
-fn test_public_calls_name_an_allowed_authority() {
+#[compio::test]
+async fn test_public_calls_name_an_allowed_authority() {
     with_server(Start::Unbound, async |server| {
         let allowed = server.client(0, Port::Public, AUTHORITY);
         let other = server.client(0, Port::Public, "b:1");
@@ -128,15 +131,17 @@ fn test_public_calls_name_an_allowed_authority() {
         assert_eq!(refused.code(), Code::PermissionDenied);
         assert_eq!(refused.message(), r#"oxia: unexpected authority "b:1""#);
         assert!(invoke(&other, HEALTH_CHECK, &[], b"").await.is_ok());
-    });
+    })
+    .await;
 }
 
 /// The service still gets the authority, for the call that needs it.
-#[test]
-fn test_public_calls_name_any_authority_when_it_is_not_checked() {
+#[compio::test]
+async fn test_public_calls_name_any_authority_when_it_is_not_checked() {
     with_server(Start::Bound, async |server| {
         let client = server.client(1, Port::Public, "b:1");
         let answered = invoke(&client, GET_SHARD_ASSIGNMENTS, &[], b"").await;
         assert_eq!(answered.unwrap(), r#"slot 1 runs [] for Some("b:1")"#);
-    });
+    })
+    .await;
 }

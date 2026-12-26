@@ -14,8 +14,8 @@
 
 use super::*;
 
-#[test]
-fn test_db_list_fails_when_scan_fails() {
+#[compio::test]
+async fn test_db_list_fails_when_scan_fails() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         set_left_child_filter(&mut db).await;
@@ -33,12 +33,13 @@ fn test_db_list_fails_when_scan_fails() {
             Ok(text(it.key()))
         })
         .await;
-    });
+    })
+    .await;
 }
 
 /// A list returns the keys from its start up to its end.
-#[test]
-fn test_db_list() {
+#[compio::test]
+async fn test_db_list() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = puts(["a", "b", "c", "d", "e"].map(|key| put(key, key)).to_vec());
@@ -58,13 +59,14 @@ fn test_db_list() {
             );
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A list and a range scan leave out the internal keys, unless they ask for
 /// them, and a get finds an internal key with EQUAL only.
-#[test]
-fn test_db_show_internal_keys() {
+#[compio::test]
+async fn test_db_show_internal_keys() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![
@@ -110,12 +112,13 @@ fn test_db_show_internal_keys() {
         }
         assert_eq!(status_of(&db, "__oxia/a-test").await, Status::OK);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range scan returns the records from its start up to its end.
-#[test]
-fn test_db_range_scan() {
+#[compio::test]
+async fn test_db_range_scan() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = puts(["a", "b", "c", "d", "e"].map(|key| put(key, key)).to_vec());
@@ -132,13 +135,14 @@ fn test_db_range_scan() {
             assert_eq!(keys_of(&records), keys, "{start}..{end}");
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range scan that leaves the values out returns the keys and the versions
 /// of the records.
-#[test]
-fn test_db_range_scan_without_values() {
+#[compio::test]
+async fn test_db_range_scan_without_values() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![put("a", "0"), put("b", "1")]);
@@ -155,14 +159,15 @@ fn test_db_range_scan_without_values() {
             assert_eq!(record.version.version_id, version_id as i64);
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A list and a range scan with an inclusive end also return the key at their
 /// end. Go checks it through the public endpoint and the leader's indexes, in
 /// their tests. Not in the Go tests of the database.
-#[test]
-fn test_db_list_and_range_scan_end_inclusive() {
+#[compio::test]
+async fn test_db_list_and_range_scan_end_inclusive() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         enable_feature(&db, Feature::FEATURE_RANGE_END_INCLUSIVE);
@@ -180,14 +185,15 @@ fn test_db_list_and_range_scan_end_inclusive() {
         };
         assert_eq!(keys_of(&range_scan(&db, &request).await), ["a", "b", "c"]);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range scan returns the records as the store held them when it was made:
 /// a write that commits while it runs changes nothing that it returns. Go's
 /// reads of a split child count on it. Not in the Go tests.
-#[test]
-fn test_db_range_scan_reads_one_point_in_time() {
+#[compio::test]
+async fn test_db_range_scan_reads_one_point_in_time() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = puts(["a", "b", "c"].map(|key| put(key, key)).to_vec());
@@ -216,7 +222,8 @@ fn test_db_range_scan_reads_one_point_in_time() {
         let records = range_scan(&db, &scan_range("a", "z")).await;
         assert_eq!(keys_of(&records), ["a", "b", "b2"]);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range scan fails when a read of the store fails, rather than end early:
@@ -225,8 +232,8 @@ fn test_db_range_scan_reads_one_point_in_time() {
 /// the operations of the scan in turn, from a cache that is empty, on a table
 /// of the records that the opening of the database doesn't read. Not in the Go
 /// tests.
-#[test]
-fn test_db_range_scan_fails_when_read_fails() {
+#[compio::test]
+async fn test_db_range_scan_fails_when_read_fails() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         for key in ["a", "b", "c"] {
@@ -259,13 +266,14 @@ fn test_db_range_scan_fails_when_read_fails() {
             }
         }
         assert!(failures > 0);
-    });
+    })
+    .await;
 }
 
 /// The notification batches are not entries: a range scan of the internal
 /// keys returns them as they are stored, with the version of an empty entry.
-#[test]
-fn test_db_range_scan_returns_notifications_as_stored() {
+#[compio::test]
+async fn test_db_range_scan_returns_notifications_as_stored() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &puts(vec![put("a", "v")]), 0).await.unwrap();
@@ -280,14 +288,15 @@ fn test_db_range_scan_returns_notifications_as_stored() {
         assert_eq!(records[0].value, stored_value(&db, key).await);
         assert_eq!(records[0].version.as_option(), Some(&Version::default()));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range scan returns as stored a record whose key starts as the keys of the
 /// notification batches do, but without their slash: Go's scan matches them
 /// that way, where its other reads match the slash too. Not in the Go tests.
-#[test]
-fn test_db_range_scan_matches_notifications_without_slash() {
+#[compio::test]
+async fn test_db_range_scan_matches_notifications_without_slash() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let key = "__oxia/notificationsx";
@@ -304,12 +313,13 @@ fn test_db_range_scan_matches_notifications_without_slash() {
         assert_eq!(records[0].value, Some(stored));
         assert_eq!(records[0].version.as_option(), Some(&Version::default()));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range scan of a record that doesn't decode fails at the record.
-#[test]
-fn test_db_range_scan_fails_on_corrupted_record() {
+#[compio::test]
+async fn test_db_range_scan_fails_on_corrupted_record() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
         put_raw(&db, b"a", &[0xff]).await;
@@ -325,7 +335,8 @@ fn test_db_range_scan_fails_on_corrupted_record() {
             "{err}"
         );
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Once the response has grown, the read of a record of a range scan allocates
@@ -335,9 +346,9 @@ fn test_db_range_scan_fails_on_corrupted_record() {
 /// A reused response says what a new one does. The steps are those of the
 /// store's iterator, which `test_key_iter_allocations` counts. Not in the Go
 /// tests.
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn test_db_range_scan_allocations() {
+async fn test_db_range_scan_allocations() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![
@@ -401,7 +412,8 @@ fn test_db_range_scan_allocations() {
         );
         drop(it);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A prefix iterator moves over the keys with its prefix, and reads the record
@@ -409,8 +421,8 @@ fn test_db_range_scan_allocations() {
 /// keys of the entry of the index that points to it. Go reads them through the
 /// gets and the scans of the indexes, in the leader's tests. Not in the Go
 /// tests.
-#[test]
-fn test_db_key_prefix_iterator() {
+#[compio::test]
+async fn test_db_key_prefix_iterator() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![
@@ -464,7 +476,8 @@ fn test_db_key_prefix_iterator() {
         assert_eq!(it.key(), b"p/1");
         drop(it);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A record that the iterator fails to read fails, rather than be found
@@ -472,8 +485,8 @@ fn test_db_key_prefix_iterator() {
 /// filesystem fails each of the operations of the read in turn, from a cache
 /// that is empty, on a table of the record that the opening of the database
 /// doesn't read.
-#[test]
-fn test_prefix_iterator_record_fails_on_read_error() {
+#[compio::test]
+async fn test_prefix_iterator_record_fails_on_read_error() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         put_raw(&db, b"a", &entry_of("v")).await;
@@ -505,5 +518,6 @@ fn test_prefix_iterator_record_fails_on_read_error() {
             }
         }
         assert!(failures > 0);
-    });
+    })
+    .await;
 }

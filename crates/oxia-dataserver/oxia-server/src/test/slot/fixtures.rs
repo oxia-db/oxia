@@ -29,7 +29,6 @@ use grpc_compio::server::{
 use oxia_async::{CancellationToken, Publisher, Watch, watch};
 use oxia_ctl::manifest::Manifest;
 use oxia_ctl::{Assignments, Found};
-use oxia_rt::block_on_compio;
 use oxia_shard::Director;
 use oxia_shard::rpc::ReplicationRpcProvider;
 use oxia_shard::tests::TempDir;
@@ -91,7 +90,7 @@ pub(crate) async fn new_ctl_slot(
 
 /// Runs `check` on two data slots at once, with a barrier for their steps, and
 /// then `after`, once they have stopped, with the ctl slot, which it [stops](stop).
-pub(in crate::slot) fn on_data_slots(
+pub(in crate::slot) async fn on_data_slots(
     start: Start,
     check: impl AsyncFn(&SlotContext<TestData>, &Barrier) + Send + Sync + 'static,
     after: impl AsyncFnOnce(SlotHandle<TestCtl>),
@@ -100,30 +99,27 @@ pub(in crate::slot) fn on_data_slots(
     let steps = Arc::new(Barrier::new(2));
     let wal_dir = TempDir::new("data-slots");
     let dir = wal_dir.0.clone();
-    block_on_compio(async {
-        let bridge = SlotBridge::<TestCtl, TestData>::new();
-        let (assignments, latest) = watch();
-        let data = Slots::new("data", 2)
-            .mailbox(move |_: SlotContext| new_data_slot(&dir, latest.clone()))
-            .bridge(&bridge)
-            .add_server(move |slot_ctx: SlotContext<TestData>| {
-                let (check, steps) = (Arc::clone(&check), Arc::clone(&steps));
-                async move {
-                    check(&slot_ctx, &steps).await;
-                    no_routes()
-                }
-            })
-            .serve();
-        let ctl = Slot::new("ctl")
-            .mailbox(move |_: SlotContext| new_ctl_slot(start, assignments))
-            .bridge(&bridge)
-            .serve();
-        data.ready().await.unwrap();
-        data.shutdown();
-        data.await.unwrap();
-        after(ctl).await;
-    })
-    .unwrap();
+    let bridge = SlotBridge::<TestCtl, TestData>::new();
+    let (assignments, latest) = watch();
+    let data = Slots::new("data", 2)
+        .mailbox(move |_: SlotContext| new_data_slot(&dir, latest.clone()))
+        .bridge(&bridge)
+        .add_server(move |slot_ctx: SlotContext<TestData>| {
+            let (check, steps) = (Arc::clone(&check), Arc::clone(&steps));
+            async move {
+                check(&slot_ctx, &steps).await;
+                no_routes()
+            }
+        })
+        .serve();
+    let ctl = Slot::new("ctl")
+        .mailbox(move |_: SlotContext| new_ctl_slot(start, assignments))
+        .bridge(&bridge)
+        .serve();
+    data.ready().await.unwrap();
+    data.shutdown();
+    data.await.unwrap();
+    after(ctl).await;
 }
 
 /// Stops the ctl slot.

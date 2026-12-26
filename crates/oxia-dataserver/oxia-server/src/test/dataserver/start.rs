@@ -39,7 +39,7 @@ use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use super::fixtures::{
     DataDir, HEALTH_CHECK, NEW_TERM, READ, TestCtl, TestData, WRITE, are_free, authenticate,
     bind_instance, config, connect, coordinate, get_metrics, health, new_server, new_term_request,
-    pending_slots, ports, run, run_alone, start, value,
+    pending_slots, ports, run_alone, start, value,
 };
 use crate::config::Config;
 use crate::dataserver::close_slots;
@@ -49,58 +49,55 @@ use crate::{CancellationToken, DataServer, Lifecycle, StandaloneShards};
 
 /// A server starts bound to the instance of its `MANIFEST`: the calls of the
 /// cluster reach the shards on every slot without a handshake.
-#[test]
-fn test_server_start_binds_the_slots_to_the_instance_of_the_manifest() {
+#[compio::test]
+async fn test_server_start_binds_the_slots_to_the_instance_of_the_manifest() {
     let _ports = ports();
     let dir = DataDir::new("slots-manifest");
-    bind_instance(&dir);
-    run(async {
-        let server = new_server(config(2, &dir)).bootstrap().await.unwrap();
-        let client = connect(server.internal_port().unwrap());
-        for shard in [1, 2] {
-            let request = NewTermRequest {
-                shard,
-                ..new_term_request(1)
-            };
-            let _: NewTermResponse = coordinate(&client, NEW_TERM, &request).await;
-        }
-        server.close().await.unwrap();
-    });
+    bind_instance(&dir).await;
+
+    let server = new_server(config(2, &dir)).bootstrap().await.unwrap();
+    let client = connect(server.internal_port().unwrap());
+    for shard in [1, 2] {
+        let request = NewTermRequest {
+            shard,
+            ..new_term_request(1)
+        };
+        let _: NewTermResponse = coordinate(&client, NEW_TERM, &request).await;
+    }
+    server.close().await.unwrap();
 }
 
 /// The metrics are those of the process, on the port of the configuration, until the
 /// server has closed, unless they are disabled.
-#[test]
-fn test_server_start_serves_the_metrics() {
+#[compio::test]
+async fn test_server_start_serves_the_metrics() {
     let _ports = ports();
     let dir = DataDir::new("slots-metrics");
-    run(async {
-        let mut config = config(1, &dir);
-        let server = new_server(config.clone()).bootstrap().await.unwrap();
-        let port = server.metrics_port().unwrap();
-        let metrics = get_metrics(port);
-        assert!(metrics.starts_with("HTTP/1.1 200 OK\r\n"), "{metrics}");
-        // Made at zero for each method that the server has
-        let started = value(
-            &metrics,
-            "grpc_server_started_total",
-            &["grpc_method=\"NewTerm\""],
-        );
-        assert!(started.is_some(), "{metrics}");
-        server.close().await.unwrap();
-        assert!(are_free([port, port]));
+    let mut config = config(1, &dir);
+    let server = new_server(config.clone()).bootstrap().await.unwrap();
+    let port = server.metrics_port().unwrap();
+    let metrics = get_metrics(port);
+    assert!(metrics.starts_with("HTTP/1.1 200 OK\r\n"), "{metrics}");
+    // Made at zero for each method that the server has
+    let started = value(
+        &metrics,
+        "grpc_server_started_total",
+        &["grpc_method=\"NewTerm\""],
+    );
+    assert!(started.is_some(), "{metrics}");
+    server.close().await.unwrap();
+    assert!(are_free([port, port]));
 
-        config.observability.metric.enabled = Some(false);
-        let server = new_server(config).bootstrap().await.unwrap();
-        assert_eq!(server.metrics_port(), None);
-        server.close().await.unwrap();
-    });
+    config.observability.metric.enabled = Some(false);
+    let server = new_server(config).bootstrap().await.unwrap();
+    assert_eq!(server.metrics_port(), None);
+    server.close().await.unwrap();
 }
 
 /// A start that fails says why, and has ended what it started: its ports are
 /// free, and the next start opens the same directory.
-#[test]
-fn test_server_start_releases_what_it_started_on_error() {
+#[compio::test]
+async fn test_server_start_releases_what_it_started_on_error() {
     /// What a case sets in the configuration, with the address of another server.
     type Set = fn(&mut Config, String);
     fn invalid_tls() -> TlsOptions {
@@ -180,105 +177,97 @@ fn test_server_start_releases_what_it_started_on_error() {
     // Picked up front, to check that the start frees them
     let picked = [(); 2].map(|()| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
     let picked = picked.map(|socket| socket.local_addr().unwrap().port());
-    run(async {
-        for (set, reason) in cases {
-            let mut failing = config(2, &dir);
-            let [public, internal] = picked.map(|port| format!("127.0.0.1:{port}"));
-            failing.server.public.bind_address = public;
-            failing.server.internal.bind_address = internal;
-            let valid = failing.clone();
-            set(&mut failing, taken.clone());
-            let started = new_server(failing).bootstrap().await;
-            let error = started.unwrap_err().to_string();
-            assert!(error.contains(reason), "{reason}: {error}");
-            assert!(are_free(picked), "{reason}");
+    for (set, reason) in cases {
+        let mut failing = config(2, &dir);
+        let [public, internal] = picked.map(|port| format!("127.0.0.1:{port}"));
+        failing.server.public.bind_address = public;
+        failing.server.internal.bind_address = internal;
+        let valid = failing.clone();
+        set(&mut failing, taken.clone());
+        let started = new_server(failing).bootstrap().await;
+        let error = started.unwrap_err().to_string();
+        assert!(error.contains(reason), "{reason}: {error}");
+        assert!(are_free(picked), "{reason}");
 
-            let started = new_server(valid).bootstrap().await;
-            let server = started.unwrap();
-            let served = [
-                server.public_port().unwrap(),
-                server.internal_port().unwrap(),
-            ];
-            assert_eq!(served, picked);
-            server.close().await.unwrap();
-        }
-    });
+        let started = new_server(valid).bootstrap().await;
+        let server = started.unwrap();
+        let served = [
+            server.public_port().unwrap(),
+            server.internal_port().unwrap(),
+        ];
+        assert_eq!(served, picked);
+        server.close().await.unwrap();
+    }
 }
 
 /// Two servers never share a port, though the slots of each do, with
 /// `SO_REUSEPORT`: each would get a part of the clients of the other.
-#[test]
-fn test_server_start_fails_on_the_port_of_another_server() {
+#[compio::test]
+async fn test_server_start_fails_on_the_port_of_another_server() {
     let _ports = ports();
     let dir = DataDir::new("slots-first");
     let other = DataDir::new("slots-second");
-    run(async {
-        let first = new_server(config(2, &dir)).bootstrap().await.unwrap();
-        for port in [first.public_port().unwrap(), first.internal_port().unwrap()] {
-            let address = format!("127.0.0.1:{port}");
-            let mut public = config(2, &other);
-            public.server.public.bind_address.clone_from(&address);
-            let mut internal = config(2, &other);
-            internal.server.internal.bind_address = address;
-            for config in [public, internal] {
-                let error = new_server(config).bootstrap().await.unwrap_err();
-                assert!(matches!(error, DataServerError::Bind { .. }), "{error}");
-            }
+    let first = new_server(config(2, &dir)).bootstrap().await.unwrap();
+    for port in [first.public_port().unwrap(), first.internal_port().unwrap()] {
+        let address = format!("127.0.0.1:{port}");
+        let mut public = config(2, &other);
+        public.server.public.bind_address.clone_from(&address);
+        let mut internal = config(2, &other);
+        internal.server.internal.bind_address = address;
+        for config in [public, internal] {
+            let error = new_server(config).bootstrap().await.unwrap_err();
+            assert!(matches!(error, DataServerError::Bind { .. }), "{error}");
         }
-        first.close().await.unwrap();
-    });
+    }
+    first.close().await.unwrap();
 }
 
 /// Nor do the two ports of one server.
-#[test]
-fn test_server_start_fails_with_one_address_for_both_ports() {
+#[compio::test]
+async fn test_server_start_fails_with_one_address_for_both_ports() {
     let _ports = ports();
     let dir = DataDir::new("slots-one-port");
     let picked = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let address = picked.local_addr().unwrap().to_string();
     drop(picked);
-    run(async {
-        let mut config = config(2, &dir);
-        config.server.public.bind_address.clone_from(&address);
-        config.server.internal.bind_address = address;
-        let error = new_server(config)
-            .bootstrap()
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("two servers listen on port"), "{error}");
-    });
+    let mut config = config(2, &dir);
+    config.server.public.bind_address.clone_from(&address);
+    config.server.internal.bind_address = address;
+    let error = new_server(config)
+        .bootstrap()
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("two servers listen on port"), "{error}");
 }
 
 /// It writes nothing, the `MANIFEST` included, and starts no slot.
-#[test]
-fn test_server_start_rejects_same_wal_and_data_dir() {
+#[compio::test]
+async fn test_server_start_rejects_same_wal_and_data_dir() {
     let dir = DataDir::new("slots-same-dir");
     let mut config = config(1, &dir);
     config.storage.wal.dir.clone_from(&dir.0);
-    run(async {
-        let rpc = |_: Box<dyn Fn() -> String>| -> Rc<FakeReplicationRpc> {
-            unreachable!("the configuration is refused")
-        };
-        let started = new_server(config.clone()).rpc(rpc).bootstrap().await;
-        let shards = StandaloneShards {
-            count: 1,
-            key_sorting: KeySortingType::HIERARCHICAL,
-            notifications_enabled: true,
-        };
-        let standalone = new_server(config).standalone(shards).bootstrap().await;
-        for started in [started.map(drop), standalone.map(drop)] {
-            let error = started.unwrap_err();
-            assert!(matches!(error, DataServerError::SameDir { .. }), "{error}");
-            assert!(error.to_string().contains("are the same directory"));
-        }
-        assert!(!dir.0.exists());
-    });
+    let rpc = |_: Box<dyn Fn() -> String>| -> Rc<FakeReplicationRpc> {
+        unreachable!("the configuration is refused")
+    };
+    let started = new_server(config.clone()).rpc(rpc).bootstrap().await;
+    let shards = StandaloneShards {
+        count: 1,
+        key_sorting: KeySortingType::HIERARCHICAL,
+        notifications_enabled: true,
+    };
+    let standalone = new_server(config).standalone(shards).bootstrap().await;
+    for started in [started.map(drop), standalone.map(drop)] {
+        let error = started.unwrap_err();
+        assert!(matches!(error, DataServerError::SameDir { .. }), "{error}");
+        assert!(error.to_string().contains("are the same directory"));
+    }
+    assert!(!dir.0.exists());
 }
 
 /// The database goes in `./data/db`, as Go's `New` puts it.
-#[test]
-fn test_server_start_fills_the_defaults() {
+#[compio::test]
+async fn test_server_start_fills_the_defaults() {
     let dir = DataDir::for_child("slots-defaults");
     if run_alone(module_path!(), "test_server_start_fills_the_defaults", &dir) {
         return;
@@ -288,10 +277,8 @@ fn test_server_start_fills_the_defaults() {
     config.server.public.bind_address = "127.0.0.1:0".to_owned();
     config.server.internal.bind_address = "127.0.0.1:0".to_owned();
     config.observability.metric.bind_address = "127.0.0.1:0".to_owned();
-    run(async {
-        let server = new_server(config).bootstrap().await.unwrap();
-        server.close().await.unwrap();
-    });
+    let server = new_server(config).bootstrap().await.unwrap();
+    server.close().await.unwrap();
     assert!(Path::new("data/db/MANIFEST").exists());
 }
 
@@ -299,108 +286,102 @@ fn test_server_start_fills_the_defaults() {
 /// default: before any assignments, the check refuses every call that names its
 /// shard. A `Read` whose message doesn't decode is refused for that first, as Go
 /// refuses it.
-#[test]
-fn test_server_start_checks_the_authority_as_its_options_say() {
+#[compio::test]
+async fn test_server_start_checks_the_authority_as_its_options_say() {
     let _ports = ports();
     let dir = DataDir::new("slots-authority");
-    run(async {
-        for (validation, refused) in [
-            (None, ProtocolError::NotInitialized),
-            (Some(false), ProtocolError::NodeIsNotLeader),
-        ] {
-            let mut config = config(1, &dir);
-            config.feature_flags.authority_validation = validation;
-            let server = new_server(config).bootstrap().await.unwrap();
-            let client = connect(server.public_port().unwrap());
-            let read = start(&client, READ, &[], &[b"\x08\x05"]).await;
-            let error = ProtocolError::from_status(&read.end().await.unwrap_err());
-            assert_eq!(error, Some(refused), "{validation:?}");
-            let undecoded = start(&client, READ, &[], &[b"\xff"]).await;
-            let status = undecoded.end().await.unwrap_err();
-            assert_eq!(status.code(), Code::Internal, "{validation:?}: {status}");
-            server.close().await.unwrap();
-        }
-    });
+    for (validation, refused) in [
+        (None, ProtocolError::NotInitialized),
+        (Some(false), ProtocolError::NodeIsNotLeader),
+    ] {
+        let mut config = config(1, &dir);
+        config.feature_flags.authority_validation = validation;
+        let server = new_server(config).bootstrap().await.unwrap();
+        let client = connect(server.public_port().unwrap());
+        let read = start(&client, READ, &[], &[b"\x08\x05"]).await;
+        let error = ProtocolError::from_status(&read.end().await.unwrap_err());
+        assert_eq!(error, Some(refused), "{validation:?}");
+        let undecoded = start(&client, READ, &[], &[b"\xff"]).await;
+        let status = undecoded.end().await.unwrap_err();
+        assert_eq!(status.code(), Code::Internal, "{validation:?}: {status}");
+        server.close().await.unwrap();
+    }
 }
 
 /// As Go, the public port checks the shard that a call names before its
 /// authority, for the calls whose shard is optional and for `WriteStream`, which
 /// names it in its headers; and the authority first for the others.
-#[test]
-fn test_server_start_checks_the_shard_before_the_authority() {
+#[compio::test]
+async fn test_server_start_checks_the_shard_before_the_authority() {
     const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
     const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
     let _ports = ports();
     let dir = DataDir::new("slots-shard-first");
-    run(async {
-        let server = new_server(config(1, &dir)).bootstrap().await.unwrap();
-        let client = connect(server.public_port().unwrap());
-        let named = [("shard-id", "5"), ("namespace", "default")];
-        let not_initialized = Some(ProtocolError::NotInitialized);
-        for (path, fields, messages, code, error) in [
-            (WRITE, &[][..], &[&b""[..]][..], Code::InvalidArgument, None),
-            (READ, &[], &[b""], Code::InvalidArgument, None),
-            (WRITE_STREAM, &[], &[], Code::Unknown, None),
-            (WRITE_STREAM, &named[..1], &[], Code::Unknown, None),
-            (
-                WRITE,
-                &[],
-                &[b"\x08\x05"],
-                Code::Unavailable,
-                not_initialized,
-            ),
-            (
-                READ,
-                &[],
-                &[b"\x08\x05"],
-                Code::Unavailable,
-                not_initialized,
-            ),
-            (
-                WRITE_STREAM,
-                &named,
-                &[],
-                Code::Unavailable,
-                not_initialized,
-            ),
-            (
-                CREATE_SESSION,
-                &[],
-                &[b""],
-                Code::Unavailable,
-                not_initialized,
-            ),
-        ] {
-            let answer = start(&client, path, fields, messages).await;
-            let status = answer.end().await.unwrap_err();
-            assert_eq!(status.code(), code, "{path} {fields:?}: {status}");
-            if error.is_some() {
-                assert_eq!(ProtocolError::from_status(&status), error, "{path}");
-            }
+    let server = new_server(config(1, &dir)).bootstrap().await.unwrap();
+    let client = connect(server.public_port().unwrap());
+    let named = [("shard-id", "5"), ("namespace", "default")];
+    let not_initialized = Some(ProtocolError::NotInitialized);
+    for (path, fields, messages, code, error) in [
+        (WRITE, &[][..], &[&b""[..]][..], Code::InvalidArgument, None),
+        (READ, &[], &[b""], Code::InvalidArgument, None),
+        (WRITE_STREAM, &[], &[], Code::Unknown, None),
+        (WRITE_STREAM, &named[..1], &[], Code::Unknown, None),
+        (
+            WRITE,
+            &[],
+            &[b"\x08\x05"],
+            Code::Unavailable,
+            not_initialized,
+        ),
+        (
+            READ,
+            &[],
+            &[b"\x08\x05"],
+            Code::Unavailable,
+            not_initialized,
+        ),
+        (
+            WRITE_STREAM,
+            &named,
+            &[],
+            Code::Unavailable,
+            not_initialized,
+        ),
+        (
+            CREATE_SESSION,
+            &[],
+            &[b""],
+            Code::Unavailable,
+            not_initialized,
+        ),
+    ] {
+        let answer = start(&client, path, fields, messages).await;
+        let status = answer.end().await.unwrap_err();
+        assert_eq!(status.code(), code, "{path} {fields:?}: {status}");
+        if error.is_some() {
+            assert_eq!(ProtocolError::from_status(&status), error, "{path}");
         }
-        server.close().await.unwrap();
-    });
+    }
+    server.close().await.unwrap();
 }
 
-#[test]
-fn test_server_start_fails_without_its_manifest() {
+#[compio::test]
+async fn test_server_start_fails_without_its_manifest() {
     let dir = DataDir::new("slots-file");
     fs::create_dir_all(&dir.0).unwrap();
     let file = dir.0.join("file");
     fs::write(&file, b"").unwrap();
     let mut config = config(1, &dir);
     config.storage.database.dir = file.join("db");
-    run(async {
-        let error = new_server(config).bootstrap().await.unwrap_err();
-        assert!(matches!(error, DataServerError::Ctl(_)), "{error}");
-    });
+    let error = new_server(config).bootstrap().await.unwrap_err();
+    assert!(matches!(error, DataServerError::Ctl(_)), "{error}");
 }
 
 /// The start fails with an error wherever the process may open no more files, a
 /// slot's included, and starts once it may open enough. It runs in a process of
 /// its own, whose limit of files it lowers.
-#[test]
-fn test_server_start_fails_without_files_to_open() {
+#[compio::test]
+async fn test_server_start_fails_without_files_to_open() {
     let dir = DataDir::for_child("slots-files");
     if run_alone(
         module_path!(),
@@ -409,100 +390,90 @@ fn test_server_start_fails_without_files_to_open() {
     ) {
         return;
     }
-    run(async {
-        let limit = getrlimit(Resource::Nofile);
-        let current = Some(256);
-        setrlimit(Resource::Nofile, Rlimit { current, ..limit }).unwrap();
-        let mut held: Vec<_> = iter::from_fn(|| File::open("/dev/null").ok()).collect();
-        let mut failed_slots = 0;
-        let server = loop {
-            match new_server(config(1, &dir)).bootstrap().await {
-                Ok(server) => break server,
-                Err(DataServerError::Slot(_)) => failed_slots += 1,
-                Err(_) => {}
-            }
-            held.pop().expect("the server starts with 256 files");
-        };
-        assert!(failed_slots > 0);
-        server.close().await.unwrap();
-    });
+    let limit = getrlimit(Resource::Nofile);
+    let current = Some(256);
+    setrlimit(Resource::Nofile, Rlimit { current, ..limit }).unwrap();
+    let mut held: Vec<_> = iter::from_fn(|| File::open("/dev/null").ok()).collect();
+    let mut failed_slots = 0;
+    let server = loop {
+        match new_server(config(1, &dir)).bootstrap().await {
+            Ok(server) => break server,
+            Err(DataServerError::Slot(_)) => failed_slots += 1,
+            Err(_) => {}
+        }
+        held.pop().expect("the server starts with 256 files");
+    };
+    assert!(failed_slots > 0);
+    server.close().await.unwrap();
 }
 
 /// The start fails when a slot panics as it starts, once the slots that
 /// started have ended.
-#[test]
-fn test_server_start_fails_when_a_slot_panics() {
+#[compio::test]
+async fn test_server_start_fails_when_a_slot_panics() {
     let _ports = ports();
     let dir = DataDir::new("slots-panic");
-    run(async {
-        let config = config(2, &dir);
-        let started = new_server(config)
-            .rpc(|_| -> Rc<FakeReplicationRpc> { panic!("the calls of a slot") })
-            .bootstrap();
-        let error = started.await.unwrap_err().to_string();
-        // Either of them first
-        let error = error.replace("data-1", "data-0");
-        assert!(error.contains("slot data-0 panicked"), "{error}");
-    });
+    let config = config(2, &dir);
+    let started = new_server(config)
+        .rpc(|_| -> Rc<FakeReplicationRpc> { panic!("the calls of a slot") })
+        .bootstrap();
+    let error = started.await.unwrap_err().to_string();
+    // Either of them first
+    let error = error.replace("data-1", "data-0");
+    assert!(error.contains("slot data-0 panicked"), "{error}");
 }
 
 /// A server whose context is cancelled before its start starts nothing, and writes nothing.
-#[test]
-fn test_server_start_does_nothing_in_a_cancelled_context() {
+#[compio::test]
+async fn test_server_start_does_nothing_in_a_cancelled_context() {
     let dir = DataDir::new("slots-cancelled-before");
-    run(async {
-        let ctx = CancellationToken::new();
-        ctx.cancel();
-        let started = DataServer::new(ctx, config(1, &dir)).bootstrap().await;
-        let error = started.unwrap_err();
-        assert!(matches!(error, DataServerError::Cancelled), "{error}");
-        assert!(!dir.0.exists());
-    });
+    let ctx = CancellationToken::new();
+    ctx.cancel();
+    let started = DataServer::new(ctx, config(1, &dir)).bootstrap().await;
+    let error = started.unwrap_err();
+    assert!(matches!(error, DataServerError::Cancelled), "{error}");
+    assert!(!dir.0.exists());
 }
 
 /// A server that never started has no port, and nothing to close. One that has started starts no more.
-#[test]
-fn test_server_before_and_after_its_start() {
+#[compio::test]
+async fn test_server_before_and_after_its_start() {
     let _ports = ports();
     let dir = DataDir::new("slots-idle");
-    run(async {
-        let ctx = CancellationToken::new();
-        let server = DataServer::new(ctx.clone(), config(1, &dir));
-        let ports = [server.public_port(), server.internal_port()];
-        assert_eq!((ports, server.metrics_port()), ([None; 2], None));
-        server.close().await.unwrap();
-        assert!(!ctx.is_cancelled());
+    let ctx = CancellationToken::new();
+    let server = DataServer::new(ctx.clone(), config(1, &dir));
+    let ports = [server.public_port(), server.internal_port()];
+    assert_eq!((ports, server.metrics_port()), ([None; 2], None));
+    server.close().await.unwrap();
+    assert!(!ctx.is_cancelled());
 
-        let server = new_server(config(1, &dir)).bootstrap().await.unwrap();
-        let port = server.public_port();
-        assert!(port.is_some());
-        let server = server.bootstrap().await.unwrap();
-        assert_eq!(server.public_port(), port);
-        server.close().await.unwrap();
-    });
+    let server = new_server(config(1, &dir)).bootstrap().await.unwrap();
+    let port = server.public_port();
+    assert!(port.is_some());
+    let server = server.bootstrap().await.unwrap();
+    assert_eq!(server.public_port(), port);
+    server.close().await.unwrap();
 }
 
 /// A start ends with its context, though its slots would never be ready.
-#[test]
-fn test_server_start_ends_with_its_context() {
-    run(async {
-        let (data, ctl) = pending_slots();
-        let ctx = CancellationToken::new();
-        {
-            let mut started = pin!(wait_started(&ctx, &data, &ctl, None));
-            assert!(poll_now(started.as_mut()).is_pending());
-            ctx.cancel();
-            let error = started.await.unwrap_err();
-            assert!(matches!(error, DataServerError::Cancelled), "{error}");
-        }
-        close_slots(data, ctl).await.unwrap();
-    });
+#[compio::test]
+async fn test_server_start_ends_with_its_context() {
+    let (data, ctl) = pending_slots();
+    let ctx = CancellationToken::new();
+    {
+        let mut started = pin!(wait_started(&ctx, &data, &ctl, None));
+        assert!(poll_now(started.as_mut()).is_pending());
+        ctx.cancel();
+        let error = started.await.unwrap_err();
+        assert!(matches!(error, DataServerError::Cancelled), "{error}");
+    }
+    close_slots(data, ctl).await.unwrap();
 }
 
 /// The end of the context cuts the start of a slot too: here of one that waits for the document of
 /// an OIDC issuer, which takes the connection and never answers.
-#[test]
-fn test_server_start_cancelled_while_a_slot_waits_for_an_issuer() {
+#[compio::test]
+async fn test_server_start_cancelled_while_a_slot_waits_for_an_issuer() {
     let _ports = ports();
     let dir = DataDir::new("slots-cancelled-issuer");
     let issuer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -516,34 +487,32 @@ fn test_server_start_cancelled_while_a_slot_waits_for_an_issuer() {
     config.server.public.auth.provider = PROVIDER_OIDC.to_owned();
     config.server.public.auth.provider_params =
         format!(r#"{{"issuers": {{"{url}": {{"allowedAudiences": "oxia"}}}}}}"#);
-    run(async {
-        let ctx = CancellationToken::new();
-        let asked = ctx.clone();
-        let accepting = std::thread::spawn(move || {
-            let connection = issuer.accept().unwrap();
-            asked.cancel();
-            (issuer, connection)
-        });
-        let started = DataServer::new(ctx.clone(), config).bootstrap();
-        let cancelled = async {
-            ctx.cancelled().await;
-            // The issuer has 30 s to answer
-            oxia_rt::sleep(Duration::from_secs(10)).await;
-        };
-        let error = tokio::select! {
-            started = started => started.unwrap_err(),
-            () = cancelled => panic!("the start goes on"),
-        };
-        assert!(matches!(error, DataServerError::Cancelled), "{error}");
-        assert!(are_free(picked));
-        accepting.join().unwrap();
+    let ctx = CancellationToken::new();
+    let asked = ctx.clone();
+    let accepting = std::thread::spawn(move || {
+        let connection = issuer.accept().unwrap();
+        asked.cancel();
+        (issuer, connection)
     });
+    let started = DataServer::new(ctx.clone(), config).bootstrap();
+    let cancelled = async {
+        ctx.cancelled().await;
+        // The issuer has 30 s to answer
+        oxia_rt::sleep(Duration::from_secs(10)).await;
+    };
+    let error = tokio::select! {
+        started = started => started.unwrap_err(),
+        () = cancelled => panic!("the start goes on"),
+    };
+    assert!(matches!(error, DataServerError::Cancelled), "{error}");
+    assert!(are_free(picked));
+    accepting.join().unwrap();
 }
 
 /// Whenever the context is cancelled, as the shards open, as they lead or just as the server is
 /// ready, the start gives a server or says that it was cancelled, and leaves nothing behind.
-#[test]
-fn test_server_start_cancelled_at_any_time_frees_the_ports() {
+#[compio::test]
+async fn test_server_start_cancelled_at_any_time_frees_the_ports() {
     let _ports = ports();
     let dir = DataDir::new("slots-cancelled-during");
     let shards = StandaloneShards {
@@ -554,65 +523,61 @@ fn test_server_start_cancelled_at_any_time_frees_the_ports() {
     let picked = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = picked.local_addr().unwrap().port();
     drop(picked);
-    run(async {
-        let mut config = config(2, &dir);
-        config.server.public.bind_address = format!("127.0.0.1:{port}");
-        let mut cancelled = 0;
-        for delay in (0..40).map(Duration::from_millis) {
-            let ctx = CancellationToken::new();
-            let server = DataServer::new(ctx.clone(), config.clone()).standalone(shards);
-            let cancelling = spawn(async move {
-                oxia_rt::sleep(delay).await;
-                ctx.cancel();
-            });
-            match server.bootstrap().await {
-                Ok(server) => server.close().await.unwrap(),
-                Err(DataServerError::Cancelled) => cancelled += 1,
-                Err(error) => panic!("{delay:?}: {error}"),
-            }
-            assert!(are_free([port, port]), "{delay:?}");
-            cancelling.await.unwrap();
+    let mut config = config(2, &dir);
+    config.server.public.bind_address = format!("127.0.0.1:{port}");
+    let mut cancelled = 0;
+    for delay in (0..40).map(Duration::from_millis) {
+        let ctx = CancellationToken::new();
+        let server = DataServer::new(ctx.clone(), config.clone()).standalone(shards);
+        let cancelling = spawn(async move {
+            oxia_rt::sleep(delay).await;
+            ctx.cancel();
+        });
+        match server.bootstrap().await {
+            Ok(server) => server.close().await.unwrap(),
+            Err(DataServerError::Cancelled) => cancelled += 1,
+            Err(error) => panic!("{delay:?}: {error}"),
         }
-        assert!(cancelled > 0);
-        let server = new_server(config).standalone(shards).bootstrap().await;
-        server.unwrap().close().await.unwrap();
-    });
+        assert!(are_free([port, port]), "{delay:?}");
+        cancelling.await.unwrap();
+    }
+    assert!(cancelled > 0);
+    let server = new_server(config).standalone(shards).bootstrap().await;
+    server.unwrap().close().await.unwrap();
 }
 
 /// A slot that fails as it starts leads no shard of a standalone server: the start says why the
 /// slot failed, and not that it has stopped.
-#[test]
-fn test_server_start_fails_when_a_slot_that_would_lead_fails() {
-    run(async {
-        let bridge = SlotBridge::<TestCtl, TestData>::new();
-        let data = Slots::new("data", 1)
-            .mailbox(|_: SlotContext| Err::<TestData, BoxError>("no data slot".into()))
-            .bridge(&bridge)
-            .serve();
-        let ctl = Slot::new("ctl")
-            .mailbox(|_: SlotContext| TestCtl::new(CancellationToken::new(), 1, None, watch().0))
-            .bridge(&bridge)
-            .serve();
-        let shards = StandaloneShards {
-            count: 1,
-            key_sorting: KeySortingType::HIERARCHICAL,
-            notifications_enabled: true,
-        };
-        let started = wait_started(&CancellationToken::new(), &data, &ctl, Some(shards)).await;
-        let error = started.unwrap_err();
-        assert!(matches!(error, DataServerError::Slot(_)), "{error}");
-        assert!(error.to_string().contains("no data slot"), "{error}");
-        let ended = data.await.unwrap_err();
-        assert_eq!(ended.to_string(), error.to_string());
-        ctl.shutdown();
-        ctl.await.unwrap();
-    });
+#[compio::test]
+async fn test_server_start_fails_when_a_slot_that_would_lead_fails() {
+    let bridge = SlotBridge::<TestCtl, TestData>::new();
+    let data = Slots::new("data", 1)
+        .mailbox(|_: SlotContext| Err::<TestData, BoxError>("no data slot".into()))
+        .bridge(&bridge)
+        .serve();
+    let ctl = Slot::new("ctl")
+        .mailbox(|_: SlotContext| TestCtl::new(CancellationToken::new(), 1, None, watch().0))
+        .bridge(&bridge)
+        .serve();
+    let shards = StandaloneShards {
+        count: 1,
+        key_sorting: KeySortingType::HIERARCHICAL,
+        notifications_enabled: true,
+    };
+    let started = wait_started(&CancellationToken::new(), &data, &ctl, Some(shards)).await;
+    let error = started.unwrap_err();
+    assert!(matches!(error, DataServerError::Slot(_)), "{error}");
+    assert!(error.to_string().contains("no data slot"), "{error}");
+    let ended = data.await.unwrap_err();
+    assert_eq!(ended.to_string(), error.to_string());
+    ctl.shutdown();
+    ctl.await.unwrap();
 }
 
 /// The ports serve TLS with the configuration of each, and the public one checks the
 /// token of each call with the provider of its own.
-#[test]
-fn test_server_start_serves_tls_and_checks_the_tokens() {
+#[compio::test]
+async fn test_server_start_serves_tls_and_checks_the_tokens() {
     let _ports = ports();
     let dir = DataDir::new("slots-security");
     fs::create_dir_all(&dir.0).unwrap();
@@ -632,41 +597,39 @@ fn test_server_start_serves_tls_and_checks_the_tokens() {
     config.server.public.tls = tls.clone();
     config.server.internal.tls = tls;
     let token = authenticate(&mut config, &dir);
-    run(async {
-        let server = new_server(config).bootstrap().await.unwrap();
-        let client = TlsOptions {
-            enabled: Some(true),
-            insecure_skip_verify: true,
-            ..TlsOptions::default()
-        };
-        let tls = client.try_into_client_tls_conf().unwrap();
-        let (public, internal) = (
-            server.public_port().unwrap(),
-            server.internal_port().unwrap(),
-        );
-        for (port, tls, token, code) in [
-            (public, &tls, Some(&token), Code::Ok),
-            (public, &tls, None, Code::Unauthenticated),
-            (internal, &tls, None, Code::Ok),
-            (public, &None, Some(&token), Code::Unavailable),
-            (internal, &None, None, Code::Unavailable),
-        ] {
-            let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), tls.clone()).unwrap();
-            let client = Client::new(endpoint.connect_lazy());
-            let mut metadata = HeaderMap::new();
-            if let Some(token) = token {
-                metadata.insert(METADATA_AUTHORIZATION_KEY, token.parse().unwrap());
-            }
-            let timeout = Some(Duration::from_secs(10));
-            let checked = client.invoke(HEALTH_CHECK, Bytes::new(), metadata, timeout);
-            match checked.await {
-                Ok(checked) => {
-                    assert_eq!(code, Code::Ok);
-                    assert_eq!(checked, health(ServingStatus::SERVING));
-                }
-                Err(status) => assert_eq!(status.code(), code, "{status}"),
-            }
+    let server = new_server(config).bootstrap().await.unwrap();
+    let client = TlsOptions {
+        enabled: Some(true),
+        insecure_skip_verify: true,
+        ..TlsOptions::default()
+    };
+    let tls = client.try_into_client_tls_conf().unwrap();
+    let (public, internal) = (
+        server.public_port().unwrap(),
+        server.internal_port().unwrap(),
+    );
+    for (port, tls, token, code) in [
+        (public, &tls, Some(&token), Code::Ok),
+        (public, &tls, None, Code::Unauthenticated),
+        (internal, &tls, None, Code::Ok),
+        (public, &None, Some(&token), Code::Unavailable),
+        (internal, &None, None, Code::Unavailable),
+    ] {
+        let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), tls.clone()).unwrap();
+        let client = Client::new(endpoint.connect_lazy());
+        let mut metadata = HeaderMap::new();
+        if let Some(token) = token {
+            metadata.insert(METADATA_AUTHORIZATION_KEY, token.parse().unwrap());
         }
-        server.close().await.unwrap();
-    });
+        let timeout = Some(Duration::from_secs(10));
+        let checked = client.invoke(HEALTH_CHECK, Bytes::new(), metadata, timeout);
+        match checked.await {
+            Ok(checked) => {
+                assert_eq!(code, Code::Ok);
+                assert_eq!(checked, health(ServingStatus::SERVING));
+            }
+            Err(status) => assert_eq!(status.code(), code, "{status}"),
+        }
+    }
+    server.close().await.unwrap();
 }

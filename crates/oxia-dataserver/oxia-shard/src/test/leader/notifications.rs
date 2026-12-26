@@ -33,8 +33,8 @@ use oxia_proto::io::oxia::proto::v1::NotificationsRequestView;
 use std::rc::Rc;
 use tokio::sync::mpsc;
 
-#[test]
-fn test_leader_controller_notifications() {
+#[compio::test]
+async fn test_leader_controller_notifications() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
@@ -57,15 +57,16 @@ fn test_leader_controller_notifications() {
         assert!(!subscription.is_finished());
         drop(subscription);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Two puts of a new key in one write, such as a put that a client sends again
 /// in the same batch, reach a subscriber as one notification: KEY_MODIFIED at
 /// the second version, as in Go, since the type is the one of the version
 /// notified. Not in the Go tests.
-#[test]
-fn test_leader_controller_notifies_two_puts_of_a_new_key_once() {
+#[compio::test]
+async fn test_leader_controller_notifies_two_puts_of_a_new_key_once() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
@@ -87,13 +88,14 @@ fn test_leader_controller_notifies_two_puts_of_a_new_key_once() {
 
         drop(subscription);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A read ends while a subscription goes on, which the next write notifies.
 /// Not in the Go tests.
-#[test]
-fn test_leader_controller_read_ends_while_a_subscription_goes_on() {
+#[compio::test]
+async fn test_leader_controller_read_ends_while_a_subscription_goes_on() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
@@ -110,11 +112,12 @@ fn test_leader_controller_read_ends_while_a_subscription_goes_on() {
 
         drop(subscription);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_notifications_resume_echoes_requested_offset() {
+#[compio::test]
+async fn test_leader_controller_notifications_resume_echoes_requested_offset() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         for key in ["a", "b", "c"] {
@@ -129,11 +132,12 @@ fn test_leader_controller_notifications_resume_echoes_requested_offset() {
         assert_eq!(batches[1].notifications.len(), 1);
         assert_eq!(batches[1].notifications[0].key.as_deref(), Some(&b"c"[..]));
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_notifications_resume_before_the_first_batch() {
+#[compio::test]
+async fn test_leader_controller_notifications_resume_before_the_first_batch() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(-5));
@@ -150,13 +154,14 @@ fn test_leader_controller_notifications_resume_before_the_first_batch() {
         assert_eq!(batches[1].notifications[0].key.as_deref(), Some(&b"a"[..]));
         drop(subscription);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A subscription after the last offset wraps to the first one, as Go's
 /// int64 addition: it gets every batch.
-#[test]
-fn test_leader_controller_notifications_after_the_last_offset_wrap() {
+#[compio::test]
+async fn test_leader_controller_notifications_after_the_last_offset_wrap() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
@@ -167,11 +172,12 @@ fn test_leader_controller_notifications_after_the_last_offset_wrap() {
         assert_eq!(batches[1].offset, 0);
         drop(subscription);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_notifications_resume_after_trimmed() {
+#[compio::test]
+async fn test_leader_controller_notifications_resume_after_trimmed() {
     simulate(async |env| {
         let config = FactoryConfig {
             cache_size_mb: 1,
@@ -203,11 +209,12 @@ fn test_leader_controller_notifications_resume_after_trimmed() {
         assert_eq!(batches[1].notifications[0].key.as_deref(), Some(&b"d"[..]));
         drop(subscription);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_notifications_close_leader() {
+#[compio::test]
+async fn test_leader_controller_notifications_close_leader() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
@@ -222,11 +229,12 @@ fn test_leader_controller_notifications_close_leader() {
             ProtocolError::from_status(&GrpcStatus::from(err)),
             Some(ProtocolError::ResourceUnavailable)
         );
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_notifications_end_with_the_database() {
+#[compio::test]
+async fn test_leader_controller_notifications_end_with_the_database() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let mut notifications = lc.notifications(None).await.unwrap();
@@ -234,11 +242,12 @@ fn test_leader_controller_notifications_end_with_the_database() {
         lc.close().await.unwrap();
         let err = notifications.next().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_notifications_end_as_a_term_disables_them() {
+#[compio::test]
+async fn test_leader_controller_notifications_end_as_a_term_disables_them() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let mut notifications = lc.notifications(None).await.unwrap();
@@ -249,11 +258,12 @@ fn test_leader_controller_notifications_end_as_a_term_disables_them() {
         let disabled = matches!(err, ShardError::Db(DbError::NotificationsDisabled));
         assert!(disabled, "{err}");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_notifications_new_term() {
+#[compio::test]
+async fn test_leader_controller_notifications_new_term() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
@@ -271,11 +281,12 @@ fn test_leader_controller_notifications_new_term() {
         );
         drop(subscription);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_notifications_when_not_ready() {
+#[compio::test]
+async fn test_leader_controller_notifications_when_not_ready() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
@@ -283,11 +294,12 @@ fn test_leader_controller_notifications_when_not_ready() {
         let err = subscription.join(&env).await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_notifications_disabled() {
+#[compio::test]
+async fn test_leader_controller_notifications_disabled() {
     simulate(async |env| {
         let lc = env.open().await;
         let config = NewTermConfig::default();
@@ -303,11 +315,12 @@ fn test_leader_controller_notifications_disabled() {
             Some(ProtocolError::NotificationsNotEnabled)
         );
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_get_notifications_starts_at_the_commit_offset() {
+#[compio::test]
+async fn test_leader_controller_get_notifications_starts_at_the_commit_offset() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         for key in ["a", "b"] {
@@ -320,11 +333,12 @@ fn test_leader_controller_get_notifications_starts_at_the_commit_offset() {
         env.eventually(async || batches.borrow().len() == 2).await;
         assert_eq!(batches.borrow()[1].offset, 2);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_get_notifications_fails_when_the_confirmation_fails() {
+#[compio::test]
+async fn test_leader_controller_get_notifications_fails_when_the_confirmation_fails() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let request = NotificationsRequestView {
@@ -342,11 +356,12 @@ fn test_leader_controller_get_notifications_fails_when_the_confirmation_fails() 
             "{err}"
         );
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_get_sequence_updates() {
+#[compio::test]
+async fn test_leader_controller_get_sequence_updates() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         lc.write_and_wait(puts(vec![sequential(1), sequential(2), sequential(3)]))
@@ -374,11 +389,12 @@ fn test_leader_controller_get_sequence_updates() {
         };
         let (updated, ()) = tokio::join!(updates, writes);
         updated.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_get_sequence_updates_not_leader() {
+#[compio::test]
+async fn test_leader_controller_get_sequence_updates_not_leader() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
@@ -391,7 +407,8 @@ fn test_leader_controller_get_sequence_updates_not_leader() {
         let err = updates.await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 fn sequential(delta: u64) -> PutRequest {

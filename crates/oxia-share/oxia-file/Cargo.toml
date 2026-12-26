@@ -31,8 +31,15 @@ tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
-oxia-rt = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["macros", "sync"] }
+
+# The macro of the tests. compio, or under `--cfg compio_sim` the same release with
+# compio-sim's hooks (compio-dst, whose library is still `compio`).
+[target.'cfg(not(compio_sim))'.dev-dependencies]
+compio = { workspace = true, features = ["macros"] }
+
+[target.'cfg(compio_sim)'.dev-dependencies]
+compio-dst = { workspace = true, features = ["macros"] }
 
 [lints]
 workspace = true

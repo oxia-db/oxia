@@ -21,7 +21,6 @@ use oxia_async::{Watch, watch};
 use oxia_db::tests::{Logs, poll_now};
 use oxia_proto::io::oxia::proto::v1::{NamespaceShardsAssignment, ShardAssignment};
 use oxia_proto::replication::KeySortingType;
-use oxia_rt::block_on_compio;
 use roble::sim::SimFs;
 
 use super::*;
@@ -66,10 +65,6 @@ impl Env {
     }
 }
 
-fn run(test: impl Future<Output = ()>) {
-    block_on_compio(test).unwrap();
-}
-
 /// What a server of [`INSTANCE`] answers for a shard on `slot`.
 fn on_slot(slot: u32) -> Found {
     Found::Slot {
@@ -105,154 +100,140 @@ fn assignments(leader: &str) -> ShardAssignments {
 
 /// A new shard goes to the slot with the fewest, for a call of the server's own instance, and
 /// stays there: any call finds it.
-#[test]
-fn test_ctl_place_shard() {
-    run(async {
-        let Env { ctl, .. } = Env::bound(Some(INSTANCE)).await;
-        for (shard, slot) in [(1, 0), (2, 1), (3, 0), (1, 0)] {
-            assert_eq!(ctl.find_shard(4), nowhere());
-            assert_eq!(ctl.place_shard(shard, Some(INSTANCE)), on_slot(slot));
-        }
-        for instance_id in [None, Some("cluster-b")] {
-            assert_eq!(ctl.place_shard(4, instance_id), nowhere());
-            assert_eq!(ctl.place_shard(2, instance_id), on_slot(1));
-        }
-        assert_eq!(ctl.find_shard(2), on_slot(1));
+#[compio::test]
+async fn test_ctl_place_shard() {
+    let Env { ctl, .. } = Env::bound(Some(INSTANCE)).await;
+    for (shard, slot) in [(1, 0), (2, 1), (3, 0), (1, 0)] {
         assert_eq!(ctl.find_shard(4), nowhere());
-    });
+        assert_eq!(ctl.place_shard(shard, Some(INSTANCE)), on_slot(slot));
+    }
+    for instance_id in [None, Some("cluster-b")] {
+        assert_eq!(ctl.place_shard(4, instance_id), nowhere());
+        assert_eq!(ctl.place_shard(2, instance_id), on_slot(1));
+    }
+    assert_eq!(ctl.find_shard(2), on_slot(1));
+    assert_eq!(ctl.find_shard(4), nowhere());
 }
 
 /// A shard leaves its slot once it is removed, which then has fewer than the others.
-#[test]
-fn test_ctl_remove_shard() {
-    run(async {
-        let Env { ctl, .. } = Env::bound(Some(INSTANCE)).await;
-        for (shard, slot) in [(1, 0), (2, 1), (3, 0)] {
-            assert_eq!(ctl.place_shard(shard, Some(INSTANCE)), on_slot(slot));
-        }
-        ctl.remove_shard(2);
-        assert_eq!(ctl.find_shard(2), nowhere());
-        for shard in [4, 5] {
-            assert_eq!(ctl.place_shard(shard, Some(INSTANCE)), on_slot(1));
-        }
-    });
+#[compio::test]
+async fn test_ctl_remove_shard() {
+    let Env { ctl, .. } = Env::bound(Some(INSTANCE)).await;
+    for (shard, slot) in [(1, 0), (2, 1), (3, 0)] {
+        assert_eq!(ctl.place_shard(shard, Some(INSTANCE)), on_slot(slot));
+    }
+    ctl.remove_shard(2);
+    assert_eq!(ctl.find_shard(2), nowhere());
+    for shard in [4, 5] {
+        assert_eq!(ctl.place_shard(shard, Some(INSTANCE)), on_slot(1));
+    }
 }
 
 /// A handshake binds the server once. Nothing is placed before, not even for a call that names no
 /// instance: a data slot must not take the server for a standalone one.
-#[test]
-fn test_ctl_bind() {
-    run(async {
-        let Env { ctl, .. } = Env::bound(None).await;
-        assert_eq!(ctl.place_shard(1, Some(INSTANCE)), Found::NotInitialized);
-        assert_eq!(ctl.place_shard(1, None), Found::NotInitialized);
-        assert_eq!(ctl.find_shard(1), Found::NotInitialized);
-        assert_eq!(ctl.bind(INSTANCE).await.unwrap(), Binding::Bound);
-        assert_eq!(ctl.find_shard(1), nowhere());
-        assert_eq!(ctl.bind(INSTANCE).await.unwrap(), Binding::AlreadyBound);
-        let refused = ctl.bind("cluster-b").await.unwrap_err();
-        assert!(matches!(refused, CtlError::OtherInstanceId { .. }));
-        assert_eq!(ctl.place_shard(1, Some(INSTANCE)), on_slot(0));
-    });
+#[compio::test]
+async fn test_ctl_bind() {
+    let Env { ctl, .. } = Env::bound(None).await;
+    assert_eq!(ctl.place_shard(1, Some(INSTANCE)), Found::NotInitialized);
+    assert_eq!(ctl.place_shard(1, None), Found::NotInitialized);
+    assert_eq!(ctl.find_shard(1), Found::NotInitialized);
+    assert_eq!(ctl.bind(INSTANCE).await.unwrap(), Binding::Bound);
+    assert_eq!(ctl.find_shard(1), nowhere());
+    assert_eq!(ctl.bind(INSTANCE).await.unwrap(), Binding::AlreadyBound);
+    let refused = ctl.bind("cluster-b").await.unwrap_err();
+    assert!(matches!(refused, CtlError::OtherInstanceId { .. }));
+    assert_eq!(ctl.place_shard(1, Some(INSTANCE)), on_slot(0));
 }
 
 /// The data slots get each version whole, with what the calls look up in it.
-#[test]
-fn test_ctl_assign() {
-    run(async {
-        let mut env = Env::bound(None).await;
-        assert!(env.given().is_none());
-        for leader in ["server1", "server2"] {
-            env.ctl.assign(assignments(leader)).unwrap();
-            let given = env.given().unwrap();
-            assert_eq!(given.leader(1), Some(leader.as_bytes()));
-            assert!(given.allows("oxia:6648"));
-            assert!(!given.allows("other:6648"));
-            assert!(!given.is_standalone());
-        }
-    });
+#[compio::test]
+async fn test_ctl_assign() {
+    let mut env = Env::bound(None).await;
+    assert!(env.given().is_none());
+    for leader in ["server1", "server2"] {
+        env.ctl.assign(assignments(leader)).unwrap();
+        let given = env.given().unwrap();
+        assert_eq!(given.leader(1), Some(leader.as_bytes()));
+        assert!(given.allows("oxia:6648"));
+        assert!(!given.allows("other:6648"));
+        assert!(!given.is_standalone());
+    }
 }
 
 /// A standalone server has no instance: its own calls, which name none, place the shards. Its
 /// assignments allow any authority.
-#[test]
-fn test_ctl_of_a_standalone_server() {
-    run(async {
-        let mut env = Env::standalone();
-        assert_eq!(env.ctl.find_shard(0), Found::None { instance_id: None });
-        let found = Found::Slot {
-            slot: SlotId::new(0),
-            instance_id: None,
-        };
-        assert_eq!(env.ctl.place_shard(0, None), found);
-        assert_eq!(env.ctl.find_shard(0), found);
+#[compio::test]
+async fn test_ctl_of_a_standalone_server() {
+    let mut env = Env::standalone();
+    assert_eq!(env.ctl.find_shard(0), Found::None { instance_id: None });
+    let found = Found::Slot {
+        slot: SlotId::new(0),
+        instance_id: None,
+    };
+    assert_eq!(env.ctl.place_shard(0, None), found);
+    assert_eq!(env.ctl.find_shard(0), found);
 
-        let assignments = generate_assignments(1, KeySortingType::NATURAL);
-        env.ctl.assign(assignments).unwrap();
-        let given = env.given().unwrap();
-        assert!(given.is_standalone());
-        assert!(given.allows("any:6648"));
-    });
+    let assignments = generate_assignments(1, KeySortingType::NATURAL);
+    env.ctl.assign(assignments).unwrap();
+    let given = env.given().unwrap();
+    assert!(given.is_standalone());
+    assert!(given.allows("any:6648"));
 }
 
 /// A ctl that closes answers, but places no shard and changes nothing.
-#[test]
-fn test_ctl_close() {
-    run(async {
-        let mut env = Env::bound(Some(INSTANCE)).await;
-        assert_eq!(env.ctl.place_shard(1, Some(INSTANCE)), on_slot(0));
-        env.ctl.close();
-        assert_eq!(env.ctl.place_shard(1, Some(INSTANCE)), on_slot(0));
-        assert_eq!(env.ctl.place_shard(2, Some(INSTANCE)), nowhere());
-        let refused = env.ctl.assign(assignments("server1")).unwrap_err();
-        assert!(matches!(refused, CtlError::Closing), "{refused}");
-        assert!(env.given().is_none());
-        let refused = env.ctl.bind(INSTANCE).await.unwrap_err();
-        assert!(matches!(refused, CtlError::Closing), "{refused}");
-        let debug = format!("{:?}", env.ctl);
-        assert!(
-            debug.starts_with("Ctl { closing: true, routes: "),
-            "{debug}"
-        );
+#[compio::test]
+async fn test_ctl_close() {
+    let mut env = Env::bound(Some(INSTANCE)).await;
+    assert_eq!(env.ctl.place_shard(1, Some(INSTANCE)), on_slot(0));
+    env.ctl.close();
+    assert_eq!(env.ctl.place_shard(1, Some(INSTANCE)), on_slot(0));
+    assert_eq!(env.ctl.place_shard(2, Some(INSTANCE)), nowhere());
+    let refused = env.ctl.assign(assignments("server1")).unwrap_err();
+    assert!(matches!(refused, CtlError::Closing), "{refused}");
+    assert!(env.given().is_none());
+    let refused = env.ctl.bind(INSTANCE).await.unwrap_err();
+    assert!(matches!(refused, CtlError::Closing), "{refused}");
+    let debug = format!("{:?}", env.ctl);
+    assert!(
+        debug.starts_with("Ctl { closing: true, routes: "),
+        "{debug}"
+    );
 
-        // A data slot must not take this server for a standalone one
-        let env = Env::bound(None).await;
-        env.ctl.close();
-        assert_eq!(env.ctl.place_shard(1, None), Found::NotInitialized);
-    });
+    // A data slot must not take this server for a standalone one
+    let env = Env::bound(None).await;
+    env.ctl.close();
+    assert_eq!(env.ctl.place_shard(1, None), Found::NotInitialized);
 }
 
 /// As Go, which logs the assignments only at the debug level, and never those of a standalone
 /// server.
-#[test]
-fn test_ctl_assign_logs() {
-    run(async {
-        let env = Env::bound(Some(INSTANCE)).await;
-        let standalone = Env::standalone();
-        // With a second subscriber, each log asks the subscriber of its thread
-        let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-        for (level, expected) in [
-            (tracing::Level::INFO, " INFO Update shard assignments.\n"),
-            (
-                tracing::Level::DEBUG,
-                "DEBUG Update shard assignments. assignments=Assignments { leaders: \
+#[compio::test]
+async fn test_ctl_assign_logs() {
+    let env = Env::bound(Some(INSTANCE)).await;
+    let standalone = Env::standalone();
+    // With a second subscriber, each log asks the subscriber of its thread
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    for (level, expected) in [
+        (tracing::Level::INFO, " INFO Update shard assignments.\n"),
+        (
+            tracing::Level::DEBUG,
+            "DEBUG Update shard assignments. assignments=Assignments { leaders: \
                  {\"default\": {1: \"server1\"}}, allowed_authorities: {\"oxia:6648\"}, .. }\n",
-            ),
-        ] {
-            let logs = Logs::default();
-            let writer = logs.clone();
-            let subscriber = tracing_subscriber::fmt()
-                .with_max_level(level)
-                .with_target(false)
-                .without_time()
-                .with_ansi(false)
-                .with_writer(move || writer.clone())
-                .finish();
-            let _logged = tracing::subscriber::set_default(subscriber);
-            standalone.ctl.assign(assignments("server1")).unwrap();
-            assert_eq!(logs.text(), "");
-            env.ctl.assign(assignments("server1")).unwrap();
-            assert_eq!(logs.text(), expected);
-        }
-    });
+        ),
+    ] {
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(level)
+            .with_target(false)
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _logged = tracing::subscriber::set_default(subscriber);
+        standalone.ctl.assign(assignments("server1")).unwrap();
+        assert_eq!(logs.text(), "");
+        env.ctl.assign(assignments("server1")).unwrap();
+        assert_eq!(logs.text(), expected);
+    }
 }

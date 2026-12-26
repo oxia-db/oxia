@@ -33,8 +33,8 @@ use oxia_proto::replication::LogEntry;
 /// The log keeps the entries whose writes the database hasn't flushed: puts
 /// that their version check rejects fill the log and not the memtable, and a
 /// crash after the log trims loses no acknowledged write. Not in the Go tests.
-#[test]
-fn test_leader_controller_crash_after_a_trim_past_rejected_writes() {
+#[compio::test]
+async fn test_leader_controller_crash_after_a_trim_past_rejected_writes() {
     // A few segments of 1 MiB
     let count = 64;
     simulate(async |env| {
@@ -63,13 +63,14 @@ fn test_leader_controller_crash_after_a_trim_past_rejected_writes() {
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         assert_eq!(read_value(&lc, "a").await, Some(b"a".to_vec()));
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The log trims the segments that the database applied once it flushed it:
 /// a crash of the database after the trim loses none of their entries.
-#[test]
-fn test_leader_controller_crash_after_wal_trim() {
+#[compio::test]
+async fn test_leader_controller_crash_after_wal_trim() {
     // A few segments of 1 MiB
     let count = 64;
     simulate(async |env| {
@@ -103,13 +104,14 @@ fn test_leader_controller_crash_after_wal_trim() {
             );
         }
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A damaged entry past the commit offset of the database is a write that a
 /// crash cut short: the recovery discards it. One up to it fails the open.
-#[test]
-fn test_leader_controller_wal_recovery_with_corrupted_entry() {
+#[compio::test]
+async fn test_leader_controller_wal_recovery_with_corrupted_entry() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         for i in 0..3 {
@@ -139,13 +141,14 @@ fn test_leader_controller_wal_recovery_with_corrupted_entry() {
             "{err}"
         );
         env.open_db().await.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_become_leader_fails_when_the_database_cant_be_read() {
+#[compio::test]
+async fn test_leader_controller_become_leader_fails_when_the_database_cant_be_read() {
     let mut db_errors = 0;
-    for_each_failing_op(|n| {
+    for_each_failing_op(async |n| {
         simulate(async |env| {
             let lc = env.leader(1).await;
             write(&lc, "a").await.unwrap();
@@ -171,12 +174,14 @@ fn test_leader_controller_become_leader_fails_when_the_database_cant_be_read() {
             let _ = lc.close().await;
             failed
         })
-    });
+        .await
+    })
+    .await;
     assert!(db_errors > 0);
 }
 
-#[test]
-fn test_leader_controller_become_leader_releases_the_term_it_fails_to_lead() {
+#[compio::test]
+async fn test_leader_controller_become_leader_releases_the_term_it_fails_to_lead() {
     simulate(async |env| {
         env.append_writes(0..1).await;
         env.rpc.manual_acks.set(true);
@@ -186,7 +191,8 @@ fn test_leader_controller_become_leader_releases_the_term_it_fails_to_lead() {
         give_up_on(become_leader_with(&lc, &leadership)).await;
         assert_released(&env, &lc).await;
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A member that fails to become the leader ends its parts, and stays fenced.
@@ -198,8 +204,8 @@ async fn assert_released(env: &Env, lc: &Lc) {
 /// A member doesn't lead with an entry at another offset than its own, rather than apply it
 /// there: a log written before the log refused such an append can hold one, after an
 /// append that failed and a crash. Not in the Go tests.
-#[test]
-fn test_leader_controller_become_leader_fails_on_a_misplaced_entry() {
+#[compio::test]
+async fn test_leader_controller_become_leader_fails_on_a_misplaced_entry() {
     simulate(async |env| {
         let wal = env.open_wal(NAMESPACE).await;
         let entry = write_entry(7, puts(vec![put("a", "0")]));
@@ -221,5 +227,6 @@ fn test_leader_controller_become_leader_fails_on_a_misplaced_entry() {
         );
         assert_eq!(lc.applied_offset().await, INVALID_OFFSET);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }

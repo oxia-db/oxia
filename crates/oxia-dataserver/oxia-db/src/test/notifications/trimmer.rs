@@ -19,7 +19,6 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{Notification, NotificationBatch, NotificationEntry};
 use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::Feature;
-use oxia_rt::block_on_compio;
 use roble::sim::SimFs;
 
 use super::*;
@@ -38,8 +37,8 @@ const IDLE_RETENTION: Duration = Duration::from_millis(1);
 
 /// The passes are a tenth of the retention apart, within 500 ms and 5 minutes: the next one is due
 /// that long after the open, and after the one before, whether that one trimmed or failed.
-#[test]
-fn test_notifications_trimmer_next_pass_is_a_tenth_of_the_retention_later() {
+#[compio::test]
+async fn test_notifications_trimmer_next_pass_is_a_tenth_of_the_retention_later() {
     for (retention, interval) in [
         (Duration::from_millis(1), MIN_NOTIFICATION_TRIMMING_INTERVAL),
         (Duration::from_secs(10), Duration::from_secs(1)),
@@ -70,11 +69,12 @@ fn test_notifications_trimmer_next_pass_is_a_tenth_of_the_retention_later() {
         assert_eq!(db.reader().trimmed_notifications_offset(), 0);
         assert!(is_due_after(start, &db));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_notifications_trimmer_trim_notifications() {
+#[compio::test]
+async fn test_notifications_trimmer_trim_notifications() {
     for cached in [false, true] {
         simulate(async move |stores| {
             let mut db = stores.open_keeping(Duration::from_millis(10)).await;
@@ -108,7 +108,8 @@ fn test_notifications_trimmer_trim_notifications() {
             );
             assert!(trimmed, "cached: {cached}: {err}");
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
@@ -116,8 +117,8 @@ fn test_notifications_trimmer_trim_notifications() {
 /// deleted, outside the checksum: a read that would skip some of them fails,
 /// even once the database is opened again. The record is the one that Go
 /// writes, with the time of the pass.
-#[test]
-fn test_notifications_trimmer_trimmed_offset() {
+#[compio::test]
+async fn test_notifications_trimmer_trimmed_offset() {
     for cached in [false, true] {
         simulate(async move |stores| {
             let mut db = stores.open_keeping(Duration::from_millis(10)).await;
@@ -150,12 +151,13 @@ fn test_notifications_trimmer_trimmed_offset() {
             let db = stores.open(Encoder::Natural).await;
             assert_trimmed(&db, &name).await;
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_first_batch() {
+#[compio::test]
+async fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_first_batch() {
     simulate(async move |stores| {
         let mut db = stores.open_keeping(IDLE_RETENTION).await;
         put_raw(&db, &batch_key(0), &[0xff]).await;
@@ -168,11 +170,12 @@ fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_first_batch(
         );
         assert_untrimmed(&db, "").await;
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_batch_in_binary_search() {
+#[compio::test]
+async fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_batch_in_binary_search() {
     simulate(async move |stores| {
         let mut db = stores.open_keeping(IDLE_RETENTION).await;
         for offset in 0..5 {
@@ -188,7 +191,8 @@ fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_batch_in_bin
         );
         assert_untrimmed(&db, "").await;
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A pass fails on the entry of a client's put under the prefix of the
@@ -198,8 +202,8 @@ fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_batch_in_bin
 /// types of those of a batch, which Go's decode refuses too: without a value,
 /// the time of its creation, which a leader stamps past the epoch, still
 /// differs. Not in the Go tests.
-#[test]
-fn test_notifications_trimmer_trim_notifications_fails_on_client_entry() {
+#[compio::test]
+async fn test_notifications_trimmer_trim_notifications_fails_on_client_entry() {
     let past = b"__oxia/notifications/5".to_vec();
     for (key, value) in [(batch_key(2), "v"), (batch_key(2), ""), (past, "")] {
         simulate(async move |stores| {
@@ -221,7 +225,8 @@ fn test_notifications_trimmer_trim_notifications_fails_on_client_entry() {
             );
             assert_untrimmed(&db, &name).await;
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
@@ -235,57 +240,54 @@ fn test_notifications_trimmer_trim_notifications_fails_on_client_entry() {
 /// records of a write, and the last one, which the open reads, is larger than
 /// the cache, which doesn't keep it. The scans of the first and of the last
 /// batch fail, the reads of the binary search, and the commit.
-#[test]
-fn test_notifications_trimmer_trim_notifications_fails_when_storage_fails() {
-    block_on_compio(async move {
-        // A key longer than a block of a table, of 16 KiB, and one longer than
-        // the cache, of 1 MiB
-        let key = vec![b'k'; 20 * 1024];
-        let last_key = vec![b'k'; 2 << 20];
-        let mut failed_ops = Vec::new();
-        for n in 1.. {
-            let stores = Stores::new(true);
-            let mut db = stores.open(Encoder::Natural).await;
-            enable_notifications(&db, false);
-            write(&mut db, &puts(vec![put("a", "v")]), 0).await.unwrap();
-            for offset in 0..5 {
-                let key = if offset == 4 { &last_key } else { &key };
-                put_raw(&db, &batch_key(offset), &batch_of(offset, 1000, key)).await;
-            }
-            db.reader.inner.kv.flush().await.unwrap();
-            db.close().await.unwrap();
-
-            let mut db = stores.open_keeping(IDLE_RETENTION).await;
-            let ops = stores.fs.ops();
-            stores.fs.fail_at(n);
-            let trimmed = db.trim_notifications(at(IDLE_NOW)).await;
-            stores.fs.stop_failing();
-            let failed = stores.fs.ops() - ops >= n;
-            let error = trimmed.err().map(|err| err.to_string());
-            if let Some(err) = &error {
-                assert!(err.contains("simulated failure"), "{n}: {err}");
-                assert_untrimmed(&db, &format!("{n}")).await;
-                db.trim_notifications(at(IDLE_NOW)).await.unwrap();
-            }
-            assert_eq!(db.reader().trimmed_notifications_offset(), 4, "{n}");
-            assert_eq!(stored_value(&db, &batch_key(4)).await, None, "{n}");
-            db.close().await.unwrap();
-            if let Some(err) = error {
-                let (_, op) = err.rsplit_once(' ').unwrap();
-                failed_ops.push(op.to_owned());
-            }
-            if !failed {
-                break;
-            }
+#[compio::test]
+async fn test_notifications_trimmer_trim_notifications_fails_when_storage_fails() {
+    // A key longer than a block of a table, of 16 KiB, and one longer than
+    // the cache, of 1 MiB
+    let key = vec![b'k'; 20 * 1024];
+    let last_key = vec![b'k'; 2 << 20];
+    let mut failed_ops = Vec::new();
+    for n in 1.. {
+        let stores = Stores::new(true);
+        let mut db = stores.open(Encoder::Natural).await;
+        enable_notifications(&db, false);
+        write(&mut db, &puts(vec![put("a", "v")]), 0).await.unwrap();
+        for offset in 0..5 {
+            let key = if offset == 4 { &last_key } else { &key };
+            put_raw(&db, &batch_key(offset), &batch_of(offset, 1000, key)).await;
         }
-        // The reads of the scans of the first and of the last batch, and of the
-        // binary search from offsets 2, 3 and 4, then the commit
-        let expected = [
-            "(Read)", "(Read)", "(Read)", "(Read)", "(Read)", "(Write)", "(Sync)",
-        ];
-        assert_eq!(failed_ops, expected);
-    })
-    .expect("compio starts");
+        db.reader.inner.kv.flush().await.unwrap();
+        db.close().await.unwrap();
+
+        let mut db = stores.open_keeping(IDLE_RETENTION).await;
+        let ops = stores.fs.ops();
+        stores.fs.fail_at(n);
+        let trimmed = db.trim_notifications(at(IDLE_NOW)).await;
+        stores.fs.stop_failing();
+        let failed = stores.fs.ops() - ops >= n;
+        let error = trimmed.err().map(|err| err.to_string());
+        if let Some(err) = &error {
+            assert!(err.contains("simulated failure"), "{n}: {err}");
+            assert_untrimmed(&db, &format!("{n}")).await;
+            db.trim_notifications(at(IDLE_NOW)).await.unwrap();
+        }
+        assert_eq!(db.reader().trimmed_notifications_offset(), 4, "{n}");
+        assert_eq!(stored_value(&db, &batch_key(4)).await, None, "{n}");
+        db.close().await.unwrap();
+        if let Some(err) = error {
+            let (_, op) = err.rsplit_once(' ').unwrap();
+            failed_ops.push(op.to_owned());
+        }
+        if !failed {
+            break;
+        }
+    }
+    // The reads of the scans of the first and of the last batch, and of the
+    // binary search from offsets 2, 3 and 4, then the commit
+    let expected = [
+        "(Read)", "(Read)", "(Read)", "(Read)", "(Read)", "(Write)", "(Sync)",
+    ];
+    assert_eq!(failed_ops, expected);
 }
 
 /// A pass fails on a key among those of the batches that holds no offset: the
@@ -293,8 +295,8 @@ fn test_notifications_trimmer_trim_notifications_fails_when_storage_fails() {
 /// offset from each of these keys, from the hex digits that it starts with,
 /// and its test moves the bounds of its scans onto a key that starts with
 /// none.
-#[test]
-fn test_notifications_trimmer_get_first_last_fails_on_invalid_key() {
+#[compio::test]
+async fn test_notifications_trimmer_get_first_last_fails_on_invalid_key() {
     // The name of a case, the suffixes of the keys of its batches, and the
     // one that holds no offset, which sorts among them
     type Case = (&'static str, &'static [&'static [u8]], &'static [u8]);
@@ -330,14 +332,15 @@ fn test_notifications_trimmer_get_first_last_fails_on_invalid_key() {
                 assert!(stored_value(&db, &key).await.is_some(), "{name}: {suffix}");
             }
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// The binary search over offsets with gaps reads from offsets without a
 /// batch, whose next batch is past the end of the offsets that it searches.
-#[test]
-fn test_notifications_trimmer_trim_notifications_with_sparse_offsets() {
+#[compio::test]
+async fn test_notifications_trimmer_trim_notifications_with_sparse_offsets() {
     simulate(async move |stores| {
         let mut db = stores.open_keeping(IDLE_RETENTION).await;
         put_batch(&db, 0, 0).await;
@@ -349,14 +352,15 @@ fn test_notifications_trimmer_trim_notifications_with_sparse_offsets() {
         assert_eq!(stored_value(&db, &batch_key(0)).await, None);
         assert!(stored_value(&db, &batch_key(10)).await.is_some());
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A batch is trimmed whatever the number of the notifications that it
 /// carries, and of the fields that this version doesn't know, as Go decodes
 /// it with no limit on them. Not in the Go tests.
-#[test]
-fn test_notifications_trimmer_trims_batches_of_any_size() {
+#[compio::test]
+async fn test_notifications_trimmer_trims_batches_of_any_size() {
     simulate(async move |stores| {
         let mut db = stores.open_keeping(IDLE_RETENTION).await;
         // More notifications, empty, and unknown fields than buffa decodes by
@@ -380,7 +384,8 @@ fn test_notifications_trimmer_trims_batches_of_any_size() {
         assert_eq!(db.reader().trimmed_notifications_offset(), 0);
         assert_eq!(stored_value(&db, &batch_key(0)).await, None);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The time `millis` milliseconds after the epoch.

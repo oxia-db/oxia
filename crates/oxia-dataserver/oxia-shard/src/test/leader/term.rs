@@ -39,8 +39,8 @@ use buffa::{EnumValue, MessageView};
 use oxia_db::{Database, DatabaseReader, DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{Feature, LogEntryView};
 
-#[test]
-fn test_leader_controller_not_initialized() {
+#[compio::test]
+async fn test_leader_controller_not_initialized() {
     simulate(async |env| {
         let lc = env.open().await;
         assert_eq!(lc.term().await, INVALID_TERM);
@@ -51,11 +51,12 @@ fn test_leader_controller_not_initialized() {
         let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_become_leader_no_fencing() {
+#[compio::test]
+async fn test_leader_controller_become_leader_no_fencing() {
     simulate(async |env| {
         let lc = env.open().await;
         let err = become_leader(&lc, 1, 1, &[]).await.unwrap_err();
@@ -70,11 +71,12 @@ fn test_leader_controller_become_leader_no_fencing() {
         );
         assert_eq!(err.to_string(), "oxia: invalid status");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_become_leader_rf1() {
+#[compio::test]
+async fn test_leader_controller_become_leader_rf1() {
     simulate(async |env| {
         let lc = env.open().await;
         let response = new_term(&lc, 1).await.unwrap();
@@ -113,11 +115,12 @@ fn test_leader_controller_become_leader_rf1() {
         let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_term_persistent() {
+#[compio::test]
+async fn test_leader_controller_term_persistent() {
     simulate(async |env| {
         let lc = env.open().await;
         let response = new_term(&lc, 5).await.unwrap();
@@ -130,11 +133,12 @@ fn test_leader_controller_term_persistent() {
         assert_eq!(lc.term().await, 5);
         assert_eq!(lc.role().await, Role::Fenced);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_fence_term() {
+#[compio::test]
+async fn test_leader_controller_fence_term() {
     simulate(async |env| {
         env.update_term(5).await;
         let lc = env.open().await;
@@ -158,11 +162,12 @@ fn test_leader_controller_fence_term() {
         let response = new_term(&lc, 5).await.unwrap();
         assert_eq!(head(&response), (INVALID_TERM, INVALID_OFFSET));
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_become_leader_term() {
+#[compio::test]
+async fn test_leader_controller_become_leader_term() {
     simulate(async |env| {
         env.update_term(5).await;
         let lc = env.open().await;
@@ -173,11 +178,12 @@ fn test_leader_controller_become_leader_term() {
         become_leader(&lc, 5, 1, &[]).await.unwrap();
         assert_eq!(lc.role().await, Role::Leader);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_new_term_rejects_the_term_it_leads() {
+#[compio::test]
+async fn test_leader_controller_new_term_rejects_the_term_it_leads() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
@@ -190,11 +196,12 @@ fn test_leader_controller_new_term_rejects_the_term_it_leads() {
         );
         assert_eq!(lc.role().await, Role::Leader);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_new_term_rejects_unsupported_feature() {
+#[compio::test]
+async fn test_leader_controller_new_term_rejects_unsupported_feature() {
     simulate(async |env| {
         let lc = env.open().await;
         let config = NewTermConfig {
@@ -223,11 +230,12 @@ fn test_leader_controller_new_term_rejects_unsupported_feature() {
         assert!(response.features_enabled.is_empty());
         assert_eq!(lc.role().await, Role::Fenced);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_new_term_records_its_config() {
+#[compio::test]
+async fn test_leader_controller_new_term_records_its_config() {
     simulate(async |env| {
         let lc = env.open().await;
         let config = NewTermConfig {
@@ -244,11 +252,12 @@ fn test_leader_controller_new_term_records_its_config() {
             [EnumValue::from(Feature::FEATURE_DB_CHECKSUM)]
         );
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_become_leader_rejects_missing_enabled_feature() {
+#[compio::test]
+async fn test_leader_controller_become_leader_rejects_missing_enabled_feature() {
     simulate(async |env| {
         let feature = Feature::FEATURE_DB_CHECKSUM;
         env.update_term(1).await;
@@ -273,14 +282,15 @@ fn test_leader_controller_become_leader_rejects_missing_enabled_feature() {
         become_leader(&lc, 1, 1, &[feature]).await.unwrap();
         assert_eq!(lc.role().await, Role::Leader);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The entries that the log holds past the database's commit offset are
 /// committed by an entry of the new term, then applied, before the leader
 /// serves.
-#[test]
-fn test_leader_controller_become_leader_commits_earlier_terms_without_followers() {
+#[compio::test]
+async fn test_leader_controller_become_leader_commits_earlier_terms_without_followers() {
     simulate(async |env| {
         env.append_writes(0..3).await;
         let lc = env.open().await;
@@ -309,13 +319,14 @@ fn test_leader_controller_become_leader_commits_earlier_terms_without_followers(
         assert_eq!(head(&response), (2, 3));
         assert_eq!(response.commit_offset, 3);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A database that holds a prefix of the log gets only the entries after its
 /// commit offset: those it holds aren't applied again.
-#[test]
-fn test_leader_controller_become_leader_applies_after_the_database_commit_offset() {
+#[compio::test]
+async fn test_leader_controller_become_leader_applies_after_the_database_commit_offset() {
     simulate(async |env| {
         env.append_writes(0..4).await;
         for offset in 0..2 {
@@ -336,12 +347,13 @@ fn test_leader_controller_become_leader_applies_after_the_database_commit_offset
             assert_eq!(version.modifications_count, 0, "{key}");
         }
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A leader whose log is committed has no entry to append for its term.
-#[test]
-fn test_leader_controller_become_leader_with_a_committed_wal() {
+#[compio::test]
+async fn test_leader_controller_become_leader_with_a_committed_wal() {
     simulate(async |env| {
         env.append_writes(0..3).await;
         let lc = env.open().await;
@@ -355,13 +367,14 @@ fn test_leader_controller_become_leader_with_a_committed_wal() {
         assert_eq!(lc.log().await.last_offset(), 3);
         assert_eq!(lc.log().await.next_offset(), 4);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A leader seeded from a snapshot has an empty log, and a database at the
 /// offset of the snapshot: its entries continue after it.
-#[test]
-fn test_leader_controller_become_leader_with_empty_wal_after_snapshot() {
+#[compio::test]
+async fn test_leader_controller_become_leader_with_empty_wal_after_snapshot() {
     simulate(async |env| {
         env.apply(&write_entry(9, puts(vec![put("a", "0")]))).await;
         let lc = env.open().await;
@@ -379,11 +392,12 @@ fn test_leader_controller_become_leader_with_empty_wal_after_snapshot() {
         assert_eq!(head(&response), (1, 10));
         assert_eq!(response.commit_offset, 10, "the entry of the term it led");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_applied() {
+#[compio::test]
+async fn test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_applied() {
     simulate(async |env| {
         let mut entry = write_entry(0, puts(vec![put("a", "0")]));
         entry.value = vec![0xff];
@@ -398,13 +412,14 @@ fn test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_appli
         );
         assert_eq!(lc.role().await, Role::Fenced);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A member whose last entry doesn't decode can't tell where its log ends: it takes the term, and
 /// fails to lead it. It stays fenced. Not in the Go tests.
-#[test]
-fn test_leader_controller_become_leader_fails_when_the_last_entry_does_not_decode() {
+#[compio::test]
+async fn test_leader_controller_become_leader_fails_when_the_last_entry_does_not_decode() {
     simulate(async |env| {
         let wal = env.open_wal(NAMESPACE).await;
         wal.append(0, &[0xff]).await.unwrap();
@@ -422,13 +437,14 @@ fn test_leader_controller_become_leader_fails_when_the_last_entry_does_not_decod
         );
         assert_eq!((lc.role().await, lc.term().await), (Role::Fenced, 1));
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A session whose record doesn't decode fails the leader, which stays
 /// fenced.
-#[test]
-fn test_leader_controller_become_leader_fails_on_a_session_that_does_not_decode() {
+#[compio::test]
+async fn test_leader_controller_become_leader_fails_on_a_session_that_does_not_decode() {
     simulate(async |env| {
         let db = env.open_db().await;
         put_raw(&db, b"__oxia/session/0000000000000001", &[0xff]).await;
@@ -443,11 +459,12 @@ fn test_leader_controller_become_leader_fails_on_a_session_that_does_not_decode(
         );
         assert_eq!(lc.role().await, Role::Fenced);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_become_leader_fails_when_canceled_before_the_wal_is_committed() {
+#[compio::test]
+async fn test_leader_controller_become_leader_fails_when_canceled_before_the_wal_is_committed() {
     simulate(async |env| {
         env.append_writes(0..1).await;
         env.rpc.manual_acks.set(true);
@@ -458,13 +475,15 @@ fn test_leader_controller_become_leader_fails_when_canceled_before_the_wal_is_co
         assert_eq!(lc.role().await, Role::Fenced);
         assert_eq!(env.rpc.open.get(), 0);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The election stops too while it waits for a follower that never truncates its log. Not in the
 /// Go tests.
-#[test]
-fn test_leader_controller_become_leader_fails_when_canceled_before_a_follower_truncates_its_log() {
+#[compio::test]
+async fn test_leader_controller_become_leader_fails_when_canceled_before_a_follower_truncates_its_log()
+ {
     simulate(async |env| {
         env.append_writes(0..2).await;
         env.rpc.block_truncate.set(true);
@@ -475,11 +494,12 @@ fn test_leader_controller_become_leader_fails_when_canceled_before_a_follower_tr
         assert_eq!(env.rpc.truncates.borrow().len(), 1);
         assert_eq!(lc.role().await, Role::Fenced);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_new_term_waits_for_pending_syncs() {
+#[compio::test]
+async fn test_leader_controller_new_term_waits_for_pending_syncs() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
@@ -501,13 +521,14 @@ fn test_leader_controller_new_term_waits_for_pending_syncs() {
             assert_eq!(read_value(&lc, key).await, Some(key.as_bytes().to_vec()));
         }
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_new_term_fails_when_the_term_cant_be_stored() {
+#[compio::test]
+async fn test_leader_controller_new_term_fails_when_the_term_cant_be_stored() {
     let mut not_stored = 0;
-    for_each_failing_op(|n| {
+    for_each_failing_op(async |n| {
         simulate(async |env| {
             let lc = env.leader(1).await;
             let (fenced, failed) = env.failing_at(n, async || new_term(&lc, 2).await).await;
@@ -519,16 +540,18 @@ fn test_leader_controller_new_term_fails_when_the_term_cant_be_stored() {
             let _ = lc.close().await;
             failed
         })
-    });
+        .await
+    })
+    .await;
     assert!(not_stored > 0);
 }
 
 /// A batch of deletes of the ephemeral records whose session is gone that
 /// doesn't fit in an entry fails: the leader logs it, and leads all the same.
 /// With the natural key sorting, the end of a session leaves its records.
-#[test]
-fn test_leader_controller_logs_a_failed_delete_of_orphaned_ephemerals() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_leader_controller_logs_a_failed_delete_of_orphaned_ephemerals() {
+    let logs = capture_logs(async {
         simulate(async |env| {
             let env = env.with_segment_size(64 * 1024);
             let lc = env.leader_with(Encoder::Natural, &[]).await;
@@ -548,8 +571,10 @@ fn test_leader_controller_logs_a_failed_delete_of_orphaned_ephemerals() {
             new_term(&lc, 2).await.unwrap();
             become_leader(&lc, 2, 1, &[]).await.unwrap();
             lc.close().await.unwrap();
-        });
-    });
+        })
+        .await;
+    })
+    .await;
     assert!(
         logs.iter().any(|line| line
             .contains("Failed to delete the ephemeral records of sessions that are gone")),
@@ -560,8 +585,8 @@ fn test_leader_controller_logs_a_failed_delete_of_orphaned_ephemerals() {
 /// A member that fails to become the leader once its log is committed ends all that it
 /// started: the shard is fenced in its term, and knows what its leaders told it. Not in the
 /// Go tests.
-#[test]
-fn test_leader_controller_become_leader_fails_when_the_features_cant_be_enabled() {
+#[compio::test]
+async fn test_leader_controller_become_leader_fails_when_the_features_cant_be_enabled() {
     simulate(async |env| {
         let mut files = env.open_files().await;
         files.log.hear(5);
@@ -587,5 +612,6 @@ fn test_leader_controller_become_leader_fails_when_the_features_cant_be_enabled(
         let (state, fenced) = state.new_term(2, None).await;
         assert_eq!(fenced.unwrap().commit_offset, 5);
         let _ = state.unwrap().stop().await.close().await;
-    });
+    })
+    .await;
 }

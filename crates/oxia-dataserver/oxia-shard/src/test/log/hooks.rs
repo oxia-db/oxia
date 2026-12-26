@@ -23,8 +23,8 @@ use crate::log::tests::{NAMESPACE, open_db, run};
 
 /// The hooks only log what happens to the log: fanwal recovers from a failed
 /// write by itself, and a log that stopped for good fails every call.
-#[test]
-fn test_shard_hooks_log_what_happens_to_the_log() {
+#[compio::test]
+async fn test_shard_hooks_log_what_happens_to_the_log() {
     let logs = CapturedLogs::new(tracing::Level::INFO);
     run("hooks", async |_| {
         let fs = SimFs::new();
@@ -39,7 +39,8 @@ fn test_shard_hooks_log_what_happens_to_the_log() {
         let cause = Arc::new(io::Error::other("the disk failed"));
         hooks.on_write_error(Arc::clone(&cause)).await;
         hooks.on_failed(cause).await;
-    });
+    })
+    .await;
     for expected in [
         "Failed to flush the database before trimming the wal",
         "The disk has no room for the next segment of the wal",
@@ -52,12 +53,13 @@ fn test_shard_hooks_log_what_happens_to_the_log() {
 
 /// The hooks don't keep the database open. Once it closed, it has nothing left to flush: a trim
 /// goes on.
-#[test]
-fn test_shard_hooks_flush_nothing_once_the_database_closed() {
+#[compio::test]
+async fn test_shard_hooks_flush_nothing_once_the_database_closed() {
     run("closed", async |_| {
         let db = open_db(&SimFs::new()).await;
         let hooks = ShardHooks::new(NAMESPACE, 0, db.reader().downgrade());
         db.close().await.unwrap();
         hooks.before_trim(0).await.unwrap();
-    });
+    })
+    .await;
 }

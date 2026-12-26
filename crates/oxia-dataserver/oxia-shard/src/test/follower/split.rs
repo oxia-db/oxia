@@ -37,8 +37,8 @@ use crate::rpc::Stream;
 use crate::shard::{ShardRole, ShardState};
 use crate::{Role, Shard, SplitRange};
 
-#[test]
-fn test_follower_split_hash_range_filtering() {
+#[compio::test]
+async fn test_follower_split_hash_range_filtering() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -78,11 +78,12 @@ fn test_follower_split_hash_range_filtering() {
         .await;
         let _ = stream.cancel().await;
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_split_snapshot_filter_survives_crash() {
+#[compio::test]
+async fn test_follower_split_snapshot_filter_survives_crash() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -103,11 +104,12 @@ fn test_follower_split_snapshot_filter_survives_crash() {
         )
         .await;
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_split_replay_after_crash_keeps_filter() {
+#[compio::test]
+async fn test_follower_split_replay_after_crash_keeps_filter() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -140,11 +142,12 @@ fn test_follower_split_replay_after_crash_keeps_filter() {
         let fc = crashed.open().await;
         assert_split_test_keys(&fc, &expected).await;
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_split_hash_range_ends_at_new_term() {
+#[compio::test]
+async fn test_follower_split_hash_range_ends_at_new_term() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -196,44 +199,44 @@ fn test_follower_split_hash_range_ends_at_new_term() {
         assert_eq!(read_value(&fc, "d").await.as_deref(), Some("term-1"));
         stream.end().await.unwrap();
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_install_snapshot_fails_when_split_filter_fails() {
-    logged_test(async move {
-        let mut failed = false;
-        for n in 1..=200 {
-            let result = {
-                let env = Env::sim();
-                let fc = env.open().await;
-                new_term(&fc, 1).await.unwrap();
-                let chunks = env
-                    .split_test_snapshot_chunks(1, &TermConfig::default())
-                    .await;
-                env.fs.fail_at(n);
-                let result = env
-                    .install_snapshot_of(&fc, split_test_range(), &chunks)
-                    .await;
-                env.fs.stop_failing();
-                let status = fc.get_status().await.unwrap();
-                let _ = fc.close().await;
-                (result, status)
-            };
-            match result {
-                (Err(ShardError::Unavailable { context, .. }), status)
-                    if context == "failed to filter snapshot for split" =>
-                {
-                    // Not in the Go tests: it has what it had, and none of the snapshot
-                    assert_eq!(status.role, Role::Fenced);
-                    assert_eq!(status.commit_offset, INVALID_OFFSET);
-                    failed = true;
-                }
-                (Err(_) | Ok(()), _) => {}
+#[compio::test]
+async fn test_follower_controller_install_snapshot_fails_when_split_filter_fails() {
+    let _logged = log_to_nowhere();
+    let mut failed = false;
+    for n in 1..=200 {
+        let result = {
+            let env = Env::sim();
+            let fc = env.open().await;
+            new_term(&fc, 1).await.unwrap();
+            let chunks = env
+                .split_test_snapshot_chunks(1, &TermConfig::default())
+                .await;
+            env.fs.fail_at(n);
+            let result = env
+                .install_snapshot_of(&fc, split_test_range(), &chunks)
+                .await;
+            env.fs.stop_failing();
+            let status = fc.get_status().await.unwrap();
+            let _ = fc.close().await;
+            (result, status)
+        };
+        match result {
+            (Err(ShardError::Unavailable { context, .. }), status)
+                if context == "failed to filter snapshot for split" =>
+            {
+                // Not in the Go tests: it has what it had, and none of the snapshot
+                assert_eq!(status.role, Role::Fenced);
+                assert_eq!(status.commit_offset, INVALID_OFFSET);
+                failed = true;
             }
+            (Err(_) | Ok(()), _) => {}
         }
-        assert!(failed, "the filter never failed");
-    });
+    }
+    assert!(failed, "the filter never failed");
 }
 
 /// A crash of the machine at any operation of the install leaves the member of a split child nothing,
@@ -264,11 +267,12 @@ fn test_follower_split_snapshot_has_its_range_after_any_crash() {
 /// member then has the snapshot.
 fn crash_as_a_child_installs(config: &TermConfig, n: u64) -> (bool, bool) {
     let base_dir = Path::new("");
-    let chunks = run_on(DirFs::default(), base_dir, async |env| {
+    let leader_wal_dir = Rc::new(TempDir::new("split-leader"));
+    let chunks = run_a_life(DirFs::default(), base_dir, &leader_wal_dir, async |env| {
         env.split_test_snapshot_chunks(1, config).await
     });
     let (fs, wal_dir) = (DirFs::default(), Rc::new(TempDir::new("split-crash")));
-    let completed = run_with_log(fs.clone(), base_dir, &wal_dir, async |env| {
+    let completed = run_a_life(fs.clone(), base_dir, &wal_dir, async |env| {
         let state = ShardState::from(env.open_files().await);
         let ctx = CancellationToken::new();
         let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
@@ -283,7 +287,7 @@ fn crash_as_a_child_installs(config: &TermConfig, n: u64) -> (bool, bool) {
         }
         completed
     });
-    let has_snapshot = run_with_log(fs, base_dir, &wal_dir, async |env| {
+    let has_snapshot = run_a_life(fs, base_dir, &wal_dir, async |env| {
         let fc = env.open().await;
         let commit_offset = fc.get_status().await.unwrap().commit_offset;
         let records = if commit_offset == INVALID_OFFSET {
@@ -306,8 +310,8 @@ fn crash_as_a_child_installs(config: &TermConfig, n: u64) -> (bool, bool) {
 /// A split child installs its parent's snapshot, and filters it, whatever the
 /// number of the notifications that a batch of it carries, as Go decodes it
 /// with no limit on them. Not in the Go tests.
-#[test]
-fn test_follower_split_snapshot_filters_batches_of_any_size() {
+#[compio::test]
+async fn test_follower_split_snapshot_filters_batches_of_any_size() {
     let offset = SPLIT_TEST_KEYS.len() as i64;
     let batch = NotificationBatch {
         offset,
@@ -327,7 +331,8 @@ fn test_follower_split_snapshot_filters_batches_of_any_size() {
             ..TermConfig::default()
         };
         env.split_test_snapshot_chunks(1, &config).await
-    });
+    })
+    .await;
     simulate(async move |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -340,11 +345,12 @@ fn test_follower_split_snapshot_filters_batches_of_any_size() {
         assert_eq!(first, offset);
         assert!(batch == kept, "the child kept other notifications");
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_split_deferred_filter() {
+#[compio::test]
+async fn test_follower_split_deferred_filter() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -406,11 +412,12 @@ fn test_follower_split_deferred_filter() {
         assert!(fc.db().await.unwrap().is_split_pending());
         assert_split_test_keys(&fc, &snapshot).await;
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_split_deferred_filter_notifications() {
+#[compio::test]
+async fn test_follower_split_deferred_filter_notifications() {
     let parent = HashRange {
         min: 0,
         max: 0x7fff_ffff,
@@ -446,14 +453,15 @@ fn test_follower_split_deferred_filter_notifications() {
             let notified: Vec<String> = batches.iter().flat_map(notification_keys).collect();
             assert_eq!(notified, keys, "{parent_range:?}");
             fc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// The range that a stream said outlives a truncation: a stream after it that doesn't say it brings
 /// the member no more. Not in the Go tests.
-#[test]
-fn test_follower_split_hash_range_outlives_a_truncation() {
+#[compio::test]
+async fn test_follower_split_hash_range_outlives_a_truncation() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -472,13 +480,14 @@ fn test_follower_split_hash_range_outlives_a_truncation() {
         assert_split_test_keys(&fc, &[("a", "wal-a")]).await;
         stream.end().await.unwrap();
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The leader of the parent truncates a member of the child before it opens the stream, which
 /// says the range of the child: the member keeps no more from then on. Not in the Go tests.
-#[test]
-fn test_follower_split_hash_range_starts_with_the_stream() {
+#[compio::test]
+async fn test_follower_split_hash_range_starts_with_the_stream() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -507,5 +516,6 @@ fn test_follower_split_hash_range_starts_with_the_stream() {
         assert_split_test_keys(&fc, &[("a", "wal-a"), ("d", "wal-d")]).await;
         stream.end().await.unwrap();
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }

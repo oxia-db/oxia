@@ -26,8 +26,8 @@ use super::fixtures::{
     new_term, simulate, simulate_with,
 };
 
-#[test]
-fn test_internal_remove_observer() {
+#[compio::test]
+async fn test_internal_remove_observer() {
     simulate(async |env| {
         let leader = env.leader(1, 1).await;
         let add = NewFollower {
@@ -82,11 +82,12 @@ fn test_internal_remove_observer() {
             Some(ProtocolError::NodeIsNotLeader)
         );
         leader.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_internal_add_follower() {
+#[compio::test]
+async fn test_internal_add_follower() {
     simulate(async |env| {
         let follower = env.shard(2);
         follower.open(NAMESPACE, None).await.unwrap();
@@ -115,11 +116,12 @@ fn test_internal_add_follower() {
         );
         follower.close().await.unwrap();
         leader.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_internal_add_follower_to_the_leader() {
+#[compio::test]
+async fn test_internal_add_follower_to_the_leader() {
     let fake = Rc::new(FakeReplicationRpc::default());
     let rpc = {
         let fake = Rc::clone(&fake);
@@ -150,13 +152,14 @@ fn test_internal_add_follower_to_the_leader() {
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
         shard.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A shard that doesn't lead tells a call to its leader that its term is over, if it is: the
 /// call isn't to be tried again. Not in the Go tests.
-#[test]
-fn test_internal_calls_to_the_leader_of_an_earlier_term() {
+#[compio::test]
+async fn test_internal_calls_to_the_leader_of_an_earlier_term() {
     simulate(async |env| {
         let shard = env.leader(1, 1).await;
         env.call(NEW_TERM, &new_term(1, 2)).await;
@@ -188,5 +191,6 @@ fn test_internal_calls_to_the_leader_of_an_earlier_term() {
             }
         }
         shard.close().await.unwrap();
-    });
+    })
+    .await;
 }

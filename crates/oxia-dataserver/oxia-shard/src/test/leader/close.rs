@@ -38,8 +38,8 @@ use roble::Fs;
 use std::time::Duration;
 
 /// The close waits for the reads in progress, which hold the database.
-#[test]
-fn test_leader_controller_close_waits_for_the_reads() {
+#[compio::test]
+async fn test_leader_controller_close_waits_for_the_reads() {
     simulate(async |env| {
         let lc = env.open().await;
         let db = lc.db().await.unwrap();
@@ -47,14 +47,15 @@ fn test_leader_controller_close_waits_for_the_reads() {
         assert!(closed.await.is_err(), "closed under a read");
         drop(db);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The handles of a leader on the database go with its role: those of its apply, of the streams to
 /// its members, one of which gets a snapshot, of its own tasks, and of what the clients see. The quorum has none: a call
 /// that still has it doesn't hold the files. Not in the Go tests.
-#[test]
-fn test_leader_controller_stop_drops_its_handles_on_the_database() {
+#[compio::test]
+async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
     simulate(async |env| {
         let env = env.with_checksum_interval(Duration::from_millis(10));
         *env.rpc.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
@@ -101,12 +102,13 @@ fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         closed.expect("the quorum holds the database").unwrap();
         let err = quorum.write(Proposal::NoOp).await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
-    });
+    })
+    .await;
 }
 
 /// A leader whose quorum has ended, as its shard closes, does nothing more for the coordinator.
-#[test]
-fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
+#[compio::test]
+async fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
     simulate(async |env| {
         let (state, ctx) = (env.open_files().await.into(), CancellationToken::new());
         let (state, fenced) = ShardState::new_term(state, 1, None).await;
@@ -130,13 +132,14 @@ fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
             assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         }
         state.stop().await.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A member that starts to lead as its shard closes hears that it is closed, whenever that is, though
 /// its quorum ends first, and drops the entry that it waits for.
-#[test]
-fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
+#[compio::test]
+async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
     for turns in 0..10 {
         simulate(async move |env| {
             env.append_writes(0..1).await;
@@ -160,14 +163,15 @@ fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
             let err = led.unwrap_err();
             assert!(matches!(err, ShardError::Closed), "{turns}: {err}");
             state.unwrap().stop().await.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// The clients of a leader that ends hear at once that it doesn't lead any more, while it still
 /// waits for the reads in progress. Not in the Go tests.
-#[test]
-fn test_leader_controller_ends_for_its_clients_first() {
+#[compio::test]
+async fn test_leader_controller_ends_for_its_clients_first() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let reading = lc.reading().await.unwrap();
@@ -188,13 +192,14 @@ fn test_leader_controller_ends_for_its_clients_first() {
         deleting.await.unwrap().unwrap();
         let err = write(&lc, "a").await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-    });
+    })
+    .await;
 }
 
 /// A closed leader rejects the calls of the election, as Go's
 /// `ErrResourceUnavailable`.
-#[test]
-fn test_leader_controller_new_term_and_become_leader_fail_when_closed() {
+#[compio::test]
+async fn test_leader_controller_new_term_and_become_leader_fail_when_closed() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         lc.close().await.unwrap();
@@ -206,13 +211,14 @@ fn test_leader_controller_new_term_and_become_leader_fail_when_closed() {
         assert!(matches!(err, ShardError::Closed), "{err}");
         let err = write(&lc, "a").await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-    });
+    })
+    .await;
 }
 
 /// The deletion of the shard removes its log and its database: a leader opened
 /// again starts from nothing.
-#[test]
-fn test_leader_controller_delete_shard() {
+#[compio::test]
+async fn test_leader_controller_delete_shard() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
@@ -229,12 +235,13 @@ fn test_leader_controller_delete_shard() {
             Status::KEY_NOT_FOUND
         );
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The deletion of a term before the shard's is refused, and the shard goes on.
-#[test]
-fn test_leader_controller_delete_shard_of_an_earlier_term() {
+#[compio::test]
+async fn test_leader_controller_delete_shard_of_an_earlier_term() {
     simulate(async |env| {
         let lc = env.leader(2).await;
         write(&lc, "a").await.unwrap();
@@ -254,13 +261,14 @@ fn test_leader_controller_delete_shard_of_an_earlier_term() {
         assert_eq!(get(&lc.db().await.unwrap(), "a").await.status, Status::OK);
         write(&lc, "b").await.unwrap();
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The deletion fails when the removal of the database fails, after the log is
 /// gone. Not in the Go tests.
-#[test]
-fn test_leader_controller_delete_shard_fails_when_the_database_fails() {
+#[compio::test]
+async fn test_leader_controller_delete_shard_fails_when_the_database_fails() {
     let mut failed = 0;
     for n in 1..=20 {
         simulate(async |env| {
@@ -271,13 +279,14 @@ fn test_leader_controller_delete_shard_fails_when_the_database_fails() {
                 failed += 1;
             }
             env.fs.stop_failing();
-        });
+        })
+        .await;
     }
     assert!(failed > 0);
 }
 
-#[test]
-fn test_leader_controller_checkpoint_holds_the_commit_offset_and_term() {
+#[compio::test]
+async fn test_leader_controller_checkpoint_holds_the_commit_offset_and_term() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
@@ -315,11 +324,12 @@ fn test_leader_controller_checkpoint_holds_the_commit_offset_and_term() {
             .await
             .unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_checkpoint_returns_snapshot_error() {
+#[compio::test]
+async fn test_leader_controller_checkpoint_returns_snapshot_error() {
     simulate(async |env| {
         let lc = env.open().await;
         let path = format!("data/snapshots/shard-{SHARD}/snapshot-1/a");
@@ -337,11 +347,12 @@ fn test_leader_controller_checkpoint_returns_snapshot_error() {
             "{err}"
         );
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_closed() {
+#[compio::test]
+async fn test_leader_controller_closed() {
     simulate(async |env| {
         let lc = env.open().await;
         assert_eq!(lc.term().await, INVALID_TERM);
@@ -352,13 +363,14 @@ fn test_leader_controller_closed() {
         assert!(matches!(err, ShardError::Closed), "{err}");
         let err = become_leader(&lc, 2, 1, &[]).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_new_leader_controller_fails_when_the_database_or_the_log_fail() {
+#[compio::test]
+async fn test_new_leader_controller_fails_when_the_database_or_the_log_fail() {
     let mut db_errors = 0;
-    for_each_failing_op(|n| {
+    for_each_failing_op(async |n| {
         simulate(async |env| {
             let lc = env.leader(1).await;
             write(&lc, "a").await.unwrap();
@@ -381,12 +393,14 @@ fn test_new_leader_controller_fails_when_the_database_or_the_log_fail() {
             lc.close().await.unwrap();
             failed
         })
-    });
+        .await
+    })
+    .await;
     assert!(db_errors > 0);
 }
 
-#[test]
-fn test_leader_controller_is_feature_enabled_after_close() {
+#[compio::test]
+async fn test_leader_controller_is_feature_enabled_after_close() {
     simulate(async |env| {
         let lc = env
             .leader_with(Encoder::Hierarchical, &[Feature::FEATURE_DB_CHECKSUM])
@@ -395,5 +409,6 @@ fn test_leader_controller_is_feature_enabled_after_close() {
             .await;
         lc.close().await.unwrap();
         assert!(!lc.has_feature(Feature::FEATURE_DB_CHECKSUM).await);
-    });
+    })
+    .await;
 }

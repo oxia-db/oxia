@@ -28,8 +28,8 @@ use super::fixtures::*;
 use oxia_db::kvstore::tests::metric;
 use oxia_db::tests::{put, puts};
 
-#[test]
-fn test_follower_cursor_send_snapshot() {
+#[compio::test]
+async fn test_follower_cursor_send_snapshot() {
     let n = 10;
     let writes = (0..n).map(|i| puts(vec![put(format!("key-{i}"), format!("value-{i}"))]));
     let writes: Vec<_> = writes.collect();
@@ -63,11 +63,12 @@ fn test_follower_cursor_send_snapshot() {
         assert_eq!(fc.ack_offset(), n - 1);
         fc.close().await;
         assert!(env.snapshot_files().await.is_empty());
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_cursor_close_waits_for_in_flight_snapshot() {
+#[compio::test]
+async fn test_follower_cursor_close_waits_for_in_flight_snapshot() {
     let written = [puts(vec![put("key", "value")])];
     simulate_after(&written, async |env| {
         env.start_after(0).await;
@@ -81,11 +82,12 @@ fn test_follower_cursor_close_waits_for_in_flight_snapshot() {
         fc.close().await;
         assert!(env.snapshot_files().await.is_empty());
         assert_eq!(env.provider.open.get(), 0);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal() {
+#[compio::test]
+async fn test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal() {
     simulate(async |mut env| {
         let n = 10;
         let entry = LogEntry {
@@ -106,11 +108,12 @@ fn test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal() {
         }));
         assert_eq!(env.next_append().await.entry.offset, n);
         fc.close().await;
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
+#[compio::test]
+async fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
     for fail_read in [false, true] {
         let written = [puts(vec![put("a", "a")])];
         simulate_after(&written, async |env| {
@@ -142,13 +145,14 @@ fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
             fc.close().await;
             let first = env.provider.try_snapshot_event();
             assert!(fail_read || first.is_none(), "a chunk was sent: {first:?}");
-        });
+        })
+        .await;
     }
 }
 
 /// Not in the Go tests.
-#[test]
-fn test_follower_cursor_records_its_snapshots() {
+#[compio::test]
+async fn test_follower_cursor_records_its_snapshots() {
     for observer in [false, true] {
         let written = [puts(vec![put("key", "value")])];
         simulate_after(&written, async |mut env| {
@@ -190,15 +194,16 @@ fn test_follower_cursor_records_its_snapshots() {
             assert_eq!(value("transfer_time_seconds_count"), Some(1.0));
             assert!(value("sent_bytes_total").unwrap() > 0.0);
             fc.close().await;
-        });
+        })
+        .await;
     }
 }
 
 /// A member that lost its files gets a snapshot that can be older than its last ack: the
 /// leader sends the entries after the snapshot, and no longer counts the member for those
 /// that it lost. Not in the Go tests.
-#[test]
-fn test_follower_cursor_sends_the_entries_after_a_snapshot_older_than_an_ack() {
+#[compio::test]
+async fn test_follower_cursor_sends_the_entries_after_a_snapshot_older_than_an_ack() {
     simulate(async |mut env| {
         env.append_entries(4).await;
         let votes = env.votes(5, 3, 0);
@@ -228,5 +233,6 @@ fn test_follower_cursor_sends_the_entries_after_a_snapshot_older_than_an_ack() {
         assert_eq!(env.next_append().await.entry.offset, 2);
         assert_eq!((votes.members_with(1), votes.members_with(2)), (2, 1));
         fc.close().await;
-    });
+    })
+    .await;
 }

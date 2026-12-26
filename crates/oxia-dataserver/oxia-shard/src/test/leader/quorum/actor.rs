@@ -42,8 +42,8 @@ use crate::{Promise, Role, ShardWriter};
 
 /// The leader alone holds an entry once its disk does, and that commits it. The replica has its
 /// answer then.
-#[test]
-fn a_leader_alone_commits_what_its_disk_holds() {
+#[compio::test]
+async fn a_leader_alone_commits_what_its_disk_holds() {
     simulate(async |env| {
         let mut term = Term::new(&env, 1).await;
         let _written = [term.propose(), term.propose()];
@@ -56,12 +56,13 @@ fn a_leader_alone_commits_what_its_disk_holds() {
         term.run();
         assert_eq!((term.committed(), term.answers()), (1, vec![0, 1]));
         term.close().await;
-    });
+    })
+    .await;
 }
 
 /// With two others, an entry is committed once one of them holds it too, whatever an observer holds.
-#[test]
-fn three_members_commit_what_two_of_them_hold() {
+#[compio::test]
+async fn three_members_commit_what_two_of_them_hold() {
     simulate(async |env| {
         env.rpc.manual_acks.set(true);
         env.append_writes(0..1).await;
@@ -95,13 +96,14 @@ fn three_members_commit_what_two_of_them_hold() {
             assert_eq!(term.committed(), committed, "{member}");
         }
         term.close().await;
-    });
+    })
+    .await;
 }
 
 /// The members that hold the entries of an earlier term commit none of them: the first entry of
 /// this term does, with those before it.
-#[test]
-fn the_entries_of_an_earlier_term_wait_for_one_of_this_term() {
+#[compio::test]
+async fn the_entries_of_an_earlier_term_wait_for_one_of_this_term() {
     simulate(async |env| {
         env.append_writes(0..3).await;
         let mut term = Term::new(&env, 1).await;
@@ -114,13 +116,14 @@ fn the_entries_of_an_earlier_term_wait_for_one_of_this_term() {
         term.run();
         assert_eq!((term.committed(), term.answers()), (3, vec![3]));
         term.close().await;
-    });
+    })
+    .await;
 }
 
 /// What a follower says counts in the order in which it says it: one that starts over holds less
 /// from then on, whatever it acknowledged. The commit offset doesn't go back for that.
-#[test]
-fn a_restart_and_the_acks_around_it_count_in_their_order() {
+#[compio::test]
+async fn a_restart_and_the_acks_around_it_count_in_their_order() {
     simulate(async |env| {
         let (started, mut actor, replica) = parts(&env, 3).await;
         let slot = actor.votes.join(INVALID_OFFSET).unwrap();
@@ -142,13 +145,14 @@ fn a_restart_and_the_acks_around_it_count_in_their_order() {
         assert_eq!(actor.votes.members_with(0), 1);
         assert_eq!(replica.log().quorum_commit_offset(), 3);
         end(started, actor, replica).await;
-    });
+    })
+    .await;
 }
 
 /// A proposal that waits as the term ends, for the loop or for room, is in no log: whoever made it
 /// hears that the shard doesn't lead, and can make it again. One that is in the log never says so.
-#[test]
-fn the_proposals_that_wait_as_the_term_ends_are_in_no_log() {
+#[compio::test]
+async fn the_proposals_that_wait_as_the_term_ends_are_in_no_log() {
     simulate(async |env| {
         let mut term = Term::new(&env, 1).await;
         let in_the_log = term.propose();
@@ -175,13 +179,14 @@ fn the_proposals_that_wait_as_the_term_ends_are_in_no_log() {
         assert_eq!((log.last_offset(), log.next_offset()), (0, 1));
         let err = in_the_log.await.unwrap_err();
         assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
-    });
+    })
+    .await;
 }
 
 /// A member that joins as the term ends gets nothing, however far it got: whoever adds it hears that
 /// the shard doesn't lead.
-#[test]
-fn a_member_that_joins_as_the_term_ends_is_not_attached() {
+#[compio::test]
+async fn a_member_that_joins_as_the_term_ends_is_not_attached() {
     let observer = Observer {
         target_shard: Some(7),
         ..Observer::default()
@@ -207,15 +212,16 @@ fn a_member_that_joins_as_the_term_ends_is_not_attached() {
                 assert_not_leader(now(quorum.remove_observer("m1", 7)));
                 term.close().await;
                 assert!(env.rpc.streams.borrow().is_empty());
-            });
+            })
+            .await;
         }
     }
 }
 
 /// Two calls that attach a member at once attach it once: a follower has one vote, and leaves room
 /// for the others.
-#[test]
-fn a_member_that_joins_twice_at_once_is_attached_once() {
+#[compio::test]
+async fn a_member_that_joins_twice_at_once_is_attached_once() {
     simulate(async |env| {
         let mut term = Term::new(&env, 3).await;
         let quorum = Rc::clone(&term.quorum);
@@ -237,13 +243,14 @@ fn a_member_that_joins_twice_at_once_is_attached_once() {
         term.run();
         assert_eq!(now(members), ["m1", "m2"]);
         term.close().await;
-    });
+    })
+    .await;
 }
 
 /// The clients can make many proposals at once. The loop takes a few, after what the disk and the
 /// members tell it, and gives way to the other tasks before it takes the next ones.
-#[test]
-fn many_proposals_hold_up_neither_the_disk_nor_the_members() {
+#[compio::test]
+async fn many_proposals_hold_up_neither_the_disk_nor_the_members() {
     simulate(async |env| {
         let (mut term, voter) = Term::with_voter(&env).await;
         let _first = term.propose();
@@ -263,13 +270,14 @@ fn many_proposals_hold_up_neither_the_disk_nor_the_members() {
         assert_eq!(term.committed(), 0);
         assert_eq!(term.reader.next_offset(), 1 + many as i64);
         term.close().await;
-    });
+    })
+    .await;
 }
 
 /// What is on its way as the term ends still counts: the entries that the disk then has, and the
 /// acks that came. The log goes back with nothing on its way.
-#[test]
-fn what_is_in_flight_as_the_term_ends_counts() {
+#[compio::test]
+async fn what_is_in_flight_as_the_term_ends_counts() {
     simulate(async |env| {
         let (mut term, voter) = Term::with_voter(&env).await;
         let _written = [term.propose(), term.propose(), term.propose()];
@@ -281,12 +289,13 @@ fn what_is_in_flight_as_the_term_ends_counts() {
         let log = term.close().await;
         assert_eq!(log.quorum_commit_offset(), 1);
         assert_eq!((log.durable_offset(), log.next_offset()), (2, 3));
-    });
+    })
+    .await;
 }
 
 /// The log goes back once nobody sends its entries any more: the next role can start it over.
-#[test]
-fn the_term_ends_once_no_member_gets_its_entries() {
+#[compio::test]
+async fn the_term_ends_once_no_member_gets_its_entries() {
     simulate(async |env| {
         let mut term = Term::new(&env, 3).await;
         term.attach("f1", None).await.unwrap();
@@ -297,15 +306,16 @@ fn the_term_ends_once_no_member_gets_its_entries() {
         assert_eq!(env.rpc.open.get(), 1);
         term.close().await;
         assert_eq!(env.rpc.open.get(), 0);
-    });
+    })
+    .await;
 }
 
 /// The log drops the entries in flight after the one that fails, and takes the next one at
 /// the same offset, which can fail too: only the first at each offset says why. Those that failed
 /// are no votes, and the replica gets no answer of them, which it would give for the entry that took
 /// their offset.
-#[test]
-fn the_entries_after_one_that_fails_are_rewound() {
+#[compio::test]
+async fn the_entries_after_one_that_fails_are_rewound() {
     simulate(async |env| {
         let (started, mut actor, replica) = parts(&env, 1).await;
         let (quorum, mut answers, log) = started;
@@ -340,13 +350,14 @@ fn the_entries_after_one_that_fails_are_rewound() {
             drop(written);
         }
         end((quorum, answers, log), actor, replica).await;
-    });
+    })
+    .await;
 }
 
 /// A freeze covers the proposals that the quorum took before it, also those that the loop didn't
 /// see yet, and refuses those after it until the quorum thaws.
-#[test]
-fn a_freeze_covers_the_proposals_before_it() {
+#[compio::test]
+async fn a_freeze_covers_the_proposals_before_it() {
     simulate(async |env| {
         let mut term = Term::new(&env, 1).await;
         let quorum = Rc::clone(&term.quorum);
@@ -373,13 +384,14 @@ fn a_freeze_covers_the_proposals_before_it() {
         term.run();
         assert_eq!(term.reader.next_offset(), 3);
         term.close().await;
-    });
+    })
+    .await;
 }
 
 /// Whoever waits for a proposal to be durable does so though the loop didn't see it yet, and hears
 /// of it though no majority holds it. If the log drops it, it hears why.
-#[test]
-fn a_proposal_is_durable_once_the_disk_has_it() {
+#[compio::test]
+async fn a_proposal_is_durable_once_the_disk_has_it() {
     simulate(async |env| {
         let mut term = Term::new(&env, 3).await;
         let quorum = Rc::clone(&term.quorum);
@@ -401,13 +413,14 @@ fn a_proposal_is_durable_once_the_disk_has_it() {
         let closed = ShardError::Log(fanwal::Error::Closed);
         assert_eq!(err.to_string(), closed.to_string());
         term.close().await;
-    });
+    })
+    .await;
 }
 
 /// Whoever waits for a majority to hold an entry, of any term, hears of it as it does: as a follower
 /// acknowledges it, or joins with it. Or it hears that the term ended first.
-#[test]
-fn a_majority_holds_an_entry_once_a_follower_does() {
+#[compio::test]
+async fn a_majority_holds_an_entry_once_a_follower_does() {
     simulate(async |env| {
         env.append_writes(0..3).await;
         let (mut term, voter) = Term::with_voter(&env).await;
@@ -436,13 +449,14 @@ fn a_majority_holds_an_entry_once_a_follower_does() {
         assert_eq!(term.committed(), INVALID_OFFSET);
         term.close().await;
         assert_not_leader(now(last));
-    });
+    })
+    .await;
 }
 
 /// An entry that a segment has no room for takes no offset. The quorum says so at once, unless only
 /// the loop can tell: the offset takes a byte more than it looked, or a session is made with it.
-#[test]
-fn an_entry_that_is_too_large_takes_no_offset() {
+#[compio::test]
+async fn an_entry_that_is_too_large_takes_no_offset() {
     simulate(async |env| {
         let env = env.with_segment_size(64 * 1024);
         // The offsets take a byte more from 128 on
@@ -488,14 +502,15 @@ fn an_entry_that_is_too_large_takes_no_offset() {
         assert_eq!(term.answers(), [127, 128]);
         drop(third);
         term.close().await;
-    });
+    })
+    .await;
 }
 
 /// A proposal allocates its value, its promise, and what the log takes for its entry: nothing more on
 /// its way through the loop (D39).
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn a_proposal_allocates_nothing_more_in_the_loop() {
+async fn a_proposal_allocates_nothing_more_in_the_loop() {
     simulate(async |env| {
         let proposals = || {
             let proposal = |_| Proposal::Write(puts(vec![put("key", "value")]));
@@ -545,19 +560,21 @@ fn a_proposal_allocates_nothing_more_in_the_loop() {
         assert_eq!(in_loop, alone);
         log.close().await.unwrap();
         term.close().await;
-    });
+    })
+    .await;
 }
 
 /// Every leader has the future of this loop.
-#[test]
-fn the_future_of_the_loop_is_small() {
+#[compio::test]
+async fn the_future_of_the_loop_is_small() {
     simulate(async |env| {
         let (started, actor, replica) = parts(&env, 1).await;
         let size = size_of_val(&actor.run());
         assert!(size <= 1536, "{size}");
         drop(started);
         replica.into_db().await.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The files of a shard in term 1, whose log may have entries of an earlier term, with its quorum of

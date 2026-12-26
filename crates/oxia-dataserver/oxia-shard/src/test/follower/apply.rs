@@ -26,8 +26,8 @@ use crate::{Role, Shard};
 use oxia_db::tests::{delete_range, list, put, puts, write_entry};
 use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
 
-#[test]
-fn test_follower() {
+#[compio::test]
+async fn test_follower() {
     simulate(async |env| {
         let fc = env.open().await;
         assert_eq!(fc.role().await, Role::NotMember);
@@ -85,11 +85,12 @@ fn test_follower() {
 
         fc.close().await.unwrap();
         assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_reading_up_to_commit_offset() {
+#[compio::test]
+async fn test_reading_up_to_commit_offset() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -113,11 +114,12 @@ fn test_reading_up_to_commit_offset() {
 
         fc.close().await.unwrap();
         assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_advance_commit_offset_to_head() {
+#[compio::test]
+async fn test_follower_advance_commit_offset_to_head() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -130,11 +132,12 @@ fn test_follower_advance_commit_offset_to_head() {
             .await;
         fc.close().await.unwrap();
         assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_commit_offset_last_entry() {
+#[compio::test]
+async fn test_follower_commit_offset_last_entry() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -150,11 +153,12 @@ fn test_follower_commit_offset_last_entry() {
         assert_eq!(read_value(&fc, "b").await.as_deref(), Some("1"));
         fc.close().await.unwrap();
         stream.join().await.unwrap_err();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_new_term_wakes_the_state_applier() {
+#[compio::test]
+async fn test_follower_controller_new_term_wakes_the_state_applier() {
     for last in [add_request(1, 2, &[("a", "2")], 1), advertisement(1)] {
         simulate(async move |env| {
             let fc = env.replicating_follower().await;
@@ -178,12 +182,13 @@ fn test_follower_controller_new_term_wakes_the_state_applier() {
                 .await;
             assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
             fc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_follower_controller_state_applier_logs_a_log_that_starts_after_the_database() {
+#[compio::test]
+async fn test_follower_controller_state_applier_logs_a_log_that_starts_after_the_database() {
     simulate(async move |env| {
         let logs = capture_logs();
         let fc = env.open().await;
@@ -205,11 +210,12 @@ fn test_follower_controller_state_applier_logs_a_log_that_starts_after_the_datab
         let logs = logs.lines("oxia_shard");
         let failed = "Failed to apply a committed entry, retrying";
         assert!(logs.iter().any(|line| line.contains(failed)), "{logs:#?}");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_rejected_write() {
+#[compio::test]
+async fn test_follower_rejected_write() {
     let sequential_put = |value: &str, deltas: &[u64]| {
         let mut put = put("s", value);
         put.partition_key = Some("s".into());
@@ -262,12 +268,13 @@ fn test_follower_rejected_write() {
             let fc = env.open().await;
             assert_eq!(fc.applied_offset().await, 2);
             fc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_follower_controller_state_applier_retries_entries_failing_to_apply() {
+#[compio::test]
+async fn test_follower_controller_state_applier_retries_entries_failing_to_apply() {
     simulate(async move |env| {
         let logs = capture_logs();
         let fc = env.replicating_follower().await;
@@ -286,13 +293,14 @@ fn test_follower_controller_state_applier_retries_entries_failing_to_apply() {
             .filter(|line| line.contains("Failed to apply a committed entry, retrying"))
             .count();
         assert!(retries > 1, "{logs:#?}");
-    });
+    })
+    .await;
 }
 
 /// The log trims the segments that the database applied once it flushed it:
 /// a crash of the database after the trim loses none of their entries.
-#[test]
-fn test_follower_crash_after_wal_trim() {
+#[compio::test]
+async fn test_follower_crash_after_wal_trim() {
     // A few segments of 128 KiB
     let last = 20;
     simulate(async move |env| {
@@ -336,11 +344,12 @@ fn test_follower_crash_after_wal_trim() {
         }
         fc.close().await.unwrap();
         stream.join().await.unwrap_err();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_applies_entries_replaced_after_truncate() {
+#[compio::test]
+async fn test_follower_applies_entries_replaced_after_truncate() {
     simulate(async move |env| {
         let fc = env.replicating_follower().await;
         let stream = env.append_entries(&fc, 1);
@@ -375,14 +384,15 @@ fn test_follower_applies_entries_replaced_after_truncate() {
         }
         fc.close().await.unwrap();
         stream.join().await.unwrap_err();
-    });
+    })
+    .await;
 }
 
 /// A follower applies the committed entries that its log holds, and none past them:
 /// neither those that the leader committed and that it doesn't hold yet, nor those that
 /// it holds and that the leader hasn't committed.
-#[test]
-fn test_follower_applies_what_is_committed_and_held() {
+#[compio::test]
+async fn test_follower_applies_what_is_committed_and_held() {
     simulate(async |env| {
         let fc = env.replicating_follower().await;
         env.append_uncommitted_entries(&fc, 2).await;
@@ -398,13 +408,14 @@ fn test_follower_applies_what_is_committed_and_held() {
             .await;
         stream.end().await.unwrap();
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// An entry at another offset than its own, which a log written before the log
 /// refused such an append can hold, isn't applied.
-#[test]
-fn test_follower_does_not_apply_a_misplaced_entry() {
+#[compio::test]
+async fn test_follower_does_not_apply_a_misplaced_entry() {
     simulate(async |env| {
         let logs = capture_logs();
         let fc = env.replicating_follower().await;
@@ -419,11 +430,12 @@ fn test_follower_does_not_apply_a_misplaced_entry() {
         let logs = logs.lines("oxia_shard");
         let failed = "the entry of offset 7 was appended at offset 0";
         assert!(logs.iter().any(|line| line.contains(failed)), "{logs:#?}");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_state_applier_logs_at_debug_level() {
+#[compio::test]
+async fn test_follower_controller_state_applier_logs_at_debug_level() {
     simulate(async move |env| {
         let logs = capture_logs();
         let fc = env.replicating_follower().await;
@@ -437,5 +449,6 @@ fn test_follower_controller_state_applier_logs_at_debug_level() {
         let logs = logs.lines("oxia_shard::replica::applying");
         let applied = "Applying a committed entry";
         assert!(logs.iter().any(|line| line.contains(applied)), "{logs:#?}");
-    });
+    })
+    .await;
 }

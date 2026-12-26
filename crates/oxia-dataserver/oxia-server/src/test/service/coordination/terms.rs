@@ -28,8 +28,8 @@ use super::fixtures::{
     BECOME_LEADER, NAMESPACE, NEW_TERM, become_leader, new_term, simulate, simulate_with,
 };
 
-#[test]
-fn test_internal_new_term_follower_error() {
+#[compio::test]
+async fn test_internal_new_term_follower_error() {
     simulate(async |env| {
         let shard = env.shard(1);
         shard.open(NAMESPACE, None).await.unwrap();
@@ -43,11 +43,12 @@ fn test_internal_new_term_follower_error() {
             Some(ProtocolError::InvalidTerm)
         );
         shard.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_internal_new_term_leader_error() {
+#[compio::test]
+async fn test_internal_new_term_leader_error() {
     simulate(async |env| {
         let shard = env.leader(1, 2).await;
         let (_, status) = env.call(NEW_TERM, &new_term(1, 1)).await;
@@ -56,11 +57,12 @@ fn test_internal_new_term_leader_error() {
             Some(ProtocolError::InvalidTerm)
         );
         shard.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_internal_become_leader_error() {
+#[compio::test]
+async fn test_internal_become_leader_error() {
     simulate(async |env| {
         let shard = env.shard(1);
         let (_, status) = env.call(NEW_TERM, &new_term(1, 1)).await;
@@ -76,11 +78,12 @@ fn test_internal_become_leader_error() {
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
         shard.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_internal_new_term_get_or_create_leader_error() {
+#[compio::test]
+async fn test_internal_new_term_get_or_create_leader_error() {
     simulate(async |env| {
         let shard = env.shard(1);
         shard.close().await.unwrap();
@@ -89,15 +92,16 @@ fn test_internal_new_term_get_or_create_leader_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceUnavailable)
         );
-    });
+    })
+    .await;
 }
 
 /// A coordinator that cancels BecomeLeader while the leader waits for its
 /// followers to commit the entries of its log ends the call, as Go's leader
 /// waits with the context of the call: it closes the cursors of the
 /// followers it started.
-#[test]
-fn test_internal_become_leader_cancelled_while_the_followers_commit() {
+#[compio::test]
+async fn test_internal_become_leader_cancelled_while_the_followers_commit() {
     let fake = Rc::new(FakeReplicationRpc::default());
     fake.manual_acks.set(true);
     let rpc = {
@@ -142,11 +146,12 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
         assert_eq!(shard.role().await, oxia_shard::Role::Fenced);
         assert_eq!(fake.open.get(), 0);
         shard.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_internal_become_leader_get_or_create_leader_error() {
+#[compio::test]
+async fn test_internal_become_leader_get_or_create_leader_error() {
     simulate(async |env| {
         let shard = env.shard(1);
         shard.close().await.unwrap();
@@ -155,13 +160,14 @@ fn test_internal_become_leader_get_or_create_leader_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceUnavailable)
         );
-    });
+    })
+    .await;
 }
 
 /// A new term that comes while the shard takes an earlier one waits for it, as it waits for no other
 /// server.
-#[test]
-fn test_internal_new_term_while_the_shard_becomes_a_follower() {
+#[compio::test]
+async fn test_internal_new_term_while_the_shard_becomes_a_follower() {
     simulate(async |env| {
         let shard = env.shard(1);
         env.call(NEW_TERM, &new_term(1, 1)).await;
@@ -173,12 +179,13 @@ fn test_internal_new_term_while_the_shard_becomes_a_follower() {
         earlier.await.unwrap();
         assert_eq!(shard.term().await, 3);
         shard.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A shard whose leader can't open, as its disk fails, refuses NewTerm.
-#[test]
-fn test_internal_new_term_leader_open_error() {
+#[compio::test]
+async fn test_internal_new_term_leader_open_error() {
     simulate(async |env| {
         let shard = env.shard(1);
         env.fs.fail_at(1);
@@ -189,5 +196,6 @@ fn test_internal_new_term_leader_open_error() {
         let error = shard.get_status().await.unwrap_err();
         assert!(matches!(error, ShardError::NotMember), "{error}");
         shard.close().await.unwrap();
-    });
+    })
+    .await;
 }

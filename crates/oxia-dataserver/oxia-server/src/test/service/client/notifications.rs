@@ -23,15 +23,15 @@ use oxia_proto::io::oxia::proto::v1::{
     GetSequenceUpdatesRequest, GetSequenceUpdatesResponse, NotificationBatch, NotificationsRequest,
     PutRequest,
 };
-use oxia_shard::tests::{simulate, simulate_once};
+use oxia_shard::tests::simulate;
 use oxia_shard::{Leadership, NewTermConfig, Shard};
 
 use super::fixtures::{
     Calls, SHARD, ToCaller, capture_logs, fence, finish, lead, lead_cold, message, serve,
 };
 
-#[test]
-fn test_public_rpc_server_get_notifications() {
+#[compio::test]
+async fn test_public_rpc_server_get_notifications() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -58,11 +58,12 @@ fn test_public_rpc_server_get_notifications() {
         drop(caller);
         served.await.unwrap();
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_public_rpc_server_get_notifications_leader_closed() {
+#[compio::test]
+async fn test_public_rpc_server_get_notifications_leader_closed() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -81,12 +82,13 @@ fn test_public_rpc_server_get_notifications_leader_closed() {
         );
         served.await.unwrap();
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A term without notifications refuses the subscriptions.
-#[test]
-fn test_public_rpc_server_get_notifications_not_enabled() {
+#[compio::test]
+async fn test_public_rpc_server_get_notifications_not_enabled() {
     simulate(async |env| {
         let led = env.shard(SHARD);
         let config = NewTermConfig::default();
@@ -112,12 +114,13 @@ fn test_public_rpc_server_get_notifications_not_enabled() {
             Some(ProtocolError::NotificationsNotEnabled)
         );
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_public_rpc_server_get_sequence_updates() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_public_rpc_server_get_sequence_updates() {
+    let logs = capture_logs(async {
         simulate(async |env| {
             let led = lead(&env, &[]).await;
             let calls = Calls::new(&env);
@@ -151,7 +154,9 @@ fn test_public_rpc_server_get_sequence_updates() {
             served.await.unwrap();
             led.close().await.unwrap();
         })
-    });
+        .await
+    })
+    .await;
     assert!(
         logs.iter()
             .any(|line| line.contains("Get sequence update request")),
@@ -159,8 +164,8 @@ fn test_public_rpc_server_get_sequence_updates() {
     );
 }
 
-#[test]
-fn test_public_rpc_server_get_sequence_updates_stream_done() {
+#[compio::test]
+async fn test_public_rpc_server_get_sequence_updates_stream_done() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -174,11 +179,12 @@ fn test_public_rpc_server_get_sequence_updates_stream_done() {
         drop(caller);
         served.await.unwrap();
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_public_rpc_server_get_sequence_updates_error() {
+#[compio::test]
+async fn test_public_rpc_server_get_sequence_updates_error() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         fence(&led).await;
@@ -195,13 +201,14 @@ fn test_public_rpc_server_get_sequence_updates_error() {
             Some(ProtocolError::NodeIsNotLeader)
         );
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A subscription to a sequence whose last key the disk fails to give.
-#[test]
-fn test_public_rpc_server_get_sequence_updates_fails_with_the_disk() {
-    simulate_once(async |env| {
+#[compio::test]
+async fn test_public_rpc_server_get_sequence_updates_fails_with_the_disk() {
+    simulate(async |env| {
         let (env, led) = lead_cold(env).await;
         let request = message(&GetSequenceUpdatesRequest {
             shard: SHARD,
@@ -214,13 +221,14 @@ fn test_public_rpc_server_get_sequence_updates_fails_with_the_disk() {
         env.fs.stop_failing();
         assert_eq!(status.code(), Code::Unknown, "{status}");
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A client that goes away while the shard waits for the next update ends the
 /// call once the update comes.
-#[test]
-fn test_public_rpc_server_get_sequence_updates_client_gone() {
+#[compio::test]
+async fn test_public_rpc_server_get_sequence_updates_client_gone() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -244,5 +252,6 @@ fn test_public_rpc_server_get_sequence_updates_client_gone() {
             served.await;
         }
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }

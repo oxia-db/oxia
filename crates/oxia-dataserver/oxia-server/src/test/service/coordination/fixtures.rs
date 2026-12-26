@@ -21,7 +21,6 @@ use oxia_db::tests::Logs;
 use oxia_db::{Factory, FactoryConfig};
 use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
-use oxia_rt::block_on_compio;
 use oxia_shard::rpc::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_shard::tests::{TempDir, log_buffer, log_config};
 use oxia_shard::{Director, DirectorConfig, Leadership, Shard, ShardDirector, ShardHandle};
@@ -62,8 +61,8 @@ fn view<V: MessageView<'static>>(message: &[u8]) -> OwnedView<V> {
     OwnedView::decode(Bytes::copy_from_slice(message)).unwrap()
 }
 
-/// The lines that `run` logs from the module, from the info level on.
-pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
+/// The lines that `body` logs from the module, from the info level on.
+pub(super) async fn capture_logs(body: impl Future<Output = ()>) -> Vec<String> {
     // With a second subscriber, each log asks the subscriber of its thread
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Logs::default();
@@ -75,7 +74,8 @@ pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
             move || logs.clone()
         })
         .finish();
-    tracing::subscriber::with_default(subscriber, run);
+    let _logging = tracing::subscriber::set_default(subscriber);
+    body.await;
     logs.text()
         .lines()
         .filter(|line| line.contains(" oxia_server::service::coordination"))
@@ -139,23 +139,18 @@ impl<R: ReplicationRpc + 'static> Env<R> {
     }
 }
 
-/// Runs `test` on compio, on the shards of a slot whose followers are reached over TCP.
-pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
-    let test = &test;
-    oxia_db::tests::logged_test(async move {
-        let rpc = ReplicationRpcProvider::new(None, String::new);
-        test(Env::new(rpc)).await;
-    });
+/// Runs `test` on the shards of a slot whose followers are reached over TCP.
+pub(super) async fn simulate(test: impl AsyncFnOnce(Env)) {
+    simulate_with(|| ReplicationRpcProvider::new(None, String::new), test).await;
 }
 
-/// Runs `test` once on compio, on the shards of a slot whose followers `rpc` reaches.
-pub(super) fn simulate_with<R: ReplicationRpc + 'static>(
+/// Runs `test` on the shards of a slot whose followers `rpc` reaches.
+pub(super) async fn simulate_with<R: ReplicationRpc + 'static>(
     rpc: impl FnOnce() -> Rc<R>,
     test: impl AsyncFnOnce(Env<R>),
 ) {
-    oxia_db::tests::logged(|| {
-        block_on_compio(async move { test(Env::new(rpc())).await }).expect("compio starts");
-    });
+    let _logged = oxia_db::tests::log_to_nowhere();
+    test(Env::new(rpc())).await;
 }
 
 impl<R: ReplicationRpc + 'static> Env<R> {

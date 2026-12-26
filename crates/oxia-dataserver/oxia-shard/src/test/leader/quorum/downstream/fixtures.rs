@@ -311,18 +311,14 @@ impl Env {
     }
 }
 
-pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
-    simulate_after(&[], test);
+pub(super) async fn simulate(test: impl AsyncFnOnce(Env)) {
+    simulate_after(&[], test).await;
 }
 
 /// As [`simulate`], on a replica whose database applied `writes`, from the offset 0 on: its log
 /// starts after them.
-pub(super) fn simulate_after(writes: &[WriteRequest], test: impl AsyncFn(Env) + Sync) {
-    let test = &test;
-    oxia_db::tests::logged_test(with_env(writes, test));
-}
-
-async fn with_env(writes: &[WriteRequest], test: &impl AsyncFn(Env)) {
+pub(super) async fn simulate_after(writes: &[WriteRequest], test: impl AsyncFnOnce(Env)) {
+    let _logged = oxia_db::tests::log_to_nowhere();
     let fs = SimFs::new();
     if !writes.is_empty() {
         let databases = databases(fs.clone(), "data");

@@ -14,52 +14,43 @@
 
 use std::time::Duration;
 
-use oxia_rt::{block_on_compio, spawn};
+use oxia_rt::spawn;
 
 use super::*;
 
-#[test]
-fn a_promise_gives_the_value_of_its_resolver() {
-    block_on_compio(async move {
-        let (resolver, promise) = promise();
-        spawn(async move {
-            oxia_rt::sleep(Duration::from_millis(1)).await;
-            resolver.resolve(7);
-        })
-        .detach();
-        assert_eq!(promise.await, Ok(7));
-    })
-    .expect("compio starts");
-}
-
-#[test]
-fn a_promise_breaks_without_its_resolver() {
-    block_on_compio(async move {
-        let (resolver, promise) = promise::<()>();
-        drop(resolver);
-        let broken = promise.await.unwrap_err();
-        assert_eq!(
-            broken.to_string(),
-            "the promise is broken: its resolver is gone"
-        );
-    })
-    .expect("compio starts");
-}
-
-#[test]
-fn a_resolver_hears_that_its_promise_is_dropped() {
-    block_on_compio(async move {
-        let (mut resolver, promise) = promise::<i32>();
-        let waited = oxia_rt::timeout(Duration::from_millis(1), resolver.abandoned()).await;
-        assert!(waited.is_err(), "someone waits for the promise");
-
-        spawn(async move { drop(promise) }).detach();
-        resolver.abandoned().await;
-        // And from then on
-        resolver.abandoned().await;
+#[compio::test]
+async fn a_promise_gives_the_value_of_its_resolver() {
+    let (resolver, promise) = promise();
+    spawn(async move {
+        oxia_rt::sleep(Duration::from_millis(1)).await;
         resolver.resolve(7);
     })
-    .expect("compio starts");
+    .detach();
+    assert_eq!(promise.await, Ok(7));
+}
+
+#[compio::test]
+async fn a_promise_breaks_without_its_resolver() {
+    let (resolver, promise) = promise::<()>();
+    drop(resolver);
+    let broken = promise.await.unwrap_err();
+    assert_eq!(
+        broken.to_string(),
+        "the promise is broken: its resolver is gone"
+    );
+}
+
+#[compio::test]
+async fn a_resolver_hears_that_its_promise_is_dropped() {
+    let (mut resolver, promise) = promise::<i32>();
+    let waited = oxia_rt::timeout(Duration::from_millis(1), resolver.abandoned()).await;
+    assert!(waited.is_err(), "someone waits for the promise");
+
+    spawn(async move { drop(promise) }).detach();
+    resolver.abandoned().await;
+    // And from then on
+    resolver.abandoned().await;
+    resolver.resolve(7);
 }
 
 #[test]

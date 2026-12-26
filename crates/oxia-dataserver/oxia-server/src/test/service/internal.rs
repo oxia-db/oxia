@@ -40,8 +40,8 @@ use crate::route::tests::fixtures::{
 
 /// Each handler refuses a message that isn't its own, and a stream without its
 /// headers, on the slot that accepts it.
-#[test]
-fn test_internal_services_serve_each_method() {
+#[compio::test]
+async fn test_internal_services_serve_each_method() {
     with_server(Start::Serving, async |server| {
         for accepting in [0, 1] {
             let client = internal(server, accepting);
@@ -71,13 +71,14 @@ fn test_internal_services_serve_each_method() {
                 assert_eq!(refused.message(), message, "{path}");
             }
         }
-    });
+    })
+    .await;
 }
 
 /// A call of another instance is refused for that, even when its message doesn't
 /// decode, which Go refuses it for first.
-#[test]
-fn test_internal_services_check_the_instance_before_the_message() {
+#[compio::test]
+async fn test_internal_services_check_the_instance_before_the_message() {
     with_server(Start::Serving, async |server| {
         let other = ("instance-id", "cluster-b");
         for path in [NEW_TERM, GET_STATUS, TRUNCATE] {
@@ -90,13 +91,14 @@ fn test_internal_services_check_the_instance_before_the_message() {
                 assert_eq!(refused.unwrap_err(), code, "{path} {fields:?}");
             }
         }
-    });
+    })
+    .await;
 }
 
 /// The shard of the message counts: a call that comes to another one, which its
 /// headers name, isn't served there, and opens nothing.
-#[test]
-fn test_internal_services_refuse_a_shard_that_the_headers_do_not_name() {
+#[compio::test]
+async fn test_internal_services_refuse_a_shard_that_the_headers_do_not_name() {
     with_server(Start::Serving, async |server| {
         let client = internal(server, 0);
         // Each on a slot of its own
@@ -118,12 +120,13 @@ fn test_internal_services_refuse_a_shard_that_the_headers_do_not_name() {
             assert_eq!(get_status(&client, shard).await.unwrap().term, 1);
         }
         get_status(&client, 7).await.unwrap_err();
-    });
+    })
+    .await;
 }
 
 /// The calls for the whole server, on a slot that accepts them.
-#[test]
-fn test_coordination_service_answers_for_the_whole_server() {
+#[compio::test]
+async fn test_coordination_service_answers_for_the_whole_server() {
     with_server(Start::Serving, async |server| {
         let client = internal(server, 1);
         let handshake = HandshakeRequest {
@@ -143,12 +146,13 @@ fn test_coordination_service_answers_for_the_whole_server() {
         let assignments = ShardAssignments::default().encode_to_bytes();
         push.send_last_message(assignments).await.unwrap();
         assert_eq!(push.single().await.unwrap(), "");
-    });
+    })
+    .await;
 }
 
 /// The life of two shards, each on a slot of its own, through both ways in.
-#[test]
-fn test_internal_services_change_the_shards() {
+#[compio::test]
+async fn test_internal_services_change_the_shards() {
     with_server(Start::Serving, async |server| {
         let clients = [internal(server, 0), internal(server, 1)];
         for (shard, client) in [(1, &clients[1]), (2, &clients[0])] {
@@ -217,13 +221,14 @@ fn test_internal_services_change_the_shards() {
                 assert_eq!(refused, Some(ProtocolError::NodeIsNotMember));
             }
         }
-    });
+    })
+    .await;
 }
 
 /// A coordinator that goes away ends the wait of its leader for the followers:
 /// the shard then leads for the next one.
-#[test]
-fn test_become_leader_ends_as_the_coordinator_goes_away() {
+#[compio::test]
+async fn test_become_leader_ends_as_the_coordinator_goes_away() {
     with_server(Start::Serving, async |server| {
         let client = internal(server, 0);
         call(&client, NEW_TERM, new_term(1, 1)).await.unwrap();
@@ -251,14 +256,15 @@ fn test_become_leader_ends_as_the_coordinator_goes_away() {
         let next = call(&client, BECOME_LEADER, become_leader(1, 2, None));
         let next = oxia_rt::timeout(Duration::from_secs(30), next).await;
         next.expect("the first leader still waits").unwrap();
-    });
+    })
+    .await;
 }
 
 /// A shard that is deleted leaves its slot even when the coordinator goes away
 /// after the delete, before the ctl slot has heard of it: otherwise it would
 /// stay there, closed, until the server starts again.
-#[test]
-fn test_delete_shard_leaves_the_slot_when_the_coordinator_goes_away_in_between() {
+#[compio::test]
+async fn test_delete_shard_leaves_the_slot_when_the_coordinator_goes_away_in_between() {
     with_server(Start::Serving, async |server| {
         let client = internal(server, 0);
         call(&client, NEW_TERM, new_term(1, 5)).await.unwrap();
@@ -300,7 +306,8 @@ fn test_delete_shard_leaves_the_slot_when_the_coordinator_goes_away_in_between()
             let status = get_status(&internal(server, accepting), 1).await;
             assert_eq!(status.unwrap().term, 1);
         }
-    });
+    })
+    .await;
 }
 
 /// A client of the internal port, on the data slot `accepting`.

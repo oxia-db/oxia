@@ -18,8 +18,8 @@ use super::*;
 use crate::leader::tests::simulate;
 
 /// A promise that nobody keeps is the one of a write that got no entry.
-#[test]
-fn test_promise_fails_once_nobody_has_the_write() {
+#[compio::test]
+async fn test_promise_fails_once_nobody_has_the_write() {
     simulate(async |_| {
         let (resolver, committed) = promise();
         drop(resolver);
@@ -29,5 +29,6 @@ fn test_promise_fails_once_nobody_has_the_write() {
             error.to_string(),
             ShardError::NotLeader { role }.to_string()
         );
-    });
+    })
+    .await;
 }

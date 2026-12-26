@@ -26,7 +26,7 @@ use oxia_db::{Database, DatabaseReader, Db, Factory, INVALID_OFFSET, TermConfig}
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{NotificationBatch, NotificationsRequestView};
 use oxia_proto::replication::{Feature, LogEntry};
-use oxia_rt::{JoinHandle, block_on_compio, spawn};
+use oxia_rt::{JoinHandle, spawn};
 use roble::Fs;
 use roble::sim::SimFs;
 
@@ -239,10 +239,9 @@ impl Env {
     }
 }
 
-pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
-    oxia_db::tests::logged(|| {
-        block_on_compio(async move { test(Env::new()).await }).expect("compio starts")
-    })
+pub(crate) async fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
+    let _logged = oxia_db::tests::log_to_nowhere();
+    test(Env::new()).await
 }
 
 impl Env {
@@ -445,9 +444,9 @@ impl Env {
     }
 }
 
-pub(in crate::leader) fn for_each_failing_op(mut test: impl FnMut(u64) -> bool) {
+pub(in crate::leader) async fn for_each_failing_op(mut test: impl AsyncFnMut(u64) -> bool) {
     let mut n = 1;
-    while test(n) {
+    while test(n).await {
         n += 1;
     }
 }

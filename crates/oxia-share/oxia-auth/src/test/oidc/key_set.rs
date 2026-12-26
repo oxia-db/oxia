@@ -22,8 +22,8 @@ use serde_json::{Value, json};
 use super::*;
 use crate::tests::{DISCOVERY, HOUR, HttpServer, RSA_1, SigningKey, run, unix};
 
-#[test]
-fn test_provider_metadata_discover() {
+#[compio::test]
+async fn test_provider_metadata_discover() {
     run(async move {
         let server = HttpServer::start().await;
         server.issue(&[]);
@@ -42,11 +42,12 @@ fn test_provider_metadata_discover() {
             error,
             format!("the discovery document is of the issuer {:?}", server.url)
         );
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_provider_metadata_discover_fails() {
+#[compio::test]
+async fn test_provider_metadata_discover_fails() {
     run(async move {
         let server = HttpServer::start().await;
         let client = HttpClient::system();
@@ -62,11 +63,12 @@ fn test_provider_metadata_discover_fails() {
         let error = ProviderMetadata::discover(&HttpClient::system(), &server.url).await;
 
         assert!(error.unwrap_err().contains("missing field `jwks_uri`"));
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_remote_key_set_verify_fetches_the_keys_once() {
+#[compio::test]
+async fn test_remote_key_set_verify_fetches_the_keys_once() {
     run(async move {
         let key = SigningKey::new(RSA_1);
         let server = HttpServer::start().await;
@@ -86,11 +88,12 @@ fn test_remote_key_set_verify_fetches_the_keys_once() {
             assert_eq!(token.claims["sub"], "user");
         }
         assert_eq!(server.hits("/keys"), 1);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_remote_key_set_verify_limits_the_fetches() {
+#[compio::test]
+async fn test_remote_key_set_verify_limits_the_fetches() {
     run(async move {
         let key = SigningKey::new(RSA_1);
         let server = HttpServer::start().await;
@@ -110,15 +113,16 @@ fn test_remote_key_set_verify_limits_the_fetches() {
         assert_eq!(limited.to_string(), "oidc: no key able to verify the token");
         assert!(matches!(malformed, AuthError::Verify(_)), "{malformed}");
         assert_eq!(server.hits("/keys"), 1);
-    });
+    })
+    .await;
 }
 
 /// A fetch of the keys goes on when the call that started it goes away, as a
 /// call whose client resets it does: the calls after it verify with the keys
 /// that it fetched, as go-oidc's fetch runs apart from its callers. Not in the
 /// Go tests.
-#[test]
-fn test_remote_key_set_fetch_outlives_its_call() {
+#[compio::test]
+async fn test_remote_key_set_fetch_outlives_its_call() {
     run(async move {
         let key = SigningKey::new(RSA_1);
         let server = HttpServer::start().await;
@@ -135,7 +139,8 @@ fn test_remote_key_set_fetch_outlives_its_call() {
         let token = key_set.verify(&token).await.unwrap();
         assert_eq!(token.claims["sub"], "user");
         assert_eq!(server.hits("/keys"), 1);
-    });
+    })
+    .await;
 }
 
 async fn key_set(server: &HttpServer) -> RemoteKeySet {

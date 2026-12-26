@@ -46,8 +46,8 @@ const CLOSE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CloseSession";
 
 /// Each handler refuses a message that isn't its own, and a stream of writes
 /// without its headers, on the slot that accepts it.
-#[test]
-fn test_client_service_serves_each_method() {
+#[compio::test]
+async fn test_client_service_serves_each_method() {
     with_server(Start::Serving, async |server| {
         for accepting in [0, 1] {
             let client = server.client(accepting, Port::Public, AUTHORITY);
@@ -79,12 +79,13 @@ fn test_client_service_serves_each_method() {
                 assert_eq!(refused.message(), message);
             }
         }
-    });
+    })
+    .await;
 }
 
 /// A write that doesn't decode ends its stream, after the responses that the client got.
-#[test]
-fn test_client_service_refuses_a_streamed_write_that_does_not_decode() {
+#[compio::test]
+async fn test_client_service_refuses_a_streamed_write_that_does_not_decode() {
     with_server(Start::Serving, async |server| {
         lead(server, 1).await;
         for accepting in [0, 1] {
@@ -102,13 +103,14 @@ fn test_client_service_refuses_a_streamed_write_that_does_not_decode() {
             let message = "error decoding the request message: unexpected end of buffer";
             assert_eq!(refused.message(), message);
         }
-    });
+    })
+    .await;
 }
 
 /// The clients reach the leader of a shard through either slot, and hear that a
 /// shard has no leader here.
-#[test]
-fn test_client_service_serves_the_shards_of_every_slot() {
+#[compio::test]
+async fn test_client_service_serves_the_shards_of_every_slot() {
     with_server(Start::Serving, async |server| {
         for shard in [1, 2] {
             lead(server, shard).await;
@@ -134,7 +136,8 @@ fn test_client_service_serves_the_shards_of_every_slot() {
                 );
             }
         }
-    });
+    })
+    .await;
 }
 
 /// The calls of a client of `shard`, on keys that no other round has.
@@ -256,8 +259,8 @@ async fn serve_shard(client: &Client, shard: i64, round: usize) {
 
 /// The assignments of a standalone server name the authority that the client
 /// connected to.
-#[test]
-fn test_client_service_gives_the_assignments_for_the_authority() {
+#[compio::test]
+async fn test_client_service_gives_the_assignments_for_the_authority() {
     with_server(Start::Standalone, async |server| {
         let assignments = generate_assignments(1, KeySortingType::NATURAL);
         server.assign(assignments).await;
@@ -276,7 +279,8 @@ fn test_client_service_gives_the_assignments_for_the_authority() {
             let shard = &assigned.namespaces[NAMESPACE].assignments[0];
             assert_eq!(shard.leader, b"b:2");
         }
-    });
+    })
+    .await;
 }
 
 /// Has `shard` lead on `server`, alone, with the notifications.

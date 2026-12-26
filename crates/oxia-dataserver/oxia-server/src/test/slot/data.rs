@@ -27,7 +27,6 @@ use oxia_ctl::{Assignments, Binding};
 use oxia_db::tests::poll_now;
 use oxia_error::Code;
 use oxia_proto::replication::KeySortingType;
-use oxia_rt::block_on_compio;
 use oxia_shard::Shard;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{ReplicateStreamProvider, ReplicationRpcProvider};
@@ -46,28 +45,25 @@ use crate::slot::tests::fixtures::{
 
 /// A slot serves once it has heard from the ctl slot, which names an
 /// instance unless the server is standalone, and the instance never changes.
-#[test]
-fn test_data_slot_learn_keeps_the_first_instance() {
+#[compio::test]
+async fn test_data_slot_learn_keeps_the_first_instance() {
     let wal_dir = TempDir::new("data-slot");
-    block_on_compio(async {
-        let standalone = new_data_slot(&wal_dir.0, watch().1);
-        assert_eq!(standalone.status(), SlotStatus::Pending);
-        standalone.learn_instance_id(None);
-        assert_eq!(standalone.status(), SlotStatus::Serving);
-        assert_eq!(standalone.instance_id(), None);
+    let standalone = new_data_slot(&wal_dir.0, watch().1);
+    assert_eq!(standalone.status(), SlotStatus::Pending);
+    standalone.learn_instance_id(None);
+    assert_eq!(standalone.status(), SlotStatus::Serving);
+    assert_eq!(standalone.instance_id(), None);
 
-        let bound = new_data_slot(&wal_dir.0, watch().1);
-        bound.learn_instance_id(Some("cluster-a".to_owned()));
-        bound.learn_instance_id(Some("cluster-b".to_owned()));
-        assert_eq!(bound.instance_id(), Some("cluster-a"));
-        assert_eq!(format!("{bound:?}"), "DataSlot { status: Serving, .. }");
-    })
-    .unwrap();
+    let bound = new_data_slot(&wal_dir.0, watch().1);
+    bound.learn_instance_id(Some("cluster-a".to_owned()));
+    bound.learn_instance_id(Some("cluster-b".to_owned()));
+    assert_eq!(bound.instance_id(), Some("cluster-a"));
+    assert_eq!(format!("{bound:?}"), "DataSlot { status: Serving, .. }");
 }
 
 /// What a slot does with an answer that is old by the time that it reads it.
-#[test]
-fn test_data_slot_find_slot_races() {
+#[compio::test]
+async fn test_data_slot_find_slot_races() {
     let check = async |slot_ctx: &SlotContext<TestData>| {
         let director = slot_ctx.local().director();
         let (here, there) = (Some(SlotId::new(0)), Some(SlotId::new(1)));
@@ -130,12 +126,12 @@ fn test_data_slot_find_slot_races() {
         assert_eq!(found.await, here);
         assert!(director.get(4, None).is_err());
     };
-    on_data_slot(Start::Bound, check, stop);
+    on_data_slot(Start::Bound, check, stop).await;
 }
 
 /// A shard on another slot is remembered until it leaves its slot.
-#[test]
-fn test_data_slot_find_slot_remembers_the_other_slots() {
+#[compio::test]
+async fn test_data_slot_find_slot_remembers_the_other_slots() {
     let check = async |slot_ctx: &SlotContext<TestData>| {
         let state = slot_ctx.local();
         let leave = || state.on_message(slot_ctx, ToData::Left { shard: 2 });
@@ -158,11 +154,11 @@ fn test_data_slot_find_slot_remembers_the_other_slots() {
         assert_eq!(call.await, there);
         assert_eq!(state.recall_slot(2), None);
     };
-    on_data_slot(Start::Bound, check, stop);
+    on_data_slot(Start::Bound, check, stop).await;
 }
 
-#[test]
-fn test_data_slot_find_slot_without_a_slot() {
+#[compio::test]
+async fn test_data_slot_find_slot_without_a_slot() {
     let check = async |slot_ctx: &SlotContext<TestData>| {
         let state = slot_ctx.local();
         // The slot goes on asking until the server is bound
@@ -189,11 +185,12 @@ fn test_data_slot_find_slot_without_a_slot() {
     on_data_slot(Start::Unbound, check, async |ctl| {
         let failed = ctl.await.unwrap_err().to_string();
         assert!(failed.contains("slot ctl panicked"), "{failed}");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_data_slot_fetch_instance_id_asks_once() {
+#[compio::test]
+async fn test_data_slot_fetch_instance_id_asks_once() {
     let check = async |slot_ctx: &SlotContext<TestData>| {
         let fetch = || TestData::fetch_instance_id(slot_ctx);
         assert_eq!(fetch().await, Some(INSTANCE));
@@ -201,12 +198,12 @@ fn test_data_slot_fetch_instance_id_asks_once() {
         let _held = hold_ctl(slot_ctx).await;
         assert_eq!(poll_now(fetch()), Poll::Ready(Some(INSTANCE)));
     };
-    on_data_slot(Start::Bound, check, stop);
+    on_data_slot(Start::Bound, check, stop).await;
 }
 
 /// The ctl slot hears of a deleted shard, which the slot then forgets.
-#[test]
-fn test_data_slot_release_shard() {
+#[compio::test]
+async fn test_data_slot_release_shard() {
     let check = async |slot_ctx: &SlotContext<TestData>| {
         let director = slot_ctx.local().director();
         open(slot_ctx, 1).await;
@@ -225,43 +222,40 @@ fn test_data_slot_release_shard() {
         let instance_id = Some(INSTANCE.to_owned());
         assert_eq!(ask(slot_ctx, 1, false).await, Found::None { instance_id });
     };
-    on_data_slot(Start::Bound, check, stop);
+    on_data_slot(Start::Bound, check, stop).await;
 }
 
 /// A slot that starts once the assignments have come gets the last version of them, and then
 /// each new one. It skips those that come while its other tasks keep it busy, but the last.
-#[test]
-fn test_data_slot_takes_the_assignments() {
+#[compio::test]
+async fn test_data_slot_takes_the_assignments() {
     let wal_dir = TempDir::new("data-slot");
-    block_on_compio(async {
-        let (publisher, latest) = watch();
-        let publish = |leader| publisher.publish(Arc::new(Assignments::from(leading(leader))));
-        for leader in ["server1", "server2"] {
-            publish(leader);
-        }
-        let slot = new_data_slot(&wal_dir.0, latest);
-        let assignments = slot.assignments();
-        assert!(!assignments.initialized());
-        assignments.changed().await;
-        assert_eq!(assignments.leader(1), Some(b"server2".to_vec()));
+    let (publisher, latest) = watch();
+    let publish = |leader| publisher.publish(Arc::new(Assignments::from(leading(leader))));
+    for leader in ["server1", "server2"] {
+        publish(leader);
+    }
+    let slot = new_data_slot(&wal_dir.0, latest);
+    let assignments = slot.assignments();
+    assert!(!assignments.initialized());
+    assignments.changed().await;
+    assert_eq!(assignments.leader(1), Some(b"server2".to_vec()));
 
-        let mut client = assignments.register_for_updates(b"", None).unwrap();
-        assert_eq!(client.next().await, Some(leading("server2")));
-        for leader in ["server3", "server4"] {
-            publish(leader);
-        }
-        assert!(poll_now(client.next()).is_pending());
-        assert_eq!(client.next().await, Some(leading("server4")));
-        assert!(poll_now(client.next()).is_pending());
-    })
-    .unwrap();
+    let mut client = assignments.register_for_updates(b"", None).unwrap();
+    assert_eq!(client.next().await, Some(leading("server2")));
+    for leader in ["server3", "server4"] {
+        publish(leader);
+    }
+    assert!(poll_now(client.next()).is_pending());
+    assert_eq!(client.next().await, Some(leading("server4")));
+    assert!(poll_now(client.next()).is_pending());
 }
 
 /// A slot that shuts down makes no shard, closes those that it has, and ends what would keep
 /// the ports from closing, with its connections, here one to a follower that doesn't answer. To
 /// stop it then does nothing.
-#[test]
-fn test_data_slot_shuts_down() {
+#[compio::test]
+async fn test_data_slot_shuts_down() {
     let check = async |slot_ctx: &SlotContext<TestData>| {
         let state = slot_ctx.local();
         lead(slot_ctx, 1).await.unwrap();
@@ -291,7 +285,7 @@ fn test_data_slot_shuts_down() {
         assert_eq!(source.code(), Code::Unavailable);
         state.stop(slot_ctx).await;
     };
-    on_data_slot(Start::Bound, check, stop);
+    on_data_slot(Start::Bound, check, stop).await;
 }
 
 /// The leaders record their checksums as often as the configuration says, or never.
@@ -324,7 +318,7 @@ fn test_slot_buffer_keeps_a_part_of_the_cache_of_the_logs() {
 
 /// Runs `check` on the first of two data slots, where the ctl slot places the first shard, and
 /// then `after`, once they have stopped, with the ctl slot.
-fn on_data_slot(
+async fn on_data_slot(
     start: Start,
     check: impl AsyncFn(&SlotContext<TestData>) + Send + Sync + 'static,
     after: impl AsyncFnOnce(SlotHandle<TestCtl>),
@@ -334,7 +328,7 @@ fn on_data_slot(
             check(slot_ctx).await;
         }
     };
-    on_data_slots(start, check, after);
+    on_data_slots(start, check, after).await;
 }
 
 /// Holds the ctl slot of `slot_ctx`, which then answers nothing.

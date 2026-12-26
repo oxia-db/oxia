@@ -30,8 +30,8 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, WriteRequest};
 use oxia_proto::replication::Feature;
 
-#[test]
-fn test_secondary_indices_list() {
+#[compio::test]
+async fn test_secondary_indices_list() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         lc.write_and_wait(indexed_puts()).await.unwrap();
@@ -46,11 +46,12 @@ fn test_secondary_indices_list() {
         lc.write_and_wait(delete_range("/a", "/d")).await.unwrap();
         assert_eq!(index_list(&lc, "my-idx", "0", "99999").await, ["/d", "/e"]);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_secondary_indices_range_scan() {
+#[compio::test]
+async fn test_secondary_indices_range_scan() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         lc.write_and_wait(indexed_puts()).await.unwrap();
@@ -85,13 +86,14 @@ fn test_secondary_indices_range_scan() {
         let keys = scanned_keys(index_range_scan(&lc, "my-idx", "0", "99999").await);
         assert_eq!(keys, ["/d", "/e"]);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range scan through an index that leaves the values out returns the
 /// records with their versions and their secondary keys.
-#[test]
-fn test_secondary_index_range_scan_without_values() {
+#[compio::test]
+async fn test_secondary_index_range_scan_without_values() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let write = puts(vec![
@@ -121,14 +123,15 @@ fn test_secondary_index_range_scan_without_values() {
         assert_eq!(scanned(&records), expected);
         assert!(records.iter().all(|record| record.version.is_set()));
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range scan through an index reads the records as they were when it
 /// started, like the entries of the index: a record deleted since, or moved
 /// to another secondary key, comes as it was, with its entry.
-#[test]
-fn test_secondary_index_range_scan_returns_records_as_of_start() {
+#[compio::test]
+async fn test_secondary_index_range_scan_returns_records_as_of_start() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         lc.write_and_wait(indexed_puts()).await.unwrap();
@@ -168,15 +171,16 @@ fn test_secondary_index_range_scan_returns_records_as_of_start() {
         .unwrap();
         assert_eq!(keys, ["/a", "/b", "/c", "/d", "/e"]);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Without FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP, the end of a session
 /// deletes its ephemeral records but leaves the entries of their indexes, and
 /// no write deletes them later: a list returns their keys, and a range scan
 /// skips them.
-#[test]
-fn test_secondary_index_range_scan_skips_leaked_entries() {
+#[compio::test]
+async fn test_secondary_index_range_scan_skips_leaked_entries() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let session_id = create_session(&lc, 5000).await.unwrap();
@@ -202,13 +206,14 @@ fn test_secondary_index_range_scan_skips_leaked_entries() {
         assert_eq!(scanned(&records), expected);
         assert_eq!(records[0].status, Status::OK);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A list through an index returns a record once for each of its entries in
 /// the range, in the order of their secondary keys.
-#[test]
-fn test_secondary_indices_multiple_keys_for_same_idx() {
+#[compio::test]
+async fn test_secondary_indices_multiple_keys_for_same_idx() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let records = ["a", "b", "c", "d", "e"].map(|key| PutRequest {
@@ -228,7 +233,8 @@ fn test_secondary_indices_multiple_keys_for_same_idx() {
         let keys = index_list(&lc, "idx", "a", "z").await;
         assert_eq!(keys, ["/a", "/c", "/d", "/e"]);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Every record is indexed by its own key, so a list or a range scan through
@@ -238,8 +244,8 @@ fn test_secondary_indices_multiple_keys_for_same_idx() {
 /// index, and the shadow key of the ephemeral record. Most ranges go from a
 /// level to another, and some start or end on "/", or end on a key ending in
 /// "//", like the ranges of the children of a key.
-#[test]
-fn test_secondary_indices_list_follows_key_sorting() {
+#[compio::test]
+async fn test_secondary_indices_list_follows_key_sorting() {
     let keys = [
         "a", "b", "a/b", "b/c", "/", "/a", "/b", "/a/b", "a/b/c", "/a/b/c",
     ];
@@ -306,7 +312,8 @@ fn test_secondary_indices_list_follows_key_sorting() {
                 assert!(scan(start, "", Some("idx")).await.is_empty(), "{start:?}");
             }
             lc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
@@ -319,8 +326,8 @@ fn test_secondary_indices_list_follows_key_sorting() {
 /// may the entries of another index or the shadow key of an ephemeral record,
 /// which the hierarchical sorting puts between the levels of the entries. On
 /// the keys, a range with an inclusive end returns the record of the end too.
-#[test]
-fn test_secondary_index_list_and_range_scan_end_inclusive() {
+#[compio::test]
+async fn test_secondary_index_list_and_range_scan_end_inclusive() {
     let secondary_keys = [
         "k-1", "k-12", "k-1:a", "k-1_b", "k-1~", "k-1\x00", "k-1\x01", "k-1\x01x", "k-0", "k-2",
         "", "/", "//", "a/b", "a/b/c", "a//", "/a", "/a//", "z",
@@ -470,7 +477,8 @@ fn test_secondary_index_list_and_range_scan_end_inclusive() {
             assert!(list(None, "", "", true).await.is_empty());
             assert!(scan(None, "", "", true).await.is_empty());
             lc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
@@ -478,8 +486,8 @@ fn test_secondary_index_list_and_range_scan_end_inclusive() {
 /// hold the separator of the key of the record: neither changes which record
 /// an entry points to, and a get through the index finds the records by those
 /// secondary keys.
-#[test]
-fn test_secondary_indices_secondary_key_with_separator() {
+#[compio::test]
+async fn test_secondary_indices_secondary_key_with_separator() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let mut sneaky = b"k1\x01".to_vec();
@@ -523,7 +531,8 @@ fn test_secondary_indices_secondary_key_with_separator() {
             assert_eq!(got(&response), expected, "{secondary_key:?}");
         }
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The end of a session deletes the entries of the indexes of its ephemeral
@@ -531,8 +540,8 @@ fn test_secondary_indices_secondary_key_with_separator() {
 /// end is applied as by the servers that don't support the feature, which
 /// leave the entries: otherwise the replicas of a mixed ensemble would
 /// diverge.
-#[test]
-fn test_secondary_indices_session_end() {
+#[compio::test]
+async fn test_secondary_indices_session_end() {
     let cases: [(&[Feature], &[&str], &[&str]); 2] = [
         (
             &[Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP],
@@ -573,7 +582,8 @@ fn test_secondary_indices_session_end() {
             let listed = list_index("other-idx").await;
             assert_eq!(listed, expected_other_idx, "{features:?}");
             lc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 

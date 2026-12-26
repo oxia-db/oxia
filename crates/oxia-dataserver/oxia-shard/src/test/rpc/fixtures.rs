@@ -14,7 +14,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::future::Future;
 use std::pin::pin;
 use std::rc::Rc;
 
@@ -22,7 +21,6 @@ use oxia_error::{Code, Status};
 use oxia_proto::replication::{
     Ack, Append, LogEntry, SnapshotChunk, SnapshotResponse, TruncateRequest, TruncateResponse,
 };
-use oxia_rt::block_on_compio;
 use tokio::sync::Notify;
 
 use crate::rpc::*;
@@ -39,11 +37,6 @@ pub(super) fn append(offset: i64) -> Append {
         .into(),
         ..Default::default()
     }
-}
-
-/// Runs `test` on a runtime of compio's.
-pub(in crate::rpc) fn run(test: impl Future<Output = ()>) {
-    block_on_compio(test).expect("compio starts");
 }
 
 type OpenHook = Box<dyn FnMut(&str) -> Result<(), Status>>;

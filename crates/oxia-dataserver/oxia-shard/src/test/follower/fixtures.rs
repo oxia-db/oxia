@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use buffa::Message;
 use oxia_proto::replication::{Ack, Append, LogEntry, SnapshotChunk};
-use oxia_rt::{JoinHandle, block_on_compio, spawn};
+use oxia_rt::{JoinHandle, spawn};
 use roble::{Access, Disk, ReadBuf};
 
 use std::rc::Rc;
@@ -42,7 +42,7 @@ use crate::{
 };
 use fanwal::Buffer;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
-pub(super) use oxia_db::tests::logged_test;
+pub(super) use oxia_db::tests::log_to_nowhere;
 use oxia_db::tests::{CapturedLogs, get, get_value, put, puts, record_term, write_entry};
 use oxia_db::{Database, Db, Factory, INVALID_OFFSET, INVALID_TERM, TermConfig};
 
@@ -359,38 +359,41 @@ impl ReplicateStream {
     }
 }
 
-/// Runs `test` on compio, with an environment on [`DirFs`].
-pub(super) fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
-    logged_test(async move { test(Env::sim()).await });
+/// Runs `test` with an environment on [`DirFs`].
+pub(super) async fn simulate(test: impl AsyncFnOnce(Env)) {
+    let _logged = log_to_nowhere();
+    test(Env::sim()).await;
 }
 
-pub(super) fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Env<FaultFs>) -> T) -> T {
+pub(super) async fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Env<FaultFs>) -> T) -> T {
     let dir = TempDir::new(name);
-    run_on(FaultFs::default(), &dir.0, test)
+    run_on(FaultFs::default(), &dir.0, test).await
 }
 
-/// Runs `test` on a runtime of its own, with an environment in `base_dir` of
-/// `fs`, as one life of the process.
-pub(super) fn run_on<F: Fs + 'static, T>(
+/// Runs `test` with an environment in `base_dir` of `fs`.
+pub(super) async fn run_on<F: Fs + 'static, T>(
     fs: F,
     base_dir: &Path,
     test: impl AsyncFnOnce(Env<F>) -> T,
 ) -> T {
-    run_with_log(fs, base_dir, &Rc::new(WalDir::new("follower")), test)
+    let wal_dir = Rc::new(WalDir::new("follower"));
+    let _logged = log_to_nowhere();
+    test(Env::with_log(fs, base_dir, wal_dir)).await
 }
 
-/// As [`run_on`], with the logs in `wal_dir`, where the next life finds them: a crash of `fs` loses
-/// nothing of them.
-pub(super) fn run_with_log<F: Fs + 'static, T>(
+/// As [`run_on`], as one life of the process, on a runtime of its own: none of its tasks outlives
+/// it. The logs are in `wal_dir`, where the next life finds them: a crash of `fs` loses nothing of
+/// them.
+pub(super) fn run_a_life<F: Fs + 'static, T>(
     fs: F,
     base_dir: &Path,
     wal_dir: &Rc<WalDir>,
     test: impl AsyncFnOnce(Env<F>) -> T,
 ) -> T {
-    oxia_db::tests::logged(|| {
-        block_on_compio(async { test(Env::with_log(fs, base_dir, Rc::clone(wal_dir))).await })
-            .unwrap()
-    })
+    let _logged = log_to_nowhere();
+    let life = async { test(Env::with_log(fs, base_dir, Rc::clone(wal_dir))).await };
+    let runtime = compio::runtime::Runtime::new().unwrap();
+    runtime.block_on(life)
 }
 
 pub(super) fn entry(term: i64, offset: i64) -> LogEntry {
@@ -581,4 +584,16 @@ pub(super) fn split_test_range() -> Option<SplitRange> {
         hash_range: split_test_hash_range(),
         parent_hash_range: None,
     })
+}
+
+/// Whether an install has a file of its snapshot on disk, beside the database.
+pub(super) async fn is_loading<F: Fs + 'static>(env: &Env<F>) -> bool {
+    let staged = format!("data/snapshots/shard-{SHARD}/install");
+    let files = env.fs.list(Path::new(&staged)).await;
+    files.is_ok_and(|files| !files.is_empty())
+}
+
+/// Waits until an install [is loading](is_loading).
+pub(super) async fn a_chunk_is_loaded<F: Fs + 'static>(env: &Env<F>) {
+    env.eventually(async || is_loading(env).await).await;
 }

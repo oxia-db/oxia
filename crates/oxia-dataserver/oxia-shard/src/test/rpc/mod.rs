@@ -18,6 +18,4 @@
 mod fake_replication_rpc;
 mod fixtures;
 
-#[cfg(test)]
-pub(super) use fixtures::run;
 pub use fixtures::{FakeReplicationRpc, SnapshotEvent};

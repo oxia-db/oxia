@@ -30,8 +30,8 @@ const INTERVAL: Duration = Duration::from_millis(20);
 
 /// Each tick has the leaders whose database has `FEATURE_DB_CHECKSUM` record its checksum, and
 /// no other.
-#[test]
-fn test_leader_records_its_checksum_every_interval_with_the_feature() {
+#[compio::test]
+async fn test_leader_records_its_checksum_every_interval_with_the_feature() {
     simulate(async |env| {
         let env = env.with_checksum_interval(INTERVAL);
         let with = lead(&env, "with", &[Feature::FEATURE_DB_CHECKSUM]).await;
@@ -48,25 +48,27 @@ fn test_leader_records_its_checksum_every_interval_with_the_feature() {
         for lc in [with, without] {
             lc.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// A leader that has no interval records nothing.
-#[test]
-fn test_leader_records_no_checksum_without_an_interval() {
+#[compio::test]
+async fn test_leader_records_no_checksum_without_an_interval() {
     simulate(async |env| {
         let lc = lead(&env, "never", &[Feature::FEATURE_DB_CHECKSUM]).await;
         let start = head(&lc).await;
         oxia_rt::sleep(INTERVAL * 5).await;
         assert_eq!(head(&lc).await, start);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A tick that the leader misses is dropped, as Go's ticker drops it: the next comes an
 /// interval after the late one.
-#[test]
-fn test_leader_drops_the_records_of_its_checksum_that_it_misses() {
+#[compio::test]
+async fn test_leader_drops_the_records_of_its_checksum_that_it_misses() {
     simulate(async |env| {
         let interval = Duration::from_millis(200);
         let env = env.with_checksum_interval(interval);
@@ -78,12 +80,13 @@ fn test_leader_drops_the_records_of_its_checksum_that_it_misses() {
         oxia_rt::sleep(interval / 4).await;
         assert_eq!(head(&lc).await, start + 1);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The records end with the term, which waits for the one that is under way.
-#[test]
-fn test_leader_records_its_checksum_until_the_term_ends() {
+#[compio::test]
+async fn test_leader_records_its_checksum_until_the_term_ends() {
     simulate(async |env| {
         let env = env.with_checksum_interval(INTERVAL);
         let lc = lead(&env, "ends", &[Feature::FEATURE_DB_CHECKSUM]).await;
@@ -105,13 +108,14 @@ fn test_leader_records_its_checksum_until_the_term_ends() {
             .await;
         let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
         closed.expect("the records didn't end").unwrap();
-    });
+    })
+    .await;
 }
 
 /// A record is an entry of the log. Its apply returns the checksum of the database, which it
 /// doesn't change.
-#[test]
-fn test_leader_controller_propose_record_checksum() {
+#[compio::test]
+async fn test_leader_controller_propose_record_checksum() {
     simulate(async |env| {
         let lc = env.open().await;
         let checksum = [Feature::FEATURE_DB_CHECKSUM];
@@ -138,13 +142,14 @@ fn test_leader_controller_propose_record_checksum() {
         assert_eq!(stored_checksum(&db).await, before);
         drop(db);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A record that the leader refuses, here while it is frozen and once its term has ended, is logged.
-#[test]
-fn test_leader_controller_propose_record_checksum_logs_a_failure() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_leader_controller_propose_record_checksum_logs_a_failure() {
+    let logs = capture_logs(async {
         simulate(async |env| {
             let checksum = [Feature::FEATURE_DB_CHECKSUM];
             let lc = lead(&env, "refused", &checksum).await;
@@ -154,8 +159,10 @@ fn test_leader_controller_propose_record_checksum_logs_a_failure() {
             record(&quorum).await;
             lc.close().await.unwrap();
             record(&quorum).await;
-        });
-    });
+        })
+        .await;
+    })
+    .await;
     let failed: Vec<_> = logs
         .iter()
         .filter(|line| line.contains("Failed to record checksum"))

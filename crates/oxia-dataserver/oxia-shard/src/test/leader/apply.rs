@@ -39,8 +39,8 @@ use oxia_proto::replication::Feature;
 /// A committed entry that keeps failing to apply holds back the next ones until
 /// the end of the term, when they fail: the next leader applies them, from the
 /// log. Closing the leader stops the retries too.
-#[test]
-fn test_leader_controller_failed_apply_until_new_term() {
+#[compio::test]
+async fn test_leader_controller_failed_apply_until_new_term() {
     for value in [
         // An unsupported feature, which the database refuses
         LogEntryValue {
@@ -79,7 +79,8 @@ fn test_leader_controller_failed_apply_until_new_term() {
             );
             assert_eq!(lc.applied_offset().await, INVALID_OFFSET);
             lc.close().await.unwrap();
-        });
+        })
+        .await;
     }
     simulate(async |env| {
         let lc = env.open().await;
@@ -92,7 +93,8 @@ fn test_leader_controller_failed_apply_until_new_term() {
         lc.close().await.unwrap();
         let err = failure.await.unwrap_err();
         assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
-    });
+    })
+    .await;
     simulate(async |env| {
         let lc = env.leader(1).await;
         let value = "v".repeat(1024);
@@ -137,12 +139,13 @@ fn test_leader_controller_failed_apply_until_new_term() {
             lc.log().await.last_offset()
         );
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_logs_a_failed_apply() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_leader_controller_logs_a_failed_apply() {
+    let logs = capture_logs(async {
         simulate(async |env| {
             let lc = env.open().await;
             new_term(&lc, 1).await.unwrap();
@@ -153,8 +156,10 @@ fn test_leader_controller_logs_a_failed_apply() {
             oxia_rt::sleep(Duration::from_secs(1)).await;
             lc.close().await.unwrap();
             failure.await.unwrap_err();
-        });
-    });
+        })
+        .await;
+    })
+    .await;
     let retries = logs
         .iter()
         .filter(|line| {
@@ -168,8 +173,8 @@ fn test_leader_controller_logs_a_failed_apply() {
     assert!(retries > 1, "{logs:#?}");
 }
 
-#[test]
-fn test_leader_controller_retries_failed_apply() {
+#[compio::test]
+async fn test_leader_controller_retries_failed_apply() {
     let checksum = [Feature::FEATURE_DB_CHECKSUM];
     retries_each_failure(async |env, n| {
         let lc = env.open().await;
@@ -199,11 +204,12 @@ fn test_leader_controller_retries_failed_apply() {
         }
         let _ = lc.close().await;
         (failed, written.is_ok())
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_retries_failed_apply_from_wal() {
+#[compio::test]
+async fn test_leader_controller_retries_failed_apply_from_wal() {
     retries_each_failure(async |env, n| {
         let lc = env.leader(1).await;
         let session = create_session(&lc, 60_000).await.unwrap();
@@ -230,7 +236,8 @@ fn test_leader_controller_retries_failed_apply_from_wal() {
         }
         let _ = lc.close().await;
         (failed, written.is_ok())
-    });
+    })
+    .await;
 }
 
 /// Whether the promise of a write is kept already.
@@ -239,13 +246,14 @@ fn is_answered<T>(written: &mut Promise<T>) -> bool {
     Pin::new(written).poll(&mut cx).is_ready()
 }
 
-fn retries_each_failure(test: impl AsyncFn(&Env, u64) -> (bool, bool)) {
+async fn retries_each_failure(test: impl AsyncFn(&Env, u64) -> (bool, bool)) {
     let mut retried = 0;
     for n in 1.. {
         let (mut failed, mut written) = (false, false);
-        let logs = capture_logs(|| {
-            (failed, written) = simulate(async |env| test(&env, n).await);
-        });
+        let logs = capture_logs(async {
+            (failed, written) = simulate(async |env| test(&env, n).await).await;
+        })
+        .await;
         if logs
             .iter()
             .any(|line| line.contains("Failed to apply a committed entry, retrying"))

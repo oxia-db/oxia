@@ -28,8 +28,8 @@ use oxia_proto::replication::SnapshotResponse;
 use super::fixtures::*;
 use oxia_db::tests::{CapturedLogs, Logs};
 
-#[test]
-fn test_follower_cursor() {
+#[compio::test]
+async fn test_follower_cursor() {
     simulate(async |mut env| {
         let votes = env.votes(3, INVALID_OFFSET, INVALID_OFFSET);
         env.append_entries(1).await;
@@ -62,11 +62,12 @@ fn test_follower_cursor() {
         assert_eq!(req.commit_offset, 0);
 
         fc.close().await;
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_cursor_stream_to_follower_right_before_wal_start() {
+#[compio::test]
+async fn test_follower_cursor_stream_to_follower_right_before_wal_start() {
     simulate(async |mut env| {
         let n = 10;
         let entry = LogEntry {
@@ -89,11 +90,12 @@ fn test_follower_cursor_stream_to_follower_right_before_wal_start() {
             "the follower got a snapshot"
         );
         fc.close().await;
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_cursor_stream_to_empty_follower_when_wal_complete() {
+#[compio::test]
+async fn test_follower_cursor_stream_to_empty_follower_when_wal_complete() {
     simulate(async |mut env| {
         let n = 10;
         env.append_entries(n).await;
@@ -107,11 +109,12 @@ fn test_follower_cursor_stream_to_empty_follower_when_wal_complete() {
         }
         assert_eq!(env.provider.snapshots.borrow().len(), 0);
         fc.close().await;
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it() {
+#[compio::test]
+async fn test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it() {
     for advertise in [true, false] {
         simulate(async |mut env| {
             let votes = env.votes(3, 0, 0);
@@ -135,12 +138,13 @@ fn test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it()
                 env.no_append().await;
             }
             fc.close().await;
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_observer_follower_cursor_advertises_commit_offset_at_head() {
+#[compio::test]
+async fn test_observer_follower_cursor_advertises_commit_offset_at_head() {
     simulate(async |mut env| {
         let votes = env.votes(3, 0, 0);
         env.append_entries(2).await;
@@ -179,11 +183,12 @@ fn test_observer_follower_cursor_advertises_commit_offset_at_head() {
 
         env.no_append().await;
         fc.close().await;
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_observer_follower_cursor_seeds_child_with_an_entry() {
+#[compio::test]
+async fn test_observer_follower_cursor_seeds_child_with_an_entry() {
     simulate(async |mut env| {
         let votes = env.votes(3, INVALID_OFFSET, INVALID_OFFSET);
         env.append_entries(1).await;
@@ -240,11 +245,12 @@ fn test_observer_follower_cursor_seeds_child_with_an_entry() {
         assert_eq!(req.entry.offset, 1);
         assert_eq!(env.provider.snapshots.borrow().len(), 2);
         fc.close().await;
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_cursor_restarts_when_the_follower_is_not_a_member() {
+#[compio::test]
+async fn test_follower_cursor_restarts_when_the_follower_is_not_a_member() {
     simulate(async |mut env| {
         env.append_entries(2).await;
         let not_member = Cell::new(true);
@@ -266,11 +272,12 @@ fn test_follower_cursor_restarts_when_the_follower_is_not_a_member() {
         }));
         assert_eq!(env.next_append().await.entry.offset, 1);
         fc.close().await;
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_cursor_retries_the_entries_when_they_cant_be_streamed() {
+#[compio::test]
+async fn test_follower_cursor_retries_the_entries_when_they_cant_be_streamed() {
     for error in [
         Status::new(Code::Unknown, "injected"),
         Status::new(Code::Cancelled, "canceled"),
@@ -286,12 +293,13 @@ fn test_follower_cursor_retries_the_entries_when_they_cant_be_streamed() {
             assert_eq!(env.next_append().await.entry.offset, 0);
             assert_eq!(env.provider.streams.borrow().len(), 2);
             fc.close().await;
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_follower_cursor_keeps_streaming_when_the_acks_end() {
+#[compio::test]
+async fn test_follower_cursor_keeps_streaming_when_the_acks_end() {
     simulate(async |mut env| {
         env.append_entries(1).await;
         let votes = env.votes(3, 0, 0);
@@ -307,11 +315,12 @@ fn test_follower_cursor_keeps_streaming_when_the_acks_end() {
         assert_eq!(env.next_append().await.entry.offset, 1);
         assert_eq!(env.provider.streams.borrow().len(), 1);
         fc.close().await;
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_cursor_opens_another_stream_when_the_acks_fail() {
+#[compio::test]
+async fn test_follower_cursor_opens_another_stream_when_the_acks_fail() {
     for code in [Code::Internal, Code::Unavailable] {
         simulate(async |env| {
             env.append_entries(1).await;
@@ -324,13 +333,14 @@ fn test_follower_cursor_opens_another_stream_when_the_acks_fail() {
             env.eventually(|| env.provider.streams.borrow().len() == 2)
                 .await;
             fc.close().await;
-        });
+        })
+        .await;
     }
 }
 
 /// An entry that doesn't decode is never sent: the leader says why, and tries again.
-#[test]
-fn test_follower_cursor_does_not_send_an_entry_that_does_not_decode() {
+#[compio::test]
+async fn test_follower_cursor_does_not_send_an_entry_that_does_not_decode() {
     let logs = CapturedLogs::new(tracing::Level::WARN);
     simulate(async |mut env| {
         env.wal.append(0, b"\xff").await.unwrap();
@@ -340,7 +350,8 @@ fn test_follower_cursor_does_not_send_an_entry_that_does_not_decode() {
             .await;
         env.no_append().await;
         fc.close().await;
-    });
+    })
+    .await;
     let logs = logs.lines("oxia_shard::leader::quorum::downstream");
     let message = "the entry at offset 0 of the log doesn't decode: ";
     let failed = logs.iter().find(|line| line.contains(message));
@@ -350,8 +361,8 @@ fn test_follower_cursor_does_not_send_an_entry_that_does_not_decode() {
     assert!(failed.contains(pushing), "{failed}");
 }
 
-#[test]
-fn test_follower_cursor_logs_the_entries_at_debug_level() {
+#[compio::test]
+async fn test_follower_cursor_logs_the_entries_at_debug_level() {
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Logs::default();
     let subscriber = tracing_subscriber::fmt()
@@ -362,25 +373,25 @@ fn test_follower_cursor_logs_the_entries_at_debug_level() {
             move || logs.clone()
         })
         .finish();
-    tracing::subscriber::with_default(subscriber, || {
-        simulate(async |mut env| {
-            env.append_entries(1).await;
-            let votes = env.votes(3, 0, 0);
+    let _logging = tracing::subscriber::set_default(subscriber);
+    simulate(async |mut env| {
+        env.append_entries(1).await;
+        let votes = env.votes(3, 0, 0);
 
-            let fc = env.follower(&votes, INVALID_OFFSET, false);
-            env.next_append().await;
-            env.ack(0);
-            env.eventually(|| fc.ack_offset() == 0).await;
-            fc.close().await;
-        });
-    });
+        let fc = env.follower(&votes, INVALID_OFFSET, false);
+        env.next_append().await;
+        env.ack(0);
+        env.eventually(|| fc.ack_offset() == 0).await;
+        fc.close().await;
+    })
+    .await;
     let logs = logs.text();
     assert!(logs.contains("Sending entries to follower"), "{logs}");
     assert!(logs.contains("Received ack"), "{logs}");
 }
 
-#[test]
-fn test_follower_cursor_close_cancels_the_stream() {
+#[compio::test]
+async fn test_follower_cursor_close_cancels_the_stream() {
     simulate(async |mut env| {
         env.append_entries(1).await;
         let votes = env.votes(3, 0, 0);
@@ -391,13 +402,14 @@ fn test_follower_cursor_close_cancels_the_stream() {
         fc.close().await;
         assert_eq!(env.provider.open.get(), 0);
         env.no_append().await;
-    });
+    })
+    .await;
 }
 
 /// The ack of an entry that the leader never wrote commits none of the entries that
 /// exist, and a later ack of the head still does.
-#[test]
-fn test_follower_cursor_ignores_an_ack_beyond_the_head() {
+#[compio::test]
+async fn test_follower_cursor_ignores_an_ack_beyond_the_head() {
     simulate(async |mut env| {
         let votes = env.votes(2, INVALID_OFFSET, INVALID_OFFSET);
         env.append_entries(1).await;
@@ -414,12 +426,13 @@ fn test_follower_cursor_ignores_an_ack_beyond_the_head() {
         env.eventually(|| fc.ack_offset() == 0).await;
         assert_eq!(env.commit_offset(), 0);
         fc.close().await;
-    });
+    })
+    .await;
 }
 
 /// The acks of an observer are no votes: they commit nothing.
-#[test]
-fn test_observer_follower_cursor_does_not_affect_quorum() {
+#[compio::test]
+async fn test_observer_follower_cursor_does_not_affect_quorum() {
     simulate(async |mut env| {
         let votes = env.votes(3, 0, 0);
         env.append_entries(2).await;
@@ -434,5 +447,6 @@ fn test_observer_follower_cursor_does_not_affect_quorum() {
         regular.ack(1);
         assert_eq!(env.commit_offset(), 1);
         fc.close().await;
-    });
+    })
+    .await;
 }

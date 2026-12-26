@@ -14,7 +14,7 @@
 
 use std::future::Future;
 
-use oxia_rt::{block_on_compio, spawn};
+use oxia_rt::spawn;
 use serde_json::{Value, json};
 
 use super::*;
@@ -22,8 +22,8 @@ use crate::maelstrom::messages::tests::{Buffer, Closed};
 use crate::maelstrom::messages::{Parsed, parse_request};
 use crate::proto::replication::{EntryId, TruncateResponse};
 
-#[test]
-fn test_maelstrom_replication_rpc_provider_get_replicate_stream_notifies_follower_on_close() {
+#[compio::test]
+async fn test_maelstrom_replication_rpc_provider_get_replicate_stream_notifies_follower_on_close() {
     run(|env| async move {
         let client = env.open("n3").await;
         let stream_id = client.stream_id;
@@ -37,11 +37,12 @@ fn test_maelstrom_replication_rpc_provider_get_replicate_stream_notifies_followe
         };
         assert_eq!((msg.dest.as_str(), msg.body.stream_id), ("n3", stream_id));
         assert!(env.provider.lock_streams().is_empty());
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replication_rpc_provider_handle_ack_delivers_to_stream() {
+#[compio::test]
+async fn test_maelstrom_replication_rpc_provider_handle_ack_delivers_to_stream() {
     run(|env| async move {
         let client = env.open("n3").await;
 
@@ -55,21 +56,23 @@ fn test_maelstrom_replication_rpc_provider_handle_ack_delivers_to_stream() {
 
         let ack = client.recv().await.unwrap().unwrap();
         assert_eq!(ack.offset, 4);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replication_rpc_provider_handle_ack_ignores_unknown_stream() {
+#[compio::test]
+async fn test_maelstrom_replication_rpc_provider_handle_ack_ignores_unknown_stream() {
     run(|env| async move {
         env.provider.handle_ack(99, Ack::default());
         env.provider.handle_stream_error(99);
 
         assert!(env.buffer.lines().is_empty());
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replication_rpc_provider_handle_stream_error_fails_stream() {
+#[compio::test]
+async fn test_maelstrom_replication_rpc_provider_handle_stream_error_fails_stream() {
     run(|env| async move {
         let client = env.open("n3").await;
 
@@ -79,11 +82,12 @@ fn test_maelstrom_replication_rpc_provider_handle_stream_error_fails_stream() {
         assert_eq!(status.code(), Code::Unavailable);
         assert_eq!(status.message(), "replicate stream reset by peer");
         assert_eq!(client.recv().await.unwrap_err().code(), Code::Cancelled);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replication_rpc_provider_truncate_forwards_to_follower() {
+#[compio::test]
+async fn test_maelstrom_replication_rpc_provider_truncate_forwards_to_follower() {
     run(|env| async move {
         let rpc = env.provider.for_core();
         let request = pb::TruncateRequest {
@@ -122,11 +126,12 @@ fn test_maelstrom_replication_rpc_provider_truncate_forwards_to_follower() {
         assert_eq!(response.unwrap().head_entry_id.offset, 9);
         assert!(env.provider.lock_requests().is_empty());
         rpc.close().await;
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replication_rpc_provider_truncate_returns_follower_error() {
+#[compio::test]
+async fn test_maelstrom_replication_rpc_provider_truncate_returns_follower_error() {
     run(|env| async move {
         let rpc = env.provider.for_core();
         let provider = Arc::clone(&env.provider);
@@ -147,11 +152,12 @@ fn test_maelstrom_replication_rpc_provider_truncate_returns_follower_error() {
             (status.code(), status.message()),
             (Code::Unknown, "invalid term")
         );
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replication_rpc_provider_truncate_fails_on_an_unexpected_answer() {
+#[compio::test]
+async fn test_maelstrom_replication_rpc_provider_truncate_fails_on_an_unexpected_answer() {
     run(|env| async move {
         let rpc = env.provider.for_core();
         let provider = Arc::clone(&env.provider);
@@ -169,11 +175,12 @@ fn test_maelstrom_replication_rpc_provider_truncate_fails_on_an_unexpected_answe
         .await;
 
         assert_eq!(response.unwrap_err().code(), Code::Internal);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replication_rpc_provider_send_snapshot_is_not_implemented() {
+#[compio::test]
+async fn test_maelstrom_replication_rpc_provider_send_snapshot_is_not_implemented() {
     run(|env| async move {
         let rpc = env.provider.for_core();
 
@@ -183,11 +190,12 @@ fn test_maelstrom_replication_rpc_provider_send_snapshot_is_not_implemented() {
             .unwrap_err();
 
         assert_eq!(status.code(), Code::Unimplemented);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replication_rpc_provider_rpc_request_fails_on_closed_stdout() {
+#[compio::test]
+async fn test_maelstrom_replication_rpc_provider_rpc_request_fails_on_closed_stdout() {
     run_with(Closed, |env| async move {
         let error = env
             .provider
@@ -197,11 +205,12 @@ fn test_maelstrom_replication_rpc_provider_rpc_request_fails_on_closed_stdout() 
 
         assert!(error.starts_with("failed to write the message"), "{error}");
         assert!(env.provider.lock_requests().is_empty());
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replication_rpc_provider_rpc_request_times_out_without_response() {
+#[compio::test]
+async fn test_maelstrom_replication_rpc_provider_rpc_request_times_out_without_response() {
     run(|env| async move {
         let error = env
             .provider
@@ -215,11 +224,12 @@ fn test_maelstrom_replication_rpc_provider_rpc_request_times_out_without_respons
         assert!(env.provider.lock_requests().is_empty());
         let line: Value = serde_json::from_str(&env.buffer.lines()[0]).unwrap();
         assert_eq!(line["dest"], json!("n3"));
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replicate_client_send_sends_the_appends_in_sequence() {
+#[compio::test]
+async fn test_maelstrom_replicate_client_send_sends_the_appends_in_sequence() {
     run(|env| async move {
         let client = env.open("n3").await;
         let append = |offset| pb::Append {
@@ -249,11 +259,12 @@ fn test_maelstrom_replicate_client_send_sends_the_appends_in_sequence() {
             };
             assert_eq!(sent.entry.offset, seq + 5);
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replicate_client_send_fails_on_closed_stdout() {
+#[compio::test]
+async fn test_maelstrom_replicate_client_send_fails_on_closed_stdout() {
     run_with(Closed, |env| async move {
         let client = env.open("n3").await;
 
@@ -261,7 +272,8 @@ fn test_maelstrom_replicate_client_send_fails_on_closed_stdout() {
 
         assert_eq!(status.code(), Code::Unavailable);
         assert_eq!(client.next_seq.get(), 0);
-    });
+    })
+    .await;
 }
 
 struct Env<W: io::Write> {
@@ -278,28 +290,25 @@ impl<W: io::Write + Send + 'static> Env<W> {
     }
 }
 
-fn run<F: Future<Output = ()>>(test: impl FnOnce(Rc<Env<Buffer>>) -> F) {
+async fn run<F: Future<Output = ()>>(test: impl FnOnce(Rc<Env<Buffer>>) -> F) {
     let buffer = Buffer::default();
-    run_env(buffer.clone(), buffer, test);
+    run_env(buffer.clone(), buffer, test).await;
 }
 
-fn run_with<W: io::Write + Send + 'static, F: Future<Output = ()>>(
+async fn run_with<W: io::Write + Send + 'static, F: Future<Output = ()>>(
     writer: W,
     test: impl FnOnce(Rc<Env<W>>) -> F,
 ) {
-    run_env(writer, Buffer::default(), test);
+    run_env(writer, Buffer::default(), test).await;
 }
 
-fn run_env<W: io::Write + Send + 'static, F: Future<Output = ()>>(
+async fn run_env<W: io::Write + Send + 'static, F: Future<Output = ()>>(
     writer: W,
     buffer: Buffer,
     test: impl FnOnce(Rc<Env<W>>) -> F,
 ) {
-    block_on_compio(async move {
-        let provider = ReplicationRpcProvider::new(Arc::new(Output::new("n2", writer)));
-        test(Rc::new(Env { buffer, provider })).await;
-    })
-    .expect("compio starts");
+    let provider = ReplicationRpcProvider::new(Arc::new(Output::new("n2", writer)));
+    test(Rc::new(Env { buffer, provider })).await;
 }
 
 /// Runs `answer` once `buffer` has a line, beside `call`.

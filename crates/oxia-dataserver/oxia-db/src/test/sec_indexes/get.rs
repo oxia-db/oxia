@@ -32,8 +32,8 @@ use crate::tests::{
 };
 use crate::{Database, DatabaseReader, DbError};
 
-#[test]
-fn test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_split_child() {
+#[compio::test]
+async fn test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_split_child() {
     simulate(async move |stores| {
         let (left, right) = split_keys_with("key-{}", 1);
         let records = [(&left[0], "a"), (&right[0], "b")];
@@ -75,15 +75,16 @@ fn test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_sp
             }
         }
         child.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A get through an index finds the entries of that index only, around the
 /// edges of its entries, next to which the entries of the other indexes sort.
 /// The gets reuse a working space and a response, which a get that finds no
 /// entry leaves without the keys of a record.
-#[test]
-fn test_secondary_indices_get_bounded_to_requested_index() {
+#[compio::test]
+async fn test_secondary_indices_get_bounded_to_requested_index() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         // Three indexes whose entries are next to each other among the keys:
@@ -136,7 +137,8 @@ fn test_secondary_indices_get_bounded_to_requested_index() {
             assert_eq!(got(&response), expected, "{name} {comparison:?} {key}");
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Every record is indexed by its own key, so a get through the index finds
@@ -147,8 +149,8 @@ fn test_secondary_indices_get_bounded_to_requested_index() {
 /// sort between the groups: here, the entries of a second index, and the
 /// shadow key of the ephemeral record. The session is only the key that a
 /// leader writes for it.
-#[test]
-fn test_secondary_indices_get_follows_key_sorting() {
+#[compio::test]
+async fn test_secondary_indices_get_follows_key_sorting() {
     let keys = ["a.c", "a0", "b/x", "a/y/z", "/"];
     let ephemeral = "a0";
     let queries = [
@@ -197,7 +199,8 @@ fn test_secondary_indices_get_follows_key_sorting() {
                 }
             }
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
@@ -205,8 +208,8 @@ fn test_secondary_indices_get_follows_key_sorting() {
 /// when it found the entry: a record moved to another secondary key since
 /// comes as it was. Go writes after the get makes its iterator, with a hook on
 /// the database: the test makes the iterator of the get itself.
-#[test]
-fn test_secondary_index_get_returns_record_as_of_entry() {
+#[compio::test]
+async fn test_secondary_index_get_returns_record_as_of_entry() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let put_at = |secondary_key: &str| {
@@ -239,7 +242,8 @@ fn test_secondary_index_get_returns_record_as_of_entry() {
         // The record has moved since
         assert_eq!(got(&get_index(&db, &request).await.unwrap()), None);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A get through an index skips the entries of the secondary keys that extend
@@ -247,8 +251,8 @@ fn test_secondary_index_get_returns_record_as_of_entry() {
 /// key, in either key sorting: the entries of "a\x01" sort before the one of
 /// "a", and the ones of "a\x01x" after it. Not in the Go test: the record of
 /// "c", where the skip of the entries of "b\x01" lands, and the get of HIGHER.
-#[test]
-fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
+#[compio::test]
+async fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async move |stores| {
             let mut db = stores.open(encoder).await;
@@ -286,7 +290,8 @@ fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
                 assert_eq!(got(&response), expected, "{context}");
             }
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
@@ -296,8 +301,8 @@ fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
 /// test counts the reads of the disk, which are those of the seeks of the get
 /// and of the read of its record. The keys of the records are long, so that a
 /// step through their entries would read more.
-#[test]
-fn test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys() {
+#[compio::test]
+async fn test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Hierarchical).await;
         let long = "x".repeat(10_000);
@@ -347,14 +352,15 @@ fn test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys() {
             drop(it);
             db.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// A get through an index with an unknown comparison fails once it is on an
 /// entry, as Go's does, and finds no record on an index without entries,
 /// which the Go test doesn't check.
-#[test]
-fn test_secondary_index_get_unsupported_comparison_type() {
+#[compio::test]
+async fn test_secondary_index_get_unsupported_comparison_type() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![PutRequest {
@@ -372,15 +378,16 @@ fn test_secondary_index_get_unsupported_comparison_type() {
         let response = get_index(&db, &unknown("missing")).await.unwrap();
         assert_eq!(got(&response), None);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A get through an index fails on an entry whose key of a record doesn't
 /// unescape, as it finds it: LOWER too, as the last entry of a shorter key
 /// that the requested key extends with the separator, which the Go test
 /// doesn't check.
-#[test]
-fn test_secondary_index_get_fails_on_malformed_primary_key() {
+#[compio::test]
+async fn test_secondary_index_get_fails_on_malformed_primary_key() {
     simulate(async move |stores| {
         let kv = new_kv(&stores, 1, Encoder::Natural).await;
         let entry: &[u8] = b"__oxia/idx/idx/s\x01%zz";
@@ -398,15 +405,16 @@ fn test_secondary_index_get_fails_on_malformed_primary_key() {
             assert!(invalid, "{comparison:?}: {err}");
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A get through an index that finds an entry whose record is gone finds no
 /// record, with the keys of the entry, as Go's does: the ends of the sessions
 /// leave such entries without FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP. Not
 /// in the Go tests.
-#[test]
-fn test_secondary_index_get_returns_keys_of_entry_without_record() {
+#[compio::test]
+async fn test_secondary_index_get_returns_keys_of_entry_without_record() {
     simulate(async move |stores| {
         let kv = new_kv(&stores, 1, Encoder::Natural).await;
         put_records(&kv, &[(b"__oxia/idx/idx/s\x01%2Fgone", b"")]).await;
@@ -423,7 +431,8 @@ fn test_secondary_index_get_returns_keys_of_entry_without_record() {
         };
         assert_eq!(response, expected);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Once its working space and its response have grown, a get through an index
@@ -434,9 +443,9 @@ fn test_secondary_index_get_returns_keys_of_entry_without_record() {
 /// over the entry of a longer one, and the seek of CEILING back to the
 /// entries of the keys that extend the requested one with NUL, and its step
 /// over the entry of a shorter key. Not in the Go tests.
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn test_secondary_index_get_allocations() {
+async fn test_secondary_index_get_allocations() {
     /// A move of a prefix iterator.
     enum Move {
         SeekGe(&'static [u8]),
@@ -557,5 +566,6 @@ fn test_secondary_index_get_allocations() {
             assert_eq!(allocated, moved, "{context}");
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }

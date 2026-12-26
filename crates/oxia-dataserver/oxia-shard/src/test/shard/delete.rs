@@ -26,8 +26,8 @@ use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, follow_with_entry, le
 use crate::error::ShardError;
 use crate::{Role, Shard};
 
-#[test]
-fn test_shards_director_delete_shard_leader() {
+#[compio::test]
+async fn test_shards_director_delete_shard_leader() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
         sd.write_and_wait(puts(vec![put("k1", "hello")]))
@@ -42,13 +42,14 @@ fn test_shards_director_delete_shard_leader() {
         let sd = env.shard(1);
         assert_eq!(sd.open(NAMESPACE, None).await.unwrap(), -1);
         sd.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A member whose files are going is none any more, even while a reader holds them up: a
 /// coordinator that adds it again would take its status for the one of the new member.
-#[test]
-fn test_shards_director_the_status_of_a_shard_while_it_is_deleted() {
+#[compio::test]
+async fn test_shards_director_the_status_of_a_shard_while_it_is_deleted() {
     for leads in [true, false] {
         simulate(async move |env| {
             let sd = if leads {
@@ -75,12 +76,13 @@ fn test_shards_director_the_status_of_a_shard_while_it_is_deleted() {
             assert!(matches!(err, ShardError::NotMember), "{err}");
             drop(reading);
             deleting.await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_shards_director_delete_shard_leader_error() {
+#[compio::test]
+async fn test_shards_director_delete_shard_leader_error() {
     simulate(async |env| {
         let sd = lead(&env, 1, 2, None).await;
         let err = sd.delete(NAMESPACE, 1).await.unwrap_err();
@@ -92,13 +94,14 @@ fn test_shards_director_delete_shard_leader_error() {
             .await
             .unwrap();
         sd.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A shard that no call opened opens to be deleted, and refuses an older term. A
 /// delete after the shard left the table, on a new handle, deletes again.
-#[test]
-fn test_shards_director_delete_shard_that_no_call_opened() {
+#[compio::test]
+async fn test_shards_director_delete_shard_that_no_call_opened() {
     simulate(async |env| {
         let sd = lead(&env, 1, 2, None).await;
         sd.close().await.unwrap();
@@ -111,13 +114,14 @@ fn test_shards_director_delete_shard_that_no_call_opened() {
         sd.delete(NAMESPACE, 2).await.unwrap();
         let sd = env.shard(1);
         sd.delete(NAMESPACE, 2).await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A second deletion, which waited for the first, is refused, and leaves
 /// alone the files of the shard, opened again in between.
-#[test]
-fn test_shards_director_delete_shard_twice_at_once() {
+#[compio::test]
+async fn test_shards_director_delete_shard_twice_at_once() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
         let mut first = pin!(sd.delete(NAMESPACE, 1));
@@ -145,11 +149,12 @@ fn test_shards_director_delete_shard_twice_at_once() {
         let response = reopened.new_term(NAMESPACE, 2, None).await.unwrap();
         assert_eq!(response.head_entry_id.offset, 0);
         reopened.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_shards_director_delete_shard_follower_error() {
+#[compio::test]
+async fn test_shards_director_delete_shard_follower_error() {
     simulate(async |env| {
         let sd = env.shard(1);
         sd.new_term(NAMESPACE, 2, None).await.unwrap();
@@ -163,13 +168,14 @@ fn test_shards_director_delete_shard_follower_error() {
         sd.delete(NAMESPACE, 2).await.unwrap();
         let err = sd.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-    });
+    })
+    .await;
 }
 
 /// A shard that the node doesn't host is opened from its storage, to delete
 /// it.
-#[test]
-fn test_shards_director_delete_shard_not_hosted() {
+#[compio::test]
+async fn test_shards_director_delete_shard_not_hosted() {
     simulate(async |env| {
         // A previous instance of the node wrote an entry in the shard
         let sd = lead(&env, 1, 1, None).await;
@@ -186,16 +192,18 @@ fn test_shards_director_delete_shard_not_hosted() {
         let response = sd.new_term(NAMESPACE, 2, None).await.unwrap();
         assert_eq!(response.head_entry_id.offset, INVALID_OFFSET);
         sd.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_shards_director_delete_shard_not_hosted_invalid_namespace() {
+#[compio::test]
+async fn test_shards_director_delete_shard_not_hosted_invalid_namespace() {
     simulate(async |env| {
         let sd = env.shard(1);
         sd.delete(INVALID_NAMESPACE, 1).await.unwrap_err();
         let err = sd.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::NotMember), "{err}");
         sd.close().await.unwrap();
-    });
+    })
+    .await;
 }

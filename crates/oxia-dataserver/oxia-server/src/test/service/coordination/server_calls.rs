@@ -50,8 +50,8 @@ fn not_decoded() -> Status {
 }
 
 /// The first handshake binds the server, and the instance stays.
-#[test]
-fn test_handshake() {
+#[compio::test]
+async fn test_handshake() {
     run(|server| async move {
         let ctl = server.start_ctl(None).await;
         assert_eq!(server.shake("cluster-a").await.unwrap(), shaken(BOUND));
@@ -71,13 +71,14 @@ fn test_handshake() {
         server.stop().await;
         ctl.shutdown();
         ctl.await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// An id that isn't UTF-8 is refused too, which Go takes. None of these binds
 /// the server.
-#[test]
-fn test_handshake_refuses_an_invalid_id() {
+#[compio::test]
+async fn test_handshake_refuses_an_invalid_id() {
     run(|server| async move {
         let _ctl = server.start_ctl(None).await;
         for (message, error) in [
@@ -104,13 +105,14 @@ fn test_handshake_refuses_an_invalid_id() {
         );
         assert_eq!(server.shake("cluster-a").await.unwrap(), shaken(BOUND));
         server.stop().await;
-    });
+    })
+    .await;
 }
 
 /// The write of the `MANIFEST` fails: the server isn't bound, and the next
 /// handshake binds it.
-#[test]
-fn test_handshake_fails_to_write_the_manifest() {
+#[compio::test]
+async fn test_handshake_fails_to_write_the_manifest() {
     run(|server| async move {
         let _ctl = server.start_ctl(Some(1)).await;
         let status = server.shake("cluster-a").await.unwrap_err();
@@ -123,12 +125,13 @@ fn test_handshake_fails_to_write_the_manifest() {
         assert!(logs[1].starts_with(&logged), "{logs:?}");
         assert_eq!(server.shake("cluster-b").await.unwrap(), shaken(BOUND));
         server.stop().await;
-    });
+    })
+    .await;
 }
 
 /// The bytes are those of Go's server.
-#[test]
-fn test_get_info() {
+#[compio::test]
+async fn test_get_info() {
     run(|server| async move {
         let response = server.call("GetInfo", &b""[..]).await;
         assert_eq!(response.unwrap(), [&b"\x0a\x0d"[..], &FEATURES].concat());
@@ -138,12 +141,13 @@ fn test_get_info() {
             ["INFO Received GetInfo request peer=127.0.0.1"]
         );
         server.stop().await;
-    });
+    })
+    .await;
 }
 
 /// The slot applies each version, until the coordinator ends its stream.
-#[test]
-fn test_push_shard_assignments() {
+#[compio::test]
+async fn test_push_shard_assignments() {
     run(|mut server| async move {
         let _ctl = server.start_ctl(None).await;
         let push = server.push();
@@ -159,14 +163,15 @@ fn test_push_shard_assignments() {
             ["INFO Received shard assignment request from coordinator peer=127.0.0.1"]
         );
         server.stop().await;
-    });
+    })
+    .await;
 }
 
 /// A message that doesn't decode ends the call: the messages before it are
 /// applied, and those after it are not. A coordinator that goes away ends its
 /// call too, and doesn't hold back the next one.
-#[test]
-fn test_push_shard_assignments_error() {
+#[compio::test]
+async fn test_push_shard_assignments_error() {
     run(|mut server| async move {
         let _ctl = server.start_ctl(None).await;
         let push = server.push();
@@ -190,13 +195,14 @@ fn test_push_shard_assignments_error() {
         assert!(server.wait_for_leader("server4").await.is_empty());
         assert_eq!(next.finish().await.unwrap(), "");
         server.stop().await;
-    });
+    })
+    .await;
 }
 
 /// The coordinator keeps its stream open: the close of the server ends it, with
 /// `OK`, as it waits for a message.
-#[test]
-fn test_push_shard_assignments_ends_when_the_server_closes() {
+#[compio::test]
+async fn test_push_shard_assignments_ends_when_the_server_closes() {
     run(|mut server| async move {
         let _ctl = server.start_ctl(None).await;
         let push = server.push();
@@ -205,12 +211,13 @@ fn test_push_shard_assignments_ends_when_the_server_closes() {
         server.data.shutdown();
         assert_eq!(push.answer().await.unwrap(), "");
         server.stop().await;
-    });
+    })
+    .await;
 }
 
 /// The close ends it too as it waits for the ctl slot, which here never starts.
-#[test]
-fn test_push_shard_assignments_ends_as_it_waits_for_the_ctl_slot() {
+#[compio::test]
+async fn test_push_shard_assignments_ends_as_it_waits_for_the_ctl_slot() {
     run(|server| async move {
         let push = server.push();
         push.send_leader("server1");
@@ -221,13 +228,14 @@ fn test_push_shard_assignments_ends_as_it_waits_for_the_ctl_slot() {
         server.data.shutdown();
         assert_eq!(push.answer().await.unwrap(), "");
         server.stop().await;
-    });
+    })
+    .await;
 }
 
 /// Without a ctl slot, which stops with the server, the calls that it serves
 /// end with `ErrResourceUnavailable`.
-#[test]
-fn test_calls_once_the_ctl_slot_has_stopped() {
+#[compio::test]
+async fn test_calls_once_the_ctl_slot_has_stopped() {
     run(|server| async move {
         let ctl = server.start_ctl(None).await;
         ctl.shutdown();
@@ -238,5 +246,6 @@ fn test_calls_once_the_ctl_slot_has_stopped() {
         push.send_leader("server1");
         assert_refused(push.answer().await, &unavailable);
         server.stop().await;
-    });
+    })
+    .await;
 }

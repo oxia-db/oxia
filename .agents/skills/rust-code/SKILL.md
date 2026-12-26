@@ -24,8 +24,9 @@ Read the clock with std (`Instant::now()`, `SystemTime::now()`) and wait with `o
 the simulation replaces both. Start a task with `oxia_rt::spawn`, which is compio's: it
 runs on the thread that calls it, and no function takes a runtime. A panic ends the process of a binary, whose `main`
 starts with `oxia_panic::exit_on_panic()`; a library never sets a hook. A binary has an async main (`#[compio::main]`),
-and a library never starts a runtime but for the slots: `block_on_compio` is for the tests (`test-util`), and ends one
-on the panic of any of its tasks.
+and a library never starts a runtime but for the slots. A test that needs one is `#[compio::test] async fn`, and its
+helpers are async: only a run that isn't the test's own, such as that of a thread, starts a `compio::runtime::Runtime`.
+The panic of a task goes to its handle only, so a test awaits the handle of a task whose panic is to fail it.
 
 ## Crates
 

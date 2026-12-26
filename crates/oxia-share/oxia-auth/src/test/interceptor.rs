@@ -19,144 +19,125 @@ use std::sync::{Arc, Mutex};
 
 use grpc_compio::Code;
 use http::{HeaderMap, HeaderValue};
-use oxia_rt::block_on_compio;
 
 use super::*;
 use crate::Authenticated;
 
-#[test]
-fn test_grpc_authentication_delegator_debug() {
-    block_on_compio(async move {
-        let delegator = GrpcAuthenticationDelegator::new(Rc::new(RecordingProvider::default()));
-        assert_eq!(
-            format!("{delegator:?}"),
-            "GrpcAuthenticationDelegator { .. }"
-        );
-    })
-    .expect("compio starts");
+#[compio::test]
+async fn test_grpc_authentication_delegator_debug() {
+    let delegator = GrpcAuthenticationDelegator::new(Rc::new(RecordingProvider::default()));
+    assert_eq!(
+        format!("{delegator:?}"),
+        "GrpcAuthenticationDelegator { .. }"
+    );
 }
 
-#[test]
-fn test_grpc_authentication_delegator_call_rejects_a_call_without_peer() {
-    block_on_compio(async move {
-        let provider = Rc::new(RecordingProvider::default());
-        let delegator = GrpcAuthenticationDelegator::new(provider.clone());
-        let mut request = Request::new(());
-        *request.metadata_mut() = bearer("token");
+#[compio::test]
+async fn test_grpc_authentication_delegator_call_rejects_a_call_without_peer() {
+    let provider = Rc::new(RecordingProvider::default());
+    let delegator = GrpcAuthenticationDelegator::new(provider.clone());
+    let mut request = Request::new(());
+    *request.metadata_mut() = bearer("token");
 
-        let status = delegator.call(request).await.unwrap_err();
+    let status = delegator.call(request).await.unwrap_err();
 
-        assert_eq!(status.code(), Code::Unauthenticated);
-        assert_eq!(status.message(), "unauthenticated: metadata fetch failed");
-        assert_eq!(*provider.token.borrow(), "");
-    })
-    .expect("compio starts");
+    assert_eq!(status.code(), Code::Unauthenticated);
+    assert_eq!(status.message(), "unauthenticated: metadata fetch failed");
+    assert_eq!(*provider.token.borrow(), "");
 }
 
-#[test]
-fn test_validate_token_with_context() {
-    block_on_compio(async move {
-        let provider = RecordingProvider::default();
-        let mut metadata = bearer_headers("token");
-        metadata.insert("host", HeaderValue::from_static("localhost:6648"));
-        let metadata = MetadataMap::from_headers(metadata);
-        let validated = validate_token_with_context(&metadata, Some(peer()), &provider);
-        assert_eq!(validated.await.unwrap(), "user", "token");
-        assert_eq!(*provider.token.borrow(), "token", "token");
+#[compio::test]
+async fn test_validate_token_with_context() {
+    let provider = RecordingProvider::default();
+    let mut metadata = bearer_headers("token");
+    metadata.insert("host", HeaderValue::from_static("localhost:6648"));
+    let metadata = MetadataMap::from_headers(metadata);
+    let validated = validate_token_with_context(&metadata, Some(peer()), &provider);
+    assert_eq!(validated.await.unwrap(), "user", "token");
+    assert_eq!(*provider.token.borrow(), "token", "token");
 
-        let mut metadata = HeaderMap::new();
-        metadata.insert("host", HeaderValue::from_static("localhost:6648"));
-        let metadata = MetadataMap::from_headers(metadata);
-        let validated = validate_token_with_context(&metadata, Some(peer()), &provider);
-        let error = validated.await.unwrap_err();
-        assert!(
-            matches!(error, AuthError::Unauthenticated(_)),
-            "missing header: {error}"
-        );
+    let mut metadata = HeaderMap::new();
+    metadata.insert("host", HeaderValue::from_static("localhost:6648"));
+    let metadata = MetadataMap::from_headers(metadata);
+    let validated = validate_token_with_context(&metadata, Some(peer()), &provider);
+    let error = validated.await.unwrap_err();
+    assert!(
+        matches!(error, AuthError::Unauthenticated(_)),
+        "missing header: {error}"
+    );
 
-        let metadata = MetadataMap::new();
-        let validated = validate_token_with_context(&metadata, Some(peer()), &provider);
-        let error = validated.await.unwrap_err();
-        assert!(
-            matches!(error, AuthError::Unauthenticated(_)),
-            "no metadata: {error}"
-        );
-    })
-    .expect("compio starts");
+    let metadata = MetadataMap::new();
+    let validated = validate_token_with_context(&metadata, Some(peer()), &provider);
+    let error = validated.await.unwrap_err();
+    assert!(
+        matches!(error, AuthError::Unauthenticated(_)),
+        "no metadata: {error}"
+    );
 }
 
-#[test]
-fn test_validate_token_with_context_rejects_missing_peer() {
-    block_on_compio(async move {
-        let provider = RecordingProvider::default();
+#[compio::test]
+async fn test_validate_token_with_context_rejects_missing_peer() {
+    let provider = RecordingProvider::default();
 
-        let metadata = bearer("token");
-        let validated = validate_token_with_context(&metadata, None, &provider);
-        let error = validated.await.unwrap_err();
+    let metadata = bearer("token");
+    let validated = validate_token_with_context(&metadata, None, &provider);
+    let error = validated.await.unwrap_err();
 
-        assert!(matches!(error, AuthError::Unauthenticated(_)), "{error}");
-        assert_eq!(*provider.token.borrow(), "");
-    })
-    .expect("compio starts");
+    assert!(matches!(error, AuthError::Unauthenticated(_)), "{error}");
+    assert_eq!(*provider.token.borrow(), "");
 }
 
 /// A token sent without the prefix is taken whole, as Go's `TrimPrefix` does.
-#[test]
-fn test_validate_token_with_context_takes_a_token_without_prefix() {
-    block_on_compio(async move {
-        let provider = RecordingProvider::default();
-        let mut metadata = HeaderMap::new();
-        metadata.insert(
-            METADATA_AUTHORIZATION_KEY,
-            HeaderValue::from_static("token"),
-        );
-        let metadata = MetadataMap::from_headers(metadata);
+#[compio::test]
+async fn test_validate_token_with_context_takes_a_token_without_prefix() {
+    let provider = RecordingProvider::default();
+    let mut metadata = HeaderMap::new();
+    metadata.insert(
+        METADATA_AUTHORIZATION_KEY,
+        HeaderValue::from_static("token"),
+    );
+    let metadata = MetadataMap::from_headers(metadata);
 
-        let validated = validate_token_with_context(&metadata, Some(peer()), &provider);
-        validated.await.unwrap();
+    let validated = validate_token_with_context(&metadata, Some(peer()), &provider);
+    validated.await.unwrap();
 
-        assert_eq!(*provider.token.borrow(), "token");
-    })
-    .expect("compio starts");
+    assert_eq!(*provider.token.borrow(), "token");
 }
 
-#[test]
-fn test_validate_token_with_context_logs_the_peer_of_a_refused_call() {
+#[compio::test]
+async fn test_validate_token_with_context_logs_the_peer_of_a_refused_call() {
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    block_on_compio(async move {
-        // The subscriber of the thread that runs the body: a simulation runs
-        // it on a thread of its own
-        let logs = Logs::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .with_writer({
-                let logs = logs.clone();
-                move || logs.clone()
-            })
-            .finish();
-        let _logging = tracing::subscriber::set_default(subscriber);
-        let token = bearer("secret-token-12345678");
-        let validated = validate_token_with_context(&token, Some(peer()), &RefusingProvider);
-        let error = validated.await.unwrap_err();
+    // The subscriber of the thread that runs the body: a simulation runs
+    // it on a thread of its own
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+    let token = bearer("secret-token-12345678");
+    let validated = validate_token_with_context(&token, Some(peer()), &RefusingProvider);
+    let error = validated.await.unwrap_err();
 
-        assert!(matches!(error, AuthError::Unauthenticated(_)), "{error}");
-        assert_eq!(error.to_string(), "refused: unauthenticated");
-        let no_token = MetadataMap::new();
-        let validated = validate_token_with_context(&no_token, Some(peer()), &RefusingProvider);
-        let error = validated.await.unwrap_err();
-        assert_eq!(error.to_string(), "unauthenticated: empty token");
-        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-        assert!(
-            logs.contains("Receive empty token from the client"),
-            "{logs}"
-        );
-        assert!(logs.contains("Failed to authenticate token"), "{logs}");
-        assert!(logs.contains("127.0.0.1:1234"), "the peer: {logs}");
-        assert!(logs.contains("[REDACTED]12345678"), "{logs}");
-        assert!(!logs.contains("secret-token"), "{logs}");
-    })
-    .expect("compio starts");
+    assert!(matches!(error, AuthError::Unauthenticated(_)), "{error}");
+    assert_eq!(error.to_string(), "refused: unauthenticated");
+    let no_token = MetadataMap::new();
+    let validated = validate_token_with_context(&no_token, Some(peer()), &RefusingProvider);
+    let error = validated.await.unwrap_err();
+    assert_eq!(error.to_string(), "unauthenticated: empty token");
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        logs.contains("Receive empty token from the client"),
+        "{logs}"
+    );
+    assert!(logs.contains("Failed to authenticate token"), "{logs}");
+    assert!(logs.contains("127.0.0.1:1234"), "the peer: {logs}");
+    assert!(logs.contains("[REDACTED]12345678"), "{logs}");
+    assert!(!logs.contains("secret-token"), "{logs}");
 }
 
 #[test]

@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use super::*;
-use oxia_rt::block_on_compio;
 use std::sync::Arc;
 
 use crate::maelstrom::grpc_provider::GrpcProvider;
@@ -31,8 +30,8 @@ use oxia_server::config::Config;
 use oxia_server::{CancellationToken, DataServer, Lifecycle};
 use roble::FileFs;
 
-#[test]
-fn test_maelstrom_grpc_provider_handle_stream_error_closes_stream() {
+#[compio::test]
+async fn test_maelstrom_grpc_provider_handle_stream_error_closes_stream() {
     run(|env| async move {
         env.provider
             .handle_oxia_stream_request(&append_message("n3", 5, 0), entry_append(0));
@@ -47,11 +46,12 @@ fn test_maelstrom_grpc_provider_handle_stream_error_closes_stream() {
         env.provider
             .handle_oxia_stream_request(&append_message("n3", 5, 1), entry_append(1));
         require_stream_error(&env.output.lines()[2], "n3", 5);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replicate_server_stream_send_acks_to_leader() {
+#[compio::test]
+async fn test_maelstrom_replicate_server_stream_send_acks_to_leader() {
     run(|env| async move {
         env.provider
             .handle_oxia_stream_request(&append_message("n3", 5, 0), entry_append(10));
@@ -73,11 +73,12 @@ fn test_maelstrom_replicate_server_stream_send_acks_to_leader() {
                 ..Ack::default()
             }))
         );
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replicate_server_stream_context_carries_shard() {
+#[compio::test]
+async fn test_maelstrom_replicate_server_stream_context_carries_shard() {
     run(|env| async move {
         env.provider
             .handle_oxia_stream_request(&append_message("n3", 5, 0), entry_append(0));
@@ -90,11 +91,12 @@ fn test_maelstrom_replicate_server_stream_context_carries_shard() {
         assert_eq!(metadata.get("namespace").unwrap(), "default");
         assert_eq!(metadata.get("term").unwrap(), "1");
         assert_eq!(metadata.get("instance-id").unwrap(), "maelstrom");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replicate_server_stream_closes_when_the_server_ends_it() {
+#[compio::test]
+async fn test_maelstrom_replicate_server_stream_closes_when_the_server_ends_it() {
     run(|env| async move {
         env.fake.fail.set(true);
 
@@ -103,11 +105,12 @@ fn test_maelstrom_replicate_server_stream_closes_when_the_server_ends_it() {
 
         wait_for(|| env.output.lines().len() == 1).await;
         require_stream_error(&env.output.lines()[0], "n3", 5);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replicate_server_stream_closes_when_the_server_ends_it_without_error() {
+#[compio::test]
+async fn test_maelstrom_replicate_server_stream_closes_when_the_server_ends_it_without_error() {
     run(|env| async move {
         env.fake.end_replicate.set(true);
 
@@ -116,11 +119,12 @@ fn test_maelstrom_replicate_server_stream_closes_when_the_server_ends_it_without
 
         wait_for(|| env.output.lines().len() == 1).await;
         require_stream_error(&env.output.lines()[0], "n3", 5);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replicate_server_stream_closes_when_the_server_is_unreachable() {
+#[compio::test]
+async fn test_maelstrom_replicate_server_stream_closes_when_the_server_is_unreachable() {
     run(|env| async move {
         let provider = GrpcProvider::new(Arc::clone(&env.output_arc), "%zz", "%zz", "maelstrom");
 
@@ -128,35 +132,36 @@ fn test_maelstrom_replicate_server_stream_closes_when_the_server_is_unreachable(
 
         wait_for(|| env.output.lines().len() == 1).await;
         require_stream_error(&env.output.lines()[0], "n3", 5);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replicate_server_stream_closes_when_acks_cant_be_sent() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_maelstrom_replicate_server_stream_closes_when_acks_cant_be_sent() {
+    let logs = capture_logs(async {
         run_with(Closed, |env| async move {
             env.provider
                 .handle_oxia_stream_request(&append_message("n3", 5, 0), entry_append(0));
             wait_for(|| env.provider.replicate_streams.borrow().is_empty()).await;
-        });
-    });
+        })
+        .await;
+    })
+    .await;
 
     assert!(logs.contains("failed to call replicate"), "{logs}");
 }
 
-#[test]
-fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
+#[compio::test]
+async fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
     let dir = std::env::temp_dir().join(format!(
         "oxia-maelstrom-stale-leader-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
     let db = dir.join("db");
-    block_on_compio(async {
-        let manifest = Manifest::open(FileFs, &db).await.unwrap();
-        manifest.set_instance_id("maelstrom").await.unwrap();
-    })
-    .expect("compio starts");
+    let manifest = Manifest::open(FileFs, &db).await.unwrap();
+    manifest.set_instance_id("maelstrom").await.unwrap();
+    drop(manifest);
     let mut config = Config::default();
     config.server.cores = 1;
     config.server.public.bind_address = "127.0.0.1:0".to_owned();
@@ -164,71 +169,68 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
     config.storage.database.dir = db;
     config.storage.wal.dir = dir.join("wal");
     config.observability.metric.enabled = Some(false);
-    block_on_compio(async move {
-        let server = DataServer::new(CancellationToken::new(), config);
-        let server = server.bootstrap().await.unwrap();
-        let (internal, public) = (
-            server.internal_port().unwrap(),
-            server.public_port().unwrap(),
-        );
-        let buffer = Buffer::default();
-        let output = Arc::new(Output::new("n2", buffer.clone()));
-        let internal = format!("127.0.0.1:{internal}");
-        let public = format!("127.0.0.1:{public}");
-        let provider = GrpcProvider::new(output, &internal, &public, "maelstrom");
-        let new_term = NewTermRequest {
-            namespace: "default".to_owned(),
-            term: 1,
-            ..NewTermRequest::default()
-        };
-        provider
-            .handle_oxia_request(
-                &oxia_request("n1", "term-req", 1),
-                Some(OxiaProto::NewTermRequest(new_term)),
-            )
-            .await;
-        let become_leader = BecomeLeaderRequest {
-            namespace: "default".to_owned(),
-            term: 1,
-            replication_factor: 1,
-            ..BecomeLeaderRequest::default()
-        };
-        provider
-            .handle_oxia_request(
-                &oxia_request("n1", "leader-req", 2),
-                Some(OxiaProto::BecomeLeaderRequest(become_leader)),
-            )
-            .await;
-
-        let mut stale = entry_append(0);
-        stale.term = 0;
-        provider.handle_oxia_stream_request(&append_message("n3", 5, 0), stale);
-        wait_for(|| {
-            buffer
-                .lines()
-                .iter()
-                .any(|line| line.contains("stream-error"))
-        })
+    let server = DataServer::new(CancellationToken::new(), config);
+    let server = server.bootstrap().await.unwrap();
+    let (internal, public) = (
+        server.internal_port().unwrap(),
+        server.public_port().unwrap(),
+    );
+    let buffer = Buffer::default();
+    let output = Arc::new(Output::new("n2", buffer.clone()));
+    let internal = format!("127.0.0.1:{internal}");
+    let public = format!("127.0.0.1:{public}");
+    let provider = GrpcProvider::new(output, &internal, &public, "maelstrom");
+    let new_term = NewTermRequest {
+        namespace: "default".to_owned(),
+        term: 1,
+        ..NewTermRequest::default()
+    };
+    provider
+        .handle_oxia_request(
+            &oxia_request("n1", "term-req", 1),
+            Some(OxiaProto::NewTermRequest(new_term)),
+        )
+        .await;
+    let become_leader = BecomeLeaderRequest {
+        namespace: "default".to_owned(),
+        term: 1,
+        replication_factor: 1,
+        ..BecomeLeaderRequest::default()
+    };
+    provider
+        .handle_oxia_request(
+            &oxia_request("n1", "leader-req", 2),
+            Some(OxiaProto::BecomeLeaderRequest(become_leader)),
+        )
         .await;
 
-        provider
-            .handle_oxia_request(
-                &oxia_request("n1", "get-status", 3),
-                Some(OxiaProto::GetStatusRequest(GetStatusRequest::default())),
-            )
-            .await;
-        let (_, _, proto) = parse_request(&buffer.lines().pop().unwrap()).unwrap();
-        let Some(OxiaProto::GetStatusResponse(status)) = proto else {
-            panic!("{proto:?}")
-        };
-        assert_eq!(
-            (status.term, status.status),
-            (1, ServingStatus::LEADER.into())
-        );
-        provider.pool.close();
-        server.close().await.unwrap();
+    let mut stale = entry_append(0);
+    stale.term = 0;
+    provider.handle_oxia_stream_request(&append_message("n3", 5, 0), stale);
+    wait_for(|| {
+        buffer
+            .lines()
+            .iter()
+            .any(|line| line.contains("stream-error"))
     })
-    .expect("compio starts");
+    .await;
+
+    provider
+        .handle_oxia_request(
+            &oxia_request("n1", "get-status", 3),
+            Some(OxiaProto::GetStatusRequest(GetStatusRequest::default())),
+        )
+        .await;
+    let (_, _, proto) = parse_request(&buffer.lines().pop().unwrap()).unwrap();
+    let Some(OxiaProto::GetStatusResponse(status)) = proto else {
+        panic!("{proto:?}")
+    };
+    assert_eq!(
+        (status.term, status.status),
+        (1, ServingStatus::LEADER.into())
+    );
+    provider.pool.close();
+    server.close().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 #[test]
@@ -243,8 +245,8 @@ fn test_maelstrom_replicate_server_stream_send_fails_once_closed() {
     );
 }
 
-#[test]
-fn test_maelstrom_replicate_server_stream_recv_discards_entries_after_close() {
+#[compio::test]
+async fn test_maelstrom_replicate_server_stream_recv_discards_entries_after_close() {
     run(|_| async move {
         let (stream, mut requests) = ReplicateServerStream::new("n3", 5, 1);
         stream.deliver(0, entry_append(0));
@@ -253,11 +255,12 @@ fn test_maelstrom_replicate_server_stream_recv_discards_entries_after_close() {
 
         assert_eq!(requests.try_recv().unwrap(), entry_append(0));
         assert!(requests.try_recv().is_err());
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replicate_server_stream_deliver_skips_duplicates() {
+#[compio::test]
+async fn test_maelstrom_replicate_server_stream_deliver_skips_duplicates() {
     run(|_| async move {
         let (stream, mut requests) = ReplicateServerStream::new("n3", 5, 1);
         stream.deliver(0, entry_append(0));
@@ -267,12 +270,13 @@ fn test_maelstrom_replicate_server_stream_deliver_skips_duplicates() {
         assert_eq!(requests.try_recv().unwrap(), entry_append(0));
         assert_eq!(requests.try_recv().unwrap(), entry_append(1));
         assert!(requests.try_recv().is_err());
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replicate_server_stream_deliver_closes_stream_on_overflow() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_maelstrom_replicate_server_stream_deliver_closes_stream_on_overflow() {
+    let logs = capture_logs(async {
         run(|_| async move {
             let (stream, _requests) = ReplicateServerStream::new("n3", 5, 1);
             for seq in 0..=i64::try_from(REPLICATE_STREAM_CAPACITY).unwrap() {
@@ -280,8 +284,10 @@ fn test_maelstrom_replicate_server_stream_deliver_closes_stream_on_overflow() {
             }
 
             assert!(stream.is_closed());
-        });
-    });
+        })
+        .await;
+    })
+    .await;
 
     assert!(
         logs.contains("Replicate stream buffer overflow, closing stream"),
@@ -289,8 +295,8 @@ fn test_maelstrom_replicate_server_stream_deliver_closes_stream_on_overflow() {
     );
 }
 
-#[test]
-fn test_maelstrom_replicate_server_stream_on_gap_timeout_ignores_closed_stream() {
+#[compio::test]
+async fn test_maelstrom_replicate_server_stream_on_gap_timeout_ignores_closed_stream() {
     run(|_| async move {
         let (stream, _requests) = ReplicateServerStream::new("n3", 5, 1);
         stream.deliver(1, entry_append(1));
@@ -300,11 +306,12 @@ fn test_maelstrom_replicate_server_stream_on_gap_timeout_ignores_closed_stream()
 
         assert!(stream.is_closed());
         assert_eq!(stream.early.borrow().len(), 1);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_replicate_server_stream_on_gap_timeout_ignores_a_filled_gap() {
+#[compio::test]
+async fn test_maelstrom_replicate_server_stream_on_gap_timeout_ignores_a_filled_gap() {
     run(|_| async move {
         let (stream, _requests) = ReplicateServerStream::new("n3", 5, 1);
         stream.deliver(2, entry_append(2));
@@ -313,11 +320,12 @@ fn test_maelstrom_replicate_server_stream_on_gap_timeout_ignores_a_filled_gap() 
         stream.on_gap_timeout(0);
 
         assert!(!stream.is_closed());
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_replicate_stream_delivers_entries_in_send_order() {
+#[compio::test]
+async fn test_replicate_stream_delivers_entries_in_send_order() {
     run(|env| async move {
         for seq in [2, 0, 3, 1, 4] {
             env.provider
@@ -340,12 +348,13 @@ fn test_replicate_stream_delivers_entries_in_send_order() {
                 .iter()
                 .all(|line| !line.contains("stream-error"))
         );
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_replicate_stream_resets_when_appends_are_lost() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_replicate_stream_resets_when_appends_are_lost() {
+    let logs = capture_logs(async {
         run(|env| async move {
             env.provider
                 .handle_oxia_stream_request(&append_message("n3", 5, 0), entry_append(0));
@@ -367,8 +376,10 @@ fn test_replicate_stream_resets_when_appends_are_lost() {
                 .map(|append| append.entry.offset)
                 .collect();
             assert_eq!(offsets, [0]);
-        });
-    });
+        })
+        .await;
+    })
+    .await;
 
     assert!(
         logs.contains("Replicate stream lost appends, resetting it"),

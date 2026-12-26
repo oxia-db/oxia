@@ -16,7 +16,7 @@ use std::pin::pin;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 
-use oxia_rt::block_on_compio;
+use compio::runtime::Runtime;
 
 use super::*;
 
@@ -142,7 +142,7 @@ fn tasks_of_other_threads_watch_a_value() {
     let watching = [(); 3].map(|()| {
         let mut watch = watch.clone();
         thread::spawn(move || {
-            let last = block_on_compio(async move {
+            Runtime::new().unwrap().block_on(async move {
                 let mut last = 0;
                 while last < VERSIONS {
                     let version = watch.next().await;
@@ -150,8 +150,7 @@ fn tasks_of_other_threads_watch_a_value() {
                     last = version;
                 }
                 last
-            });
-            last.expect("compio starts")
+            })
         })
     });
     for version in 1..=VERSIONS {

@@ -34,7 +34,7 @@ use oxia_error::Status;
 use oxia_proto::replication::HandshakeRequest;
 use oxia_proto::services::BytesCodec;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
-use oxia_rt::{JoinHandle, block_on_compio, spawn};
+use oxia_rt::{JoinHandle, spawn};
 use oxia_shard::tests::TempDir;
 use roble::sim::SimFs;
 use tokio::sync::mpsc;
@@ -45,11 +45,8 @@ use crate::service::tests::fixtures::leading;
 use crate::slot::tests::fixtures::{TestCtl, TestData, new_data_slot};
 
 /// Runs `test` with a server that no handshake has bound yet.
-pub(super) fn run<F: Future<Output = ()>>(test: impl FnOnce(TestServer) -> F) {
-    block_on_compio(async move {
-        test(TestServer::start().await).await;
-    })
-    .unwrap();
+pub(super) async fn run<F: Future<Output = ()>>(test: impl FnOnce(TestServer) -> F) {
+    test(TestServer::start().await).await;
 }
 
 /// A server of one data slot. Its ctl slot starts with

@@ -22,7 +22,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use compio::BufResult;
 use compio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use compio::net::{TcpListener, TcpStream};
-use oxia_rt::{JoinHandle, block_on_compio, spawn};
+use oxia_rt::{JoinHandle, spawn};
 use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaEncoding, RsaKeyPair};
 use serde_json::{Value, json};
@@ -54,8 +54,8 @@ fn test_auth_options_is_enabled() {
     }
 }
 
-#[test]
-fn test_new_authentication_provider_rejects_unsupported_provider() {
+#[compio::test]
+async fn test_new_authentication_provider_rejects_unsupported_provider() {
     run(async move {
         for provider in ["ldap", ""] {
             let options = AuthOptions {
@@ -75,11 +75,12 @@ fn test_new_authentication_provider_rejects_unsupported_provider() {
                 "not implemented: authentication provider"
             );
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_new_authentication_provider_makes_the_oidc_provider() {
+#[compio::test]
+async fn test_new_authentication_provider_makes_the_oidc_provider() {
     run(async move {
         let dir = TempDir::new("auth-provider-oidc");
         let key = SigningKey::new(RSA_1);
@@ -110,7 +111,8 @@ fn test_new_authentication_provider_makes_the_oidc_provider() {
             matches!(error, ProviderError::Oidc(OidcError::InvalidArgument(_))),
             "{error}"
         );
-    });
+    })
+    .await;
 }
 
 /// The keys of the tests, which Go's tests generate: ring makes no RSA key.
@@ -282,18 +284,15 @@ async fn answer(
     let _ = io.read(Vec::with_capacity(1)).await;
 }
 
-/// Runs `test` once on compio, until the connections to its servers are shut
+/// Runs `test`, until the connections to its servers are shut
 /// down on both sides. The end of compio's runtime doesn't wait for a shutdown
 /// that the kernel has yet to run, which would then shut down the socket that
 /// another test's thread got with the same descriptor.
-pub(crate) fn run(test: impl Future<Output = ()>) {
-    block_on_compio(async move {
-        test.await;
-        for connection in CONNECTIONS.take() {
-            connection.await.unwrap();
-        }
-    })
-    .expect("compio starts");
+pub(crate) async fn run(test: impl Future<Output = ()>) {
+    test.await;
+    for connection in CONNECTIONS.take() {
+        connection.await.unwrap();
+    }
 }
 
 #[test]

@@ -27,7 +27,6 @@ use oxia_async::watch;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_rpc::client::{Client, build_endpoint};
-use oxia_rt::block_on_compio;
 use oxia_shard::tests::NAMESPACE;
 use oxia_shard::tests::TempDir;
 use oxia_shard::{Shard, ShardDirector};
@@ -236,18 +235,15 @@ impl TestServer {
 }
 
 /// Runs `test` on a server.
-pub(crate) fn with_server(start: Start, test: impl AsyncFnOnce(&mut TestServer)) {
-    block_on_compio(async {
-        let mut server = TestServer::start(start).await;
-        test(&mut server).await;
-        server.data.shutdown();
-        server.data.await.unwrap();
-        if let Some(ctl) = server.ctl {
-            ctl.shutdown();
-            ctl.await.unwrap();
-        }
-    })
-    .unwrap();
+pub(crate) async fn with_server(start: Start, test: impl AsyncFnOnce(&mut TestServer)) {
+    let mut server = TestServer::start(start).await;
+    test(&mut server).await;
+    server.data.shutdown();
+    server.data.await.unwrap();
+    if let Some(ctl) = server.ctl {
+        ctl.shutdown();
+        ctl.await.unwrap();
+    }
 }
 
 pub(crate) async fn invoke(

@@ -28,8 +28,8 @@ use super::requests::{
 use crate::error::ShardError;
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 
-#[test]
-fn test_leader_controller_add_observer_follower() {
+#[compio::test]
+async fn test_leader_controller_add_observer_follower() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 5).await.unwrap();
@@ -56,11 +56,12 @@ fn test_leader_controller_add_observer_follower() {
         assert_eq!(members, ["f1", "f2", "observer-1:1", "observer-2:1"]);
 
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_add_observer_follower_of_a_split_child() {
+#[compio::test]
+async fn test_leader_controller_add_observer_follower_of_a_split_child() {
     simulate(async |env| {
         let lc = env.leader(5).await;
         write(&lc, "a").await.unwrap();
@@ -99,11 +100,12 @@ fn test_leader_controller_add_observer_follower_of_a_split_child() {
         );
 
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_observer_closed_on_new_term() {
+#[compio::test]
+async fn test_leader_controller_observer_closed_on_new_term() {
     simulate(async |env| {
         let lc = env.leader(5).await;
         let invalid = (INVALID_TERM, INVALID_OFFSET);
@@ -116,11 +118,12 @@ fn test_leader_controller_observer_closed_on_new_term() {
         assert_eq!(lc.role().await, Role::Fenced);
 
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_remove_observer() {
+#[compio::test]
+async fn test_leader_controller_remove_observer() {
     simulate(async |env| {
         let lc = env.leader(5).await;
         let target_shard = 10;
@@ -145,5 +148,6 @@ fn test_leader_controller_remove_observer() {
         assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
 
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }

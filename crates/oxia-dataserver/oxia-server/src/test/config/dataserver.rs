@@ -17,26 +17,23 @@ use std::fs;
 use std::time::Duration;
 
 use oxia_db::tests::CapturedLogs;
-use oxia_rt::{block_on_compio, spawn};
+use oxia_rt::spawn;
 use tracing::Level;
 
 use super::*;
 
 /// A configuration that never changes has no file to follow.
-#[test]
-fn test_data_server_config_without_a_file() {
-    block_on_compio(async {
-        let config = DataServerConfig::from(Config::default());
-        assert_eq!(config.config(), &Config::default());
-        config.follow(CancellationToken::new()).await;
-    })
-    .unwrap();
+#[compio::test]
+async fn test_data_server_config_without_a_file() {
+    let config = DataServerConfig::from(Config::default());
+    assert_eq!(config.config(), &Config::default());
+    config.follow(CancellationToken::new()).await;
 }
 
 /// The changes of the file are applied over the flags, one that came before the watch too. A version
 /// that is refused is left out, and the same one, written in another way, is no change.
-#[test]
-fn test_data_server_config_follows_its_file() {
+#[compio::test]
+async fn test_data_server_config_follows_its_file() {
     let logs = CapturedLogs::new(Level::INFO);
     let dir = Dir::new("follows");
     let path = dir.0.join("dataserver.yaml");
@@ -69,29 +66,26 @@ fn test_data_server_config_follows_its_file() {
         }
         panic!("no {line:?} in {:?}", logs.lines(""));
     };
-    block_on_compio(async {
-        let ctx = CancellationToken::new();
-        let following = spawn(config.follow(ctx.clone()));
-        let changed = logged("configuration file has changed.").await;
-        assert!(changed.contains("wal-of-the-flags"), "{changed}");
+    let ctx = CancellationToken::new();
+    let following = spawn(config.follow(ctx.clone()));
+    let changed = logged("configuration file has changed.").await;
+    assert!(changed.contains("wal-of-the-flags"), "{changed}");
 
-        fs::write(&path, "server: [").unwrap();
-        logged("parse updated configuration file failed").await;
-        fs::write(&path, format!("# The same\n{}", level("warn"))).unwrap();
-        // Longer than a change takes to be seen
-        oxia_rt::sleep(Duration::from_millis(500)).await;
-        let changes = logs.lines("configuration file has changed.");
-        assert_eq!(changes.len(), 1, "{changes:?}");
-        assert!(logs.lines("Some changes").is_empty());
+    fs::write(&path, "server: [").unwrap();
+    logged("parse updated configuration file failed").await;
+    fs::write(&path, format!("# The same\n{}", level("warn"))).unwrap();
+    // Longer than a change takes to be seen
+    oxia_rt::sleep(Duration::from_millis(500)).await;
+    let changes = logs.lines("configuration file has changed.");
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert!(logs.lines("Some changes").is_empty());
 
-        fs::write(&path, "server: { cores: 3 }\n").unwrap();
-        logged("configuration file has changed.").await;
-        logged("Some changes of the configuration apply only once").await;
+    fs::write(&path, "server: { cores: 3 }\n").unwrap();
+    logged("configuration file has changed.").await;
+    logged("Some changes of the configuration apply only once").await;
 
-        ctx.cancel();
-        following.await.unwrap();
-    })
-    .unwrap();
+    ctx.cancel();
+    following.await.unwrap();
 }
 
 /// Only the level of the logs applies while a server runs.

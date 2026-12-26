@@ -26,8 +26,8 @@ use crate::error::ShardError;
 use crate::{INVALID_OFFSET, Leadership, Role, Shard, ShardDirector};
 
 /// The slot runs a shard once: it stays as its calls left it.
-#[test]
-fn test_shard_director_get_or_create_keeps_the_shard() {
+#[compio::test]
+async fn test_shard_director_get_or_create_keeps_the_shard() {
     simulate(async |env| {
         let director = &env.director;
         let shard = director.get_or_create(1).unwrap();
@@ -39,13 +39,14 @@ fn test_shard_director_get_or_create_keeps_the_shard() {
         }
         assert_eq!(shard.get_status().await.unwrap().term, 3);
         director.close().await;
-    });
+    })
+    .await;
 }
 
 /// A shard that isn't here has no member, and no leader, on this slot. Once the server closes,
 /// every call is to be tried again.
-#[test]
-fn test_shard_director_get_says_why_a_shard_is_not_here() {
+#[compio::test]
+async fn test_shard_director_get_says_why_a_shard_is_not_here() {
     simulate(async |env| {
         let director = &env.director;
         director.get_or_create(1).unwrap();
@@ -63,13 +64,14 @@ fn test_shard_director_get_says_why_a_shard_is_not_here() {
             let error = director.get(2, role).unwrap_err();
             assert!(matches!(error, ShardError::Closed), "{error}");
         }
-    });
+    })
+    .await;
 }
 
 /// A shard is given in the role that the call expects, or in any role to one that expects none. A
 /// client that expects a leader hears the role of the shard, which tells it where to go.
-#[test]
-fn test_shard_director_get_checks_the_role() {
+#[compio::test]
+async fn test_shard_director_get_checks_the_role() {
     simulate(async |env| {
         let director = &env.director;
         let shard = director.get_or_create(1).unwrap();
@@ -110,13 +112,14 @@ fn test_shard_director_get_checks_the_role() {
         }
         assert!(Rc::ptr_eq(&director.get(1, None).unwrap(), &shard));
         director.close().await;
-    });
+    })
+    .await;
 }
 
 /// A deleted shard stays, and refuses its calls, until the director forgets
 /// it. The next one of its id is a new one.
-#[test]
-fn test_shard_director_remove_forgets_a_deleted_shard() {
+#[compio::test]
+async fn test_shard_director_remove_forgets_a_deleted_shard() {
     simulate(async |env| {
         let director = &env.director;
         let shard = director.get_or_create(1).unwrap();
@@ -134,12 +137,13 @@ fn test_shard_director_remove_forgets_a_deleted_shard() {
         let err = deleted.open(NAMESPACE, None).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         director.close().await;
-    });
+    })
+    .await;
 }
 
 /// The shards stay, closed, for the calls that come late, and no other comes.
-#[test]
-fn test_shard_director_close_closes_the_shards() {
+#[compio::test]
+async fn test_shard_director_close_closes_the_shards() {
     simulate(async |env| {
         let director = &env.director;
         let leading = lead(&env, 1, 1, None).await;
@@ -167,14 +171,15 @@ fn test_shard_director_close_closes_the_shards() {
                 assert!(matches!(err, ShardError::Closed), "{err}");
             }
         }
-    });
+    })
+    .await;
 }
 
 /// The shards close together: a client that reads from one holds that one up, and no other. All of
 /// them refuse their calls from the start, and end the streams of their clients: another member may
 /// lead them already.
-#[test]
-fn test_shard_director_close_ends_the_calls_of_every_shard_at_once() {
+#[compio::test]
+async fn test_shard_director_close_ends_the_calls_of_every_shard_at_once() {
     simulate(async |env| {
         let first = lead(&env, 1, 1, None).await;
         let second = lead(&env, 2, 1, None).await;
@@ -197,5 +202,6 @@ fn test_shard_director_close_ends_the_calls_of_every_shard_at_once() {
         assert!(poll_now(closing.as_mut()).is_pending());
         drop(reading);
         closing.await;
-    });
+    })
+    .await;
 }

@@ -29,7 +29,6 @@ use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
 use oxia_proto::proto::__buffa::oneof::log_entry_value;
 use oxia_proto::proto::{LogEntryValue, WriteRequests};
 use oxia_proto::replication::EntryId;
-use oxia_rt::block_on_compio;
 use roble::sim::SimFs;
 
 use super::*;
@@ -166,10 +165,10 @@ pub fn entry_id(term: i64, offset: i64) -> EntryId {
     }
 }
 
-/// Runs `test` on a runtime of compio, with a directory of its own.
-pub fn run<F: Future<Output = ()>>(name: &str, test: impl FnOnce(PathBuf) -> F) {
+/// Runs `test` with a directory of its own.
+pub async fn run<F: Future<Output = ()>>(name: &str, test: impl FnOnce(PathBuf) -> F) {
     let dir = TempDir::new(name);
-    block_on_compio(test(dir.0.clone())).unwrap();
+    test(dir.0.clone()).await;
 }
 
 impl LogReader {
@@ -267,8 +266,8 @@ fn record_size(entry: &LogEntry) -> usize {
 
 /// A log writes the bytes that the Go WAL writes: the records of the Go
 /// segments, chained across them, are the first bytes of the log's segment.
-#[test]
-fn test_shard_log_writes_the_go_wal_bytes() {
+#[compio::test]
+async fn test_shard_log_writes_the_go_wal_bytes() {
     run("golden", async |dir| {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
         append_all(&wal, (0..20).map(go_log_entry)).await;
@@ -284,13 +283,14 @@ fn test_shard_log_writes_the_go_wal_bytes() {
             go.extend_from_slice(&segment.unwrap()[..used]);
         }
         assert_eq!(&written[..go.len()], &go[..]);
-    });
+    })
+    .await;
 }
 
 /// A log reads the logs that the Go WAL wrote, the one with a segment of the
 /// format before V1 included, with their CRCs.
-#[test]
-fn test_shard_log_reads_the_go_wal() {
+#[compio::test]
+async fn test_shard_log_reads_the_go_wal() {
     run("go-logs", async |dir| {
         for (shard, entries) in [(0, 20), (1, 12)] {
             copy_go_wal(shard, &shard_dir(&dir, shard));
@@ -305,14 +305,15 @@ fn test_shard_log_reads_the_go_wal() {
             }
             wal.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// A log that the Go WAL wrote takes appends in its format: each new record is
 /// a V1 record, chained after the CRC of the last entry that Go wrote, and the
 /// whole log reads back, Go's entries and the new ones.
-#[test]
-fn test_shard_log_appends_to_a_go_wal_in_its_format() {
+#[compio::test]
+async fn test_shard_log_appends_to_a_go_wal_in_its_format() {
     run("go-append", async |dir| {
         let target = shard_dir(&dir, 0);
         copy_go_wal(0, &target);
@@ -357,14 +358,15 @@ fn test_shard_log_appends_to_a_go_wal_in_its_format() {
             );
         }
         wal.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The CRCs that a log gives its entries are those of the Go WAL: an entry
 /// read back has the CRC that its append resolved to, chained after the one
 /// before.
-#[test]
-fn test_shard_log_chains_the_crcs() {
+#[compio::test]
+async fn test_shard_log_chains_the_crcs() {
     run("crcs", async |dir| {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
         let mut previous = 0;
@@ -375,12 +377,13 @@ fn test_shard_log_chains_the_crcs() {
             assert_eq!(entry_at(&wal, offset).await.meta(), meta);
         }
         wal.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A truncation never drops an entry that a quorum committed.
-#[test]
-fn test_shard_log_truncate_keeps_the_committed_entries() {
+#[compio::test]
+async fn test_shard_log_truncate_keeps_the_committed_entries() {
     run("truncate", async |dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
@@ -395,13 +398,14 @@ fn test_shard_log_truncate_keeps_the_committed_entries() {
         let past = log.truncate(9).await.unwrap_err();
         assert!(matches!(past, fanwal::Error::OutOfRange { .. }));
         log.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The log removes the segments that the database applied, once it flushed
 /// the database, which has their entries after a crash, and none while the flush fails.
-#[test]
-fn test_shard_log_trims_the_applied_segments_after_a_flush() {
+#[compio::test]
+async fn test_shard_log_trims_the_applied_segments_after_a_flush() {
     for fails in [false, true] {
         run("trim", async |dir| {
             let config = log_config_with(&dir, SEGMENT_SIZE);
@@ -438,14 +442,15 @@ fn test_shard_log_trims_the_applied_segments_after_a_flush() {
                 assert_eq!(db.reader().applied_offset(), 39);
             }
             log.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// A log that ends before the entries that the database holds, as after a
 /// snapshot, starts over after them.
-#[test]
-fn test_wal_open_starts_over_a_log_behind_the_database() {
+#[compio::test]
+async fn test_wal_open_starts_over_a_log_behind_the_database() {
     run("behind", async |dir| {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
         append_all(&wal, (0..5).map(|o| entry(1, o, 10))).await;
@@ -455,13 +460,14 @@ fn test_wal_open_starts_over_a_log_behind_the_database() {
         append_all(&wal, [entry(2, 21, 10)]).await;
         assert_eq!((wal.first_offset(), wal.head()), (21, 22));
         wal.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A log that starts over chains its first entry after the CRC that it gets with its
 /// offset, as after a snapshot, and never starts at a committed entry.
-#[test]
-fn test_shard_log_starts_over_at_an_offset_after_a_crc() {
+#[compio::test]
+async fn test_shard_log_starts_over_at_an_offset_after_a_crc() {
     run("start-at", async |dir| {
         let wal = open(&dir, 0, 2).await.unwrap();
         append_all(&wal, (3..5).map(|o| entry(1, o, 10))).await;
@@ -477,13 +483,14 @@ fn test_shard_log_starts_over_at_an_offset_after_a_crc() {
         assert_eq!(meta.offset, 10);
         assert_eq!(meta.previous_checksum, Some(0xdead_beef));
         wal.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Of a tail that a crash cut short, a log discards what is past the commit
 /// offset, and fails on damage up to it.
-#[test]
-fn test_wal_open_discards_a_damaged_tail_past_the_commit_offset() {
+#[compio::test]
+async fn test_wal_open_discards_a_damaged_tail_past_the_commit_offset() {
     run("damaged", async |dir| {
         let entries: Vec<_> = (0..10).map(go_log_entry).collect();
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
@@ -504,7 +511,8 @@ fn test_wal_open_discards_a_damaged_tail_past_the_commit_offset() {
         let wal = open(&dir, 0, 5).await.unwrap();
         assert_eq!(wal.head(), 9);
         wal.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 #[test]
@@ -521,8 +529,8 @@ fn test_shard_dir_rejects_an_invalid_namespace() {
 
 /// The log refuses an entry at another offset than its own: one before it failed,
 /// or is missing. It takes no offset, and the next one is as it was.
-#[test]
-fn test_shard_log_append_refuses_another_offset_than_the_next() {
+#[compio::test]
+async fn test_shard_log_append_refuses_another_offset_than_the_next() {
     run("out-of-order", async |dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
@@ -536,12 +544,13 @@ fn test_shard_log_append_refuses_another_offset_than_the_next() {
         log.append(&entry(1, 0, 10)).await.unwrap();
         assert_eq!(log.reader().last_offset(), 0);
         log.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// What a leader told a member is no commit offset of its own, and goes back only to that.
-#[test]
-fn test_shard_log_hears_of_more_than_it_commits() {
+#[compio::test]
+async fn test_shard_log_hears_of_more_than_it_commits() {
     run("heard", async |dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         let mut log = open_log(&config, NAMESPACE, 0, 1).await.unwrap();
@@ -555,13 +564,14 @@ fn test_shard_log_hears_of_more_than_it_commits() {
         log.forget_heard();
         assert_eq!(both(&log), (2, 2));
         log.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The files of a log that isn't open go, and it opens again, empty. There can be none to remove,
 /// nor any of its namespace.
-#[test]
-fn test_remove_log_removes_its_files() {
+#[compio::test]
+async fn test_remove_log_removes_its_files() {
     run("remove", async |dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         Log::remove(&config, NAMESPACE, 0).await.unwrap();
@@ -578,12 +588,13 @@ fn test_remove_log_removes_its_files() {
 
         let err = Log::remove(&config, "../other", 0).await.unwrap_err();
         assert!(matches!(err, ShardError::InvalidNamespace(_)), "{err}");
-    });
+    })
+    .await;
 }
 
 /// The files of a log go with it, also those of one that can't delete itself any more.
-#[test]
-fn test_delete_log_removes_its_files() {
+#[compio::test]
+async fn test_delete_log_removes_its_files() {
     use crate::files::tests::open_in;
 
     run("delete", async |dir| {
@@ -597,5 +608,6 @@ fn test_delete_log_removes_its_files() {
             log.delete().await.unwrap();
             assert!(!shard_dir(&dir, shard).exists(), "closed: {closed}");
         }
-    });
+    })
+    .await;
 }

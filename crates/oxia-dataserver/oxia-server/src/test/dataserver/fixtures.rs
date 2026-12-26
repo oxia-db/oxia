@@ -42,7 +42,6 @@ use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::NewTermRequest;
 use oxia_rpc::client::{Client, ClientStream, build_endpoint};
-use oxia_rt::block_on_compio;
 use oxia_shard::Director;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
 use roble::FileFs;
@@ -69,10 +68,6 @@ pub(super) const WATCH: &str = "/grpc.health.v1.Health/Watch";
 /// The id of the instance that the tests bind the servers to, as a call of the
 /// cluster carries it.
 pub(super) const INSTANCE: [(&str, &str); 1] = [("instance-id", "cluster-a")];
-
-pub(super) fn run(test: impl Future<Output = ()>) {
-    block_on_compio(test).unwrap();
-}
 
 /// Whether no server listens on `ports`.
 pub(super) fn are_free(ports: [u16; 2]) -> bool {
@@ -127,36 +122,33 @@ pub(super) fn config(cores: usize, dir: &DataDir) -> Config {
 /// its log holds the writes of `entries`, of term 1, and its database applied
 /// those up to `applied`, as a trimming of the log leaves them. Each write
 /// puts `key-<offset>`. The server is bound to [`INSTANCE`].
-pub(super) fn seed_shard(
+pub(super) async fn seed_shard(
     dir: &DataDir,
     namespace: &str,
     entries: RangeInclusive<i64>,
     applied: i64,
 ) {
-    block_on_compio(async move {
-        let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
-        manifest.set_instance_id("cluster-a").await.unwrap();
-        let key_sorting = Some(Encoder::Hierarchical);
-        // The entries record notifications, as those of a term that has them
-        let mut db = open(&databases(dir), namespace, 0, key_sorting).await;
-        let wal = open_log(dir, namespace, *entries.start(), 1).await;
-        for offset in 0..=entries.end().max(&applied).to_owned() {
-            let entry = write_entry(offset, puts(vec![put(format!("key-{offset}"), "value")]));
-            if entries.contains(&offset) {
-                let appended = wal
-                    .append(wal.next_offset(), &entry.encode_to_vec())
-                    .await
-                    .unwrap();
-                assert_eq!(appended.offset, offset as u64);
-            }
-            if offset <= applied {
-                follow(&mut db, &entry).await.unwrap();
-            }
+    let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+    manifest.set_instance_id("cluster-a").await.unwrap();
+    let key_sorting = Some(Encoder::Hierarchical);
+    // The entries record notifications, as those of a term that has them
+    let mut db = open(&databases(dir), namespace, 0, key_sorting).await;
+    let wal = open_log(dir, namespace, *entries.start(), 1).await;
+    for offset in 0..=entries.end().max(&applied).to_owned() {
+        let entry = write_entry(offset, puts(vec![put(format!("key-{offset}"), "value")]));
+        if entries.contains(&offset) {
+            let appended = wal
+                .append(wal.next_offset(), &entry.encode_to_vec())
+                .await
+                .unwrap();
+            assert_eq!(appended.offset, offset as u64);
         }
-        wal.close().await.unwrap();
-        db.close().await.unwrap();
-    })
-    .unwrap();
+        if offset <= applied {
+            follow(&mut db, &entry).await.unwrap();
+        }
+    }
+    wal.close().await.unwrap();
+    db.close().await.unwrap();
 }
 
 /// What opens the databases of the server in `dir`, as the server does.
@@ -190,12 +182,9 @@ pub(super) async fn open_log(
 
 /// Binds the server of `dir` to the instance of [`INSTANCE`], before it
 /// starts, without any shard.
-pub(super) fn bind_instance(dir: &DataDir) {
-    block_on_compio(async {
-        let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
-        manifest.set_instance_id("cluster-a").await.unwrap();
-    })
-    .unwrap();
+pub(super) async fn bind_instance(dir: &DataDir) {
+    let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+    manifest.set_instance_id("cluster-a").await.unwrap();
 }
 
 /// The `NewTerm` of the shard 0 of the default namespace for `term`.

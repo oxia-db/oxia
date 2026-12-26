@@ -28,8 +28,8 @@ use super::fixtures::{
 
 /// A handler goes with its call as the coordinator gives up on it, and the shard changes all the
 /// same.
-#[test]
-fn test_internal_change_goes_on_without_its_call() {
+#[compio::test]
+async fn test_internal_change_goes_on_without_its_call() {
     simulate(async |env| {
         let shard = env.leader(1, 1).await;
         let freeze = FreezeShardRequest {
@@ -46,13 +46,14 @@ fn test_internal_change_goes_on_without_its_call() {
         }
         assert_eq!(shard.term().await, 2);
         shard.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A call is told that no member of the shard is here, even one that opens the shard, if another
 /// call deleted it since, or no leader. Once the server closes, each is to be tried again.
-#[test]
-fn test_internal_calls_for_a_shard_that_is_not_here() {
+#[compio::test]
+async fn test_internal_calls_for_a_shard_that_is_not_here() {
     simulate(async |env| {
         let add_follower = AddFollowerRequest {
             shard: 1,
@@ -111,13 +112,14 @@ fn test_internal_calls_for_a_shard_that_is_not_here() {
             assert_eq!(ProtocolError::from_status(&status), expected, "{path}");
         }
         assert!(env.director.get(1, None).is_err());
-    });
+    })
+    .await;
 }
 
 /// The calls of the coordinator are logged, with their shard and term.
-#[test]
-fn test_internal_calls_log_their_requests() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_internal_calls_log_their_requests() {
+    let logs = capture_logs(async {
         simulate(async |env| {
             let shard = env.shard(1);
             env.call(NEW_TERM, &new_term(1, 1)).await;
@@ -135,8 +137,10 @@ fn test_internal_calls_log_their_requests() {
             };
             env.call(FREEZE_SHARD, &request).await;
             shard.close().await.unwrap();
-        });
-    });
+        })
+        .await;
+    })
+    .await;
     for message in [
         "Received NewTerm request",
         "Received BecomeLeader request",

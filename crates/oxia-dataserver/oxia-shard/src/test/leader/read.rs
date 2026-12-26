@@ -46,9 +46,9 @@ use tokio::sync::oneshot;
 /// A read allocates as many bytes as the same read of the database, however many
 /// gets it has (D39): the first two grow the buffers, which the ones after them
 /// reuse. Not in the Go tests.
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn test_leader_controller_read_allocations() {
+async fn test_leader_controller_read_allocations() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let value = "v".repeat(1024);
@@ -92,11 +92,12 @@ fn test_leader_controller_read_allocations() {
         assert_eq!(read(2), read(4));
         drop(db);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_list() {
+#[compio::test]
+async fn test_leader_controller_list() {
     simulate(async |env| {
         let features = [Feature::FEATURE_RANGE_END_INCLUSIVE];
         let lc = env.leader_with(Encoder::Hierarchical, &features).await;
@@ -109,11 +110,12 @@ fn test_leader_controller_list() {
         assert!(list(&lc, "/y", "/z", false).await.is_empty());
         assert_eq!(list(&lc, "/a", "/c", true).await, ["/a", "/b", "/c"]);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_range_scan() {
+#[compio::test]
+async fn test_leader_controller_range_scan() {
     simulate(async |env| {
         let features = [Feature::FEATURE_RANGE_END_INCLUSIVE];
         let lc = env.leader_with(Encoder::Hierarchical, &features).await;
@@ -128,15 +130,16 @@ fn test_leader_controller_range_scan() {
         let results = scanned_keys(range_scan(&lc, "/a", "/c", true).await);
         assert_eq!(results, ["/a", "/b", "/c"]);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A scan of the keys allocates as many bytes as the same scan of the database,
 /// however many records it has (D39): the first two grow the buffers, which the
 /// ones after them reuse. Not in the Go tests.
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn test_leader_controller_range_scan_allocations() {
+async fn test_leader_controller_range_scan_allocations() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let value = "v".repeat(1024);
@@ -178,11 +181,12 @@ fn test_leader_controller_range_scan_allocations() {
         assert_eq!(scan("/c", 2), scan("/e", 4));
         drop(db);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_close_waits_for_inflight_read() {
+#[compio::test]
+async fn test_leader_controller_close_waits_for_inflight_read() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
@@ -214,13 +218,14 @@ fn test_leader_controller_close_waits_for_inflight_read() {
         release_second.send(()).unwrap();
         close.await.unwrap().unwrap();
         assert_eq!(second.await.unwrap().unwrap(), 2);
-    });
+    })
+    .await;
 }
 
 /// A read doesn't wait for a write that the log hasn't made durable, and a new term
 /// does, whose head covers it.
-#[test]
-fn test_leader_controller_read_does_not_wait_for_stalled_append() {
+#[compio::test]
+async fn test_leader_controller_read_does_not_wait_for_stalled_append() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         lc.write_and_wait(puts(vec![put("a", "value-a")]))
@@ -237,13 +242,14 @@ fn test_leader_controller_read_does_not_wait_for_stalled_append() {
         assert_eq!(head(&response), (1, 1));
         let _ = appended.unwrap().await;
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The clients of a shard that changes hear at once that it doesn't lead, and not once the change
 /// ends: here a follower of the new leader never truncates its log. Go's wait for the lock.
-#[test]
-fn test_leader_controller_clients_do_not_wait_for_a_change() {
+#[compio::test]
+async fn test_leader_controller_clients_do_not_wait_for_a_change() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
@@ -280,11 +286,12 @@ fn test_leader_controller_clients_do_not_wait_for_a_change() {
         lc.close().await.unwrap();
         let err = leading.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_rejects_reads_when_not_leader() {
+#[compio::test]
+async fn test_leader_controller_rejects_reads_when_not_leader() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
@@ -312,16 +319,18 @@ fn test_leader_controller_rejects_reads_when_not_leader() {
             .unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_read_stops_on_error() {
+#[compio::test]
+async fn test_leader_controller_read_stops_on_error() {
     fails_at_each_operation(async |lc| {
         read_all(lc, vec![get_value("k100"), get_value("k150")])
             .await
             .map(drop)
-    });
+    })
+    .await;
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
@@ -344,11 +353,12 @@ fn test_leader_controller_read_stops_on_error() {
         assert!(matches!(err, ShardError::Cancelled), "{err}");
         assert_eq!(keys, 1);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_list_stops_on_error() {
+#[compio::test]
+async fn test_leader_controller_list_stops_on_error() {
     fails_at_each_operation(async |lc| {
         let request = ListRequestView {
             start_inclusive: b"k100",
@@ -356,7 +366,8 @@ fn test_leader_controller_list_stops_on_error() {
             ..ListRequestView::default()
         };
         lc.list_each(&request, async |_: &[u8]| Ok(())).await
-    });
+    })
+    .await;
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
@@ -377,11 +388,12 @@ fn test_leader_controller_list_stops_on_error() {
         assert!(matches!(err, ShardError::Cancelled), "{err}");
         assert_eq!(keys, [b"a"]);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_range_scan_stops_on_error() {
+#[compio::test]
+async fn test_leader_controller_range_scan_stops_on_error() {
     fails_at_each_operation(async |lc| {
         let request = RangeScanRequestView {
             start_inclusive: b"k100",
@@ -389,7 +401,8 @@ fn test_leader_controller_range_scan_stops_on_error() {
             ..RangeScanRequestView::default()
         };
         lc.scan_each(&request, async |_: &GetResponse| Ok(())).await
-    });
+    })
+    .await;
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
@@ -410,12 +423,13 @@ fn test_leader_controller_range_scan_stops_on_error() {
         assert!(matches!(err, ShardError::Cancelled), "{err}");
         assert_eq!(keys, [b"a"]);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_logs_requests_at_debug_level() {
-    let logs = capture_logs_at(tracing::Level::DEBUG, || {
+#[compio::test]
+async fn test_leader_controller_logs_requests_at_debug_level() {
+    let logs = capture_logs_at(tracing::Level::DEBUG, async {
         simulate(async |env| {
             let lc = env.open().await;
             new_term_with_features(&lc, 1, &[]).await;
@@ -428,8 +442,10 @@ fn test_leader_controller_logs_requests_at_debug_level() {
             range_scan(&lc, "", "z", false).await;
             drop(subscription);
             lc.close().await.unwrap();
-        });
-    });
+        })
+        .await;
+    })
+    .await;
     for message in [
         "Appending proposal to WAL",
         "Got a new list of notification batches",
@@ -444,7 +460,7 @@ fn test_leader_controller_logs_requests_at_debug_level() {
     }
 }
 
-fn fails_at_each_operation(read: impl AsyncFn(&Lc) -> Result<(), ShardError>) {
+async fn fails_at_each_operation(read: impl AsyncFn(&Lc) -> Result<(), ShardError>) {
     let mut failed = 0;
     for n in 1.. {
         let reached = simulate(async |env| {
@@ -463,7 +479,8 @@ fn fails_at_each_operation(read: impl AsyncFn(&Lc) -> Result<(), ShardError>) {
             }
             lc.close().await.unwrap();
             reached
-        });
+        })
+        .await;
         if !reached {
             break;
         }

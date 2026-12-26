@@ -18,7 +18,7 @@ use std::time::Duration;
 use oxia_error::Code;
 use oxia_proto::replication as pb;
 use oxia_rpc::tests::TestServer;
-use oxia_rt::{block_on_compio, spawn};
+use oxia_rt::spawn;
 use oxia_shard::rpc::{ReplicateClient, ReplicateStreamProvider};
 use serde_json::{Value, json};
 
@@ -27,8 +27,8 @@ use crate::maelstrom::grpc_provider::tests::FakeDataServer;
 use crate::maelstrom::messages::parse_request;
 use crate::maelstrom::messages::tests::{Buffer, Closed};
 
-#[test]
-fn test_dispatcher_apply_shard_assignments_skips_stale_assignments() {
+#[compio::test]
+async fn test_dispatcher_apply_shard_assignments_skips_stale_assignments() {
     run("n2", |env| async move {
         env.deliver(&assignments(1, 12, "n3")).unwrap();
         env.deliver(&assignments(1, 10, "n4")).unwrap();
@@ -65,11 +65,12 @@ fn test_dispatcher_apply_shard_assignments_skips_stale_assignments() {
                 (json!("shards-ack"), json!(2), json!(4), json!("n1")),
             ]
         );
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_dispatcher_received_message_fails_when_the_ack_of_the_assignments_cant_be_sent() {
+#[compio::test]
+async fn test_dispatcher_received_message_fails_when_the_ack_of_the_assignments_cant_be_sent() {
     run_with(Closed, "n2", |env| async move {
         let error = env.deliver(&assignments(1, 12, "n3")).unwrap_err();
 
@@ -77,11 +78,12 @@ fn test_dispatcher_received_message_fails_when_the_ack_of_the_assignments_cant_b
             error.to_string().starts_with("failed to write the message"),
             "{error}"
         );
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_dispatcher_proxy_to_leader_replies_to_client() {
+#[compio::test]
+async fn test_dispatcher_proxy_to_leader_replies_to_client() {
     run("n2", |env| async move {
         env.dispatcher.current_leader.replace("n3".to_owned());
         let cases = [
@@ -111,11 +113,12 @@ fn test_dispatcher_proxy_to_leader_replies_to_client() {
             assert_eq!(replied["body"]["in_reply_to"], request_id);
             assert!(env.dispatcher.proxied_requests.borrow().is_empty());
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_dispatcher_received_message_fails_when_a_request_cant_reach_the_leader() {
+#[compio::test]
+async fn test_dispatcher_received_message_fails_when_a_request_cant_reach_the_leader() {
     run_with(Closed, "n2", |env| async move {
         env.dispatcher.current_leader.replace("n3".to_owned());
         for request in ["write", "read", "cas"] {
@@ -128,11 +131,12 @@ fn test_dispatcher_received_message_fails_when_a_request_cant_reach_the_leader()
                 "{error}"
             );
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_dispatcher_received_message_fails_when_an_answer_cant_reach_the_client() {
+#[compio::test]
+async fn test_dispatcher_received_message_fails_when_an_answer_cant_reach_the_client() {
     run_with(Closed, "n2", |env| async move {
         for (proxy_msg_id, response) in [
             (1, r#""type":"write_ok""#),
@@ -157,10 +161,11 @@ fn test_dispatcher_received_message_fails_when_an_answer_cant_reach_the_client()
                 "{error}"
             );
         }
-    });
+    })
+    .await;
 }
-#[test]
-fn test_dispatcher_received_message_serves_oxia_requests() {
+#[compio::test]
+async fn test_dispatcher_received_message_serves_oxia_requests() {
     run("n2", |env| async move {
         env.deliver(r#"{"src":"n1","dest":"n2","body":{"type":"health","msg_id":5,"m":{}}}"#)
             .unwrap();
@@ -179,11 +184,12 @@ fn test_dispatcher_received_message_serves_oxia_requests() {
             panic!("{proto:?}")
         };
         assert_eq!(process.value, i64::from(std::process::id()));
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_dispatcher_received_message_routes_replicate_streams() {
+#[compio::test]
+async fn test_dispatcher_received_message_routes_replicate_streams() {
     run("n2", |follower| async move {
         let leader_output = Buffer::default();
         let leader = new_dispatcher(leader_output.clone(), "n1", "127.0.0.1:1");
@@ -222,22 +228,24 @@ fn test_dispatcher_received_message_routes_replicate_streams() {
         let lines = follower.wait_for_lines(2).await;
         let (msg_type, _, _) = parse_request(&lines[1]).unwrap();
         assert_eq!(msg_type, MsgType::StreamError);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_dispatcher_received_message_fails_on_shard_assignments_ack_on_data_server() {
+#[compio::test]
+async fn test_dispatcher_received_message_fails_on_shard_assignments_ack_on_data_server() {
     run("n2", |env| async move {
         let error = env
             .deliver(r#"{"src":"n2","dest":"n3","body":{"type":"shards-ack","msg_id":2,"in_reply_to":1,"stream_id":1}}"#)
             .unwrap_err();
 
         assert_eq!(error.to_string(), "unexpected shards-ack on a data server");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_dispatcher_on_oxia_stream_request_message_fails_on_unknown_type() {
+#[compio::test]
+async fn test_dispatcher_on_oxia_stream_request_message_fails_on_unknown_type() {
     run("n2", |env| async move {
         let error = env
             .dispatcher
@@ -245,11 +253,12 @@ fn test_dispatcher_on_oxia_stream_request_message_fails_on_unknown_type() {
             .unwrap_err();
 
         assert_eq!(error.to_string(), "unknown message type init");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_dispatcher_received_message_rejects_client_requests_without_leader() {
+#[compio::test]
+async fn test_dispatcher_received_message_rejects_client_requests_without_leader() {
     run("n2", |env| async move {
         for (msg_id, request) in [(1, "write"), (2, "read"), (3, "cas")].into_iter() {
             let line = json!({"src": "c1", "dest": "n2", "body": {"type": request, "msg_id": msg_id, "key": 1, "value": 2, "from": 2, "to": 3}});
@@ -260,11 +269,12 @@ fn test_dispatcher_received_message_rejects_client_requests_without_leader() {
             assert_eq!(error["body"]["code"], json!(11));
             assert_eq!(error["body"]["in_reply_to"], json!(msg_id));
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_dispatcher_received_message_serves_client_requests_as_leader() {
+#[compio::test]
+async fn test_dispatcher_received_message_serves_client_requests_as_leader() {
     run("n2", |env| async move {
         env.dispatcher.current_leader.replace("n2".to_owned());
 
@@ -288,11 +298,12 @@ fn test_dispatcher_received_message_serves_client_requests_as_leader() {
         assert_eq!(types.len(), 3);
         assert!(types.contains(&json!("write_ok")), "{types:?}");
         assert_eq!(env.fake.records.borrow().len(), 1);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_dispatcher_received_message_proxies_client_requests_to_leader() {
+#[compio::test]
+async fn test_dispatcher_received_message_proxies_client_requests_to_leader() {
     let cases = [
         (
             json!({"type": "write", "key": 1, "value": 2}),
@@ -331,12 +342,13 @@ fn test_dispatcher_received_message_proxies_client_requests_to_leader() {
             for field in ["value", "code", "text"] {
                 assert_eq!(replied["body"].get(field), response.get(field), "{field}");
             }
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_dispatcher_received_message_ignores_answers_to_no_proxied_request() {
+#[compio::test]
+async fn test_dispatcher_received_message_ignores_answers_to_no_proxied_request() {
     run("n2", |env| async move {
         for response in [
             r#""type":"write_ok""#,
@@ -350,11 +362,12 @@ fn test_dispatcher_received_message_ignores_answers_to_no_proxied_request() {
         }
 
         assert!(env.lines().is_empty());
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_dispatcher_received_message_answers_calls_of_the_leaders() {
+#[compio::test]
+async fn test_dispatcher_received_message_answers_calls_of_the_leaders() {
     run("n2", |env| async move {
         let provider = Arc::clone(&env.dispatcher.replication_provider);
         let call = spawn(async move {
@@ -380,29 +393,32 @@ fn test_dispatcher_received_message_answers_calls_of_the_leaders() {
         env.deliver(&json!({"src": "n3", "dest": "n2", "body": {"type": "error", "in_reply_to": msg_id, "code": 1000, "text": "invalid term"}}).to_string()).unwrap();
         assert_eq!(call.await.unwrap(), Err("invalid term".to_owned()));
         assert_eq!(env.lines().len(), 2);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_dispatcher_received_message_fails_on_unknown_type() {
+#[compio::test]
+async fn test_dispatcher_received_message_fails_on_unknown_type() {
     run("n2", |env| async move {
         let error = env
             .deliver(r#"{"src":"c1","dest":"n2","body":{"type":"unknown","msg_id":1}}"#)
             .unwrap_err();
 
         assert_eq!(error.to_string(), "unknown message type unknown");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_dispatcher_received_message_fails_on_invalid_response_id() {
+#[compio::test]
+async fn test_dispatcher_received_message_fails_on_invalid_response_id() {
     run("n2", |env| async move {
         let error = env
             .deliver(r#"{"src":"n2","body":{"type":"health-ok","in_reply_to":99,"m":"0"}}"#)
             .unwrap_err();
 
         assert_eq!(error.to_string(), "invalid response id 99");
-    });
+    })
+    .await;
 }
 
 struct Env<W: io::Write> {
@@ -458,37 +474,34 @@ fn assignments(stream_id: i64, msg_id: i64, leader: &str) -> String {
     json!({"src": "n1", "dest": "n2", "body": {"type": "shards", "msg_id": msg_id, "stream_id": stream_id, "m": assignments}}).to_string()
 }
 
-fn run<F: Future<Output = ()>>(node: &str, test: impl FnOnce(Rc<Env<Buffer>>) -> F) {
+async fn run<F: Future<Output = ()>>(node: &str, test: impl FnOnce(Rc<Env<Buffer>>) -> F) {
     let buffer = Buffer::default();
-    run_env(buffer.clone(), buffer, node, test);
+    run_env(buffer.clone(), buffer, node, test).await;
 }
 
-fn run_with<W: io::Write + Send + 'static, F: Future<Output = ()>>(
+async fn run_with<W: io::Write + Send + 'static, F: Future<Output = ()>>(
     writer: W,
     node: &str,
     test: impl FnOnce(Rc<Env<W>>) -> F,
 ) {
-    run_env(writer, Buffer::default(), node, test);
+    run_env(writer, Buffer::default(), node, test).await;
 }
 
-fn run_env<W: io::Write + Send + 'static, F: Future<Output = ()>>(
+async fn run_env<W: io::Write + Send + 'static, F: Future<Output = ()>>(
     writer: W,
     buffer: Buffer,
     node: &str,
     test: impl FnOnce(Rc<Env<W>>) -> F,
 ) {
-    block_on_compio(async move {
-        let fake = Rc::new(FakeDataServer::default());
-        let server = TestServer::start(Rc::clone(&fake)).await;
-        let address = format!("127.0.0.1:{}", server.port());
-        let dispatcher = new_dispatcher(writer, node, &address);
-        test(Rc::new(Env {
-            buffer,
-            dispatcher,
-            fake,
-        }))
-        .await;
-        server.close().await;
-    })
-    .expect("compio starts");
+    let fake = Rc::new(FakeDataServer::default());
+    let server = TestServer::start(Rc::clone(&fake)).await;
+    let address = format!("127.0.0.1:{}", server.port());
+    let dispatcher = new_dispatcher(writer, node, &address);
+    test(Rc::new(Env {
+        buffer,
+        dispatcher,
+        fake,
+    }))
+    .await;
+    server.close().await;
 }

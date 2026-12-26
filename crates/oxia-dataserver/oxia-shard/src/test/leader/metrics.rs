@@ -27,8 +27,8 @@ use super::requests::{
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::Feature;
 
-#[test]
-fn test_leader_controller_reports_offset_gauges_while_leading() {
+#[compio::test]
+async fn test_leader_controller_reports_offset_gauges_while_leading() {
     simulate(async |env| {
         let namespace = "leader-offset-gauges";
         let lc = env.open_in(namespace).await;
@@ -56,11 +56,12 @@ fn test_leader_controller_reports_offset_gauges_while_leading() {
 
         lc.close().await.unwrap();
         assert_eq!(gauges(), (None, None));
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_reports_the_observer_ack_offset_gauge() {
+#[compio::test]
+async fn test_leader_controller_reports_the_observer_ack_offset_gauge() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let invalid = (INVALID_TERM, INVALID_OFFSET);
@@ -79,12 +80,13 @@ fn test_leader_controller_reports_the_observer_ack_offset_gauge() {
             None
         );
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Not in the Go tests.
-#[test]
-fn test_leader_controller_reports_the_follower_ack_offset_gauge() {
+#[compio::test]
+async fn test_leader_controller_reports_the_follower_ack_offset_gauge() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
@@ -104,12 +106,13 @@ fn test_leader_controller_reports_the_follower_ack_offset_gauge() {
             None
         );
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Not in the Go tests.
-#[test]
-fn test_leader_controller_reports_its_checksums_and_write_latency() {
+#[compio::test]
+async fn test_leader_controller_reports_its_checksums_and_write_latency() {
     simulate(async |env| {
         let namespace = "leader-checksums";
         let lc = env.open_in(namespace).await;
@@ -127,12 +130,13 @@ fn test_leader_controller_reports_its_checksums_and_write_latency() {
         let writes = kv_metric("oxia_server_leader_write_latency_seconds_count", namespace);
         assert_eq!(writes, Some(2.0));
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Not in the Go tests.
-#[test]
-fn test_leader_controller_reports_the_checksums_of_the_entries_it_replays() {
+#[compio::test]
+async fn test_leader_controller_reports_the_checksums_of_the_entries_it_replays() {
     simulate(async |env| {
         let namespace = "leader-replayed-checksums";
         let checksum = Feature::FEATURE_DB_CHECKSUM;
@@ -150,5 +154,6 @@ fn test_leader_controller_reports_the_checksums_of_the_entries_it_replays() {
         );
         assert!(kv_metric("oxia_dataserver_db_checksum_count", namespace).is_some());
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }

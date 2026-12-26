@@ -29,8 +29,8 @@ use oxia_db::tests::put_raw;
 use oxia_db::{DatabaseReader, INVALID_OFFSET, INVALID_TERM};
 use roble::Fs;
 
-#[test]
-fn test_follower_new_term() {
+#[compio::test]
+async fn test_follower_new_term() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -60,11 +60,12 @@ fn test_follower_new_term() {
         assert_eq!(fc.role().await, Role::Fenced);
         assert_eq!(fc.term().await, 3);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_new_term_returns_the_head_of_the_log() {
+#[compio::test]
+async fn test_follower_new_term_returns_the_head_of_the_log() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -73,11 +74,12 @@ fn test_follower_new_term_returns_the_head_of_the_log() {
         assert_eq!(head(&res), (1, 2));
         assert_eq!(res.commit_offset, INVALID_OFFSET);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_truncate_after_restart() {
+#[compio::test]
+async fn test_follower_truncate_after_restart() {
     simulate(async |env| {
         let fc = env.open().await;
         let err = truncate(&fc, 1, 0).await.unwrap_err();
@@ -101,11 +103,12 @@ fn test_follower_truncate_after_restart() {
         assert_eq!(tr, -1);
         assert_eq!(fc.role().await, Role::Follower);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_persistent_term() {
+#[compio::test]
+async fn test_follower_persistent_term() {
     simulate(async |env| {
         let fc = env.open().await;
         assert_eq!(fc.role().await, Role::NotMember);
@@ -120,11 +123,12 @@ fn test_follower_persistent_term() {
         assert_eq!(fc.role().await, Role::Fenced);
         assert_eq!(fc.term().await, 4);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_reject_truncate_invalid_term() {
+#[compio::test]
+async fn test_follower_reject_truncate_invalid_term() {
     simulate(async |env| {
         let fc = env.open().await;
         assert_eq!(fc.role().await, Role::NotMember);
@@ -137,11 +141,12 @@ fn test_follower_reject_truncate_invalid_term() {
             assert_eq!(fc.term().await, 5);
         }
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_new_term_rejects_unsupported_feature() {
+#[compio::test]
+async fn test_follower_new_term_rejects_unsupported_feature() {
     simulate(async |env| {
         let fc = env.open().await;
         let config = |feature: EnumValue<Feature>| NewTermConfig {
@@ -170,11 +175,12 @@ fn test_follower_new_term_rejects_unsupported_feature() {
         assert_eq!(fc.role().await, Role::Fenced);
         assert_eq!(fc.term().await, 1);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_new_term_converts_database_to_term_key_sorting() {
+#[compio::test]
+async fn test_follower_controller_new_term_converts_database_to_term_key_sorting() {
     on_disk("follower-converts", async |env| {
         let fc = env.open().await;
         assert_eq!(fc.role().await, Role::NotMember);
@@ -194,11 +200,12 @@ fn test_follower_controller_new_term_converts_database_to_term_key_sorting() {
         assert_eq!(fc.term().await, 3);
         assert_eq!(fc.db().await.unwrap().key_sorting(), Encoder::Natural);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_new_term_converts_database_with_records() {
+#[compio::test]
+async fn test_follower_controller_new_term_converts_database_with_records() {
     on_disk("follower-converts-records", async |env| {
         let fc = env.follower_with_records().await;
 
@@ -210,11 +217,12 @@ fn test_follower_controller_new_term_converts_database_with_records() {
         truncate(&fc, 2, 1).await.unwrap();
         assert_eq!(fc.role().await, Role::Follower);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_new_term_recovers_from_failed_conversion() {
+#[compio::test]
+async fn test_follower_controller_new_term_recovers_from_failed_conversion() {
     for case in ["flush", "open"] {
         on_disk("follower-failed-conversion", async |env| {
             let dir = env.databases.dir(NAMESPACE, SHARD);
@@ -246,12 +254,13 @@ fn test_follower_controller_new_term_recovers_from_failed_conversion() {
             new_term_with(&fc, 2, &natural()).await.unwrap();
             assert_eq!(fc.db().await.unwrap().key_sorting(), Encoder::Natural);
             fc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_follower_controller_new_term_fails_to_recover_database() {
+#[compio::test]
+async fn test_follower_controller_new_term_fails_to_recover_database() {
     for delete_shard in [false, true] {
         on_disk("follower-no-recovery", async |env| {
             let fc = env.open().await;
@@ -268,12 +277,13 @@ fn test_follower_controller_new_term_fails_to_recover_database() {
             } else {
                 fc.close().await.unwrap();
             }
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_follower_controller_new_term_converts_after_interrupted_conversion() {
+#[compio::test]
+async fn test_follower_controller_new_term_converts_after_interrupted_conversion() {
     on_disk("follower-interrupted-conversion", async |env| {
         let fc = env.follower_with_records().await;
         let mut tmp = env.databases.dir(NAMESPACE, SHARD).into_os_string();
@@ -293,46 +303,46 @@ fn test_follower_controller_new_term_converts_after_interrupted_conversion() {
         assert_eq!(fc.applied_offset().await, 1);
         assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails() {
-    logged_test(async move {
-        let mut contexts = Vec::new();
-        let cases = [false, true].map(|reopened| (1..=40).map(move |n| (reopened, n)));
-        for (reopened, n) in cases.into_iter().flatten() {
-            let failed = {
-                let env = Env::sim();
-                let fc = if reopened {
-                    env.follower_with_records().await.close().await.unwrap();
-                    env.open().await
-                } else {
-                    let fc = env.replicating_follower().await;
-                    append(&fc, 1, 0..1).await;
-                    fc
-                };
-                env.fs.fail_at(n);
-                let result = new_term(&fc, 2).await;
-                env.fs.stop_failing();
-                let _ = fc.close().await;
-                result.err()
+#[compio::test]
+async fn test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails() {
+    let _logged = log_to_nowhere();
+    let mut contexts = Vec::new();
+    let cases = [false, true].map(|reopened| (1..=40).map(move |n| (reopened, n)));
+    for (reopened, n) in cases.into_iter().flatten() {
+        let failed = {
+            let env = Env::sim();
+            let fc = if reopened {
+                env.follower_with_records().await.close().await.unwrap();
+                env.open().await
+            } else {
+                let fc = env.replicating_follower().await;
+                append(&fc, 1, 0..1).await;
+                fc
             };
-            match failed {
-                Some(ShardError::Unavailable { context, .. }) => contexts.push(context),
-                Some(err) => panic!("{n}: {err}"),
-                None => {}
-            }
+            env.fs.fail_at(n);
+            let result = new_term(&fc, 2).await;
+            env.fs.stop_failing();
+            let _ = fc.close().await;
+            result.err()
+        };
+        match failed {
+            Some(ShardError::Unavailable { context, .. }) => contexts.push(context),
+            Some(err) => panic!("{n}: {err}"),
+            None => {}
         }
-        assert!(
-            contexts.iter().any(|c| c == "persistent term failed"),
-            "{contexts:?}"
-        );
-    });
+    }
+    assert!(
+        contexts.iter().any(|c| c == "persistent term failed"),
+        "{contexts:?}"
+    );
 }
 
-#[test]
-fn test_follower_controller_new_term_rejects_term_fenced_while_waiting_for_the_lock() {
+#[compio::test]
+async fn test_follower_controller_new_term_rejects_term_fenced_while_waiting_for_the_lock() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -356,13 +366,14 @@ fn test_follower_controller_new_term_rejects_term_fenced_while_waiting_for_the_l
             "{err}"
         );
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A truncation that would drop entries that a quorum committed fails, and is
 /// logged as a bug of the leader: the log keeps them.
-#[test]
-fn test_follower_controller_truncate_fails_below_the_committed_offset() {
+#[compio::test]
+async fn test_follower_controller_truncate_fails_below_the_committed_offset() {
     simulate(async |env| {
         let logs = capture_logs();
         let fc = env.replicating_follower().await;
@@ -397,11 +408,12 @@ fn test_follower_controller_truncate_fails_below_the_committed_offset() {
         let logs = logs.lines("oxia_shard");
         let bug = "Bug: the leader truncates entries that a quorum committed";
         assert!(logs.iter().any(|line| line.contains(bug)), "{logs:#?}");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_truncate_refuses_below_the_commit_offset() {
+#[compio::test]
+async fn test_follower_controller_truncate_refuses_below_the_commit_offset() {
     simulate(async |env| {
         env.write_log(1, 0..3).await;
         env.write_db(1, 0..2).await;
@@ -430,11 +442,12 @@ fn test_follower_controller_truncate_refuses_below_the_commit_offset() {
         assert_eq!(truncate(&fc, 2, 1).await.unwrap(), 1);
         assert_eq!(fc.log().await.last_offset(), 1);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_new_term_reports_the_advertised_commit_offset() {
+#[compio::test]
+async fn test_follower_controller_new_term_reports_the_advertised_commit_offset() {
     simulate(async |env| {
         let fc = env.replicating_follower().await;
         let stream = env.append_entries(&fc, 1);
@@ -450,14 +463,15 @@ fn test_follower_controller_new_term_reports_the_advertised_commit_offset() {
         let res = new_term(&fc, 2).await.unwrap();
         assert_eq!(res.commit_offset, 1);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The commit offset that a leader told a member can be past what the member holds. The member
 /// knows it from one term to the next, through a change of the key sorting, even one that fails,
 /// and through a failure to lead. Not in the Go tests.
-#[test]
-fn test_follower_knows_the_commit_offset_that_its_leader_told_it() {
+#[compio::test]
+async fn test_follower_knows_the_commit_offset_that_its_leader_told_it() {
     on_disk("follower-told", async |env| {
         let fc = follower_told(&env, 5).await;
         for term in [2, 3] {
@@ -493,13 +507,14 @@ fn test_follower_knows_the_commit_offset_that_its_leader_told_it() {
         assert!(matches!(err, ShardError::TooManyFollowers { .. }), "{err}");
         assert_eq!(new_term(&fc, 6).await.unwrap().commit_offset, 5);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A member that led knows only what its own quorum committed, even if it then changes its key
 /// sorting. Not in the Go tests.
-#[test]
-fn test_follower_forgets_the_commit_offset_that_its_leader_told_it_once_it_leads() {
+#[compio::test]
+async fn test_follower_forgets_the_commit_offset_that_its_leader_told_it_once_it_leads() {
     on_disk("follower-led", async |env| {
         let fc = follower_told(&env, 5).await;
         new_term(&fc, 2).await.unwrap();
@@ -507,25 +522,27 @@ fn test_follower_forgets_the_commit_offset_that_its_leader_told_it_once_it_leads
         let res = new_term_with(&fc, 3, &natural()).await.unwrap();
         assert_eq!((head(&res), res.commit_offset), ((1, 0), 0));
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// So does one that starts over from the snapshot of a leader. Not in the Go tests.
-#[test]
-fn test_follower_forgets_the_commit_offset_that_its_leader_told_it_with_a_snapshot() {
+#[compio::test]
+async fn test_follower_forgets_the_commit_offset_that_its_leader_told_it_with_a_snapshot() {
     simulate(async |env| {
         let fc = follower_told(&env, 500).await;
         let chunks = env.snapshot_chunks(1).await;
         env.install_snapshot(&fc, &chunks).await.unwrap();
         assert_eq!(new_term(&fc, 2).await.unwrap().commit_offset, 99);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A member whose install of a snapshot fails as it replaces what the member had still knows it.
 /// Not in the Go tests.
-#[test]
-fn test_follower_knows_the_commit_offset_that_its_leader_told_it_after_a_failed_install() {
+#[compio::test]
+async fn test_follower_knows_the_commit_offset_that_its_leader_told_it_after_a_failed_install() {
     on_disk("follower-told-install", async |env| {
         let fc = follower_told(&env, 5).await;
         let chunks = env.snapshot_chunks(1).await;
@@ -542,7 +559,8 @@ fn test_follower_knows_the_commit_offset_that_its_leader_told_it_after_a_failed_
         let res = new_term(&fc, 2).await.unwrap();
         assert_eq!((head(&res), res.commit_offset), ((1, 0), 5));
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A follower of term 1 that holds the entry 0, whose leader told it that those up to
@@ -561,8 +579,8 @@ async fn follower_told<F: Fs + 'static>(env: &Env<F>, commit_offset: i64) -> Rc<
     fc
 }
 
-#[test]
-fn test_follower_duplicate_new_term_in_follower_state() {
+#[compio::test]
+async fn test_follower_duplicate_new_term_in_follower_state() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -587,11 +605,12 @@ fn test_follower_duplicate_new_term_in_follower_state() {
             .await;
         fc.close().await.unwrap();
         assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_new_term_waits_for_pending_syncs() {
+#[compio::test]
+async fn test_follower_new_term_waits_for_pending_syncs() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -610,13 +629,14 @@ fn test_follower_new_term_waits_for_pending_syncs() {
         assert_eq!(head(&res), (1, 1));
         assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A follower refuses the calls of another term, and goes on with the leader that it follows.
 /// Not in the Go tests.
-#[test]
-fn test_follower_refuses_the_calls_of_another_term() {
+#[compio::test]
+async fn test_follower_refuses_the_calls_of_another_term() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 2).await.unwrap();
@@ -634,13 +654,14 @@ fn test_follower_refuses_the_calls_of_another_term() {
         }
         assert_eq!((fc.role().await, fc.term().await), (Role::Follower, 2));
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A member that has an entry of the leader of its term follows it: the leader doesn't truncate its
 /// log any more. Not in the Go tests.
-#[test]
-fn test_follower_refuses_a_truncate_once_it_has_an_entry_of_the_leader() {
+#[compio::test]
+async fn test_follower_refuses_a_truncate_once_it_has_an_entry_of_the_leader() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -659,14 +680,15 @@ fn test_follower_refuses_a_truncate_once_it_has_an_entry_of_the_leader() {
         );
         assert_eq!(fc.log().await.last_offset(), 0);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A stream alone makes no follower: the leader still truncates the log of a member whose
 /// stream ended before its first entry. A truncation that the member refuses makes none either.
 /// Not in the Go tests.
-#[test]
-fn test_follower_truncate_after_a_stream_without_entries() {
+#[compio::test]
+async fn test_follower_truncate_after_a_stream_without_entries() {
     simulate(async |env| {
         env.write_log(1, 0..3).await;
         env.write_db(1, 0..2).await;
@@ -697,5 +719,6 @@ fn test_follower_truncate_after_a_stream_without_entries() {
         assert_eq!(fc.role().await, Role::Follower);
         assert_eq!(fc.log().await.last_offset(), 1);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }

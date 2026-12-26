@@ -24,15 +24,15 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::replication::Feature;
 use oxia_shard::Shard;
-use oxia_shard::tests::{simulate, simulate_once};
+use oxia_shard::tests::simulate;
 
 use super::fixtures::{Calls, ToCaller, expected_keys, fence, lead, lead_cold, many_keys, message};
 use crate::service::client::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
 
-#[test]
-fn test_public_rpc_server_read() {
+#[compio::test]
+async fn test_public_rpc_server_read() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -78,11 +78,12 @@ fn test_public_rpc_server_read() {
             Some(ProtocolError::NodeIsNotLeader)
         );
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_public_rpc_server_list() {
+#[compio::test]
+async fn test_public_rpc_server_list() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -112,11 +113,12 @@ fn test_public_rpc_server_list() {
             Some(ProtocolError::NodeIsNotLeader)
         );
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_public_rpc_server_range_scan() {
+#[compio::test]
+async fn test_public_rpc_server_range_scan() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -153,14 +155,15 @@ fn test_public_rpc_server_range_scan() {
             Some(ProtocolError::NodeIsNotLeader)
         );
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The leader includes the end of the range of a List or a RangeScan with
 /// end_inclusive only on a shard with FEATURE_RANGE_END_INCLUSIVE, and its
 /// responses say so: if the range is empty, it sends one with no keys.
-#[test]
-fn test_public_rpc_server_list_and_range_scan_end_inclusive() {
+#[compio::test]
+async fn test_public_rpc_server_list_and_range_scan_end_inclusive() {
     struct Case {
         feature: bool,
         end_inclusive: bool,
@@ -270,15 +273,16 @@ fn test_public_rpc_server_list_and_range_scan_end_inclusive() {
             }
             assert_eq!(scanned, expected_keys(case.responses));
             led.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// The messages of a Read and of a RangeScan, encoded a response at a time,
 /// are the bytes of the `ReadResponse`s and the `RangeScanResponse`s that Go's
 /// batcher builds. Not in the Go tests.
-#[test]
-fn test_public_rpc_server_read_and_range_scan_messages() {
+#[compio::test]
+async fn test_public_rpc_server_read_and_range_scan_messages() {
     simulate(async |env| {
         let led = lead(&env, &[Feature::FEATURE_RANGE_END_INCLUSIVE]).await;
         let leader = Rc::clone(&led);
@@ -380,13 +384,14 @@ fn test_public_rpc_server_read_and_range_scan_messages() {
         }
         drop(leader);
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The messages of a List, encoded a key at a time, are the bytes of the
 /// `ListResponse`s that Go's batcher builds. Not in the Go tests.
-#[test]
-fn test_public_rpc_server_list_messages() {
+#[compio::test]
+async fn test_public_rpc_server_list_messages() {
     simulate(async |env| {
         let led = lead(&env, &[Feature::FEATURE_RANGE_END_INCLUSIVE]).await;
         let leader = Rc::clone(&led);
@@ -448,13 +453,14 @@ fn test_public_rpc_server_list_messages() {
         }
         drop(leader);
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A read that fails at an operation of the disk, whichever it is, ends its call with the
 /// failure, and the next one reads.
-#[test]
-fn test_public_rpc_server_reads_fail_with_the_disk() {
+#[compio::test]
+async fn test_public_rpc_server_reads_fail_with_the_disk() {
     let gets = ["k100", "k150"].map(get_value).to_vec();
     let read = message(&PbReadRequest {
         gets,
@@ -474,7 +480,7 @@ fn test_public_rpc_server_reads_fail_with_the_disk() {
         let mut failed = 0;
         for n in 1.. {
             let mut reached = false;
-            simulate_once(async |env| {
+            simulate(async |env| {
                 let (env, led) = lead_cold(env).await;
                 let calls = Calls::new(&env);
                 let ops = env.fs.ops();
@@ -487,7 +493,8 @@ fn test_public_rpc_server_reads_fail_with_the_disk() {
                 let status = calls.end_of(&led, method, &request).await;
                 assert_eq!(status.code(), Code::Ok, "{method} {n}: {status}");
                 led.close().await.unwrap();
-            });
+            })
+            .await;
             if !reached {
                 break;
             }
@@ -500,8 +507,8 @@ fn test_public_rpc_server_reads_fail_with_the_disk() {
 /// A client that goes away once it has a response, while the shard waits for
 /// the credit of the next one, ends the call: both when a response fills up
 /// during the read and with the last one.
-#[test]
-fn test_public_rpc_server_reads_end_when_the_client_goes_away() {
+#[compio::test]
+async fn test_public_rpc_server_reads_end_when_the_client_goes_away() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -570,5 +577,6 @@ fn test_public_rpc_server_reads_end_when_the_client_goes_away() {
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         assert_eq!(responses.len(), 1);
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }

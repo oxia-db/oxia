@@ -16,7 +16,6 @@ use std::fmt;
 use std::time::Duration;
 
 use oxia_proto::io::oxia::proto::v1::HashRange;
-use oxia_rt::block_on_compio;
 
 use super::*;
 use crate::DbError;
@@ -165,28 +164,23 @@ impl Stores {
     }
 }
 
-/// Runs `test` in a simulation, on stores with the options of Go's
+/// Runs `test` on stores with the options of Go's
 /// `NewFactoryOptionsForTest`: without a log of their own, since the data
 /// server's log holds the writes. A commit reads and writes no file.
-pub fn simulate(test: impl AsyncFn(Stores) + Send + Sync + 'static) {
-    simulate_stores(false, test);
+pub async fn simulate(test: impl AsyncFnOnce(Stores)) {
+    simulate_stores(false, test).await;
 }
 
-/// Runs `test` in a simulation, on stores that keep a log of their writes: a
+/// Runs `test` on stores that keep a log of their writes: a
 /// failure of the filesystem fails a commit.
-pub fn simulate_with_wal(test: impl AsyncFn(Stores) + Send + Sync + 'static) {
-    simulate_stores(true, test);
+pub async fn simulate_with_wal(test: impl AsyncFnOnce(Stores)) {
+    simulate_stores(true, test).await;
 }
 
-/// Runs `test` on compio, on stores that keep a log of their writes
-/// if `use_wal`, as [`simulate_with_wal`], or else as [`simulate`].
-pub fn simulate_stores(use_wal: bool, test: impl AsyncFn(Stores) + Send + Sync + 'static) {
-    let test = Arc::new(test);
-    block_on_compio({
-        let test = Arc::clone(&test);
-        async move { test(Stores::new(use_wal)).await }
-    })
-    .expect("compio starts");
+/// Runs `test` on stores that keep a log of their writes if `use_wal`, as
+/// [`simulate_with_wal`], or else as [`simulate`], and returns what it computes.
+pub async fn simulate_stores<T>(use_wal: bool, test: impl AsyncFnOnce(Stores) -> T) -> T {
+    test(Stores::new(use_wal)).await
 }
 
 impl Stores {
@@ -587,11 +581,4 @@ impl Lcg {
             .wrapping_add(1_442_695_040_888_963_407);
         (self.0 >> 33) % bound
     }
-}
-
-/// Runs `test` once on compio, on stores that keep a log of their
-/// writes if `use_wal`, and returns what it computes: for a test that compares
-/// the results of several runs.
-pub fn compute<T: 'static>(use_wal: bool, test: impl AsyncFnOnce(Stores) -> T + 'static) -> T {
-    block_on_compio(async move { test(Stores::new(use_wal)).await }).expect("compio starts")
 }

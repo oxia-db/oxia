@@ -22,9 +22,9 @@ use oxia_shard::tests::simulate;
 
 use super::fixtures::{Calls, SHARD, capture_logs, fence, lead};
 
-#[test]
-fn test_public_rpc_server_sessions_not_leader() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_public_rpc_server_sessions_not_leader() {
+    let logs = capture_logs(async {
         simulate(async |env| {
             let led = lead(&env, &[]).await;
             fence(&led).await;
@@ -59,16 +59,18 @@ fn test_public_rpc_server_sessions_not_leader() {
             );
             led.close().await.unwrap();
         })
-    });
+        .await
+    })
+    .await;
     assert!(
         logs.iter().any(|line| line.contains("Session keep alive")),
         "{logs:?}"
     );
 }
 
-#[test]
-fn test_public_rpc_server_sessions() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_public_rpc_server_sessions() {
+    let logs = capture_logs(async {
         simulate(async |env| {
             let led = lead(&env, &[]).await;
             let calls = Calls::new(&env);
@@ -111,7 +113,9 @@ fn test_public_rpc_server_sessions() {
             );
             led.close().await.unwrap();
         })
-    });
+        .await
+    })
+    .await;
     // The heartbeats are logged at debug level
     assert!(
         logs.iter().any(|line| line.contains("Session keep alive")),
@@ -119,9 +123,9 @@ fn test_public_rpc_server_sessions() {
     );
 }
 
-#[test]
-fn test_public_rpc_server_close_session_error() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_public_rpc_server_close_session_error() {
+    let logs = capture_logs(async {
         simulate(async |env| {
             let led = lead(&env, &[]).await;
             let calls = Calls::new(&env);
@@ -154,7 +158,9 @@ fn test_public_rpc_server_close_session_error() {
             );
             led.close().await.unwrap();
         })
-    });
+        .await
+    })
+    .await;
     // A session that is already gone is not worth a warning
     let warnings = logs
         .iter()

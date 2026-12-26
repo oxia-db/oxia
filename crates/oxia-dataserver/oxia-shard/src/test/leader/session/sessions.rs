@@ -39,8 +39,8 @@ use crate::{Role, Shard};
 
 type State = ShardState<SimFs, FakeReplicationRpc>;
 
-#[test]
-fn test_session_manager_through_the_leader() {
+#[compio::test]
+async fn test_session_manager_through_the_leader() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         for timeout_ms in [60 * 60 * 1000, 1000] {
@@ -78,11 +78,12 @@ fn test_session_manager_through_the_leader() {
         assert_eq!(session_metadata(&lc, ephemeral).await, None);
         assert_eq!(lc.value_of(b"a/b").await, None);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_multiple_sessions_expiry() {
+#[compio::test]
+async fn test_multiple_sessions_expiry() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let first = create_session(&lc, 4000).await.unwrap();
@@ -99,13 +100,14 @@ fn test_multiple_sessions_expiry() {
         assert_eq!(session_metadata(&lc, first).await, None);
         assert_eq!(lc.value_of(b"/ephemeral-1").await, None);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The leader counts the sessions created, closed and expired, and those
 /// live, which the end of the term drops. Not in the Go tests.
-#[test]
-fn test_session_manager_records_the_sessions() {
+#[compio::test]
+async fn test_session_manager_records_the_sessions() {
     simulate(async |env| {
         let namespace = "session-metrics";
         let lc = env.open_in(namespace).await;
@@ -125,11 +127,12 @@ fn test_session_manager_records_the_sessions() {
         new_term(&lc, 2).await.unwrap();
         assert_eq!(value("oxia_server_session_active_count"), Some(0.0));
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_session_manager_mass_expiry() {
+#[compio::test]
+async fn test_session_manager_mass_expiry() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let mut ids = Vec::new();
@@ -145,11 +148,12 @@ fn test_session_manager_mass_expiry() {
         }
         assert_eq!(lc.value_of(b"/mass-expiry-ephemeral").await, None);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_session_manager_close_during_expiry() {
+#[compio::test]
+async fn test_session_manager_close_during_expiry() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         for _ in 0..100 {
@@ -157,11 +161,12 @@ fn test_session_manager_close_during_expiry() {
         }
         oxia_rt::sleep(Duration::from_millis(2010)).await;
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_session_manager_stop_during_expiry_proposal() {
+#[compio::test]
+async fn test_session_manager_stop_during_expiry_proposal() {
     for stop in ["new term", "close", "delete shard"] {
         simulate(async |env| {
             // No client can ask for a timeout that is as short
@@ -200,12 +205,13 @@ fn test_session_manager_stop_during_expiry_proposal() {
                 assert!(is_stored(&state, id).await);
                 state.stop().await.close().await.unwrap();
             }
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_session_manager_stopped_manager_does_not_write() {
+#[compio::test]
+async fn test_session_manager_stopped_manager_does_not_write() {
     simulate(async |env| {
         let state = env.lead_files().await;
         let stopped = Rc::clone(&state.leader().unwrap().sessions);
@@ -220,11 +226,12 @@ fn test_session_manager_stopped_manager_does_not_write() {
         let err = stopped.keep_alive(id).unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         state.stop().await.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_session_manager_session_calls_during_new_terms() {
+#[compio::test]
+async fn test_session_manager_session_calls_during_new_terms() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let kept_alive = create_session(&lc, 60_000).await.unwrap();
@@ -292,7 +299,8 @@ fn test_session_manager_session_calls_during_new_terms() {
         keeper.await.unwrap();
         assert!(created.get() > 0);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 fn check_session_call_error(err: ShardError) {
@@ -305,8 +313,8 @@ fn check_session_call_error(err: ShardError) {
     );
 }
 
-#[test]
-fn test_session_manager_session_calls_on_node_not_leading() {
+#[compio::test]
+async fn test_session_manager_session_calls_on_node_not_leading() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let id = create_session(&lc, 60_000).await.unwrap();
@@ -333,11 +341,12 @@ fn test_session_manager_session_calls_on_node_not_leading() {
         restarted.keep_alive(id).await.unwrap();
         close_session(&restarted, id).await.unwrap();
         restarted.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_session_manager_reopening() {
+#[compio::test]
+async fn test_session_manager_reopening() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         lc.write_and_wait(puts(vec![
@@ -355,11 +364,12 @@ fn test_session_manager_reopening() {
         let lc = reopen(&env, lc, Encoder::Hierarchical).await;
         assert_eq!(session_metadata(&lc, id).await.unwrap().timeout_ms, 5000);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_session_manager_reopening_key_sorting() {
+#[compio::test]
+async fn test_session_manager_reopening_key_sorting() {
     for key_sorting in [Encoder::Hierarchical, Encoder::Natural] {
         simulate(async |env| {
             let lc = leader(&env, key_sorting, &[]).await;
@@ -384,12 +394,13 @@ fn test_session_manager_reopening_key_sorting() {
                 assert_eq!(lc.value_of(key.as_bytes()).await, None);
             }
             lc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_session_manager_initialize_skips_malformed_sessions() {
+#[compio::test]
+async fn test_session_manager_initialize_skips_malformed_sessions() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Natural, &[]).await;
         let id = create_session(&lc, 60_000).await.unwrap();
@@ -415,13 +426,14 @@ fn test_session_manager_initialize_skips_malformed_sessions() {
             assert!(lc.value_of(&key).await.is_some(), "{}", key.escape_ascii());
         }
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_session_manager_initialize_fails_when_reads_fail() {
+#[compio::test]
+async fn test_session_manager_initialize_fails_when_reads_fail() {
     let mut failures = 0;
-    let logs = capture_logs(|| {
+    let logs = capture_logs(async {
         failures = simulate(async |env| {
             let large = "x".repeat(20 * 1024);
             let lc = leader(&env, Encoder::Hierarchical, &[]).await;
@@ -456,8 +468,10 @@ fn test_session_manager_initialize_fails_when_reads_fail() {
                 }
             }
             failures
-        });
-    });
+        })
+        .await;
+    })
+    .await;
     let initialize = logs
         .iter()
         .filter(|line| line.contains("Failed to initialize session manager"))
@@ -466,8 +480,8 @@ fn test_session_manager_initialize_fails_when_reads_fail() {
     assert!(failures >= initialize, "{failures}");
 }
 
-#[test]
-fn test_session_manager_close_deletes_ephemeral_records() {
+#[compio::test]
+async fn test_session_manager_close_deletes_ephemeral_records() {
     for key_sorting in [Encoder::Hierarchical, Encoder::Natural] {
         for feature_enabled in [false, true] {
             simulate(async |env| {
@@ -511,13 +525,14 @@ fn test_session_manager_close_deletes_ephemeral_records() {
                 assert!(lc.value_of(&shadow_of(other, b"other")).await.is_some());
                 assert!(lc.value_of(b"regular").await.is_some());
                 lc.close().await.unwrap();
-            });
+            })
+            .await;
         }
     }
 }
 
-#[test]
-fn test_session_manager_delete_ephemeral_record() {
+#[compio::test]
+async fn test_session_manager_delete_ephemeral_record() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let id = create_session(&lc, 60_000).await.unwrap();
@@ -546,11 +561,12 @@ fn test_session_manager_delete_ephemeral_record() {
         close_session(&lc, id).await.unwrap();
         assert_eq!(lc.value_of(b"/a").await.as_deref(), Some(&b"regular"[..]));
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_session_manager_delete_orphaned_ephemeral_records() {
+#[compio::test]
+async fn test_session_manager_delete_orphaned_ephemeral_records() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Natural, &[]).await;
         let closed = create_session(&lc, 60_000).await.unwrap();
@@ -602,14 +618,15 @@ fn test_session_manager_delete_orphaned_ephemeral_records() {
         assert_eq!(lc.value_of(b"live").await.as_deref(), Some(&b"live"[..]));
         assert!(lc.value_of(&shadow_of(live, b"live")).await.is_some());
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The expiry whose deletion fails logs it, and forgets the sessions all the
 /// same.
-#[test]
-fn test_session_manager_expire_sessions_logs_a_failed_delete() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_session_manager_expire_sessions_logs_a_failed_delete() {
+    let logs = capture_logs(async {
         simulate(async |env| {
             let lc = leader(&env, Encoder::Hierarchical, &[]).await;
             let id = create_session(&lc, 2_000).await.unwrap();
@@ -620,8 +637,10 @@ fn test_session_manager_expire_sessions_logs_a_failed_delete() {
             lc.close_log().await;
             env.eventually(async || sessions.ids().is_empty()).await;
             let _ = lc.close().await;
-        });
-    });
+        })
+        .await;
+    })
+    .await;
     assert!(
         logs.iter()
             .any(|line| line.contains("Failed to delete expired sessions")),
@@ -629,8 +648,8 @@ fn test_session_manager_expire_sessions_logs_a_failed_delete() {
     );
 }
 
-#[test]
-fn test_leader_controller_duplicate_new_term_with_session() {
+#[compio::test]
+async fn test_leader_controller_duplicate_new_term_with_session() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let id = lc.create_session(5000, b"my-identity").await.unwrap();
@@ -650,13 +669,14 @@ fn test_leader_controller_duplicate_new_term_with_session() {
         close_session(&lc, id).await.unwrap();
         assert_eq!(lc.value_of(key).await, None);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A term that ends doesn't wait for a majority to hold what is in flight: the quorum ends first,
 /// which says that the next leader decides. This one commits the entry, and restores the session.
-#[test]
-fn a_term_ends_with_a_creation_in_flight() {
+#[compio::test]
+async fn a_term_ends_with_a_creation_in_flight() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
@@ -676,13 +696,14 @@ fn a_term_ends_with_a_creation_in_flight() {
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         lc.keep_alive(0).await.unwrap();
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A keep-alive goes straight to the session, and allocates nothing.
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn a_keep_alive_allocates_nothing() {
+async fn a_keep_alive_allocates_nothing() {
     use oxia_db::tests::poll_now;
     use oxia_rt::allocation::allocated_bytes;
 
@@ -693,7 +714,8 @@ fn a_keep_alive_allocates_nothing() {
         assert!(kept.is_ready());
         assert_eq!(n, 0);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 impl Sessions {

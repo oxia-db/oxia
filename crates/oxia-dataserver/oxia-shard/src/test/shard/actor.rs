@@ -24,7 +24,7 @@ use std::time::Duration;
 use buffa::EnumValue;
 use oxia_db::tests::{CapturedLogs, get_value, poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
-use oxia_rt::{JoinHandle, expect_panics, spawn, yield_now};
+use oxia_rt::{JoinHandle, spawn, yield_now};
 
 use super::*;
 use crate::leader::tests::{
@@ -36,8 +36,8 @@ use crate::{NewTermConfig, Shard, ShardStatus, ShardWriter};
 
 /// A new term after the one of an election ends it, as it waits for its followers, who may never
 /// commit its entries. Go's waits for the election.
-#[test]
-fn a_later_term_ends_an_election_that_waits_for_its_followers() {
+#[compio::test]
+async fn a_later_term_ends_an_election_that_waits_for_its_followers() {
     simulate(async |env| {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
@@ -50,13 +50,14 @@ fn a_later_term_ends_an_election_that_waits_for_its_followers() {
         assert_eq!((lc.role().await, lc.term().await), (Role::Fenced, 3));
         assert_eq!(env.rpc.open.get(), 0);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A new term ends the wait for a follower that joins too. Until then, the clients of the leader
 /// go on.
-#[test]
-fn a_later_term_ends_the_wait_for_a_new_follower() {
+#[compio::test]
+async fn a_later_term_ends_the_wait_for_a_new_follower() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
@@ -81,12 +82,13 @@ fn a_later_term_ends_the_wait_for_a_new_follower() {
         let err = adding.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::Cancelled), "{err}");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A new term that isn't after the one of the change waits for it, as any other call.
-#[test]
-fn a_term_that_is_not_later_waits_for_the_change() {
+#[compio::test]
+async fn a_term_that_is_not_later_waits_for_the_change() {
     simulate(async |env| {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
@@ -116,13 +118,14 @@ fn a_term_that_is_not_later_waits_for_the_change() {
         );
         assert_eq!(lc.role().await, Role::Leader);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A later term goes ahead of the calls that wait, whatever they are: they are of an earlier term,
 /// and hear so at once. The latest of two goes first.
-#[test]
-fn a_later_term_goes_ahead_of_the_calls_that_wait() {
+#[compio::test]
+async fn a_later_term_goes_ahead_of_the_calls_that_wait() {
     simulate(async |env| {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
@@ -155,14 +158,15 @@ fn a_later_term_goes_ahead_of_the_calls_that_wait() {
         }
         assert_eq!((lc.role().await, lc.term().await), (Role::Fenced, 4));
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A stream or a snapshot of a leader that doesn't say its term is of an earlier term than the one
 /// that goes ahead of it: it ends, rather than take a place in the later term, whose leader could
 /// then not truncate the log.
-#[test]
-fn a_later_term_ends_the_calls_without_a_term_that_it_overtakes() {
+#[compio::test]
+async fn a_later_term_ends_the_calls_without_a_term_that_it_overtakes() {
     simulate(async |env| {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
@@ -182,13 +186,14 @@ fn a_later_term_ends_the_calls_without_a_term_that_it_overtakes() {
         }
         lc.truncate(NAMESPACE, 3, 1).await.unwrap();
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A change that the shard would refuse ends nothing, and goes ahead of nothing: a new term that
 /// pins a feature that this binary doesn't support, and the deletion of an earlier term.
-#[test]
-fn a_call_that_would_be_refused_ends_nothing() {
+#[compio::test]
+async fn a_call_that_would_be_refused_ends_nothing() {
     simulate(async |env| {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
@@ -222,12 +227,13 @@ fn a_call_that_would_be_refused_ends_nothing() {
         );
         assert_eq!((lc.role().await, lc.term().await), (Role::Leader, 2));
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The deletion of the shard ends a change that waits for another server.
-#[test]
-fn a_deletion_ends_a_change_that_waits_for_another_server() {
+#[compio::test]
+async fn a_deletion_ends_a_change_that_waits_for_another_server() {
     simulate(async |env| {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
@@ -236,13 +242,14 @@ fn a_deletion_ends_a_change_that_waits_for_another_server() {
         assert!(matches!(err, ShardError::Cancelled), "{err}");
         let err = lc.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-    });
+    })
+    .await;
 }
 
 /// The calls that wait for a change start in the order in which they came, and each finds the
 /// shard as those before it left it.
-#[test]
-fn the_calls_that_wait_start_in_their_order() {
+#[compio::test]
+async fn the_calls_that_wait_start_in_their_order() {
     simulate(async |env| {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
@@ -284,12 +291,13 @@ fn the_calls_that_wait_start_in_their_order() {
         ];
         assert_eq!(*ended.borrow(), expected);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A change goes on to its end without its caller, and so does one that waits for its turn.
-#[test]
-fn a_change_goes_on_without_its_caller() {
+#[compio::test]
+async fn a_change_goes_on_without_its_caller() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         for term in [2, 3] {
@@ -311,12 +319,13 @@ fn a_change_goes_on_without_its_caller() {
         let err = lc.commit_offset().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         assert_eq!(env.open().await.term().await, INVALID_TERM);
-    });
+    })
+    .await;
 }
 
 /// The clients of a leader never notice a change that it refuses.
-#[test]
-fn a_change_that_is_refused_does_not_interrupt_the_clients() {
+#[compio::test]
+async fn a_change_that_is_refused_does_not_interrupt_the_clients() {
     simulate(async |env| {
         let lc = env.leader(2).await;
         let session = lc.create_session(60_000, b"").await.unwrap();
@@ -349,13 +358,14 @@ fn a_change_that_is_refused_does_not_interrupt_the_clients() {
         tokio::join!(changes, clients);
         write(&lc, "b").await.unwrap();
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The status of a shard never waits for a change, even one that waits for another server: it is
 /// the one from before it. That of a leader that goes on meanwhile is up to date.
-#[test]
-fn the_status_does_not_wait_for_a_change() {
+#[compio::test]
+async fn the_status_does_not_wait_for_a_change() {
     let status = |lc: &Lc| match poll_now(lc.get_status()) {
         Poll::Ready(status) => status.unwrap(),
         Poll::Pending => panic!("it waits"),
@@ -397,13 +407,14 @@ fn the_status_does_not_wait_for_a_change() {
         adding.await.unwrap().unwrap_err();
         let closed = poll_now(lc.get_status());
         assert!(matches!(closed, Poll::Ready(Err(ShardError::Closed))));
-    });
+    })
+    .await;
 }
 
 /// A leader that ends doesn't say that it leads: a coordinator that checks the shard would take it
 /// for a healthy one.
-#[test]
-fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
+#[compio::test]
+async fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
@@ -428,13 +439,14 @@ fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
         let err = fencing.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Whoever hears the answer of a change finds the shard in its next role, before any other task
 /// runs.
-#[test]
-fn a_client_that_comes_right_after_the_answer_finds_the_next_role() {
+#[compio::test]
+async fn a_client_that_comes_right_after_the_answer_finds_the_next_role() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
@@ -453,13 +465,14 @@ fn a_client_that_comes_right_after_the_answer_finds_the_next_role() {
             matches!(refused, Poll::Ready(Err(ShardError::NotLeader { role: r })) if r == role)
         );
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The caller of a change logs its failure. Once they are gone nobody hears of it, so the shard logs
 /// it, as they would.
-#[test]
-fn the_failure_of_a_change_whose_caller_is_gone_is_logged() {
+#[compio::test]
+async fn the_failure_of_a_change_whose_caller_is_gone_is_logged() {
     let logs = CapturedLogs::new(tracing::Level::WARN);
     simulate(async |env| {
         let lc = uncommitted(&env).await;
@@ -474,7 +487,8 @@ fn the_failure_of_a_change_whose_caller_is_gone_is_logged() {
         become_leader(&lc, 1, 1, &[]).await.unwrap_err();
         assert_eq!(lc.role().await, Role::Fenced);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
     let logged = logs.lines("BecomeLeader failed");
     assert_eq!(logged.len(), 1, "{logged:?}");
     let failure = format!("shard={SHARD} term=2 error=context canceled");
@@ -483,8 +497,8 @@ fn the_failure_of_a_change_whose_caller_is_gone_is_logged() {
 
 /// A shard that no call opened refuses the calls that only its leader takes, and doesn't open for
 /// them.
-#[test]
-fn a_shard_that_no_call_opened_does_not_open_for_a_call_to_its_leader() {
+#[compio::test]
+async fn a_shard_that_no_call_opened_does_not_open_for_a_call_to_its_leader() {
     simulate(async |env| {
         let lc = env.shard();
         for refused in [
@@ -502,12 +516,13 @@ fn a_shard_that_no_call_opened_does_not_open_for_a_call_to_its_leader() {
         let err = lc.commit_offset().await.unwrap_err();
         assert!(matches!(err, ShardError::NotMember), "{err}");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Each call that opens a shard hears why its files don't open, and the next one tries again.
-#[test]
-fn a_call_hears_why_the_files_of_the_shard_do_not_open() {
+#[compio::test]
+async fn a_call_hears_why_the_files_of_the_shard_do_not_open() {
     simulate(async |env| {
         let (lc, namespace) = (env.shard(), "../escaped");
         let stream = || LocalClient::open(1);
@@ -532,13 +547,14 @@ fn a_call_hears_why_the_files_of_the_shard_do_not_open() {
         }
         new_term(&lc, 1).await.unwrap();
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A shard that closes while its files open waits for them, whether they open or not, and the call
 /// that opened it doesn't start.
-#[test]
-fn a_shard_closes_while_its_files_open() {
+#[compio::test]
+async fn a_shard_closes_while_its_files_open() {
     let mut refused = 0;
     for (fails, turns) in [false, true]
         .iter()
@@ -564,14 +580,15 @@ fn a_shard_closes_while_its_files_open() {
                 Err(ShardError::Closed) => refused += 1,
                 opened => assert_eq!(opened.is_err(), fails, "{opened:?}"),
             }
-        });
+        })
+        .await;
     }
     assert!(refused > 0);
 }
 
 /// A shard closes its files once its last handle goes, as no one is left to close it.
-#[test]
-fn a_shard_closes_with_its_last_handle() {
+#[compio::test]
+async fn a_shard_closes_with_its_last_handle() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let db = lc.db().await.unwrap().downgrade();
@@ -585,15 +602,15 @@ fn a_shard_closes_with_its_last_handle() {
         let lc = env.open().await;
         assert_eq!((lc.term().await, lc.applied_offset().await), (1, 0));
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A change that panics, which ends the run of its slot, doesn't hold up the close of the shard:
 /// the server waits for it.
-#[test]
-fn a_change_that_panics_does_not_hold_up_the_close() {
+#[compio::test]
+async fn a_change_that_panics_does_not_hold_up_the_close() {
     simulate(async |env| {
-        expect_panics();
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
         new_term(&lc, 2).await.unwrap();
@@ -607,13 +624,14 @@ fn a_change_that_panics_does_not_hold_up_the_close() {
         assert!(matches!(err, ShardError::NotMember), "{err}");
         let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
         closed.expect("it waits for the change").unwrap();
-    });
+    })
+    .await;
 }
 
 /// A task of a role that panics takes what the role lent it, here the database: the shard doesn't
 /// say that it closed its files.
-#[test]
-fn a_shard_whose_replica_panicked_fails_to_close() {
+#[compio::test]
+async fn a_shard_whose_replica_panicked_fails_to_close() {
     struct Panics;
     impl Wake for Panics {
         fn wake(self: Arc<Self>) {
@@ -621,7 +639,6 @@ fn a_shard_whose_replica_panicked_fails_to_close() {
         }
     }
     simulate(async |env| {
-        expect_panics();
         let lc = env.leader(1).await;
         let mut written = pin!(lc.write(puts(vec![put("a", "a")])).await.unwrap());
         let waker = Waker::from(Arc::new(Panics));
@@ -634,13 +651,14 @@ fn a_shard_whose_replica_panicked_fails_to_close() {
         let err = closed.expect("it waits for the task").unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A checkpoint goes on without its caller, wherever that waits as they go away: it flushes the
 /// database, which may never open again if a flush is cut. Its files go then, as nobody has them.
-#[test]
-fn a_checkpoint_ends_without_its_caller() {
+#[compio::test]
+async fn a_checkpoint_ends_without_its_caller() {
     for n in 1.. {
         let has_ended = simulate(async |env| {
             let lc = env.leader(1).await;
@@ -671,7 +689,8 @@ fn a_checkpoint_ends_without_its_caller() {
             assert_eq!(lc.applied_offset().await, 1, "{n}");
             lc.close().await.unwrap();
             has_ended
-        });
+        })
+        .await;
         if has_ended {
             assert!(n > 1, "it never waits");
             break;
@@ -681,8 +700,8 @@ fn a_checkpoint_ends_without_its_caller() {
 
 /// Every shard of a server has the future of its actor, all the time: those of the changes, that of
 /// its close, and what the shard has in its role, are apart.
-#[test]
-fn the_future_of_the_actor_is_small() {
+#[compio::test]
+async fn the_future_of_the_actor_is_small() {
     simulate(async |env| {
         let (config, metrics) = (Rc::new(env.config()), Rc::new(DirectorMetrics::new()));
         let (_calls, to_take) = mpsc::unbounded_channel();
@@ -690,7 +709,8 @@ fn the_future_of_the_actor_is_small() {
         let actor = Actor::new(ctx, 1, config, metrics, published, to_take);
         let size = size_of_val(&actor.run());
         assert!(size <= 512, "{size}");
-    });
+    })
+    .await;
 }
 
 /// A shard fenced in term 2, whose log ends with an entry of term 1 that no follower acknowledged.

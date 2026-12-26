@@ -30,7 +30,6 @@ use oxia_proto::io::oxia::proto::v1::{
     ListRequest, ListResponse, NotificationsRequest, RangeScanRequest, ReadRequest,
 };
 use oxia_proto::replication::SnapshotChunk;
-use oxia_rt::block_on_compio;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{LocalClient, ReplicationRpcProvider};
 use oxia_shard::tests::{new_director, simulate};
@@ -139,35 +138,36 @@ async fn lead_on_disk(director: &DiskDirector, term: i64) -> Rc<DiskShard> {
 /// Runs `test` on the leader of term 1 of a shard whose files are on disk, where a directory takes
 /// the place of another, with more in it than a reply of each call takes. `is_cold` has it lead
 /// term 2 on a new director: each read then waits for the disk.
-fn on_disk(is_cold: bool, test: impl AsyncFnOnce(Rc<Handlers<DiskDirector>>, Rc<DiskShard>, i64)) {
+async fn on_disk(
+    is_cold: bool,
+    test: impl AsyncFnOnce(Rc<Handlers<DiskDirector>>, Rc<DiskShard>, i64),
+) {
     let dir = TempDir::new("stalled");
-    let run = async {
-        let open = || {
-            let wal_dir = dir.0.join("wal");
-            new_director(FaultFs::default(), &dir.0, &wal_dir)
-        };
-        let mut director = open();
-        let mut term = 1;
-        let mut led = lead_on_disk(&director, term).await;
-        let keys = many_keys().into_iter().map(|key| put(key, "v")).collect();
-        let large = vec![b'x'; MAX_TOTAL_READ_VALUE_SIZE];
-        for records in [keys, vec![put("x", &large)], vec![put("y", &large)]] {
-            led.write_and_wait(puts(records)).await.unwrap();
-        }
-        if is_cold {
-            director.close().await;
-            director = open();
-            term = 2;
-            led = lead_on_disk(&director, term).await;
-        }
-        let handlers = Rc::new(Handlers {
-            director: Rc::clone(&director),
-            assignments: Rc::new(ShardAssignmentsDispatcher::new()),
-        });
-        test(handlers, led, term).await;
-        director.close().await;
+    let _logged = oxia_db::tests::log_to_nowhere();
+    let open = || {
+        let wal_dir = dir.0.join("wal");
+        new_director(FaultFs::default(), &dir.0, &wal_dir)
     };
-    oxia_db::tests::logged(|| block_on_compio(run).expect("compio starts"));
+    let mut director = open();
+    let mut term = 1;
+    let mut led = lead_on_disk(&director, term).await;
+    let keys = many_keys().into_iter().map(|key| put(key, "v")).collect();
+    let large = vec![b'x'; MAX_TOTAL_READ_VALUE_SIZE];
+    for records in [keys, vec![put("x", &large)], vec![put("y", &large)]] {
+        led.write_and_wait(puts(records)).await.unwrap();
+    }
+    if is_cold {
+        director.close().await;
+        director = open();
+        term = 2;
+        led = lead_on_disk(&director, term).await;
+    }
+    let handlers = Rc::new(Handlers {
+        director: Rc::clone(&director),
+        assignments: Rc::new(ShardAssignmentsDispatcher::new()),
+    });
+    test(handlers, led, term).await;
+    director.close().await;
 }
 
 /// The calls that read more than one reply takes.
@@ -215,8 +215,8 @@ async fn check_ended(method: &str, stream: &mut ReplyStream) {
 
 /// A shard that has to close its database, for whichever reason, ends the calls that read it. Their
 /// clients took one reply, and take no more: nothing runs the calls, wherever they are.
-#[test]
-fn test_public_rpc_server_a_client_that_stops_reading_does_not_hold_up_its_shard() {
+#[compio::test]
+async fn test_public_rpc_server_a_client_that_stops_reading_does_not_hold_up_its_shard() {
     for (close, is_cold) in CLOSES.into_iter().flat_map(|c| [(c, false), (c, true)]) {
         on_disk(is_cold, async |handlers, led, term| {
             let mut stalled = Vec::new();
@@ -233,14 +233,15 @@ fn test_public_rpc_server_a_client_that_stops_reading_does_not_hold_up_its_shard
             for (method, mut stream) in stalled {
                 check_ended(method, &mut stream).await;
             }
-        });
+        })
+        .await;
     }
 }
 
 /// A read that waits for the disk as the shard closes its database ends too: the client, which
 /// waits for the first reply, hears at once that it may try again.
-#[test]
-fn test_public_rpc_server_a_read_that_waits_for_the_disk_ends_with_the_database() {
+#[compio::test]
+async fn test_public_rpc_server_a_read_that_waits_for_the_disk_ends_with_the_database() {
     for close in CLOSES {
         on_disk(true, async |handlers, led, term| {
             let mut waiting = Vec::new();
@@ -255,14 +256,15 @@ fn test_public_rpc_server_a_read_that_waits_for_the_disk_ends_with_the_database(
                 let ended = poll_now(check_ended(method, &mut stream));
                 assert_eq!(ended, Poll::Ready(()), "{method}");
             }
-        });
+        })
+        .await;
     }
 }
 
 /// A read goes on while its shard only changes its role: the client takes it all, though the shard
 /// follows another leader since.
-#[test]
-fn test_public_rpc_server_a_read_goes_on_across_a_change_of_role() {
+#[compio::test]
+async fn test_public_rpc_server_a_read_goes_on_across_a_change_of_role() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let keys = many_keys();
@@ -285,5 +287,6 @@ fn test_public_rpc_server_a_read_goes_on_across_a_change_of_role() {
         });
         assert!(listed.eq(keys));
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }

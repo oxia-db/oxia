@@ -53,16 +53,16 @@ tracing-subscriber.workspace = true
 workspace = true
 
 [target.'cfg(not(compio_sim))'.dev-dependencies]
-compio = { workspace = true, features = ["net"] }
+compio = { workspace = true, features = ["macros", "net"] }
 
 [target.'cfg(compio_sim)'.dev-dependencies]
-compio-dst = { workspace = true, features = ["net"] }
+compio-dst = { workspace = true, features = ["macros", "net"] }
 
 [target.'cfg(compio_sim)'.dependencies]
-compio-dst = { optional = true, workspace = true, features = ["net"] }
+compio-dst = { optional = true, workspace = true, features = ["macros", "net"] }
 
 [target.'cfg(not(compio_sim))'.dependencies]
-compio = { optional = true, workspace = true, features = ["net"] }
+compio = { optional = true, workspace = true, features = ["macros", "net"] }
 
 [features]
 # The fixtures of the tests, for the tests of the crates that build on this one.

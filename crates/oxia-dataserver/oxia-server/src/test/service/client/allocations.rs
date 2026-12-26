@@ -39,8 +39,8 @@ use crate::service::client::{
 /// A Read allocates only the buffers of its messages, each of them once but
 /// the first, which grows as the gets come, and none for a next message that
 /// doesn't come.
-#[test]
-fn test_public_rpc_server_read_allocations() {
+#[compio::test]
+async fn test_public_rpc_server_read_allocations() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let leader = Rc::clone(&led);
@@ -80,14 +80,15 @@ fn test_public_rpc_server_read_allocations() {
         assert_eq!(two_n - one_n, buffer_of_last(messages));
         drop(leader);
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A List allocates only the buffers of its messages, each of them once but
 /// the first, which grows as the keys come, and none for a next message that
 /// doesn't come.
-#[test]
-fn test_public_rpc_server_list_allocations() {
+#[compio::test]
+async fn test_public_rpc_server_list_allocations() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let leader = Rc::clone(&led);
@@ -128,14 +129,15 @@ fn test_public_rpc_server_list_allocations() {
         }
         drop(leader);
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A RangeScan allocates only the buffers of its messages, each of them once
 /// but the first, which grows as the records come, and none for a next message
 /// that doesn't come.
-#[test]
-fn test_public_rpc_server_range_scan_allocations() {
+#[compio::test]
+async fn test_public_rpc_server_range_scan_allocations() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let leader = Rc::clone(&led);
@@ -174,7 +176,8 @@ fn test_public_rpc_server_range_scan_allocations() {
         }
         drop(leader);
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Serves a call of `method` with `request`, whose client takes its messages

@@ -40,8 +40,8 @@ use crate::log::tests::databases;
 use crate::rpc::tests::SnapshotEvent;
 use crate::{NewFollower, Observer, Role, Shard, SplitRange};
 
-#[test]
-fn test_leader_controller_deferred_split_filter() {
+#[compio::test]
+async fn test_leader_controller_deferred_split_filter() {
     simulate(async |env| {
         let (left, right) = split_keys_with("key-{}", 5);
         let mut write = split_child_records(5, &left, &right);
@@ -85,11 +85,12 @@ fn test_leader_controller_deferred_split_filter() {
         drop(db);
         lc.add_follower(observer_request()).await.unwrap();
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
+#[compio::test]
+async fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
     simulate(async |env| {
         let (left, right) = split_keys_with("key-{}", 5);
         new_split_child_db(&env, &split_child_records(5, &left, &right)).await;
@@ -121,11 +122,12 @@ fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
         assert_eq!(responses[0].status.as_known(), Some(Status::OK));
         assert_eq!(responses[1].status.as_known(), Some(Status::KEY_NOT_FOUND));
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_start_deferred_split_filter_stops_when_term_changes() {
+#[compio::test]
+async fn test_leader_controller_start_deferred_split_filter_stops_when_term_changes() {
     simulate(async |env| {
         let (left, right) = split_keys_with("key-{}", 5);
         new_split_child_db(&env, &split_child_records(5, &left, &right)).await;
@@ -147,11 +149,12 @@ fn test_leader_controller_start_deferred_split_filter_stops_when_term_changes() 
             "the leader proposed a step of the filter"
         );
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_start_deferred_split_filter_without_feature() {
+#[compio::test]
+async fn test_leader_controller_start_deferred_split_filter_without_feature() {
     simulate(async |env| {
         new_split_child_db_without_feature(&env).await;
 
@@ -166,12 +169,13 @@ fn test_leader_controller_start_deferred_split_filter_without_feature() {
             "the leader proposed a step of the filter"
         );
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_apply_deferred_split_filter() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_leader_controller_apply_deferred_split_filter() {
+    let logs = capture_logs(async {
         simulate(async |env| {
             new_split_child_db_without_feature(&env).await;
             let lc = env.open().await;
@@ -200,8 +204,10 @@ fn test_leader_controller_apply_deferred_split_filter() {
             assert!(stopped.get());
             assert!(lc.db().await.unwrap().is_split_pending());
             lc.close().await.unwrap();
-        });
-    });
+        })
+        .await;
+    })
+    .await;
     assert!(
         logs.iter().any(|line| line
             .contains("Stopped deleting the records outside the hash range of the shard")),
@@ -209,9 +215,9 @@ fn test_leader_controller_apply_deferred_split_filter() {
     );
 }
 
-#[test]
-fn test_leader_controller_apply_deferred_split_filter_frozen() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_leader_controller_apply_deferred_split_filter_frozen() {
+    let logs = capture_logs(async {
         simulate(async |env| {
             let (left, right) = split_keys_with("key-{}", 5);
             new_split_child_db(&env, &split_child_records(5, &left, &right)).await;
@@ -249,8 +255,10 @@ fn test_leader_controller_apply_deferred_split_filter_frozen() {
             );
             assert!(lc.db().await.unwrap().is_split_pending());
             lc.close().await.unwrap();
-        });
-    });
+        })
+        .await;
+    })
+    .await;
     let retries = logs
         .iter()
         .filter(|line| {
@@ -260,8 +268,8 @@ fn test_leader_controller_apply_deferred_split_filter_frozen() {
     assert!(retries >= 1, "{logs:#?}");
 }
 
-#[test]
-fn test_leader_controller_split_child_copies_parent() {
+#[compio::test]
+async fn test_leader_controller_split_child_copies_parent() {
     simulate(async |env| {
         // As the term pins the second, the child holds all the records of its parent
         let features = [
@@ -388,7 +396,8 @@ fn test_leader_controller_split_child_copies_parent() {
         child.close().await.unwrap();
         drop(parent);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The shard of the split child that keeps [`child_range`].

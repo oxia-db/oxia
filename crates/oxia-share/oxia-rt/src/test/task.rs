@@ -16,23 +16,20 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::*;
-use crate::{block_on_compio, spawn};
+use crate::spawn;
 
 /// The other tasks run once each before one that yields goes on.
-#[test]
-fn test_yield_now_gives_way_to_the_other_tasks() {
-    block_on_compio(async move {
-        let ran = Rc::new(Cell::new(0));
-        let counts = |ran: &Rc<Cell<i32>>| {
-            let ran = Rc::clone(ran);
-            async move { ran.set(ran.get() + 1) }
-        };
-        for _ in 0..3 {
-            spawn(counts(&ran)).detach();
-        }
-        assert_eq!(ran.get(), 0);
-        yield_now().await;
-        assert_eq!(ran.get(), 3);
-    })
-    .expect("compio starts");
+#[compio::test]
+async fn test_yield_now_gives_way_to_the_other_tasks() {
+    let ran = Rc::new(Cell::new(0));
+    let counts = |ran: &Rc<Cell<i32>>| {
+        let ran = Rc::clone(ran);
+        async move { ran.set(ran.get() + 1) }
+    };
+    for _ in 0..3 {
+        spawn(counts(&ran)).detach();
+    }
+    assert_eq!(ran.get(), 0);
+    yield_now().await;
+    assert_eq!(ran.get(), 3);
 }

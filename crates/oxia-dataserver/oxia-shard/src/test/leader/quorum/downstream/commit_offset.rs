@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use super::fixtures::*;
 
-#[test]
-fn test_follower_cursor_retries_when_the_commit_advertisement_fails() {
+#[compio::test]
+async fn test_follower_cursor_retries_when_the_commit_advertisement_fails() {
     simulate(async |mut env| {
         env.append_entries(2).await;
         let votes = env.votes(3, 0, 0);
@@ -50,11 +50,12 @@ fn test_follower_cursor_retries_when_the_commit_advertisement_fails() {
         assert!(!fail_advertisement.get());
         assert_eq!(env.provider.streams.borrow().len(), 2);
         fc.close().await;
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_cursor_advertising_sends_the_entry_that_woke_it() {
+#[compio::test]
+async fn test_follower_cursor_advertising_sends_the_entry_that_woke_it() {
     simulate(async |mut env| {
         env.append_entries(1).await;
         let votes = env.votes(3, 0, 0);
@@ -71,12 +72,13 @@ fn test_follower_cursor_advertising_sends_the_entry_that_woke_it() {
         }
         assert_eq!(req.commit_offset, 0);
         fc.close().await;
-    });
+    })
+    .await;
 }
 
 /// The gauge of a member goes with it. Not in the Go tests.
-#[test]
-fn test_follower_cursor_reports_its_ack_offset() {
+#[compio::test]
+async fn test_follower_cursor_reports_its_ack_offset() {
     simulate(async |mut env| {
         env.append_entries(1).await;
         let votes = env.votes(3, 0, INVALID_OFFSET);
@@ -86,5 +88,6 @@ fn test_follower_cursor_reports_its_ack_offset() {
         env.ack(0);
         env.eventually(|| fc.ack_offset() == 0).await;
         assert!(!fc.close_and_look().await, "the gauge stays");
-    });
+    })
+    .await;
 }

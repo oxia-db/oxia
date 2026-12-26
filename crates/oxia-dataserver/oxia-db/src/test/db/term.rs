@@ -15,7 +15,6 @@
 use buffa::Message;
 use oxia_key::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
-use oxia_rt::block_on_compio;
 use roble::sim::SimFs;
 
 use super::*;
@@ -28,8 +27,8 @@ use crate::{Database, DatabaseReader, Db, INVALID_OFFSET};
 
 /// A database without a term reads none, and reads back the term that it
 /// records, with its configuration, after it opens again.
-#[test]
-fn test_db_update_term() {
+#[compio::test]
+async fn test_db_update_term() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let none = Term::default();
@@ -46,13 +45,14 @@ fn test_db_update_term() {
         let db = stores.open(Encoder::Natural).await;
         assert_eq!(db.reader().term(), recorded(1, &config));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The store is read for the term once, as the database opens: what the shard asks later costs no
 /// read, which the metrics of the store count.
-#[test]
-fn a_database_reads_its_term_once() {
+#[compio::test]
+async fn a_database_reads_its_term_once() {
     simulate(async move |stores| {
         let mut db = open(&stores.factory, "term-reads", 1, None).await;
         let reads = || kv_metric("oxia_server_kv_read_ops_count_total", "term-reads");
@@ -65,7 +65,8 @@ fn a_database_reads_its_term_once() {
         }
         assert_eq!(reads(), opened);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The term is recorded as Go records it: in `__oxia/term`, in ASCII, and its
@@ -73,61 +74,58 @@ fn a_database_reads_its_term_once() {
 /// `encoding/json` writes for it, which a run of Go gave for each case, each in
 /// an entry with the version id of no put, created at the time of the update.
 /// Not in the Go tests.
-#[test]
-fn test_db_update_term_records() {
-    block_on_compio(async move {
-        let cases = [
-            (
-                config(false, 0, &[]),
-                r#"{"NotificationsEnabled":false,"KeySorting":0,"Features":null}"#,
-            ),
-            (
-                config(true, 0, &[]),
-                r#"{"NotificationsEnabled":true,"KeySorting":0,"Features":null}"#,
-            ),
-            (
-                config(true, 0, &[1]),
-                r#"{"NotificationsEnabled":true,"KeySorting":0,"Features":[1]}"#,
-            ),
-            (
-                config(false, 0, &[1, 1, 3, 5, 999]),
-                r#"{"NotificationsEnabled":false,"KeySorting":0,"Features":[1,1,3,5,999]}"#,
-            ),
-            (
-                config(true, 2, &[1, 999]),
-                r#"{"NotificationsEnabled":true,"KeySorting":2,"Features":[1,999]}"#,
-            ),
+#[compio::test]
+async fn test_db_update_term_records() {
+    let cases = [
+        (
+            config(false, 0, &[]),
+            r#"{"NotificationsEnabled":false,"KeySorting":0,"Features":null}"#,
+        ),
+        (
+            config(true, 0, &[]),
+            r#"{"NotificationsEnabled":true,"KeySorting":0,"Features":null}"#,
+        ),
+        (
+            config(true, 0, &[1]),
+            r#"{"NotificationsEnabled":true,"KeySorting":0,"Features":[1]}"#,
+        ),
+        (
+            config(false, 0, &[1, 1, 3, 5, 999]),
+            r#"{"NotificationsEnabled":false,"KeySorting":0,"Features":[1,1,3,5,999]}"#,
+        ),
+        (
+            config(true, 2, &[1, 999]),
+            r#"{"NotificationsEnabled":true,"KeySorting":2,"Features":[1,999]}"#,
+        ),
+    ];
+    for (config, json) in cases {
+        let stores = Stores::new(false);
+        let mut db = stores.open(Encoder::Natural).await;
+        record_term(&mut db, 12, &config, 1234).await.unwrap();
+        let entry = |value: &[u8]| {
+            StorageEntry {
+                value: value.to_vec(),
+                version_id: INVALID_OFFSET,
+                creation_timestamp: 1234,
+                modification_timestamp: 1234,
+                ..Default::default()
+            }
+            .encode_to_vec()
+        };
+        let records = [
+            (b"__oxia/term".to_vec(), entry(b"12")),
+            (b"__oxia/term-options".to_vec(), entry(json.as_bytes())),
         ];
-        for (config, json) in cases {
-            let stores = Stores::new(false);
-            let mut db = stores.open(Encoder::Natural).await;
-            record_term(&mut db, 12, &config, 1234).await.unwrap();
-            let entry = |value: &[u8]| {
-                StorageEntry {
-                    value: value.to_vec(),
-                    version_id: INVALID_OFFSET,
-                    creation_timestamp: 1234,
-                    modification_timestamp: 1234,
-                    ..Default::default()
-                }
-                .encode_to_vec()
-            };
-            let records = [
-                (b"__oxia/term".to_vec(), entry(b"12")),
-                (b"__oxia/term-options".to_vec(), entry(json.as_bytes())),
-            ];
-            assert_eq!(dump(&db).await, records, "{json}");
-            assert_eq!(db.reader().term(), recorded(12, &config), "{json}");
-            db.close().await.unwrap();
-        }
-    })
-    .expect("compio starts");
+        assert_eq!(dump(&db).await, records, "{json}");
+        assert_eq!(db.reader().term(), recorded(12, &config), "{json}");
+        db.close().await.unwrap();
+    }
 }
 
 /// The features of a term are kept with it: a database that opens again reads
 /// them back.
-#[test]
-fn test_db_update_term_pinned_features() {
+#[compio::test]
+async fn test_db_update_term_pinned_features() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let config = NewTermConfig {
@@ -145,14 +143,15 @@ fn test_db_update_term_pinned_features() {
         assert_eq!(term.number, 4);
         assert_eq!(term.config.features, [Feature::FEATURE_DB_CHECKSUM]);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A recorded term is durable: the store runs without a log of its own, and
 /// the term is no entry of the data server's log, which would apply it again
 /// after a crash. Not in the Go tests.
-#[test]
-fn test_db_update_term_survives_crash() {
+#[compio::test]
+async fn test_db_update_term_survives_crash() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let config = config(true, 0, &[1]);
@@ -164,7 +163,8 @@ fn test_db_update_term_survives_crash() {
         let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
         assert_eq!(db.reader().term(), recorded(3, &config));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A term whose update fails is recorded with its configuration or not at all, and
@@ -176,63 +176,60 @@ fn test_db_update_term_survives_crash() {
 /// panics, through the logger it gives Pebble: the database opens again after
 /// a crash, which keeps the term if the store's log or the flush made it
 /// durable.
-#[test]
-fn test_db_update_term_fails_when_write_fails() {
-    block_on_compio(async move {
-        let config = config(true, 0, &[]);
-        let none = Term::default();
-        let recorded = recorded(5, &config);
-        for use_wal in [false, true] {
-            let mut failures = 0;
-            for n in 1.. {
-                let stores = Stores::new(use_wal);
-                let name = format!("use_wal: {use_wal}, n: {n}");
-                let mut db = stores.open(Encoder::Natural).await;
-                let ops = stores.fs.ops();
-                stores.fs.fail_at(n);
-                let updated = record_term(&mut db, 5, &config, 0).await;
-                stores.fs.stop_failing();
-                let failed = stores.fs.ops() - ops >= n;
-                let errored = updated.is_err();
-                if let Err(err) = updated {
-                    assert!(
-                        err.to_string().contains("simulated failure"),
-                        "{name}: {err}"
-                    );
-                    let read = stored_term(&db).await.unwrap();
-                    assert!(read == none || read == recorded, "{name}: {read:?}");
-                    drop(db);
-                    stores.fs.crash();
-
-                    db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
-                    let read = db.reader().term();
-                    assert!(read == none || read == recorded, "{name}: {read:?}");
-                    record_term(&mut db, 5, &config, 0).await.unwrap();
-                }
-                assert_eq!(db.reader().term(), recorded, "{name}");
-                assert_eq!(stored_term(&db).await.unwrap(), recorded, "{name}");
+#[compio::test]
+async fn test_db_update_term_fails_when_write_fails() {
+    let config = config(true, 0, &[]);
+    let none = Term::default();
+    let recorded = recorded(5, &config);
+    for use_wal in [false, true] {
+        let mut failures = 0;
+        for n in 1.. {
+            let stores = Stores::new(use_wal);
+            let name = format!("use_wal: {use_wal}, n: {n}");
+            let mut db = stores.open(Encoder::Natural).await;
+            let ops = stores.fs.ops();
+            stores.fs.fail_at(n);
+            let updated = record_term(&mut db, 5, &config, 0).await;
+            stores.fs.stop_failing();
+            let failed = stores.fs.ops() - ops >= n;
+            let errored = updated.is_err();
+            if let Err(err) = updated {
+                assert!(
+                    err.to_string().contains("simulated failure"),
+                    "{name}: {err}"
+                );
+                let read = stored_term(&db).await.unwrap();
+                assert!(read == none || read == recorded, "{name}: {read:?}");
                 drop(db);
                 stores.fs.crash();
 
-                let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
-                assert_eq!(db.reader().term(), recorded, "{name}");
-                db.close().await.unwrap();
-                failures += usize::from(errored);
-                if !failed {
-                    break;
-                }
+                db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
+                let read = db.reader().term();
+                assert!(read == none || read == recorded, "{name}: {read:?}");
+                record_term(&mut db, 5, &config, 0).await.unwrap();
             }
-            assert!(failures > 0, "use_wal: {use_wal}");
+            assert_eq!(db.reader().term(), recorded, "{name}");
+            assert_eq!(stored_term(&db).await.unwrap(), recorded, "{name}");
+            drop(db);
+            stores.fs.crash();
+
+            let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
+            assert_eq!(db.reader().term(), recorded, "{name}");
+            db.close().await.unwrap();
+            failures += usize::from(errored);
+            if !failed {
+                break;
+            }
         }
-    })
-    .expect("compio starts");
+        assert!(failures > 0, "use_wal: {use_wal}");
+    }
 }
 
 /// The entries record notifications as the term says: from the change of the term on, and once the
 /// database opens again. Without a term, they record none. Go's shard enables them itself, after
 /// each update of the term, and after each open.
-#[test]
-fn a_term_enables_the_notifications_or_not() {
+#[compio::test]
+async fn a_term_enables_the_notifications_or_not() {
     simulate(async move |stores| {
         let open = async || {
             let encoder = Some(Encoder::Natural);
@@ -258,13 +255,14 @@ fn a_term_enables_the_notifications_or_not() {
         // A term isn't an entry: the next one is the one after the last applied
         assert_eq!(db.reader().applied_offset(), 6);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A shard never goes back to an earlier term: it is refused, and changes nothing. The term that it
 /// is in can be recorded again, with another configuration.
-#[test]
-fn a_term_before_the_recorded_one_is_refused() {
+#[compio::test]
+async fn a_term_before_the_recorded_one_is_refused() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let first = config(true, 0, &[]);
@@ -285,14 +283,15 @@ fn a_term_before_the_recorded_one_is_refused() {
         assert_eq!(db.reader().term(), recorded(5, &second));
         assert!(!db.reader.inner.notifications_tracker.enabled());
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A term recorded without a configuration, as the releases before it recorded
 /// it, has the default one, whatever the records of the store hold: here, a
 /// record before the internal keys, whose value reads as a configuration.
-#[test]
-fn test_db_read_term_without_options() {
+#[compio::test]
+async fn test_db_read_term_without_options() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let value = r#"{"NotificationsEnabled":true}"#;
@@ -303,14 +302,15 @@ fn test_db_read_term_without_options() {
             recorded(5, &TermConfig::default())
         );
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A term, or a configuration, that the database didn't record fails the read: a
 /// term that is no number, a configuration whose entry doesn't decode, and one
 /// that is no JSON.
-#[test]
-fn test_db_read_term_fails_on_corrupted_records() {
+#[compio::test]
+async fn test_db_read_term_fails_on_corrupted_records() {
     // Each with the record of the term, and the one of its configuration, if any
     let cases = [
         ("term", entry_of("abc"), None),
@@ -340,7 +340,8 @@ fn test_db_read_term_fails_on_corrupted_records() {
             };
             assert!(expected, "{name}: {message}");
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 

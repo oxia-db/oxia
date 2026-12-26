@@ -23,7 +23,6 @@ use opentelemetry::KeyValue;
 use opentelemetry_sdk::metrics::{ManualReader, SdkMeterProvider};
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
-use oxia_rt::block_on_compio;
 use roble::sim::SimFs;
 
 use super::*;
@@ -38,8 +37,8 @@ use crate::tests::poll_now;
 /// The fields that are not set take their defaults, which put the stores in
 /// `data`. From `TestNewPebbleKVFactoryUsesDefaultOptions`, without the removal
 /// of the snapshots, which the shard asks for before it opens its database.
-#[test]
-fn test_factory_uses_default_options() {
+#[compio::test]
+async fn test_factory_uses_default_options() {
     simulate(async |_, fs| {
         let config = FactoryConfig {
             data_dir: PathBuf::new(),
@@ -58,7 +57,8 @@ fn test_factory_uses_default_options() {
         kv.close().await.unwrap();
         let marker = fs.durable(&dir.join("oxia-key-encoding-format"));
         assert_eq!(marker.as_deref(), Some(b"hierarchical".as_slice()));
-    });
+    })
+    .await;
 }
 
 /// A factory given a meter provider exports roble's metrics through it: those
@@ -71,9 +71,9 @@ fn test_factory_uses_default_options() {
 /// The only test with a provider: nanometer exports a metric through the first
 /// provider in the process that it was created with, and the reader of a
 /// second provider would find none.
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn test_factory_meter_provider_exports_roble_metrics() {
+async fn test_factory_meter_provider_exports_roble_metrics() {
     let reader = Reader(Arc::new(
         ManualReader::builder()
             .with_producer(nanometer::Producer::new())
@@ -135,11 +135,12 @@ fn test_factory_meter_provider_exports_roble_metrics() {
         assert_eq!(n, 0, "the bytes that the moves of an iterator allocate");
         drop(it);
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_factory_new_kv_rejects_empty_namespace() {
+#[compio::test]
+async fn test_factory_new_kv_rejects_empty_namespace() {
     simulate(async |factory, fs| {
         let err = factory
             .new_kv("", 1, Some(Encoder::Natural))
@@ -148,11 +149,12 @@ fn test_factory_new_kv_rejects_empty_namespace() {
         assert_eq!(err.to_string(), "namespace must not be empty");
         // Before anything was created
         assert_eq!(fs.ops(), 0);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_factory_rejects_invalid_namespace() {
+#[compio::test]
+async fn test_factory_rejects_invalid_namespace() {
     simulate(async |factory, fs| {
         let err = factory
             .new_kv("../escaped-ns", 7, Some(Encoder::Hierarchical))
@@ -168,13 +170,14 @@ fn test_factory_rejects_invalid_namespace() {
             "{err}"
         );
         assert_eq!(fs.ops(), 0);
-    });
+    })
+    .await;
 }
 
 /// The directory of the store can't be created. Go puts a file in its way,
 /// which the simulated filesystem doesn't check: its creation fails instead.
-#[test]
-fn test_factory_new_kv_fails_when_marker_cannot_be_created() {
+#[compio::test]
+async fn test_factory_new_kv_fails_when_marker_cannot_be_created() {
     simulate(async |factory, fs| {
         // After the backup, the mark of an install, the marker and the files of
         // the directory were looked for
@@ -184,15 +187,16 @@ fn test_factory_new_kv_fails_when_marker_cannot_be_created() {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("(Mkdir)"), "{err}");
-    });
+    })
+    .await;
 }
 
 /// Opening a store fails, or opens it, when one of the operations of the
 /// filesystem fails, whichever it is: roble lets the removal of the files that
 /// the store no longer needs fail. A store that holds a key opens once the
 /// filesystem works again, with its key. Not in the Go tests.
-#[test]
-fn test_factory_new_kv_fails_on_filesystem_errors() {
+#[compio::test]
+async fn test_factory_new_kv_fails_on_filesystem_errors() {
     simulate(async |factory, fs| {
         // A new store, in a directory of its own for each operation
         let mut failures = 0;
@@ -244,15 +248,16 @@ fn test_factory_new_kv_fails_on_filesystem_errors() {
                 break;
             }
         }
-    });
+    })
+    .await;
 }
 
 /// The memtables of the stores take nothing from the block cache: what a store
 /// reads back fills it, however much the memtables of the others hold. Pebble
 /// takes the room of its memtables from its cache, which Go's factory adds to
 /// the cache.
-#[test]
-fn test_factory_mem_tables_leave_the_block_cache() {
+#[compio::test]
+async fn test_factory_mem_tables_leave_the_block_cache() {
     simulate(async |factory, _| {
         let cache_size = factory.config.cache_size_mb << 20;
         // The memtables of the two stores hold four times the size of the cache
@@ -290,14 +295,15 @@ fn test_factory_mem_tables_leave_the_block_cache() {
         for kv in kvs {
             kv.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestPebbleDatabaseGenerationCountsReplacementsAndDeletions`, but that a snapshot
 /// replaces the database as it takes its place: until then, it loads beside the database, which can
 /// be open.
-#[test]
-fn test_database_generation_counts_replacements_and_deletions() {
+#[compio::test]
+async fn test_database_generation_counts_replacements_and_deletions() {
     simulate_on(DirFs::default(), async |factory, _| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         assert_eq!(factory.generation(NAMESPACE, 1), 0);
@@ -331,15 +337,16 @@ fn test_database_generation_counts_replacements_and_deletions() {
         );
         kv.delete().await.unwrap();
         assert_eq!(factory.generation(NAMESPACE, 1), 2);
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestPebbleCleanupSnapshots` and the part of
 /// `TestNewPebbleKVFactoryUsesDefaultOptions` that removes the snapshots: the
 /// snapshots that a previous run left of the shard are removed, those of
 /// another shard stay, and there are none to remove the second time.
-#[test]
-fn test_cleanup_snapshots() {
+#[compio::test]
+async fn test_cleanup_snapshots() {
     let dir = std::env::temp_dir().join(format!("oxia-cleanup-snapshots-{}", std::process::id()));
     let snapshots = dir.join("snapshots");
     std::fs::create_dir_all(snapshots.join("shard-1").join("snapshot-1")).unwrap();
@@ -347,8 +354,8 @@ fn test_cleanup_snapshots() {
     std::fs::create_dir_all(snapshots.join("shard-2")).unwrap();
     std::fs::write(snapshots.join("shard-2").join("b"), b"b").unwrap();
 
-    let cleanup = || block_on_compio(remove_snapshots(&dir)).unwrap();
-    cleanup().unwrap();
+    let cleanup = || remove_snapshots(&dir);
+    cleanup().await.unwrap();
     assert!(
         !snapshots
             .join("shard-1")
@@ -357,13 +364,13 @@ fn test_cleanup_snapshots() {
             .exists()
     );
     assert!(snapshots.join("shard-2").join("b").exists());
-    cleanup().unwrap();
+    cleanup().await.unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// As Go's `TestNewPebbleKVFactoryFailsWhenSnapshotsCannotBeRemoved`.
-#[test]
-fn test_cleanup_snapshots_fails_when_snapshots_cannot_be_removed() {
+#[compio::test]
+async fn test_cleanup_snapshots_fails_when_snapshots_cannot_be_removed() {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = std::env::temp_dir().join(format!(
@@ -375,7 +382,7 @@ fn test_cleanup_snapshots_fails_when_snapshots_cannot_be_removed() {
     std::fs::write(shard.join("file"), b"").unwrap();
     std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o500)).unwrap();
 
-    let removed = block_on_compio(remove_snapshots(&dir)).unwrap();
+    let removed = remove_snapshots(&dir).await;
     std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     if rustix::process::geteuid().is_root() {

@@ -20,7 +20,6 @@ use std::rc::Rc;
 
 use oxia_db::kvstore::tests::{FaultFs, Op, TempDir};
 use oxia_error::Status;
-use oxia_rt::block_on_compio;
 
 use crate::director::tests::{NAMESPACE, new_director};
 use crate::error::ShardError;
@@ -30,8 +29,8 @@ use crate::{Director, Leadership, Shard, ShardDirector, ShardHandle};
 /// A shard removes the snapshots that a previous run left of it, and of no
 /// other shard, before it first opens, and leaves those that it makes later as it
 /// goes from one role to the next.
-#[test]
-fn test_shards_director_removes_its_old_snapshots_once() {
+#[compio::test]
+async fn test_shards_director_removes_its_old_snapshots_once() {
     on_disk("old-snapshots", async |director, _, dir| {
         let own = old_snapshot(dir, 1);
         let other = old_snapshot(dir, 2);
@@ -51,13 +50,14 @@ fn test_shards_director_removes_its_old_snapshots_once() {
         assert_eq!(files(&other), ["a"]);
         checkpoint.snapshot.close().await.unwrap();
         sd.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A shard that can't remove its old snapshots doesn't open, and tries again
 /// the next time.
-#[test]
-fn test_shards_director_open_fails_when_its_old_snapshots_cannot_be_removed() {
+#[compio::test]
+async fn test_shards_director_open_fails_when_its_old_snapshots_cannot_be_removed() {
     on_disk("snapshots-kept", async |director, fs, dir| {
         let own = old_snapshot(dir, 1);
         let sd = director.get_or_create(1).unwrap();
@@ -76,22 +76,19 @@ fn test_shards_director_open_fails_when_its_old_snapshots_cannot_be_removed() {
         sd.open(NAMESPACE, None).await.unwrap();
         assert!(files(&own).is_empty());
         sd.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Runs `test` on the director of a slot, whose stores and logs are on disk,
 /// in the directory that it gets: the simulated filesystem lists no
 /// directories, so it keeps the snapshots.
-fn on_disk(name: &str, test: impl AsyncFnOnce(Rc<DiskDirector>, FaultFs, &Path)) {
+async fn on_disk(name: &str, test: impl AsyncFnOnce(Rc<DiskDirector>, FaultFs, &Path)) {
     let dir = TempDir::new(name);
-    oxia_db::tests::logged(|| {
-        block_on_compio(async {
-            let fs = FaultFs::default();
-            let director = new_director(fs.clone(), &dir.0, &dir.0.join("wal"));
-            test(director, fs, &dir.0).await;
-        })
-        .expect("compio starts");
-    });
+    let _logged = oxia_db::tests::log_to_nowhere();
+    let fs = FaultFs::default();
+    let director = new_director(fs.clone(), &dir.0, &dir.0.join("wal"));
+    test(director, fs, &dir.0).await;
 }
 
 type DiskDirector = Director<FaultFs, ReplicationRpcProvider>;

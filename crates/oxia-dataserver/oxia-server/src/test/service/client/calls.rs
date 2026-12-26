@@ -30,7 +30,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{Replies, Requests};
-use oxia_shard::tests::{simulate, simulate_once};
+use oxia_shard::tests::simulate;
 use oxia_shard::{Role, Shard, ShardDirector};
 use tokio::sync::mpsc;
 
@@ -50,8 +50,8 @@ const STREAMS: [&str; 5] = [
     "GetSequenceUpdates",
 ];
 
-#[test]
-fn test_leader_hint_without_client() {
+#[compio::test]
+async fn test_leader_hint_without_client() {
     simulate(async |env| {
         let version = assignments(&[(DEFAULT_NAMESPACE, &[(2, "leader:6648")])]);
         let assignments = ShardAssignmentsDispatcher::new();
@@ -80,13 +80,14 @@ fn test_leader_hint_without_client() {
             .map(|(key, value)| (key.to_owned(), value.to_owned()));
         assert_eq!(hint, HashMap::from(expected));
         followed.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A call ends once its client is gone. The shard goes on with what it asked for: here the creation
 /// of a session, then its close.
-#[test]
-fn test_public_rpc_server_call_cancelled_after_its_request() {
+#[compio::test]
+async fn test_public_rpc_server_call_cancelled_after_its_request() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -128,13 +129,14 @@ fn test_public_rpc_server_call_cancelled_after_its_request() {
         let err = led.keep_alive(session_id).await.unwrap_err();
         assert!(matches!(err, ShardError::SessionNotFound), "{err}");
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A slot without the shard sends the clients to its leader. One that closes has them try
 /// again.
-#[test]
-fn test_public_rpc_server_calls_for_a_shard_that_is_not_here() {
+#[compio::test]
+async fn test_public_rpc_server_calls_for_a_shard_that_is_not_here() {
     simulate(async |env| {
         let handlers = handlers(&env, ShardAssignmentsDispatcher::new());
         // The shard is the field 1 of each request
@@ -174,12 +176,13 @@ fn test_public_rpc_server_calls_for_a_shard_that_is_not_here() {
             let error = ProtocolError::from_status(&status);
             assert_eq!(error, Some(ProtocolError::ResourceUnavailable), "{status}");
         }
-    });
+    })
+    .await;
 }
 
 /// A call that leaves out the shard that it must name.
-#[test]
-fn test_public_rpc_server_call_without_its_shard() {
+#[compio::test]
+async fn test_public_rpc_server_call_without_its_shard() {
     simulate(async |env| {
         let handlers = handlers(&env, ShardAssignmentsDispatcher::new());
         let mut answers = vec![handlers.write(WriteRequest::default()).await];
@@ -192,11 +195,12 @@ fn test_public_rpc_server_call_without_its_shard() {
             assert_eq!(status.code(), Code::InvalidArgument);
             assert_eq!(status.message(), "shard id is required");
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_public_rpc_server_closed_director() {
+#[compio::test]
+async fn test_public_rpc_server_closed_director() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         led.close().await.unwrap();
@@ -205,16 +209,17 @@ fn test_public_rpc_server_closed_director() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceUnavailable)
         );
-    });
+    })
+    .await;
 }
 
 /// The server logs the calls that the leader fails, as Go's: a write that the
 /// disk refuses as a warning, and the calls of a leader that closed, which its
 /// clients retry on another node, at debug level.
-#[test]
-fn test_public_rpc_server_logs_the_failed_calls() {
-    let logs = capture_logs(|| {
-        simulate_once(async |env| {
+#[compio::test]
+async fn test_public_rpc_server_logs_the_failed_calls() {
+    let logs = capture_logs(async {
+        simulate(async |env| {
             let led = lead(&env, &[]).await;
             let calls = Calls::new(&env);
             let write = puts(vec![put("a", "v")]);
@@ -232,8 +237,10 @@ fn test_public_rpc_server_logs_the_failed_calls() {
             let scan = RangeScanRequest::default();
             calls.call(&led, "RangeScan", &scan).await;
             led.close().await.unwrap();
-        });
-    });
+        })
+        .await;
+    })
+    .await;
     let expected = [
         ("WARN", "Failed to perform write operation"),
         ("DEBUG", "Failed to perform write operation"),
@@ -249,9 +256,9 @@ fn test_public_rpc_server_logs_the_failed_calls() {
 }
 
 /// The status of a failure tells how it is logged.
-#[test]
-fn test_log_failure() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_log_failure() {
+    let logs = capture_logs(async {
         complain("Failed", ShardError::DatabaseReplaced);
         complain(
             "Redirected",
@@ -261,7 +268,8 @@ fn test_log_failure() {
         );
         complain("Unavailable", ShardError::Closed);
         complain("Cancelled", ShardError::Cancelled);
-    });
+    })
+    .await;
     assert_eq!(logs.len(), 3, "{logs:?}");
     assert!(logs[0].contains("WARN"), "{logs:?}");
     assert!(logs[0].contains("Failed error="), "{logs:?}");

@@ -21,8 +21,8 @@ use super::fixtures::{
 
 /// Whichever slot accepts a call, the slot of its shard serves it. A shard
 /// opens on the slot with the fewest, which may be the other one.
-#[test]
-fn test_calls_reach_the_slot_of_their_shard() {
+#[compio::test]
+async fn test_calls_reach_the_slot_of_their_shard() {
     with_server(Start::Bound, async |server| {
         for (accepting, shard, opened) in [
             (0, 1, "slot 0 runs [1]"),
@@ -40,12 +40,13 @@ fn test_calls_reach_the_slot_of_their_shard() {
                 assert_eq!(answered.unwrap(), expected);
             }
         }
-    });
+    })
+    .await;
 }
 
 /// A slot asks once for a shard of another one.
-#[test]
-fn test_calls_find_a_shard_again_without_the_ctl_slot() {
+#[compio::test]
+async fn test_calls_find_a_shard_again_without_the_ctl_slot() {
     with_server(Start::Bound, async |server| {
         assert_eq!(server.open(1, 1).await.unwrap(), "slot 0 runs [1]");
         assert_eq!(server.status(0, 1).await.unwrap(), "slot 0 runs [1]");
@@ -56,12 +57,13 @@ fn test_calls_find_a_shard_again_without_the_ctl_slot() {
         }
         // Nothing can say where another shard is: the server closes
         assert_eq!(server.open(1, 2).await.unwrap_err(), Code::Unavailable);
-    });
+    })
+    .await;
 }
 
 /// The slot that accepts such a call serves it, and nothing opens.
-#[test]
-fn test_calls_that_find_no_shard_stay() {
+#[compio::test]
+async fn test_calls_that_find_no_shard_stay() {
     with_server(Start::Bound, async |server| {
         server.open(0, 1).await.unwrap();
         for (path, fields, message) in [
@@ -81,12 +83,13 @@ fn test_calls_that_find_no_shard_stay() {
             let answered = server.call(1, path, fields, message).await;
             assert_eq!(answered.unwrap(), "slot 1 runs []", "{path} {message:?}");
         }
-    });
+    })
+    .await;
 }
 
 /// It is not a call for shard 0, as one with an empty message is.
-#[test]
-fn test_call_without_a_message_opens_nothing() {
+#[compio::test]
+async fn test_call_without_a_message_opens_nothing() {
     with_server(Start::Bound, async |server| {
         let client = server.client(0, Port::Internal, AUTHORITY);
         let call = client.open(NEW_TERM, headers(&[ID]), None);
@@ -96,13 +99,14 @@ fn test_call_without_a_message_opens_nothing() {
         assert_eq!(server.status(0, 0).await.unwrap(), "slot 0 runs []");
         let opened = server.call(1, NEW_TERM, &[ID], b"").await;
         assert_eq!(opened.unwrap(), "slot 0 runs [0]");
-    });
+    })
+    .await;
 }
 
 /// The shard of the headers saves the read of the message: it routes the call,
 /// even if the message names another one, for the handler to refuse.
-#[test]
-fn test_calls_go_to_the_shard_of_their_headers_first() {
+#[compio::test]
+async fn test_calls_go_to_the_shard_of_their_headers_first() {
     with_server(Start::Bound, async |server| {
         server.open(0, 1).await.unwrap();
         server.open(0, 2).await.unwrap();
@@ -126,13 +130,14 @@ fn test_calls_go_to_the_shard_of_their_headers_first() {
         let fields = [ID, ("shard-id", "3")];
         let opened = server.call(1, REPLICATE, &fields, b"").await;
         assert_eq!(opened.unwrap(), "slot 0 runs [1, 3]");
-    });
+    })
+    .await;
 }
 
 /// A shard that was deleted opens again on another slot, and the calls find it
 /// there, even those of a slot that remembered the first.
-#[test]
-fn test_calls_follow_a_shard_that_left_its_slot() {
+#[compio::test]
+async fn test_calls_follow_a_shard_that_left_its_slot() {
     with_server(Start::Bound, async |server| {
         for shard in [1, 2, 3] {
             server.open(1, shard).await.unwrap();
@@ -147,5 +152,6 @@ fn test_calls_follow_a_shard_that_left_its_slot() {
             let answered = server.status(accepting, 1).await;
             assert_eq!(answered.unwrap(), "slot 1 runs [1, 2]");
         }
-    });
+    })
+    .await;
 }

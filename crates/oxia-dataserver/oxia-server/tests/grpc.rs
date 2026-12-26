@@ -36,7 +36,7 @@ use oxia_metrics::gather;
 use oxia_proto::services::find_call_type;
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
-use oxia_rt::{JoinHandle, block_on_compio, spawn};
+use oxia_rt::{JoinHandle, spawn};
 use oxia_server::grpc::build_server;
 use oxia_tls::rustls::ServerConfig;
 use oxia_tls::tests::TempDir;
@@ -49,136 +49,124 @@ const ECHO: &str = "/io.oxia.proto.v1.OxiaClient/KeepAlive";
 
 /// A message longer than the windows of HTTP/2, and than the 4 MiB that gRPC
 /// takes by default.
-#[test]
-fn test_build_server_takes_large_messages() {
-    run(async move {
-        let server = TestServer::start(None, None).await;
-        let message: Bytes = (0..6 << 20).map(|i: u32| i as u8).collect();
-        let client = server.client(None);
-        let answered = client.invoke(ECHO, message.clone(), HeaderMap::new(), None);
-        assert_eq!(answered.await.unwrap(), message);
-        server.close().await;
-    });
+#[compio::test]
+async fn test_build_server_takes_large_messages() {
+    let server = TestServer::start(None, None).await;
+    let message: Bytes = (0..6 << 20).map(|i: u32| i as u8).collect();
+    let client = server.client(None);
+    let answered = client.invoke(ECHO, message.clone(), HeaderMap::new(), None);
+    assert_eq!(answered.await.unwrap(), message);
+    server.close().await;
 }
 
 /// A header longer than the 16 KiB that grpc-compio takes by default.
-#[test]
-fn test_build_server_takes_long_headers() {
-    run(async move {
-        let server = TestServer::start(None, None).await;
-        let token = HeaderValue::try_from("a".repeat(64 << 10)).unwrap();
-        let headers = HeaderMap::from_iter([(http::header::AUTHORIZATION, token)]);
-        let client = server.client(None);
-        let answered = client.invoke(ECHO, Bytes::from("a"), headers, None);
-        assert_eq!(answered.await.unwrap(), "a");
-        server.close().await;
-    });
+#[compio::test]
+async fn test_build_server_takes_long_headers() {
+    let server = TestServer::start(None, None).await;
+    let token = HeaderValue::try_from("a".repeat(64 << 10)).unwrap();
+    let headers = HeaderMap::from_iter([(http::header::AUTHORIZATION, token)]);
+    let client = server.client(None);
+    let answered = client.invoke(ECHO, Bytes::from("a"), headers, None);
+    assert_eq!(answered.await.unwrap(), "a");
+    server.close().await;
 }
 
-#[test]
-fn test_build_server_checks_the_token() {
-    run(async move {
-        let server = TestServer::start(None, Some(Rc::new(TokenProvider))).await;
-        let client = server.client(None);
-        for (token, refused) in [
-            (Some("good"), None),
-            (Some("bad"), Some("bad token")),
-            (None, Some("unauthenticated: empty token")),
-        ] {
-            let mut headers = HeaderMap::new();
-            if let Some(token) = token {
-                let token = HeaderValue::try_from(format!("{TOKEN_PREFIX}{token}")).unwrap();
-                headers.insert(METADATA_AUTHORIZATION_KEY, token);
-            }
-            let answered = client.invoke(ECHO, Bytes::from("a"), headers, None).await;
-            let error = answered.err().map(|status| {
-                assert_eq!(status.code(), Code::Unauthenticated);
-                status.message().to_owned()
-            });
-            assert_eq!(error.as_deref(), refused);
+#[compio::test]
+async fn test_build_server_checks_the_token() {
+    let server = TestServer::start(None, Some(Rc::new(TokenProvider))).await;
+    let client = server.client(None);
+    for (token, refused) in [
+        (Some("good"), None),
+        (Some("bad"), Some("bad token")),
+        (None, Some("unauthenticated: empty token")),
+    ] {
+        let mut headers = HeaderMap::new();
+        if let Some(token) = token {
+            let token = HeaderValue::try_from(format!("{TOKEN_PREFIX}{token}")).unwrap();
+            headers.insert(METADATA_AUTHORIZATION_KEY, token);
         }
-        server.close().await;
-    });
+        let answered = client.invoke(ECHO, Bytes::from("a"), headers, None).await;
+        let error = answered.err().map(|status| {
+            assert_eq!(status.code(), Code::Unauthenticated);
+            status.message().to_owned()
+        });
+        assert_eq!(error.as_deref(), refused);
+    }
+    server.close().await;
 }
 
-#[test]
-fn test_build_server_serves_calls_over_tls() {
-    run(async move {
-        let files = TempDir::new("grpc-server");
-        let tls = files.key_pair("localhost").try_into_server_tls_conf();
-        let server = TestServer::start(tls.unwrap(), None).await;
-        let options = TlsOptions {
-            enabled: Some(true),
-            insecure_skip_verify: true,
-            ..TlsOptions::default()
-        };
-        let client = server.client(options.try_into_client_tls_conf().unwrap());
-        let answered = client.invoke(ECHO, Bytes::from("a"), HeaderMap::new(), None);
-        assert_eq!(answered.await.unwrap(), "a");
-        server.close().await;
-    });
+#[compio::test]
+async fn test_build_server_serves_calls_over_tls() {
+    let files = TempDir::new("grpc-server");
+    let tls = files.key_pair("localhost").try_into_server_tls_conf();
+    let server = TestServer::start(tls.unwrap(), None).await;
+    let options = TlsOptions {
+        enabled: Some(true),
+        insecure_skip_verify: true,
+        ..TlsOptions::default()
+    };
+    let client = server.client(options.try_into_client_tls_conf().unwrap());
+    let answered = client.invoke(ECHO, Bytes::from("a"), HeaderMap::new(), None);
+    assert_eq!(answered.await.unwrap(), "a");
+    server.close().await;
 }
 
 /// With the logger of the servers, a call has a span at debug and none at
 /// info, their usual level: the logger leaves it out by the module of
 /// grpc-compio that opens it, which another release may rename.
-#[test]
-fn test_build_server_opens_no_span_per_call_at_info() {
-    run(async move {
-        let spans = Spans::default();
-        let server = TestServer::serve(build_server(None, None), spans.clone()).await;
-        let client = server.client(None);
-        for level in [Level::DEBUG, Level::INFO] {
-            configure_logger(level, false);
-            let answered = client.invoke(ECHO, Bytes::new(), HeaderMap::new(), None);
-            answered.await.unwrap();
-        }
-        assert_eq!(*spans.0.borrow(), [true, false]);
-        server.close().await;
-    });
+#[compio::test]
+async fn test_build_server_opens_no_span_per_call_at_info() {
+    let spans = Spans::default();
+    let server = TestServer::serve(build_server(None, None), spans.clone()).await;
+    let client = server.client(None);
+    for level in [Level::DEBUG, Level::INFO] {
+        configure_logger(level, false);
+        let answered = client.invoke(ECHO, Bytes::new(), HeaderMap::new(), None);
+        answered.await.unwrap();
+    }
+    assert_eq!(*spans.0.borrow(), [true, false]);
+    server.close().await;
 }
 
 /// Both sides count the calls of Oxia's methods, under Go's names.
-#[test]
-fn test_calls_are_counted() {
+#[compio::test]
+async fn test_calls_are_counted() {
     const CLIENT: &str = "/io.oxia.proto.v1.OxiaClient";
-    run(async move {
-        let server = TestServer::start(None, None).await;
-        let client = server.client(None);
-        // The last is none of Oxia's
-        for (path, messages, code) in [
-            (format!("{CLIENT}/CloseSession"), 1, Code::Ok),
-            (format!("{CLIENT}/RangeScan"), 1, Code::Ok),
-            (format!("{CLIENT}/WriteStream"), 2, Code::Ok),
-            (format!("{CLIENT}/Write"), 1, Code::InvalidArgument),
-            ("/test/Other".to_owned(), 1, Code::Ok),
-        ] {
-            let stream = client.open(&path, HeaderMap::new(), None).await.unwrap();
-            for _ in 0..messages {
-                stream.send_message(Bytes::from("a")).await.unwrap();
+    let server = TestServer::start(None, None).await;
+    let client = server.client(None);
+    // The last is none of Oxia's
+    for (path, messages, code) in [
+        (format!("{CLIENT}/CloseSession"), 1, Code::Ok),
+        (format!("{CLIENT}/RangeScan"), 1, Code::Ok),
+        (format!("{CLIENT}/WriteStream"), 2, Code::Ok),
+        (format!("{CLIENT}/Write"), 1, Code::InvalidArgument),
+        ("/test/Other".to_owned(), 1, Code::Ok),
+    ] {
+        let stream = client.open(&path, HeaderMap::new(), None).await.unwrap();
+        for _ in 0..messages {
+            stream.send_message(Bytes::from("a")).await.unwrap();
+        }
+        stream.close_send();
+        let ended = loop {
+            match stream.message().await {
+                Ok(Some(_)) => {}
+                Ok(None) => break Code::Ok,
+                Err(status) => break status.code(),
             }
-            stream.close_send();
-            let ended = loop {
-                match stream.message().await {
-                    Ok(Some(_)) => {}
-                    Ok(None) => break Code::Ok,
-                    Err(status) => break status.code(),
-                }
-            };
-            assert_eq!(ended, code, "{path}");
-        }
+        };
+        assert_eq!(ended, code, "{path}");
+    }
 
-        let replicate = "/replication.OxiaLogReplication/Replicate";
-        let stream = client.open(replicate, HeaderMap::new(), None).await;
-        let stream = stream.unwrap();
-        stream.send_message(Bytes::from("a")).await.unwrap();
-        stream.message().await.unwrap().unwrap();
-        drop(stream);
-        while count("server_handled", "Replicate", "bidi_stream", "Canceled") == 0 {
-            oxia_rt::sleep(Duration::from_millis(1)).await;
-        }
-        server.close().await;
-    });
+    let replicate = "/replication.OxiaLogReplication/Replicate";
+    let stream = client.open(replicate, HeaderMap::new(), None).await;
+    let stream = stream.unwrap();
+    stream.send_message(Bytes::from("a")).await.unwrap();
+    stream.message().await.unwrap().unwrap();
+    drop(stream);
+    while count("server_handled", "Replicate", "bidi_stream", "Canceled") == 0 {
+        oxia_rt::sleep(Duration::from_millis(1)).await;
+    }
+    server.close().await;
     // The client doesn't count the end of a call that it drops
     for (method, call_type, code, [requests, responses], client_handled) in [
         ("CloseSession", "unary", "OK", [1, 1], 1),
@@ -202,10 +190,6 @@ fn test_calls_are_counted() {
         }
     }
     assert!(!gather().contains("grpc_method=\"Other\""));
-}
-
-fn run(test: impl Future<Output = ()>) {
-    block_on_compio(test).unwrap();
 }
 
 /// The value of a counter of the calls to `method`, 0 without one.
@@ -284,16 +268,14 @@ impl AuthenticationProvider for TokenProvider {
 
 /// A server whose socket fails for good says why, and its slot stops: here on a
 /// socket that doesn't listen.
-#[test]
-fn test_build_server_fails_when_its_socket_fails() {
-    run(async move {
-        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-        socket.bind(&address.into()).unwrap();
-        let listener = Listener::from_std(socket.into()).unwrap();
-        let mut server = build_server(None, None).listener(listener);
-        assert!(server.fallback(Echo).serve().await.is_err());
-    });
+#[compio::test]
+async fn test_build_server_fails_when_its_socket_fails() {
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    socket.bind(&address.into()).unwrap();
+    let listener = Listener::from_std(socket.into()).unwrap();
+    let mut server = build_server(None, None).listener(listener);
+    assert!(server.fallback(Echo).serve().await.is_err());
 }
 
 /// A server on a port of 127.0.0.1.

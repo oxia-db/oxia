@@ -20,7 +20,6 @@ use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, GetResponse, KeyComparisonType, PutRequest, Status, WriteRequest,
 };
 use oxia_proto::replication::Feature;
-use oxia_rt::block_on_compio;
 
 use crate::sec_indexes::tests::*;
 use crate::tests::{
@@ -31,8 +30,8 @@ use crate::{Database, DbError};
 
 /// A list through an index returns the keys of the records whose secondary
 /// key is in its range, until they are deleted, one by one or by a range.
-#[test]
-fn test_secondary_indices_list() {
+#[compio::test]
+async fn test_secondary_indices_list() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Hierarchical).await;
         write(&mut db, &indexed_puts("my-idx"), 0).await.unwrap();
@@ -59,13 +58,14 @@ fn test_secondary_indices_list() {
         write(&mut db, &delete_range, 2).await.unwrap();
         assert_eq!(list_index(&db, &list("0", "99999")).await, ["/d", "/e"]);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A list returns a record once for each of its entries in the range, in the
 /// order of their secondary keys.
-#[test]
-fn test_secondary_indices_multiple_keys_for_same_idx() {
+#[compio::test]
+async fn test_secondary_indices_multiple_keys_for_same_idx() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Hierarchical).await;
         let records = ["a", "b", "c", "d", "e"].map(|key| PutRequest {
@@ -87,15 +87,16 @@ fn test_secondary_indices_multiple_keys_for_same_idx() {
         let listed = list_index(&db, &list("a", "z")).await;
         assert_eq!(listed, ["/a", "/c", "/d", "/e"]);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The secondary key is stored as the client gave it, so it can be empty or
 /// hold the separator of the key of the record: neither changes which record
 /// an entry points to, and a get through the index finds the records by those
 /// secondary keys.
-#[test]
-fn test_secondary_indices_secondary_key_with_separator() {
+#[compio::test]
+async fn test_secondary_indices_secondary_key_with_separator() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Hierarchical).await;
         let mut sneaky = b"k1\x01".to_vec();
@@ -132,7 +133,8 @@ fn test_secondary_indices_secondary_key_with_separator() {
             );
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Every record is indexed by its own key, so a list or a range scan through
@@ -143,8 +145,8 @@ fn test_secondary_indices_secondary_key_with_separator() {
 /// from a level to another, and some start or end on "/", or end on a key
 /// ending in "//", like the ranges of the children of a key. The session is
 /// only the key that a leader writes for it.
-#[test]
-fn test_secondary_indices_list_follows_key_sorting() {
+#[compio::test]
+async fn test_secondary_indices_list_follows_key_sorting() {
     let keys = [
         "a", "b", "a/b", "b/c", "/", "/a", "/b", "/a/b", "a/b/c", "/a/b/c",
     ];
@@ -215,7 +217,8 @@ fn test_secondary_indices_list_follows_key_sorting() {
                 assert!(scan_index(&db, &scan).await.is_empty(), "{start:?}");
             }
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
@@ -229,168 +232,162 @@ fn test_secondary_indices_list_follows_key_sorting() {
 /// which the hierarchical sorting puts between the levels of the entries. On
 /// the keys, a range with an inclusive end returns the record of the end too.
 /// The session is only the key that a leader writes for it.
-#[test]
-fn test_secondary_index_list_and_range_scan_end_inclusive() {
-    block_on_compio(async move {
-        let secondary_keys = [
-            "k-1", "k-12", "k-1:a", "k-1_b", "k-1~", "k-1\x00", "k-1\x01", "k-1\x01x", "k-0",
-            "k-2", "", "/", "//", "a/b", "a/b/c", "a//", "/a", "/a//", "z",
-        ];
-        let bounds: Vec<&str> = secondary_keys
-            .into_iter()
-            .chain(["k", "k-1~~", "a/", "~"])
-            .collect();
-        // Two records for each secondary key. An entry of an index has the
-        // escaped key of its record, so the record with a '/' in its key comes
-        // first
-        let records: Vec<(String, &str)> = (secondary_keys.iter().enumerate())
-            .flat_map(|(i, &secondary_key)| {
-                [format!("p-{i:02}"), format!("p/{i:02}")].map(|key| (key, secondary_key))
-            })
-            .collect();
-        let ephemeral = &records[0].0;
-        // Records without an index, with keys that end in "//" or extend others
-        let unindexed = ["q/", "q//", "q-1", "q-1\x00"];
-        let primary_bounds: Vec<&str> = unindexed
-            .into_iter()
-            .chain(["p-00", "p-05", "p/00", "p/05~", "p", "q", "r"])
-            .collect();
+#[compio::test]
+async fn test_secondary_index_list_and_range_scan_end_inclusive() {
+    let secondary_keys = [
+        "k-1", "k-12", "k-1:a", "k-1_b", "k-1~", "k-1\x00", "k-1\x01", "k-1\x01x", "k-0", "k-2",
+        "", "/", "//", "a/b", "a/b/c", "a//", "/a", "/a//", "z",
+    ];
+    let bounds: Vec<&str> = secondary_keys
+        .into_iter()
+        .chain(["k", "k-1~~", "a/", "~"])
+        .collect();
+    // Two records for each secondary key. An entry of an index has the
+    // escaped key of its record, so the record with a '/' in its key comes
+    // first
+    let records: Vec<(String, &str)> = (secondary_keys.iter().enumerate())
+        .flat_map(|(i, &secondary_key)| {
+            [format!("p-{i:02}"), format!("p/{i:02}")].map(|key| (key, secondary_key))
+        })
+        .collect();
+    let ephemeral = &records[0].0;
+    // Records without an index, with keys that end in "//" or extend others
+    let unindexed = ["q/", "q//", "q-1", "q-1\x00"];
+    let primary_bounds: Vec<&str> = unindexed
+        .into_iter()
+        .chain(["p-00", "p-05", "p/00", "p/05~", "p", "q", "r"])
+        .collect();
 
-        for encoder in [Encoder::Natural, Encoder::Hierarchical] {
-            let compare_keys = |a: &str, b: &str| {
-                let (mut a_buf, mut b_buf) = (Vec::new(), Vec::new());
-                let a = encoder.encode(a.as_bytes(), &mut a_buf);
-                a.cmp(encoder.encode(b.as_bytes(), &mut b_buf))
+    for encoder in [Encoder::Natural, Encoder::Hierarchical] {
+        let compare_keys = |a: &str, b: &str| {
+            let (mut a_buf, mut b_buf) = (Vec::new(), Vec::new());
+            let a = encoder.encode(a.as_bytes(), &mut a_buf);
+            a.cmp(encoder.encode(b.as_bytes(), &mut b_buf))
+        };
+        {
+            let stores = Stores::new(false);
+            let mut db = stores.open(encoder).await;
+            enable_feature(&db, Feature::FEATURE_RANGE_END_INCLUSIVE);
+            let session = session_of(SESSION_ID);
+            write(&mut db, &puts(vec![put(&session, "")]), 0)
+                .await
+                .unwrap();
+            let indexed = records.iter().map(|(key, secondary_key)| PutRequest {
+                session_id: (key == ephemeral).then_some(SESSION_ID),
+                secondary_indexes: vec![index("idx", secondary_key), index("other", secondary_key)],
+                ..put(key, key)
+            });
+            let all = indexed.chain(unindexed.map(|key| put(key, key))).collect();
+            let response = write(&mut db, &puts(all), 1).await.unwrap();
+            assert!(
+                put_statuses(&response)
+                    .iter()
+                    .all(|&status| status == Status::OK)
+            );
+
+            let list = async |index, start, end, end_inclusive| {
+                let request = list_request(index, start, end, end_inclusive);
+                match index {
+                    Some(_) => list_index(&db, &request).await,
+                    None => self::list(&db, &request).await,
+                }
             };
-            {
-                let stores = Stores::new(false);
-                let mut db = stores.open(encoder).await;
-                enable_feature(&db, Feature::FEATURE_RANGE_END_INCLUSIVE);
-                let session = session_of(SESSION_ID);
-                write(&mut db, &puts(vec![put(&session, "")]), 0)
-                    .await
-                    .unwrap();
-                let indexed = records.iter().map(|(key, secondary_key)| PutRequest {
-                    session_id: (key == ephemeral).then_some(SESSION_ID),
-                    secondary_indexes: vec![
-                        index("idx", secondary_key),
-                        index("other", secondary_key),
-                    ],
-                    ..put(key, key)
-                });
-                let all = indexed.chain(unindexed.map(|key| put(key, key))).collect();
-                let response = write(&mut db, &puts(all), 1).await.unwrap();
-                assert!(
-                    put_statuses(&response)
-                        .iter()
-                        .all(|&status| status == Status::OK)
-                );
+            let scan = async |index, start, end, end_inclusive| {
+                let request = scan_request(index, start, end, end_inclusive);
+                match index {
+                    Some(_) => scanned(&scan_index(&db, &request).await),
+                    None => scanned(&range_scan(&db, &request).await),
+                }
+            };
 
-                let list = async |index, start, end, end_inclusive| {
-                    let request = list_request(index, start, end, end_inclusive);
-                    match index {
-                        Some(_) => list_index(&db, &request).await,
-                        None => self::list(&db, &request).await,
-                    }
-                };
-                let scan = async |index, start, end, end_inclusive| {
-                    let request = scan_request(index, start, end, end_inclusive);
-                    match index {
-                        Some(_) => scanned(&scan_index(&db, &request).await),
-                        None => scanned(&range_scan(&db, &request).await),
-                    }
-                };
+            // The records in the order of their entries in the index: for the
+            // keys that no other key extends with a byte up to the separator,
+            // and that don't end in "//", which the hierarchical sorting puts
+            // one level after the key, it's the order of the secondary keys
+            let escaped = |key: &str| {
+                let mut escaped = Vec::new();
+                path_escape(key.as_bytes(), &mut escaped);
+                escaped
+            };
+            let mut ordered = records.clone();
+            ordered.sort_by(|(a, a_secondary_key), (b, b_secondary_key)| {
+                let by_secondary_key = compare_keys(a_secondary_key, b_secondary_key);
+                by_secondary_key.then_with(|| escaped(a).cmp(&escaped(b)))
+            });
+            let plain = |key: &str| !key.contains(['\x00', '\x01']) && !key.ends_with("//");
 
-                // The records in the order of their entries in the index: for the
-                // keys that no other key extends with a byte up to the separator,
-                // and that don't end in "//", which the hierarchical sorting puts
-                // one level after the key, it's the order of the secondary keys
-                let escaped = |key: &str| {
-                    let mut escaped = Vec::new();
-                    path_escape(key.as_bytes(), &mut escaped);
-                    escaped
-                };
-                let mut ordered = records.clone();
-                ordered.sort_by(|(a, a_secondary_key), (b, b_secondary_key)| {
-                    let by_secondary_key = compare_keys(a_secondary_key, b_secondary_key);
-                    by_secondary_key.then_with(|| escaped(a).cmp(&escaped(b)))
-                });
-                let plain = |key: &str| !key.contains(['\x00', '\x01']) && !key.ends_with("//");
+            let idx = Some("idx");
+            // The point lookup of the motivation: none of the keys that extend
+            // "k-1" comes with it
+            assert_eq!(list(idx, "k-1", "k-1", true).await, ["p/00", "p-00"]);
+            assert!(list(idx, "k-1", "k-1", false).await.is_empty());
 
-                let idx = Some("idx");
-                // The point lookup of the motivation: none of the keys that extend
-                // "k-1" comes with it
-                assert_eq!(list(idx, "k-1", "k-1", true).await, ["p/00", "p-00"]);
-                assert!(list(idx, "k-1", "k-1", false).await.is_empty());
-
-                for &start in &bounds {
-                    for &end in &bounds {
-                        let context = format!("{encoder:?} [{start:?}, {end:?}]");
-                        let mut expected = list(idx, start, end, false).await;
-                        let mut expected_scan = scan(idx, start, end, false).await;
-                        if compare_keys(start, end).is_le() {
-                            for (key, secondary_key) in &ordered {
-                                if *secondary_key == end {
-                                    expected.push(key.clone());
-                                    expected_scan.push(scanned_record(key, end, Some(key)));
-                                }
+            for &start in &bounds {
+                for &end in &bounds {
+                    let context = format!("{encoder:?} [{start:?}, {end:?}]");
+                    let mut expected = list(idx, start, end, false).await;
+                    let mut expected_scan = scan(idx, start, end, false).await;
+                    if compare_keys(start, end).is_le() {
+                        for (key, secondary_key) in &ordered {
+                            if *secondary_key == end {
+                                expected.push(key.clone());
+                                expected_scan.push(scanned_record(key, end, Some(key)));
                             }
                         }
-                        let listed = list(idx, start, end, true).await;
-                        assert_eq!(listed, expected, "List {context}");
-                        let scanned = scan(idx, start, end, true).await;
-                        assert_eq!(scanned, expected_scan, "RangeScan {context}");
-
-                        if !plain(start) || !plain(end) {
-                            continue;
-                        }
-                        // Through the plain keys, the range is the one of the key
-                        // sorting
-                        let in_range: Vec<&String> = (ordered.iter())
-                            .filter(|(_, secondary_key)| {
-                                plain(secondary_key)
-                                    && compare_keys(start, secondary_key).is_le()
-                                    && compare_keys(secondary_key, end).is_le()
-                            })
-                            .map(|(key, _)| key)
-                            .collect();
-                        let secondary_key_of =
-                            |key: &String| records.iter().find(|(k, _)| k == key).unwrap().1;
-                        let listed_plain: Vec<&String> = (listed.iter())
-                            .filter(|key| plain(secondary_key_of(key)))
-                            .collect();
-                        assert_eq!(listed_plain, in_range, "List {context} of the plain keys");
                     }
-                }
+                    let listed = list(idx, start, end, true).await;
+                    assert_eq!(listed, expected, "List {context}");
+                    let scanned = scan(idx, start, end, true).await;
+                    assert_eq!(scanned, expected_scan, "RangeScan {context}");
 
-                // On the keys, the end is a key like any other
-                let stored = |key: &str| {
-                    unindexed.contains(&key) || records.iter().any(|(stored, _)| stored == key)
-                };
-                for &start in &primary_bounds {
-                    for &end in &primary_bounds {
-                        let context = format!("{encoder:?} [{start:?}, {end:?}]");
-                        let mut expected = list(None, start, end, false).await;
-                        let mut expected_scan = scan(None, start, end, false).await;
-                        if compare_keys(start, end).is_le() && stored(end) {
-                            expected.push(text(end.as_bytes()));
-                            expected_scan.push(scanned_record(end, "", Some(end)));
-                        }
-                        let listed = list(None, start, end, true).await;
-                        assert_eq!(listed, expected, "List {context}");
-                        let scanned = scan(None, start, end, true).await;
-                        assert_eq!(scanned, expected_scan, "RangeScan {context}");
+                    if !plain(start) || !plain(end) {
+                        continue;
                     }
+                    // Through the plain keys, the range is the one of the key
+                    // sorting
+                    let in_range: Vec<&String> = (ordered.iter())
+                        .filter(|(_, secondary_key)| {
+                            plain(secondary_key)
+                                && compare_keys(start, secondary_key).is_le()
+                                && compare_keys(secondary_key, end).is_le()
+                        })
+                        .map(|(key, _)| key)
+                        .collect();
+                    let secondary_key_of =
+                        |key: &String| records.iter().find(|(k, _)| k == key).unwrap().1;
+                    let listed_plain: Vec<&String> = (listed.iter())
+                        .filter(|key| plain(secondary_key_of(key)))
+                        .collect();
+                    assert_eq!(listed_plain, in_range, "List {context} of the plain keys");
                 }
-                // With an inclusive end, an empty end is the empty key, not an
-                // open end
-                assert!(list(None, "", "", true).await.is_empty());
-                assert!(scan(None, "", "", true).await.is_empty());
-                db.close().await.unwrap();
             }
+
+            // On the keys, the end is a key like any other
+            let stored = |key: &str| {
+                unindexed.contains(&key) || records.iter().any(|(stored, _)| stored == key)
+            };
+            for &start in &primary_bounds {
+                for &end in &primary_bounds {
+                    let context = format!("{encoder:?} [{start:?}, {end:?}]");
+                    let mut expected = list(None, start, end, false).await;
+                    let mut expected_scan = scan(None, start, end, false).await;
+                    if compare_keys(start, end).is_le() && stored(end) {
+                        expected.push(text(end.as_bytes()));
+                        expected_scan.push(scanned_record(end, "", Some(end)));
+                    }
+                    let listed = list(None, start, end, true).await;
+                    assert_eq!(listed, expected, "List {context}");
+                    let scanned = scan(None, start, end, true).await;
+                    assert_eq!(scanned, expected_scan, "RangeScan {context}");
+                }
+            }
+            // With an inclusive end, an empty end is the empty key, not an
+            // open end
+            assert!(list(None, "", "", true).await.is_empty());
+            assert!(scan(None, "", "", true).await.is_empty());
+            db.close().await.unwrap();
         }
-    })
-    .expect("compio starts");
+    }
 }
 
 /// With the hierarchical sorting, the entries of a key ending in "//" are one
@@ -402,8 +399,8 @@ fn test_secondary_index_list_and_range_scan_end_inclusive() {
 /// the disk, which are those of a seek to the entries of the end key and a
 /// step past them. The other secondary keys are long, so that a step through
 /// their entries would read more.
-#[test]
-fn test_secondary_index_list_end_inclusive_seeks_to_end_key() {
+#[compio::test]
+async fn test_secondary_index_list_end_inclusive_seeks_to_end_key() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Hierarchical).await;
         let long = "x".repeat(10_000);
@@ -444,15 +441,16 @@ fn test_secondary_index_list_end_inclusive_seeks_to_end_key() {
         assert_eq!(list_ops, stores.fs.ops() - ops);
         drop(it);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A list through an index fails on an entry whose key doesn't hold a
 /// secondary key and the escaped key of a record, as it moves onto it, and is
 /// then on no entry. Go's iterator panics as it reads the keys of such an
 /// entry. Not in the Go tests otherwise.
-#[test]
-fn test_secondary_index_list_fails_on_malformed_entry() {
+#[compio::test]
+async fn test_secondary_index_list_fails_on_malformed_entry() {
     simulate(async move |stores| {
         let kv = new_kv(&stores, 1, Encoder::Natural).await;
         let entries: [&[u8]; 3] = [
@@ -485,5 +483,6 @@ fn test_secondary_index_list_fails_on_malformed_entry() {
         assert_eq!(at, FailedAt::Start);
         assert!(matches!(err, DbError::InvalidIndexEntryKey { .. }), "{err}");
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }

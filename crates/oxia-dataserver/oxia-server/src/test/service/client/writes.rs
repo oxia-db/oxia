@@ -24,7 +24,7 @@ use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, DeleteRequest, PutRequest, Status as PbStatus, WriteRequest, WriteResponse,
 };
 use oxia_shard::Shard;
-use oxia_shard::tests::{simulate, simulate_once};
+use oxia_shard::tests::simulate;
 
 use super::fixtures::{
     AHEAD, Calls, ToCaller, fence, finish, lead, lead_with, message, serve, settle, within,
@@ -32,8 +32,8 @@ use super::fixtures::{
 };
 use crate::service::client::{MAX_WRITE_STREAM_PENDING_WRITES, write_stream_shard};
 
-#[test]
-fn test_public_rpc_server_write() {
+#[compio::test]
+async fn test_public_rpc_server_write() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -64,12 +64,13 @@ fn test_public_rpc_server_write() {
             Some(ProtocolError::NodeIsNotLeader)
         );
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The shard has a write as soon as its call runs, and goes on with it if the client goes away.
-#[test]
-fn test_public_rpc_server_write_goes_on_without_its_client() {
+#[compio::test]
+async fn test_public_rpc_server_write_goes_on_without_its_client() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -87,11 +88,12 @@ fn test_public_rpc_server_write_goes_on_without_its_client() {
         let applied = oxia_rt::timeout(Duration::from_secs(10), applied).await;
         applied.expect("the write went with its client");
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_write_rejects_key_that_is_not_valid_utf8() {
+#[compio::test]
+async fn test_write_rejects_key_that_is_not_valid_utf8() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -119,11 +121,12 @@ fn test_write_rejects_key_that_is_not_valid_utf8() {
             assert_eq!(status.code(), Code::InvalidArgument, "{}", status.message());
         }
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_write_client_close() {
+#[compio::test]
+async fn test_write_client_close() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -143,7 +146,8 @@ fn test_write_client_close() {
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         served.await.unwrap();
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A `WriteStream` names its shard, and its namespace, in its headers, which
@@ -176,8 +180,8 @@ fn test_write_stream_shard_reads_the_headers() {
     }
 }
 
-#[test]
-fn test_write_stream_rejects_key_that_is_not_valid_utf8() {
+#[compio::test]
+async fn test_write_stream_rejects_key_that_is_not_valid_utf8() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -192,14 +196,15 @@ fn test_write_stream_rejects_key_that_is_not_valid_utf8() {
         assert_eq!(status.code(), Code::InvalidArgument, "{}", status.message());
         served.await.unwrap();
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Closing the leader ends the write streams open on it, idle ones included,
 /// with a retryable error, so that the client retries its writes on the next
 /// leader, as Go's.
-#[test]
-fn test_write_stream_leader_controller_closed() {
+#[compio::test]
+async fn test_write_stream_leader_controller_closed() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -215,12 +220,13 @@ fn test_write_stream_leader_controller_closed() {
         assert_eq!(error, Some(ProtocolError::NodeIsNotLeader), "{status:?}");
         served.await.unwrap();
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The client goes away: the stream ends, with the writes it proposed.
-#[test]
-fn test_write_stream_ends_when_the_client_cancels() {
+#[compio::test]
+async fn test_write_stream_ends_when_the_client_cancels() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -229,13 +235,14 @@ fn test_write_stream_ends_when_the_client_cancels() {
         drop(caller);
         served.await.unwrap();
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The client goes away once it closed its side: the stream ends without
 /// the responses of the writes it proposed.
-#[test]
-fn test_write_stream_ends_when_the_client_cancels_after_its_close() {
+#[compio::test]
+async fn test_write_stream_ends_when_the_client_cancels_after_its_close() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -249,11 +256,12 @@ fn test_write_stream_ends_when_the_client_cancels_after_its_close() {
             served.await;
         }
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_write_stream_slow_client_does_not_block_write_callbacks() {
+#[compio::test]
+async fn test_write_stream_slow_client_does_not_block_write_callbacks() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let leader = Rc::clone(&led);
@@ -297,14 +305,15 @@ fn test_write_stream_slow_client_does_not_block_write_callbacks() {
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         served.await.unwrap();
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_write_stream_sends_no_response_after_a_failed_write() {
+#[compio::test]
+async fn test_write_stream_sends_no_response_after_a_failed_write() {
     let mut both_written = 0;
     for n in 1..=10 {
-        simulate_once(async |env| {
+        simulate(async |env| {
             let led = lead(&env, &[]).await;
             let calls = Calls::new(&env);
             let (caller, served) = calls.stream(&led, "WriteStream", None);
@@ -330,13 +339,14 @@ fn test_write_stream_sends_no_response_after_a_failed_write() {
                 both_written += 1;
             }
             led.close().await.unwrap();
-        });
+        })
+        .await;
     }
     assert!(both_written > 0);
 }
 
-#[test]
-fn test_write_stream_ends_at_once_when_a_write_fails() {
+#[compio::test]
+async fn test_write_stream_ends_at_once_when_a_write_fails() {
     simulate(async |env| {
         let led = lead_with(&env, &[], 2).await;
         let leader = Rc::clone(&led);
@@ -358,11 +368,12 @@ fn test_write_stream_ends_at_once_when_a_write_fails() {
         let pending = leader.get_status().await.unwrap();
         assert_eq!((pending.head_offset, pending.commit_offset), (0, -1));
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_write_stream_ends_while_waiting_for_a_response() {
+#[compio::test]
+async fn test_write_stream_ends_while_waiting_for_a_response() {
     simulate(async |env| {
         let led = lead_with(&env, &[], 2).await;
         let calls = Calls::new(&env);
@@ -375,11 +386,12 @@ fn test_write_stream_ends_while_waiting_for_a_response() {
         drop(caller);
         served.await.unwrap();
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write() {
+#[compio::test]
+async fn test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write() {
     simulate(async |env| {
         let led = lead_with(&env, &[], 2).await;
         let calls = Calls::new(&env);
@@ -394,13 +406,14 @@ fn test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write() {
         drop(caller);
         assert!(within(async { served.await.unwrap() }).await);
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A client that cancels its stream after it closed its side ends it, as Go's
 /// streams end with their context, while its writes wait for a follower.
-#[test]
-fn test_write_stream_ends_when_cancelled_after_the_client_closed_its_side() {
+#[compio::test]
+async fn test_write_stream_ends_when_cancelled_after_the_client_closed_its_side() {
     simulate(async |env| {
         let led = lead_with(&env, &[], 2).await;
         let calls = Calls::new(&env);
@@ -412,11 +425,12 @@ fn test_write_stream_ends_when_cancelled_after_the_client_closed_its_side() {
         drop(caller);
         assert!(within(async { served.await.unwrap() }).await);
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_write_stream_client_closes_while_waiting_for_a_pending_write() {
+#[compio::test]
+async fn test_write_stream_client_closes_while_waiting_for_a_pending_write() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
@@ -438,5 +452,6 @@ fn test_write_stream_client_closes_while_waiting_for_a_pending_write() {
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         served.await.unwrap();
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }

@@ -64,8 +64,8 @@ fn test_oidc_options_validate() {
     }
 }
 
-#[test]
-fn test_new_oidc_provider_legacy_configuration() {
+#[compio::test]
+async fn test_new_oidc_provider_legacy_configuration() {
     run(async move {
         let key = SigningKey::new(RSA_1);
         let first = HttpServer::start().await;
@@ -85,11 +85,12 @@ fn test_new_oidc_provider_legacy_configuration() {
             let user_name = authenticate(&provider, &rs256(&key, kid, &claims)).await;
             assert_eq!(user_name.unwrap(), kid);
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_new_oidc_provider_new_configuration() {
+#[compio::test]
+async fn test_new_oidc_provider_new_configuration() {
     run(async move {
         let key = SigningKey::new(RSA_1);
         let first = HttpServer::start().await;
@@ -120,11 +121,12 @@ fn test_new_oidc_provider_new_configuration() {
             forbidden.unwrap_err().to_string(),
             "forbidden audience: unauthenticated"
         );
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_new_oidc_provider_with_static_key_file() {
+#[compio::test]
+async fn test_new_oidc_provider_with_static_key_file() {
     run(async move {
         let dir = TempDir::new("oidc-static-key");
         let key = SigningKey::new(RSA_1);
@@ -137,29 +139,32 @@ fn test_new_oidc_provider_with_static_key_file() {
         let user_name = provider.authenticate(&key.sign(&claims)).await;
 
         assert_eq!(user_name.unwrap(), "user");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_new_oidc_provider_rejects_invalid_json() {
+#[compio::test]
+async fn test_new_oidc_provider_rejects_invalid_json() {
     run(async move {
         let error = OidcProvider::try_new(&HttpClient::system(), "{not json").await;
 
         assert!(matches!(error.unwrap_err(), OidcError::Json(_)));
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_new_oidc_provider_rejects_invalid_options() {
+#[compio::test]
+async fn test_new_oidc_provider_rejects_invalid_options() {
     run(async move {
         let error = new_provider(&json!({})).await.unwrap_err();
 
         assert!(matches!(error, OidcError::InvalidArgument(_)), "{error}");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_new_oidc_provider_rejects_missing_static_key_file() {
+#[compio::test]
+async fn test_new_oidc_provider_rejects_missing_static_key_file() {
     run(async move {
         let dir = TempDir::new("oidc-missing-key");
         let params = static_key_params(&dir.path("missing.pem"));
@@ -170,11 +175,12 @@ fn test_new_oidc_provider_rejects_missing_static_key_file() {
             "failed to load static key file for issuer {ISSUER}: failed to read key file: "
         );
         assert!(error.to_string().starts_with(&expected), "{error}");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_new_oidc_provider_rejects_unreachable_issuer() {
+#[compio::test]
+async fn test_new_oidc_provider_rejects_unreachable_issuer() {
     run(async move {
         let server = HttpServer::start().await;
         let cases = [
@@ -193,11 +199,12 @@ fn test_new_oidc_provider_rejects_unreachable_issuer() {
                 "{error}"
             );
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_oidc_provider_authenticate_errors() {
+#[compio::test]
+async fn test_oidc_provider_authenticate_errors() {
     run(async move {
         let dir = TempDir::new("oidc-errors");
         let key = SigningKey::new(RSA_1);
@@ -250,11 +257,12 @@ fn test_oidc_provider_authenticate_errors() {
             let error = authenticate(&provider, &token).await.unwrap_err();
             assert_eq!(error.to_string(), expected, "{token}");
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_oidc_provider_authenticate_ignores_unsupported_issuer_key() {
+#[compio::test]
+async fn test_oidc_provider_authenticate_ignores_unsupported_issuer_key() {
     run(async move {
         let key = SigningKey::new(RSA_1);
         let server = HttpServer::start().await;
@@ -272,11 +280,12 @@ fn test_oidc_provider_authenticate_ignores_unsupported_issuer_key() {
         let user_name = authenticate(&provider, &rs256(&key, "supported", &claims)).await;
 
         assert_eq!(user_name.unwrap(), "user");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_oidc_provider_authenticate_cache() {
+#[compio::test]
+async fn test_oidc_provider_authenticate_cache() {
     run(async move {
         let key = SigningKey::new(RSA_1);
         let server = HttpServer::start().await;
@@ -302,7 +311,8 @@ fn test_oidc_provider_authenticate_cache() {
         );
         assert_eq!(provider.verified_tokens.get(&rejected, now), None);
         assert_eq!(server.hits("/keys"), 1);
-    });
+    })
+    .await;
 }
 
 #[test]

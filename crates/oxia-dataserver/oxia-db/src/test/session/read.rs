@@ -31,8 +31,8 @@ const SESSION_ID: i64 = 12345;
 /// with their own timeout and client: with the natural sorting, the shadow
 /// keys of the ephemeral records sort among the keys of the sessions, and
 /// their empty values are not taken for metadata.
-#[test]
-fn test_read_sessions_follows_key_sorting() {
+#[compio::test]
+async fn test_read_sessions_follows_key_sorting() {
     for encoder in [Encoder::Hierarchical, Encoder::Natural] {
         simulate(async move |stores| {
             let mut db = stores.open(encoder).await;
@@ -57,7 +57,8 @@ fn test_read_sessions_follows_key_sorting() {
             assert_eq!(stored.sessions, sessions, "{encoder:?}");
             assert!(stored.orphaned_records.is_empty(), "{encoder:?}");
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
@@ -65,8 +66,8 @@ fn test_read_sessions_follows_key_sorting() {
 /// sessions and the shadow keys that it can't parse, with a warning, rather
 /// than fail its election. A session whose metadata doesn't parse still has
 /// its key: its ephemeral records are not orphaned.
-#[test]
-fn test_read_sessions_skips_malformed_sessions() {
+#[compio::test]
+async fn test_read_sessions_skips_malformed_sessions() {
     let shadow_of_9 = |suffix: &str| [session_of(9), suffix.as_bytes().to_vec()].concat();
     let malformed_keys = [
         b"__oxia/session/zzzzzzzzzzzzzzzz".to_vec(),
@@ -121,13 +122,14 @@ fn test_read_sessions_skips_malformed_sessions() {
                  key=__oxia/session/zzzzzzzzzzzzzzzz",
             ]
         );
-    });
+    })
+    .await;
 }
 
 /// A new leader fails its election on a damaged record of a session, as Go's
 /// read of the record fails.
-#[test]
-fn test_read_sessions_fails_on_damaged_record() {
+#[compio::test]
+async fn test_read_sessions_fails_on_damaged_record() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         put_raw(&db, &session_of(SESSION_ID), &[0xff]).await;
@@ -138,15 +140,16 @@ fn test_read_sessions_fails_on_damaged_record() {
             "{err}"
         );
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A new leader finds the ephemeral records that the end of their session
 /// left behind, before FEATURE_EPHEMERAL_CLEANUP_NATURAL_SORTING, through
 /// their shadow keys: those of a session that has no key, whose record exists
 /// and is still of the session.
-#[test]
-fn test_read_sessions_orphaned_records() {
+#[compio::test]
+async fn test_read_sessions_orphaned_records() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let (closed, live) = (SESSION_ID, SESSION_ID + 1);
@@ -201,7 +204,8 @@ fn test_read_sessions_orphaned_records() {
         assert_eq!(orphaned, expected);
         assert_eq!(stored.sessions.keys().collect::<Vec<_>>(), [&live]);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A new leader fails its election when it can't read the sessions: the list
@@ -210,8 +214,8 @@ fn test_read_sessions_orphaned_records() {
 /// from a cache that is empty, with the records in blocks of their own. Go's
 /// other case, a session whose metadata is gone by the time it's read, can't
 /// happen: the metadata is read with the key.
-#[test]
-fn test_read_sessions_fails_when_reads_fail() {
+#[compio::test]
+async fn test_read_sessions_fails_when_reads_fail() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         // Values longer than a block of a table, of 16 KiB
@@ -282,7 +286,8 @@ fn test_read_sessions_fails_when_reads_fail() {
         let orphan_failures = logs.lines("Recovered sessions").len() - 1;
         assert!(orphan_failures > 0);
         assert!(failures > orphan_failures, "{failures}");
-    });
+    })
+    .await;
 }
 
 /// The value of the key of a session: its metadata, with the timeout

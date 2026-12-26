@@ -385,8 +385,8 @@ pub(super) fn message(request: &impl Message) -> Bytes {
     Bytes::from(request.encode_to_vec())
 }
 
-/// The lines that `run` logs from the service, from the debug level on.
-pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
+/// The lines that `body` logs from the service, from the debug level on.
+pub(super) async fn capture_logs(body: impl Future<Output = ()>) -> Vec<String> {
     // With a second subscriber, each log asks the subscriber of its thread
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Logs::default();
@@ -398,7 +398,8 @@ pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
             move || logs.clone()
         })
         .finish();
-    tracing::subscriber::with_default(subscriber, run);
+    let _logging = tracing::subscriber::set_default(subscriber);
+    body.await;
     logs.text()
         .lines()
         .filter(|line| line.contains(" oxia_server::service::client::handlers: "))

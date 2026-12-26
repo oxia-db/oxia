@@ -26,8 +26,8 @@ use crate::log::tests::{append_all, run};
 
 /// The files stay open from one role to the next. The next task goes on after the last entry
 /// applied, and between the two nothing applies what is committed.
-#[test]
-fn test_replica_goes_on_with_its_files_once_started_again() {
+#[compio::test]
+async fn test_replica_goes_on_with_its_files_once_started_again() {
     run("restarted", async |dir: PathBuf| {
         let Files { mut log, replica } = open_in(&dir, 0).await;
         let entries = (0..4).map(|o| write_entry(o, puts(vec![put("k", o.to_string())])));
@@ -48,13 +48,14 @@ fn test_replica_goes_on_with_its_files_once_started_again() {
         assert_eq!(replica.log().last_offset(), 3);
         assert_eq!(log.reader().applied_offset(), 3);
         Files { log, replica }.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The task has handles of its own, which go with it as it ends: a replica that is stopped has the
 /// only handle on its database, and one that closes stops its task first.
-#[test]
-fn test_replica_stop_drops_the_handles_of_its_task() {
+#[compio::test]
+async fn test_replica_stop_drops_the_handles_of_its_task() {
     run("handles", async |dir: PathBuf| {
         let Files { log, mut replica } = open_in(&dir, 0).await;
         for _ in 0..2 {
@@ -76,13 +77,14 @@ fn test_replica_stop_drops_the_handles_of_its_task() {
         let closed = Files { log, replica }.close();
         let closed = oxia_rt::timeout(Duration::from_secs(10), closed).await;
         closed.expect("the task holds the database").unwrap();
-    });
+    })
+    .await;
 }
 
 /// One task at a time has the database: one that starts while another runs goes on once that one
 /// ended, after the entry that it applied last.
-#[test]
-fn test_replica_start_ends_the_task_before() {
+#[compio::test]
+async fn test_replica_start_ends_the_task_before() {
     run("started-twice", async |dir: PathBuf| {
         let Files { mut log, replica } = open_in(&dir, 0).await;
         let entries = (0..4).map(|o| write_entry(o, puts(vec![put("k", o.to_string())])));
@@ -102,7 +104,8 @@ fn test_replica_start_ends_the_task_before() {
         assert_eq!(handles, "DbReader { handles: 1, .. }");
         let replica = second;
         Files { log, replica }.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// `replica`, whose task applies what is committed.

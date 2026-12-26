@@ -26,7 +26,7 @@ use oxia_proto::replication::{
 
 use super::fixtures::{
     BECOME_LEADER, DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, bind_instance, call,
-    config, connect, coordinate, get_metrics, new_server, new_term_request, ports, run, seed_shard,
+    config, connect, coordinate, get_metrics, new_server, new_term_request, ports, seed_shard,
     start, value,
 };
 use crate::Lifecycle;
@@ -42,8 +42,8 @@ const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssign
 /// of the snapshot it sends it, of the checksums, of the sessions, of the
 /// shards that lead and follow, and of the clients of the assignments, and the
 /// target's.
-#[test]
-fn test_server_serves_the_go_metrics() {
+#[compio::test]
+async fn test_server_serves_the_go_metrics() {
     // The leader's database holds the entries up to 9, and its log the
     // entries 10 and 11 alone: the follower gets a snapshot
     const APPLIED: i64 = 9;
@@ -56,114 +56,112 @@ fn test_server_serves_the_go_metrics() {
     let _ports = ports();
     let leader_dir = DataDir::new("go-metrics-leader");
     let follower_dir = DataDir::new("go-metrics-follower");
-    seed_shard(&leader_dir, NAMESPACE, APPLIED + 1..=HEAD, APPLIED);
-    bind_instance(&follower_dir);
+    seed_shard(&leader_dir, NAMESPACE, APPLIED + 1..=HEAD, APPLIED).await;
+    bind_instance(&follower_dir).await;
     let mut config = config(1, &leader_dir);
     // The client of the test calls the authority `a:1`
     config.feature_flags.authority_validation = Some(false);
-    run(async {
-        let server = new_server(config).bootstrap().await.unwrap();
-        let follower = new_server(self::config(1, &follower_dir))
-            .bootstrap()
-            .await
-            .unwrap();
-        let (public, follower_port) = (
-            server.public_port().unwrap(),
-            follower.internal_port().unwrap(),
-        );
-        let metrics_port = server.metrics_port().unwrap();
-        let follower_address = format!("127.0.0.1:{follower_port}");
-        let follower_label = format!("follower=\"{follower_address}\"");
-        let coordinator = connect(server.internal_port().unwrap());
-        let to_follower = connect(follower_port);
-        let new_term = NewTermRequest {
-            namespace: NAMESPACE.into(),
-            ..new_term_request(1)
-        };
-        let head: NewTermResponse = coordinate(&to_follower, NEW_TERM, &new_term).await;
-        let _: NewTermResponse = coordinate(&coordinator, NEW_TERM, &new_term).await;
-        let become_leader = BecomeLeaderRequest {
-            namespace: NAMESPACE.into(),
-            shard: 0,
-            term: 1,
-            replication_factor: 2,
-            follower_maps: [(follower_address, head.head_entry_id.into_option().unwrap())]
-                .into_iter()
-                .collect(),
-            // Enabled by the first entry of the term, a control request
-            features_supported: vec![Feature::FEATURE_DB_CHECKSUM.into()],
-            ..BecomeLeaderRequest::default()
-        };
-        let _: BecomeLeaderResponse = coordinate(&coordinator, BECOME_LEADER, &become_leader).await;
-        let leader = ShardAssignment {
-            shard: 0,
-            leader: format!("127.0.0.1:{public}").into_bytes(),
-            ..ShardAssignment::default()
-        };
-        let namespace = NamespaceShardsAssignment {
-            assignments: vec![leader],
-            ..NamespaceShardsAssignment::default()
-        };
-        let assignments = ShardAssignments {
-            namespaces: [(NAMESPACE.to_owned(), namespace)].into_iter().collect(),
-            ..ShardAssignments::default()
-        };
-        let assignments = assignments.encode_to_vec();
-        let pushed = start(
-            &coordinator,
-            PUSH_SHARD_ASSIGNMENTS,
-            &INSTANCE,
-            &[&assignments],
-        )
-        .await;
-        pushed.end().await.unwrap();
-        let client = connect(public);
-        let write = WriteRequest {
-            puts: vec![put("key", "value")],
-            ..WriteRequest::default()
-        };
-        let headers = [("shard-id", "0"), ("namespace", NAMESPACE)];
-        let written = start(&client, WRITE_STREAM, &headers, &[&write.encode_to_vec()]).await;
-        assert_eq!(written.end().await.unwrap().len(), 1);
-        let session = CreateSessionRequest {
-            shard: 0,
-            session_timeout_ms: 60_000,
-            client_identity: "go-metrics".into(),
-            ..CreateSessionRequest::default()
-        };
-        let _: CreateSessionResponse = call(&client, CREATE_SESSION, &headers[1..], &session)
-            .await
-            .unwrap();
-        // A client of the assignments, which stays while the metrics are read
-        let request = ShardAssignmentsRequest {
-            namespace: NAMESPACE.into(),
-            ..ShardAssignmentsRequest::default()
-        };
-        let request = request.encode_to_vec();
-        let assigned = start(&client, GET_SHARD_ASSIGNMENTS, &[], &[&request]).await;
-        assigned.next().await.unwrap();
+    let server = new_server(config).bootstrap().await.unwrap();
+    let follower = new_server(self::config(1, &follower_dir))
+        .bootstrap()
+        .await
+        .unwrap();
+    let (public, follower_port) = (
+        server.public_port().unwrap(),
+        follower.internal_port().unwrap(),
+    );
+    let metrics_port = server.metrics_port().unwrap();
+    let follower_address = format!("127.0.0.1:{follower_port}");
+    let follower_label = format!("follower=\"{follower_address}\"");
+    let coordinator = connect(server.internal_port().unwrap());
+    let to_follower = connect(follower_port);
+    let new_term = NewTermRequest {
+        namespace: NAMESPACE.into(),
+        ..new_term_request(1)
+    };
+    let head: NewTermResponse = coordinate(&to_follower, NEW_TERM, &new_term).await;
+    let _: NewTermResponse = coordinate(&coordinator, NEW_TERM, &new_term).await;
+    let become_leader = BecomeLeaderRequest {
+        namespace: NAMESPACE.into(),
+        shard: 0,
+        term: 1,
+        replication_factor: 2,
+        follower_maps: [(follower_address, head.head_entry_id.into_option().unwrap())]
+            .into_iter()
+            .collect(),
+        // Enabled by the first entry of the term, a control request
+        features_supported: vec![Feature::FEATURE_DB_CHECKSUM.into()],
+        ..BecomeLeaderRequest::default()
+    };
+    let _: BecomeLeaderResponse = coordinate(&coordinator, BECOME_LEADER, &become_leader).await;
+    let leader = ShardAssignment {
+        shard: 0,
+        leader: format!("127.0.0.1:{public}").into_bytes(),
+        ..ShardAssignment::default()
+    };
+    let namespace = NamespaceShardsAssignment {
+        assignments: vec![leader],
+        ..NamespaceShardsAssignment::default()
+    };
+    let assignments = ShardAssignments {
+        namespaces: [(NAMESPACE.to_owned(), namespace)].into_iter().collect(),
+        ..ShardAssignments::default()
+    };
+    let assignments = assignments.encode_to_vec();
+    let pushed = start(
+        &coordinator,
+        PUSH_SHARD_ASSIGNMENTS,
+        &INSTANCE,
+        &[&assignments],
+    )
+    .await;
+    pushed.end().await.unwrap();
+    let client = connect(public);
+    let write = WriteRequest {
+        puts: vec![put("key", "value")],
+        ..WriteRequest::default()
+    };
+    let headers = [("shard-id", "0"), ("namespace", NAMESPACE)];
+    let written = start(&client, WRITE_STREAM, &headers, &[&write.encode_to_vec()]).await;
+    assert_eq!(written.end().await.unwrap().len(), 1);
+    let session = CreateSessionRequest {
+        shard: 0,
+        session_timeout_ms: 60_000,
+        client_identity: "go-metrics".into(),
+        ..CreateSessionRequest::default()
+    };
+    let _: CreateSessionResponse = call(&client, CREATE_SESSION, &headers[1..], &session)
+        .await
+        .unwrap();
+    // A client of the assignments, which stays while the metrics are read
+    let request = ShardAssignmentsRequest {
+        namespace: NAMESPACE.into(),
+        ..ShardAssignmentsRequest::default()
+    };
+    let request = request.encode_to_vec();
+    let assigned = start(&client, GET_SHARD_ASSIGNMENTS, &[], &[&request]).await;
+    assigned.next().await.unwrap();
 
-        // The follower acknowledges the entries once it installed the snapshot,
-        // and both apply the request that enabled the checksums
-        let mut text = String::new();
-        for round in 0.. {
-            assert!(round < 1000, "no acknowledgment, or no checksum:\n{text}");
-            text = get_metrics(metrics_port);
-            let acked = value(
-                &text,
-                "oxia_server_follower_ack_offset_count",
-                &[follower_label.as_str()],
-            );
-            let checksum = value(&text, "oxia_dataserver_wal_checksum_count", &SHARD);
-            if acked.is_some_and(|acked| acked > HEAD as f64) && checksum.is_some() {
-                break;
-            }
-            oxia_rt::sleep(Duration::from_millis(10)).await;
+    // The follower acknowledges the entries once it installed the snapshot,
+    // and both apply the request that enabled the checksums
+    let mut text = String::new();
+    for round in 0.. {
+        assert!(round < 1000, "no acknowledgment, or no checksum:\n{text}");
+        text = get_metrics(metrics_port);
+        let acked = value(
+            &text,
+            "oxia_server_follower_ack_offset_count",
+            &[follower_label.as_str()],
+        );
+        let checksum = value(&text, "oxia_dataserver_wal_checksum_count", &SHARD);
+        if acked.is_some_and(|acked| acked > HEAD as f64) && checksum.is_some() {
+            break;
         }
-        check_metrics(&text, &follower_label, &SHARD, HEAD);
-        server.close().await.unwrap();
-        follower.close().await.unwrap();
-    });
+        oxia_rt::sleep(Duration::from_millis(10)).await;
+    }
+    check_metrics(&text, &follower_label, &SHARD, HEAD);
+    server.close().await.unwrap();
+    follower.close().await.unwrap();
 }
 
 /// Checks that `text` has Go's metrics, and those of the leader of `shard`, whose

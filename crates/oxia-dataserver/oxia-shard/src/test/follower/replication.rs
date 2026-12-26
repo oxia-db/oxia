@@ -20,8 +20,8 @@ use crate::{Role, Shard};
 use oxia_db::tests::record_term;
 use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM, TermConfig};
 
-#[test]
-fn test_follower_duplicate_entry_ack_after_reconnect() {
+#[compio::test]
+async fn test_follower_duplicate_entry_ack_after_reconnect() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -56,11 +56,12 @@ fn test_follower_duplicate_entry_ack_after_reconnect() {
             Err(ShardError::StreamEnded)
         ));
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_duplicate_entry_ack_concurrent_appends() {
+#[compio::test]
+async fn test_follower_duplicate_entry_ack_concurrent_appends() {
     const NUM_ENTRIES: i64 = 100;
     simulate(async |env| {
         let fc = env.open().await;
@@ -94,11 +95,12 @@ fn test_follower_duplicate_entry_ack_concurrent_appends() {
             Err(ShardError::StreamEnded)
         ));
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_reject_entries_with_different_term() {
+#[compio::test]
+async fn test_follower_controller_reject_entries_with_different_term() {
     simulate(async |env| {
         let mut db = env.open_db().await;
         record_term(&mut db, 5, &TermConfig::default(), 0)
@@ -156,11 +158,12 @@ fn test_follower_controller_reject_entries_with_different_term() {
         assert_eq!(fc.role().await, Role::Fenced);
         assert_eq!(fc.term().await, 5);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_disconnect_leader() {
+#[compio::test]
+async fn test_follower_disconnect_leader() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -174,11 +177,12 @@ fn test_follower_disconnect_leader() {
         env.eventually(async || is_streaming(&fc).await).await;
         fc.close().await.unwrap();
         assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_dup_entries() {
+#[compio::test]
+async fn test_follower_dup_entries() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -196,11 +200,12 @@ fn test_follower_dup_entries() {
         }
         fc.close().await.unwrap();
         stream.join().await.unwrap_err();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_append_entries_replaces_stale_stream() {
+#[compio::test]
+async fn test_follower_controller_append_entries_replaces_stale_stream() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -218,11 +223,12 @@ fn test_follower_controller_append_entries_replaces_stale_stream() {
             reconnected.join().await,
             Err(ShardError::StreamEnded)
         ));
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_append_entries_keeps_stream_of_current_term() {
+#[compio::test]
+async fn test_follower_controller_append_entries_keeps_stream_of_current_term() {
     for stream_term in [1, INVALID_TERM] {
         simulate(async move |env| {
             let fc = env.open().await;
@@ -244,12 +250,13 @@ fn test_follower_controller_append_entries_keeps_stream_of_current_term() {
             assert_eq!(current.get_response().await, 0);
             fc.close().await.unwrap();
             assert!(matches!(current.join().await, Err(ShardError::StreamEnded)));
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_follower_reject_gap_on_empty_wal() {
+#[compio::test]
+async fn test_follower_reject_gap_on_empty_wal() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -285,11 +292,12 @@ fn test_follower_reject_gap_on_empty_wal() {
         assert_eq!(stream.get_response().await, 1);
         fc.close().await.unwrap();
         stream.join().await.unwrap_err();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_cumulative_acks() {
+#[compio::test]
+async fn test_follower_cumulative_acks() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -313,11 +321,12 @@ fn test_follower_cumulative_acks() {
         assert!(acks <= ENTRIES);
         fc.close().await.unwrap();
         stream.join().await.unwrap_err();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_append_entries_rejects_not_member() {
+#[compio::test]
+async fn test_follower_controller_append_entries_rejects_not_member() {
     simulate(async |env| {
         let fc = env.open().await;
         let stream = env.append_entries(&fc, 1);
@@ -325,11 +334,12 @@ fn test_follower_controller_append_entries_rejects_not_member() {
         assert!(matches!(err, ShardError::NotMember), "{err:?}");
         assert_eq!(err.status().code(), Code::Aborted);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_rejects_truncate_and_snapshot_while_replicating() {
+#[compio::test]
+async fn test_follower_controller_rejects_truncate_and_snapshot_while_replicating() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -345,13 +355,14 @@ fn test_follower_controller_rejects_truncate_and_snapshot_while_replicating() {
             Err(ShardError::StreamEnded)
         ));
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A leader that is gone once its last chunk is there gets no answer. The shard has the snapshot, and
 /// waits for the next leader.
-#[test]
-fn test_follower_controller_install_snapshot_fails_when_response_fails() {
+#[compio::test]
+async fn test_follower_controller_install_snapshot_fails_when_response_fails() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -369,5 +380,6 @@ fn test_follower_controller_install_snapshot_fails_when_response_fails() {
         assert_eq!(fc.role().await, Role::Fenced);
         assert_eq!(fc.applied_offset().await, 99);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }

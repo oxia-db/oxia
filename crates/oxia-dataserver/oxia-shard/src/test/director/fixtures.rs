@@ -22,7 +22,7 @@ use oxia_db::tests::{put, puts, write_entry};
 use oxia_db::{Factory, INVALID_OFFSET};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Append;
-use oxia_rt::{block_on_compio, spawn};
+use oxia_rt::spawn;
 use roble::Fs;
 use roble::sim::SimFs;
 
@@ -98,17 +98,10 @@ impl Env {
     }
 }
 
-/// Runs `test` on compio, on the director of a slot.
-pub fn simulate(test: impl AsyncFn(Env) + Sync) {
-    let test = &test;
-    oxia_db::tests::logged_test(async move { test(Env::new()).await });
-}
-
-/// Runs `test` once on compio, for a test that keeps what it finds across runs.
-pub fn simulate_once(test: impl AsyncFnOnce(Env)) {
-    oxia_db::tests::logged(|| {
-        block_on_compio(async move { test(Env::new()).await }).expect("compio starts")
-    });
+/// Runs `test` on the director of a slot.
+pub async fn simulate(test: impl AsyncFnOnce(Env)) {
+    let _logged = oxia_db::tests::log_to_nowhere();
+    test(Env::new()).await;
 }
 
 impl Env {

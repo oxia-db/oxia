@@ -46,8 +46,8 @@ use oxia_db::{
 };
 use tokio::sync::oneshot;
 
-#[test]
-fn test_follower_restore_commit_offset() {
+#[compio::test]
+async fn test_follower_restore_commit_offset() {
     simulate(async |env| {
         let mut db = env.open_db().await;
         let entry = write_entry(9, puts(vec![put("xx", "")]));
@@ -66,13 +66,14 @@ fn test_follower_restore_commit_offset() {
         assert_eq!(head(&res), (INVALID_TERM, 9));
         assert_eq!(res.commit_offset, 9);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The handle of a follower on the database, that of its apply, goes with its role. The stream of
 /// its leader, which writes to the log, has none. Not in the Go tests.
-#[test]
-fn test_follower_stop_drops_its_handles_on_the_database() {
+#[compio::test]
+async fn test_follower_stop_drops_its_handles_on_the_database() {
     simulate(async |env| {
         let state = env.open_files().await.into();
         let (state, fenced) = ShardState::new_term(state, 1, None).await;
@@ -97,11 +98,12 @@ fn test_follower_stop_drops_its_handles_on_the_database() {
         assert_eq!(files.log.reader().last_offset(), 0);
         assert!(matches!(ended.await, Ok(Err(ShardError::StreamEnded))));
         files.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_delete_shard() {
+#[compio::test]
+async fn test_follower_controller_delete_shard() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -119,11 +121,12 @@ fn test_follower_controller_delete_shard() {
         assert_eq!(fc.role().await, Role::NotMember);
         assert_eq!(fc.log().await.last_offset(), INVALID_OFFSET);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_delete_shard_wrong_term() {
+#[compio::test]
+async fn test_follower_controller_delete_shard_wrong_term() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 2).await.unwrap();
@@ -139,11 +142,12 @@ fn test_follower_controller_delete_shard_wrong_term() {
             "{err}"
         );
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_closed() {
+#[compio::test]
+async fn test_follower_controller_closed() {
     simulate(async |env| {
         let fc = env.open().await;
         assert_eq!(fc.term().await, INVALID_TERM);
@@ -156,11 +160,12 @@ fn test_follower_controller_closed() {
         let err = truncate(&fc, 2, 1).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_get_status() {
+#[compio::test]
+async fn test_follower_get_status() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 2).await.unwrap();
@@ -193,11 +198,12 @@ fn test_follower_get_status() {
         );
         fc.close().await.unwrap();
         stream.join().await.unwrap_err();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_invalid_namespace_does_not_escape_data_dir() {
+#[compio::test]
+async fn test_follower_invalid_namespace_does_not_escape_data_dir() {
     simulate(async |env| {
         let err = env.shard().open("../escaped-ns", None).await.unwrap_err();
         assert!(
@@ -209,11 +215,12 @@ fn test_follower_invalid_namespace_does_not_escape_data_dir() {
                 .durable(Path::new("escaped-ns/shard-0/oxia-key-encoding-format"))
                 .is_none()
         );
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_closes_database_on_wal_failure() {
+#[compio::test]
+async fn test_follower_closes_database_on_wal_failure() {
     for with_records in [false, true] {
         for n in 1..=60 {
             simulate(async move |env| {
@@ -230,13 +237,14 @@ fn test_follower_closes_database_on_wal_failure() {
                     Ok(_) => fc.close().await.unwrap(),
                     Err(_) => env.open().await.close().await.unwrap(),
                 }
-            });
+            })
+            .await;
         }
     }
 }
 
-#[test]
-fn test_follower_controller_new_follower_controller_opens_database_with_term_key_sorting() {
+#[compio::test]
+async fn test_follower_controller_new_follower_controller_opens_database_with_term_key_sorting() {
     for (key_sorting, encoder) in [
         (Some(Encoder::Natural), Encoder::Natural),
         (Some(Encoder::Hierarchical), Encoder::Hierarchical),
@@ -251,12 +259,13 @@ fn test_follower_controller_new_follower_controller_opens_database_with_term_key
             new_term_with(&fc, 1, &config).await.unwrap();
             assert_eq!(fc.db().await.unwrap().key_sorting(), encoder);
             fc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_follower_controller_new_follower_controller_fails_on_corrupt_state() {
+#[compio::test]
+async fn test_follower_controller_new_follower_controller_fails_on_corrupt_state() {
     for key in [&b"__oxia/term"[..], b"__oxia/commit-offset"] {
         run_on(SimFs::new(), Path::new(""), async |env| {
             let db = env.open_db().await;
@@ -271,12 +280,13 @@ fn test_follower_controller_new_follower_controller_fails_on_corrupt_state() {
                     "{err}"
                 );
             }
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_follower_controller_rejects_requests_once_closed() {
+#[compio::test]
+async fn test_follower_controller_rejects_requests_once_closed() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -290,13 +300,14 @@ fn test_follower_controller_rejects_requests_once_closed() {
         assert_eq!(err.status().code(), Code::Unavailable);
         assert!(matches!(get_status(&fc).await, Err(ShardError::Closed)));
         assert!(matches!(delete(&fc, 1).await, Err(ShardError::Closed)));
-    });
+    })
+    .await;
 }
 
 /// The calls that wait for a change are refused at once as the shard closes, while the change goes
 /// on: here a new term that converts the database waits for whoever uses it. Go's wait for the lock.
-#[test]
-fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock() {
+#[compio::test]
+async fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock() {
     for call in 0..4 {
         simulate(async move |env| {
             let fc = env.open().await;
@@ -341,12 +352,13 @@ fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock()
             passing.await.unwrap();
             converting.await.unwrap().unwrap();
             close.await.unwrap().unwrap();
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_follower_reports_its_checksums() {
+#[compio::test]
+async fn test_follower_reports_its_checksums() {
     simulate(async |env| {
         let namespace = "follower-checksums";
         let fc = env.open_in(namespace).await;
@@ -391,22 +403,24 @@ fn test_follower_reports_its_checksums() {
         assert_eq!(appends, Some(3.0));
         fc.close().await.unwrap();
         stream.join().await.unwrap_err();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_reports_the_features_and_the_checksum_of_the_database() {
+#[compio::test]
+async fn test_follower_controller_reports_the_features_and_the_checksum_of_the_database() {
     simulate(async |env| {
         let fc = env.open().await;
         assert!(!fc.has_feature(Feature::FEATURE_DB_CHECKSUM).await);
         let checksum = stored_checksum(&fc.db().await.unwrap()).await;
         assert_eq!(checksum, Checksum(0));
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_checkpoint_reads_the_database() {
+#[compio::test]
+async fn test_follower_controller_checkpoint_reads_the_database() {
     simulate(async |env| {
         let fc = env.open().await;
 
@@ -451,11 +465,12 @@ fn test_follower_controller_checkpoint_reads_the_database() {
             ProtocolError::from_status(&Status::from(err)),
             Some(ProtocolError::ResourceUnavailable)
         );
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_checkpoint_returns_snapshot_error() {
+#[compio::test]
+async fn test_follower_controller_checkpoint_returns_snapshot_error() {
     simulate(async |env| {
         let fc = env.open().await;
         let path = format!("data/snapshots/shard-{SHARD}/snapshot-1/a");
@@ -473,11 +488,12 @@ fn test_follower_controller_checkpoint_returns_snapshot_error() {
             "{err}"
         );
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_new_follower_controller_applies_new_term_options() {
+#[compio::test]
+async fn test_follower_controller_new_follower_controller_applies_new_term_options() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -498,11 +514,12 @@ fn test_follower_controller_new_follower_controller_applies_new_term_options() {
             "{read:?}"
         );
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_new_follower_controller_fails_when_database_open_fails() {
+#[compio::test]
+async fn test_follower_controller_new_follower_controller_fails_when_database_open_fails() {
     simulate(async |env| {
         // The first operation removes the snapshots of a previous run
         env.fs.fail_at(2);
@@ -511,12 +528,13 @@ fn test_follower_controller_new_follower_controller_fails_when_database_open_fai
         let err = opened.unwrap_err();
         assert!(matches!(err, ShardError::Db(_)), "{err}");
         env.open().await.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A follower whose log can't open closes the database that it opened.
-#[test]
-fn test_follower_controller_new_fails_when_the_log_cant_open() {
+#[compio::test]
+async fn test_follower_controller_new_fails_when_the_log_cant_open() {
     simulate(async |env| {
         let shards = env.wal_dir.0.join(NAMESPACE);
         std::fs::create_dir_all(&shards).unwrap();
@@ -527,13 +545,14 @@ fn test_follower_controller_new_fails_when_the_log_cant_open() {
         assert!(matches!(err, ShardError::Log(_)), "{err}");
         // The database is closed: it opens again
         env.open_db().await.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A follower whose log can't be removed fails its delete. It fails the install of a snapshot too,
 /// which is in its place by then: it opens with it once the log can go, and not before.
-#[test]
-fn test_follower_controller_delete_fails_when_the_log_cant_be_removed() {
+#[compio::test]
+async fn test_follower_controller_delete_fails_when_the_log_cant_be_removed() {
     use std::os::unix::fs::PermissionsExt;
 
     simulate(async |env| {
@@ -556,5 +575,6 @@ fn test_follower_controller_delete_fails_when_the_log_cant_be_removed() {
         let fenced = new_term(&fc, 2).await.unwrap();
         assert_eq!(head(&fenced), (INVALID_TERM, 99));
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }

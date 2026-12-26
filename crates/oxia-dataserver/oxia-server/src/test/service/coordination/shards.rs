@@ -19,8 +19,8 @@ use oxia_shard::{Shard, ShardDirector};
 
 use super::fixtures::{DELETE_SHARD, FREEZE_SHARD, NAMESPACE, capture_logs, simulate};
 
-#[test]
-fn test_internal_freeze_shard_error() {
+#[compio::test]
+async fn test_internal_freeze_shard_error() {
     simulate(async |env| {
         let shard = env.leader(1, 1).await;
         let request = FreezeShardRequest {
@@ -46,11 +46,12 @@ fn test_internal_freeze_shard_error() {
         let response = FreezeShardResponse::decode_from_slice(&response.unwrap()).unwrap();
         assert_eq!(response.head_offset, -1);
         shard.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_internal_freeze_shard_not_leader() {
+#[compio::test]
+async fn test_internal_freeze_shard_not_leader() {
     simulate(async |env| {
         let shard = env.shard(1);
         shard.open(NAMESPACE, None).await.unwrap();
@@ -66,11 +67,12 @@ fn test_internal_freeze_shard_not_leader() {
             Some(ProtocolError::NodeIsNotLeader)
         );
         shard.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_internal_delete_shard() {
+#[compio::test]
+async fn test_internal_delete_shard() {
     simulate(async |env| {
         env.leader(1, 1).await;
         let request = DeleteShardRequest {
@@ -83,12 +85,13 @@ fn test_internal_delete_shard() {
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
         assert!(env.director.get(1, None).is_err());
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_internal_delete_shard_invalid_term() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_internal_delete_shard_invalid_term() {
+    let logs = capture_logs(async {
         simulate(async |env| {
             let shard = env.leader(1, 1).await;
             let request = DeleteShardRequest {
@@ -104,8 +107,10 @@ fn test_internal_delete_shard_invalid_term() {
                 Some(ProtocolError::InvalidTerm)
             );
             shard.close().await.unwrap();
-        });
-    });
+        })
+        .await;
+    })
+    .await;
     let refused = logs.iter().filter(|line| line.contains("WARN"));
     let refused: Vec<_> = refused.collect();
     assert_eq!(refused.len(), 1, "{logs:#?}");

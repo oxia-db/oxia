@@ -34,11 +34,10 @@ use crate::shard::{ShardRole, ShardState};
 use oxia_db::kvstore::tests::{DirFs, Op};
 use oxia_db::tests::{commit_offset, poll_now, put_raw};
 use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
-use roble::Fs;
 use roble::sim::SimFs;
 
-#[test]
-fn test_follower_handle_snapshot() {
+#[compio::test]
+async fn test_follower_handle_snapshot() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -75,14 +74,15 @@ fn test_follower_handle_snapshot() {
         assert_eq!(status.head_offset, 99);
         assert_eq!(status.commit_offset, 99);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The log that a snapshot install deletes is created again, at the entry
 /// after the snapshot, in the Go WAL's format: a shard that the Go server
 /// wrote can still go back to it.
-#[test]
-fn test_follower_recreates_its_log_in_the_go_format_after_a_snapshot() {
+#[compio::test]
+async fn test_follower_recreates_its_log_in_the_go_format_after_a_snapshot() {
     simulate(async |env| {
         let dir = shard_dir(&env.wal_dir.0, SHARD);
         copy_go_wal(SHARD, &dir);
@@ -105,11 +105,12 @@ fn test_follower_recreates_its_log_in_the_go_format_after_a_snapshot() {
         assert!(names.iter().any(|name| name == "100.txnx"), "{names:?}");
         fc.close().await.unwrap();
         stream.join().await.unwrap_err();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_snapshot_recovery_from_not_member() {
+#[compio::test]
+async fn test_follower_snapshot_recovery_from_not_member() {
     simulate(async |env| {
         let fc = env.open().await;
         assert_eq!(fc.role().await, Role::NotMember);
@@ -124,11 +125,12 @@ fn test_follower_snapshot_recovery_from_not_member() {
             assert!(read_value(&fc, &format!("key-{i}")).await.is_some());
         }
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_new_term_after_snapshot() {
+#[compio::test]
+async fn test_follower_new_term_after_snapshot() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -137,14 +139,15 @@ fn test_follower_new_term_after_snapshot() {
         let res = new_term(&fc, 2).await.unwrap();
         assert_eq!(head(&res), (INVALID_TERM, 99));
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestFollower_FailedSnapshotInstall`: a failed install leaves the
 /// follower its database, whose next entries it takes from a leader that has
 /// them.
-#[test]
-fn test_follower_failed_snapshot_install() {
+#[compio::test]
+async fn test_follower_failed_snapshot_install() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -180,7 +183,8 @@ fn test_follower_failed_snapshot_install() {
         assert_eq!(read_value(&fc, "a").await.as_deref(), Some("100"));
         stream.end().await.unwrap();
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// An install that ends before the snapshot is whole leaves the member all that it had, whether its
@@ -188,8 +192,8 @@ fn test_follower_failed_snapshot_install() {
 /// acknowledged, even those that its database hasn't applied, and the commit offset that its leader
 /// told it. With less, an election could lose an entry that it helped to commit. Not in the Go
 /// tests: there, the log goes at the first chunk, and a new term waits for the install.
-#[test]
-fn test_follower_failed_snapshot_install_leaves_what_the_member_acknowledged() {
+#[compio::test]
+async fn test_follower_failed_snapshot_install_leaves_what_the_member_acknowledged() {
     for (told, is_cut) in [(0, false), (0, true), (5, false), (5, true)] {
         simulate(async move |env| {
             let fc = env.replicating_follower().await;
@@ -241,13 +245,14 @@ fn test_follower_failed_snapshot_install_leaves_what_the_member_acknowledged() {
                 .unwrap();
             assert!(!is_loading(&env).await);
             fc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// So does a leader that ends its stream in the middle of a file. Not in the Go tests.
-#[test]
-fn test_follower_unfinished_snapshot_leaves_what_the_member_acknowledged() {
+#[compio::test]
+async fn test_follower_unfinished_snapshot_leaves_what_the_member_acknowledged() {
     simulate(async |env| {
         let fc = env.replicating_follower().await;
         env.append_uncommitted_entries(&fc, 3).await;
@@ -261,14 +266,15 @@ fn test_follower_unfinished_snapshot_leaves_what_the_member_acknowledged() {
         );
         assert_eq!(head(&new_term(&fc, 2).await.unwrap()), (1, 2));
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The next snapshot of the same leader takes the place of the one before, whose connection may be
 /// dead: the leader gave up on it. One of a leader that doesn't say its term, which may be an
 /// earlier one, takes the place of none. Not in the Go tests.
-#[test]
-fn test_follower_next_snapshot_of_its_leader_replaces_the_one_under_way() {
+#[compio::test]
+async fn test_follower_next_snapshot_of_its_leader_replaces_the_one_under_way() {
     simulate(async |env| {
         let fc = env.replicating_follower().await;
         env.append_uncommitted_entries(&fc, 1).await;
@@ -302,14 +308,15 @@ fn test_follower_next_snapshot_of_its_leader_replaces_the_one_under_way() {
         );
         assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The next stream of the leader ends its install too: a leader whose log still has every entry
 /// tries it after a snapshot that failed. A member without files then hears at once that it needs
 /// one. Not in the Go tests.
-#[test]
-fn test_follower_next_stream_of_its_leader_ends_the_install_under_way() {
+#[compio::test]
+async fn test_follower_next_stream_of_its_leader_ends_the_install_under_way() {
     for has_term in [true, false] {
         simulate(async move |env| {
             let fc = env.open().await;
@@ -342,14 +349,15 @@ fn test_follower_next_stream_of_its_leader_ends_the_install_under_way() {
                 assert!(matches!(err, ShardError::NotMember), "{err}");
             }
             fc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// The deletion of the shard ends an install too: a split that starts over deletes members that may
 /// still be installing. Not in the Go tests.
-#[test]
-fn test_follower_delete_ends_the_install_of_a_snapshot() {
+#[compio::test]
+async fn test_follower_delete_ends_the_install_of_a_snapshot() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -363,13 +371,14 @@ fn test_follower_delete_ends_the_install_of_a_snapshot() {
         delete(&fc, 1).await.unwrap();
         let err = installing.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
-    });
+    })
+    .await;
 }
 
 /// An install of an earlier term is refused at once, rather than wait for its first chunk, whose
 /// leader may be gone. Not in the Go tests.
-#[test]
-fn test_follower_install_snapshot_of_an_earlier_term_does_not_wait_for_a_chunk() {
+#[compio::test]
+async fn test_follower_install_snapshot_of_an_earlier_term_does_not_wait_for_a_chunk() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 2).await.unwrap();
@@ -389,13 +398,14 @@ fn test_follower_install_snapshot_of_an_earlier_term_does_not_wait_for_a_chunk()
         );
         assert_eq!(fc.role().await, Role::Fenced);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A term before the shard's ends nothing, even if it comes before the shard knows its own, as it
 /// opens for a leader that doesn't say its term. Not in the Go tests.
-#[test]
-fn test_follower_new_term_of_an_earlier_term_waits_for_the_install() {
+#[compio::test]
+async fn test_follower_new_term_of_an_earlier_term_waits_for_the_install() {
     simulate(async |env| {
         env.write_db(5, 0..2).await;
         let chunks = env.snapshot_chunks(5).await;
@@ -423,11 +433,12 @@ fn test_follower_new_term_of_an_earlier_term_waits_for_the_install() {
             (Role::Follower, 99)
         );
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_handle_snapshot_with_wrong_term() {
+#[compio::test]
+async fn test_follower_handle_snapshot_with_wrong_term() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -463,23 +474,12 @@ fn test_follower_handle_snapshot_with_wrong_term() {
         assert_eq!(fc.role().await, Role::Fenced);
         assert_eq!(fc.term().await, 5);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-/// Whether an install has a file of its snapshot on disk, beside the database.
-async fn is_loading<F: Fs + 'static>(env: &Env<F>) -> bool {
-    let staged = format!("data/snapshots/shard-{SHARD}/install");
-    let files = env.fs.list(Path::new(&staged)).await;
-    files.is_ok_and(|files| !files.is_empty())
-}
-
-/// Waits until an install [is loading](is_loading).
-async fn a_chunk_is_loaded<F: Fs + 'static>(env: &Env<F>) {
-    env.eventually(async || is_loading(env).await).await;
-}
-
-#[test]
-fn test_follower_controller_install_snapshot_ends_on_empty_stream() {
+#[compio::test]
+async fn test_follower_controller_install_snapshot_ends_on_empty_stream() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -488,11 +488,12 @@ fn test_follower_controller_install_snapshot_ends_on_empty_stream() {
         assert_eq!(fc.role().await, Role::Fenced);
         assert_eq!(fc.term().await, 1);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_install_snapshot_rejects_an_invalid_chunk() {
+#[compio::test]
+async fn test_follower_controller_install_snapshot_rejects_an_invalid_chunk() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -508,86 +509,86 @@ fn test_follower_controller_install_snapshot_rejects_an_invalid_chunk() {
         assert!(caller.next().await.is_none());
         assert_eq!(fc.role().await, Role::Fenced);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_install_snapshot_recovers_from_failures() {
-    logged_test(async move {
-        let mut contexts = Vec::new();
-        for with_records in [false, true] {
-            for n in 1.. {
-                let failed = {
-                    let env = Env::sim();
-                    let fc = if with_records {
-                        let fc = env.follower_with_records().await;
-                        // An entry for the close to flush
-                        let stream = env.append_entries(&fc, 1);
-                        stream
-                            .add_request(add_request(1, 2, &[("a", "2")], 2))
-                            .await;
-                        assert_eq!(stream.get_response().await, 2);
-                        env.eventually(async || fc.applied_offset().await == 2)
-                            .await;
-                        stream.end().await.unwrap();
-                        fc
-                    } else {
-                        let fc = env.open().await;
-                        new_term(&fc, 1).await.unwrap();
-                        fc
-                    };
-                    let chunks = env.snapshot_chunks(1).await;
-                    env.fs.fail_at(n);
-                    let result = env.install_snapshot(&fc, &chunks).await;
-                    env.fs.stop_failing();
-                    if result.is_err() {
-                        // The database that it had, or the leader's
-                        let offset = commit_offset(&fc.db().await.unwrap()).await;
-                        let kept = (offset != INVALID_OFFSET).then(|| offset.to_string());
-                        let (a, key) = match offset {
-                            99 => (None, Some("value-7")),
-                            _ => (kept.as_deref(), None),
-                        };
-                        assert_eq!(read_value(&fc, "a").await.as_deref(), a, "{n}");
-                        assert_eq!(read_value(&fc, "key-7").await.as_deref(), key, "{n}");
-                        assert!(offset >= 1 || !with_records, "{n}: {offset}");
-
-                        env.install_snapshot(&fc, &chunks).await.unwrap();
-                        assert_eq!(fc.role().await, Role::Follower);
-                        assert_eq!(fc.applied_offset().await, 99);
-                        assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
-                        assert_eq!(read_value(&fc, "a").await, None);
-                    }
-                    fc.close().await.unwrap();
-                    result.err()
+#[compio::test]
+async fn test_follower_controller_install_snapshot_recovers_from_failures() {
+    let _logged = log_to_nowhere();
+    let mut contexts = Vec::new();
+    for with_records in [false, true] {
+        for n in 1.. {
+            let failed = {
+                let env = Env::sim();
+                let fc = if with_records {
+                    let fc = env.follower_with_records().await;
+                    // An entry for the close to flush
+                    let stream = env.append_entries(&fc, 1);
+                    stream
+                        .add_request(add_request(1, 2, &[("a", "2")], 2))
+                        .await;
+                    assert_eq!(stream.get_response().await, 2);
+                    env.eventually(async || fc.applied_offset().await == 2)
+                        .await;
+                    stream.end().await.unwrap();
+                    fc
+                } else {
+                    let fc = env.open().await;
+                    new_term(&fc, 1).await.unwrap();
+                    fc
                 };
-                match failed {
-                    Some(ShardError::Unavailable { context, .. }) => contexts.push(context),
-                    Some(err) => panic!("{n}: {err}"),
-                    None => break,
+                let chunks = env.snapshot_chunks(1).await;
+                env.fs.fail_at(n);
+                let result = env.install_snapshot(&fc, &chunks).await;
+                env.fs.stop_failing();
+                if result.is_err() {
+                    // The database that it had, or the leader's
+                    let offset = commit_offset(&fc.db().await.unwrap()).await;
+                    let kept = (offset != INVALID_OFFSET).then(|| offset.to_string());
+                    let (a, key) = match offset {
+                        99 => (None, Some("value-7")),
+                        _ => (kept.as_deref(), None),
+                    };
+                    assert_eq!(read_value(&fc, "a").await.as_deref(), a, "{n}");
+                    assert_eq!(read_value(&fc, "key-7").await.as_deref(), key, "{n}");
+                    assert!(offset >= 1 || !with_records, "{n}: {offset}");
+
+                    env.install_snapshot(&fc, &chunks).await.unwrap();
+                    assert_eq!(fc.role().await, Role::Follower);
+                    assert_eq!(fc.applied_offset().await, 99);
+                    assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
+                    assert_eq!(read_value(&fc, "a").await, None);
                 }
+                fc.close().await.unwrap();
+                result.err()
+            };
+            match failed {
+                Some(ShardError::Unavailable { context, .. }) => contexts.push(context),
+                Some(err) => panic!("{n}: {err}"),
+                None => break,
             }
         }
-        for context in [
-            "failed to close Database",
-            "failed to create snapshot loader",
-            "failed to add snapshot chunk",
-            "failed to complete snapshot",
-            "failed to initialize database",
-        ] {
-            assert!(
-                contexts.iter().any(|c| c == context),
-                "{context}: {contexts:?}"
-            );
-        }
-    });
+    }
+    for context in [
+        "failed to close Database",
+        "failed to create snapshot loader",
+        "failed to add snapshot chunk",
+        "failed to complete snapshot",
+        "failed to initialize database",
+    ] {
+        assert!(
+            contexts.iter().any(|c| c == context),
+            "{context}: {contexts:?}"
+        );
+    }
 }
 
 /// On disk, where a store is locked while it is open, the follower opens its
 /// own database again after an install that fails at any step before the
 /// leader's is in its place.
-#[test]
-fn test_follower_controller_install_snapshot_keeps_the_database_on_disk() {
+#[compio::test]
+async fn test_follower_controller_install_snapshot_keeps_the_database_on_disk() {
     on_disk("follower-failed-install", async |env| {
         let fc = env.follower_with_records().await;
         let chunks = env.snapshot_chunks(1).await;
@@ -606,7 +607,8 @@ fn test_follower_controller_install_snapshot_keeps_the_database_on_disk() {
         assert_eq!(read_value(&fc, "a").await, None);
         assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A crash of the machine at any operation of an install leaves the follower with the snapshot,
@@ -625,14 +627,15 @@ fn test_follower_controller_install_snapshot_survives_a_crash() {
 /// Crashes a follower at each operation of the install of a snapshot of the entries up to `last`.
 fn crash_as_it_installs(last: i64) {
     let base_dir = Path::new("");
-    let chunks = run_on(DirFs::default(), base_dir, async |env| {
+    let leader_wal_dir = Rc::new(TempDir::new("leader"));
+    let chunks = run_a_life(DirFs::default(), base_dir, &leader_wal_dir, async |env| {
         env.snapshot_chunks_up_to(1, last).await
     });
     let mut installed = Vec::new();
     let mut acknowledged = false;
     for n in 1.. {
         let (fs, wal_dir) = (DirFs::default(), Rc::new(TempDir::new("crashed")));
-        run_with_log(fs.clone(), base_dir, &wal_dir, async |env| {
+        run_a_life(fs.clone(), base_dir, &wal_dir, async |env| {
             // It acknowledged the entries up to 5, applies those up to 3, and has those up to 1 on
             // disk without its log
             env.write_log(1, 0..6).await;
@@ -661,7 +664,7 @@ fn crash_as_it_installs(last: i64) {
             }
         });
 
-        let new = run_with_log(fs, base_dir, &wal_dir, async |env| {
+        let new = run_a_life(fs, base_dir, &wal_dir, async |env| {
             let fc = env.open().await;
             assert_eq!((fc.role().await, fc.term().await), (Role::Fenced, 1), "{n}");
             let status = get_status(&fc).await.unwrap();
@@ -695,8 +698,8 @@ fn crash_as_it_installs(last: i64) {
 
 /// The log that a follower writes after a snapshot is its own: a crash leaves it the entries that
 /// it acknowledged since.
-#[test]
-fn test_follower_keeps_the_log_that_it_wrote_after_a_snapshot() {
+#[compio::test]
+async fn test_follower_keeps_the_log_that_it_wrote_after_a_snapshot() {
     simulate(async |env| {
         let fc = env.follower_with_records().await;
         let chunks = env.snapshot_chunks(1).await;
@@ -710,13 +713,14 @@ fn test_follower_keeps_the_log_that_it_wrote_after_a_snapshot() {
         let fc = crashed.open().await;
         assert_eq!(head(&new_term(&fc, 2).await.unwrap()), (1, 100));
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The first call after a process that died as the snapshot took its place can want another key
 /// sorting, which converts the snapshot as it opens: the former log goes all the same.
-#[test]
-fn test_follower_new_key_sorting_after_an_unfinished_install_drops_the_former_log() {
+#[compio::test]
+async fn test_follower_new_key_sorting_after_an_unfinished_install_drops_the_former_log() {
     simulate(async |env| {
         env.write_log(1, 0..6).await;
         env.write_db(1, 0..2).await;
@@ -735,18 +739,20 @@ fn test_follower_new_key_sorting_after_an_unfinished_install_drops_the_former_lo
         assert_eq!((head(&res), res.commit_offset), ((INVALID_TERM, 4), 4));
         assert_eq!(read_value(&fc, "key-3").await.as_deref(), Some("value-3"));
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_install_snapshot_fails_to_recover_database() {
+#[compio::test]
+async fn test_follower_controller_install_snapshot_fails_to_recover_database() {
     // A leader whose record of the term is damaged
     let chunks = run_on(SimFs::new(), Path::new(""), async |env| {
         let db = env.open_leader_db().await;
         put_raw(&db, b"__oxia/term", &[0xff, 0xff]).await;
         db.close().await.unwrap();
         env.leader_chunks(1).await
-    });
+    })
+    .await;
     simulate(async move |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -761,11 +767,12 @@ fn test_follower_controller_install_snapshot_fails_to_recover_database() {
         let err = new_term(&fc, 2).await.unwrap_err();
         assert!(matches!(err, ShardError::Db(_)), "{err}");
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_follower_controller_install_snapshot_fails_when_first_chunk_fails() {
+#[compio::test]
+async fn test_follower_controller_install_snapshot_fails_when_first_chunk_fails() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -782,5 +789,6 @@ fn test_follower_controller_install_snapshot_fails_when_first_chunk_fails() {
         );
         assert_eq!(fc.role().await, Role::Fenced);
         fc.close().await.unwrap();
-    });
+    })
+    .await;
 }

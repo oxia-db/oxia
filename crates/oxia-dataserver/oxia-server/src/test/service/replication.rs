@@ -69,8 +69,8 @@ fn test_set_split_hash_range() {
     assert_eq!((parent.min, parent.max), (0, 300));
 }
 
-#[test]
-fn test_internal_replication_invalid_split_metadata() {
+#[compio::test]
+async fn test_internal_replication_invalid_split_metadata() {
     let cases: [(&str, Headers, &str); 2] = [
         (
             "invalid split hash range",
@@ -101,13 +101,14 @@ fn test_internal_replication_invalid_split_metadata() {
                     "{method} {name}: {status}"
                 );
                 shard.close().await.unwrap();
-            });
+            })
+            .await;
         }
     }
 }
 
-#[test]
-fn test_internal_truncate() {
+#[compio::test]
+async fn test_internal_truncate() {
     simulate(async |env| {
         let shard = env.shard(1);
         shard.open(NAMESPACE, None).await.unwrap();
@@ -150,11 +151,12 @@ fn test_internal_truncate() {
             Some(ProtocolError::InvalidTerm)
         );
         led.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_internal_replicate_follower_error() {
+#[compio::test]
+async fn test_internal_replicate_follower_error() {
     for method in [REPLICATE, SEND_SNAPSHOT] {
         simulate(async |env| {
             // The leader of another term can't become the follower
@@ -166,14 +168,15 @@ fn test_internal_replicate_follower_error() {
                 "{method}"
             );
             led.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// A leader whose call finds that another one deleted the shard, which it was to open, hears that
 /// this server isn't a member of it any more: it sends a snapshot next.
-#[test]
-fn test_internal_replication_calls_for_a_shard_that_is_not_here() {
+#[compio::test]
+async fn test_internal_replication_calls_for_a_shard_that_is_not_here() {
     simulate(async |env| {
         let request = TruncateRequest {
             namespace: NAMESPACE.into(),
@@ -199,13 +202,14 @@ fn test_internal_replication_calls_for_a_shard_that_is_not_here() {
             );
         }
         env.director.get(1, None).unwrap_err();
-    });
+    })
+    .await;
 }
 
 /// A follower that refuses the stream of the leader of a former term ends
 /// it.
-#[test]
-fn test_internal_replicate_fails_in_the_follower() {
+#[compio::test]
+async fn test_internal_replicate_fails_in_the_follower() {
     simulate(async |env| {
         let shard = env.shard(1);
         shard.open(NAMESPACE, None).await.unwrap();
@@ -216,25 +220,27 @@ fn test_internal_replicate_fails_in_the_follower() {
             Some(ProtocolError::InvalidTerm)
         );
         shard.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A snapshot that the follower fails to install, here as it is closed, ends
 /// the stream with the error of the follower.
-#[test]
-fn test_internal_send_snapshot_fails_in_the_follower() {
+#[compio::test]
+async fn test_internal_send_snapshot_fails_in_the_follower() {
     simulate(async |env| {
         let shard = env.shard(1);
         shard.open(NAMESPACE, None).await.unwrap();
         shard.close().await.unwrap();
         let status = stream(&env, &shard, SEND_SNAPSHOT, &[]).await;
         assert_ne!(status.code(), Code::Ok, "{status:?}");
-    });
+    })
+    .await;
 }
 
 /// The namespace of a replication stream is a header that comes once.
-#[test]
-fn test_internal_replicate_namespace_header() {
+#[compio::test]
+async fn test_internal_replicate_namespace_header() {
     let cases: [(&[&str], &str); 2] = [
         (&[], "Request must include 'namespace' metadata field"),
         (
@@ -252,13 +258,14 @@ fn test_internal_replicate_namespace_header() {
                 let status = stream_with(&env, method, &headers(&fields)).await;
                 assert_eq!(status.code(), Code::Unknown);
                 assert_eq!(status.message(), message);
-            });
+            })
+            .await;
         }
     }
 }
 
-#[test]
-fn test_internal_replication_streams_that_the_leader_ends() {
+#[compio::test]
+async fn test_internal_replication_streams_that_the_leader_ends() {
     for method in [REPLICATE, SEND_SNAPSHOT] {
         simulate(async |env| {
             let shard = env.shard(1);
@@ -267,7 +274,8 @@ fn test_internal_replication_streams_that_the_leader_ends() {
             let status = stream(&env, &shard, method, &[]).await;
             assert_eq!(status.code(), Code::Ok, "{method}: {status}");
             shard.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 

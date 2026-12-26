@@ -37,8 +37,8 @@ use oxia_error::ProtocolError;
 use oxia_proto::replication::{EntryId, Feature};
 use std::rc::Rc;
 
-#[test]
-fn test_leader_controller_become_leader_rf2() {
+#[compio::test]
+async fn test_leader_controller_become_leader_rf2() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
@@ -70,11 +70,12 @@ fn test_leader_controller_become_leader_rf2() {
         let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_add_follower() {
+#[compio::test]
+async fn test_leader_controller_add_follower() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 5).await.unwrap();
@@ -97,11 +98,12 @@ fn test_leader_controller_add_follower() {
         assert!(matches!(err, ShardError::AllFollowersAttached), "{err}");
         assert_eq!(err.to_string(), "all followers are already attached");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_add_follower_repeated() {
+#[compio::test]
+async fn test_leader_controller_add_follower_repeated() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 5).await.unwrap();
@@ -127,11 +129,12 @@ fn test_leader_controller_add_follower_repeated() {
         }
         assert_eq!(lc.quorum().await.members().await, ["f1", "f2"]);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_add_follower_truncate() {
+#[compio::test]
+async fn test_leader_controller_add_follower_truncate() {
     simulate(async |env| {
         for offset in 0..10 {
             let mut entry = write_entry(offset, puts(vec![put("my-key", "")]));
@@ -163,11 +166,12 @@ fn test_leader_controller_add_follower_truncate() {
             (5, 9)
         );
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_add_follower_check_term() {
+#[compio::test]
+async fn test_leader_controller_add_follower_check_term() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 5).await.unwrap();
@@ -184,11 +188,12 @@ fn test_leader_controller_add_follower_check_term() {
             assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
         }
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_add_follower_rejects_unsupported_features() {
+#[compio::test]
+async fn test_leader_controller_add_follower_rejects_unsupported_features() {
     simulate(async |env| {
         let lc = env.open().await;
         let checksum = [Feature::FEATURE_DB_CHECKSUM];
@@ -216,11 +221,12 @@ fn test_leader_controller_add_follower_rejects_unsupported_features() {
             .await
             .unwrap();
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_become_leader_with_follower_seeded_from_snapshot() {
+#[compio::test]
+async fn test_leader_controller_become_leader_with_follower_seeded_from_snapshot() {
     // The first entry of the leader's log, or -1 for none, the follower's
     // offset, and the first entry it gets, or -1 for a snapshot
     for (wal_first_offset, follower_offset, first_append) in [
@@ -248,12 +254,13 @@ fn test_leader_controller_become_leader_with_follower_seeded_from_snapshot() {
             );
             env.check_first_append("f1", first_append).await;
             lc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_leader_controller_become_leader_with_empty_wal_and_follower_with_entries() {
+#[compio::test]
+async fn test_leader_controller_become_leader_with_empty_wal_and_follower_with_entries() {
     for follower_offset in [9, 5, 12] {
         simulate(async |env| {
             env.seed(INVALID_OFFSET, 0, 0).await;
@@ -276,12 +283,13 @@ fn test_leader_controller_become_leader_with_empty_wal_and_follower_with_entries
                 env.check_first_append("f1", INVALID_OFFSET).await;
             }
             lc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_leader_controller_become_leader_with_follower_behind_the_wal_of_the_leader() {
+#[compio::test]
+async fn test_leader_controller_become_leader_with_follower_behind_the_wal_of_the_leader() {
     struct Case {
         wal_first_offset: i64,
         wal_term_two_offset: i64,
@@ -353,12 +361,13 @@ fn test_leader_controller_become_leader_with_follower_behind_the_wal_of_the_lead
             }
             env.check_first_append("f1", test.first_append).await;
             lc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_leader_controller_refuses_a_follower_with_committed_entries_it_doesnt_have() {
+#[compio::test]
+async fn test_leader_controller_refuses_a_follower_with_committed_entries_it_doesnt_have() {
     for late in [false, true] {
         simulate(async |env| {
             let lc = env.leader_with_wal_after(0, 0).await;
@@ -391,12 +400,13 @@ fn test_leader_controller_refuses_a_follower_with_committed_entries_it_doesnt_ha
                 "the follower got truncated"
             );
             lc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_leader_controller_become_leader_rejects_a_follower_of_a_higher_term() {
+#[compio::test]
+async fn test_leader_controller_become_leader_rejects_a_follower_of_a_higher_term() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
@@ -405,11 +415,12 @@ fn test_leader_controller_become_leader_rejects_a_follower_of_a_higher_term() {
             .unwrap_err();
         assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_its_term_with_followers()
+#[compio::test]
+async fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_its_term_with_followers()
  {
     simulate(async |env| {
         env.append_writes(0..1).await;
@@ -452,11 +463,12 @@ fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_i
             Status::OK
         );
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_become_leader_rejects_more_followers_than_the_replication_factor() {
+#[compio::test]
+async fn test_leader_controller_become_leader_rejects_more_followers_than_the_replication_factor() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
@@ -470,11 +482,12 @@ fn test_leader_controller_become_leader_rejects_more_followers_than_the_replicat
         assert!(matches!(err, ShardError::TooManyFollowers { .. }), "{err}");
         assert_eq!(lc.role().await, Role::Fenced);
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_add_follower_rejects_when_not_leader() {
+#[compio::test]
+async fn test_leader_controller_add_follower_rejects_when_not_leader() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
@@ -483,22 +496,24 @@ fn test_leader_controller_add_follower_rejects_when_not_leader() {
             .unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_add_follower_of_an_earlier_term_without_truncation() {
+#[compio::test]
+async fn test_leader_controller_add_follower_of_an_earlier_term_without_truncation() {
     simulate(async |env| {
         let lc = env.leader_with_term_history().await;
         add_follower(&lc, 3, "f1", (1, 1), None).await.unwrap();
         env.check_first_append("f1", 2).await;
         assert!(env.rpc.truncates.borrow().is_empty());
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
+#[compio::test]
+async fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
     for observer in [false, true] {
         simulate(async |env| {
             let lc = env.leader_with_term_history().await;
@@ -524,7 +539,8 @@ fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
                 (INVALID_TERM, INVALID_OFFSET)
             );
             lc.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
@@ -532,22 +548,22 @@ fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
 /// run, as `BecomeLeader` encodes them in the order of their names: in the
 /// order of a hash map, which differs between two runs of a process, a seed of
 /// the simulation wouldn't replay.
-#[test]
-fn test_leader_controller_become_leader_opens_the_streams_in_the_same_order() {
-    let first = simulate(streams_opened);
+#[compio::test]
+async fn test_leader_controller_become_leader_opens_the_streams_in_the_same_order() {
+    let first = simulate(streams_opened).await;
     assert_eq!(first.len(), FOLLOWERS.len());
-    assert_eq!(simulate(streams_opened), first);
+    assert_eq!(simulate(streams_opened).await, first);
 }
 
 /// The close of a leader ends the streams of its followers in the same order
 /// on each run, as it closes them in the order of their names: in the order of
 /// a hash map, which differs between two runs of a process, a seed of the
 /// simulation wouldn't replay.
-#[test]
-fn test_leader_controller_close_ends_the_streams_in_the_same_order() {
-    let first = simulate(streams_ended);
+#[compio::test]
+async fn test_leader_controller_close_ends_the_streams_in_the_same_order() {
+    let first = simulate(streams_ended).await;
     assert_eq!(first.len(), FOLLOWERS.len());
-    assert_eq!(simulate(streams_ended), first);
+    assert_eq!(simulate(streams_ended).await, first);
 }
 
 async fn add_follower_with_features(

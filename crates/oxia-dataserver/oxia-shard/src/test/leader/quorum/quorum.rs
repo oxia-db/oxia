@@ -32,7 +32,7 @@ pub(crate) async fn append_value<F: Fs + 'static, R: 'static>(
 
 /// Checks that the entry of the proposal of `request` has the next offset of the log, the term
 /// of the leader and a timestamp.
-fn check_new_proposal(request: impl Fn() -> Proposal + Sync) {
+async fn check_new_proposal(request: impl Fn() -> Proposal + Sync) {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let quorum = lc.quorum().await;
@@ -48,22 +48,24 @@ fn check_new_proposal(request: impl Fn() -> Proposal + Sync) {
             assert_eq!(entry.value, request().into_value().at(SHARD, offset));
         }
         lc.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_new_write_proposal() {
-    check_new_proposal(|| Proposal::Write(puts(vec![put("a", "v")])));
+#[compio::test]
+async fn test_new_write_proposal() {
+    check_new_proposal(|| Proposal::Write(puts(vec![put("a", "v")]))).await;
 }
 
-#[test]
-fn test_new_control_proposal() {
+#[compio::test]
+async fn test_new_control_proposal() {
     check_new_proposal(|| {
         Proposal::Control(ControlRequest {
             value: RecordChecksumRequest::default().into(),
             ..ControlRequest::default()
         })
-    });
+    })
+    .await;
 }
 
 /// An entry fits in a segment with the header of its record.

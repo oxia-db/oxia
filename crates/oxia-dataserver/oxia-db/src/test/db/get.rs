@@ -15,8 +15,8 @@
 use super::*;
 
 /// A get returns the client identity of the put, with the value or without.
-#[test]
-fn test_db_get_client_identity() {
+#[compio::test]
+async fn test_db_get_client_identity() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![PutRequest {
@@ -36,11 +36,12 @@ fn test_db_get_client_identity() {
             assert_eq!(identity, Some(&b"client-1"[..]));
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_db_get_leaves_out_an_empty_value() {
+#[compio::test]
+async fn test_db_get_leaves_out_an_empty_value() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![put("empty", ""), put("full", "v")]);
@@ -66,15 +67,16 @@ fn test_db_get_leaves_out_an_empty_value() {
             .unwrap();
         assert_eq!(response.value, None);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A get finds the record of its key, or the one that its comparison finds
 /// from its key, and returns the key of the record found, but for EQUAL. The
 /// records are "a", "c", "d" and "e", with the hierarchical encoding. Go gets
 /// the values of the EQUAL gets only: the test gets them all.
-#[test]
-fn test_db_floor_ceiling() {
+#[compio::test]
+async fn test_db_floor_ceiling() {
     use KeyComparisonType::{CEILING, EQUAL, FLOOR, HIGHER, LOWER};
     let records = [("a", "0"), ("c", "2"), ("d", "3"), ("e", "4")];
     // From each key, the record that each comparison finds, if any
@@ -117,12 +119,13 @@ fn test_db_floor_ceiling() {
             }
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A get with a comparison type that doesn't exist fails.
-#[test]
-fn test_db_get_unsupported_comparison_type() {
+#[compio::test]
+async fn test_db_get_unsupported_comparison_type() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Hierarchical).await;
         write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
@@ -135,12 +138,13 @@ fn test_db_get_unsupported_comparison_type() {
         assert!(matches!(err, DbError::UnsupportedComparison(99)), "{err}");
         assert_eq!(err.to_string(), "unsupported comparison type: 99");
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A get of a record that doesn't decode fails.
-#[test]
-fn test_db_get_fails_on_corrupted_record() {
+#[compio::test]
+async fn test_db_get_fails_on_corrupted_record() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         put_raw(&db, b"a", &[0xff]).await;
@@ -152,13 +156,14 @@ fn test_db_get_fails_on_corrupted_record() {
         );
         assert!(std::error::Error::source(&err).is_some());
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A response that is used again says what the get found, as a new one does:
 /// the caller keeps one for its gets (D39). Not in the Go tests.
-#[test]
-fn test_db_get_reuses_response() {
+#[compio::test]
+async fn test_db_get_reuses_response() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let identity = PutRequest {
@@ -196,5 +201,6 @@ fn test_db_get_reuses_response() {
             assert_eq!(response, get(&db, request).await.unwrap(), "{request:?}");
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }

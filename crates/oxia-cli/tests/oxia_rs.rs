@@ -18,8 +18,6 @@
 
 use std::process::{Command, Output};
 
-use oxia_rt::block_on_compio;
-
 fn oxia_rs(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_oxia-rs"))
         .args(args)
@@ -122,8 +120,8 @@ fn test_server_stops_on_sigterm() {
 /// At info, the lines of the calls that no shard serves name their client
 /// themselves, as Go's do: no call has a span.
 #[cfg(target_os = "linux")]
-#[test]
-fn test_server_names_the_client_of_a_call() {
+#[compio::test]
+async fn test_server_names_the_client_of_a_call() {
     let dir = TempDir::new("server-clients");
     let server = RunningServer::start(&[
         "server",
@@ -146,14 +144,16 @@ fn test_server_names_the_client_of_a_call() {
         port,
         "/replication.OxiaCoordination/Handshake",
         b"\x0a\x01a",
-    );
-    call(port, "/replication.OxiaCoordination/GetInfo", b"");
+    )
+    .await;
+    call(port, "/replication.OxiaCoordination/GetInfo", b"").await;
     // Assignments that don't decode
     call(
         port,
         "/replication.OxiaCoordination/PushShardAssignments",
         b"\xff",
-    );
+    )
+    .await;
     let lines = [
         "Received Handshake request",
         "Received GetInfo request",
@@ -324,8 +324,8 @@ fn test_standalone_stops_on_sigterm_during_its_start() {
 
 /// As [`test_server_names_the_client_of_a_call`], for the public port.
 #[cfg(target_os = "linux")]
-#[test]
-fn test_standalone_names_the_client_of_a_call() {
+#[compio::test]
+async fn test_standalone_names_the_client_of_a_call() {
     let dir = TempDir::new("standalone-clients");
     let server = RunningServer::start(&[
         "standalone",
@@ -346,7 +346,8 @@ fn test_standalone_names_the_client_of_a_call() {
         server.public_port(),
         "/io.oxia.proto.v1.OxiaClient/GetShardAssignments",
         b"\x0a\x01a",
-    );
+    )
+    .await;
     let lines = ["Failed to add client for shards assignments notifications"];
     assert_names_the_client(&server.stop("TERM"), &lines);
 }
@@ -517,7 +518,7 @@ fn assert_no_banner(output: &str) {
 /// Calls `method` of the server on `port` with `message`, as the coordinator of
 /// the instance `a` does, whatever the server answers.
 #[cfg(target_os = "linux")]
-fn call(port: u16, method: &str, message: &'static [u8]) {
+async fn call(port: u16, method: &str, message: &'static [u8]) {
     use http::{HeaderMap, HeaderName, HeaderValue};
     use oxia_rpc::client::{Client, build_endpoint};
 
@@ -525,13 +526,10 @@ fn call(port: u16, method: &str, message: &'static [u8]) {
         HeaderName::from_static("instance-id"),
         HeaderValue::from_static("a"),
     );
-    block_on_compio(async {
-        let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), None).unwrap();
-        let client = Client::new(endpoint.connect_lazy());
-        let headers = HeaderMap::from_iter([instance]);
-        let _ = client.invoke(method, message.into(), headers, None).await;
-    })
-    .unwrap();
+    let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), None).unwrap();
+    let client = Client::new(endpoint.connect_lazy());
+    let headers = HeaderMap::from_iter([instance]);
+    let _ = client.invoke(method, message.into(), headers, None).await;
 }
 
 /// Checks that each of the `lines` of `logs` has the address of the client, and

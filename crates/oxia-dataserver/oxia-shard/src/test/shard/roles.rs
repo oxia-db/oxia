@@ -30,13 +30,13 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;
 use roble::sim::SimFs;
 
-use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, Sd, lead, simulate, simulate_once};
+use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, Sd, lead, simulate};
 use crate::error::ShardError;
 use crate::{EndOnClose, Keys, Leadership, ReadInProgress, Role, Shard, ShardReader};
 
 /// A shard has its checkpoint and its commit offset in every role.
-#[test]
-fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_shard() {
+#[compio::test]
+async fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_shard() {
     simulate(async |env| {
         // A shard led here, with two entries
         let led = lead(&env, 1, 1, None).await;
@@ -86,13 +86,14 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_shard() {
         for shard in [led, followed, absent] {
             shard.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// A leader steps down for a call of another leader of its term, and of no other term. The
 /// log and the database stay open meanwhile.
-#[test]
-fn test_shards_director_get_or_create_follower() {
+#[compio::test]
+async fn test_shards_director_get_or_create_follower() {
     simulate(async |env| {
         let sd = lead(&env, 1, 2, None).await;
         assert_eq!((sd.role().await, sd.term().await), (Role::Leader, 2));
@@ -122,13 +123,14 @@ fn test_shards_director_get_or_create_follower() {
         sd.write_and_wait(puts(vec![put("b", "v")])).await.unwrap();
         assert_eq!(sd.value_of(b"a").await.as_deref(), Some(&b"v"[..]));
         sd.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A leader steps down for a stream, or a snapshot, of another leader of its term, or of one
 /// that doesn't say its term.
-#[test]
-fn test_shards_director_get_or_create_follower_for_a_stream() {
+#[compio::test]
+async fn test_shards_director_get_or_create_follower_for_a_stream() {
     simulate(async |env| {
         let sd = lead(&env, 1, 2, None).await;
         sd.write_and_wait(puts(vec![put("a", "v")])).await.unwrap();
@@ -168,13 +170,14 @@ fn test_shards_director_get_or_create_follower_for_a_stream() {
         }
         assert_eq!(sd.value_of(b"a").await.as_deref(), Some(&b"v"[..]));
         sd.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The streams of the clients go on across the terms that the shard leads, and end as it follows
 /// another leader, which refuses those that come, as it closes, and as it is deleted.
-#[test]
-fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_closes() {
+#[compio::test]
+async fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_closes() {
     simulate(async |env| {
         for (id, is_deleted) in [(1, false), (2, true)] {
             let sd = lead(&env, id, 1, None).await;
@@ -212,7 +215,8 @@ fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_closes()
             let err = sd.while_leading(pending::<()>()).await.unwrap_err();
             assert!(matches!(err, ShardError::Closed), "{err}");
         }
-    });
+    })
+    .await;
 }
 
 /// The read of a client that takes none of its results: nothing runs it, and it has a cursor.
@@ -240,8 +244,8 @@ impl ReadInProgress for StalledRead {
 
 /// A shard that closes, or that is deleted, ends the reads of the clients that take no more. They
 /// go on while it only changes its role, though it takes no others.
-#[test]
-fn it_ends_the_reads_of_the_clients_before_it_closes_its_database() {
+#[compio::test]
+async fn it_ends_the_reads_of_the_clients_before_it_closes_its_database() {
     simulate(async |env| {
         for (id, is_deleted) in [(1, false), (2, true)] {
             let sd = lead(&env, id, 1, None).await;
@@ -270,11 +274,12 @@ fn it_ends_the_reads_of_the_clients_before_it_closes_its_database() {
             let err = sd.end_on_close(other).unwrap_err();
             assert!(matches!(err, ShardError::Closed), "{err}");
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_shards_director_open_with_an_invalid_namespace() {
+#[compio::test]
+async fn test_shards_director_open_with_an_invalid_namespace() {
     simulate(async |env| {
         let sd = env.shard(1);
         sd.new_term(INVALID_NAMESPACE, 1, None).await.unwrap_err();
@@ -290,17 +295,18 @@ fn test_shards_director_open_with_an_invalid_namespace() {
             "{err}"
         );
         sd.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The key sorting of a new term opens the store of a new shard with it.
-#[test]
-fn test_shards_director_open_with_the_key_sorting_of_the_term() {
+#[compio::test]
+async fn test_shards_director_open_with_the_key_sorting_of_the_term() {
     for (key_sorting, expected) in [
         (Encoder::Natural, ["a/b", "aa"]),
         (Encoder::Hierarchical, ["aa", "a/b"]),
     ] {
-        simulate_once(async |env| {
+        simulate(async |env| {
             let sd = lead(&env, 1, 1, Some(key_sorting)).await;
             sd.write_and_wait(puts(vec![put("aa", "v"), put("a/b", "v")]))
                 .await
@@ -319,18 +325,20 @@ fn test_shards_director_open_with_the_key_sorting_of_the_term() {
             .unwrap();
             assert_eq!(keys, expected, "{key_sorting:?}");
             sd.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_shards_director_debug() {
+#[compio::test]
+async fn test_shards_director_debug() {
     simulate(async |env| {
         let sd = env.shard(1);
         let director = format!("{:?}", env.director);
         assert!(director.contains("ShardHandle { id: 1, .. }"), "{director}");
         sd.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Has `sd` lead `term` alone, once fenced in it.

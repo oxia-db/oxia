@@ -21,8 +21,8 @@ use crate::log::tests::{
 
 /// The highest entry of a term is found by a binary search on the terms,
 /// which never go down.
-#[test]
-fn test_highest_entry_of_term() {
+#[compio::test]
+async fn test_highest_entry_of_term() {
     run("terms", async |dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
@@ -47,12 +47,13 @@ fn test_highest_entry_of_term() {
             assert_eq!(highest, expected, "{term}");
         }
         log.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// An entry that isn't a `LogEntry` has no term.
-#[test]
-fn test_highest_entry_of_term_fails_on_an_undecodable_entry() {
+#[compio::test]
+async fn test_highest_entry_of_term_fails_on_an_undecodable_entry() {
     run("undecodable-term", async |dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
@@ -64,5 +65,6 @@ fn test_highest_entry_of_term_fails_on_an_undecodable_entry() {
             "{error}"
         );
         log.close().await.unwrap();
-    });
+    })
+    .await;
 }

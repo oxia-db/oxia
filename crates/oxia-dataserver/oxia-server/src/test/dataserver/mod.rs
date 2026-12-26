@@ -15,6 +15,11 @@
 //! The tests start whole servers on ports of 127.0.0.1, and call them from a
 //! runtime of compio's on the test's thread.
 
+#![allow(
+    clippy::await_holding_lock,
+    reason = "each test runs alone on its thread, which may wait for the others with ports"
+)]
+
 mod close;
 mod config;
 mod fixtures;

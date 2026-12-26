@@ -105,15 +105,18 @@ pub(crate) async fn get<F: Fs>(db: &impl AsRef<DbReader<F>>, key: &str) -> GetRe
     oxia_db::tests::get(db, &get_value(key)).await.unwrap()
 }
 
-/// The lines that `run` logs about the shard, and about the sessions of its database, without
+/// The lines that `body` logs about the shard, and about the sessions of its database, without
 /// their time.
-pub(crate) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
-    capture_logs_at(tracing::Level::INFO, run)
+pub(crate) async fn capture_logs(body: impl Future<Output = ()>) -> Vec<String> {
+    capture_logs_at(tracing::Level::INFO, body).await
 }
 
-pub(crate) fn capture_logs_at(level: tracing::Level, run: impl FnOnce()) -> Vec<String> {
+pub(crate) async fn capture_logs_at(
+    level: tracing::Level,
+    body: impl Future<Output = ()>,
+) -> Vec<String> {
     let logs = CapturedLogs::new(level);
-    run();
+    body.await;
     let mut lines = logs.lines(" oxia_");
     lines.retain(|line| line.contains(" oxia_shard::") || line.contains(" oxia_db::session::"));
     lines
