@@ -35,7 +35,9 @@ use crate::maelstrom::grpc_provider::GrpcProvider;
 use crate::maelstrom::messages::{
     BaseMessageBody, EmptyResponse, Message, MsgType, Output, Parsed, parse_request,
 };
-use crate::maelstrom::replication_rpc_provider::{CoreReplicationRpc, ReplicationRpcProvider};
+use crate::maelstrom::replication_provider::{
+    CoreReplicationProvider, MaelstromReplicationProvider,
+};
 
 #[cfg(test)]
 #[path = "../test/maelstrom/node.rs"]
@@ -96,7 +98,7 @@ pub async fn run<W: Write + Send + 'static>(
     };
     output.send_response(&init_ok)?;
 
-    let replication = ReplicationRpcProvider::new(Arc::clone(&output));
+    let replication = MaelstromReplicationProvider::new(Arc::clone(&output));
     let dir = data_dir.join(&init.body.node_id);
     let (sender, mut received) = mpsc::unbounded_channel();
     thread::spawn(move || lines.into_iter().try_for_each(|line| sender.send(line)));
@@ -127,8 +129,8 @@ pub async fn run<W: Write + Send + 'static>(
 async fn start_data_server<W: Write + Send + 'static>(
     ctx: CancellationToken,
     dir: &Path,
-    replication: &Arc<ReplicationRpcProvider<W>>,
-) -> Result<DataServer<FileFs, CoreReplicationRpc<W>>, NodeError> {
+    replication: &Arc<MaelstromReplicationProvider<W>>,
+) -> Result<DataServer<FileFs, CoreReplicationProvider<W>>, NodeError> {
     let mut config = Config::default();
     config.server.cores = 1;
     config.server.public.bind_address = "127.0.0.1:0".to_owned();
@@ -140,7 +142,8 @@ async fn start_data_server<W: Write + Send + 'static>(
     let manifest = Manifest::open(FileFs, &config.storage.database.dir).await?;
     manifest.set_instance_id(INSTANCE_ID).await?;
     let replication = Arc::clone(replication);
-    let server = DataServer::new(ctx, config).rpc(move |_, _| replication.for_core());
+    let server =
+        DataServer::new(ctx, config).replication_provider(move |_, _| replication.for_core());
     server.bootstrap().await.map_err(NodeError::Start)
 }
 

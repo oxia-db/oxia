@@ -127,7 +127,7 @@ oxia-shard        ShardDirector, Shard, ShardWriter, ShardReader, ShardError, an
                     they open, convert, truncate, close and go
   log               the Log, for the one who writes it, its LogReaders, and its offsets
   replica           Replica: the database, and what applies the log to it
-  rpc               the calls to the followers, and the streams that a shard serves
+  replication       the calls to the followers, and the streams that a shard serves
 
 oxia-db           Database, DatabaseReader, ReadInProgress, DbError
   db                the Db, which makes the changes, its DbReaders, and what it keeps

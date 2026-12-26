@@ -29,7 +29,7 @@ use crate::files::Files;
 use crate::leader::quorum::Quorum;
 use crate::log::Log;
 use crate::replica::Replica;
-use crate::rpc::{ReplicationRpc, Stream};
+use crate::replication::{ReplicationProvider, Stream};
 use crate::shard::{Changed, ShardRole};
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Role, SplitRange};
 
@@ -47,7 +47,7 @@ pub(crate) struct Leader<F: Fs, R> {
     pub(super) tasks: Tasks,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
     pub(crate) fn quorum(&self) -> &Rc<Quorum<F, R>> {
         &self.quorum
     }
@@ -177,7 +177,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Leader<F, R> {
     fn replica(&self) -> &Replica<F, R> {
         &self.replica
     }

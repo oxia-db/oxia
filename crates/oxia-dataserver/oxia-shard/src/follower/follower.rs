@@ -25,7 +25,7 @@ use crate::fenced::{check_new_term, fence};
 use crate::files::Files;
 use crate::leader;
 use crate::replica::Replica;
-use crate::rpc::{ReplicationRpc, Stream};
+use crate::replication::{ReplicationProvider, Stream};
 use crate::shard::{Changed, ShardRole};
 use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
@@ -38,7 +38,7 @@ pub(crate) struct Follower<F: Fs, R> {
     split: Option<SplitRange>,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
     /// The follower of `files`, whose role ended: it has nothing of the leader yet, and keeps
     /// only what is in the range of `split`, if any, of what it applies.
     pub(crate) fn new(files: Files<F, R>, split: Option<SplitRange>) -> Self {
@@ -67,7 +67,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Follower<F, R> {
     fn replica(&self) -> &Replica<F, R> {
         self.upstream.replica()
     }

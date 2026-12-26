@@ -17,13 +17,13 @@
 use roble::sim::SimFs;
 
 use super::*;
-use crate::rpc::tests::FakeReplicationRpc;
+use crate::replication::tests::FakeReplicationProvider;
 
 /// A shard whose files aren't open has no member here, whatever the stream of a leader, or a freeze,
 /// says of it as it ends.
 #[test]
 fn a_shard_whose_files_are_closed_has_no_member() {
-    let published = Published::<SimFs, FakeReplicationRpc>::default();
+    let published = Published::<SimFs, FakeReplicationProvider>::default();
     published.follow();
     published.freeze(true);
     assert_eq!(published.role(), Role::NotMember);

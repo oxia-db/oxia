@@ -38,7 +38,7 @@ use roble::Fs;
 use roble::sim::SimFs;
 use tokio::sync::mpsc;
 
-use crate::rpc::tests::{FakeReplicationRpc, SnapshotEvent};
+use crate::replication::tests::{FakeReplicationProvider, SnapshotEvent};
 use oxia_db::Database;
 use oxia_db::kvstore::tests::metric;
 use oxia_db::tests::write;
@@ -52,12 +52,12 @@ pub(super) const SHARD: i64 = 2;
 pub(super) struct Env {
     pub(super) fs: SimFs,
     /// The copy of a leader of term 1.
-    pub(super) replica: Rc<Replica<SimFs, FakeReplicationRpc>>,
+    pub(super) replica: Rc<Replica<SimFs, FakeReplicationProvider>>,
     /// Its log, whose entries and quorum commit offset the test moves by hand.
     log: Rc<RefCell<Log>>,
     pub(super) wal: Wal,
     votes: RefCell<Option<Rc<Counted>>>,
-    pub(super) provider: Rc<FakeReplicationRpc>,
+    pub(super) provider: Rc<FakeReplicationProvider>,
     pub(super) appended: usize,
 }
 
@@ -331,11 +331,11 @@ pub(super) async fn simulate_after(writes: &[WriteRequest], test: impl AsyncFnOn
     }
     let wal_dir = Rc::new(TempDir::new("cursor"));
     let log_config = log_config_with(&wal_dir.0, 128 * 1024);
-    let provider = Rc::new(FakeReplicationRpc::default());
+    let provider = Rc::new(FakeReplicationProvider::default());
     provider.manual_acks.set(true);
     *provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
-    let rpc = Rc::clone(&provider);
-    let opened = open_files(fs.clone(), log_config, rpc, SHARD).await;
+    let replication_provider = Rc::clone(&provider);
+    let opened = open_files(fs.clone(), log_config, replication_provider, SHARD).await;
     let Files { log, replica } = opened;
     let (log, replica) = (Rc::new(RefCell::new(log)), Rc::new(replica));
     test(Env {

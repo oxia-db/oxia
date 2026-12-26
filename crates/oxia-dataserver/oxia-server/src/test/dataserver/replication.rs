@@ -33,8 +33,8 @@ use oxia_proto::replication::{
 };
 use oxia_rpc::client::Client;
 use oxia_shard::INVALID_OFFSET;
-use oxia_shard::rpc::InstanceIdSource;
-use oxia_shard::rpc::tests::FakeReplicationRpc;
+use oxia_shard::replication::InstanceIdSource;
+use oxia_shard::replication::tests::FakeReplicationProvider;
 use oxia_tls::ClientTlsConfig;
 
 use super::fixtures::{
@@ -377,22 +377,26 @@ async fn test_server_start_with_rpc_calls_the_followers_through_it() {
     let _ports = ports();
     let dir = DataDir::new("replication-rpc");
     let (events, received) = mpsc::channel();
-    let new_rpc = {
+    let new_replication_provider = {
         let events = Mutex::new(events);
         move |_: Option<ClientTlsConfig>, instance_id: InstanceIdSource| {
-            let rpc = FakeReplicationRpc::default();
+            let replication_provider = FakeReplicationProvider::default();
             let opened = events.lock().unwrap().clone();
             let closed = opened.clone();
-            *rpc.get_replicate_stream.borrow_mut() = Box::new(move |follower| {
+            *replication_provider.get_replicate_stream.borrow_mut() = Box::new(move |follower| {
                 let id = instance_id();
                 opened.send(format!("open {follower} {id}")).unwrap();
                 Ok(())
             });
-            *rpc.close.borrow_mut() = Box::new(move || closed.send("close".to_owned()).unwrap());
-            Rc::new(rpc)
+            *replication_provider.close.borrow_mut() =
+                Box::new(move || closed.send("close".to_owned()).unwrap());
+            Rc::new(replication_provider)
         }
     };
-    let server = new_server(config(1, &dir)).rpc(new_rpc).bootstrap().await;
+    let server = new_server(config(1, &dir))
+        .replication_provider(new_replication_provider)
+        .bootstrap()
+        .await;
     let server = server.unwrap();
     let client = connect(server.internal_port().unwrap());
     bind(&client).await;

@@ -30,7 +30,7 @@ use oxia_rpc::headers::{
 };
 use oxia_tls::ClientTlsConfig;
 
-use super::{ReplicateClient, ReplicateStreamProvider, ReplicationRpc, SendSnapshotClient};
+use super::{ReplicateClient, ReplicateStreamProvider, ReplicationProvider, SendSnapshotClient};
 
 /// The deadline of `Truncate`: Go's `rpcTimeout`.
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
@@ -94,11 +94,11 @@ impl SendSnapshotClient for TypedStream<SnapshotChunk, SnapshotResponse> {
 /// `ReplicationRpcProvider`, on a pool of connections of its own. Closed, the calls
 /// of its streams fail with `Canceled`.
 #[derive(Debug)]
-pub struct ReplicationRpcProvider {
+pub struct GrpcReplicationProvider {
     pool: ClientPool,
 }
 
-impl ReplicationRpcProvider {
+impl GrpcReplicationProvider {
     /// A provider whose calls go over the TLS of `tls` if any, each with the
     /// header `instance-id` of `instance_id`, which it asks for each call, as
     /// Go's `NewReplicationRpcProvider` asks the manifest. The server makes
@@ -108,7 +108,7 @@ impl ReplicationRpcProvider {
         instance_id: impl Fn() -> String + 'static,
     ) -> Rc<Self> {
         let headers = Rc::new(move || vec![(METADATA_INSTANCE_ID, instance_id())]);
-        Rc::new(ReplicationRpcProvider {
+        Rc::new(GrpcReplicationProvider {
             pool: ClientPool::new(tls, Some(headers)),
         })
     }
@@ -162,13 +162,13 @@ fn shard_headers(namespace: &str, shard: i64, term: i64) -> [(&'static str, Stri
     ]
 }
 
-impl ReplicationRpc for ReplicationRpcProvider {
+impl ReplicationProvider for GrpcReplicationProvider {
     async fn truncate(
         &self,
         follower: &str,
         request: &TruncateRequest,
     ) -> Result<TruncateResponse, Status> {
-        ReplicationRpcProvider::truncate(self, follower, request).await
+        GrpcReplicationProvider::truncate(self, follower, request).await
     }
 
     async fn close(&self) {
@@ -176,7 +176,7 @@ impl ReplicationRpc for ReplicationRpcProvider {
     }
 }
 
-impl ReplicateStreamProvider for ReplicationRpcProvider {
+impl ReplicateStreamProvider for GrpcReplicationProvider {
     type Replicate = TypedStream<Append, Ack>;
     type Snapshot = TypedStream<SnapshotChunk, SnapshotResponse>;
 
@@ -206,5 +206,5 @@ impl ReplicateStreamProvider for ReplicationRpcProvider {
 }
 
 #[cfg(test)]
-#[path = "../test/rpc/provider.rs"]
+#[path = "../test/replication/provider.rs"]
 mod tests;

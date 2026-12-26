@@ -29,7 +29,7 @@ use roble::Fs;
 use crate::ShardWriter;
 use crate::error::ShardError;
 use crate::leader::quorum::{Proposal, Quorum};
-use crate::rpc::ReplicationRpc;
+use crate::replication::ReplicationProvider;
 
 /// The bounds of a step of the deferred split filter, which every replica of the shard
 /// applies like a write: the records it goes through, and the size of their entries, which
@@ -40,7 +40,7 @@ const SPLIT_FILTER_STEP_BYTES: u32 = 4 * 1024 * 1024;
 /// Deletes the records that `db`, the database of the shard, holds outside its hash range since
 /// its split, if any, while `quorum` leads. It first waits for a majority of the shard to hold the
 /// entries up to `offset`, the last one applied when the member became the leader.
-pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(super) async fn run<F: Fs + 'static, R: ReplicationProvider + 'static>(
     quorum: Rc<Quorum<F, R>>,
     db: DbReader<F>,
     offset: i64,
@@ -78,7 +78,7 @@ pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// of them, from where the previous one stopped, and the next one starts once it is
 /// applied, until one reaches the last record. It stops with the term: the leader of a
 /// later one goes on from there. A step that fails is retried, with a backoff.
-pub(super) async fn delete_records<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(super) async fn delete_records<F: Fs + 'static, R: ReplicationProvider + 'static>(
     quorum: &Quorum<F, R>,
     db: &DbReader<F>,
 ) {
@@ -128,7 +128,7 @@ pub(super) async fn delete_records<F: Fs + 'static, R: ReplicationRpc + 'static>
 }
 
 /// Proposes a step of the filter, and waits for it to be applied.
-pub(super) async fn delete_next_records<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(super) async fn delete_next_records<F: Fs + 'static, R: ReplicationProvider + 'static>(
     quorum: &Quorum<F, R>,
 ) -> Result<(), ShardError> {
     let step = SplitFilterRequest {

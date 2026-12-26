@@ -20,7 +20,7 @@ use oxia_db::tests::poll_now;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
 use oxia_shard::error::ShardError;
-use oxia_shard::rpc::tests::FakeReplicationRpc;
+use oxia_shard::replication::tests::FakeReplicationProvider;
 use oxia_shard::tests::{append_all, open};
 use oxia_shard::{INVALID_OFFSET, Shard};
 
@@ -102,13 +102,13 @@ async fn test_internal_new_term_get_or_create_leader_error() {
 /// followers it started.
 #[compio::test]
 async fn test_internal_become_leader_cancelled_while_the_followers_commit() {
-    let fake = Rc::new(FakeReplicationRpc::default());
+    let fake = Rc::new(FakeReplicationProvider::default());
     fake.manual_acks.set(true);
-    let rpc = {
+    let replication_provider = {
         let fake = Rc::clone(&fake);
         move || fake
     };
-    simulate_with(rpc, async |env| {
+    simulate_with(replication_provider, async |env| {
         let log = open(&env.wal_dir.0, 1, INVALID_OFFSET).await.unwrap();
         let entry = LogEntry {
             term: 1,

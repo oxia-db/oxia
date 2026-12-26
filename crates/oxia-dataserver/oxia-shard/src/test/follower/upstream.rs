@@ -19,7 +19,7 @@ use std::pin::Pin;
 use std::task::Poll;
 use std::time::Duration;
 
-use crate::rpc::LocalClient;
+use crate::replication::LocalClient;
 use oxia_db::Database;
 use oxia_db::tests::{CapturedLogs, log_to_nowhere, poll_now};
 use oxia_proto::replication::Append;
@@ -32,7 +32,7 @@ use crate::files::Files;
 use crate::files::tests::open_in;
 use crate::log::LogReader;
 use crate::log::tests::{TempDir, append_all, entry_at};
-use crate::rpc::tests::FakeReplicationRpc;
+use crate::replication::tests::FakeReplicationProvider;
 
 #[compio::test]
 async fn test_upstream_duplicate_ack_only_synced() {
@@ -539,11 +539,11 @@ async fn the_future_of_the_loop_is_small() {
 /// The messages that wait for either end of the call.
 const AHEAD: usize = 16;
 
-type TestFiles = Files<SimFs, FakeReplicationRpc>;
+type TestFiles = Files<SimFs, FakeReplicationProvider>;
 
 /// A follower in term 1, and a call of its leader.
 struct Env {
-    shard: Rc<ShardEnv<SimFs, FakeReplicationRpc>>,
+    shard: Rc<ShardEnv<SimFs, FakeReplicationProvider>>,
     /// The files, but while an upstream has them.
     files: Rc<RefCell<Option<TestFiles>>>,
     reader: LogReader,
@@ -553,7 +553,7 @@ struct Env {
 
 /// The stream of the call, served.
 struct Serving {
-    upstream: Upstream<SimFs, FakeReplicationRpc>,
+    upstream: Upstream<SimFs, FakeReplicationProvider>,
     ended: Promise<Result<(), ShardError>>,
     files: Rc<RefCell<Option<TestFiles>>>,
 }
@@ -572,7 +572,7 @@ impl Serving {
 /// An upstream whose loop runs only when the test says so. The disk goes on only while the test
 /// waits: until then, what the loop appends is in flight.
 struct Stepped {
-    upstream: Upstream<SimFs, FakeReplicationRpc>,
+    upstream: Upstream<SimFs, FakeReplicationProvider>,
     actor: Pin<Box<dyn Future<Output = ()>>>,
 }
 

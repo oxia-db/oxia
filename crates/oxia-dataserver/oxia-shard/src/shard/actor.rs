@@ -31,7 +31,7 @@ use super::{Published, ShardEnv, ShardRole, ShardState};
 use crate::error::ShardError;
 use crate::files::Files;
 use crate::metrics::DirectorMetrics;
-use crate::rpc::ReplicationRpc;
+use crate::replication::ReplicationProvider;
 use crate::{DirectorConfig, Role};
 
 /// A shard, which one task runs: it waits for one message at a time, and handles it in a plain
@@ -41,7 +41,7 @@ use crate::{DirectorConfig, Role};
 /// task of its own, and comes back with the next one, and the calls that come meanwhile wait here,
 /// in their order. A new term [goes ahead](Self::next) of them, and what waits can
 /// [end](UnderWay::ends_for) the change that it waits for.
-pub(super) struct Actor<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub(super) struct Actor<F: Fs + 'static, R: ReplicationProvider + 'static> {
     id: i64,
     config: Rc<DirectorConfig<F, R>>,
     /// Where the shard counts itself, in the role `counted`.
@@ -63,7 +63,7 @@ pub(super) struct Actor<F: Fs + 'static, R: ReplicationRpc + 'static> {
 }
 
 /// What the shard waits for: a task that has its state, or that opens its files.
-struct UnderWay<F: Fs + 'static, R: ReplicationRpc + 'static> {
+struct UnderWay<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// The task, in the context of the change.
     tasks: Tasks,
     /// The term of the change, or of the shard, the later one.
@@ -73,7 +73,7 @@ struct UnderWay<F: Fs + 'static, R: ReplicationRpc + 'static> {
     event: Promise<Event<F, R>>,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> UnderWay<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> UnderWay<F, R> {
     /// Whether it ends for `change`, which waits for it, rather than wait for another server that
     /// may be gone. A change that the shard would refuse ends nothing.
     ///
@@ -97,13 +97,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> UnderWay<F, R> {
 }
 
 /// What a task that is under way ends with.
-enum Event<F: Fs + 'static, R: ReplicationRpc + 'static> {
+enum Event<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// The files are open, for the change that waits ahead of the others, or don't open.
     Opened(Result<Box<ShardState<F, R>>, ShardError>),
     Changed(Ended<F, R>),
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Actor<F, R> {
     /// The shard `id` of the director of `config` and `metrics`, which no call opened yet. It
     /// takes the `calls` until `ctx` is cancelled, and its clients see `published`.
     pub(super) fn new(
@@ -333,7 +333,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
 
 /// What the task that is `under_way` ends with, or none if it panicked. It never comes if there is
 /// no task.
-async fn ended<F: Fs + 'static, R: ReplicationRpc + 'static>(
+async fn ended<F: Fs + 'static, R: ReplicationProvider + 'static>(
     under_way: &mut Option<UnderWay<F, R>>,
 ) -> Option<Event<F, R>> {
     match under_way {
@@ -344,7 +344,7 @@ async fn ended<F: Fs + 'static, R: ReplicationRpc + 'static>(
 
 /// Opens the files of the shard of `env`, with `key_sorting` if the database is new. The snapshots
 /// that a previous run left go first, unless the files opened in this one, which has its own.
-async fn open<F: Fs + 'static, R: ReplicationRpc + 'static>(
+async fn open<F: Fs + 'static, R: ReplicationProvider + 'static>(
     env: ShardEnv<F, R>,
     key_sorting: Option<Encoder>,
     has_opened: bool,

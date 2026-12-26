@@ -32,7 +32,7 @@ use oxia_rpc::headers::{
     read_split_parent_hash_range, read_term,
 };
 use oxia_shard::error::ShardError;
-use oxia_shard::rpc::{Replies, Requests};
+use oxia_shard::replication::{Replies, Requests};
 use oxia_shard::{Shard, ShardDirector, SplitRange};
 
 use super::stream::{ReplyStream, stream_apart};

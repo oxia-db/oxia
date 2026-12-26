@@ -22,7 +22,7 @@ use crate::fenced::{check_new_term, fence};
 use crate::files::Files;
 use crate::follower::snapshot;
 use crate::replica::Replica;
-use crate::rpc::{ReplicationRpc, Stream};
+use crate::replication::{ReplicationProvider, Stream};
 use crate::shard::{Changed, ShardRole};
 use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
@@ -39,7 +39,7 @@ impl<F: Fs, R> NotMember<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for NotMember<F, R> {
     fn replica(&self) -> &Replica<F, R> {
         &self.files.replica
     }

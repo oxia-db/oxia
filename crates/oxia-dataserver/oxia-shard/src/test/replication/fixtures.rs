@@ -23,7 +23,7 @@ use oxia_proto::replication::{
 };
 use tokio::sync::Notify;
 
-use crate::rpc::*;
+use crate::replication::*;
 
 pub(super) const FOLLOWER: &str = "follower-1:6649";
 
@@ -65,7 +65,7 @@ pub enum SnapshotEvent {
 /// The followers of a leader. Each acknowledges every entry it gets, unless the
 /// acks are manual; a snapshot fails unless the `send_snapshot` hook lets it
 /// through, and then waits for its response.
-pub struct FakeReplicationRpc {
+pub struct FakeReplicationProvider {
     pub get_replicate_stream: RefCell<OpenHook>,
     pub send_snapshot: RefCell<OpenHook>,
     pub truncate: RefCell<TruncateHook>,
@@ -90,7 +90,7 @@ pub struct FakeReplicationRpc {
     changed: Rc<Notify>,
 }
 
-impl Default for FakeReplicationRpc {
+impl Default for FakeReplicationProvider {
     fn default() -> Self {
         Self {
             get_replicate_stream: RefCell::new(Box::new(|_| Ok(()))),
@@ -123,7 +123,7 @@ impl Default for FakeReplicationRpc {
     }
 }
 
-impl FakeReplicationRpc {
+impl FakeReplicationProvider {
     /// The appends that `follower` got.
     pub fn appends(&self, follower: &str) -> Vec<Append> {
         self.appends
@@ -215,7 +215,7 @@ fn opened(
     }
 }
 
-impl ReplicateStreamProvider for FakeReplicationRpc {
+impl ReplicateStreamProvider for FakeReplicationProvider {
     type Replicate = FakeReplicateClient;
     type Snapshot = FakeSendSnapshotClient;
 
@@ -266,7 +266,7 @@ impl ReplicateStreamProvider for FakeReplicationRpc {
     }
 }
 
-impl ReplicationRpc for FakeReplicationRpc {
+impl ReplicationProvider for FakeReplicationProvider {
     async fn truncate(
         &self,
         follower: &str,

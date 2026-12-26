@@ -29,7 +29,7 @@ use oxia_ctl::error::CtlError;
 use oxia_db::{Factory, FactoryConfig};
 use oxia_metrics as metric;
 use oxia_rt::spawn;
-use oxia_shard::rpc::ReplicationRpc;
+use oxia_shard::replication::ReplicationProvider;
 use oxia_shard::{Director, DirectorConfig, LogConfig, ShardDirector};
 use roble::Fs;
 use tokio::sync::oneshot;
@@ -85,15 +85,16 @@ pub(crate) struct DataSlot<D: ShardDirector> {
     left: Cell<u64>,
 }
 
-impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataSlot<Director<F, R>> {
+impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Director<F, R>> {
     /// A data slot that starts from `config`, on its own thread, in the context `ctx` of the
     /// server: it has no shard, and follows the assignments from now on.
     pub(crate) fn new(ctx: CancellationToken, config: &SlotConfig<F, R>) -> Self {
         let instance_id = InstanceId::default();
         let known = Rc::clone(&instance_id);
         let instance = Box::new(move || known.get().cloned().unwrap_or_default());
-        let rpc = (config.new_rpc)(config.rpc_tls.clone(), instance);
-        let director = Rc::new(Director::new(director_config(config, rpc)));
+        let replication_provider =
+            (config.new_replication_provider)(config.replication_tls.clone(), instance);
+        let director = Rc::new(Director::new(director_config(config, replication_provider)));
         let assignments = Rc::new(ShardAssignmentsDispatcher::new());
         let (followed, latest) = (Rc::clone(&assignments), config.assignments.clone());
         let follow = async move { followed.follow(latest).await };
@@ -338,10 +339,10 @@ impl<D: ShardDirector + 'static> fmt::Debug for DataSlot<D> {
 }
 
 /// What the director of a data slot is made from, whose leaders call their
-/// followers through `rpc`.
-fn director_config<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
+/// followers through `replication_provider`.
+fn director_config<F: Fs + Clone + 'static, R: ReplicationProvider + 'static>(
     config: &SlotConfig<F, R>,
-    rpc: Rc<R>,
+    replication_provider: Rc<R>,
 ) -> DirectorConfig<F, R> {
     let storage = &config.storage;
     let cache_size_mb = usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
@@ -359,7 +360,7 @@ fn director_config<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
             ..LogConfig::default()
         },
         log_buffer: slot_buffer(&config.permits),
-        rpc,
+        replication_provider,
         checksum_interval: config.checksum_interval,
     }
 }

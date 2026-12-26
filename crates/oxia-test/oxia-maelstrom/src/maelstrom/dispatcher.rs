@@ -32,7 +32,7 @@ use crate::maelstrom::grpc_provider::GrpcProvider;
 use crate::maelstrom::messages::{
     BaseMessageBody, Message, MsgType, Output, OxiaProto, Parsed, ReadResponse,
 };
-use crate::maelstrom::replication_rpc_provider::ReplicationRpcProvider;
+use crate::maelstrom::replication_provider::MaelstromReplicationProvider;
 
 #[cfg(test)]
 #[path = "../test/maelstrom/dispatcher.rs"]
@@ -52,7 +52,7 @@ struct ProxiedRequest {
 pub struct Dispatcher<W: io::Write> {
     output: Arc<Output<W>>,
     grpc_provider: Rc<GrpcProvider<W>>,
-    replication_provider: Arc<ReplicationRpcProvider<W>>,
+    replication_provider: Arc<MaelstromReplicationProvider<W>>,
     current_leader: RefCell<String>,
     /// The client requests that went to the leader, by the id of the
     /// message that took them there.
@@ -67,7 +67,7 @@ impl<W: io::Write + Send + 'static> Dispatcher<W> {
     pub fn new(
         output: Arc<Output<W>>,
         grpc_provider: Rc<GrpcProvider<W>>,
-        replication_provider: Arc<ReplicationRpcProvider<W>>,
+        replication_provider: Arc<MaelstromReplicationProvider<W>>,
     ) -> Self {
         Dispatcher {
             output,

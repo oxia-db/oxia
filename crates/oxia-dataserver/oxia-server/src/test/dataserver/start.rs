@@ -28,8 +28,8 @@ use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::spawn;
-use oxia_shard::rpc::InstanceIdSource;
-use oxia_shard::rpc::tests::FakeReplicationRpc;
+use oxia_shard::replication::InstanceIdSource;
+use oxia_shard::replication::tests::FakeReplicationProvider;
 use oxia_tls::{ClientTlsConfig, TlsOptions};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
@@ -249,10 +249,14 @@ async fn test_server_start_rejects_same_wal_and_data_dir() {
     let dir = DataDir::new("slots-same-dir");
     let mut config = config(1, &dir);
     config.storage.wal.dir.clone_from(&dir.0);
-    let rpc = |_: Option<ClientTlsConfig>, _: InstanceIdSource| -> Rc<FakeReplicationRpc> {
-        unreachable!("the configuration is refused")
-    };
-    let started = new_server(config.clone()).rpc(rpc).bootstrap().await;
+    let replication_provider =
+        |_: Option<ClientTlsConfig>, _: InstanceIdSource| -> Rc<FakeReplicationProvider> {
+            unreachable!("the configuration is refused")
+        };
+    let started = new_server(config.clone())
+        .replication_provider(replication_provider)
+        .bootstrap()
+        .await;
     let standalone = new_server(config).standalone(ONE_SHARD).bootstrap().await;
     for started in [started.map(drop), standalone.map(drop)] {
         let error = started.unwrap_err();
@@ -388,7 +392,9 @@ async fn test_server_start_fails_when_a_slot_panics() {
     let dir = DataDir::new("slots-panic");
     let config = config(2, &dir);
     let started = new_server(config)
-        .rpc(|_, _| -> Rc<FakeReplicationRpc> { panic!("the calls of a slot") })
+        .replication_provider(|_, _| -> Rc<FakeReplicationProvider> {
+            panic!("the calls of a slot")
+        })
         .bootstrap();
     let error = started.await.unwrap_err().to_string();
     // Either of them first
@@ -543,7 +549,7 @@ async fn test_server_start_fails_when_a_slot_that_would_lead_fails() {
     let logs = CapturedLogs::new(tracing::Level::ERROR);
     let started = new_server(config(1, &dir))
         .standalone(ONE_SHARD)
-        .rpc(|_, _| -> Rc<FakeReplicationRpc> {
+        .replication_provider(|_, _| -> Rc<FakeReplicationProvider> {
             // The ctl slot asks it to lead meanwhile
             std::thread::sleep(Duration::from_millis(100));
             panic!("no data slot")

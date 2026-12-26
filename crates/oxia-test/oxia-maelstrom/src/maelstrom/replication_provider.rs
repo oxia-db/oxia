@@ -25,7 +25,9 @@ use std::time::Duration;
 
 use oxia_error::{Code, Status};
 use oxia_proto::replication as pb;
-use oxia_shard::rpc::{ReplicateClient, ReplicateStreamProvider, ReplicationRpc, TypedStream};
+use oxia_shard::replication::{
+    ReplicateClient, ReplicateStreamProvider, ReplicationProvider, TypedStream,
+};
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
@@ -36,7 +38,7 @@ use crate::maelstrom::messages::{
 use crate::proto::replication::{Ack, Append, TruncateRequest};
 
 #[cfg(test)]
-#[path = "../test/maelstrom/replication_rpc_provider.rs"]
+#[path = "../test/maelstrom/replication_provider.rs"]
 mod tests;
 
 /// How long a call waits for its answer, as Go's `rpcRequestTimeout`.
@@ -48,7 +50,7 @@ pub const RPC_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// answer. The leaders register them, from the cores' threads, and the node's
 /// thread hands them what the followers sent back.
 #[derive(Debug)]
-pub struct ReplicationRpcProvider<W> {
+pub struct MaelstromReplicationProvider<W> {
     output: Arc<Output<W>>,
     /// The acks of each open replicate stream, by the stream's id. Each
     /// stream's client adds its entry and removes it once dropped, and the
@@ -59,10 +61,10 @@ pub struct ReplicationRpcProvider<W> {
     requests: Mutex<HashMap<i64, oneshot::Sender<Result<OxiaProto, String>>>>,
 }
 
-impl<W: io::Write + Send + 'static> ReplicationRpcProvider<W> {
+impl<W: io::Write + Send + 'static> MaelstromReplicationProvider<W> {
     /// The provider of the node that writes to `output`.
     pub fn new(output: Arc<Output<W>>) -> Arc<Self> {
-        Arc::new(ReplicationRpcProvider {
+        Arc::new(MaelstromReplicationProvider {
             output,
             replicate_streams: Mutex::default(),
             requests: Mutex::default(),
@@ -70,8 +72,8 @@ impl<W: io::Write + Send + 'static> ReplicationRpcProvider<W> {
     }
 
     /// The provider of the leaders of a core.
-    pub fn for_core(self: &Arc<Self>) -> Rc<CoreReplicationRpc<W>> {
-        Rc::new(CoreReplicationRpc {
+    pub fn for_core(self: &Arc<Self>) -> Rc<CoreReplicationProvider<W>> {
+        Rc::new(CoreReplicationProvider {
             provider: Arc::clone(self),
         })
     }
@@ -166,13 +168,13 @@ impl<W: io::Write + Send + 'static> ReplicationRpcProvider<W> {
 }
 
 /// The provider of the leaders of a core, over the node's
-/// [`ReplicationRpcProvider`].
+/// [`MaelstromReplicationProvider`].
 #[derive(Debug)]
-pub struct CoreReplicationRpc<W> {
-    provider: Arc<ReplicationRpcProvider<W>>,
+pub struct CoreReplicationProvider<W> {
+    provider: Arc<MaelstromReplicationProvider<W>>,
 }
 
-impl<W: io::Write + Send + 'static> ReplicateStreamProvider for CoreReplicationRpc<W> {
+impl<W: io::Write + Send + 'static> ReplicateStreamProvider for CoreReplicationProvider<W> {
     type Replicate = MaelstromReplicateClient<W>;
     /// Never opened: Maelstrom's runs keep every entry in the log, so a
     /// follower never needs a snapshot, and Go's provider panics.
@@ -213,7 +215,7 @@ impl<W: io::Write + Send + 'static> ReplicateStreamProvider for CoreReplicationR
     }
 }
 
-impl<W: io::Write + Send + 'static> ReplicationRpc for CoreReplicationRpc<W> {
+impl<W: io::Write + Send + 'static> ReplicationProvider for CoreReplicationProvider<W> {
     async fn truncate(
         &self,
         follower: &str,
@@ -242,7 +244,7 @@ impl<W: io::Write + Send + 'static> ReplicationRpc for CoreReplicationRpc<W> {
 /// appends forever: there is no connection to break.
 #[derive(Debug)]
 pub struct MaelstromReplicateClient<W: io::Write> {
-    provider: Arc<ReplicationRpcProvider<W>>,
+    provider: Arc<MaelstromReplicationProvider<W>>,
     follower: String,
     stream_id: i64,
     next_seq: Cell<i64>,

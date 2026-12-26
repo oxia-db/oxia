@@ -23,9 +23,9 @@ use roble::Fs;
 use super::Quorum;
 use crate::error::ShardError;
 use crate::log::LogReader;
-use crate::rpc::ReplicationRpc;
+use crate::replication::ReplicationProvider;
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// The last entry that `member` has in common with the leader: its log, which ended
     /// at `head`, ends there, once it is truncated if it diverges after it, which it waits for as
     /// long as `ctx` lasts. [`INVALID_OFFSET`] when only a snapshot brings the member up to date.
@@ -145,7 +145,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
             ..TruncateRequest::default()
         };
         // The member may never answer
-        let truncated = env.config.rpc.truncate(member, &request);
+        let truncated = env.config.replication_provider.truncate(member, &request);
         let truncated = ctx.run_until_cancelled(truncated).await;
         let head = truncated.ok_or_else(|| env.interrupted())??.head_entry_id;
         tracing::info!(

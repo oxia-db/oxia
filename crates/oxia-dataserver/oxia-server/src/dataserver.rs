@@ -33,8 +33,8 @@ use oxia_lifecycle::Lifecycle;
 use oxia_metrics::PrometheusMetrics;
 use oxia_net::resolve_bind_address;
 use oxia_rt::spawn;
-use oxia_shard::rpc::{
-    InstanceIdSource, NewReplicationRpc, ReplicationRpc, ReplicationRpcProvider,
+use oxia_shard::replication::{
+    GrpcReplicationProvider, InstanceIdSource, NewReplicationProvider, ReplicationProvider,
 };
 use oxia_shard::{Director, ShardDirector};
 use oxia_tls::{ClientTlsConfig, TlsOptions};
@@ -57,7 +57,7 @@ mod tests;
 /// their followers. Nothing runs until its [`bootstrap`](Lifecycle::bootstrap). Dropped once it has
 /// started, it closes too, which nothing waits for.
 #[must_use = "a server runs nothing until its bootstrap, and closes once dropped"]
-pub struct DataServer<F = FileFs, R = ReplicationRpcProvider>
+pub struct DataServer<F = FileFs, R = GrpcReplicationProvider>
 where
     // Only the simulated cluster of oxia-integration sets it. roble's FileFs lists and makes
     // directories, reads the disk usage, and locks through std or libc, around compio, so
@@ -67,13 +67,13 @@ where
     // compio. Only here: oxia-shard, oxia-db and oxia-ctl keep their parameter for good, for the
     // tests on disks that fail.
     F: Fs + Clone + 'static,
-    R: ReplicationRpc + 'static,
+    R: ReplicationProvider + 'static,
 {
     /// Cancelled by the host, or by the slots of the server as they end.
     ctx: CancellationToken,
     config: DataServerConfig,
     fs: F,
-    rpc: NewReplicationRpc<R>,
+    replication_provider: NewReplicationProvider<R>,
     /// The shards that the server leads by itself, without a coordinator.
     standalone: Option<StandaloneShards>,
     /// None until the slots start. Dropped, they close by themselves.
@@ -99,7 +99,7 @@ impl DataServer {
             ctx,
             config: config.into(),
             fs: FileFs,
-            rpc: Arc::new(ReplicationRpcProvider::new),
+            replication_provider: Arc::new(GrpcReplicationProvider::new),
             standalone: None,
             data: None,
             ctl: None,
@@ -108,14 +108,14 @@ impl DataServer {
     }
 }
 
-impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataServer<F, R> {
+impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataServer<F, R> {
     /// Puts the `MANIFEST`, the databases and the logs on `fs`, such as the disk of a simulation.
     pub fn fs<G: Fs + Clone + 'static>(self, fs: G) -> DataServer<G, R> {
         DataServer {
             ctx: self.ctx,
             config: self.config,
             fs,
-            rpc: self.rpc,
+            replication_provider: self.replication_provider,
             standalone: self.standalone,
             data: None,
             ctl: None,
@@ -123,19 +123,22 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataServer<F, R> {
         }
     }
 
-    /// Has the leaders call their followers through the provider that `new_rpc` makes on each data
-    /// slot, as Go's `NewWithGrpcProvider` takes its `ReplicationRpcProvider`: from the TLS of the
-    /// replication, if any, and from the source of the id of the instance that the server is bound
-    /// to. The server closes each provider once the shards of its slot are.
-    pub fn rpc<S: ReplicationRpc + 'static>(
+    /// Has the leaders call their followers through the provider that `new_replication_provider`
+    /// makes on each data slot, as Go's `NewWithGrpcProvider` takes its `ReplicationRpcProvider`:
+    /// from the TLS of the replication, if any, and from the source of the id of the instance that
+    /// the server is bound to. The server closes each provider once the shards of its slot are.
+    pub fn replication_provider<S: ReplicationProvider + 'static>(
         self,
-        new_rpc: impl Fn(Option<ClientTlsConfig>, InstanceIdSource) -> Rc<S> + Send + Sync + 'static,
+        new_replication_provider: impl Fn(Option<ClientTlsConfig>, InstanceIdSource) -> Rc<S>
+        + Send
+        + Sync
+        + 'static,
     ) -> DataServer<F, S> {
         DataServer {
             ctx: self.ctx,
             config: self.config,
             fs: self.fs,
-            rpc: Arc::new(new_rpc),
+            replication_provider: Arc::new(new_replication_provider),
             standalone: self.standalone,
             data: None,
             ctl: None,
@@ -191,7 +194,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataServer<F, R> {
 impl<F, R> Lifecycle for DataServer<F, R>
 where
     F: Fs + Clone + Send + Sync + 'static,
-    R: ReplicationRpc + 'static,
+    R: ReplicationProvider + 'static,
 {
     type Error = DataServerError;
 
@@ -235,8 +238,8 @@ where
             config.replication.tls = TlsOptions::default();
             tracing::info!(options = ?config, ?shards, "Starting Oxia standalone");
         }
-        let new_rpc = Arc::clone(&self.rpc);
-        let rpc_tls = config.replication.tls.try_into_client_tls_conf()?;
+        let new_replication_provider = Arc::clone(&self.replication_provider);
+        let replication_tls = config.replication.tls.try_into_client_tls_conf()?;
         config.storage.wal.warn_ignored();
         config.fill_defaults();
         config.validate()?;
@@ -261,7 +264,13 @@ where
 
         let bridge = SlotBridge::<CtlSlot<Director<F, R>>, DataSlot<Director<F, R>>>::new();
         let (assignments, latest) = oxia_async::watch();
-        let slot_config = SlotConfig::new(config, fs, new_rpc, rpc_tls, latest);
+        let slot_config = SlotConfig::new(
+            config,
+            fs,
+            new_replication_provider,
+            replication_tls,
+            latest,
+        );
         let (data_ctx, ctl_ctx) = (ctx.clone(), ctx.clone());
         let mut data = Slots::new("data", data_slots)
             .mailbox(move |_: SlotContext| DataSlot::new(data_ctx.clone(), &slot_config))
@@ -362,7 +371,7 @@ where
     }
 }
 
-impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> fmt::Debug for DataServer<F, R> {
+impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> fmt::Debug for DataServer<F, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DataServer")
             .field("config", self.config.config())

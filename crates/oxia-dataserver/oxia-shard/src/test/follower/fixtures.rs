@@ -33,8 +33,8 @@ use crate::files::Files;
 use crate::log::tests::{
     TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
 };
-use crate::rpc::tests::FakeReplicationRpc;
-use crate::rpc::{LocalClient, Replies, Requests};
+use crate::replication::tests::FakeReplicationProvider;
+use crate::replication::{LocalClient, Replies, Requests};
 use crate::shard::{ShardEnv, ShardState};
 use crate::{
     Director, DirectorConfig, FencedHead, LogConfig, NewTermConfig, Shard, ShardDirector,
@@ -49,7 +49,7 @@ use oxia_db::{Database, Db, Factory, INVALID_OFFSET, INVALID_TERM, TermConfig};
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 0;
 
-pub(super) type Fc<F = DirFs> = ShardHandle<F, FakeReplicationRpc>;
+pub(super) type Fc<F = DirFs> = ShardHandle<F, FakeReplicationProvider>;
 
 /// The messages that wait for either end of a call: those of a test that reads the acks
 /// once it has sent every entry.
@@ -101,7 +101,7 @@ impl<F: Fs + 'static> Env<F> {
     }
 
     /// The files of the shard, for a test of a role that no shard runs.
-    pub(super) async fn open_files(&self) -> Files<F, FakeReplicationRpc> {
+    pub(super) async fn open_files(&self) -> Files<F, FakeReplicationProvider> {
         let config = config(&self.databases, &self.wal, &self.log_buffer);
         let ctx = CancellationToken::new();
         let env = ShardEnv::new(ctx, NAMESPACE, SHARD, Rc::new(config), Rc::default());
@@ -568,12 +568,12 @@ fn config<F: Fs + 'static>(
     databases: &Rc<Factory<F>>,
     wal: &LogConfig,
     log_buffer: &Buffer,
-) -> DirectorConfig<F, FakeReplicationRpc> {
+) -> DirectorConfig<F, FakeReplicationProvider> {
     DirectorConfig {
         databases: Rc::clone(databases),
         log_config: wal.clone(),
         log_buffer: log_buffer.clone(),
-        rpc: Rc::default(),
+        replication_provider: Rc::default(),
         checksum_interval: None,
     }
 }

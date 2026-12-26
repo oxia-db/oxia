@@ -37,7 +37,7 @@ use crate::log::LogReader;
 #[cfg(not(target_env = "msvc"))]
 use crate::log::tests::open_log;
 use crate::replica::Answers;
-use crate::rpc::tests::FakeReplicationRpc;
+use crate::replication::tests::FakeReplicationProvider;
 use crate::{Promise, Role, ShardWriter};
 
 /// The leader alone holds an entry once its disk does, and that commits it. The replica has its
@@ -64,7 +64,7 @@ async fn a_leader_alone_commits_what_its_disk_holds() {
 #[compio::test]
 async fn three_members_commit_what_two_of_them_hold() {
     simulate(async |env| {
-        env.rpc.manual_acks.set(true);
+        env.replication_provider.manual_acks.set(true);
         env.append_writes(0..1).await;
         let mut term = Term::new(&env, 3).await;
         for follower in ["f1", "f2"] {
@@ -86,9 +86,9 @@ async fn three_members_commit_what_two_of_them_hold() {
         );
 
         for (member, offset, committed) in [("o1", 2, INVALID_OFFSET), ("f2", 1, 1), ("f1", 2, 2)] {
-            let sent = async || env.rpc.entries(member).len() == 2;
+            let sent = async || env.replication_provider.entries(member).len() == 2;
             env.eventually(sent).await;
-            env.rpc.ack(member, offset);
+            env.replication_provider.ack(member, offset);
             for _ in 0..20 {
                 oxia_rt::sleep(Duration::from_millis(1)).await;
                 term.run();
@@ -211,7 +211,7 @@ async fn a_member_that_joins_as_the_term_ends_is_not_attached() {
                 assert_not_leader(now(joins));
                 assert_not_leader(now(quorum.remove_observer("m1", 7)));
                 term.close().await;
-                assert!(env.rpc.streams.borrow().is_empty());
+                assert!(env.replication_provider.streams.borrow().is_empty());
             })
             .await;
         }
@@ -299,13 +299,14 @@ async fn the_term_ends_once_no_member_gets_its_entries() {
     simulate(async |env| {
         let mut term = Term::new(&env, 3).await;
         term.attach("f1", None).await.unwrap();
-        env.eventually(async || env.rpc.open.get() == 1).await;
+        env.eventually(async || env.replication_provider.open.get() == 1)
+            .await;
         term.quorum.ctx().cancel();
         // It waits for the task that has the stream
         term.run();
-        assert_eq!(env.rpc.open.get(), 1);
+        assert_eq!(env.replication_provider.open.get(), 1);
         term.close().await;
-        assert_eq!(env.rpc.open.get(), 0);
+        assert_eq!(env.replication_provider.open.get(), 0);
     })
     .await;
 }
@@ -589,7 +590,7 @@ async fn parts(env: &Env, replication_factor: u32) -> Parts {
     (started, actor, replica)
 }
 
-type Fake = FakeReplicationRpc;
+type Fake = FakeReplicationProvider;
 type Parts = (
     Started<SimFs, Fake>,
     Actor<SimFs, Fake>,

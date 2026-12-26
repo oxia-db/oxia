@@ -37,7 +37,7 @@ use crate::error::ShardError;
 use crate::leader::quorum::Voter;
 use crate::log::{LogReader, to_offset};
 use crate::replica::Replica;
-use crate::rpc::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
+use crate::replication::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
 use crate::shard::ShardEnv;
 
 /// The state of a [`Downstream`](super::Downstream).
@@ -232,7 +232,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     async fn send_snapshot(&self) -> Result<(), ShardError> {
         self.metrics.started.inc();
         let env = &self.env;
-        let opened = env.config.rpc.send_snapshot(
+        let opened = env.config.replication_provider.send_snapshot(
             &self.member,
             &env.namespace,
             self.shard,
@@ -317,7 +317,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
 
     async fn send_entries(&self, cursor: &mut Cursor) -> Result<(), ShardError> {
         let env = &self.env;
-        let stream = env.config.rpc.get_replicate_stream(
+        let stream = env.config.replication_provider.get_replicate_stream(
             &self.member,
             &env.namespace,
             self.shard,

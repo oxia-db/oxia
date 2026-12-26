@@ -28,10 +28,10 @@ use crate::error::ShardError;
 use crate::leader::quorum::Proposal;
 use crate::leader::session::Sessions;
 use crate::leader::{ReplicaReader, Serving};
-use crate::rpc::ReplicationRpc;
+use crate::replication::ReplicationProvider;
 use crate::{Notifications, ShardReader, ShardWriter};
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
     /// What `take` takes of what the leader of the shard serves its clients with.
     pub(super) fn ask_leader<T>(
         &self,
@@ -69,7 +69,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
 }
 
 /// The writes of the clients go to the quorum of the leader.
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardWriter for ShardHandle<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for ShardHandle<F, R> {
     type Request = WriteRequest;
     type Response = WriteResponse;
 
@@ -81,7 +81,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardWriter for ShardHandle<F
 }
 
 /// The reads of the clients go to the replica of the leader.
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardReader for ShardHandle<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for ShardHandle<F, R> {
     type Fs = F;
 
     async fn read<'request>(

@@ -30,7 +30,7 @@ use super::call::{Answer, Call, Change};
 use super::{Published, ShardEnv, ShardRole, ShardState};
 use crate::error::ShardError;
 use crate::metrics::DirectorMetrics;
-use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
+use crate::replication::{ReplicationProvider, Replies, Requests, Stream};
 use crate::{
     DirectorConfig, FencedHead, Leadership, NewFollower, NewTermConfig, Role, Shard, ShardStatus,
     SplitRange,
@@ -41,7 +41,7 @@ type OpenDatabase<F, R> = (Rc<ShardEnv<F, R>>, DbReader<F>);
 
 /// The [`Shard`] of a [`Director`](crate::Director): a handle on its actor, the task that alone
 /// changes it. The shard closes as its last handle is dropped too.
-pub struct ShardHandle<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub struct ShardHandle<F: Fs + 'static, R: ReplicationProvider + 'static> {
     id: i64,
     /// The calls to the actor, which takes them in their order.
     calls: mpsc::UnboundedSender<Call<F, R>>,
@@ -54,7 +54,7 @@ pub struct ShardHandle<F: Fs + 'static, R: ReplicationRpc + 'static> {
     closed: Cell<Option<Promise<Result<(), ShardError>>>>,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Drop for ShardHandle<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for ShardHandle<F, R> {
     /// No client is left to serve. What the leader published has a handle on the database, and on
     /// the quorum, whose environment has a handle on it: nothing else would free them if the actor
     /// goes before it closes the shard, as when its server fails to start.
@@ -63,7 +63,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Drop for ShardHandle<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> fmt::Debug for ShardHandle<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> fmt::Debug for ShardHandle<F, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ShardHandle")
             .field("id", &self.id)
@@ -71,7 +71,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> fmt::Debug for ShardHandle<F,
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
     /// The shard `id` of the director of `config` and `metrics`, which no call opened yet.
     /// `ctx` is its context.
     pub(crate) fn new(
@@ -181,7 +181,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
 
 /// Those that move the shard from one role to the next, or that need its database in any role, are
 /// messages to its actor. The others don't wait for it.
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard for ShardHandle<F, R> {
     fn id(&self) -> i64 {
         self.id
     }

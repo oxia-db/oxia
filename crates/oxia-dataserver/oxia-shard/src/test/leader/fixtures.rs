@@ -36,7 +36,7 @@ use crate::files::Files;
 use crate::log::tests::{
     TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
 };
-use crate::rpc::tests::FakeReplicationRpc;
+use crate::replication::tests::FakeReplicationProvider;
 use crate::shard::{ShardEnv, ShardRole, ShardState};
 use crate::{Director, DirectorConfig, LogConfig, Shard, ShardDirector, ShardHandle};
 
@@ -44,7 +44,7 @@ pub(crate) const NAMESPACE: &str = "default";
 
 pub(crate) const SHARD: i64 = 1;
 
-pub(crate) type Lc<F = SimFs> = ShardHandle<F, FakeReplicationRpc>;
+pub(crate) type Lc<F = SimFs> = ShardHandle<F, FakeReplicationProvider>;
 
 pub(crate) struct Env {
     pub(crate) databases: Rc<Factory<SimFs>>,
@@ -53,17 +53,17 @@ pub(crate) struct Env {
     pub(in crate::leader) log_buffer: Buffer,
     /// The directory of the logs, which the copies of the environment share.
     pub(crate) wal_dir: Rc<TempDir>,
-    pub(crate) rpc: Rc<FakeReplicationRpc>,
+    pub(crate) replication_provider: Rc<FakeReplicationProvider>,
     pub(in crate::leader) checksum_interval: Option<Duration>,
 }
 
 impl Env {
-    pub(crate) fn config(&self) -> DirectorConfig<SimFs, FakeReplicationRpc> {
+    pub(crate) fn config(&self) -> DirectorConfig<SimFs, FakeReplicationProvider> {
         DirectorConfig {
             databases: Rc::clone(&self.databases),
             log_config: self.wal.clone(),
             log_buffer: self.log_buffer.clone(),
-            rpc: Rc::clone(&self.rpc),
+            replication_provider: Rc::clone(&self.replication_provider),
             checksum_interval: self.checksum_interval,
         }
     }
@@ -74,7 +74,7 @@ impl Env {
     }
 
     /// The files of the shard, for a test of a role that no shard runs.
-    pub(in crate::leader) async fn open_files(&self) -> Files<SimFs, FakeReplicationRpc> {
+    pub(in crate::leader) async fn open_files(&self) -> Files<SimFs, FakeReplicationProvider> {
         let (config, ctx) = (Rc::new(self.config()), CancellationToken::new());
         let env = ShardEnv::new(ctx, NAMESPACE, SHARD, config, Rc::default());
         let opened = Files::open(Rc::new(env), Some(Encoder::Hierarchical)).await;
@@ -83,7 +83,7 @@ impl Env {
 
     /// The leader of term 1, alone, that no shard runs: a test that ends it does so before any
     /// other task runs.
-    pub(in crate::leader) async fn lead_files(&self) -> ShardState<SimFs, FakeReplicationRpc> {
+    pub(in crate::leader) async fn lead_files(&self) -> ShardState<SimFs, FakeReplicationProvider> {
         let state = ShardState::from(self.open_files().await);
         let (state, fenced) = state.new_term(1, None).await;
         fenced.unwrap();
@@ -148,9 +148,9 @@ impl Env {
         db: &mut Db<F>,
         last: i64,
     ) {
-        self.eventually(async || self.rpc.sent(follower).contains(&last))
+        self.eventually(async || self.replication_provider.sent(follower).contains(&last))
             .await;
-        for entry in self.rpc.entries(follower) {
+        for entry in self.replication_provider.entries(follower) {
             // A stream sends again what the one before it did
             if entry.offset > db.reader().applied_offset() {
                 follow(db, &entry).await.unwrap();
@@ -254,7 +254,7 @@ impl Env {
             wal: log_config(&wal_dir.0),
             log_buffer: log_buffer(),
             wal_dir,
-            rpc: Rc::default(),
+            replication_provider: Rc::default(),
             checksum_interval: None,
         }
     }
@@ -310,11 +310,11 @@ impl Env {
         if first_append == INVALID_OFFSET {
             oxia_rt::sleep(Duration::from_secs(1)).await;
             assert!(
-                self.rpc.entries(follower).is_empty(),
+                self.replication_provider.entries(follower).is_empty(),
                 "the follower got entries"
             );
             assert!(
-                self.rpc
+                self.replication_provider
                     .snapshots
                     .borrow()
                     .iter()
@@ -323,9 +323,12 @@ impl Env {
             );
             return;
         }
-        self.eventually(async || !self.rpc.entries(follower).is_empty())
+        self.eventually(async || !self.replication_provider.entries(follower).is_empty())
             .await;
-        assert_eq!(self.rpc.entries(follower)[0].offset, first_append);
+        assert_eq!(
+            self.replication_provider.entries(follower)[0].offset,
+            first_append
+        );
     }
 }
 
@@ -410,7 +413,7 @@ impl Env {
             wal: log_config(&self.wal_dir.0),
             log_buffer: self.log_buffer.clone(),
             wal_dir: Rc::clone(&self.wal_dir),
-            rpc: Rc::clone(&self.rpc),
+            replication_provider: Rc::clone(&self.replication_provider),
             checksum_interval: self.checksum_interval,
         }
     }

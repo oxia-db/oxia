@@ -53,7 +53,7 @@ use crate::error::ShardError;
 use crate::files::Files;
 use crate::leader::Leader;
 use crate::replica::Replica;
-use crate::rpc::{ReplicationRpc, Stream};
+use crate::replication::{ReplicationProvider, Stream};
 use crate::{FencedHead, Leadership, NewTermConfig, SplitRange};
 
 /// What a change of a shard gives back: the shard in its next role, or as it was if it
@@ -64,7 +64,7 @@ pub(crate) type Changed<F, R, T> = (Option<ShardState<F, R>>, Result<T, ShardErr
 ///
 /// One that waits for another server does so in its own context, `ctx`: cancelled, it waits no
 /// longer. The role that it starts lives in the context of the shard, and outlasts it.
-pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
+pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationProvider + 'static>:
     Sized + Into<ShardState<F, R>>
 {
     /// The role, as the shard reports it: each [publishes](Published) its own as it starts.

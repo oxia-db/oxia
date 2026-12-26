@@ -29,7 +29,7 @@ use super::proposal::Value;
 use crate::error::ShardError;
 use crate::log::{Log, LogReader};
 use crate::replica::{Answers, Replica};
-use crate::rpc::ReplicateStreamProvider;
+use crate::replication::ReplicateStreamProvider;
 use crate::shard::{Committed, ShardEnv};
 use crate::{LogConfig, Promise, Role, ShardWriter};
 

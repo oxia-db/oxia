@@ -15,7 +15,7 @@
 //! The fakes of the calls between the members, which the tests of the shards and of the data
 //! server use, and the tests of the fakes.
 
-mod fake_replication_rpc;
+mod fake_replication_provider;
 mod fixtures;
 
-pub use fixtures::{FakeReplicationRpc, SnapshotEvent};
+pub use fixtures::{FakeReplicationProvider, SnapshotEvent};

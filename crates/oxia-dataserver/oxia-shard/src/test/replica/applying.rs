@@ -35,14 +35,14 @@ use crate::files::Files;
 use crate::files::tests::open_on;
 use crate::log::Log;
 use crate::log::tests::{NAMESPACE, SEGMENT_SIZE, append_all, log_config_with, run};
-use crate::rpc::tests::FakeReplicationRpc;
+use crate::replication::tests::FakeReplicationProvider;
 
 /// How long the databases keep their notifications: they are trimmed as often as they can be, every
 /// 500 ms.
 const RETENTION: Duration = Duration::from_millis(10);
 
 /// The files of the shard 0 in term 1, which records notifications.
-async fn open(dir: &Path) -> Files<SimFs, FakeReplicationRpc> {
+async fn open(dir: &Path) -> Files<SimFs, FakeReplicationProvider> {
     let config = FactoryConfig {
         data_dir: "data".into(),
         cache_size_mb: 1,

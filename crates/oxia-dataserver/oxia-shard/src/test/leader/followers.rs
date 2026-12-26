@@ -20,7 +20,7 @@ use oxia_proto::replication::TruncateResponse;
 use oxia_rt::spawn;
 use std::time::Duration;
 
-use crate::rpc::tests::FakeReplicationRpc;
+use crate::replication::tests::FakeReplicationProvider;
 use crate::{NewFollower, Role, Shard};
 use oxia_db::tests::{get_value, put, puts, write_entry};
 
@@ -55,7 +55,7 @@ async fn test_leader_controller_become_leader_rf2() {
         assert_eq!(response.puts.len(), 1);
         assert_eq!(response.puts[0].status, Status::OK);
         assert_eq!(response.puts[0].version.version_id, 0);
-        assert_eq!(env.rpc.sent("f1"), vec![0]);
+        assert_eq!(env.replication_provider.sent("f1"), vec![0]);
         let results = read_all(&lc, vec![get_value("a")]).await.unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].status, Status::OK);
@@ -152,9 +152,9 @@ async fn test_leader_controller_add_follower_truncate() {
             assert_eq!(response.puts[0].status, Status::OK);
         }
 
-        truncate_to(&env.rpc, 5, 9);
+        truncate_to(&env.replication_provider, 5, 9);
         add_follower(&lc, 6, "f2", (5, 12), None).await.unwrap();
-        let truncates = env.rpc.truncates.borrow().clone();
+        let truncates = env.replication_provider.truncates.borrow().clone();
         assert_eq!(truncates.len(), 1);
         let (follower, request) = &truncates[0];
         assert_eq!(follower, "f2");
@@ -249,7 +249,7 @@ async fn test_leader_controller_become_leader_with_follower_seeded_from_snapshot
             let _ = oxia_rt::timeout(Duration::from_millis(100), write(&lc, "other-key")).await;
 
             assert!(
-                env.rpc.truncates.borrow().is_empty(),
+                env.replication_provider.truncates.borrow().is_empty(),
                 "the empty wal of the follower got truncated"
             );
             env.check_first_append("f1", first_append).await;
@@ -277,7 +277,7 @@ async fn test_leader_controller_become_leader_with_empty_wal_and_follower_with_e
             } else {
                 result.unwrap();
                 assert!(
-                    env.rpc.truncates.borrow().is_empty(),
+                    env.replication_provider.truncates.borrow().is_empty(),
                     "the follower got truncated"
                 );
                 env.check_first_append("f1", INVALID_OFFSET).await;
@@ -332,7 +332,11 @@ async fn test_leader_controller_become_leader_with_follower_behind_the_wal_of_th
             let lc = env
                 .leader_with_wal_after(test.wal_first_offset, test.wal_term_two_offset)
                 .await;
-            truncate_to(&env.rpc, 3, test.truncate_offset.unwrap_or(INVALID_OFFSET));
+            truncate_to(
+                &env.replication_provider,
+                3,
+                test.truncate_offset.unwrap_or(INVALID_OFFSET),
+            );
             let mut request = become_leader_request(3, 3, &[]);
             if !test.late {
                 request = become_leader_request(3, 3, &[("f1", 1, test.follower_offset)]);
@@ -351,7 +355,7 @@ async fn test_leader_controller_become_leader_with_follower_behind_the_wal_of_th
                 .unwrap();
             }
 
-            let truncates = env.rpc.truncates.borrow().clone();
+            let truncates = env.replication_provider.truncates.borrow().clone();
             match test.truncate_offset {
                 Some(offset) => {
                     assert_eq!(truncates.len(), 1);
@@ -396,7 +400,7 @@ async fn test_leader_controller_refuses_a_follower_with_committed_entries_it_doe
                 Some(ProtocolError::ResourceConflict)
             );
             assert!(
-                env.rpc.truncates.borrow().is_empty(),
+                env.replication_provider.truncates.borrow().is_empty(),
                 "the follower got truncated"
             );
             lc.close().await.unwrap();
@@ -424,7 +428,7 @@ async fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entr
  {
     simulate(async |env| {
         env.append_writes(0..1).await;
-        env.rpc.manual_acks.set(true);
+        env.replication_provider.manual_acks.set(true);
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
 
@@ -438,14 +442,14 @@ async fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entr
                 .await
             }
         });
-        env.eventually(async || !env.rpc.entries("f1").is_empty())
+        env.eventually(async || !env.replication_provider.entries("f1").is_empty())
             .await;
-        assert_eq!(env.rpc.entries("f1")[0].term, 1);
-        env.rpc.ack("f1", 0);
+        assert_eq!(env.replication_provider.entries("f1")[0].term, 1);
+        env.replication_provider.ack("f1", 0);
 
-        env.eventually(async || env.rpc.entries("f1").len() == 2)
+        env.eventually(async || env.replication_provider.entries("f1").len() == 2)
             .await;
-        let entry = env.rpc.entries("f1")[1].clone();
+        let entry = env.replication_provider.entries("f1")[1].clone();
         assert_eq!((entry.term, entry.offset), (2, 1));
         assert_eq!(entry.value, NO_OP_VALUE);
         assert!(
@@ -455,7 +459,7 @@ async fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entr
             "BecomeLeader returned before the entry of its term is committed"
         );
 
-        env.rpc.ack("f1", 1);
+        env.replication_provider.ack("f1", 1);
         leading.await.unwrap().unwrap();
         assert_eq!(lc.role().await, Role::Leader);
         assert_eq!(
@@ -506,7 +510,7 @@ async fn test_leader_controller_add_follower_of_an_earlier_term_without_truncati
         let lc = env.leader_with_term_history().await;
         add_follower(&lc, 3, "f1", (1, 1), None).await.unwrap();
         env.check_first_append("f1", 2).await;
-        assert!(env.rpc.truncates.borrow().is_empty());
+        assert!(env.replication_provider.truncates.borrow().is_empty());
         lc.close().await.unwrap();
     })
     .await;
@@ -517,7 +521,7 @@ async fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
     for observer in [false, true] {
         simulate(async |env| {
             let lc = env.leader_with_term_history().await;
-            *env.rpc.truncate.borrow_mut() =
+            *env.replication_provider.truncate.borrow_mut() =
                 Box::new(|_, _| Err(GrpcStatus::new(Code::Unknown, "injected")));
             let err = if observer {
                 add_observer(&lc, 3, "f1", (0, 0), None).await
@@ -530,7 +534,7 @@ async fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
                 "{err}"
             );
             assert_eq!(GrpcStatus::from(err).message(), "injected");
-            let truncates = env.rpc.truncates.borrow().clone();
+            let truncates = env.replication_provider.truncates.borrow().clone();
             assert_eq!(
                 (
                     truncates[0].1.head_entry_id.term,
@@ -582,8 +586,8 @@ async fn add_follower_with_features(
 }
 
 /// Makes the followers answer a truncation with the head `(term, offset)`.
-fn truncate_to(rpc: &FakeReplicationRpc, term: i64, offset: i64) {
-    *rpc.truncate.borrow_mut() = Box::new(move |_, _| {
+fn truncate_to(replication_provider: &FakeReplicationProvider, term: i64, offset: i64) {
+    *replication_provider.truncate.borrow_mut() = Box::new(move |_, _| {
         let head = EntryId {
             term,
             offset,
@@ -617,9 +621,10 @@ async fn leader_with_followers(env: &Env) -> Rc<Lc> {
 /// The followers whose streams a new leader opens, in the order it opens them.
 async fn streams_opened(env: Env) -> Vec<String> {
     let lc = leader_with_followers(&env).await;
-    env.eventually(async || env.rpc.open.get() == 8).await;
+    env.eventually(async || env.replication_provider.open.get() == 8)
+        .await;
     lc.close().await.unwrap();
-    let streams = env.rpc.streams.borrow();
+    let streams = env.replication_provider.streams.borrow();
     streams
         .iter()
         .map(|opened| opened.follower.clone())
@@ -630,8 +635,9 @@ async fn streams_opened(env: Env) -> Vec<String> {
 /// end.
 async fn streams_ended(env: Env) -> Vec<String> {
     let lc = leader_with_followers(&env).await;
-    env.eventually(async || env.rpc.open.get() == 8).await;
-    env.rpc.ended.borrow_mut().clear();
+    env.eventually(async || env.replication_provider.open.get() == 8)
+        .await;
+    env.replication_provider.ended.borrow_mut().clear();
     lc.close().await.unwrap();
-    env.rpc.ended.take()
+    env.replication_provider.ended.take()
 }

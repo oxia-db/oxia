@@ -28,7 +28,7 @@ const INVALID_TARGET: &str = "%zz://invalid";
 
 #[compio::test]
 async fn test_replication_rpc_provider_get_replicate_stream_invalid_target() {
-    let provider = ReplicationRpcProvider::new(None, String::new);
+    let provider = GrpcReplicationProvider::new(None, String::new);
     let stream = provider.get_replicate_stream(INVALID_TARGET, DEFAULT_NAMESPACE, 1, 1, &[]);
     assert!(stream.await.is_err());
     provider.close().await;
@@ -36,7 +36,7 @@ async fn test_replication_rpc_provider_get_replicate_stream_invalid_target() {
 
 #[compio::test]
 async fn test_replication_rpc_provider_send_snapshot_invalid_target() {
-    let provider = ReplicationRpcProvider::new(None, String::new);
+    let provider = GrpcReplicationProvider::new(None, String::new);
     let stream = provider.send_snapshot(INVALID_TARGET, DEFAULT_NAMESPACE, 1, 1, &[]);
     assert!(stream.await.is_err());
     provider.close().await;
@@ -45,7 +45,7 @@ async fn test_replication_rpc_provider_send_snapshot_invalid_target() {
 #[compio::test]
 async fn test_replication_rpc_provider_truncate() {
     let (server, fake) = start().await;
-    let provider = ReplicationRpcProvider::new(None, || "instance-1".to_owned());
+    let provider = GrpcReplicationProvider::new(None, || "instance-1".to_owned());
     let request = TruncateRequest {
         namespace: DEFAULT_NAMESPACE.into(),
         shard: 1,
@@ -62,7 +62,7 @@ async fn test_replication_rpc_provider_truncate() {
     let head = response.head_entry_id.as_option().unwrap();
     assert_eq!((head.term, head.offset), (2, 9));
     // The same, through the trait of the leaders' calls
-    let response = ReplicationRpc::truncate(&*provider, &target(&server), &request)
+    let response = ReplicationProvider::truncate(&*provider, &target(&server), &request)
         .await
         .unwrap();
     assert_eq!(response.head_entry_id.offset, 9);
@@ -75,7 +75,7 @@ async fn test_replication_rpc_provider_truncate() {
 async fn test_replication_rpc_provider_truncate_error() {
     let (server, fake) = start().await;
     fake.fail.set(true);
-    let provider = ReplicationRpcProvider::new(None, String::new);
+    let provider = GrpcReplicationProvider::new(None, String::new);
     let request = TruncateRequest {
         term: 1,
         ..Default::default()
@@ -96,7 +96,7 @@ async fn test_replication_rpc_provider_truncate_error() {
 async fn test_replication_rpc_provider_ack_that_does_not_decode() {
     let (server, fake) = start().await;
     fake.fail.set(true);
-    let provider = ReplicationRpcProvider::new(None, String::new);
+    let provider = GrpcReplicationProvider::new(None, String::new);
     let follower = target(&server);
     let stream = provider.get_replicate_stream(&follower, "ns", 1, 1, &[]);
     let stream = stream.await.unwrap();
@@ -111,7 +111,7 @@ async fn test_replication_rpc_provider_ack_that_does_not_decode() {
 
 #[compio::test]
 async fn test_replication_rpc_provider_truncate_invalid_target() {
-    let provider = ReplicationRpcProvider::new(None, String::new);
+    let provider = GrpcReplicationProvider::new(None, String::new);
     let request = TruncateRequest {
         term: 1,
         ..Default::default()
@@ -123,7 +123,7 @@ async fn test_replication_rpc_provider_truncate_invalid_target() {
 #[compio::test]
 async fn test_replication_rpc_provider_get_replicate_stream_streams_the_appends_and_the_acks() {
     let (server, fake) = start().await;
-    let provider = ReplicationRpcProvider::new(None, || "instance-1".to_owned());
+    let provider = GrpcReplicationProvider::new(None, || "instance-1".to_owned());
     let metadata = [("split-hash-range-min", "5".to_owned())];
     let follower = target(&server);
     let stream = provider
@@ -159,7 +159,7 @@ async fn test_replication_rpc_provider_get_replicate_stream_streams_the_appends_
 
 #[compio::test]
 async fn test_replication_rpc_provider_get_replicate_stream_refuses_malformed_metadata() {
-    let provider = ReplicationRpcProvider::new(None, String::new);
+    let provider = GrpcReplicationProvider::new(None, String::new);
     let metadata = [("split-hash-range-min", "bad\nvalue".to_owned())];
     let stream = provider.get_replicate_stream("127.0.0.1:1", "ns", 3, 4, &metadata);
     assert_eq!(stream.await.unwrap_err().code(), Code::Internal);
@@ -169,7 +169,7 @@ async fn test_replication_rpc_provider_get_replicate_stream_refuses_malformed_me
 #[compio::test]
 async fn test_replication_rpc_provider_send_snapshot_sends_the_chunks() {
     let (server, fake) = start().await;
-    let provider = ReplicationRpcProvider::new(None, String::new);
+    let provider = GrpcReplicationProvider::new(None, String::new);
     let follower = target(&server);
     let stream = provider
         .send_snapshot(&follower, "ns", 3, 4, &[])
@@ -195,7 +195,7 @@ async fn test_replication_rpc_provider_send_snapshot_sends_the_chunks() {
 #[compio::test]
 async fn test_replicate_client_drop_cancels_the_call() {
     let (server, fake) = start().await;
-    let provider = ReplicationRpcProvider::new(None, String::new);
+    let provider = GrpcReplicationProvider::new(None, String::new);
     let follower = target(&server);
     let stream = provider
         .get_replicate_stream(&follower, "ns", 3, 4, &[])
@@ -230,7 +230,7 @@ async fn test_replication_rpc_provider_calls_to_a_refused_port() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.local_addr().unwrap().to_string()
     };
-    let provider = ReplicationRpcProvider::new(None, String::new);
+    let provider = GrpcReplicationProvider::new(None, String::new);
     let request = TruncateRequest {
         term: 1,
         ..Default::default()

@@ -255,13 +255,13 @@ async fn test_leader_controller_clients_do_not_wait_for_a_change() {
         write(&lc, "a").await.unwrap();
         let session = create_session(&lc, 60_000).await.unwrap();
         new_term(&lc, 2).await.unwrap();
-        env.rpc.block_truncate.set(true);
+        env.replication_provider.block_truncate.set(true);
         let leading = spawn({
             let lc = Rc::clone(&lc);
             let leadership = become_leader_request(2, 2, &[("f1", 0, 5)]);
             async move { become_leader_with(&lc, &leadership).await }
         });
-        env.eventually(async || !env.rpc.truncates.borrow().is_empty())
+        env.eventually(async || !env.replication_provider.truncates.borrow().is_empty())
             .await;
 
         let on_get = async |_: &GetResponse| Ok(());

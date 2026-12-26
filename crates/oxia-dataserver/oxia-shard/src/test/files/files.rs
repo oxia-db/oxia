@@ -22,33 +22,33 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::log::tests::{NAMESPACE, SEGMENT_SIZE, databases, log_buffer, log_config_with};
-use crate::rpc::tests::FakeReplicationRpc;
+use crate::replication::tests::FakeReplicationProvider;
 use crate::{DirectorConfig, LogConfig};
 
 /// The files of `shard` in term 1, which no role has yet: a log in `log_config`, and a new database
-/// on `fs`. The member calls the others through `rpc`.
+/// on `fs`. The member calls the others through `replication_provider`.
 pub(crate) async fn open_files(
     fs: SimFs,
     log_config: LogConfig,
-    rpc: Rc<FakeReplicationRpc>,
+    replication_provider: Rc<FakeReplicationProvider>,
     shard: i64,
-) -> Files<SimFs, FakeReplicationRpc> {
+) -> Files<SimFs, FakeReplicationProvider> {
     let databases = databases(fs, "data");
-    open_on(databases, log_config, rpc, shard).await
+    open_on(databases, log_config, replication_provider, shard).await
 }
 
 /// As [`open_files`], with a database of `databases`.
 pub(crate) async fn open_on(
     databases: Rc<Factory<SimFs>>,
     log_config: LogConfig,
-    rpc: Rc<FakeReplicationRpc>,
+    replication_provider: Rc<FakeReplicationProvider>,
     shard: i64,
-) -> Files<SimFs, FakeReplicationRpc> {
+) -> Files<SimFs, FakeReplicationProvider> {
     let config = DirectorConfig {
         databases,
         log_config,
         log_buffer: log_buffer(),
-        rpc,
+        replication_provider,
         checksum_interval: None,
     };
     let ctx = CancellationToken::new();
@@ -60,7 +60,7 @@ pub(crate) async fn open_on(
 }
 
 /// The files of `shard` in term 1, with the log in `dir`.
-pub(crate) async fn open_in(dir: &Path, shard: i64) -> Files<SimFs, FakeReplicationRpc> {
+pub(crate) async fn open_in(dir: &Path, shard: i64) -> Files<SimFs, FakeReplicationProvider> {
     let log_config = log_config_with(dir, SEGMENT_SIZE);
     open_files(SimFs::new(), log_config, Rc::default(), shard).await
 }

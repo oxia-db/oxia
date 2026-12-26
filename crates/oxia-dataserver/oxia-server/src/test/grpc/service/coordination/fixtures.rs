@@ -21,7 +21,7 @@ use oxia_db::tests::Logs;
 use oxia_db::{Factory, FactoryConfig};
 use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
-use oxia_shard::rpc::{ReplicationRpc, ReplicationRpcProvider};
+use oxia_shard::replication::{GrpcReplicationProvider, ReplicationProvider};
 use oxia_shard::tests::{TempDir, log_buffer, log_config};
 use oxia_shard::{Director, DirectorConfig, Leadership, Shard, ShardDirector, ShardHandle};
 use roble::sim::SimFs;
@@ -83,16 +83,16 @@ pub(super) async fn capture_logs(body: impl Future<Output = ()>) -> Vec<String> 
         .collect()
 }
 
-pub(super) type Sd<R = ReplicationRpcProvider> = ShardHandle<SimFs, R>;
+pub(super) type Sd<R = GrpcReplicationProvider> = ShardHandle<SimFs, R>;
 
-pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
+pub(super) struct Env<R: ReplicationProvider + 'static = GrpcReplicationProvider> {
     pub(super) fs: SimFs,
     pub(super) director: Rc<Director<SimFs, R>>,
     /// The directory of the logs, on the disk.
     pub(super) wal_dir: TempDir,
 }
 
-impl<R: ReplicationRpc + 'static> Env<R> {
+impl<R: ReplicationProvider + 'static> Env<R> {
     /// The shard `id`, which the slot runs.
     pub(super) fn shard(&self, id: i64) -> Rc<Sd<R>> {
         self.director.get_or_create(id).unwrap()
@@ -141,21 +141,22 @@ impl<R: ReplicationRpc + 'static> Env<R> {
 
 /// Runs `test` on the shards of a slot whose followers are reached over TCP.
 pub(super) async fn simulate(test: impl AsyncFnOnce(Env)) {
-    simulate_with(|| ReplicationRpcProvider::new(None, String::new), test).await;
+    simulate_with(|| GrpcReplicationProvider::new(None, String::new), test).await;
 }
 
-/// Runs `test` on the shards of a slot whose followers `rpc` reaches.
-pub(super) async fn simulate_with<R: ReplicationRpc + 'static>(
-    rpc: impl FnOnce() -> Rc<R>,
+/// Runs `test` on the shards of a slot whose followers `replication_provider` reaches.
+pub(super) async fn simulate_with<R: ReplicationProvider + 'static>(
+    replication_provider: impl FnOnce() -> Rc<R>,
     test: impl AsyncFnOnce(Env<R>),
 ) {
     let _logged = oxia_db::tests::log_to_nowhere();
-    test(Env::new(rpc())).await;
+    test(Env::new(replication_provider())).await;
 }
 
-impl<R: ReplicationRpc + 'static> Env<R> {
-    /// The shards of a slot, on a new simulated filesystem, whose followers `rpc` reaches.
-    fn new(rpc: Rc<R>) -> Self {
+impl<R: ReplicationProvider + 'static> Env<R> {
+    /// The shards of a slot, on a new simulated filesystem, whose followers
+    /// `replication_provider` reaches.
+    fn new(replication_provider: Rc<R>) -> Self {
         let fs = SimFs::new();
         let databases = FactoryConfig {
             data_dir: "data".into(),
@@ -167,7 +168,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
             databases: Rc::new(Factory::new(fs.clone(), databases)),
             log_config: log_config(&wal_dir.0),
             log_buffer: log_buffer(),
-            rpc,
+            replication_provider,
             checksum_interval: None,
         });
         Env {

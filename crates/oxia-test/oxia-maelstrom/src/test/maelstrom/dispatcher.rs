@@ -19,7 +19,7 @@ use oxia_error::Code;
 use oxia_proto::replication as pb;
 use oxia_rpc::tests::TestServer;
 use oxia_rt::spawn;
-use oxia_shard::rpc::{ReplicateClient, ReplicateStreamProvider};
+use oxia_shard::replication::{ReplicateClient, ReplicateStreamProvider};
 use serde_json::{Value, json};
 
 use super::*;
@@ -193,8 +193,8 @@ async fn test_dispatcher_received_message_routes_replicate_streams() {
     run("n2", |follower| async move {
         let leader_output = Buffer::default();
         let leader = new_dispatcher(leader_output.clone(), "n1", "127.0.0.1:1");
-        let rpc = leader.replication_provider.for_core();
-        let client = rpc
+        let replication_provider = leader.replication_provider.for_core();
+        let client = replication_provider
             .get_replicate_stream("n2", "default", 0, 1, &[])
             .await
             .unwrap();
@@ -464,7 +464,7 @@ fn new_dispatcher<W: io::Write + Send + 'static>(
 ) -> Dispatcher<W> {
     let output = Arc::new(Output::new(node, writer));
     let grpc_provider = GrpcProvider::new(Arc::clone(&output), address, address, "maelstrom");
-    let replication_provider = ReplicationRpcProvider::new(Arc::clone(&output));
+    let replication_provider = MaelstromReplicationProvider::new(Arc::clone(&output));
     Dispatcher::new(output, grpc_provider, replication_provider)
 }
 

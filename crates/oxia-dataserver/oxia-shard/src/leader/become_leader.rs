@@ -33,7 +33,7 @@ use crate::error::ShardError;
 use crate::files::Files;
 use crate::leader::quorum::{FollowerHead, Proposal, Quorum};
 use crate::replica::{Applying, Replica};
-use crate::rpc::ReplicationRpc;
+use crate::replication::ReplicationProvider;
 use crate::shard::Changed;
 
 /// The deletions of the ephemeral records whose session is gone that a new leader proposes
@@ -68,7 +68,7 @@ pub struct Leadership {
 /// - [`ShardError::MissingFeatures`]: the database enabled features that the ensemble
 ///   doesn't support.
 /// - Those of the database and of the log, and of an entry that doesn't apply.
-pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
     files: Files<F, R>,
     leadership: &Leadership,
@@ -125,7 +125,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
 
 /// Commits the log of `replica`, once the followers of `leadership` are attached, and applies it
 /// with `applying`. Returns the sessions that the database then holds.
-async fn catch_up<F: Fs + 'static, R: ReplicationRpc + 'static>(
+async fn catch_up<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
     replica: &mut Replica<F, R>,
     quorum: &Quorum<F, R>,
@@ -198,7 +198,7 @@ fn check_features<F: Fs + 'static, R>(
     Err(ShardError::MissingFeatures { term, features })
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
     /// Proposes what the leader has to, ahead of the writes of its clients.
     async fn start(
         &self,

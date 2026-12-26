@@ -18,7 +18,7 @@ use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{
     AddFollowerRequest, BecomeLeaderRequest, EntryId, FreezeShardRequest, RemoveObserverRequest,
 };
-use oxia_shard::rpc::tests::FakeReplicationRpc;
+use oxia_shard::replication::tests::FakeReplicationProvider;
 use oxia_shard::{FollowerHead, NewFollower, Observer, Shard};
 
 use super::fixtures::{
@@ -122,12 +122,12 @@ async fn test_internal_add_follower() {
 
 #[compio::test]
 async fn test_internal_add_follower_to_the_leader() {
-    let fake = Rc::new(FakeReplicationRpc::default());
-    let rpc = {
+    let fake = Rc::new(FakeReplicationProvider::default());
+    let replication_provider = {
         let fake = Rc::clone(&fake);
         move || fake
     };
-    simulate_with(rpc, async |env| {
+    simulate_with(replication_provider, async |env| {
         let shard = env.shard(1);
         env.call(NEW_TERM, &new_term(1, 1)).await;
         let request = BecomeLeaderRequest {

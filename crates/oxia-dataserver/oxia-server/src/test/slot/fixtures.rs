@@ -33,7 +33,7 @@ use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
 use oxia_shard::Director;
-use oxia_shard::rpc::ReplicationRpcProvider;
+use oxia_shard::replication::GrpcReplicationProvider;
 use oxia_shard::tests::TempDir;
 use roble::sim::SimFs;
 use tokio::sync::{Barrier, oneshot};
@@ -44,9 +44,9 @@ use crate::slot::{CtlSlot, DataSlot, SlotConfig, ToCtl};
 /// The instance that the servers are bound to.
 pub(crate) const INSTANCE: &str = "cluster-a";
 
-pub(crate) type TestData = DataSlot<Director<SimFs, ReplicationRpcProvider>>;
+pub(crate) type TestData = DataSlot<Director<SimFs, GrpcReplicationProvider>>;
 
-pub(crate) type TestCtl = CtlSlot<Director<SimFs, ReplicationRpcProvider>>;
+pub(crate) type TestCtl = CtlSlot<Director<SimFs, GrpcReplicationProvider>>;
 
 /// A data slot, made on its own thread, which watches the `assignments`. Its logs are in
 /// `wal_dir`, on the disk.
@@ -55,8 +55,14 @@ pub(crate) fn new_data_slot(wal_dir: &Path, assignments: Watch<Arc<Assignments>>
     config.storage.wal.dir = wal_dir.to_path_buf();
     config.storage.database.dir = PathBuf::from("db");
     config.fill_defaults();
-    let new_rpc = Arc::new(ReplicationRpcProvider::new);
-    let slot_config = SlotConfig::new(config, SimFs::new(), new_rpc, None, assignments);
+    let new_replication_provider = Arc::new(GrpcReplicationProvider::new);
+    let slot_config = SlotConfig::new(
+        config,
+        SimFs::new(),
+        new_replication_provider,
+        None,
+        assignments,
+    );
     DataSlot::new(CancellationToken::new(), &slot_config)
 }
 

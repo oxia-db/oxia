@@ -27,7 +27,7 @@ use super::actor::{Actor, Call};
 use super::downstream::{Joining, Target, split_metadata};
 use crate::error::ShardError;
 use crate::replica::Replica;
-use crate::rpc::ReplicationRpc;
+use crate::replication::ReplicationProvider;
 
 /// A follower of a new leader, with the head of its log when it was fenced.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -87,7 +87,7 @@ pub(super) enum Member {
     },
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// Attaches `follower`, once its log ends where it matches the one of the leader: it gets the
     /// entries of `replica`, the leader's, and a snapshot of its database first if it needs one.
     /// One already attached is left as it is. It waits for the follower as long as `ctx` lasts.

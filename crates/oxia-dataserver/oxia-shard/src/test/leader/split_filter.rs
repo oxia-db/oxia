@@ -37,7 +37,7 @@ use crate::leader::tests::{
     get as get_record, new_term, new_term_with_features, read_all, simulate,
 };
 use crate::log::tests::databases;
-use crate::rpc::tests::SnapshotEvent;
+use crate::replication::tests::SnapshotEvent;
 use crate::{NewFollower, Observer, Role, Shard, SplitRange};
 
 #[compio::test]
@@ -295,7 +295,7 @@ async fn test_leader_controller_split_child_copies_parent() {
         };
 
         let seeded = write(vec![put(&left[0], None), put(&right[0], None)]).await;
-        *env.rpc.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
+        *env.replication_provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
         lc.add_follower(child_observer_request()).await.unwrap();
         let mut child = install_split_snapshot(&env).await;
         let snapshot_offset = child.reader().applied_offset();
@@ -550,7 +550,7 @@ async fn install_split_snapshot(env: &Env) -> Db<DirFs> {
     let databases = databases(DirFs::default(), "data");
     let loader = databases.load_snapshot(NAMESPACE, CHILD_SHARD).await;
     let mut loader = loader.unwrap();
-    while let SnapshotEvent::Chunk(chunk) = env.rpc.snapshot_event().await {
+    while let SnapshotEvent::Chunk(chunk) = env.replication_provider.snapshot_event().await {
         let name = std::str::from_utf8(&chunk.name).unwrap();
         loader
             .add_chunk(name, chunk.chunk_index, chunk.chunk_count, &chunk.content)
@@ -568,9 +568,10 @@ async fn install_split_snapshot(env: &Env) -> Db<DirFs> {
     finished.await.unwrap();
     let child = databases.open(NAMESPACE, CHILD_SHARD, None).await.unwrap();
     assert!(child.reader().is_split_pending());
-    env.rpc.respond_snapshot(Ok(SnapshotResponse {
-        ack_offset: child.reader().applied_offset(),
-        ..SnapshotResponse::default()
-    }));
+    env.replication_provider
+        .respond_snapshot(Ok(SnapshotResponse {
+            ack_offset: child.reader().applied_offset(),
+            ..SnapshotResponse::default()
+        }));
     child
 }

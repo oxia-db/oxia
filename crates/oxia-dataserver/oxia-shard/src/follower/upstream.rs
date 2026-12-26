@@ -33,7 +33,7 @@ use crate::error::ShardError;
 use crate::files::Files;
 use crate::log::Log;
 use crate::replica::{Applying, Replica};
-use crate::rpc::{Replies, Requests, Stream};
+use crate::replication::{Replies, Requests, Stream};
 use crate::shard::ShardEnv;
 
 /// Follower ← leader: appends the entries that the leader sends at the offsets that it gave them,

@@ -34,7 +34,7 @@ use roble::sim::SimFs;
 
 use super::fixtures::*;
 use crate::error::ShardError;
-use crate::rpc::{LocalClient, Stream};
+use crate::replication::{LocalClient, Stream};
 use crate::shard::{ShardRole, ShardState};
 use buffa::Message;
 use oxia_db::kvstore::tests::kv_metric;

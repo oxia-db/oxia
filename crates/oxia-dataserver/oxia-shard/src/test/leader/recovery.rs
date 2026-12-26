@@ -184,7 +184,7 @@ async fn test_leader_controller_become_leader_fails_when_the_database_cant_be_re
 async fn test_leader_controller_become_leader_releases_the_term_it_fails_to_lead() {
     simulate(async |env| {
         env.append_writes(0..1).await;
-        env.rpc.manual_acks.set(true);
+        env.replication_provider.manual_acks.set(true);
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
         let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
@@ -198,7 +198,7 @@ async fn test_leader_controller_become_leader_releases_the_term_it_fails_to_lead
 /// A member that fails to become the leader ends its parts, and stays fenced.
 async fn assert_released(env: &Env, lc: &Lc) {
     assert_eq!(lc.role().await, Role::Fenced);
-    assert_eq!(env.rpc.open.get(), 0);
+    assert_eq!(env.replication_provider.open.get(), 0);
 }
 
 /// A member doesn't lead with an entry at another offset than its own, rather than apply it

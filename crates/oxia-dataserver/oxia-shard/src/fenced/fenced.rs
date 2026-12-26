@@ -27,7 +27,7 @@ use crate::files::Files;
 use crate::follower::{Follower, snapshot};
 use crate::leader;
 use crate::replica::{Applying, Replica};
-use crate::rpc::{ReplicationRpc, Stream};
+use crate::replication::{ReplicationProvider, Stream};
 use crate::shard::{Changed, ShardRole, ShardState};
 use crate::{Leadership, NewTermConfig, Role, SplitRange};
 
@@ -51,7 +51,7 @@ pub(crate) struct Fenced<F: Fs, R> {
     files: Files<F, R>,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Fenced<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
     /// The shard of `files`, whose role ended, or that just opened.
     pub(crate) fn new(files: Files<F, R>) -> Self {
         let Files { log, replica } = files;
@@ -94,7 +94,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Fenced<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Fenced<F, R> {
     fn replica(&self) -> &Replica<F, R> {
         &self.files.replica
     }
@@ -173,7 +173,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
 /// The database takes the key sorting of the term: one that a stream of the leader
 /// opened, before the first term, sorts its keys hierarchically. If it can't, it stays
 /// as it was, for the next new term to convert.
-pub(crate) async fn fence<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     mut files: Files<F, R>,
     term: i64,
     config: Option<&NewTermConfig>,

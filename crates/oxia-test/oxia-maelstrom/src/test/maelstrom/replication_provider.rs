@@ -89,7 +89,7 @@ async fn test_maelstrom_replication_rpc_provider_handle_stream_error_fails_strea
 #[compio::test]
 async fn test_maelstrom_replication_rpc_provider_truncate_forwards_to_follower() {
     run(|env| async move {
-        let rpc = env.provider.for_core();
+        let core = env.provider.for_core();
         let request = pb::TruncateRequest {
             term: 3,
             ..pb::TruncateRequest::default()
@@ -121,11 +121,11 @@ async fn test_maelstrom_replication_rpc_provider_truncate_forwards_to_follower()
             ));
         };
 
-        let response = answered(env.buffer.clone(), rpc.truncate("n3", &request), answer).await;
+        let response = answered(env.buffer.clone(), core.truncate("n3", &request), answer).await;
 
         assert_eq!(response.unwrap().head_entry_id.offset, 9);
         assert!(env.provider.lock_requests().is_empty());
-        rpc.close().await;
+        core.close().await;
     })
     .await;
 }
@@ -133,7 +133,7 @@ async fn test_maelstrom_replication_rpc_provider_truncate_forwards_to_follower()
 #[compio::test]
 async fn test_maelstrom_replication_rpc_provider_truncate_returns_follower_error() {
     run(|env| async move {
-        let rpc = env.provider.for_core();
+        let core = env.provider.for_core();
         let provider = Arc::clone(&env.provider);
         let answer = move |line: String| {
             let msg_id = serde_json::from_str::<Value>(&line).unwrap()["body"]["msg_id"].as_i64();
@@ -142,7 +142,7 @@ async fn test_maelstrom_replication_rpc_provider_truncate_returns_follower_error
 
         let response = answered(
             env.buffer.clone(),
-            rpc.truncate("n3", &pb::TruncateRequest::default()),
+            core.truncate("n3", &pb::TruncateRequest::default()),
             answer,
         )
         .await;
@@ -159,7 +159,7 @@ async fn test_maelstrom_replication_rpc_provider_truncate_returns_follower_error
 #[compio::test]
 async fn test_maelstrom_replication_rpc_provider_truncate_fails_on_an_unexpected_answer() {
     run(|env| async move {
-        let rpc = env.provider.for_core();
+        let core = env.provider.for_core();
         let provider = Arc::clone(&env.provider);
         let answer = move |line: String| {
             let msg_id = serde_json::from_str::<Value>(&line).unwrap()["body"]["msg_id"].as_i64();
@@ -169,7 +169,7 @@ async fn test_maelstrom_replication_rpc_provider_truncate_fails_on_an_unexpected
 
         let response = answered(
             env.buffer.clone(),
-            rpc.truncate("n3", &pb::TruncateRequest::default()),
+            core.truncate("n3", &pb::TruncateRequest::default()),
             answer,
         )
         .await;
@@ -182,9 +182,9 @@ async fn test_maelstrom_replication_rpc_provider_truncate_fails_on_an_unexpected
 #[compio::test]
 async fn test_maelstrom_replication_rpc_provider_send_snapshot_is_not_implemented() {
     run(|env| async move {
-        let rpc = env.provider.for_core();
+        let core = env.provider.for_core();
 
-        let status = rpc
+        let status = core
             .send_snapshot("n3", "default", 0, 1, &[])
             .await
             .unwrap_err();
@@ -278,13 +278,14 @@ async fn test_maelstrom_replicate_client_send_fails_on_closed_stdout() {
 
 struct Env<W: io::Write> {
     buffer: Buffer,
-    provider: Arc<ReplicationRpcProvider<W>>,
+    provider: Arc<MaelstromReplicationProvider<W>>,
 }
 
 impl<W: io::Write + Send + 'static> Env<W> {
     async fn open(&self, follower: &str) -> MaelstromReplicateClient<W> {
-        let rpc = self.provider.for_core();
-        rpc.get_replicate_stream(follower, "default", 0, 1, &[])
+        let provider = self.provider.for_core();
+        provider
+            .get_replicate_stream(follower, "default", 0, 1, &[])
             .await
             .unwrap()
     }
@@ -307,7 +308,7 @@ async fn run_env<W: io::Write + Send + 'static, F: Future<Output = ()>>(
     buffer: Buffer,
     test: impl FnOnce(Rc<Env<W>>) -> F,
 ) {
-    let provider = ReplicationRpcProvider::new(Arc::new(Output::new("n2", writer)));
+    let provider = MaelstromReplicationProvider::new(Arc::new(Output::new("n2", writer)));
     test(Rc::new(Env { buffer, provider })).await;
 }
 

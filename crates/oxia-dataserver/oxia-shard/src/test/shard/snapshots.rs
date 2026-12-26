@@ -23,7 +23,7 @@ use oxia_error::Status;
 
 use crate::director::tests::{NAMESPACE, new_director};
 use crate::error::ShardError;
-use crate::rpc::ReplicationRpcProvider;
+use crate::replication::GrpcReplicationProvider;
 use crate::{Director, Leadership, Shard, ShardDirector, ShardHandle};
 
 /// A shard removes the snapshots that a previous run left of it, and of no
@@ -91,7 +91,7 @@ async fn on_disk(name: &str, test: impl AsyncFnOnce(Rc<DiskDirector>, FaultFs, &
     test(director, fs, &dir.0).await;
 }
 
-type DiskDirector = Director<FaultFs, ReplicationRpcProvider>;
+type DiskDirector = Director<FaultFs, GrpcReplicationProvider>;
 
 /// Leaves a snapshot of `shard` in `dir`, as a previous run does: its
 /// directory, with the file `a`.
@@ -111,7 +111,7 @@ fn files(dir: &Path) -> Vec<OsString> {
 }
 
 /// Has the shard lead `term` alone.
-async fn lead(sd: &ShardHandle<FaultFs, ReplicationRpcProvider>, term: i64) {
+async fn lead(sd: &ShardHandle<FaultFs, GrpcReplicationProvider>, term: i64) {
     let leadership = Leadership {
         term,
         replication_factor: 1,

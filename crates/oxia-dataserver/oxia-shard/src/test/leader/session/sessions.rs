@@ -33,11 +33,11 @@ use crate::leader::session::tests::*;
 use crate::leader::tests::{
     become_leader, become_leader_request, capture_logs, new_term, simulate,
 };
-use crate::rpc::tests::FakeReplicationRpc;
+use crate::replication::tests::FakeReplicationProvider;
 use crate::shard::{ShardRole, ShardState};
 use crate::{Role, Shard};
 
-type State = ShardState<SimFs, FakeReplicationRpc>;
+type State = ShardState<SimFs, FakeReplicationProvider>;
 
 #[compio::test]
 async fn test_session_manager_through_the_leader() {

@@ -23,7 +23,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::metrics::DirectorMetrics;
-use crate::rpc::ReplicationRpc;
+use crate::replication::ReplicationProvider;
 use crate::{DirectorConfig, Role, Shard, ShardDirector, ShardHandle};
 
 /// The [`ShardDirector`] of a data slot, which owns it.
@@ -31,7 +31,7 @@ use crate::{DirectorConfig, Role, Shard, ShardDirector, ShardHandle};
 /// The tasks of the slot run one at a time, and none holds a borrow of the shards across a
 /// wait.
 #[derive(Debug)]
-pub struct Director<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub struct Director<F: Fs + 'static, R: ReplicationProvider + 'static> {
     shards: RefCell<BTreeMap<i64, Rc<ShardHandle<F, R>>>>,
     /// The context of the shards, cancelled as the server closes.
     ctx: CancellationToken,
@@ -39,7 +39,7 @@ pub struct Director<F: Fs + 'static, R: ReplicationRpc + 'static> {
     metrics: Rc<DirectorMetrics>,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Director<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
     /// The director of a data slot, without any shard yet.
     #[must_use]
     pub fn new(config: DirectorConfig<F, R>) -> Self {
@@ -52,7 +52,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Director<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector for Director<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Director<F, R> {
     type Shard = ShardHandle<F, R>;
 
     fn get(&self, id: i64, role: Option<Role>) -> Result<Rc<ShardHandle<F, R>>, ShardError> {
@@ -100,7 +100,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector for Director<F,
             // It logs why, and is closed all the same
             let _ = shard.close().await;
         }
-        self.config.rpc.close().await;
+        self.config.replication_provider.close().await;
     }
 }
 

@@ -21,7 +21,7 @@ use std::time::Duration;
 use fanwal::Permits;
 use oxia_async::Watch;
 use oxia_ctl::Assignments;
-use oxia_shard::rpc::NewReplicationRpc;
+use oxia_shard::replication::NewReplicationProvider;
 use oxia_tls::ClientTlsConfig;
 
 use crate::config::{Config, StorageConfig};
@@ -43,9 +43,9 @@ pub(crate) struct SlotConfig<F, R> {
     /// Where the databases and the logs are.
     pub(crate) fs: F,
     /// How the leaders of a slot call their followers: each slot makes its own.
-    pub(crate) new_rpc: NewReplicationRpc<R>,
+    pub(crate) new_replication_provider: NewReplicationProvider<R>,
     /// The TLS of those calls, if any.
-    pub(crate) rpc_tls: Option<ClientTlsConfig>,
+    pub(crate) replication_tls: Option<ClientTlsConfig>,
     /// The memory that the logs of the server cache their entries in, which the slots share.
     pub(crate) permits: Permits,
     /// The assignments that the ctl slot gives, which each data slot follows.
@@ -58,8 +58,8 @@ impl<F, R> SlotConfig<F, R> {
     pub(crate) fn new(
         config: Config,
         fs: F,
-        new_rpc: NewReplicationRpc<R>,
-        rpc_tls: Option<ClientTlsConfig>,
+        new_replication_provider: NewReplicationProvider<R>,
+        replication_tls: Option<ClientTlsConfig>,
         assignments: Watch<Arc<Assignments>>,
     ) -> Self {
         let Config {
@@ -75,8 +75,8 @@ impl<F, R> SlotConfig<F, R> {
             data_slots: server.cores(),
             checksum_interval: (!checksum_interval.is_zero()).then_some(checksum_interval),
             fs,
-            new_rpc,
-            rpc_tls,
+            new_replication_provider,
+            replication_tls,
             permits: Permits::new(cache_size_mb.saturating_mul(1024 * 1024)),
             assignments,
         }

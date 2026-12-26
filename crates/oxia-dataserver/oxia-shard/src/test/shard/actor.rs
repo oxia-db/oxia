@@ -31,7 +31,7 @@ use crate::leader::tests::{
     Env, Lc, NAMESPACE, SHARD, add_follower, add_observer, become_leader, become_leader_request,
     become_leader_with, freeze, new_term, read_all, simulate, write,
 };
-use crate::rpc::LocalClient;
+use crate::replication::LocalClient;
 use crate::{NewTermConfig, Shard, ShardStatus, ShardWriter};
 
 /// A new term after the one of an election ends it, as it waits for its followers, who may never
@@ -48,7 +48,7 @@ async fn a_later_term_ends_an_election_that_waits_for_its_followers() {
         assert!(matches!(err, ShardError::Cancelled), "{err}");
         assert_eq!(err.to_string(), "context canceled");
         assert_eq!((lc.role().await, lc.term().await), (Role::Fenced, 3));
-        assert_eq!(env.rpc.open.get(), 0);
+        assert_eq!(env.replication_provider.open.get(), 0);
         lc.close().await.unwrap();
     })
     .await;
@@ -64,12 +64,12 @@ async fn a_later_term_ends_the_wait_for_a_new_follower() {
         new_term(&lc, 2).await.unwrap();
         let leadership = become_leader_request(2, 3, &[("f1", 1, 0)]);
         become_leader_with(&lc, &leadership).await.unwrap();
-        env.rpc.block_truncate.set(true);
+        env.replication_provider.block_truncate.set(true);
         let adding = spawn({
             let lc = Rc::clone(&lc);
             async move { add_follower(&lc, 2, "f2", (0, 5), None).await }
         });
-        env.eventually(async || !env.rpc.truncates.borrow().is_empty())
+        env.eventually(async || !env.replication_provider.truncates.borrow().is_empty())
             .await;
 
         write(&lc, "b").await.unwrap();
@@ -386,16 +386,16 @@ async fn the_status_does_not_wait_for_a_change() {
         electing.await.unwrap().unwrap();
 
         // The next follower never truncates its log
-        env.rpc.block_truncate.set(true);
+        env.replication_provider.block_truncate.set(true);
         let adding = spawn({
             let lc = Rc::clone(&lc);
             async move { add_observer(&lc, 2, "f2", (0, 5), None).await }
         });
-        env.eventually(async || !env.rpc.truncates.borrow().is_empty())
+        env.eventually(async || !env.replication_provider.truncates.borrow().is_empty())
             .await;
         let written = lc.write(puts(vec![put("b", "b")])).await.unwrap();
-        env.rpc.append("f1", 2).await;
-        env.rpc.ack("f1", 2);
+        env.replication_provider.append("f1", 2).await;
+        env.replication_provider.ack("f1", 2);
         written.await.unwrap();
         let leading = lc.get_status().await.unwrap();
         assert_eq!((leading.role, leading.term), (Role::Leader, 2));
@@ -476,12 +476,12 @@ async fn the_failure_of_a_change_whose_caller_is_gone_is_logged() {
     let logs = CapturedLogs::new(tracing::Level::WARN);
     simulate(async |env| {
         let lc = uncommitted(&env).await;
-        env.rpc.manual_acks.set(true);
+        env.replication_provider.manual_acks.set(true);
         let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
         {
             let mut electing = pin!(become_leader_with(&lc, &leadership));
             assert!(poll_now(electing.as_mut()).is_pending());
-            env.rpc.append("f1", 1).await;
+            env.replication_provider.append("f1", 1).await;
         }
         // It ends without its caller, and before the next one
         become_leader(&lc, 1, 1, &[]).await.unwrap_err();
@@ -614,7 +614,8 @@ async fn a_change_that_panics_does_not_hold_up_the_close() {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
         new_term(&lc, 2).await.unwrap();
-        *env.rpc.truncate.borrow_mut() = Box::new(|_, _| panic!("the call to the follower"));
+        *env.replication_provider.truncate.borrow_mut() =
+            Box::new(|_, _| panic!("the call to the follower"));
         let leadership = become_leader_request(2, 2, &[("f1", 0, 5)]);
         let err = become_leader_with(&lc, &leadership).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
@@ -728,19 +729,19 @@ async fn uncommitted(env: &Env) -> Rc<Lc> {
 /// Has `lc`, which is [`uncommitted`], become the leader of term 2, which waits for the
 /// acknowledgements of `f1`.
 async fn elect(env: &Env, lc: &Rc<Lc>) -> JoinHandle<Result<(), ShardError>> {
-    env.rpc.manual_acks.set(true);
+    env.replication_provider.manual_acks.set(true);
     let electing = spawn({
         let lc = Rc::clone(lc);
         let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
         async move { become_leader_with(&lc, &leadership).await }
     });
     // The entry of term 1, and the no-op of term 2, which commits it
-    env.rpc.append("f1", 1).await;
+    env.replication_provider.append("f1", 1).await;
     electing
 }
 
 /// The follower of the election acknowledges the entries.
 fn commit(env: &Env) {
-    env.rpc.ack("f1", 0);
-    env.rpc.ack("f1", 1);
+    env.replication_provider.ack("f1", 0);
+    env.replication_provider.ack("f1", 1);
 }

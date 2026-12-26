@@ -30,7 +30,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::services::RequestView;
 use oxia_shard::error::ShardError;
-use oxia_shard::rpc::{Replies, Requests};
+use oxia_shard::replication::{Replies, Requests};
 use oxia_shard::{Promise, Role, Shard, ShardDirector, ShardReader, ShardWriter};
 use tokio::sync::mpsc;
 

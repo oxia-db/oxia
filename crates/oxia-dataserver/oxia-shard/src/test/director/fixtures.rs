@@ -27,7 +27,7 @@ use roble::Fs;
 use roble::sim::SimFs;
 
 use crate::log::tests::{TempDir, databases, log_buffer, log_config};
-use crate::rpc::{LocalClient, ReplicationRpc, ReplicationRpcProvider};
+use crate::replication::{GrpcReplicationProvider, LocalClient, ReplicationProvider};
 use crate::{
     Director, DirectorConfig, Leadership, NewTermConfig, Shard, ShardDirector, ShardHandle,
 };
@@ -81,13 +81,13 @@ pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Enco
     sd
 }
 
-pub type Sd = ShardHandle<SimFs, ReplicationRpcProvider>;
+pub type Sd = ShardHandle<SimFs, GrpcReplicationProvider>;
 
 pub struct Env {
     pub fs: SimFs,
     /// The directory of the logs, on the disk.
     pub wal_dir: TempDir,
-    pub director: Rc<Director<SimFs, ReplicationRpcProvider>>,
+    pub director: Rc<Director<SimFs, GrpcReplicationProvider>>,
 }
 
 impl Env {
@@ -124,23 +124,23 @@ pub fn new_director<F: Fs>(
     fs: F,
     dir: &Path,
     wal_dir: &Path,
-) -> Rc<Director<F, ReplicationRpcProvider>> {
+) -> Rc<Director<F, GrpcReplicationProvider>> {
     Rc::new(Director::new(DirectorConfig {
         databases: databases(fs, dir.join("data")),
         log_config: log_config(wal_dir),
         log_buffer: log_buffer(),
-        rpc: ReplicationRpcProvider::new(None, String::new),
+        replication_provider: GrpcReplicationProvider::new(None, String::new),
         checksum_interval: None,
     }))
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Director<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
     pub fn databases(&self) -> &Factory<F> {
         &self.config.databases
     }
 
     /// What the leaders call their followers through.
-    pub fn rpc(&self) -> &R {
-        &self.config.rpc
+    pub fn replication_provider(&self) -> &R {
+        &self.config.replication_provider
     }
 }

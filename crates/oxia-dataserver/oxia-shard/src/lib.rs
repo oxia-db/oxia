@@ -26,8 +26,8 @@
 //! The state is the role that the shard has in its term, as Go's leader and follower controllers:
 //! `NotMember` before its first term, `Fenced` between two leaders, a `Follower` of the leader of its
 //! term (`follower`), or its `Leader` (`leader`), which has the `Quorum`, and sends the entries to
-//! the other members with the calls of [`rpc`]. The `Log` and the `Replica`, this member's copy of
-//! the shard with its [database](oxia_db), go from one role to the next, open.
+//! the other members with the calls of [`replication`]. The `Log` and the `Replica`, this member's
+//! copy of the shard with its [database](oxia_db), go from one role to the next, open.
 //!
 //! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data server
 //! (`oxia-server`) runs their calls on the shards.
@@ -48,7 +48,7 @@ mod log;
 mod metrics;
 mod notmember;
 mod replica;
-pub mod rpc;
+pub mod replication;
 mod shard;
 
 use std::path::Path;
@@ -75,7 +75,7 @@ pub use oxia_db::{EndOnClose, Gets, Keys, ReadInProgress, Records, SequenceUpdat
 pub use oxia_db::{INVALID_OFFSET, NewTermConfig, SplitRange, Stats};
 
 use self::error::ShardError;
-use self::rpc::{Replies, Requests};
+use self::replication::{Replies, Requests};
 
 /// What takes the writes of a shard, in the order in which they come: the quorum of its leader, and
 /// the shard itself, which passes those of its clients on to it.

@@ -58,8 +58,8 @@ async fn test_leader_controller_close_waits_for_the_reads() {
 async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
     simulate(async |env| {
         let env = env.with_checksum_interval(Duration::from_millis(10));
-        *env.rpc.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
-        env.rpc.block_snapshot.set(true);
+        *env.replication_provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
+        env.replication_provider.block_snapshot.set(true);
         let (state, ctx) = (env.open_files().await.into(), CancellationToken::new());
         let (state, fenced) = ShardState::new_term(state, 1, None).await;
         fenced.unwrap();
@@ -85,7 +85,7 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
             ..NewFollower::default()
         };
         leader.add_follower(&ctx, &observer).await.unwrap();
-        env.eventually(async || env.rpc.snapshot_sends.get() == 1)
+        env.eventually(async || env.replication_provider.snapshot_sends.get() == 1)
             .await;
         // The replica, its apply, what the clients see, the records of the checksum, and the two
         // members
@@ -97,7 +97,7 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
             format!("{:?}", files.replica.reader()),
             "DbReader { handles: 1, .. }"
         );
-        assert_eq!(env.rpc.open.get(), 0);
+        assert_eq!(env.replication_provider.open.get(), 0);
         let closed = oxia_rt::timeout(Duration::from_secs(10), files.close()).await;
         closed.expect("the quorum holds the database").unwrap();
         let err = quorum.write(Proposal::NoOp).await.unwrap_err();

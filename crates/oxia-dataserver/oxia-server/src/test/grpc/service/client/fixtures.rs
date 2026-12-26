@@ -34,7 +34,7 @@ use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{ReadRequest, WriteRequest};
 use oxia_proto::replication::Feature;
 use oxia_proto::services::v1::oxia_client_server::OxiaClient;
-use oxia_shard::rpc::{ReplicationRpcProvider, Replies, Requests};
+use oxia_shard::replication::{GrpcReplicationProvider, Replies, Requests};
 use oxia_shard::tests::{Env, Sd, new_director};
 use oxia_shard::{Director, Leadership, Shard};
 use roble::Fs;
@@ -184,7 +184,7 @@ pub(super) struct CallEnd {
     status: oneshot::Sender<Status>,
 }
 
-type TestDirector<F> = Director<F, ReplicationRpcProvider>;
+type TestDirector<F> = Director<F, GrpcReplicationProvider>;
 type TestHandlers = Handlers<TestDirector<SimFs>>;
 
 /// The replies of the service of `handlers` to a call of `method` with `request`, as the transport

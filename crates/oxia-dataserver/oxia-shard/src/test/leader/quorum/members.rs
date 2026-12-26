@@ -14,7 +14,7 @@
 
 use super::*;
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// The members that get the entries, in the order in which they close: the followers,
     /// then the observers with the shard that they observe for.
     pub(crate) async fn members(&self) -> Vec<String> {

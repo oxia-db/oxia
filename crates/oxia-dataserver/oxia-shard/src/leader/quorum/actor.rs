@@ -38,7 +38,7 @@ use super::votes::{Ack, Voter, Votes};
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replica::{Answer, Replica};
-use crate::rpc::ReplicateStreamProvider;
+use crate::replication::ReplicateStreamProvider;
 use crate::shard::{Committed, ShardEnv};
 
 /// How many proposals the loop takes at once. The disk and the acks, and the other shards of the

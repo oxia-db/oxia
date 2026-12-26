@@ -28,7 +28,7 @@ use oxia_error::{Code, Status};
 use oxia_rt::spawn;
 use oxia_shard::ReadInProgress;
 use oxia_shard::error::ShardError;
-use oxia_shard::rpc::{Replies, Requests};
+use oxia_shard::replication::{Replies, Requests};
 use tokio::sync::{mpsc, oneshot};
 
 #[cfg(test)]

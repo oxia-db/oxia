@@ -85,9 +85,9 @@ async fn test_leader_controller_add_observer_follower_of_a_split_child() {
         lc.add_follower(new_follower).await.unwrap();
         assert_eq!(lc.quorum().await.members().await, ["child-1:10"]);
 
-        env.eventually(async || !env.rpc.snapshots.borrow().is_empty())
+        env.eventually(async || !env.replication_provider.snapshots.borrow().is_empty())
             .await;
-        let call = env.rpc.snapshots.borrow()[0].clone();
+        let call = env.replication_provider.snapshots.borrow()[0].clone();
         assert_eq!((call.follower.as_str(), call.shard), ("child-1", 10));
         assert_eq!(
             call.metadata,

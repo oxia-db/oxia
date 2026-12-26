@@ -26,11 +26,11 @@ use crate::follower::Follower;
 use crate::leader::Leader;
 use crate::notmember::NotMember;
 use crate::replica::Replica;
-use crate::rpc::{ReplicationRpc, Stream};
+use crate::replication::{ReplicationProvider, Stream};
 use crate::{FencedHead, Leadership, NewTermConfig, SplitRange};
 
 /// A shard whose files are open, in the role that it has in its term.
-pub(crate) enum ShardState<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub(crate) enum ShardState<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// It has no term yet.
     NotMember(NotMember<F, R>),
     /// Its term has no leader yet, as far as this member knows.
@@ -43,7 +43,7 @@ pub(crate) enum ShardState<F: Fs + 'static, R: ReplicationRpc + 'static> {
 
 macro_rules! from_role {
     ($($role:ident),*) => {$(
-        impl<F: Fs + 'static, R: ReplicationRpc + 'static> From<$role<F, R>> for ShardState<F, R> {
+        impl<F: Fs + 'static, R: ReplicationProvider + 'static> From<$role<F, R>> for ShardState<F, R> {
             fn from(role: $role<F, R>) -> Self {
                 ShardState::$role(role)
             }
@@ -55,7 +55,7 @@ from_role!(NotMember, Fenced, Follower, Leader);
 
 /// The shard of `files`, which has no role: fenced in the term that its database recorded, or no
 /// member of it without one.
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> From<Files<F, R>> for ShardState<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> From<Files<F, R>> for ShardState<F, R> {
     fn from(files: Files<F, R>) -> Self {
         if files.replica.term().number == INVALID_TERM {
             NotMember::new(files).into()
@@ -77,7 +77,7 @@ macro_rules! in_role {
 }
 
 /// Passes each call to the role.
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for ShardState<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for ShardState<F, R> {
     fn replica(&self) -> &Replica<F, R> {
         in_role!(self, role => role.replica())
     }

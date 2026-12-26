@@ -33,7 +33,7 @@ pub struct DirectorConfig<F: Fs, R> {
     /// The cache of the entries of the logs, one for the slot.
     pub log_buffer: Buffer,
     /// The calls of the leaders to their followers.
-    pub rpc: Rc<R>,
+    pub replication_provider: Rc<R>,
     /// How often a leader has the members of its shard record the checksums of their databases,
     /// or none if it doesn't.
     pub checksum_interval: Option<Duration>,

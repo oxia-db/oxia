@@ -28,7 +28,7 @@ use crate::SplitRange;
 use crate::error::ShardError;
 use crate::files::Files;
 use crate::replica::Replica;
-use crate::rpc::{ReplicationRpc, Requests, Stream};
+use crate::replication::{ReplicationProvider, Requests, Stream};
 use crate::shard::{Changed, ShardEnv, ShardRole, ShardState};
 
 /// Replaces the log and the database of the shard in `role` with the snapshot of `stream`, of the
@@ -53,7 +53,7 @@ use crate::shard::{Changed, ShardEnv, ShardRole, ShardState};
 /// - [`ShardError::InvalidTerm`]: the snapshot isn't of the term of the shard.
 /// - [`ShardError::Unavailable`]: the stream, the log, the database, or the files of the
 ///   snapshot failed.
-pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
     role: impl ShardRole<F, R>,
     term: i64,

@@ -13,8 +13,8 @@
 // limitations under the License.
 
 //! The calls between the members of a shard, as Go's `oxiad/dataserver/rpc/rpc_provider.go`. The
-//! leader calls its followers through a [`ReplicationRpc`], which opens the streams of
-//! `Replicate` and `SendSnapshot`, and calls `Truncate`: the [`ReplicationRpcProvider`], outside
+//! leader calls its followers through a [`ReplicationProvider`], which opens the streams of
+//! `Replicate` and `SendSnapshot`, and calls `Truncate`: the [`GrpcReplicationProvider`], outside
 //! of the tests. A follower serves the stream of its leader from the [`Requests`] and the
 //! [`Replies`] that the data server joins to the call.
 //!
@@ -34,7 +34,7 @@ use oxia_proto::replication::{
 };
 use oxia_tls::ClientTlsConfig;
 
-pub use self::provider::{ReplicationRpcProvider, TypedStream};
+pub use self::provider::{GrpcReplicationProvider, TypedStream};
 #[cfg(any(test, feature = "test-util"))]
 pub use self::stream::LocalClient;
 pub(crate) use self::stream::Stream;
@@ -44,9 +44,9 @@ pub use self::stream::{Replies, Requests};
 /// call to a follower names.
 pub type InstanceIdSource = Box<dyn Fn() -> String>;
 
-/// Makes the [`ReplicationRpc`] of the leaders of a data slot, on its thread, whose calls go over
-/// the TLS, if any: [`ReplicationRpcProvider::new`], outside of the tests.
-pub type NewReplicationRpc<R> =
+/// Makes the [`ReplicationProvider`] of the leaders of a data slot, on its thread, whose calls go
+/// over the TLS, if any: [`GrpcReplicationProvider::new`], outside of the tests.
+pub type NewReplicationProvider<R> =
     Arc<dyn Fn(Option<ClientTlsConfig>, InstanceIdSource) -> Rc<R> + Send + Sync>;
 
 /// Opens the streams of a leader to its followers, as Go's
@@ -93,9 +93,9 @@ pub trait ReplicateStreamProvider {
 }
 
 /// The calls of a leader to its followers, as Go's `ReplicationRpcProvider`
-/// interface, which [`ReplicationRpcProvider`] implements: the leader is generic
+/// interface, which [`GrpcReplicationProvider`] implements: the leader is generic
 /// over it.
-pub trait ReplicationRpc: ReplicateStreamProvider {
+pub trait ReplicationProvider: ReplicateStreamProvider {
     /// Calls `Truncate` on `follower` with `request`, as Go's `Truncate`.
     ///
     /// # Errors
@@ -164,5 +164,5 @@ pub trait SendSnapshotClient {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "../test/rpc/mod.rs"]
+#[path = "../test/replication/mod.rs"]
 pub mod tests;

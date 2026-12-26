@@ -24,14 +24,14 @@ use roble::Fs;
 use super::{Changed, ShardRole, ShardState};
 use crate::error::ShardError;
 use crate::leader::Leader;
-use crate::rpc::{ReplicationRpc, Stream};
+use crate::replication::{ReplicationProvider, Stream};
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, SplitRange};
 
 /// What a call finds in a shard, which it doesn't change.
 type Look<F, R> = Box<dyn FnOnce(Option<&ShardState<F, R>>)>;
 
 /// A call to a shard, as its actor takes it.
-pub(super) enum Call<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub(super) enum Call<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// Looks at the shard as it is between two changes, or at none if its files aren't open.
     Look(Look<F, R>),
     /// Changes the shard, alone.
@@ -142,7 +142,7 @@ pub(super) enum Change {
 }
 
 /// A change that ended.
-pub(super) struct Ended<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub(super) struct Ended<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// The shard in its next role, or none if its files are closed.
     pub(super) state: Option<Box<ShardState<F, R>>>,
     /// Gives the answer, once the actor has the shard back: whoever hears it finds the shard in
@@ -150,7 +150,7 @@ pub(super) struct Ended<F: Fs + 'static, R: ReplicationRpc + 'static> {
     pub(super) answer: Box<dyn FnOnce()>,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Ended<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Ended<F, R> {
     fn new<T: 'static>((state, result): Changed<F, R, T>, answer: Answer<T>) -> Self {
         let state = state.map(Box::new);
         let answer = Box::new(move || answer.resolve(result));
@@ -236,7 +236,7 @@ impl Change {
     ///
     /// The large changes are in boxes of their own: a task has room for the largest, and moving it
     /// about would take most of a stack.
-    pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    pub(super) async fn run<F: Fs + 'static, R: ReplicationProvider + 'static>(
         self,
         ctx: &CancellationToken,
         state: ShardState<F, R>,
@@ -342,7 +342,7 @@ impl Change {
 
 /// The leader of the shard, which is in `state`, in `term`, for a call of the coordinator. A call
 /// of an earlier term is told so whatever the role of the shard: it isn't to be tried again.
-fn leader_in<F: Fs + 'static, R: ReplicationRpc + 'static>(
+fn leader_in<F: Fs + 'static, R: ReplicationProvider + 'static>(
     state: &ShardState<F, R>,
     term: i64,
 ) -> Result<&Leader<F, R>, ShardError> {
@@ -357,7 +357,7 @@ fn leader_in<F: Fs + 'static, R: ReplicationRpc + 'static>(
 
 /// Deletes the files of the shard, which is in `state`, unless `term` is before its own. The
 /// shard then closes.
-async fn delete<F: Fs + 'static, R: ReplicationRpc + 'static>(
+async fn delete<F: Fs + 'static, R: ReplicationProvider + 'static>(
     state: ShardState<F, R>,
     namespace: &str,
     term: i64,

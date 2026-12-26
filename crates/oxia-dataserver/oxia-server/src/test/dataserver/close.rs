@@ -25,7 +25,7 @@ use oxia_db::tests::CapturedLogs;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
 use oxia_rt::spawn;
-use oxia_shard::rpc::tests::FakeReplicationRpc;
+use oxia_shard::replication::tests::FakeReplicationProvider;
 use tokio::sync::oneshot;
 
 use super::fixtures::{
@@ -146,10 +146,11 @@ async fn test_server_close_reports_a_slot_that_panics_meanwhile() {
     let dir = DataDir::new("slots-close-panic");
     let config = config(2, &dir);
     let started = new_server(config)
-        .rpc(|_, _| {
-            let rpc = FakeReplicationRpc::default();
-            *rpc.close.borrow_mut() = Box::new(|| panic!("the close of the calls"));
-            Rc::new(rpc)
+        .replication_provider(|_, _| {
+            let replication_provider = FakeReplicationProvider::default();
+            *replication_provider.close.borrow_mut() =
+                Box::new(|| panic!("the close of the calls"));
+            Rc::new(replication_provider)
         })
         .bootstrap();
     let server = started.await.unwrap();

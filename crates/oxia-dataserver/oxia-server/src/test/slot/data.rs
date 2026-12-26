@@ -29,7 +29,7 @@ use oxia_error::Code;
 use oxia_proto::replication::KeySortingType;
 use oxia_shard::Shard;
 use oxia_shard::error::ShardError;
-use oxia_shard::rpc::{ReplicateStreamProvider, ReplicationRpcProvider};
+use oxia_shard::replication::{GrpcReplicationProvider, ReplicateStreamProvider};
 use oxia_shard::tests::{NAMESPACE, TempDir};
 use roble::FileFs;
 use tokio::sync::Barrier;
@@ -260,8 +260,8 @@ async fn test_data_slot_shuts_down() {
         lead(slot_ctx, 1).await.unwrap();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let follower = listener.local_addr().unwrap().to_string();
-        let rpc = state.director().rpc();
-        let replicate = rpc.get_replicate_stream(&follower, NAMESPACE, 1, 1, &[]);
+        let replication_provider = state.director().replication_provider();
+        let replicate = replication_provider.get_replicate_stream(&follower, NAMESPACE, 1, 1, &[]);
         let mut replicate = pin!(replicate);
         assert!(poll_now(replicate.as_mut()).is_pending());
 
@@ -293,10 +293,11 @@ fn test_director_config_takes_the_interval_of_the_checksums() {
     for (seconds, expected) in [(300, Some(Duration::from_secs(300))), (-1, None)] {
         let mut config = Config::default();
         config.scheduler.checksum.interval = oxia_config::Duration::from_secs(seconds);
-        let new_rpc = Arc::new(ReplicationRpcProvider::new);
-        let slot_config = SlotConfig::new(config, FileFs, new_rpc, None, watch().1);
-        let rpc = ReplicationRpcProvider::new(None, String::new);
-        let director_config = director_config(&slot_config, rpc);
+        let new_replication_provider = Arc::new(GrpcReplicationProvider::new);
+        let slot_config =
+            SlotConfig::new(config, FileFs, new_replication_provider, None, watch().1);
+        let replication_provider = GrpcReplicationProvider::new(None, String::new);
+        let director_config = director_config(&slot_config, replication_provider);
         assert_eq!(director_config.checksum_interval, expected);
     }
 }
