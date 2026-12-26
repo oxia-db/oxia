@@ -32,8 +32,8 @@
 //! own writes apply it, and the child deletes the other records in steps. Of the notifications that
 //! it inherits, it delivers those of its side of the split (`split`).
 //!
-//! Not ported yet: Go's logs of a write that is rejected, of an open that finds no notification, and
-//! of a pass of the trimmer that doesn't fail.
+//! Not ported yet: Go's logs of an open that finds no notification, and of a pass of the trimmer that
+//! doesn't fail.
 
 mod db;
 mod error;

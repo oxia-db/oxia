@@ -25,7 +25,9 @@ use oxia_proto::proto::ControlRequestView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::inner::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, Inner, LAST_VERSION_ID_KEY, Scratch};
+use super::inner::{
+    CHECKSUM_KEY, COMMIT_OFFSET_KEY, Inner, LAST_VERSION_ID_KEY, LOG_TARGET, Scratch,
+};
 use super::operations::Operations;
 use super::records::{feature_flag_key, put_number};
 use super::write::{Rejection, Written};
@@ -124,6 +126,14 @@ impl<F: Fs> Inner<F> {
             drop(batch);
             self.record_applied(offset, timestamp, &mut scratch.sizes)
                 .await?;
+            tracing::warn!(
+                target: LOG_TARGET,
+                namespace = self.namespace,
+                shard = self.shard,
+                offset,
+                error = %rejection,
+                "Rejected write request, it has no effect"
+            );
             return Ok(Written::Rejected(rejection));
         }
         self.write_ops_total

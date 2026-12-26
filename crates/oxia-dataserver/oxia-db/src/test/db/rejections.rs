@@ -72,9 +72,11 @@ fn test_db_secondary_index_name_validation() {
 /// A write request that can't be applied is rejected: it has no effect, and
 /// only its offset is recorded, so that its log entry counts as applied. The
 /// database stays the same as on a replica that dropped the request without
-/// recording it, as a leader that answered the client with the error does.
+/// recording it, as a leader that answered the client with the error does. Its
+/// log says so.
 #[test]
 fn test_db_rejected_write() {
+    let logs = CapturedLogs::new(tracing::Level::WARN);
     Runtime::block_on_compio(|runtime| async move {
         let setup = puts(vec![
             put("a", "a"),
@@ -156,6 +158,12 @@ fn test_db_rejected_write() {
         }
     })
     .expect("compio starts");
+    let logs = logs.lines("Rejected write request, it has no effect");
+    assert_eq!(logs.len(), 3);
+    assert!(
+        logs[0].contains("shard=1 offset=1 error=write rejected: invalid sequential key: "),
+        "{logs:?}"
+    );
 }
 
 /// A failure that the request doesn't cause leaves the request to be retried,
