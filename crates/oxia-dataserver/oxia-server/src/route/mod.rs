@@ -15,7 +15,8 @@
 //! The route of a call, from the port that takes it to the service on the slot of its
 //! shard ([routing](../../../../../docs/rust/3-routing.md) §3).
 //!
-//! grpc-compio takes a call to the slot of its shard first ([`Placed`], with
+//! [`public_router`] and [`internal_router`] are the servers of the two ports on a data
+//! slot. grpc-compio takes a call to the slot of its shard first ([`Placed`], with
 //! [`route_call`]), where the layer of the port ([`AuthorityCheck`] or
 //! [`InstanceCheck`]) checks it before its service gets it.
 //!
@@ -28,6 +29,7 @@ mod checks;
 mod route;
 
 pub(crate) use self::checks::CalledAuthority;
+pub(crate) use self::route::{internal_router, public_router};
 #[cfg(test)]
 pub(crate) use self::{
     checks::{AuthorityCheck, InstanceCheck},

@@ -1,0 +1,396 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::fs::{self, File};
+use std::iter;
+use std::net::{Ipv4Addr, TcpListener};
+use std::path::Path;
+use std::pin::pin;
+use std::rc::Rc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use http::HeaderMap;
+use oxia_auth::{METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC};
+use oxia_db::tests::poll_now;
+use oxia_error::Code;
+use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
+use oxia_proto::replication::{NewTermRequest, NewTermResponse};
+use oxia_rpc::client::{Client, build_endpoint};
+use oxia_rt::Runtime;
+use oxia_shard::rpc::tests::FakeReplicationRpc;
+use oxia_tls::TlsOptions;
+use roble::FileFs;
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+use tokio::sync::mpsc::unbounded_channel;
+
+use super::fixtures::{
+    DataDir, HEALTH_CHECK, NEW_TERM, are_free, authenticate, bind_instance, bootstrap, config,
+    connect, coordinate, health, new_term_request, pending_slots, ports, run, run_alone,
+};
+use crate::config::Config;
+use crate::error::DataServerError;
+use crate::server::server::wait_started;
+use crate::{CancellationToken, DataServer, Server, ServerConfig};
+
+/// A server starts bound to the instance of its `MANIFEST`: the calls of the
+/// cluster reach the shards on every slot without a handshake.
+#[test]
+fn test_server_start_binds_the_slots_to_the_instance_of_the_manifest() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-manifest");
+    bind_instance(&dir);
+    run(async |_| {
+        let server = bootstrap(ServerConfig::new(config(2, &dir))).await.unwrap();
+        let client = connect(server.internal_port());
+        for shard in [1, 2] {
+            let request = NewTermRequest {
+                shard,
+                ..new_term_request(1)
+            };
+            let _: NewTermResponse = coordinate(&client, NEW_TERM, &request).await;
+        }
+        server.close().await.unwrap();
+    });
+}
+
+/// A start that fails says why, and has ended what it started: its ports are
+/// free, and the next start opens the same directory, in the same context.
+#[test]
+fn test_server_start_releases_what_it_started_on_error() {
+    /// What a case sets in the configuration, with the address of another server.
+    type Set = fn(&mut Config, String);
+    fn invalid_tls() -> TlsOptions {
+        TlsOptions {
+            enabled: Some(true),
+            ..TlsOptions::default()
+        }
+    }
+    let cases: [(Set, &str); 10] = [
+        (
+            |config, _| {
+                let storage = &mut config.storage;
+                storage.wal.dir.clone_from(&storage.database.dir);
+            },
+            "same directory",
+        ),
+        (
+            |config, taken| config.server.public.bind_address = taken,
+            "failed to start the public gRPC server on 127.0.0.1:",
+        ),
+        (
+            |config, taken| config.server.internal.bind_address = taken,
+            "failed to start the internal gRPC server on 127.0.0.1:",
+        ),
+        (|config, _| config.server.public.tls = invalid_tls(), "cert"),
+        (
+            |config, _| config.server.internal.tls = invalid_tls(),
+            "cert",
+        ),
+        (
+            |config, _| {
+                config.replication.tls = TlsOptions {
+                    min_version: 0x0301,
+                    ..invalid_tls()
+                }
+            },
+            "version",
+        ),
+        (
+            |config, _| {
+                config.replication.tls = TlsOptions {
+                    enabled: Some(true),
+                    trusted_ca_file: "/missing-ca.pem".to_owned(),
+                    ..TlsOptions::default()
+                }
+            },
+            "No such file",
+        ),
+        (
+            |config, _| config.server.public.auth.provider = "ldap".to_owned(),
+            "not implemented: authentication provider",
+        ),
+        (
+            |config, _| config.server.internal.auth.enabled = Some(true),
+            "not implemented: authentication provider",
+        ),
+        (
+            |config, _| {
+                config.server.public.auth.provider = PROVIDER_OIDC.to_owned();
+                config.server.public.auth.provider_params = "{}".to_owned();
+            },
+            "empty issuer URL",
+        ),
+    ];
+    let _ports = ports();
+    let dir = DataDir::new("slots-error");
+    let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let taken = other.local_addr().unwrap().to_string();
+    // Picked up front, to check that the start frees them
+    let picked = [(); 2].map(|()| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+    let picked = picked.map(|socket| socket.local_addr().unwrap().port());
+    run(async |_| {
+        for (set, reason) in cases {
+            let mut failing = config(2, &dir);
+            let [public, internal] = picked.map(|port| format!("127.0.0.1:{port}"));
+            failing.server.public.bind_address = public;
+            failing.server.internal.bind_address = internal;
+            let valid = failing.clone();
+            set(&mut failing, taken.clone());
+            let ctx = CancellationToken::new();
+            let started = Server::bootstrap(ServerConfig::new(failing), ctx.clone()).await;
+            let error = started.unwrap_err().to_string();
+            assert!(error.contains(reason), "{reason}: {error}");
+            assert!(are_free(picked), "{reason}");
+            assert!(!ctx.is_cancelled(), "{reason}");
+
+            let started = Server::bootstrap(ServerConfig::new(valid), ctx).await;
+            let server = started.unwrap();
+            let served = [server.public_port(), server.internal_port()];
+            assert_eq!(served, picked);
+            server.close().await.unwrap();
+        }
+    });
+}
+
+/// Two servers never share a port, though the slots of each do, with
+/// `SO_REUSEPORT`: each would get a part of the clients of the other.
+#[test]
+fn test_server_start_fails_on_the_port_of_another_server() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-first");
+    let other = DataDir::new("slots-second");
+    run(async |_| {
+        let first = bootstrap(ServerConfig::new(config(2, &dir))).await.unwrap();
+        for port in [first.public_port(), first.internal_port()] {
+            let address = format!("127.0.0.1:{port}");
+            let mut public = config(2, &other);
+            public.server.public.bind_address.clone_from(&address);
+            let mut internal = config(2, &other);
+            internal.server.internal.bind_address = address;
+            for config in [public, internal] {
+                let error = bootstrap(ServerConfig::new(config)).await.unwrap_err();
+                assert!(matches!(error, DataServerError::Bind { .. }), "{error}");
+            }
+        }
+        first.close().await.unwrap();
+    });
+}
+
+/// Nor do the two ports of one server.
+#[test]
+fn test_server_start_fails_with_one_address_for_both_ports() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-one-port");
+    let picked = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = picked.local_addr().unwrap().to_string();
+    drop(picked);
+    run(async |_| {
+        let mut config = config(2, &dir);
+        config.server.public.bind_address.clone_from(&address);
+        config.server.internal.bind_address = address;
+        let error = bootstrap(ServerConfig::new(config))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("two servers listen on port"), "{error}");
+    });
+}
+
+/// It writes nothing, the `MANIFEST` included, and starts no slot.
+#[test]
+fn test_server_start_rejects_same_wal_and_data_dir() {
+    let dir = DataDir::new("slots-same-dir");
+    let mut config = config(1, &dir);
+    config.storage.wal.dir.clone_from(&dir.0);
+    run(async |_| {
+        let rpc = |_: Box<dyn Fn() -> String>| -> Rc<FakeReplicationRpc> {
+            unreachable!("the configuration is refused")
+        };
+        let started = bootstrap(ServerConfig::with_rpc(config, FileFs, rpc)).await;
+        let error = started.unwrap_err();
+        assert!(matches!(error, DataServerError::SameDir { .. }), "{error}");
+        assert!(error.to_string().contains("are the same directory"));
+        assert!(!dir.0.exists());
+    });
+}
+
+/// The database goes in `./data/db`, as Go's `New` puts it.
+#[test]
+fn test_server_start_fills_the_defaults() {
+    let dir = DataDir::for_child("slots-defaults");
+    if run_alone(module_path!(), "test_server_start_fills_the_defaults", &dir) {
+        return;
+    }
+    let mut config = Config::default();
+    config.server.cores = 1;
+    config.server.public.bind_address = "127.0.0.1:0".to_owned();
+    config.server.internal.bind_address = "127.0.0.1:0".to_owned();
+    config.observability.metric.bind_address = "127.0.0.1:0".to_owned();
+    run(async |_| {
+        let server = bootstrap(ServerConfig::new(config)).await.unwrap();
+        server.close().await.unwrap();
+    });
+    assert!(Path::new("data/db/MANIFEST").exists());
+}
+
+#[test]
+fn test_server_start_fails_without_its_manifest() {
+    let dir = DataDir::new("slots-file");
+    fs::create_dir_all(&dir.0).unwrap();
+    let file = dir.0.join("file");
+    fs::write(&file, b"").unwrap();
+    let mut config = config(1, &dir);
+    config.storage.database.dir = file.join("db");
+    run(async |_| {
+        let error = bootstrap(ServerConfig::new(config)).await.unwrap_err();
+        assert!(matches!(error, DataServerError::Ctl(_)), "{error}");
+    });
+}
+
+/// The start fails with an error wherever the process may open no more files, a
+/// slot's included, and starts once it may open enough. It runs in a process of
+/// its own, whose limit of files it lowers.
+#[test]
+fn test_server_start_fails_without_files_to_open() {
+    let dir = DataDir::for_child("slots-files");
+    if run_alone(
+        module_path!(),
+        "test_server_start_fails_without_files_to_open",
+        &dir,
+    ) {
+        return;
+    }
+    run(async |_| {
+        let limit = getrlimit(Resource::Nofile);
+        let current = Some(256);
+        setrlimit(Resource::Nofile, Rlimit { current, ..limit }).unwrap();
+        let mut held: Vec<_> = iter::from_fn(|| File::open("/dev/null").ok()).collect();
+        let mut failed_slots = 0;
+        let server = loop {
+            match bootstrap(ServerConfig::new(config(1, &dir))).await {
+                Ok(server) => break server,
+                Err(DataServerError::Slot(_)) => failed_slots += 1,
+                Err(_) => {}
+            }
+            held.pop().expect("the server starts with 256 files");
+        };
+        assert!(failed_slots > 0);
+        server.close().await.unwrap();
+    });
+}
+
+/// The start fails when a slot panics as it starts, once the slots that
+/// started have ended.
+#[test]
+fn test_server_start_fails_when_a_slot_panics() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-panic");
+    run(async |_| {
+        let config = config(2, &dir);
+        let started = bootstrap(ServerConfig::with_rpc(
+            config,
+            FileFs,
+            |_| -> Rc<FakeReplicationRpc> { panic!("the calls of a slot") },
+        ));
+        let error = started.await.unwrap_err().to_string();
+        // Either of them first
+        let error = error.replace("data-1", "data-0");
+        assert!(error.contains("slot data-0 panicked"), "{error}");
+    });
+}
+
+/// So does a task of a slot that panics while a slot still starts, which the start doesn't wait
+/// for: here neither slot is ever ready.
+#[test]
+fn test_server_start_fails_when_a_task_panics() {
+    run(async |_| {
+        let (data, ctl) = pending_slots(());
+        let (panicked, mut panics) = unbounded_channel();
+        let slot = "data-0".to_owned();
+        let runtime = Runtime::compio_reporting(move |message| {
+            let _ = panicked.send(DataServerError::Panicked { slot, message });
+        });
+        let error = {
+            let mut started = pin!(wait_started(&data, &ctl, &mut panics));
+            assert!(poll_now(started.as_mut()).is_pending());
+            runtime.spawn(async { panic!("a task") }).detach();
+            started.await.unwrap_err()
+        };
+        assert_eq!(error.to_string(), "data-0 panicked: a task");
+        data.shutdown_with_grace(Duration::ZERO);
+        data.await.unwrap();
+        ctl.shutdown_with_grace(Duration::ZERO);
+        ctl.await.unwrap();
+    });
+}
+
+/// The ports serve TLS with the configuration of each, and the public one checks the
+/// token of each call with the provider of its own.
+#[test]
+fn test_server_start_serves_tls_and_checks_the_tokens() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-security");
+    fs::create_dir_all(&dir.0).unwrap();
+    let write = |name: &str, contents: String| {
+        let path = dir.0.join(name);
+        fs::write(&path, contents).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let key = rcgen::KeyPair::generate().unwrap();
+    let params = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+    let tls = TlsOptions {
+        cert_file: write("cert.pem", params.self_signed(&key).unwrap().pem()),
+        key_file: write("key.pem", key.serialize_pem()),
+        ..TlsOptions::default()
+    };
+    let mut config = config(2, &dir);
+    config.server.public.tls = tls.clone();
+    config.server.internal.tls = tls;
+    let token = authenticate(&mut config, &dir);
+    run(async |_| {
+        let server = bootstrap(ServerConfig::new(config)).await.unwrap();
+        let client = TlsOptions {
+            enabled: Some(true),
+            insecure_skip_verify: true,
+            ..TlsOptions::default()
+        };
+        let tls = client.try_into_client_tls_conf().unwrap();
+        let (public, internal) = (server.public_port(), server.internal_port());
+        for (port, tls, token, code) in [
+            (public, &tls, Some(&token), Code::Ok),
+            (public, &tls, None, Code::Unauthenticated),
+            (internal, &tls, None, Code::Ok),
+            (public, &None, Some(&token), Code::Unavailable),
+            (internal, &None, None, Code::Unavailable),
+        ] {
+            let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), tls.clone()).unwrap();
+            let client = Client::new(endpoint.connect_lazy());
+            let mut metadata = HeaderMap::new();
+            if let Some(token) = token {
+                metadata.insert(METADATA_AUTHORIZATION_KEY, token.parse().unwrap());
+            }
+            let timeout = Some(Duration::from_secs(10));
+            let checked = client.invoke(HEALTH_CHECK, Bytes::new(), metadata, timeout);
+            match checked.await {
+                Ok(checked) => {
+                    assert_eq!(code, Code::Ok);
+                    assert_eq!(checked, health(ServingStatus::SERVING));
+                }
+                Err(status) => assert_eq!(status.code(), code, "{status}"),
+            }
+        }
+        server.close().await.unwrap();
+    });
+}

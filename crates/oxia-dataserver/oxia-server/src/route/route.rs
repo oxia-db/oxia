@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The services of the two ports, and how grpc-compio finds the slot of a call: from
+//! The routers of the two ports, and how grpc-compio finds the slot of a call: from
 //! the shard that the call names, which this slot runs, or else the one that the ctl
 //! slot says, which the slot remembers until the shard is deleted.
 //!
@@ -27,8 +27,9 @@ use std::rc::Rc;
 use buffa::DecodeError;
 use buffa::encoding::{Tag, WireType, check_wire_type, skip_field};
 use buffa::types::decode_int64;
+use grpc_compio::BoxError;
 use grpc_compio::routing::{Lookup, Placement, Route, RouteKey, RouteRequest, SlotId};
-use grpc_compio::server::{Routes, SlotContext};
+use grpc_compio::server::{Router, Routes, SlotContext};
 use http::HeaderMap;
 use oxia_metrics::grpc::register;
 use oxia_proto::services::compat::oxia_client_server as compat;
@@ -42,8 +43,41 @@ use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_rpc::headers::{METADATA_INSTANCE_ID, METADATA_SHARD_ID, read_header_int64};
 use oxia_shard::ShardDirector;
 
+use super::checks::{AuthorityCheck, InstanceCheck};
+use crate::port::Port;
 use crate::service::{ClientService, CoordinationService, HealthService, ReplicationService};
 use crate::slot::DataSlot;
+
+/// The server of the public port on a data slot.
+pub(crate) async fn public_router<D: ShardDirector + 'static>(
+    slot_ctx: SlotContext<DataSlot<D>>,
+    port: Port,
+    validate: bool,
+) -> Result<Router, BoxError> {
+    let assignments = Rc::clone(slot_ctx.local().assignments());
+    let server = port.build_server(slot_ctx.local().runtime()).await?;
+    let check = AuthorityCheck {
+        assignments,
+        validate,
+    };
+    Ok(server
+        .route_by(Placed(slot_ctx.clone()), route_call)
+        .layer(check)
+        .add_routes(public_routes(&slot_ctx)))
+}
+
+/// The server of the internal port on a data slot.
+pub(crate) async fn internal_router<D: ShardDirector + 'static>(
+    slot_ctx: SlotContext<DataSlot<D>>,
+    port: Port,
+) -> Result<Router, BoxError> {
+    let server = port.build_server(slot_ctx.local().runtime()).await?;
+    let routes = internal_routes(&slot_ctx);
+    Ok(server
+        .route_by(Placed(slot_ctx.clone()), route_call)
+        .layer(InstanceCheck { slot_ctx })
+        .add_routes(routes))
+}
 
 /// `OxiaClient`, under both of its names, and the health.
 pub(crate) fn public_routes<D: ShardDirector + 'static>(

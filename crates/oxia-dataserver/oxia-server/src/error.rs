@@ -18,10 +18,13 @@ use std::io;
 use std::path::PathBuf;
 
 use buffa::DecodeError;
+use grpc_compio::transport;
+use oxia_ctl::error::CtlError;
 use oxia_error::{Code, Status};
+use oxia_tls::TlsError;
 use oxia_yaml::CodecError;
 
-/// Why the data server doesn't start.
+/// Why the data server doesn't start, or fails once it does. A call fails with a [`Status`].
 #[derive(Debug, thiserror::Error)]
 pub enum DataServerError {
     /// The configuration file can't be read, or isn't the YAML of a configuration.
@@ -56,6 +59,9 @@ pub enum DataServerError {
         /// The size, in MiB.
         cache_size_mb: i64,
     },
+    /// The TLS of a port, or of the replication, can't be configured.
+    #[error(transparent)]
+    Tls(#[from] TlsError),
     /// A port can't be bound.
     #[error("failed to start the {name} server on {bind_address}: {source}")]
     Bind {
@@ -66,6 +72,24 @@ pub enum DataServerError {
         /// Why.
         source: io::Error,
     },
+    /// The `MANIFEST` can't be opened.
+    #[error(transparent)]
+    Ctl(#[from] CtlError),
+    /// A slot failed, such as one that can't configure the authentication of a port as it
+    /// starts.
+    #[error(transparent)]
+    Slot(#[from] transport::Error),
+    /// A task of a slot panicked: a shard may be half-updated.
+    #[error("{slot} panicked: {message}")]
+    Panicked {
+        /// The name of the slot.
+        slot: String,
+        /// The message of the panic.
+        message: String,
+    },
+    /// Slots stopped without a failure, though nothing told them to.
+    #[error("the data server has stopped")]
+    Stopped,
 }
 
 /// The status of a request message that doesn't decode, as grpc-go answers it.
