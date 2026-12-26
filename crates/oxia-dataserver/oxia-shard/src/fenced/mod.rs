@@ -17,7 +17,7 @@
 //!
 //! - it takes no entry, and tells the coordinator where its log ends, its [`FencedHead`];
 //! - it still applies the entries that it knows are committed;
-//! - it [drops](crate::replica::Replica::truncate) those that the leader of the term doesn't have,
+//! - it [drops](crate::files::Files::truncate) those that the leader of the term doesn't have,
 //!   when the leader asks.
 
 mod fenced;

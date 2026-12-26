@@ -21,6 +21,7 @@ use roble::Fs;
 use super::{Changed, ShardRole};
 use crate::error::ShardError;
 use crate::fenced::Fenced;
+use crate::files::Files;
 use crate::follower::Follower;
 use crate::leader::Leader;
 use crate::notmember::NotMember;
@@ -52,14 +53,14 @@ macro_rules! from_role {
 
 from_role!(NotMember, Fenced, Follower, Leader);
 
-/// The shard of `replica`, which has no role: fenced in the term that its database recorded, or no
+/// The shard of `files`, which has no role: fenced in the term that its database recorded, or no
 /// member of it without one.
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> From<Replica<F, R>> for ShardState<F, R> {
-    fn from(replica: Replica<F, R>) -> Self {
-        if replica.term().number == INVALID_TERM {
-            NotMember::new(replica).into()
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> From<Files<F, R>> for ShardState<F, R> {
+    fn from(files: Files<F, R>) -> Self {
+        if files.replica.term().number == INVALID_TERM {
+            NotMember::new(files).into()
         } else {
-            Fenced::new(replica).into()
+            Fenced::new(files).into()
         }
     }
 }
@@ -81,7 +82,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for ShardStat
         in_role!(self, role => role.replica())
     }
 
-    async fn stop(self) -> Replica<F, R> {
+    async fn stop(self) -> Files<F, R> {
         in_role!(self, role => role.stop().await)
     }
 

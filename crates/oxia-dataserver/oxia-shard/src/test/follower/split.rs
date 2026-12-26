@@ -375,6 +375,31 @@ fn test_follower_split_deferred_filter_notifications() {
     }
 }
 
+/// The range that a stream said outlives a truncation: a stream after it that doesn't say it brings
+/// the member no more. Not in the Go tests.
+#[test]
+fn test_follower_split_hash_range_outlives_a_truncation() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        env.append_entries(&fc, 1).end().await.unwrap();
+        let stream = env.append_entries_of(&fc, 1, split_test_range());
+        stream.end().await.unwrap();
+        // Two streams without an entry make no follower: the leader still truncates the log
+        assert_eq!(fc.role().await, Role::Fenced);
+        truncate(&fc, 1, INVALID_OFFSET).await.unwrap();
+
+        let stream = env.append_entries(&fc, 1);
+        let entry = add_request(1, 0, &[("a", "wal-a"), ("d", "wal-d")], 0);
+        stream.add_request(entry).await;
+        env.eventually(async || fc.applied_offset().await == 0)
+            .await;
+        assert_split_test_keys(&fc, &[("a", "wal-a")]).await;
+        stream.end().await.unwrap();
+        fc.close().await.unwrap();
+    });
+}
+
 /// The leader of the parent truncates a member of the child before it opens the stream, which
 /// says the range of the child: the member keeps no more from then on. Not in the Go tests.
 #[test]

@@ -654,14 +654,34 @@ fn test_follower_refuses_a_truncate_once_it_has_an_entry_of_the_leader() {
 }
 
 /// A stream alone makes no follower: the leader still truncates the log of a member whose
-/// stream ended before its first entry. Not in the Go tests.
+/// stream ended before its first entry. A truncation that the member refuses makes none either.
+/// Not in the Go tests.
 #[test]
 fn test_follower_truncate_after_a_stream_without_entries() {
     simulate(async |env| {
         env.write_log(1, 0..3).await;
+        env.write_db(1, 0..2).await;
         let fc = env.open().await;
         new_term(&fc, 2).await.unwrap();
         env.append_entries(&fc, 2).end().await.unwrap();
+        assert_eq!(fc.role().await, Role::Fenced);
+
+        let err = truncate(&fc, 3, 1).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ShardError::InvalidTerm {
+                    term: 3,
+                    current: 2
+                }
+            ),
+            "{err}"
+        );
+        let err = truncate(&fc, 2, 0).await.unwrap_err();
+        assert!(
+            matches!(err, ShardError::TruncateBelowCommitOffset { .. }),
+            "{err}"
+        );
         assert_eq!(fc.role().await, Role::Fenced);
 
         assert_eq!(truncate(&fc, 2, 1).await.unwrap(), 1);

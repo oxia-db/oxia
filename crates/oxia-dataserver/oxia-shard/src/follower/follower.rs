@@ -24,6 +24,7 @@ use super::snapshot;
 use super::upstream::Upstream;
 use crate::error::ShardError;
 use crate::fenced::{check_new_term, fence};
+use crate::files::Files;
 use crate::leader;
 use crate::replica::{Applying, Replica};
 use crate::rpc::{ReplicationRpc, Stream};
@@ -34,26 +35,28 @@ use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 /// leader committed.
 pub(crate) struct Follower<F: Fs, R> {
     replica: Replica<F, R>,
-    /// The last stream of the leader, which may have ended.
-    upstream: Option<Upstream>,
+    /// The streams of the leader, whose entries go to the log.
+    upstream: Upstream<F, R>,
     /// The range of the split child that the member observes the parent for, in this term.
     split: Option<SplitRange>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
-    /// The follower of `replica`, whose role ended: it has nothing of the leader yet, and keeps
+    /// The follower of `files`, whose role ended: it has nothing of the leader yet, and keeps
     /// only what is in the range of `split`, if any, of what it applies.
-    pub(crate) fn new(replica: Replica<F, R>, split: Option<SplitRange>) -> Self {
+    pub(crate) fn new(files: Files<F, R>, split: Option<SplitRange>) -> Self {
+        let Files { log, replica } = files;
+        let env = Rc::clone(replica.env());
         // Another member leads: the streams that the clients opened here end
-        replica.env().end_streams();
+        env.end_streams();
         // A stream alone makes no follower, as in Go, but its first entry does
         replica.publish(Role::Fenced);
-        let ctx = replica.env().ctx.child_token();
+        let ctx = env.ctx.child_token();
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
         let applying = Applying::new(&replica).filter(hash_range);
         Follower {
+            upstream: Upstream::new(env, replica.term().number, log),
             replica: replica.start(ctx, applying),
-            upstream: None,
             split,
         }
     }
@@ -63,23 +66,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
         self.replica.env().published.follow();
     }
 
-    /// Takes the entries of `stream`, once the one before has ended.
-    pub(crate) fn follow(&mut self, stream: Stream) -> Promise<Result<(), ShardError>> {
-        let replica = &self.replica;
-        let (upstream, ended) = Upstream::new(
-            replica.env().ctx.child_token(),
-            Rc::clone(replica.env()),
-            replica.term().number,
-            replica.log().clone(),
-            stream,
-        );
-        self.upstream = Some(upstream);
-        ended
+    /// Takes the entries of `stream`, once the one before has ended. The promise is kept once
+    /// `stream` ends.
+    pub(crate) async fn follow(
+        mut self,
+        stream: Stream,
+    ) -> (Self, Promise<Result<(), ShardError>>) {
+        let (upstream, ended) = self.upstream.follow(stream).await;
+        self.upstream = upstream;
+        (self, ended)
     }
 
     pub(super) fn is_streaming(&self) -> bool {
-        let upstream = self.upstream.as_ref();
-        upstream.is_some_and(|upstream| !upstream.has_ended())
+        self.upstream.is_streaming()
     }
 }
 
@@ -88,12 +87,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
         &self.replica
     }
 
-    async fn stop(mut self) -> Replica<F, R> {
-        if let Some(upstream) = self.upstream {
-            upstream.close().await;
-        }
+    async fn stop(mut self) -> Files<F, R> {
+        let log = self.upstream.close().await;
         self.replica.stop().await;
-        self.replica
+        let replica = self.replica;
+        Files { log, replica }
     }
 
     async fn new_term(
@@ -119,18 +117,25 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
     }
 
     async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
-        let truncated = if self.is_streaming() {
-            Err(ShardError::Replicating)
-        } else if self.role() == Role::Follower {
-            let role = Role::Follower;
-            Err(ShardError::InvalidStatus { role })
+        let role = self.role();
+        let refused = if self.is_streaming() {
+            Some(ShardError::Replicating)
+        } else if role == Role::Follower {
+            Some(ShardError::InvalidStatus { role })
         } else {
-            self.replica.truncate(term, head_offset).await
+            self.replica.check_term(term).err()
         };
-        if truncated.is_ok() {
-            self.join();
+        if let Some(error) = refused {
+            return (Some(self.into()), Err(error));
         }
-        (Some(self.into()), truncated)
+        let split = self.split.clone();
+        let mut files = self.stop().await;
+        let truncated = files.truncate(head_offset).await;
+        let follower = Follower::new(files, split);
+        if truncated.is_ok() {
+            follower.join();
+        }
+        (Some(follower.into()), truncated)
     }
 
     /// A stream of the leader of the term takes the place of the one before. One that
@@ -159,18 +164,17 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
                 "Replacing the replication stream of the leader"
             );
         }
-        if let Some(upstream) = self.upstream.take() {
-            upstream.close().await;
-        }
         if split.is_some() && split != self.split {
-            let role = self.role();
-            self = Follower::new(self.stop().await, split);
+            let files = self.stop().await;
+            // Once its stream has ended, whose first entry makes it a follower
+            let role = files.replica.env().published.role();
+            self = Follower::new(files, split);
             if role == Role::Follower {
                 self.join();
             }
         }
-        let ended = self.follow(stream);
-        (Some(self.into()), Ok(ended))
+        let (follower, ended) = self.follow(stream).await;
+        (Some(follower.into()), Ok(ended))
     }
 
     async fn install_snapshot(

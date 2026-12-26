@@ -30,8 +30,10 @@ use oxia_rt::Runtime;
 use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
-use super::super::replica::tests::{open_on, started};
+use super::super::replica::tests::started;
 use super::*;
+use crate::files::Files;
+use crate::files::tests::open_on;
 use crate::log::tests::{NAMESPACE, SEGMENT_SIZE, append_all, log_config_with, run};
 use crate::rpc::tests::FakeReplicationRpc;
 
@@ -39,8 +41,8 @@ use crate::rpc::tests::FakeReplicationRpc;
 /// 500 ms.
 const RETENTION: Duration = Duration::from_millis(10);
 
-/// The copy of the shard 0 that a member has in term 1, which records notifications.
-async fn open(runtime: &Runtime, dir: &Path) -> Replica<SimFs, FakeReplicationRpc> {
+/// The files of the shard 0 in term 1, which records notifications.
+async fn open(runtime: &Runtime, dir: &Path) -> Files<SimFs, FakeReplicationRpc> {
     let config = FactoryConfig {
         data_dir: "data".into(),
         cache_size_mb: 1,
@@ -49,10 +51,7 @@ async fn open(runtime: &Runtime, dir: &Path) -> Replica<SimFs, FakeReplicationRp
     };
     let databases = Rc::new(Factory::new(SimFs::new(), runtime.clone(), config));
     let log_config = log_config_with(dir, SEGMENT_SIZE);
-    let opened = open_on(databases, runtime.clone(), log_config, Rc::default(), 0);
-    let mut replica = opened.await;
-    replica.set_term(1, None).await.unwrap();
-    replica
+    open_on(databases, runtime.clone(), log_config, Rc::default(), 0).await
 }
 
 /// The entry at `offset` that puts a key at the time `timestamp`.
@@ -63,11 +62,11 @@ fn entry(offset: i64, timestamp: u64) -> LogEntry {
     }
 }
 
-/// Has `replica` apply `entries`, from the offset 0 on: they are committed.
-async fn commit(replica: &Replica<SimFs, FakeReplicationRpc>, entries: Vec<LogEntry>) {
+/// Has `log` hold `entries`, from the offset 0 on, which are committed.
+async fn commit(log: &ShardLog, entries: Vec<LogEntry>) {
     let last = entries.len() as i64 - 1;
-    append_all(replica.log().wal(), entries).await;
-    replica.log().offsets().set_commit(last);
+    append_all(log.wal(), entries).await;
+    log.offsets().set_commit(last);
 }
 
 /// Waits until `condition` holds.
@@ -87,7 +86,7 @@ async fn eventually(mut condition: impl FnMut() -> bool) {
 fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
     for cached in [false, true] {
         run("trims", async move |runtime, dir| {
-            let replica = open(&runtime, &dir).await;
+            let Files { log, replica } = open(&runtime, &dir).await;
             // From the first reader on, the database caches the batches
             let _reader = cached.then(|| replica.reader().notifications(INVALID_OFFSET));
             // The first fifty are of an hour ago, the others of an hour later
@@ -96,7 +95,7 @@ fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
                 let hour = 3_600_000;
                 entry(offset, if offset < 50 { now - hour } else { now + hour })
             });
-            commit(&replica, entries.collect()).await;
+            commit(&log, entries.collect()).await;
             let replica = started(replica);
             eventually(|| replica.reader().trimmed_notifications_offset() == 49).await;
 
@@ -104,7 +103,7 @@ fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
             let kept = kept.next().await.unwrap();
             let offsets: Vec<_> = kept.iter().map(|(offset, _)| offset).collect();
             assert_eq!(offsets, Vec::from_iter(50..100), "cached: {cached}");
-            replica.close().await.unwrap();
+            Files { log, replica }.close().await.unwrap();
         });
     }
 }
@@ -115,7 +114,8 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
     let logs = CapturedLogs::new(tracing::Level::WARN);
     let failed = "Failed to trim notifications";
     run("failed-trims", async |runtime, dir| {
-        let replica = started(open(&runtime, &dir).await);
+        let Files { log, replica } = open(&runtime, &dir).await;
+        let replica = started(replica);
         put_raw(replica.reader(), &batch_key(0), &[0xff]).await;
         put_raw(replica.reader(), &batch_key(1), &batch(1)).await;
         eventually(|| logs.lines(failed).len() >= 2).await;
@@ -125,7 +125,7 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
         // The next one trims the batch, once it decodes
         put_raw(replica.reader(), &batch_key(0), &batch(0)).await;
         eventually(|| replica.reader().trimmed_notifications_offset() == 1).await;
-        replica.close().await.unwrap();
+        Files { log, replica }.close().await.unwrap();
     });
     let error = DbError::CorruptedRecord {
         key: batch_key(0),
@@ -146,14 +146,14 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
 fn test_notifications_trimmer_goes_ahead_of_the_entries() {
     let logs = CapturedLogs::new(tracing::Level::DEBUG);
     run("due", async |runtime, dir| {
-        let replica = open(&runtime, &dir).await;
+        let Files { log, replica } = open(&runtime, &dir).await;
         put_raw(replica.reader(), &batch_key(0), &[0xff]).await;
-        commit(&replica, (0..100).map(|offset| entry(offset, 0)).collect()).await;
+        commit(&log, (0..100).map(|offset| entry(offset, 0)).collect()).await;
         oxia_rt::sleep(Duration::from_millis(500)).await;
 
         let replica = started(replica);
         eventually(|| replica.reader().applied_offset() == 99).await;
-        replica.close().await.unwrap();
+        Files { log, replica }.close().await.unwrap();
     });
     let lines = logs.lines(" oxia_shard::replica::applying: ");
     assert!(
@@ -172,12 +172,12 @@ fn test_notifications_trimmer_goes_on_while_an_entry_fails() {
             value: vec![0xff],
             ..entry(1, 0)
         };
-        let replica = open(&runtime, &dir).await;
-        commit(&replica, vec![entry(0, 0), damaged, entry(2, 0)]).await;
+        let Files { log, replica } = open(&runtime, &dir).await;
+        commit(&log, vec![entry(0, 0), damaged, entry(2, 0)]).await;
         let replica = started(replica);
         eventually(|| replica.reader().trimmed_notifications_offset() == 0).await;
         assert_eq!(replica.reader().applied_offset(), 0);
-        replica.close().await.unwrap();
+        Files { log, replica }.close().await.unwrap();
     });
 }
 
@@ -192,9 +192,9 @@ fn test_notifications_trimmer_close_waits_for_the_pass() {
         put_raw(db.reader(), &batch_key(0), &batch(0)).await;
         let reader = db.reader().clone();
 
-        let replica = open(&runtime, &dir).await;
+        let files = open(&runtime, &dir).await;
         let ctx = CancellationToken::new();
-        let mut task = pin!(Applying::new(&replica).run(db, ctx.clone()));
+        let mut task = pin!(Applying::new(&files.replica).run(db, ctx.clone()));
         // The one of the trim writes its batch, and waits before it syncs it
         let ops = stores.fs.ops();
         stores.fs.pause_at(2);
@@ -210,7 +210,7 @@ fn test_notifications_trimmer_close_waits_for_the_pass() {
         assert_eq!(reader.trimmed_notifications_offset(), 0);
         drop(reader);
         db.close().await.unwrap();
-        replica.close().await.unwrap();
+        files.close().await.unwrap();
     });
 }
 
@@ -222,10 +222,10 @@ fn an_entry_allocates_nothing_in_the_task() {
         let allocated = async |in_task: bool| {
             let stores = Stores::new(runtime.clone(), false);
             let mut db = stores.open(Encoder::Natural).await;
-            let replica = open(&runtime, &dir.join(in_task.to_string())).await;
+            let files = open(&runtime, &dir.join(in_task.to_string())).await;
             let entries = (0..20).map(|offset| entry(offset, 0));
-            append_all(replica.log().wal(), entries).await;
-            let (offsets, mut applying) = (replica.log().offsets(), Applying::new(&replica));
+            append_all(files.log.wal(), entries).await;
+            let (offsets, mut applying) = (files.log.offsets(), Applying::new(&files.replica));
             // The first ones grow the buffers
             offsets.set_commit(9);
             let allocated = if in_task {
@@ -251,7 +251,7 @@ fn an_entry_allocates_nothing_in_the_task() {
             };
             assert_eq!(offsets.applied_offset(), 19);
             db.close().await.unwrap();
-            replica.close().await.unwrap();
+            files.close().await.unwrap();
             allocated
         };
         assert_eq!(allocated(true).await, allocated(false).await);

@@ -25,6 +25,7 @@ use roble::Fs;
 use super::session::Sessions;
 use crate::error::ShardError;
 use crate::fenced::{Fenced, check_new_term, fence};
+use crate::files::Files;
 use crate::leader::quorum::Quorum;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
@@ -129,10 +130,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         head_offset
     }
 
-    /// Ends the parts of the leader, and gives back the replica. The clients that come from now on
+    /// Ends the parts of the leader, and gives back the files. The clients that come from now on
     /// hear that the shard doesn't lead. The proposals not applied yet fail, and are left to the
     /// next leader.
-    pub(super) async fn close(self) -> Replica<F, R> {
+    pub(super) async fn close(self) -> Files<F, R> {
         let Leader {
             mut replica,
             quorum,
@@ -141,12 +142,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         } = self;
         replica.publish(Role::Fenced);
         tasks.ctx().cancel();
-        quorum.close().await;
+        let log = quorum.close().await;
         replica.stop().await;
         // The proposals of the others are answered: they end
         sessions.close().await;
         tasks.close().await;
-        replica
+        Files { log, replica }
     }
 
     /// Stops leading, for another leader of the same term, as Go's.
@@ -167,10 +168,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
         &self.replica
     }
 
-    async fn stop(self) -> Replica<F, R> {
-        let replica = self.close().await;
-        replica.log().offsets().forget_heard();
-        replica
+    async fn stop(self) -> Files<F, R> {
+        let files = self.close().await;
+        files.log.offsets().forget_heard();
+        files
     }
 
     fn leader(&self) -> Result<&Leader<F, R>, ShardError> {

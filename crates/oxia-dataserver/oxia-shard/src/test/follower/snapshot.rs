@@ -587,7 +587,7 @@ fn test_follower_controller_install_snapshot_survives_a_crash() {
         run_on(fs.clone(), base_dir, async |env| {
             env.write_log(1, 0..2).await;
             env.write_db(1, 0..2).await;
-            let (state, ctx) = (env.open_replica().await.into(), CancellationToken::new());
+            let (state, ctx) = (env.open_files().await.into(), CancellationToken::new());
             let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
             let stream = Stream { requests, replies };
             let install = ShardState::install_snapshot(state, INVALID_TERM, None, stream, &ctx);

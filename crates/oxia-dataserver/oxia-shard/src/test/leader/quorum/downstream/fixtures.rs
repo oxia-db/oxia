@@ -12,10 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::files::Files;
+use crate::files::tests::open_files;
 use crate::leader::quorum::downstream::{Downstream, Target, split_metadata};
 use crate::leader::quorum::votes::{Votes, tests::votes};
 use crate::log::tests::{TempDir, append_all, databases, log_config_with};
-use crate::replica::{Replica, open_replica};
+use crate::replica::Replica;
 use fanwal::Log;
 use oxia_async::CancellationToken;
 use oxia_metrics::{KeyValue, Unit, new_sync_gauge};
@@ -47,8 +49,9 @@ pub(super) const SHARD: i64 = 2;
 
 pub(super) struct Env {
     pub(super) fs: SimFs,
-    /// The copy of a leader of term 1, whose log and commit offset the test moves by hand.
+    /// The copy of a leader of term 1.
     pub(super) replica: Rc<Replica<SimFs, FakeReplicationRpc>>,
+    /// Its log, whose entries and commit offset the test moves by hand.
     pub(super) wal: Log,
     pub(super) provider: Rc<FakeReplicationRpc>,
     pub(super) appended: usize,
@@ -266,16 +269,17 @@ async fn with_env(runtime: Runtime, writes: &[WriteRequest], test: &impl AsyncFn
     provider.manual_acks.set(true);
     *provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
     let rpc = Rc::clone(&provider);
-    let replica = open_replica(runtime, fs.clone(), log_config, rpc, SHARD).await;
+    let opened = open_files(runtime, fs.clone(), log_config, rpc, SHARD).await;
+    let Files { log, replica } = opened;
     let replica = Rc::new(replica);
     test(Env {
         fs,
-        wal: replica.log().wal().clone(),
+        wal: log.wal().clone(),
         replica: Rc::clone(&replica),
         provider,
         appended: 0,
     })
     .await;
     let replica = Rc::into_inner(replica).expect("the test has ended");
-    replica.close().await.unwrap();
+    Files { log, replica }.close().await.unwrap();
 }

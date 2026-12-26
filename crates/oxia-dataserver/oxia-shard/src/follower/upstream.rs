@@ -33,51 +33,81 @@ use crate::shard::ShardEnv;
 /// Follower ← leader: appends the entries that the leader sends at the offsets that
 /// it gave them, acknowledges those that are durable, and moves the commit offset.
 ///
-/// It is the only writer of the log of a follower. Closed, it ends the stream, and
-/// waits for the entries in flight: the log then ends where the member says it does.
-#[derive(Debug)]
-pub(super) struct Upstream {
-    tasks: Tasks,
+/// It has the log of the follower, which it alone writes, from one stream of the leader to the
+/// next: each has a task of its own, which has the log until the stream has ended.
+pub(super) struct Upstream<F: Fs, R> {
+    env: Rc<ShardEnv<F, R>>,
+    /// The term of the shard, which is that of the leader.
+    term: i64,
+    owner: Owner,
 }
 
-impl Upstream {
-    /// Serves `stream`, of the leader of `term` of the shard of `env`, into `log`: the shard follows
-    /// it from its first entry on. The promise is kept once it ends, with how it does, for the
-    /// leader.
-    pub(super) fn new<F: Fs + 'static, R: 'static>(
-        ctx: CancellationToken,
-        env: Rc<ShardEnv<F, R>>,
-        term: i64,
-        log: ShardLog,
-        stream: Stream,
-    ) -> (Upstream, Promise<Result<(), ShardError>>) {
-        let tasks = Tasks::new(env.config.runtime.clone(), ctx);
+/// Who has the log of a follower.
+enum Owner {
+    /// The upstream: the leader opened no stream yet.
+    Upstream(ShardLog),
+    /// The task of the last stream of the leader, which may have ended.
+    Stream {
+        tasks: Tasks,
+        /// The log, which the task gives back as it ends.
+        log: Promise<ShardLog>,
+    },
+}
+
+impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
+    /// Has the entries of the leader of `term` of the shard of `env` go to `log`, once a stream
+    /// brings some.
+    pub(super) fn new(env: Rc<ShardEnv<F, R>>, term: i64, log: ShardLog) -> Self {
+        Upstream {
+            env,
+            term,
+            owner: Owner::Upstream(log),
+        }
+    }
+
+    /// Serves `stream`, of the leader, once the one before, if any, has ended: the shard follows
+    /// the leader from its first entry on. The promise is kept once it ends, with how it does, for
+    /// the leader.
+    pub(super) async fn follow(self, stream: Stream) -> (Self, Promise<Result<(), ShardError>>) {
+        let (env, term) = (Rc::clone(&self.env), self.term);
+        let log = self.close().await;
+        let tasks = Tasks::new(env.config.runtime.clone(), env.ctx.child_token());
         let mut receiving = Receiving {
             ctx: tasks.ctx().clone(),
-            env,
+            env: Rc::clone(&env),
             term,
             log,
             in_flight: VecDeque::new(),
             cumulative_acks: false,
             encoded: Vec::new(),
         };
+        let (give_back, log) = promise();
         let (resolver, ended) = promise();
         tasks.spawn(async move {
             let result = receiving.serve(stream).await;
             receiving.settle().await;
+            give_back.resolve(receiving.log);
             resolver.resolve(result);
         });
-        (Upstream { tasks }, ended)
+        let owner = Owner::Stream { tasks, log };
+        (Upstream { env, term, owner }, ended)
     }
 
-    /// Whether the stream ended.
-    pub(super) fn has_ended(&self) -> bool {
-        self.tasks.is_empty()
+    /// Whether a stream of the leader is open.
+    pub(super) fn is_streaming(&self) -> bool {
+        matches!(&self.owner, Owner::Stream { tasks, .. } if !tasks.is_empty())
     }
 
-    /// Ends the stream, and waits for the entries in flight.
-    pub(super) async fn close(self) {
-        self.tasks.close().await;
+    /// Ends the stream, if one is open, and waits for the entries in flight. Returns the log, which
+    /// then ends where the member says it does.
+    pub(super) async fn close(self) -> ShardLog {
+        match self.owner {
+            Owner::Upstream(log) => log,
+            Owner::Stream { tasks, log } => {
+                tasks.close().await;
+                log.await.expect("the task gives the log back as it ends")
+            }
+        }
     }
 }
 

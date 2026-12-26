@@ -57,7 +57,7 @@ fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         let env = env.with_checksum_interval(Duration::from_millis(10));
         *env.rpc.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
         env.rpc.block_snapshot.set(true);
-        let (state, ctx) = (env.open_replica().await.into(), CancellationToken::new());
+        let (state, ctx) = (env.open_files().await.into(), CancellationToken::new());
         let (state, fenced) = ShardState::new_term(state, 1, None).await;
         fenced.unwrap();
         let invalid = (INVALID_TERM, INVALID_OFFSET);
@@ -89,13 +89,13 @@ fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         let db = format!("{:?}", state.replica().reader());
         assert_eq!(db, "DbReader { handles: 6, .. }");
 
-        let replica = state.stop().await;
+        let files = state.stop().await;
         assert_eq!(
-            format!("{:?}", replica.reader()),
+            format!("{:?}", files.replica.reader()),
             "DbReader { handles: 1, .. }"
         );
         assert_eq!(env.rpc.open.get(), 0);
-        let closed = oxia_rt::timeout(Duration::from_secs(10), replica.close()).await;
+        let closed = oxia_rt::timeout(Duration::from_secs(10), files.close()).await;
         closed.expect("the quorum holds the database").unwrap();
         let err = quorum.write(Proposal::NoOp).await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");

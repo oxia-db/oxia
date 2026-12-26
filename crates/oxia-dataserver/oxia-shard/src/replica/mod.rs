@@ -15,24 +15,20 @@
 //! This member's copy of a shard, the [`Replica`], which goes from one role of the shard to the
 //! next:
 //!
-//! - it has the log and the database, which stay open meanwhile, and the term that the database
-//!   recorded;
+//! - it has the database, which stays open meanwhile, and the term that the database recorded;
 //! - its task applies the committed entries of the log to the database, one at a time and in their
 //!   order, as [`Applying`] does, and trims the old notifications between two of them. Each role
 //!   with a term starts one, and stops it as it ends. On a leader, it answers each proposal with
 //!   what its entry did;
 //! - one owner at a time has the database, and alone changes it: the task while it runs, and the
 //!   replica between two roles, which record a term there, or filter the snapshot of a split.
-//!   Everyone else [reads](Replica::reader) it;
-//! - whoever writes to the [log](crate::log) gets a handle on it: the quorum of a leader, or the
-//!   upstream of a follower.
+//!   Everyone else [reads](Replica::reader) it.
+//!
+//! It only reads the [log](crate::log). Who writes to that one, the quorum of a leader or the upstream
+//! of a follower, has nothing of the database.
 
 mod applying;
 mod replica;
 
 pub(crate) use self::applying::{Answer, Answers, Applying};
 pub(crate) use self::replica::Replica;
-
-// The replicas that the tests of a shard's parts run on
-#[cfg(test)]
-pub(crate) use self::replica::tests::{open_in, open_replica};

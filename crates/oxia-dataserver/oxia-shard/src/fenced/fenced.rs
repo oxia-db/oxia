@@ -23,6 +23,7 @@ use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
 use crate::error::ShardError;
+use crate::files::Files;
 use crate::follower::{Follower, snapshot};
 use crate::leader;
 use crate::replica::{Applying, Replica};
@@ -47,25 +48,27 @@ pub struct FencedHead {
 /// entry, and tells the coordinator where its log ends. It still applies the entries that
 /// it knows are committed.
 pub(crate) struct Fenced<F: Fs, R> {
-    replica: Replica<F, R>,
+    files: Files<F, R>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Fenced<F, R> {
-    /// The shard of `replica`, whose role ended, or that just opened.
-    pub(crate) fn new(replica: Replica<F, R>) -> Self {
+    /// The shard of `files`, whose role ended, or that just opened.
+    pub(crate) fn new(files: Files<F, R>) -> Self {
+        let Files { log, replica } = files;
         replica.publish(Role::Fenced);
         let ctx = replica.env().ctx.child_token();
         let applying = Applying::new(&replica);
+        let replica = replica.start(ctx, applying);
         Fenced {
-            replica: replica.start(ctx, applying),
+            files: Files { log, replica },
         }
     }
 
     /// Where the log ends, for the election, and what is known to be committed: the leader
     /// of the term doesn't truncate the shard below it.
     async fn head(&self) -> Result<FencedHead, ShardError> {
-        let (env, log) = (self.replica.env(), self.replica.log());
-        let offsets = log.offsets();
+        let Files { log, replica } = &self.files;
+        let (env, offsets) = (replica.env(), log.offsets());
         let mut head_entry_id = log.last_entry_id().await?;
         if head_entry_id.offset == INVALID_OFFSET {
             // A log without an entry, as after a snapshot, ends where the database does, at an
@@ -76,13 +79,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Fenced<F, R> {
         tracing::info!(
             namespace = env.namespace,
             shard = env.shard,
-            term = self.replica.term().number,
+            term = replica.term().number,
             head_term = head_entry_id.term,
             head_offset = head_entry_id.offset,
             commit_offset,
             "Shard successfully initialized in new term"
         );
-        let features = self.replica.reader().features();
+        let features = replica.reader().features();
         Ok(FencedHead {
             head_entry_id,
             features_enabled: features.iter().map(EnumValue::from).collect(),
@@ -93,12 +96,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Fenced<F, R> {
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F, R> {
     fn replica(&self) -> &Replica<F, R> {
-        &self.replica
+        &self.files.replica
     }
 
-    async fn stop(mut self) -> Replica<F, R> {
-        self.replica.stop().await;
-        self.replica
+    async fn stop(mut self) -> Files<F, R> {
+        self.files.replica.stop().await;
+        self.files
     }
 
     async fn new_term(
@@ -106,7 +109,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
         term: i64,
         config: Option<&NewTermConfig>,
     ) -> Changed<F, R, FencedHead> {
-        if let Err(error) = check_new_term(&self.replica, term, config) {
+        if let Err(error) = check_new_term(&self.files.replica, term, config) {
             return (Some(self.into()), Err(error));
         }
         fence(self.stop().await, term, config).await
@@ -117,14 +120,17 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
         leadership: &Leadership,
         ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
-        if let Err(error) = self.replica.check_term(leadership.term) {
+        if let Err(error) = self.files.replica.check_term(leadership.term) {
             return (Some(self.into()), Err(error));
         }
         leader::become_leader(self.stop().await, leadership, ctx).await
     }
 
-    async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
-        match self.replica.truncate(term, head_offset).await {
+    async fn truncate(mut self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
+        if let Err(error) = self.files.replica.check_term(term) {
+            return (Some(self.into()), Err(error));
+        }
+        match self.files.truncate(head_offset).await {
             Ok(head_offset) => {
                 let follower = Follower::new(self.stop().await, None);
                 follower.join();
@@ -141,12 +147,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
         stream: Stream,
     ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
         if term != INVALID_TERM
-            && let Err(error) = self.replica.check_term(term)
+            && let Err(error) = self.files.replica.check_term(term)
         {
             return (Some(self.into()), Err(error));
         }
-        let mut follower = Follower::new(self.stop().await, split);
-        let ended = follower.follow(stream);
+        let follower = Follower::new(self.stop().await, split);
+        let (follower, ended) = follower.follow(stream).await;
         (Some(follower.into()), Ok(ended))
     }
 
@@ -161,39 +167,36 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
     }
 }
 
-/// Fences the shard of `replica`, whose role ended, in `term`, with `config`, once they are
+/// Fences the shard of `files`, whose role ended, in `term`, with `config`, once they are
 /// [checked](check_new_term).
 ///
 /// The database takes the key sorting of the term: one that a stream of the leader
 /// opened, before the first term, sorts its keys hierarchically. If it can't, it stays
 /// as it was, for the next new term to convert.
 pub(crate) async fn fence<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    mut replica: Replica<F, R>,
+    mut files: Files<F, R>,
     term: i64,
     config: Option<&NewTermConfig>,
 ) -> Changed<F, R, FencedHead> {
-    let current = replica.reader().key_sorting();
+    let current = files.replica.reader().key_sorting();
     let key_sorting = config.and_then(|config| config.key_sorting);
     if let Some(key_sorting) = key_sorting.filter(|wanted| *wanted != current) {
-        // The files open again, and the member still knows what the leader told it
-        let env = Rc::clone(replica.env());
-        let heard = replica.log().offsets().heard_offset();
-        replica = match replica.convert(key_sorting).await {
+        let env = Rc::clone(files.replica.env());
+        let heard = files.log.offsets().heard_offset();
+        files = match files.convert(key_sorting).await {
             Ok(converted) => converted,
             Err(error) => {
                 let error = error.unavailable("database conversion failed");
-                let recovered = Replica::recover(env).await;
-                let recovered = recovered.inspect(|replica| replica.log().offsets().hear(heard));
+                let recovered = Files::recover(env, heard).await;
                 return (recovered.map(ShardState::from), Err(error));
             }
         };
-        replica.log().offsets().hear(heard);
     }
-    if let Err(error) = replica.set_term(term, config).await {
+    if let Err(error) = files.replica.set_term(term, config).await {
         let error = error.unavailable("persistent term failed");
-        return (Some(replica.into()), Err(error));
+        return (Some(files.into()), Err(error));
     }
-    let fenced = Fenced::new(replica);
+    let fenced = Fenced::new(files);
     let head = fenced.head().await;
     let head = head.map_err(|error| error.unavailable("get head entry failed"));
     (Some(fenced.into()), head)

@@ -27,15 +27,15 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::Role;
+use crate::files::tests::open_in;
 use crate::log::tests::{TempDir, append_all, entry_at};
-use crate::replica::open_in;
 use crate::rpc::tests::FakeReplicationRpc;
 
 #[test]
 fn test_upstream_duplicate_ack_only_synced() {
     simulate(async |env| {
         env.append_and_sync(0..3).await;
-        let upstream = env.upstream();
+        let upstream = env.upstream().await;
 
         env.add_request(cumulative(1)).await;
         assert_eq!(env.get_response().await, 2);
@@ -58,7 +58,7 @@ fn test_upstream_close_ends_the_acks_that_wait_for_room() {
     simulate(async |env| {
         let count = 100;
         env.append_and_sync(0..count).await;
-        let upstream = env.upstream();
+        let upstream = env.upstream().await;
         let sending = {
             let caller = Rc::clone(&env.caller);
             env.runtime.spawn(async move {
@@ -80,7 +80,7 @@ fn test_upstream_close_ends_the_acks_that_wait_for_room() {
 #[test]
 fn test_upstream_reject_gap_on_empty_wal() {
     simulate(async |env| {
-        let mut upstream = env.upstream();
+        let mut upstream = env.upstream().await;
         env.add_request(cumulative(5)).await;
         let err = upstream.ended().await.unwrap_err();
         assert!(
@@ -105,7 +105,7 @@ fn test_upstream_reject_gap_on_empty_wal() {
 fn test_upstream_commit_offset_advertisement() {
     simulate(async |env| {
         env.append_and_sync(0..2).await;
-        let upstream = env.upstream();
+        let upstream = env.upstream().await;
         for (advertised, committed) in [(0, 0), (5, 1)] {
             env.add_request(advertisement(advertised)).await;
             env.eventually(|| env.log.offsets().heard_offset() == advertised)
@@ -125,7 +125,7 @@ fn test_upstream_commit_offset_advertisement() {
 fn test_upstream_chains_the_first_entry_after_the_crc_of_the_leader() {
     simulate(async |env| {
         env.log.reset(10, 0).await.unwrap();
-        let upstream = env.upstream();
+        let upstream = env.upstream().await;
         for offset in 10..50 {
             let request = Append {
                 previous_entry_crc: Some(1234),
@@ -146,10 +146,10 @@ fn test_upstream_chains_the_first_entry_after_the_crc_of_the_leader() {
 #[test]
 fn test_upstream_ends_once_the_leader_has_sent_every_entry() {
     simulate(async |env| {
-        let mut upstream = env.upstream();
+        let mut upstream = env.upstream().await;
         env.caller.finish().await;
         upstream.ended().await.unwrap();
-        assert!(upstream.upstream.has_ended());
+        assert!(!upstream.upstream.is_streaming());
         upstream.close().await;
     });
 }
@@ -159,7 +159,7 @@ fn test_upstream_fails_when_an_ack_fails() {
     for offset in [3, 1] {
         simulate(async move |mut env| {
             env.append_and_sync(0..3).await;
-            let mut upstream = env.upstream();
+            let mut upstream = env.upstream().await;
             env.add_request(append(offset)).await;
             env.drop_caller();
             let err = upstream.ended().await.unwrap_err();
@@ -174,7 +174,7 @@ fn test_upstream_fails_when_an_ack_fails() {
 fn test_upstream_fails_when_an_append_fails() {
     simulate(async |env| {
         env.append_and_sync(0..1).await;
-        let mut upstream = env.upstream();
+        let mut upstream = env.upstream().await;
         env.log.wal().clone().close().await.unwrap();
         // Two appends in flight: the second goes with the first that fails
         for offset in 1..3 {
@@ -194,7 +194,7 @@ fn test_upstream_fails_when_an_append_fails() {
 #[test]
 fn test_upstream_close_waits_for_the_entries_in_flight() {
     simulate(async |env| {
-        let upstream = env.upstream();
+        let upstream = env.upstream().await;
         for offset in 0..5 {
             env.add_request(append(offset)).await;
         }
@@ -212,7 +212,7 @@ fn test_upstream_close_waits_for_the_entries_in_flight() {
 fn test_upstream_logs_requests_at_debug_level() {
     simulate(async move |env| {
         let logs = CapturedLogs::new(tracing::Level::DEBUG);
-        let upstream = env.upstream();
+        let upstream = env.upstream().await;
         for _ in 0..2 {
             env.add_request(append(0)).await;
             assert_eq!(env.get_response().await, 0);
@@ -235,7 +235,7 @@ fn test_upstream_logs_requests_at_debug_level() {
 #[test]
 fn test_upstream_rejects_another_term_and_undecodable_messages() {
     simulate(async |env| {
-        let mut upstream = env.upstream();
+        let mut upstream = env.upstream().await;
         env.add_request(Append {
             term: 2,
             ..Append::default()
@@ -255,7 +255,7 @@ fn test_upstream_rejects_another_term_and_undecodable_messages() {
         upstream.close().await;
     });
     simulate(async |env| {
-        let mut upstream = env.upstream();
+        let mut upstream = env.upstream().await;
         env.caller.send(&[0xff][..]).await;
         let err = upstream.ended().await.unwrap_err();
         assert!(matches!(err, ShardError::InvalidMessage(_)), "{err}");
@@ -290,7 +290,7 @@ struct Env {
 
 /// The stream of the call, served.
 struct Serving {
-    upstream: Upstream,
+    upstream: Upstream<SimFs, FakeReplicationRpc>,
     ended: Promise<Result<(), ShardError>>,
 }
 
@@ -305,14 +305,10 @@ impl Serving {
 }
 
 impl Env {
-    fn upstream(&self) -> Serving {
-        let (upstream, ended) = Upstream::new(
-            CancellationToken::new(),
-            Rc::clone(&self.shard),
-            1,
-            self.log.clone(),
-            self.end.borrow_mut().take().unwrap(),
-        );
+    async fn upstream(&self) -> Serving {
+        let upstream = Upstream::new(Rc::clone(&self.shard), 1, self.log.clone());
+        let stream = self.end.borrow_mut().take().unwrap();
+        let (upstream, ended) = upstream.follow(stream).await;
         Serving { upstream, ended }
     }
 
@@ -394,19 +390,19 @@ fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
         let test = test.clone();
         async move {
             let wal_dir = TempDir::new("upstream");
-            let replica = open_in(runtime.clone(), &wal_dir.0, 0).await;
-            replica.publish(Role::Fenced);
+            let files = open_in(runtime.clone(), &wal_dir.0, 0).await;
+            files.replica.publish(Role::Fenced);
             let (caller, requests, replies) = LocalClient::open(AHEAD);
             test(Env {
                 runtime,
-                shard: Rc::clone(replica.env()),
-                log: replica.log().clone(),
+                shard: Rc::clone(files.replica.env()),
+                log: files.log.clone(),
                 caller: Rc::new(caller),
                 end: RefCell::new(Some(Stream { requests, replies })),
             })
             .await;
             // A test may have closed the log
-            let _ = replica.close().await;
+            let _ = files.close().await;
         }
     });
 }

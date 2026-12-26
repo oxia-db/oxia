@@ -19,6 +19,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::fenced::{check_new_term, fence};
+use crate::files::Files;
 use crate::follower::snapshot;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
@@ -28,23 +29,23 @@ use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 /// A shard that has no term yet: a leader called this member before the coordinator did,
 /// or the member lost its files. It takes a new term, or the snapshot of a leader.
 pub(crate) struct NotMember<F: Fs, R> {
-    replica: Replica<F, R>,
+    files: Files<F, R>,
 }
 
 impl<F: Fs, R> NotMember<F, R> {
-    pub(crate) fn new(replica: Replica<F, R>) -> Self {
-        replica.publish(Role::NotMember);
-        NotMember { replica }
+    pub(crate) fn new(files: Files<F, R>) -> Self {
+        files.replica.publish(Role::NotMember);
+        NotMember { files }
     }
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember<F, R> {
     fn replica(&self) -> &Replica<F, R> {
-        &self.replica
+        &self.files.replica
     }
 
-    async fn stop(self) -> Replica<F, R> {
-        self.replica
+    async fn stop(self) -> Files<F, R> {
+        self.files
     }
 
     async fn new_term(
@@ -52,10 +53,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
         term: i64,
         config: Option<&NewTermConfig>,
     ) -> Changed<F, R, FencedHead> {
-        if let Err(error) = check_new_term(&self.replica, term, config) {
+        if let Err(error) = check_new_term(&self.files.replica, term, config) {
             return (Some(self.into()), Err(error));
         }
-        fence(self.replica, term, config).await
+        fence(self.files, term, config).await
     }
 
     async fn become_leader(self, _: &Leadership, _: &CancellationToken) -> Changed<F, R, ()> {

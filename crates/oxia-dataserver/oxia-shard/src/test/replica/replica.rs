@@ -12,86 +12,33 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of this member's copy of a shard, and the replicas that the tests of a shard's parts
-//! run on.
+//! The tests of this member's copy of a shard.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
-use oxia_db::Factory;
 use oxia_db::tests::{put, puts, write_entry};
 use oxia_rt::Runtime;
-use roble::sim::SimFs;
 
 use super::*;
-use crate::log::tests::{
-    NAMESPACE, SEGMENT_SIZE, append_all, databases, log_buffer, log_config_with, run,
-};
-use crate::rpc::tests::FakeReplicationRpc;
-use crate::{DirectorConfig, LogConfig};
+use crate::files::Files;
+use crate::files::tests::open_in;
+use crate::log::tests::{append_all, run};
 
-/// The copy of `shard` that a member has in term 1, which no role applies yet: a log in
-/// `log_config`, and a new database on `fs`. The member calls the others through `rpc`.
-pub(crate) async fn open_replica(
-    runtime: Runtime,
-    fs: SimFs,
-    log_config: LogConfig,
-    rpc: Rc<FakeReplicationRpc>,
-    shard: i64,
-) -> Replica<SimFs, FakeReplicationRpc> {
-    let databases = databases(fs, runtime.clone(), "data");
-    open_on(databases, runtime, log_config, rpc, shard).await
-}
-
-/// As [`open_replica`], with a database of `databases`.
-pub(crate) async fn open_on(
-    databases: Rc<Factory<SimFs>>,
-    runtime: Runtime,
-    log_config: LogConfig,
-    rpc: Rc<FakeReplicationRpc>,
-    shard: i64,
-) -> Replica<SimFs, FakeReplicationRpc> {
-    let config = DirectorConfig {
-        databases,
-        runtime,
-        log_config,
-        log_buffer: log_buffer(),
-        rpc,
-        checksum_interval: None,
-    };
-    let ctx = CancellationToken::new();
-    let env = ShardEnv::new(NAMESPACE, shard, Rc::new(config), ctx, Rc::default());
-    let opened = Replica::open(Rc::new(env), Some(Encoder::Hierarchical)).await;
-    let mut replica = opened.unwrap();
-    replica.term.number = 1;
-    replica
-}
-
-/// The copy of `shard` that a member has, with its log in `dir`.
-pub(crate) async fn open_in(
-    runtime: Runtime,
-    dir: &Path,
-    shard: i64,
-) -> Replica<SimFs, FakeReplicationRpc> {
-    let log_config = log_config_with(dir, SEGMENT_SIZE);
-    open_replica(runtime, SimFs::new(), log_config, Rc::default(), shard).await
-}
-
-/// The files of a replica stay open from one role to the next. The next task goes on after the last
-/// entry applied, and between the two nothing applies what is committed.
+/// The files stay open from one role to the next. The next task goes on after the last entry
+/// applied, and between the two nothing applies what is committed.
 #[test]
 fn test_replica_goes_on_with_its_files_once_started_again() {
     run("restarted", async |runtime: Runtime, dir: PathBuf| {
-        let replica = open_in(runtime, &dir, 0).await;
+        let Files { log, replica } = open_in(runtime, &dir, 0).await;
         let entries = (0..4).map(|o| write_entry(o, puts(vec![put("k", o.to_string())])));
-        append_all(replica.log().wal(), entries).await;
-        let offsets = replica.log().offsets().clone();
+        append_all(log.wal(), entries).await;
         let mut replica = started(replica);
-        offsets.set_commit(1);
+        log.offsets().set_commit(1);
         applied_up_to(&replica, 1).await;
         replica.stop().await;
 
-        offsets.set_commit(3);
+        log.offsets().set_commit(3);
         oxia_rt::sleep(Duration::from_millis(50)).await;
         assert_eq!(replica.reader().applied_offset(), 1);
 
@@ -100,8 +47,8 @@ fn test_replica_goes_on_with_its_files_once_started_again() {
         replica.stop().await;
         // It is the same log, as the roles left it
         assert_eq!(replica.log().last_offset(), 3);
-        assert_eq!(offsets.applied_offset(), 3);
-        replica.close().await.unwrap();
+        assert_eq!(log.offsets().applied_offset(), 3);
+        Files { log, replica }.close().await.unwrap();
     });
 }
 
@@ -110,7 +57,7 @@ fn test_replica_goes_on_with_its_files_once_started_again() {
 #[test]
 fn test_replica_stop_drops_the_handles_of_its_task() {
     run("handles", async |runtime: Runtime, dir: PathBuf| {
-        let mut replica = open_in(runtime, &dir, 0).await;
+        let Files { log, mut replica } = open_in(runtime, &dir, 0).await;
         for _ in 0..2 {
             replica = started(replica);
             assert_eq!(
@@ -127,7 +74,8 @@ fn test_replica_stop_drops_the_handles_of_its_task() {
         replica.stop().await;
 
         let replica = started(replica);
-        let closed = oxia_rt::timeout(Duration::from_secs(10), replica.close()).await;
+        let closed = Files { log, replica }.close();
+        let closed = oxia_rt::timeout(Duration::from_secs(10), closed).await;
         closed.expect("the task holds the database").unwrap();
     });
 }
@@ -137,16 +85,15 @@ fn test_replica_stop_drops_the_handles_of_its_task() {
 #[test]
 fn test_replica_start_ends_the_task_before() {
     run("started-twice", async |runtime: Runtime, dir: PathBuf| {
-        let replica = open_in(runtime, &dir, 0).await;
+        let Files { log, replica } = open_in(runtime, &dir, 0).await;
         let entries = (0..4).map(|o| write_entry(o, puts(vec![put("k", o.to_string())])));
-        append_all(replica.log().wal(), entries).await;
-        let offsets = replica.log().offsets().clone();
+        append_all(log.wal(), entries).await;
         let first = started(replica);
-        offsets.set_commit(1);
+        log.offsets().set_commit(1);
         applied_up_to(&first, 1).await;
 
         let mut second = started(first);
-        offsets.set_commit(3);
+        log.offsets().set_commit(3);
         applied_up_to(&second, 3).await;
 
         // A change of the replica itself waits for the task too
@@ -154,7 +101,8 @@ fn test_replica_start_ends_the_task_before() {
         assert_eq!(second.reader().term().number, 2);
         let handles = format!("{:?}", second.reader());
         assert_eq!(handles, "DbReader { handles: 1, .. }");
-        second.close().await.unwrap();
+        let replica = second;
+        Files { log, replica }.close().await.unwrap();
     });
 }
 

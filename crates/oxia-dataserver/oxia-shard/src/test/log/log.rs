@@ -34,6 +34,7 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::DEFAULT_SEGMENT_SIZE;
+use crate::files::Files;
 
 /// The size of the segments of the logs of the tests: the smallest.
 pub const SEGMENT_SIZE: u64 = 64 * 1024;
@@ -591,12 +592,11 @@ fn test_shard_log_entry_id_fails_on_an_undecodable_entry() {
 /// The files of a log go with it, also those of one that can't delete itself any more.
 #[test]
 fn test_delete_log_removes_its_files() {
-    use crate::replica::open_in;
+    use crate::files::tests::open_in;
 
     run("delete", async |runtime: Runtime, dir| {
         for (shard, closed) in [(0, false), (1, true)] {
-            let replica = open_in(runtime.clone(), &dir, shard).await;
-            let log = replica.log().clone();
+            let Files { log, replica } = open_in(runtime.clone(), &dir, shard).await;
             append_all(log.wal(), (0..3).map(|o| entry(1, o, 10))).await;
             if closed {
                 log.clone().close().await.unwrap();

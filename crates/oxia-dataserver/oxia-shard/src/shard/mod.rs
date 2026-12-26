@@ -50,6 +50,7 @@ pub(crate) use self::published::Published;
 pub(crate) use self::state::ShardState;
 pub use self::status::{Role, ShardStatus};
 use crate::error::ShardError;
+use crate::files::Files;
 use crate::leader::Leader;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
@@ -74,13 +75,13 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
     /// This member's copy of the shard.
     fn replica(&self) -> &Replica<F, R>;
 
-    /// Ends the parts of the role, and gives back the replica, which the next role goes on with.
+    /// Ends the parts of the role, and gives back the files, which the next role goes on with.
     ///
-    /// Nothing works on its files then, but the reads in progress of the clients, which have the
-    /// only other handles on the database: what the role appended to the log is durable, or
-    /// dropped, and its apply ended between two entries. The next role goes on with nothing else
-    /// of this one: its apply starts from the replica alone.
-    async fn stop(self) -> Replica<F, R>;
+    /// Nothing works on them then, but the reads in progress of the clients, which have the only
+    /// other handles on the database: what the role appended to the log is durable, or dropped,
+    /// and its apply ended between two entries. The next role goes on with nothing else of this
+    /// one: its apply starts from the replica alone.
+    async fn stop(self) -> Files<F, R>;
 
     /// The leader, which alone serves the clients.
     ///

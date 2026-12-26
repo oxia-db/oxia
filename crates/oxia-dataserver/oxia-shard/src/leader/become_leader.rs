@@ -30,6 +30,7 @@ use super::session::Sessions;
 use super::{checksums, split_filter};
 use crate::ShardWriter;
 use crate::error::ShardError;
+use crate::files::Files;
 use crate::leader::quorum::{FollowerHead, Proposal, Quorum};
 use crate::replica::{Applying, Replica};
 use crate::rpc::ReplicationRpc;
@@ -52,7 +53,7 @@ pub struct Leadership {
     pub features_supported: Vec<EnumValue<Feature>>,
 }
 
-/// Leads the shard of `replica`, whose role ended, in its term, as Go's `BecomeLeader`: it
+/// Leads the shard of `files`, whose role ended, in its term, as Go's `BecomeLeader`: it
 /// attaches the followers of `leadership`, commits the entries of the earlier terms, applies
 /// those that its database doesn't hold, and serves the clients from then on. On a failure, the
 /// shard is fenced again. It waits for the followers as long as `ctx` lasts, as Go's with the
@@ -68,19 +69,21 @@ pub struct Leadership {
 ///   doesn't support.
 /// - Those of the database and of the log, and of an entry that doesn't apply.
 pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    mut replica: Replica<F, R>,
+    files: Files<F, R>,
     leadership: &Leadership,
     ctx: &CancellationToken,
 ) -> Changed<F, R, ()> {
-    let head = match replica.log().last_entry_id().await {
+    let head = match files.log.last_entry_id().await {
         Ok(head) => head,
-        Err(error) => return (Some(replica.into()), Err(error)),
+        Err(error) => return (Some(files.into()), Err(error)),
     };
+    let Files { log, mut replica } = files;
     let env = Rc::clone(replica.env());
     let tasks = Tasks::new(env.config.runtime.clone(), env.ctx.child_token());
     let (quorum, answers) = Quorum::new(
         tasks.ctx().child_token(),
         &replica,
+        log,
         head,
         leadership.replication_factor,
     );
@@ -89,8 +92,8 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let stored_sessions = match caught_up.await {
         Ok(stored_sessions) => stored_sessions,
         Err(error) => {
-            quorum.close().await;
-            return (Some(replica.into()), Err(error));
+            let log = quorum.close().await;
+            return (Some(Files { log, replica }.into()), Err(error));
         }
     };
     let StoredSessions {

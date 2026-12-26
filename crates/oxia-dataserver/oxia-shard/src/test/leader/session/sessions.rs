@@ -168,7 +168,7 @@ fn test_session_manager_stop_during_expiry_proposal() {
                 timeout_ms: 1,
                 ..SessionMetadata::default()
             };
-            let state = env.lead_replica().await;
+            let state = env.lead_files().await;
             let quorum = state.leader().unwrap().quorum();
             let created = quorum.write(Proposal::CreateSession(metadata)).await;
             let id = created.unwrap().await.unwrap().offset;
@@ -206,7 +206,7 @@ fn test_session_manager_stop_during_expiry_proposal() {
 #[test]
 fn test_session_manager_stopped_manager_does_not_write() {
     simulate(async |env| {
-        let state = env.lead_replica().await;
+        let state = env.lead_files().await;
         let stopped = Rc::clone(&state.leader().unwrap().sessions);
         let id = stopped.create_session(2_000, b"").await.unwrap();
         // It is due, and nothing else runs before the term ends

@@ -32,10 +32,10 @@ use roble::sim::SimFs;
 
 use super::requests::{become_leader, become_leader_request, get, new_term, write};
 use crate::error::ShardError;
+use crate::files::Files;
 use crate::log::tests::{
     TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
 };
-use crate::replica::Replica;
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::shard::{ShardEnv, ShardRole, ShardState};
 use crate::{Director, DirectorConfig, LogConfig, Shard, ShardDirector, ShardHandle};
@@ -75,18 +75,18 @@ impl Env {
         Director::new(self.config()).get_or_create(SHARD).unwrap()
     }
 
-    /// The copy of the shard that this member has, for a test of a role that no shard runs.
-    pub(super) async fn open_replica(&self) -> Replica<SimFs, FakeReplicationRpc> {
+    /// The files of the shard, for a test of a role that no shard runs.
+    pub(super) async fn open_files(&self) -> Files<SimFs, FakeReplicationRpc> {
         let (config, ctx) = (Rc::new(self.config()), CancellationToken::new());
         let env = ShardEnv::new(NAMESPACE, SHARD, config, ctx, Rc::default());
-        let opened = Replica::open(Rc::new(env), Some(Encoder::Hierarchical)).await;
+        let opened = Files::open(Rc::new(env), Some(Encoder::Hierarchical)).await;
         opened.unwrap()
     }
 
     /// The leader of term 1, alone, that no shard runs: a test that ends it does so before any
     /// other task runs.
-    pub(in crate::leader) async fn lead_replica(&self) -> ShardState<SimFs, FakeReplicationRpc> {
-        let state = ShardState::from(self.open_replica().await);
+    pub(in crate::leader) async fn lead_files(&self) -> ShardState<SimFs, FakeReplicationRpc> {
+        let state = ShardState::from(self.open_files().await);
         let (state, fenced) = state.new_term(1, None).await;
         fenced.unwrap();
         let (leadership, ctx) = (become_leader_request(1, 1, &[]), CancellationToken::new());

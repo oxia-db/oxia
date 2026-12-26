@@ -29,8 +29,8 @@ use tokio::sync::mpsc;
 use super::call::{Call, Change, Ended};
 use super::{Published, ShardEnv, ShardRole, ShardState};
 use crate::error::ShardError;
+use crate::files::Files;
 use crate::metrics::DirectorMetrics;
-use crate::replica::Replica;
 use crate::rpc::ReplicationRpc;
 use crate::{DirectorConfig, Role};
 
@@ -321,15 +321,16 @@ async fn open<F: Fs + 'static, R: ReplicationRpc + 'static>(
         let removed = env.config.databases.remove_snapshots(env.shard).await;
         removed.map_err(ShardError::Snapshots)?;
     }
-    let replica = Replica::open(Rc::new(env), key_sorting).await?;
+    let env = Rc::new(env);
+    let files = Files::open(Rc::clone(&env), key_sorting).await?;
     tracing::info!(
-        namespace = replica.env().namespace,
-        shard = replica.env().shard,
-        term = replica.term().number,
-        commit_offset = replica.log().offsets().commit_offset(),
+        namespace = env.namespace,
+        shard = env.shard,
+        term = files.replica.term().number,
+        commit_offset = files.log.offsets().commit_offset(),
         "Opened the shard"
     );
-    Ok(replica.into())
+    Ok(files.into())
 }
 
 #[cfg(test)]

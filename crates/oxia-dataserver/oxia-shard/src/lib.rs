@@ -23,12 +23,11 @@
 //! time. The callers have a handle on it, the [`ShardHandle`]. The clients of the shard, and its
 //! status, don't wait for those calls.
 //!
-//! The state is the role that the shard has in its term, as Go's leader and follower
-//! controllers: `NotMember` before its first term, `Fenced` between two leaders, a
-//! `Follower` of the leader of its term (`follower`), or its `Leader` (`leader`), which has the
-//! `Quorum`, and sends the entries to the other members with the calls of [`rpc`]. Every role
-//! has the `Replica`, this member's copy of the shard: its log, and the [database](oxia_db) that
-//! the log is applied to. It goes from one role to the next, with both open.
+//! The state is the role that the shard has in its term, as Go's leader and follower controllers:
+//! `NotMember` before its first term, `Fenced` between two leaders, a `Follower` of the leader of its
+//! term (`follower`), or its `Leader` (`leader`), which has the `Quorum`, and sends the entries to
+//! the other members with the calls of [`rpc`]. The `Log` and the `Replica`, this member's copy of
+//! the shard with its [database](oxia_db), go from one role to the next, open.
 //!
 //! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data
 //! server (`oxia-server`) runs the calls of the clients, of the coordinator and of the leaders
@@ -43,6 +42,7 @@ mod config;
 mod director;
 pub mod error;
 mod fenced;
+mod files;
 mod follower;
 mod leader;
 mod log;

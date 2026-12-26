@@ -26,6 +26,7 @@ use roble::Fs;
 use super::Follower;
 use crate::SplitRange;
 use crate::error::ShardError;
+use crate::files::Files;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
 use crate::shard::{Changed, ShardEnv, ShardRole, ShardState};
@@ -78,24 +79,23 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
         Ok(None) => return (Some(role.into()), Ok(())),
         Err(error) => return (Some(role.into()), Err(error)),
     };
-    let replica = role.stop().await;
+    let files = role.stop().await;
     let loaded = match load(&env, &first, &mut requests, ctx).await {
         Ok(loaded) => loaded,
-        Err(error) => return (Some(replica.into()), Err(error)),
+        Err(error) => return (Some(files.into()), Err(error)),
     };
-    let heard = replica.log().offsets().heard_offset();
-    let mut replica = match replace(replica, loaded).await {
-        Ok(replica) => replica,
+    let heard = files.log.offsets().heard_offset();
+    let mut files = match replace(files, loaded).await {
+        Ok(files) => files,
         Err(error) => {
-            let recovered = Replica::recover(env).await;
-            let recovered = recovered.inspect(|replica| replica.log().offsets().hear(heard));
+            let recovered = Files::recover(env, heard).await;
             return (recovered.map(ShardState::from), Err(error));
         }
     };
-    if let Err(error) = take(&mut replica, split.as_ref(), &replies).await {
-        return (Some(replica.into()), Err(error));
+    if let Err(error) = take(&mut files.replica, split.as_ref(), &replies).await {
+        return (Some(files.into()), Err(error));
     }
-    let follower = Follower::new(replica, split);
+    let follower = Follower::new(files, split);
     follower.join();
     (Some(follower.into()), Ok(()))
 }
@@ -157,33 +157,32 @@ async fn load<F: Fs, R>(
     }
 }
 
-/// Puts the snapshot that is `loaded` in the place of the log and of the database of `replica`,
-/// and opens it.
+/// Puts the snapshot that is `loaded` in the place of `files`, and opens it.
 async fn replace<F: Fs + 'static, R: 'static>(
-    replica: Replica<F, R>,
+    files: Files<F, R>,
     loaded: Loaded<F>,
-) -> Result<Replica<F, R>, ShardError> {
-    let env = Rc::clone(replica.env());
+) -> Result<Files<F, R>, ShardError> {
+    let env = Rc::clone(files.replica.env());
     let Loaded { mut loader, size } = loaded;
     let replaced = async {
-        replica.delete_log().await?;
+        files.delete_log().await?;
         let completed = loader.complete().await;
         completed.map_err(failed("failed to complete snapshot"))
     };
     let replaced = replaced.await;
     let _ = loader.close().await;
     replaced?;
-    let opened = Replica::open(env, None).await;
-    let replica = opened.map_err(|error| error.unavailable("failed to initialize database"))?;
+    let opened = Files::open(Rc::clone(&env), None).await;
+    let files = opened.map_err(|error| error.unavailable("failed to initialize database"))?;
     tracing::info!(
-        namespace = replica.env().namespace,
-        shard = replica.env().shard,
-        term = replica.term().number,
+        namespace = env.namespace,
+        shard = env.shard,
+        term = files.replica.term().number,
         snapshot_size = size,
-        commit_offset = replica.log().offsets().commit_offset(),
+        commit_offset = files.log.offsets().commit_offset(),
         "Successfully installed snapshot"
     );
-    Ok(replica)
+    Ok(files)
 }
 
 /// Keeps only the records of the range of `split`, if any, and tells the leader what the

@@ -30,10 +30,10 @@ use oxia_rt::Runtime;
 use roble::Fs;
 
 use crate::error::ShardError;
+use crate::files::Files;
 use crate::log::tests::{
     TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
 };
-use crate::replica::Replica;
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::rpc::{LocalClient, Replies, Requests};
 use crate::shard::{ShardEnv, ShardState};
@@ -99,12 +99,12 @@ impl<F: Fs + 'static> Env<F> {
         Director::new(config).get_or_create(SHARD).unwrap()
     }
 
-    /// The copy of the shard that this member has, for a test of a role that no shard runs.
-    pub(super) async fn open_replica(&self) -> Replica<F, FakeReplicationRpc> {
+    /// The files of the shard, for a test of a role that no shard runs.
+    pub(super) async fn open_files(&self) -> Files<F, FakeReplicationRpc> {
         let config = config(&self.runtime, &self.databases, &self.wal, &self.log_buffer);
         let ctx = CancellationToken::new();
         let env = ShardEnv::new(NAMESPACE, SHARD, Rc::new(config), ctx, Rc::default());
-        Replica::open(Rc::new(env), None).await.unwrap()
+        Files::open(Rc::new(env), None).await.unwrap()
     }
 
     pub(super) async fn open_db(&self) -> Db<F> {

@@ -70,16 +70,17 @@ enum Appended {
 }
 
 impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
-    /// Leads the term of `replica`, whose log it writes to from then on, in an ensemble of
-    /// `replication_factor` members, none of which gets its entries yet. `leader_head` is where
-    /// the log ends. Returns the answers of its proposals too, for the replica to give.
+    /// Leads the term of `replica`, which applies the entries that it writes to `log`, in an
+    /// ensemble of `replication_factor` members, none of which gets its entries yet. `leader_head`
+    /// is where the log ends. Returns the answers of its proposals too, for the replica to give.
     pub(crate) fn new(
         ctx: CancellationToken,
         replica: &Replica<F, R>,
+        log: ShardLog,
         leader_head: EntryId,
         replication_factor: u32,
     ) -> (Self, Answers) {
-        let (env, log) = (replica.env(), replica.log());
+        let env = replica.env();
         let tasks = Tasks::new(env.config.runtime.clone(), ctx);
         let votes = Votes::new(
             &env.namespace,
@@ -100,7 +101,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         let quorum = Quorum {
             env: Rc::clone(env),
             term: replica.term().number,
-            log: log.clone(),
+            log,
             max_entry_size: max_entry_size(&env.config.log_config),
             leader_head,
             votes,
@@ -205,14 +206,15 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     }
 
     /// Ends the term: takes no more proposals, stops sending the entries, and waits for
-    /// those in flight. The log then ends where the member says it does.
-    pub(crate) async fn close(&self) {
+    /// those in flight. Returns the log, which then ends where the member says it does.
+    pub(crate) async fn close(&self) -> ShardLog {
         self.tasks.ctx().cancel();
         let downstreams = self.downstreams.take();
         for downstream in downstreams.into_values() {
             downstream.close().await;
         }
         self.tasks.close().await;
+        self.log.clone()
     }
 }
 

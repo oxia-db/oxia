@@ -73,7 +73,7 @@ fn test_follower_restore_commit_offset() {
 #[test]
 fn test_follower_stop_drops_its_handles_on_the_database() {
     simulate(async |env| {
-        let state = env.open_replica().await.into();
+        let state = env.open_files().await.into();
         let (state, fenced) = ShardState::new_term(state, 1, None).await;
         fenced.unwrap();
         let (leader, requests, replies) = LocalClient::open(AHEAD);
@@ -88,14 +88,14 @@ fn test_follower_stop_drops_its_handles_on_the_database() {
         let db = format!("{:?}", state.replica().reader());
         assert_eq!(db, "DbReader { handles: 2, .. }");
 
-        let replica = state.stop().await;
+        let files = state.stop().await;
         assert_eq!(
-            format!("{:?}", replica.reader()),
+            format!("{:?}", files.replica.reader()),
             "DbReader { handles: 1, .. }"
         );
-        assert_eq!(replica.log().last_offset(), 0);
+        assert_eq!(files.log.last_offset(), 0);
         assert!(matches!(ended.await, Ok(Err(ShardError::StreamEnded))));
-        replica.close().await.unwrap();
+        files.close().await.unwrap();
     });
 }
 
