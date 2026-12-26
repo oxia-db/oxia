@@ -160,6 +160,21 @@ fn test_ctl_slot_left_places_the_shard_again() {
                 assert!(director.get(1).is_ok());
                 assert_eq!(state.recall_slot(1), None);
             }
+
+            // The first slot hears of a shard that left the other one, too
+            steps.wait().await;
+            if is_first {
+                assert_eq!(state.recall_slot(2), Some(SlotId::new(1)));
+                steps.wait().await;
+                while state.recall_slot(2).is_some() {
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
+                }
+            } else {
+                steps.wait().await;
+                let deleted = director.get(2).unwrap();
+                deleted.delete("default", -1).await.unwrap();
+                TestData::release_shard(slot_ctx, 2).await;
+            }
         },
         stop,
     );
