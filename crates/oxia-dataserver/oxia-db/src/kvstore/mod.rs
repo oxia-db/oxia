@@ -1,0 +1,44 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The store of a shard's records, as `oxiad/dataserver/database/kvstore` is
+//! in Go, on roble where Go has Pebble (`docs/rust/2-architecture.md` §5).
+//!
+//! It encodes the keys, so that the store sorts them in the order of the
+//! shard's key sorting (`oxia_key::compare`), and keeps the internal keys
+//! out of the reads that don't ask for them. The [`Factory`](crate::Factory) opens the stores of
+//! the shards of a slot, which share one block cache.
+//!
+//! roble's defaults are the options that Go gives Pebble: 4 MiB memtables,
+//! 16 KiB blocks with a bloom filter of 10 bits per key, L0 uncompressed and
+//! Snappy below, and the format of `FormatVirtualSSTables`. L0 is compacted
+//! from two sublevels, where Pebble's score of L0, twice its depth over
+//! `L0CompactionThreshold` (4), reaches one.
+//!
+//! A store records Oxia's own metrics, `oxia_server_kv_*`.
+
+mod formats;
+mod kv;
+mod open;
+mod write_batch;
+
+pub(crate) use roble::Comparison;
+
+pub(crate) use self::kv::{GetBuf, IteratorConfig, Kv};
+pub(crate) use self::open::StoreEnv;
+pub(crate) use self::write_batch::WriteBatch;
+
+#[cfg(test)]
+#[path = "../test/kvstore/mod.rs"]
+pub(crate) mod tests;

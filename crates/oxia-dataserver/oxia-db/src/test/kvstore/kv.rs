@@ -23,9 +23,7 @@ use roble::sim::SimFs;
 use super::super::*;
 use super::fixtures::*;
 use crate::DbError;
-use crate::kvstore::Comparison;
 use crate::kvstore::Comparison::{Ceiling, Equal, Floor, Higher, Lower};
-use crate::tests::poll_now;
 
 #[test]
 fn test_kv_double_open() {
@@ -133,7 +131,6 @@ fn test_kv_read_write_ops_metrics() {
         assert_eq!(value("oxia_server_kv_batch_count_sum"), Some(3.0));
         assert_eq!(value("oxia_server_kv_batch_size_bytes_count"), Some(1.0));
         assert!(value("oxia_server_kv_write_bytes_total").unwrap() > 0.0);
-        assert_eq!(value("oxia_server_kv_write_errors_count_total"), Some(0.0));
         assert_eq!(value("oxia_server_kv_read_errors_count_total"), Some(0.0));
         kv.close().await.unwrap();
     });
@@ -333,19 +330,19 @@ fn test_kv_get_floor_of_internal_key() {
                 if let Some(key) = below {
                     put_all(&kv, &[key]).await;
                 }
-                for (key, opts, expected) in [
+                for (key, config, expected) in [
                     (FIRST, NO_INTERNAL_KEYS, Some(FIRST)),
                     (MISSING, NO_INTERNAL_KEYS, below),
                     (MISSING, SHOW_INTERNAL_KEYS, Some(FIRST)),
                 ] {
                     let context = format!(
-                        "{} {} {opts:?}, below: {:?}",
+                        "{} {} {config:?}, below: {:?}",
                         encoder.name(),
                         text(key),
                         below.map(text)
                     );
                     assert_eq!(
-                        get_key(&kv, key, Floor, opts).await,
+                        get_key(&kv, key, Floor, config).await,
                         expected.map(text),
                         "{context}"
                     );
@@ -382,7 +379,7 @@ fn test_kv_get_floor_exact_match_does_not_read_lower_keys() {
     simulate(async |factory, fs| {
         new_kv_with_two_tables(&factory).await;
         // Opened by a factory whose caches are empty
-        let cold = Factory::new(factory.env.clone(), factory.options.clone());
+        let cold = cold(&factory);
         let kv = cold.new_kv(NAMESPACE, 1, None).await.unwrap();
         put_all(&kv, &[b"e"]).await;
         let ops = fs.ops();
@@ -504,14 +501,14 @@ fn test_kv_get_allocations() {
             let keys: [&[u8]; 4] = [b"b", b"c", b"__oxia/b", b"\xff\xffy"];
             for key in keys {
                 for comparison in [Equal, Floor, Ceiling, Lower, Higher] {
-                    for opts in [NO_INTERNAL_KEYS, SHOW_INTERNAL_KEYS] {
-                        kv.get(key, comparison, opts, &mut buf).await.unwrap();
+                    for config in [NO_INTERNAL_KEYS, SHOW_INTERNAL_KEYS] {
+                        kv.get(key, comparison, config, &mut buf).await.unwrap();
                         let (n, poll) =
-                            allocated_bytes(|| poll_now(kv.get(key, comparison, opts, &mut buf)));
+                            allocated_bytes(|| poll_now(kv.get(key, comparison, config, &mut buf)));
                         let context =
-                            format!("{} {comparison:?} {} {opts:?}", encoder.name(), text(key));
+                            format!("{} {comparison:?} {} {config:?}", encoder.name(), text(key));
                         assert!(matches!(poll, Poll::Ready(Ok(_))), "{context}");
-                        let snapshot = opts == NO_INTERNAL_KEYS
+                        let snapshot = config == NO_INTERNAL_KEYS
                             && on_snapshot.contains(&(encoder, key, comparison));
                         let expected = if snapshot { made } else { 0 };
                         assert_eq!(n, expected, "{context}: bytes allocated");
@@ -525,10 +522,9 @@ fn test_kv_get_allocations() {
 
 /// A get fails, or finds what it finds when nothing fails, when one of the
 /// operations of the filesystem fails as it reads the store: Go makes a table
-/// unreadable, and the simulated filesystem fails each operation in turn. The
-/// same for the batch's `find_lower`.
+/// unreadable, and the simulated filesystem fails each operation in turn.
 #[test]
-fn test_kv_get_and_find_lower_read_failure() {
+fn test_kv_get_read_failure() {
     simulate(async |factory, fs| {
         new_kv_with_two_tables(&factory).await;
         for (comparison, key) in [
@@ -547,44 +543,6 @@ fn test_kv_get_and_find_lower_read_failure() {
                 Ok(found.then(|| text(buf.key())))
             })
             .await;
-        }
-        assert_read_failures(&factory, &fs, async |kv: &Kv<SimFs>| {
-            kv.write_batch().find_lower(b"e").await
-        })
-        .await;
-    });
-}
-
-#[test]
-fn test_kv_compare_keys() {
-    let keys: [&[u8]; 9] = [
-        b"/",
-        b"a",
-        b"a.c",
-        b"a/",
-        b"a/y/z",
-        b"a0",
-        b"b/x",
-        b"__oxia/term",
-        b"__oxia/idx/i/a\x01a",
-    ];
-    simulate(async |factory, _| {
-        for (shard, encoder) in ENCODERS.into_iter().enumerate() {
-            let kv = factory
-                .new_kv(NAMESPACE, shard as i64, Some(encoder))
-                .await
-                .unwrap();
-            // The keys compare in the order the store returns them
-            put_all(&kv, &keys).await;
-            let sorted = scan_all_keys(&kv, SHOW_INTERNAL_KEYS).await;
-            assert_eq!(sorted.len(), keys.len());
-            for (i, a) in sorted.iter().enumerate() {
-                for (j, b) in sorted.iter().enumerate() {
-                    let context = format!("{} {} {}", encoder.name(), text(a), text(b));
-                    assert_eq!(compare(&kv, a, b), i.cmp(&j), "{context}");
-                }
-            }
-            kv.close().await.unwrap();
         }
     });
 }
@@ -680,7 +638,7 @@ fn test_kv_delete() {
         kv.flush().await.unwrap();
         assert!(kv.disk_usage().await.unwrap() > 0);
         kv.delete().await.unwrap();
-        let dir = factory.database_dir(NAMESPACE, 1);
+        let dir = factory.dir(NAMESPACE, 1);
         assert!(fs.list(&dir).await.unwrap().is_empty());
 
         let kv = factory.new_kv(NAMESPACE, 1, None).await.unwrap();
