@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The batch of a write, as Go's `WriteBatch`.
+
 use std::ops::Bound;
 
 use oxia_checksum::Checksum;

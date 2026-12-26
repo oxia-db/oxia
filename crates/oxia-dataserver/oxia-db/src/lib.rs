@@ -22,19 +22,18 @@
 //! the Go database writes, and to the batches that it commits.
 //!
 //! A write also keeps what follows from its records: the entries of their secondary indexes
-//! (`sec_indexes`), the keys by which a session ends its ephemeral ones (`session`), the last key of
-//! each sequence (`sequences`), and their notifications (`notifications`), which a task of the
-//! database trims once past their retention.
+//! (`sec_indexes`), the keys by which the end of a session deletes its ephemeral records
+//! (`session`), and their notifications (`notifications`), which a task of the database trims once
+//! past their retention. It generates the keys of the sequences, and gives them to those who wait
+//! for them (`sequences`).
 //!
-//! A split child filters the snapshot of its parent, and the parent's entries,
-//! to its hash range, or holds all the records of its parent until the split
-//! completes, with a deferred filter that its reads and its own writes apply,
-//! and that it deletes the other records with, in steps. It delivers, of the
-//! notifications that it inherits, those of its side of the split (`split`).
+//! A split child filters the snapshot and the entries of its parent to its hash range, or holds all
+//! the records of its parent until the split completes, with a deferred filter: its reads and its
+//! own writes apply it, and the child deletes the other records in steps. Of the notifications that
+//! it inherits, it delivers those of its side of the split (`split`).
 //!
-//! Not ported yet: the logs other than those of the operations that a write
-//! applies, of a reader of the notifications that waits, and of a pass of the
-//! trimmer that fails.
+//! Not ported yet: Go's logs of a write that is rejected, of an open that finds no notification, and
+//! of a pass of the trimmer that doesn't fail.
 
 mod db;
 mod error;
@@ -78,13 +77,14 @@ oxia_rt::test_global_allocator!();
 /// The database of a shard: the records that the entries of its log give, once applied, as Go's
 /// `DB`.
 ///
-/// [`write`](Self::write) is the only way to change it: one change at a time, whole or not at all,
-/// and the entries of the log in their order, whoever calls it. Everything else reads; a read that
-/// runs beside a write sees the database as it was before it. Two members that applied the same
-/// entries hold the same records, which their checksums tell.
+/// [`write`](Self::write) is the only way to change it: one change at a time, and the entries of the
+/// log in their order, whoever calls it. Everything else reads; a read that runs beside a write sees
+/// the database as it was before it. Two members that applied the same entries hold the same
+/// records, which their checksums tell.
 ///
-/// A clone is another handle on the same database. [`close`](Self::close) and
-/// [`delete`](Self::delete) wait until the others are dropped, with those of the reads in progress.
+/// A clone is another handle on the same database, which keeps it open: [`close`](Self::close) and
+/// [`delete`](Self::delete) wait until the others are dropped, and so for the reads in progress,
+/// which borrow one.
 #[allow(
     async_fn_in_trait,
     reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
@@ -93,14 +93,15 @@ pub trait Database: Clone {
     /// The file system of its files.
     type Fs: Fs;
 
-    /// Makes `change`, and returns what it did. Changes that are made at once are made one after
-    /// the other, in the order of the calls. A call must run to its end: dropped before, its change
-    /// is made, or not.
+    /// Makes `change`, and returns what it did. Changes that are asked for at once are made one
+    /// after the other, in the order of the calls. A call must run to its end: dropped before, its
+    /// change is made, or not.
     ///
     /// # Errors
     ///
-    /// The database is as before, and takes the same change again, unless its store failed for
-    /// good:
+    /// An entry that fails changes no record, as a leader appends one request in each; [`Change`]
+    /// says what a term or a split that fails leaves. The database takes the same change again,
+    /// unless its store failed for good:
     /// - [`DbError::OutOfOrder`]: the entry isn't the one after the last applied.
     /// - [`DbError::InvalidEntry`], [`DbError::UnknownEntryType`],
     ///   [`DbError::UnsupportedControlRequest`]: the entry holds no request that this version knows.
@@ -197,11 +198,15 @@ pub trait Database: Clone {
     async fn flush(&self) -> Result<(), DbError>;
 
     /// Closes the database, which flushes it, once every other handle is dropped. The readers of
-    /// its notifications and of its sequences, which are none, end. One handle closes it.
+    /// its notifications and of its sequences hold none: they end.
     ///
     /// # Errors
     ///
     /// Those of the store, which is closed all the same.
+    ///
+    /// # Panics
+    ///
+    /// If two handles close the database, or delete it, at once: each would wait for the other.
     async fn close(self) -> Result<(), DbError>;
 
     /// Closes the database, as [`close`](Self::close) does, and removes its files.

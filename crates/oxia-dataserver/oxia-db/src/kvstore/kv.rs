@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The store itself, as Go's `KV`.
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Bound;

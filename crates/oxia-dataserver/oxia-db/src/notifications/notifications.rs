@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The notifications of a write, which it stores as the batch of its log entry, and their keys.
+
 use std::ops::Range;
 
 use buffa::encoding::{Tag, WireType, decode_varint, skip_field, varint_len};
@@ -179,7 +181,7 @@ impl Notifications {
     /// Writes the notification batch to `batch`, under the key of its offset,
     /// if the notifications are enabled: a write that notifies nothing writes
     /// one too. The batch is encoded into a buffer of its own, which the
-    /// tracker caches once the write commits (see [`Tracker::committed`]):
+    /// tracker caches once the write commits (see [`Tracker::committed`](super::Tracker::committed)):
     /// encoded into `batch`, roble would copy it out for the index of the
     /// batch, into a buffer that it allocates.
     pub(crate) fn write<F: Fs>(&mut self, batch: &mut WriteBatch<'_, F>) -> Result<(), DbError> {

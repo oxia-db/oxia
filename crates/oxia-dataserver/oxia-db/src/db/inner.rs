@@ -54,8 +54,8 @@ pub struct Stats {
     pub split_filter_pending: bool,
 }
 
-/// The target of the logs here: that of the module before it moved into a
-/// file of its own, so that the filters on it still apply.
+/// The target of the logs of the operations and of the statistics, which the
+/// filters on them name: the crate, whichever file they are in.
 pub(super) const LOG_TARGET: &str = "oxia_db";
 
 /// The offset of no log entry: the last applied to a database that applied
@@ -231,7 +231,8 @@ impl<F: Fs> Inner<F> {
         })
     }
 
-    /// Its store, once the readers of its notifications and the waiters of its sequences ended.
+    /// Its store. The rest is dropped, which ends the readers of its notifications and the waiters
+    /// of its sequences.
     pub(super) fn into_kv(self) -> Kv<F> {
         self.kv
     }

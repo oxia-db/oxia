@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The key that a sequence generates for a put, and its last key.
+
 use std::io::Write as _;
 
 use oxia_key::validation::is_sequence_value;

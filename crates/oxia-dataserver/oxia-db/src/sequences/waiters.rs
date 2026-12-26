@@ -118,12 +118,11 @@ impl Drop for SequenceWaiters {
 }
 
 /// The last key of a sequence, as Go's `sequenceWaiter`: the one that the
-/// database held at first, if any, then the
-/// key of every write that commits one, of those that it didn't give, only the
-/// last.
+/// database held at first, if any, then the key of every write that commits
+/// one. Of the keys that it didn't give yet, it gives only the last.
 ///
-/// Dropping it removes it from the waiters of the sequence, as Go's `Close`. It doesn't keep the
-/// database open.
+/// Dropping it removes it from the waiters of the sequence, as Go's `Close`.
+/// It doesn't keep the database open.
 #[derive(Debug)]
 pub struct SequenceUpdates {
     sequence: Vec<u8>,

@@ -148,7 +148,7 @@ impl<F: Fs> Inner<F> {
     /// flushes the database, which runs without the store's log: once the
     /// child acknowledges the snapshot, the parent doesn't send it again. A
     /// parent that is itself the child of an earlier split, seeded with a
-    /// filtered snapshot, has the [`crate::SplitFilter`] of that split, which
+    /// filtered snapshot, has the [`SplitFilter`](super::filter::SplitFilter) of that split, which
     /// the child drops: it gets no entry of the terms that it covers.
     ///
     /// The child also records the notifications that it delivers of the

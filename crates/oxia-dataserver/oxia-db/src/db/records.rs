@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The records as the store holds them: an entry for each key, also for those that the database keeps
+//! for itself.
+
 use std::cell::Cell;
 use std::io::Write as _;
 

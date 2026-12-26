@@ -31,8 +31,8 @@ use crate::{DbError, INVALID_OFFSET, INVALID_TERM};
 pub struct Checkpoint<F: Fs = FileFs> {
     /// The files.
     pub snapshot: Snapshot<F>,
-    /// The [generation](Factory::generation) of the database that the checkpoint was taken from,
-    /// which the `with_database` of the shard compares.
+    /// The [generation](Factory::generation) of the database that the checkpoint was taken from: the
+    /// one on disk is still that one while its generation is the same.
     pub generation: u64,
 }
 

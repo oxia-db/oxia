@@ -28,8 +28,7 @@ const SESSION_KEY_PREFIX: &[u8] = b"__oxia/session";
 pub(crate) const SESSION_KEY_LENGTH: usize = SESSION_KEY_PREFIX.len() + 1 + 16;
 
 /// Writes into `key` the key of the session `id`, which holds its metadata:
-/// the prefix of the sessions, a '/' and the id in hexadecimal (see
-/// [`push_hex16`]).
+/// the prefix of the sessions, a '/' and the id, in 16 hexadecimal digits.
 pub fn session_key(id: i64, key: &mut Vec<u8>) {
     key.clear();
     key.extend_from_slice(SESSION_KEY_PREFIX);

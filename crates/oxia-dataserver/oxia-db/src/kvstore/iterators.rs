@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The iterators over the keys of a store, or of a batch.
+
 use oxia_key::compare::{Encoder, PrefixRanges};
 use roble::{Fs, Scan};
 

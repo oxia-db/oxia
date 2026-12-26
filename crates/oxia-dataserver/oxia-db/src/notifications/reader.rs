@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The reads of a subscriber to the notifications.
+
 use roble::{FileFs, Fs};
 
 use super::{Cursor, NotificationBatches};

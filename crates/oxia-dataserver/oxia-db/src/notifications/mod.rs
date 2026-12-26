@@ -12,13 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The notifications of the writes, as Go's `notifications_tracker.go` has
-//! them: what each write does to the regular keys, which the database writes
-//! in the batch of the write, as the notification batch of its log entry, and
-//! the tracker of the batches, from which the subscribers read them, and which
-//! the trimmer deletes once past their retention.
+//! The notifications of the writes, as Go's `notifications_tracker.go` has them: what each write does
+//! to the regular keys.
 //!
-//! The tracker records Go's metrics of the notifications read.
+//! - A write stores its [`Notifications`] with its records, as the batch of its log entry;
+//! - the [`Tracker`] tells the readers which batches are committed, caches the latest ones, and
+//!   records Go's metrics of those read;
+//! - a [`NotificationsReader`] gives them to a subscriber;
+//! - the trimmer deletes those past their retention.
 
 mod batches;
 mod cache;

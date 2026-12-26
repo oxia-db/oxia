@@ -21,13 +21,12 @@
 use buffa::{EnumValue, Enumeration};
 use oxia_proto::replication::Feature;
 
-/// The features that this binary supports, as Go's `SupportedFeatures`.
+/// The features that this binary supports, as Go's `SupportedFeatures`, which
+/// the data server announces to the coordinator, in `Handshake` and `GetInfo`.
 ///
-/// The data server announces the whole list to the coordinator, in `Handshake`
-/// and `GetInfo`. But the split's deferred filter, the advertisement of the
-/// commit offset and the inclusive end of a range change no write of the
-/// database, only the splits, the replication and the reads, which are not
-/// ported yet: they have to be ported before a server runs.
+/// Most of them change what a write does. The others are of the splits, with
+/// the deferred filter, of the replication, with the advertisement of the
+/// commit offset, and of the reads, with the inclusive end of a range.
 pub const SUPPORTED: [Feature; 13] = [
     Feature::FEATURE_DB_CHECKSUM,
     Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION,

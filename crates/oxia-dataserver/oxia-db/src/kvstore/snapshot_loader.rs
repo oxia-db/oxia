@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The install of a snapshot in place of a database.
+
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 

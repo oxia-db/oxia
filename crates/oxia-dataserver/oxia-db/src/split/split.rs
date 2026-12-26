@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! How the database of a split child starts, from a snapshot of its parent.
+
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::Feature;
 use roble::Fs;
@@ -36,10 +38,10 @@ impl<F: Fs> Inner<F> {
     /// Makes the database, which holds a snapshot of the parent, the one of the child of `range`,
     /// and flushes it: see [`Change::Split`](crate::Change::Split).
     ///
-    /// With the deferred filter, it only records
-    /// the filter: the child deletes the other records once the split completes, through its log,
-    /// in steps. Otherwise it deletes them, and records the filter of the entries of the parent
-    /// that the child still gets: the checksum no longer holds then, and starts over.
+    /// With the deferred filter, it only records the filter: the child deletes the other records
+    /// once the split completes, through its log, in steps. Otherwise it deletes them, and records
+    /// the filter of the entries of the parent that the child still gets: the checksum no longer
+    /// holds then, and starts over.
     pub(crate) async fn split(&self, range: &SplitRange, timestamp: u64) -> Result<(), DbError> {
         let Term {
             number: parent_term,

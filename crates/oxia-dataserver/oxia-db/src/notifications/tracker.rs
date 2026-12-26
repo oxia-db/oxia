@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The tracker of the notification batches: those committed, and the readers that wait for them.
+
 use std::cell::{Cell, RefCell};
 use std::future::poll_fn;
 use std::rc::Rc;
@@ -29,8 +31,8 @@ use super::notifications::{
 use crate::DbError;
 use crate::kvstore::{IteratorOpts, Kv};
 
-/// The target of the logs here: that of the module before it moved into a
-/// file of its own, so that the filters on it still apply.
+/// The target of the logs here, which the filters on them name: the module,
+/// whichever file they are in.
 const LOG_TARGET: &str = "oxia_db::notifications";
 
 /// The tracker of the notification batches, as Go's `notificationsTracker`:
@@ -38,11 +40,10 @@ const LOG_TARGET: &str = "oxia_db::notifications";
 /// ones for them.
 ///
 /// The database owns it: its writes give it the batches that they commit, and
-/// it ends the readers when the database closes or drops. The [`Cursor`] of each
-/// reader borrows what the
-/// tracker shares with it to wait for the batches, and to leave. The tasks of
-/// a shard run one at a time, in its slot, and none of them holds a borrow
-/// across a wait: they need no lock.
+/// it ends the readers when the database closes or drops. The [`Cursor`] of
+/// each reader borrows what the tracker shares with it to wait for the
+/// batches, and to leave. The tasks of a shard run one at a time, in its slot,
+/// and none of them holds a borrow across a wait: they need no lock.
 #[derive(Debug)]
 pub(crate) struct Tracker {
     shared: Rc<Shared>,
@@ -135,10 +136,10 @@ impl Tracker {
         self.trimmed_offset.get()
     }
 
-    /// A cursor over the batches from offset `start` on: a negative one reads from the first batch
-    /// retained, like 0. The first cursor creates
-    /// the cache, as Go's first read does: from then on, the writes cache
-    /// their batches.
+    /// A cursor over the batches from offset `start` on: a negative one reads
+    /// from the first batch retained, like 0. The first cursor creates the
+    /// cache, as Go's first read does: from then on, the writes cache their
+    /// batches.
     pub(crate) fn cursor(&self, start: i64) -> Cursor {
         let from = self.shared.last_offset.get() + 1;
         self.cache

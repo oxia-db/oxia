@@ -12,9 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The database itself, as Go's `db.go`: its handles, the changes that it makes one at a time, the
-//! internal keys that follow the records of the entries, the reads of the clients and their
-//! iterators, and the records that it keeps for itself, such as its features and its term.
+//! The database itself, as Go's `db.go`. A [`Db`] is a handle on it, and a [`WeakDb`] one that doesn't
+//! keep it open:
+//!
+//! - it makes each [`Change`], one at a time (`write`): an entry's in the batch that the Go database
+//!   commits for it (`process`), with what each operation writes (`operations`), and the internal
+//!   keys that follow the records (`internal_keys`);
+//! - it reads for the clients, which get the [`Gets`], the [`Keys`] or the [`Records`] that they ask
+//!   for one at a time (`cursors`);
+//! - it keeps records for itself, such as its [features](feature) and its [`Term`].
 
 mod cursors;
 mod db;

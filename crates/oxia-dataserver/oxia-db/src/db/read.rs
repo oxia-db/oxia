@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The reads, but for those through a secondary index (`sec_indexes`).
+
 use std::time::Instant;
 
 use oxia_proto::io::oxia::proto::v1::{

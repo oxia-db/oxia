@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The batches that a read of the notifications returns.
+
 use super::notifications::parse_notification_batch;
 use crate::DbError;
 
