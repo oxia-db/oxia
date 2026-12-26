@@ -31,7 +31,7 @@ use super::{checksums, split_filter};
 use crate::Storage;
 use crate::error::ShardError;
 use crate::lead::quorum::{FollowerHead, Proposal, Quorum};
-use crate::replica::{Applying, Local, Replica};
+use crate::replica::{Applying, Replica};
 use crate::rpc::ReplicationRpc;
 use crate::wal::ShardLog;
 
@@ -79,7 +79,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
         head,
         leadership.replication_factor,
     );
-    let mut applying = Applying::new(storage.clone()).answering(answers);
+    let mut applying = Applying::new(storage).answering(answers);
     let caught_up = catch_up(&quorum, &mut applying, leadership, cancelled).await;
     let stored_sessions = match caught_up {
         Ok(stored_sessions) => stored_sessions,
@@ -92,9 +92,8 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let sessions = Rc::new(Sessions::new(&labels));
     let orphaned_ephemerals = sessions.initialize(stored_sessions);
     let leader = Leader {
-        local: Replica::Local(Local::new(tasks.ctx().child_token(), applying)),
+        replica: Replica::new(tasks.ctx().child_token(), applying),
         quorum: Rc::new(quorum),
-        storage,
         sessions,
         tasks,
     };
@@ -105,7 +104,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     tracing::info!(
         namespace = env.namespace,
         shard = env.shard,
-        term = leader.storage.term,
+        term = leader.replica.storage().term,
         "Started leading the shard"
     );
     Ok(leader)
@@ -194,12 +193,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         leadership: &Leadership,
         orphaned_ephemerals: Vec<Vec<u8>>,
     ) -> Result<(), ShardError> {
-        let applied_offset = self.storage.offsets.applied_offset();
+        let storage = self.replica.storage();
+        let applied_offset = storage.offsets.applied_offset();
         self.enable_features(&leadership.features_supported).await?;
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
         let expiry = Rc::clone(&self.sessions).expiry_loop(Rc::clone(&self.quorum));
         self.tasks.spawn(expiry);
-        if let Some(interval) = self.storage.env.config.checksum_interval {
+        if let Some(interval) = storage.env.config.checksum_interval {
             let records = checksums::run(Rc::clone(&self.quorum), interval);
             self.tasks.spawn(records);
         }
@@ -211,7 +211,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
     /// Enables the features that the ensemble supports, ahead of every write of the term:
     /// its entries are applied with the same ones throughout.
     async fn enable_features(&self, supported: &[EnumValue<Feature>]) -> Result<(), ShardError> {
-        let enabled = self.storage.sm.features();
+        let enabled = self.replica.storage().sm.features();
         let disabled =
             |f: &EnumValue<_>| feature::supported(*f).is_some_and(|f| !enabled.contains(f));
         let features: Vec<_> = supported.iter().copied().filter(disabled).collect();
@@ -237,11 +237,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         if keys.is_empty() {
             return;
         }
-        let env = &self.storage.env;
+        let storage = self.replica.storage();
+        let env = &storage.env;
         tracing::info!(
             namespace = env.namespace,
             shard = env.shard,
-            term = self.storage.term,
+            term = storage.term,
             count = keys.len(),
             "Deleting the ephemeral records of sessions that are gone"
         );
@@ -270,7 +271,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
             tracing::warn!(
                 namespace = env.namespace,
                 shard = env.shard,
-                term = self.storage.term,
+                term = storage.term,
                 %error,
                 "Failed to delete the ephemeral records of sessions that are gone"
             );

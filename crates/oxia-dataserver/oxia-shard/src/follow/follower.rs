@@ -25,7 +25,7 @@ use roble::Fs;
 use super::snapshot;
 use crate::error::ShardError;
 use crate::fenced::{check_new_term, fence, truncate_log};
-use crate::replica::{Applying, Local, Replica, Stream, Upstream};
+use crate::replica::{Applying, Replica, Stream, Upstream};
 use crate::rpc::ReplicationRpc;
 use crate::{
     Change, Fenced, FencedHead, Leadership, Role, ShardRole, ShardStatus, Storage, TermConfig,
@@ -46,10 +46,9 @@ pub struct SplitRange {
 /// A shard that takes the entries of the leader of its term, and applies those that the
 /// leader committed.
 pub(crate) struct Follower<F: Fs, R> {
-    storage: Storage<F, R>,
-    local: Replica,
-    /// The last stream of the leader, a [`Replica::Upstream`], which may have ended.
-    upstream: Option<Replica>,
+    replica: Replica<F, R>,
+    /// The last stream of the leader, which may have ended.
+    upstream: Option<Upstream>,
     /// Whether the member has something of the leader: a stream alone makes no follower, as in
     /// Go, but its first entry does.
     joined: Rc<Cell<bool>>,
@@ -65,10 +64,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
         storage.sm.end_streams();
         let ctx = storage.env.ctx.child_token();
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
-        let applying = Applying::new(storage.clone()).filter(hash_range);
+        let applying = Applying::new(storage).filter(hash_range);
         Follower {
-            storage,
-            local: Replica::Local(Local::new(ctx, applying)),
+            replica: Replica::new(ctx, applying),
             upstream: None,
             joined: Rc::default(),
             split,
@@ -82,10 +80,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
 
     /// Takes the entries of `stream`, once the one before has ended.
     pub(crate) fn follow(&mut self, stream: Stream) -> Promise<Result<(), ShardError>> {
-        let ctx = self.storage.env.ctx.child_token();
-        let (storage, joined) = (self.storage.clone(), Rc::clone(&self.joined));
+        let (storage, joined) = (self.storage().clone(), Rc::clone(&self.joined));
+        let ctx = storage.env.ctx.child_token();
         let (upstream, ended) = Upstream::new(ctx, storage, joined, stream);
-        self.upstream = Some(Replica::Upstream(upstream));
+        self.upstream = Some(upstream);
         ended
     }
 
@@ -105,23 +103,22 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
     }
 
     fn storage(&self) -> &Storage<F, R> {
-        &self.storage
+        self.replica.storage()
     }
 
     async fn stop(self) -> Storage<F, R> {
         if let Some(upstream) = self.upstream {
             upstream.close().await;
         }
-        self.local.close().await;
-        self.storage
+        self.replica.close().await
     }
 
     async fn status(&self) -> ShardStatus {
-        self.storage.status(self.role())
+        self.storage().status(self.role())
     }
 
     async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Change<F, R, FencedHead> {
-        if let Err(error) = check_new_term(&self.storage, term, config) {
+        if let Err(error) = check_new_term(self.storage(), term, config) {
             return (Some(self.into()), Err(error));
         }
         fence(self.stop().await, term, config).await
@@ -132,7 +129,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
         leadership: &Leadership,
         cancelled: impl Future<Output = ()>,
     ) -> Change<F, R, ()> {
-        if let Err(error) = self.storage.check_term(leadership.term) {
+        if let Err(error) = self.storage().check_term(leadership.term) {
             return (Some(self.into()), Err(error));
         }
         let fenced = Fenced::new(self.stop().await);
@@ -146,7 +143,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
             let role = Role::Follower;
             Err(ShardError::InvalidStatus { role })
         } else {
-            truncate_log(&self.storage, term, head_offset).await
+            truncate_log(self.storage(), term, head_offset).await
         };
         if truncated.is_ok() {
             self.join();
@@ -167,14 +164,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
             return (Some(self.into()), Err(ShardError::Replicating));
         }
         if term != INVALID_TERM
-            && let Err(error) = self.storage.check_term(term)
+            && let Err(error) = self.storage().check_term(term)
         {
             return (Some(self.into()), Err(error));
         }
         if is_streaming {
+            let env = &self.storage().env;
             tracing::warn!(
-                namespace = self.storage.env.namespace,
-                shard = self.storage.env.shard,
+                namespace = env.namespace,
+                shard = env.shard,
                 term,
                 "Replacing the replication stream of the leader"
             );

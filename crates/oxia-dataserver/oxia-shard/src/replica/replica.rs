@@ -12,40 +12,44 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! One end of the replication of a shard.
+//! This member's copy of a shard.
 
-use oxia_async::Tasks;
+use oxia_async::{CancellationToken, Tasks};
+use roble::Fs;
 
-use super::{Downstream, Local, Upstream};
+use super::Applying;
+use crate::Storage;
 
-/// One end of the replication of a shard on this member, which runs from the `new` of
-/// its variant to its [`close`](Self::close).
-#[derive(Debug)]
-pub(crate) enum Replica {
-    /// Applies the committed entries to the state machine, on every member.
-    Local(Local),
-    /// Takes the entries of the leader, on a follower.
-    Upstream(Upstream),
-    /// Sends the entries to another member, on a leader.
-    Downstream(Downstream),
+/// This member's copy of a shard: its log and its database, and the task that applies the
+/// committed entries of the one to the other. The task is the only writer of the database.
+/// Every role with a term has one.
+///
+/// It belongs to its role, and the next one makes another: the answers that it gives are of
+/// the proposals of its term.
+pub(crate) struct Replica<F: Fs, R> {
+    storage: Storage<F, R>,
+    tasks: Tasks,
 }
 
-impl Replica {
-    fn tasks(&self) -> &Tasks {
-        match self {
-            Replica::Local(local) => &local.tasks,
-            Replica::Upstream(upstream) => &upstream.tasks,
-            Replica::Downstream(downstream) => &downstream.tasks,
-        }
+impl<F: Fs + 'static, R: 'static> Replica<F, R> {
+    /// The copy of the shard that `applying` applies the entries of, which goes on with them
+    /// in the context `ctx`.
+    pub(crate) fn new(ctx: CancellationToken, applying: Applying<F, R>) -> Self {
+        let storage = applying.storage().clone();
+        let tasks = Tasks::new(storage.env.config.runtime.clone(), ctx);
+        tasks.spawn(applying.run(tasks.ctx().clone()));
+        Replica { storage, tasks }
     }
 
-    /// Whether it ended by itself, as the stream of a leader does.
-    pub(crate) fn has_ended(&self) -> bool {
-        self.tasks().is_empty()
+    /// The log and the database.
+    pub(crate) fn storage(&self) -> &Storage<F, R> {
+        &self.storage
     }
 
-    /// Ends it, and waits until it has.
-    pub(crate) async fn close(self) {
-        self.tasks().close().await;
+    /// Applies no more entries, once the one that it applies, if any, is: gives back the log
+    /// and the database, for the next role.
+    pub(crate) async fn close(self) -> Storage<F, R> {
+        self.tasks.close().await;
+        self.storage
     }
 }

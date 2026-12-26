@@ -28,7 +28,6 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::replica::Replica;
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::wal::INVALID_OFFSET;
 use crate::wal::tests::{TempDir, append_all, entry_at, wal_buffer, wal_options};
@@ -153,7 +152,7 @@ fn test_upstream_ends_once_the_leader_has_sent_every_entry() {
         let mut upstream = env.upstream();
         env.caller.finish().await;
         upstream.ended().await.unwrap();
-        assert!(upstream.replica.has_ended());
+        assert!(upstream.upstream.has_ended());
         upstream.close().await;
     });
 }
@@ -296,7 +295,7 @@ struct Env {
 
 /// The stream of the call, served.
 struct Serving {
-    replica: Replica,
+    upstream: Upstream,
     ended: Promise<Result<(), ShardError>>,
 }
 
@@ -306,7 +305,7 @@ impl Serving {
     }
 
     async fn close(self) {
-        self.replica.close().await;
+        self.upstream.close().await;
     }
 }
 
@@ -319,10 +318,7 @@ impl Env {
         let stream = self.end.borrow_mut().take().unwrap();
         let (storage, joined) = (self.storage.clone(), Rc::clone(&self.joined));
         let (upstream, ended) = Upstream::new(CancellationToken::new(), storage, joined, stream);
-        Serving {
-            replica: Replica::Upstream(upstream),
-            ended,
-        }
+        Serving { upstream, ended }
     }
 
     async fn append_and_sync(&self, offsets: std::ops::Range<i64>) {

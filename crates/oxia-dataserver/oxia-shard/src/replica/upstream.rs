@@ -45,7 +45,7 @@ pub(crate) struct Stream {
 /// waits for the entries in flight: the log then ends where the member says it does.
 #[derive(Debug)]
 pub(crate) struct Upstream {
-    pub(in crate::replica) tasks: Tasks,
+    tasks: Tasks,
 }
 
 impl Upstream {
@@ -73,6 +73,16 @@ impl Upstream {
             resolver.resolve(result);
         });
         (Upstream { tasks }, ended)
+    }
+
+    /// Whether the stream ended.
+    pub(crate) fn has_ended(&self) -> bool {
+        self.tasks.is_empty()
+    }
+
+    /// Ends the stream, and waits for the entries in flight.
+    pub(crate) async fn close(self) {
+        self.tasks.close().await;
     }
 }
 

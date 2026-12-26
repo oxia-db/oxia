@@ -427,7 +427,7 @@ fn test_follower_controller_state_applier_logs_at_debug_level() {
         env.eventually(|| fc.applied_offset() == 0).await;
         stream.end().await.unwrap();
         fc.close().await.unwrap();
-        let logs = logs.lines("oxia_shard::replica::local");
+        let logs = logs.lines("oxia_shard::replica::applying");
         let applied = "Applying a committed entry";
         assert!(logs.iter().any(|line| line.contains(applied)), "{logs:#?}");
     });

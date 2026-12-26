@@ -23,7 +23,7 @@ use roble::Fs;
 
 use super::Quorum;
 use crate::error::ShardError;
-use crate::replica::{Downstream, Replica, Target, split_metadata};
+use crate::replica::{Downstream, Target, split_metadata};
 use crate::rpc::ReplicationRpc;
 
 /// A follower of a new leader, with the head of its log when it was fenced.
@@ -251,7 +251,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
             ack_offset,
             gauge,
         );
-        let downstream = Replica::Downstream(downstream);
         self.downstreams.borrow_mut().insert(member, downstream);
     }
 }

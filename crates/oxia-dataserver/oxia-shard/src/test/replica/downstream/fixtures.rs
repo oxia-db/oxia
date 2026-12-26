@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::lead::quorum::Votes;
-use crate::replica::{Downstream, Replica, Target, split_metadata};
+use crate::replica::{Downstream, Target, split_metadata};
 use crate::sm::StateMachine;
 use crate::wal::ShardLog;
 use crate::wal::tests::{TempDir, append_all, wal_buffer, wal_options_with};
@@ -57,7 +57,7 @@ pub(super) struct Env {
 
 /// A member that the leader sends the entries to, and what it acknowledged.
 pub(super) struct Member {
-    downstream: Replica,
+    downstream: Downstream,
     id: String,
 }
 
@@ -153,10 +153,7 @@ impl Env {
             ack_offset,
             new_sync_gauge(ACK_OFFSET, "", Unit::NONE, &labels),
         );
-        Member {
-            downstream: Replica::Downstream(downstream),
-            id,
-        }
+        Member { downstream, id }
     }
 
     pub(super) async fn next_snapshot(&mut self) -> Vec<SnapshotChunk> {

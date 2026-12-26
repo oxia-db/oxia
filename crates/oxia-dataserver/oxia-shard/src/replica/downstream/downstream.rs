@@ -86,7 +86,7 @@ impl Target {
 /// Closed, it cancels the stream, and removes the files of a snapshot that it sends.
 #[derive(Debug)]
 pub(crate) struct Downstream {
-    pub(in crate::replica) tasks: Tasks,
+    tasks: Tasks,
 }
 
 impl Downstream {
@@ -112,6 +112,11 @@ impl Downstream {
         );
         tasks.spawn(sending.run());
         Downstream { tasks }
+    }
+
+    /// Ends the stream, and waits until the files of a snapshot that it sends are gone.
+    pub(crate) async fn close(self) {
+        self.tasks.close().await;
     }
 }
 

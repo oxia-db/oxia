@@ -165,7 +165,7 @@ fn test_leader_controller_logs_a_failed_apply() {
         .iter()
         .filter(|line| {
             line.starts_with(
-                "ERROR oxia_shard::replica::local: Failed to apply \
+                "ERROR oxia_shard::replica::applying: Failed to apply \
                  a committed entry, retrying namespace=\"default\" shard=1 term=1 offset=0 \
                  error=unknown proposal type retry_after=",
             )

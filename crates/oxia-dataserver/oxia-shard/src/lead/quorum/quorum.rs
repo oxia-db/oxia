@@ -33,7 +33,7 @@ use tokio::sync::mpsc;
 use super::members::Member;
 use super::{Proposal, Votes};
 use crate::error::ShardError;
-use crate::replica::{Answer, Answers, Replica};
+use crate::replica::{Answer, Answers, Downstream};
 use crate::wal::{ShardLog, max_entry_size};
 use crate::{Role, ShardEnv, Storage};
 
@@ -41,7 +41,7 @@ use crate::{Role, ShardEnv, Storage};
 /// while the term lasts: it gives the entries their offsets, sends them to the
 /// followers, counts who holds them, and moves the commit offset once a majority does.
 ///
-/// A proposal is answered by the [`Local`](crate::replica::Local) of the leader, which
+/// A proposal is answered by the [`Replica`](crate::replica::Replica) of the leader, which
 /// applies its entry once it is committed.
 pub(crate) struct Quorum<F: Fs, R> {
     pub(super) storage: Storage<F, R>,
@@ -50,8 +50,8 @@ pub(crate) struct Quorum<F: Fs, R> {
     pub(super) leader_head: EntryId,
     max_entry_size: usize,
     pub(super) votes: Rc<Votes>,
-    /// The members that get the entries, each a [`Replica::Downstream`].
-    pub(super) downstreams: RefCell<BTreeMap<Member, Replica>>,
+    /// The members that get the entries.
+    pub(super) downstreams: RefCell<BTreeMap<Member, Downstream>>,
     /// What the task that settles the appends waits for.
     appended: mpsc::UnboundedSender<Appended>,
     /// The buffer that the entries are encoded in.
@@ -96,7 +96,7 @@ impl Future for Proposed {
 impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     /// Leads the term of `storage`, in an ensemble of `replication_factor` members, none
     /// of which gets its entries yet. `leader_head` is where the log ends. Returns the
-    /// answers of its proposals too, for the [`Local`](crate::replica::Local) of the leader.
+    /// answers of its proposals too, for the [`Replica`](crate::replica::Replica) of the leader.
     pub(crate) fn new(
         ctx: CancellationToken,
         storage: Storage<F, R>,
