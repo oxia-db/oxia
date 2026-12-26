@@ -16,7 +16,7 @@
 
 use std::rc::Rc;
 
-use oxia_db::{Database, DatabaseReader, INVALID_OFFSET};
+use oxia_db::{Database, DatabaseReader, DbError, INVALID_OFFSET, SnapshotLoader};
 use oxia_key::compare::Encoder;
 use roble::Fs;
 
@@ -27,11 +27,15 @@ use crate::shard::ShardEnv;
 
 /// What a shard has on this member: its log, and its replica, whose database the log is applied to.
 ///
-/// It goes from one role of the shard to the next. Both stay open meanwhile: only another sorting
-/// of the keys replaces them.
+/// It goes from one role of the shard to the next. A role that writes to the log takes the two apart:
+/// the log goes to its upstream, which gives it back as the role ends. Both stay open meanwhile:
+/// only a snapshot, or another sorting of the keys, replaces them.
 ///
 /// The database opens first, and closes last. The log opens after the last entry that the database
 /// applied, and has it flushed before it trims.
+///
+/// The two belong together, whenever the process dies: a snapshot that takes the place of the
+/// database makes the log void as it does, and the next open removes it.
 pub(crate) struct Files<F: Fs, R> {
     pub(crate) log: Log,
     pub(crate) replica: Replica<F, R>,
@@ -40,13 +44,25 @@ pub(crate) struct Files<F: Fs, R> {
 impl<F: Fs + 'static, R: 'static> Files<F, R> {
     /// Opens the database of the shard, with the key sorting `key_sorting`, or with
     /// its own without one, then its log, whose recovery discards only the entries
-    /// past those that the database applied.
+    /// past those that the database applied. The log of a database that a snapshot
+    /// replaced goes first.
     pub(crate) async fn open(
         env: Rc<ShardEnv<F, R>>,
         key_sorting: Option<Encoder>,
     ) -> Result<Self, ShardError> {
         let (databases, log_config) = (&env.config.databases, &env.config.log_config);
         let (namespace, shard) = (&*env.namespace, env.shard);
+        let remove_log = async || {
+            tracing::info!(
+                namespace,
+                shard,
+                "Removing the wal of the replaced database"
+            );
+            let removed = Log::remove(log_config, namespace, shard).await;
+            removed.map_err(|error| error.unavailable("failed to delete WAL"))
+        };
+        let finished = databases.finish_install(namespace, shard, remove_log);
+        finished.await?;
         let db = databases.open(namespace, shard, key_sorting).await?;
         let applied = WatchedOffset::at(db.reader().applied_offset());
         let log = Log::open(
@@ -77,6 +93,32 @@ impl<F: Fs + 'static, R: 'static> Files<F, R> {
         let mut files = Files::open(env, Some(key_sorting)).await?;
         files.log.hear(heard);
         Ok(files)
+    }
+
+    /// Closes the files, and puts the snapshot that `loader` has, whole, in the place of both: the
+    /// open then starts a new log. Until the snapshot is there, the shard has all that it had on
+    /// disk, its log included. After a failure, it [recovers](Self::recover), with the one or the
+    /// other.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::Unavailable`]: the database, the files of the snapshot, or the new log failed.
+    /// A failure of the former log doesn't count, as it goes.
+    pub(crate) async fn install(self, mut loader: SnapshotLoader<F>) -> Result<Self, ShardError> {
+        let env = Rc::clone(self.replica.env());
+        let db = self.replica.into_db().await;
+        let _ = self.log.close().await;
+        let installed = async {
+            let closed = db.close().await;
+            closed.map_err(failed("failed to close Database"))?;
+            let completed = loader.complete().await;
+            completed.map_err(failed("failed to complete snapshot"))
+        };
+        let installed = installed.await;
+        let _ = loader.close().await;
+        installed?;
+        let opened = Files::open(env, None).await;
+        opened.map_err(|error| error.unavailable("failed to initialize database"))
     }
 
     /// Opens the files as they are on disk, after a failure closed them: the shard goes on with
@@ -147,6 +189,19 @@ impl<F: Fs + 'static, R: 'static> Files<F, R> {
         db.close().await?;
         log
     }
+
+    /// Closes the log and the database, as [`close`](Self::close) does, and removes their files.
+    pub(crate) async fn delete(self) -> Result<(), ShardError> {
+        let db = self.replica.into_db().await;
+        let log = self.log.delete().await;
+        db.delete().await?;
+        log
+    }
+}
+
+/// An error of the database, which failed `context`.
+fn failed(context: &'static str) -> impl Fn(DbError) -> ShardError {
+    move |error| ShardError::from(error).unavailable(context)
 }
 
 #[cfg(test)]

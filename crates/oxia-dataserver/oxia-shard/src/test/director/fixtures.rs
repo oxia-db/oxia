@@ -18,8 +18,8 @@ use std::path::Path;
 use std::rc::Rc;
 
 use buffa::Message;
-use oxia_db::INVALID_OFFSET;
 use oxia_db::tests::{put, puts, write_entry};
+use oxia_db::{Factory, INVALID_OFFSET};
 use oxia_proto::replication::Append;
 use oxia_rt::Runtime;
 use roble::Fs;
@@ -124,5 +124,9 @@ pub fn new_director<F: Fs>(
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Director<F, R> {
     pub fn runtime(&self) -> &Runtime {
         &self.config.runtime
+    }
+
+    pub fn databases(&self) -> &Factory<F> {
+        &self.config.databases
     }
 }

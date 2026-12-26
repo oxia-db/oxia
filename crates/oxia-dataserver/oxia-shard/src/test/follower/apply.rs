@@ -15,10 +15,16 @@
 use buffa::Message;
 use std::time::Duration;
 
+use oxia_proto::io::oxia::proto::v1::{ListRequest, WriteRequest};
+use oxia_proto::replication::Append;
+
+use oxia_key::compare::Encoder;
+
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::{Role, Shard};
-use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_db::tests::{delete_range, list, put, puts, write_entry};
+use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
 
 #[test]
 fn test_follower() {
@@ -200,6 +206,64 @@ fn test_follower_controller_state_applier_logs_a_log_that_starts_after_the_datab
         let failed = "Failed to apply a committed entry, retrying";
         assert!(logs.iter().any(|line| line.contains(failed)), "{logs:#?}");
     });
+}
+
+#[test]
+fn test_follower_rejected_write() {
+    let sequential_put = |value: &str, deltas: &[u64]| {
+        let mut put = put("s", value);
+        put.partition_key = Some("s".into());
+        put.sequence_key_delta = deltas.to_vec();
+        put
+    };
+    for rejected in [
+        puts(vec![sequential_put("1", &[1])]),
+        WriteRequest {
+            delete_ranges: vec![delete_range("a", "")],
+            ..WriteRequest::default()
+        },
+    ] {
+        simulate(async move |env| {
+            let natural = Some(Encoder::Natural);
+            let db = env.databases.open(NAMESPACE, SHARD, natural).await;
+            db.unwrap().close().await.unwrap();
+            let fc = env.replicating_follower().await;
+            let stream = env.append_entries(&fc, 1);
+            let append = |offset, request, commit_offset| {
+                let mut entry = write_entry(offset, request);
+                entry.term = 1;
+                Append {
+                    term: 1,
+                    entry: entry.into(),
+                    commit_offset,
+                    ..Append::default()
+                }
+            };
+            let first = puts(vec![put("a", "a"), sequential_put("0", &[1, 1])]);
+            stream.add_request(append(0, first, INVALID_OFFSET)).await;
+            stream.add_request(append(1, rejected.clone(), 0)).await;
+            let last = puts(vec![put("b", "b")]);
+            stream.add_request(append(2, last, 2)).await;
+            for offset in 0..3 {
+                assert_eq!(stream.get_response().await, offset);
+            }
+            while fc.applied_offset().await != 2 {
+                oxia_rt::sleep(Duration::from_millis(10)).await;
+            }
+
+            let keys = list(&fc.db().await.unwrap(), &ListRequest::default()).await;
+            assert_eq!(
+                keys,
+                ["a", "b", "s-00000000000000000001-00000000000000000001"]
+            );
+
+            fc.close().await.unwrap();
+            stream.join().await.unwrap_err();
+            let fc = env.open().await;
+            assert_eq!(fc.applied_offset().await, 2);
+            fc.close().await.unwrap();
+        });
+    }
 }
 
 #[test]

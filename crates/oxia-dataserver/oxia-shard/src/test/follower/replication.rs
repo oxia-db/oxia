@@ -329,7 +329,7 @@ fn test_follower_controller_append_entries_rejects_not_member() {
 }
 
 #[test]
-fn test_follower_controller_rejects_truncate_while_replicating() {
+fn test_follower_controller_rejects_truncate_and_snapshot_while_replicating() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
@@ -338,10 +338,36 @@ fn test_follower_controller_rejects_truncate_while_replicating() {
 
         let err = truncate(&fc, 1, 0).await.unwrap_err();
         assert!(matches!(err, ShardError::Replicating), "{err}");
+        let err = env.install_snapshot(&fc, &[]).await;
+        assert!(matches!(err, Err(ShardError::Replicating)), "{err:?}");
         assert!(matches!(
             stream.cancel().await,
             Err(ShardError::StreamEnded)
         ));
+        fc.close().await.unwrap();
+    });
+}
+
+/// A leader that is gone once its last chunk is there gets no answer. The shard has the snapshot, and
+/// waits for the next leader.
+#[test]
+fn test_follower_controller_install_snapshot_fails_when_response_fails() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let chunks = env.snapshot_chunks(1).await;
+        let (caller, (requests, replies), sender) = env.send_snapshot(&chunks);
+        sender.await;
+        drop(caller);
+
+        let err = install(&fc, requests, replies).await.unwrap_err();
+        let context = "failed to send snapshot response";
+        assert!(
+            matches!(&err, ShardError::Unavailable { context: c, .. } if c == context),
+            "{err}"
+        );
+        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.applied_offset().await, 99);
         fc.close().await.unwrap();
     });
 }

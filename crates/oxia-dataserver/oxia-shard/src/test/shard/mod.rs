@@ -16,6 +16,8 @@
 
 #[cfg(test)]
 mod close;
+#[cfg(test)]
+mod delete;
 mod fixtures;
 #[cfg(test)]
 mod roles;

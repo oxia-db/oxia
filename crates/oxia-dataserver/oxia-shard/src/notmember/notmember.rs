@@ -14,19 +14,20 @@
 
 //! A shard without a term.
 
-use oxia_async::Promise;
+use oxia_async::{CancellationToken, Promise};
 use roble::Fs;
 
 use crate::error::ShardError;
 use crate::fenced::{check_new_term, fence};
 use crate::files::Files;
+use crate::follower::snapshot;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
 use crate::{FencedHead, NewTermConfig, Role};
 
 /// A shard that has no term yet: a leader called this member before the coordinator did,
-/// or the member lost its files. It takes a new term.
+/// or the member lost its files. It takes a new term, or the snapshot of a leader.
 pub(crate) struct NotMember<F: Fs, R> {
     files: Files<F, R>,
 }
@@ -63,7 +64,17 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
         (Some(self.into()), Err(ShardError::InvalidStatus { role }))
     }
 
+    // The leader then sends it a snapshot
     async fn replicate(self, _: i64, _: Stream) -> Changed<F, R, Promise<Result<(), ShardError>>> {
         (Some(self.into()), Err(ShardError::NotMember))
+    }
+
+    async fn install_snapshot(
+        self,
+        term: i64,
+        stream: Stream,
+        ctx: &CancellationToken,
+    ) -> Changed<F, R, ()> {
+        snapshot::install(self, term, stream, ctx).await
     }
 }

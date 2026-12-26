@@ -15,7 +15,9 @@
 //! The tests of the main loop of a shard: what waits and what doesn't, and how it ends.
 
 use std::cell::Cell;
+use std::path::Path;
 use std::pin::pin;
+use std::task::Poll;
 use std::time::Duration;
 
 use oxia_db::kvstore::tests::{FaultFs, TempDir};
@@ -73,11 +75,16 @@ fn a_call_hears_why_the_files_of_the_shard_do_not_open() {
         let (_leader, requests, replies) = LocalClient::open(1);
         let replicated = sd.append_entries(INVALID_NAMESPACE, 1, requests, replies);
         let replicated = replicated.await;
+        let (_leader, requests, replies) = LocalClient::open(1);
+        let installed = sd.install_snapshot(INVALID_NAMESPACE, 1, requests, replies);
+        let installed = installed.await;
         for refused in [
             sd.open(INVALID_NAMESPACE, None).await.map(drop),
             sd.new_term(INVALID_NAMESPACE, 1, None).await.map(drop),
             sd.truncate(INVALID_NAMESPACE, 1, 0).await.map(drop),
             replicated,
+            installed,
+            sd.delete(INVALID_NAMESPACE, 1).await,
         ] {
             let err = refused.unwrap_err();
             assert!(err.to_string().contains("invalid path"), "{err}");
@@ -159,4 +166,46 @@ fn a_change_that_panics_does_not_hold_up_the_close() {
         let closed = oxia_rt::timeout(Duration::from_secs(10), sd.close()).await;
         closed.expect("it waits for the task").unwrap();
     });
+}
+
+/// A checkpoint goes on without its caller, wherever that waits as they go away: it flushes the
+/// database, which may never open again if a flush is cut. Its files go then, as nobody has them.
+#[test]
+fn a_checkpoint_ends_without_its_caller() {
+    let has_ended = Cell::new(false);
+    for n in 1.. {
+        simulate_once(async |env| {
+            let sd = env.shard(SHARD);
+            sd.new_term(NAMESPACE, 1, None).await.unwrap();
+            let pauses_at = env.fs.ops() + n;
+            env.fs.pause_at(n);
+            let taken = {
+                let mut taking = pin!(sd.checkpoint());
+                loop {
+                    match poll_now(taking.as_mut()) {
+                        Poll::Ready(taken) => break Some(taken.unwrap()),
+                        Poll::Pending if env.fs.ops() + 1 == pauses_at => break None,
+                        Poll::Pending => yield_now().await,
+                    }
+                }
+            };
+            has_ended.set(taken.is_some());
+            if let Some(taken) = taken {
+                taken.snapshot.close().await.unwrap();
+            }
+
+            sd.new_term(NAMESPACE, 2, None).await.unwrap();
+            sd.close().await.unwrap();
+            let files = format!("data/snapshots/shard-{SHARD}/snapshot-1");
+            let left = env.fs.list(Path::new(&files)).await.unwrap();
+            assert!(left.is_empty(), "{n}: {left:?}");
+            let sd = env.shard(SHARD);
+            assert_eq!(sd.open(NAMESPACE, None).await.unwrap(), 2, "{n}");
+            sd.close().await.unwrap();
+        });
+        if has_ended.get() {
+            assert!(n > 1, "it never waits");
+            break;
+        }
+    }
 }

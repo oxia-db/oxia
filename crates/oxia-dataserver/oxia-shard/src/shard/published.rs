@@ -25,7 +25,8 @@ use crate::{Role, ShardStatus};
 ///
 /// The roles own it, one at a time, through their [`ShardEnv`](super::ShardEnv). Each publishes
 /// itself as it starts, and stays there until the next one does: the status of a shard that
-/// changes is the one from before the change. The [`ShardHandle`](super::ShardHandle) reads it.
+/// changes is the one from before the change. A shard that is deleted says so before its files go.
+/// The [`ShardHandle`](super::ShardHandle) reads it.
 pub(crate) struct Published(RefCell<Seen>);
 
 /// What the calls see.

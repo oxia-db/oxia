@@ -17,14 +17,14 @@
 use std::rc::Rc;
 
 use buffa::EnumValue;
-use oxia_async::Promise;
+use oxia_async::{CancellationToken, Promise};
 use oxia_db::{DatabaseReader, INVALID_OFFSET, INVALID_TERM, feature};
 use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
 use crate::error::ShardError;
 use crate::files::Files;
-use crate::follower::Follower;
+use crate::follower::{Follower, snapshot};
 use crate::replica::{Applying, Replica};
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole, ShardState};
@@ -141,6 +141,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
         let mut follower = Follower::new(self.stop().await);
         let ended = follower.follow(stream);
         (Some(follower.into()), Ok(ended))
+    }
+
+    async fn install_snapshot(
+        self,
+        term: i64,
+        stream: Stream,
+        ctx: &CancellationToken,
+    ) -> Changed<F, R, ()> {
+        snapshot::install(self, term, stream, ctx).await
     }
 }
 
