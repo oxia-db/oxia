@@ -15,8 +15,9 @@
 //! The tests of the timers and tasks of a runtime on compio.
 
 use std::cell::{Cell, RefCell};
+use std::future;
 #[cfg(not(target_env = "msvc"))]
-use std::future::{self, Future};
+use std::future::Future;
 #[cfg(not(target_env = "msvc"))]
 use std::hint::black_box;
 #[cfg(not(target_env = "msvc"))]
@@ -75,7 +76,10 @@ fn test_runtime_sleep_until_a_past_instant_ends_at_once() {
 fn test_runtime_timeout_ends_its_future_or_returns_its_output() {
     Runtime::block_on_compio(|rt| async move {
         let start = rt.now();
-        assert_eq!(rt.timeout(TICK, rt.sleep(2 * TICK)).await, Err(Elapsed));
+        assert_eq!(
+            rt.timeout(TICK, future::pending::<()>()).await,
+            Err(Elapsed)
+        );
         let late = async {
             rt.sleep(TICK).await;
             7
