@@ -16,8 +16,9 @@
 
 use std::path::PathBuf;
 
-use buffa::DecodeError;
+use buffa::{DecodeError, EnumValue};
 use oxia_key::error::KeyError;
+use oxia_proto::replication::Feature;
 
 use crate::kvstore::Comparison;
 
@@ -97,13 +98,23 @@ pub enum DbError {
     /// The record of the configuration of the term holds no configuration in JSON.
     #[error("the options of the term don't parse: {0}")]
     InvalidTermConfig(#[source] serde_json::Error),
+    /// A key of the flags of the features names no feature.
+    #[error("invalid feature flag key {}", key.escape_ascii())]
+    InvalidFeatureFlagKey {
+        /// The key.
+        key: Vec<u8>,
+    },
     /// A key of the notification batches holds no offset.
     #[error("invalid notification batch key {}", key.escape_ascii())]
     InvalidNotificationKey {
         /// The key.
         key: Vec<u8>,
     },
-    /// A control request, which the database doesn't apply.
+    /// Features that this binary doesn't support, which the database enabled,
+    /// or which a control request enables.
+    #[error("features not supported by this binary: {0:?}")]
+    UnsupportedFeatures(Vec<EnumValue<Feature>>),
+    /// A control request that the database doesn't apply: an unknown one.
     #[error("unsupported control request")]
     UnsupportedControlRequest,
     /// A get with a comparison type that doesn't exist.

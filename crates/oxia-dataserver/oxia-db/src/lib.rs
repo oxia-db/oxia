@@ -18,7 +18,7 @@
 //!
 //! A [`Database`] has one owner, which alone changes it, and gives everyone else a
 //! [`DatabaseReader`]: a [`Db`], which a [`Factory`] opens, and its [`DbReader`]s. A write is a
-//! batch of its own.
+//! batch of its own, which the checksum of the database chains to the ones before.
 //!
 //! A write also keeps the notifications of its records (`notifications`), which the owner trims
 //! once past their retention.
@@ -54,6 +54,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 
+pub use self::db::feature;
 pub use self::db::{
     Applied, Db, DbReader, EndOnClose, Gets, INVALID_OFFSET, INVALID_TERM, Keys, NewTermConfig,
     Records, Rejection, Stats, Term, TermConfig, WeakDbReader,
@@ -62,6 +63,8 @@ pub use self::error::DbError;
 pub use self::factory::{Checkpoint, CheckpointState, Factory, FactoryConfig};
 pub use self::kvstore::{Snapshot, SnapshotChunk, SnapshotLoader};
 pub use self::notifications::{NotificationBatches, NotificationsReader};
+
+use self::feature::Features;
 
 // The tests of `db`, whose helpers the tests of other modules use
 #[cfg(any(test, feature = "test-util"))]
@@ -75,9 +78,10 @@ oxia_rt::test_global_allocator!();
 ///
 /// The owner alone changes it, with a method for each kind of change: it [applies](Self::apply) the
 /// entries of the log, records the [term](Self::set_term) of the shard, and
-/// [trims](Self::trim_notifications) the old notifications. A change has the database until it
-/// ends, so there is never another beside it: each builds on the records and the version ids that
-/// the one before left. Two members that applied the same entries hold the same records.
+/// [trims](Self::trim_notifications) the old notifications. A change has the database until it ends,
+/// so there is never another beside it: each builds on the records, the version ids and the checksum
+/// that the one before left. Two members that applied the same entries hold the same records, which
+/// their checksums tell.
 ///
 /// Each of them must run to its end, and so must a [snapshot](DatabaseReader::snapshot) and a
 /// [flush](DatabaseReader::flush): the store may flush in any of them, and a flush that is dropped
@@ -110,6 +114,9 @@ pub trait Database {
     /// - [`DbError::OutOfOrder`]: the entry isn't the one after the last applied.
     /// - [`DbError::InvalidEntry`], [`DbError::UnknownEntryType`],
     ///   [`DbError::UnsupportedControlRequest`]: the entry holds no request that this version knows.
+    /// - [`DbError::UnsupportedFeatures`]: the entry enables a feature that this binary doesn't
+    ///   support. Applying the ones after it without the feature would silently diverge from the
+    ///   members that have it.
     /// - [`DbError::CorruptedRecord`]: a record that the write reads is damaged.
     /// - Those of the store.
     async fn apply(
@@ -129,7 +136,8 @@ pub trait Database {
     async fn set_term(&mut self, term: &Term, timestamp: u64) -> Result<(), DbError>;
 
     /// Deletes the notifications that are past their retention `now`, which the configuration of
-    /// the database sets. The members trim theirs apart, each by its own clock.
+    /// the database sets. The members trim theirs apart, each by its own clock: the checksum
+    /// doesn't count it.
     ///
     /// The owner runs a pass once it is [due](Self::next_trim), between two entries.
     ///
@@ -188,6 +196,9 @@ pub trait DatabaseReader: Clone {
     /// any.
     fn term(&self) -> Term;
 
+    /// The features that the entries applied so far enabled.
+    fn features(&self) -> Features;
+
     /// How the keys sort.
     fn key_sorting(&self) -> Encoder;
 
@@ -200,14 +211,17 @@ pub trait DatabaseReader: Clone {
         request: &'request ReadRequestView<'request>,
     ) -> Gets<'request, Self::Fs>;
 
-    /// The keys in the range of `request`: those of the records as they are when it starts.
+    /// The keys in the range of `request`: those of the records as they are when it starts. The end
+    /// that a request asks to include is a part of the range on a shard with
+    /// `FEATURE_RANGE_END_INCLUSIVE` only: the cursor [says](Keys::is_end_inclusive) whether it is.
     ///
     /// # Errors
     ///
     /// Those of the store, and a record that is damaged.
     async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<Self::Fs>, DbError>;
 
-    /// The records in the range of `request`, as they are when it starts.
+    /// The records in the range of `request`, as they are when it starts. The end of the range is
+    /// as of [`list`](Self::list).
     ///
     /// # Errors
     ///

@@ -40,13 +40,17 @@ fn test_db_rejected_write() {
         )];
         for (name, rejected, cause, message) in cases {
             let stores = Stores::new(runtime.clone(), false);
-            let open =
-                async |namespace| open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
+            let open = async |namespace| {
+                let db = open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
+                db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+                db
+            };
             let mut rejecting = open("rejecting").await;
             let mut dropping = open("dropping").await;
             for db in [&mut rejecting, &mut dropping] {
                 write_at(db, &setup, 0, 100).await.unwrap();
             }
+            let checksum = rejecting.checksum();
 
             let err = write_at(&mut rejecting, &rejected, 1, 101)
                 .await
@@ -57,10 +61,12 @@ fn test_db_rejected_write() {
             );
             assert_eq!(err.to_string(), message, "{name}");
             assert_eq!(commit_offset(&rejecting).await, 1, "{name}");
+            assert_eq!(rejecting.checksum(), checksum, "{name}");
 
             for db in [&mut rejecting, &mut dropping] {
                 write_at(db, &next, 2, 102).await.unwrap();
             }
+            assert_eq!(dropping.checksum(), rejecting.checksum(), "{name}");
             assert_eq!(dump(&dropping).await, dump(&rejecting).await, "{name}");
             rejecting.close().await.unwrap();
             dropping.close().await.unwrap();

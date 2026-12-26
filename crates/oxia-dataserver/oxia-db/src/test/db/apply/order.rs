@@ -19,15 +19,17 @@ use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
 use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::{PutRequest, Status};
-use oxia_proto::replication::LogEntry;
+use oxia_proto::io::oxia::proto::v1::{PutRequest, Status, WriteRequest};
+use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
+use oxia_proto::replication::{Feature, LogEntry};
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 use crate::tests::{
-    dump, follow, get, get_value, open, poll_now, process_write, put, put_statuses, puts, simulate,
-    simulate_with_wal, value_of, view, write_entry,
+    Stores, commit_offset, control_entry, dump, enable_feature, follow, get, get_value, open,
+    poll_now, process_write, put, put_statuses, puts, simulate, simulate_stores, simulate_with_wal,
+    value_of, view, write_entry,
 };
 use crate::{Database, DatabaseReader, INVALID_OFFSET};
 
@@ -75,6 +77,45 @@ fn an_entry_out_of_order_is_refused() {
         assert_eq!(db.reader().applied_offset(), 2);
         follow(&mut db, &overwrite(3, "v")).await.unwrap();
         assert_eq!(db.reader().applied_offset(), 3);
+        db.close().await.unwrap();
+    });
+}
+
+/// Whatever an entry holds, it is applied once the database made it: a request of the leader, and
+/// a write without any operation. One that fails isn't, and applies again.
+#[test]
+fn every_entry_moves_the_last_applied() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let record_checksum = ControlRequest {
+            value: RecordChecksumRequest::default().into(),
+            ..Default::default()
+        };
+        let entries = [
+            control_entry(0, record_checksum),
+            write_entry(1, WriteRequest::default()),
+        ];
+        for (offset, entry) in (0..).zip(&entries) {
+            let applied = follow(&mut db, entry).await.unwrap();
+            assert_eq!(matches!(applied, Applied::Control(_)), offset == 0);
+            assert_eq!(db.reader().applied_offset(), offset);
+            assert_eq!(commit_offset(&db).await, offset);
+        }
+
+        let damaged = LogEntry {
+            value: vec![0xff],
+            ..write_entry(2, WriteRequest::default())
+        };
+        let err = follow(&mut db, &damaged).await.unwrap_err();
+        assert!(
+            matches!(err, DbError::InvalidEntry { offset: 2, .. }),
+            "{err}"
+        );
+        assert_eq!(db.reader().applied_offset(), 1);
+        follow(&mut db, &write_entry(2, puts(vec![put("a", "v")])))
+            .await
+            .unwrap();
+        assert_eq!(db.reader().applied_offset(), 2);
         db.close().await.unwrap();
     });
 }
@@ -138,6 +179,51 @@ fn a_pass_of_the_trimmer_comes_between_two_entries() {
         drop(reader);
         db.close().await.unwrap();
     });
+}
+
+/// An entry whose call is dropped where it waits, for the record that it replaces or in its commit,
+/// changes nothing. It applies again, to the database of a member that applied it at once.
+#[test]
+fn an_entry_whose_call_is_dropped_applies_again() {
+    let open_cold = async |stores: &Stores, namespace: &str| {
+        open(&stores.cold_factory(), namespace, 1, None).await
+    };
+    // Each record is in a block of its own, which the open doesn't read
+    let value = "v".repeat(20 * 1024);
+    let first = write_entry(0, puts(vec![put("a", &value), put("b", &value)]));
+    let second = overwrite(1, "1");
+    for use_wal in [false, true] {
+        let (first, second) = (first.clone(), second.clone());
+        simulate_stores(use_wal, async move |stores| {
+            let mut applied = Vec::new();
+            for n in 1.. {
+                let namespace = format!("dropped-{n}");
+                let key_sorting = Some(Encoder::Natural);
+                let mut db = open(&stores.factory, &namespace, 1, key_sorting).await;
+                enable_feature(&db, Feature::FEATURE_DB_CHECKSUM);
+                follow(&mut db, &first).await.unwrap();
+                let (records, checksum) = (dump(&db).await, db.checksum());
+                db.close().await.unwrap();
+
+                let mut db = open_cold(&stores, &namespace).await;
+                stores.fs.pause_at(n);
+                let ends = poll_now(follow(&mut db, &second)).is_ready();
+                if !ends {
+                    assert_eq!(db.reader().applied_offset(), 0, "{n}");
+                    assert_eq!(db.checksum(), checksum, "{n}");
+                    assert_eq!(dump(&db).await, records, "{n}");
+                    follow(&mut db, &second).await.unwrap();
+                }
+                applied.push((dump(&db).await, db.checksum()));
+                db.close().await.unwrap();
+                if ends {
+                    break;
+                }
+            }
+            assert!(applied.len() > 1, "no call waits");
+            assert!(applied.iter().all(|database| *database == applied[0]));
+        });
+    }
 }
 
 /// Once the buffers of the database and of the response have grown, an entry

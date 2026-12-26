@@ -15,6 +15,7 @@
 //! The tests of `db`, by behavior, with their fixtures, which the tests of
 //! other modules use as well.
 
+mod control_requests;
 mod delete_range;
 mod fixtures;
 mod get;
@@ -34,24 +35,30 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 
 use buffa::{EnumValue, Message, MessageView};
+use oxia_checksum::Checksum;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType,
-    ListRequest, ListRequestView, NotificationBatch, NotificationEntry, NotificationType,
-    PutRequest, PutResponse, RangeScanRequest, RangeScanRequestView, SecondaryIndex, Status,
-    Version, WriteRequest, WriteRequestView, WriteResponse,
+    ListRequest, ListRequestView, Notification, NotificationBatch, NotificationEntry,
+    NotificationType, PutRequest, PutResponse, RangeScanRequest, RangeScanRequestView,
+    SecondaryIndex, Status, Version, WriteRequest, WriteRequestView, WriteResponse,
 };
-use oxia_proto::proto::{LogEntryValue, StorageEntry};
-use oxia_proto::replication::LogEntry;
+use oxia_proto::proto::{
+    ControlRequest, ControlRequestView, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest,
+    StorageEntry,
+};
+use oxia_proto::replication::{Feature, LogEntry};
 use oxia_rt::Runtime;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 use roble::{Fs, Wal};
 
-use super::inner::{DELETE_RANGE_THRESHOLD, LAST_VERSION_ID_KEY};
+use super::inner::{CHECKSUM_KEY, DELETE_RANGE_THRESHOLD, LAST_VERSION_ID_KEY};
+use super::records::feature_flag_key;
 use super::term::read_term;
 use super::*;
+use crate::feature::{self, Features};
 use crate::kvstore::tests::{Op, cold, kv_metric, on_disk};
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig};
 use crate::notifications::notification_key;

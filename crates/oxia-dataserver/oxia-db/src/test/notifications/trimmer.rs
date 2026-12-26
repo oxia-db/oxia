@@ -18,6 +18,7 @@ use buffa::Message;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{Notification, NotificationBatch, NotificationEntry};
 use oxia_proto::proto::StorageEntry;
+use oxia_proto::replication::Feature;
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
@@ -112,14 +113,15 @@ fn test_notifications_trimmer_trim_notifications() {
 }
 
 /// The database records the offset of the last batch that the retention
-/// deleted: a read that would skip some of them fails, even once the database
-/// is opened again. The record is the one that Go writes, with the time of the
-/// pass.
+/// deleted, outside the checksum: a read that would skip some of them fails,
+/// even once the database is opened again. The record is the one that Go
+/// writes, with the time of the pass.
 #[test]
 fn test_notifications_trimmer_trimmed_offset() {
     for cached in [false, true] {
         simulate(async move |stores| {
             let mut db = stores.open_keeping(Duration::from_millis(10)).await;
+            db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
             if cached {
                 cache_notifications(&db);
             }
@@ -127,10 +129,12 @@ fn test_notifications_trimmer_trimmed_offset() {
             for offset in 0..10 {
                 write_notification_at(&mut db, offset, offset as u64).await;
             }
+            let checksum = db.checksum();
 
             // The batches up to offset 4 are past the retention
             db.trim_notifications(at(14)).await.unwrap();
             let name = format!("cached: {cached}");
+            assert_eq!(db.checksum(), checksum, "{name}");
             let record = stored_value(&db, TRIMMED_NOTIFICATIONS_KEY).await;
             let expected = StorageEntry {
                 value: b"4".to_vec(),
@@ -277,7 +281,7 @@ fn test_notifications_trimmer_trim_notifications_fails_when_storage_fails() {
         // The reads of the scans of the first and of the last batch, and of the
         // binary search from offsets 2, 3 and 4, then the commit
         let expected = [
-            "(Read)", "(Read)", "(Read)", "(Read)", "(Read)", "(Read)", "(Write)", "(Sync)",
+            "(Read)", "(Read)", "(Read)", "(Read)", "(Read)", "(Write)", "(Sync)",
         ];
         assert_eq!(failed_ops, expected);
     })

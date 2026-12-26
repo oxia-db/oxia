@@ -116,8 +116,10 @@ impl Notifications {
         self.add(NotificationType::KEY_RANGE_DELETED, start, None, Some(end));
     }
 
-    /// Records a notification of `key`, unless it is an internal key, which the
-    /// clients don't see. A range is notified by its start.
+    /// Records a notification of `key`, unless it is an internal key, which
+    /// the clients don't see. A range is notified by its start: one that
+    /// covers both internal and regular keys is rejected before its
+    /// notification, once the feature that tells them apart is enabled.
     pub(super) fn add(
         &mut self,
         kind: NotificationType,
@@ -166,9 +168,10 @@ impl Notifications {
     }
 
     /// Sorts the notifications by key, and keeps the last of each key, which
-    /// supersedes the ones before it. Every replica must write the same bytes.
-    /// Sorting by key, then by position with the latest first, keeps the one
-    /// that a stable sort would, without the room that a stable sort takes.
+    /// supersedes the ones before it. Every replica must write the same bytes:
+    /// they feed the database's checksum. Sorting by key, then by position
+    /// with the latest first, keeps the one that a stable sort would, without
+    /// the room that a stable sort takes.
     pub(super) fn seal(&mut self) {
         let bytes = &self.bytes;
         self.pending.sort_unstable_by(|a, b| {

@@ -18,11 +18,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::InProgress;
 use super::metrics::Metrics;
 use super::term::Term;
+use crate::feature::Features;
 use crate::kvstore::Kv;
 use crate::notifications::Tracker;
 
@@ -52,6 +54,14 @@ pub(crate) const COMMIT_OFFSET_KEY: &[u8] = b"__oxia/commit-offset";
 /// The key of the version id of the last put that the database applied.
 pub(crate) const LAST_VERSION_ID_KEY: &[u8] = b"__oxia/last-version-id";
 
+/// The key of the database's checksum, which chains the batches that applied
+/// writes once `FEATURE_DB_CHECKSUM` is enabled.
+pub(crate) const CHECKSUM_KEY: &[u8] = b"__oxia/checksum";
+
+/// The start of the keys of the features that the shard enabled: each ends
+/// with the number of its feature, in 10 digits.
+pub(crate) const FEATURE_FLAG_PREFIX: &[u8] = b"__oxia/features/";
+
 /// A range deletion with more records than this deletes them with one range
 /// deletion, rather than one deletion each.
 pub(crate) const DELETE_RANGE_THRESHOLD: usize = 100;
@@ -76,6 +86,8 @@ pub(crate) struct Inner<F: Fs> {
     /// The offset of the last entry applied, or [`INVALID_OFFSET`]: the next
     /// one is at the offset after it.
     pub(super) applied_offset: Cell<i64>,
+    /// The features enabled.
+    pub(crate) features: Cell<Features>,
     /// The term recorded last, once the store made it durable.
     pub(crate) term: RefCell<Term>,
     /// The tracker of the notification batches: the writes give it the batches
@@ -114,5 +126,12 @@ impl<F: Fs> Inner<F> {
             read_ops_total: self.read_ops_total.get(),
             write_ops_total: self.write_ops_total.get(),
         }
+    }
+
+    /// Enables `feature`, for the writes from now on, without recording it.
+    pub(crate) fn enable_feature(&self, feature: Feature) {
+        let mut features = self.features.get();
+        features.insert(feature);
+        self.features.set(features);
     }
 }

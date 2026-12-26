@@ -29,18 +29,31 @@ fn test_new_db_fails_on_invalid_namespace() {
 /// releases the store.
 #[test]
 fn test_new_db_fails_on_corrupted_internal_record() {
-    let cases: [(&str, &[u8], Vec<u8>, &str); 4] = [
-        (
-            "commit-offset",
-            COMMIT_OFFSET_KEY,
-            entry_of("abc"),
-            "holds no number",
-        ),
+    let cases: [(&str, &[u8], Vec<u8>, &str); 7] = [
         (
             "last-version-id",
             LAST_VERSION_ID_KEY,
             vec![0xff],
             "doesn't decode",
+        ),
+        ("checksum", CHECKSUM_KEY, entry_of("abc"), "holds no number"),
+        (
+            "negative-feature",
+            b"__oxia/features/-1",
+            entry_of("-1"),
+            "invalid feature flag key",
+        ),
+        (
+            "unpadded-feature",
+            b"__oxia/features/1",
+            entry_of("1"),
+            "invalid feature flag key",
+        ),
+        (
+            "feature-beyond-i32",
+            b"__oxia/features/2147483648",
+            entry_of("2147483648"),
+            "invalid feature flag key",
         ),
         (
             "notification-key",
@@ -77,17 +90,21 @@ fn test_new_db_fails_on_corrupted_internal_record() {
     }
 }
 
-/// Opening a database releases its store when it fails to read the state of the
-/// shard: the next open gets it. Go fails the get of the last notification,
-/// which the tracker reads: the simulated filesystem fails each of the
-/// operations of an open in turn, from a cache that is empty, with the last
-/// notification batch in a table that only its get reads. The open of the store
-/// ignores a failure to remove the files that it no longer needs: a failure
-/// after its operations fails the open.
+/// Opening a database releases its store when it fails to read the state of
+/// the shard: the next open gets it. Go fails the scan of the feature flags,
+/// and the get of the last notification, which the tracker reads: the
+/// simulated filesystem fails each of the operations of an open in turn, from
+/// a cache that is empty, with the last notification batch in a table that
+/// only its get reads. The open of the store ignores a failure to remove the
+/// files that it no longer needs: a failure after its operations fails the
+/// open.
 #[test]
 fn test_new_db_fails_when_read_fails() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
+        enable_features(&mut db, &[Feature::FEATURE_DB_CHECKSUM], 0)
+            .await
+            .unwrap();
         write(&mut db, &puts(vec![put("a", "a")]), 1).await.unwrap();
         db.reader.inner.kv.flush().await.unwrap();
         put_raw(&db, &batch_key(2), b"").await;
@@ -126,6 +143,173 @@ fn test_new_db_fails_when_read_fails() {
         }
         assert!(failures > 0);
     });
+}
+
+/// Opening the database reads the feature flags back: when a read fails, it
+/// fails rather than serve the shard without the features it couldn't read,
+/// which would apply the entries with those features off. Go makes the table
+/// of the flags unreadable, and the simulated filesystem fails each of the
+/// operations of an open in turn, from a cache that is empty.
+#[test]
+fn test_db_feature_flags_read_failure() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        enable_features(&mut db, &[Feature::FEATURE_DB_CHECKSUM], 0)
+            .await
+            .unwrap();
+        db.reader.inner.kv.flush().await.unwrap();
+        db.close().await.unwrap();
+
+        for n in 1.. {
+            let ops = stores.fs.ops();
+            stores.fs.fail_at(n);
+            let opened = Db::open(&stores.cold_factory(), NAMESPACE, 1, None).await;
+            stores.fs.stop_failing();
+            if let Ok(db) = opened {
+                assert!(
+                    db.reader()
+                        .features()
+                        .contains(Feature::FEATURE_DB_CHECKSUM),
+                    "{n}"
+                );
+                db.close().await.unwrap();
+            }
+            if stores.fs.ops() - ops < n {
+                break;
+            }
+        }
+    });
+}
+
+#[test]
+fn test_db_recover_feature_flags_rejects_malformed_keys() {
+    simulate(async move |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        put_raw(&db, b"__oxia/features/1/extra", &entry_of("1")).await;
+        db.close().await.unwrap();
+
+        let err = Db::open(&stores.factory, NAMESPACE, 1, Some(Encoder::Natural))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("invalid feature flag key"),
+            "{err}"
+        );
+    });
+}
+
+#[test]
+fn test_db_recover_feature_flags_rejects_unsupported_feature() {
+    simulate(async move |stores| {
+        // A flag for a feature that this binary doesn't support, as an
+        // upgraded leader would have written before this binary was rolled
+        // back
+        let db = stores.open(Encoder::Natural).await;
+        let mut key = Vec::new();
+        feature_flag_key(999, &mut key);
+        put_raw(&db, &key, &entry_of("999")).await;
+        db.close().await.unwrap();
+
+        let err = Db::open(&stores.factory, NAMESPACE, 1, Some(Encoder::Natural))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, DbError::UnsupportedFeatures(features)
+                if *features == [EnumValue::from(999)]),
+            "{err}"
+        );
+
+        // A store leaked by the failed open would still hold its lock, and
+        // fail the open
+        let kv = stores
+            .factory
+            .new_kv(NAMESPACE, 1, Some(Encoder::Natural))
+            .await
+            .unwrap();
+        kv.close().await.unwrap();
+    });
+}
+
+/// The features that a control request enables are recorded, with its
+/// offset: the database opens with them. Each of the features that this
+/// binary supports, where Go lists the features of its release before 0.17.
+#[test]
+fn test_db_enabled_feature_persistence() {
+    for feature in feature::SUPPORTED {
+        simulate(async move |stores| {
+            let mut db = stores.open(Encoder::Natural).await;
+            assert!(!db.reader().features().contains(feature), "{feature:?}");
+
+            enable_features(&mut db, &[feature], 7).await.unwrap();
+            assert!(db.reader().features().contains(feature), "{feature:?}");
+            db.close().await.unwrap();
+
+            let db = stores.open(Encoder::Natural).await;
+            assert!(db.reader().features().contains(feature), "{feature:?}");
+            assert_eq!(commit_offset(&db).await, 7, "{feature:?}");
+            db.close().await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn test_db_checksum_persistence() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+        assert_eq!(db.checksum(), Checksum(0));
+
+        write(&mut db, &puts(vec![put("a", "value-a")]), 0)
+            .await
+            .unwrap();
+        let checksum = db.checksum();
+        assert_ne!(checksum, Checksum(0));
+        db.close().await.unwrap();
+
+        let db = stores.open(Encoder::Natural).await;
+        assert_eq!(db.checksum(), checksum);
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_db_checksum_updates_on_write() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+        let mut checksums = vec![db.checksum()];
+        for i in 0..5 {
+            let request = puts(vec![put(format!("key-{i}"), format!("value-{i}"))]);
+            write(&mut db, &request, i).await.unwrap();
+            checksums.push(db.checksum());
+        }
+
+        // All the checksums differ
+        for (i, checksum) in checksums.iter().enumerate() {
+            assert!(!checksums[i + 1..].contains(checksum), "{i}: {checksums:?}");
+        }
+        db.close().await.unwrap();
+    });
+}
+
+/// Two databases of the shard, each in stores of its own, that apply the same
+/// writes have the same checksum.
+#[test]
+fn test_db_checksum_deterministic() {
+    Runtime::block_on_compio(|runtime| async move {
+        let request = puts(vec![put("a", "1"), put("b", "2"), put("c", "3")]);
+        let mut checksums = Vec::new();
+        for _ in 0..2 {
+            let stores = Stores::new(runtime.clone(), false);
+            let mut db = stores.open(Encoder::Natural).await;
+            db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+            write(&mut db, &request, 0).await.unwrap();
+            checksums.push(db.checksum());
+            db.close().await.unwrap();
+        }
+        assert_eq!(checksums[0], checksums[1]);
+    })
+    .expect("compio starts");
 }
 
 #[test]

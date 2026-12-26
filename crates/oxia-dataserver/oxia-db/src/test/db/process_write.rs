@@ -14,33 +14,47 @@
 
 use super::*;
 
-/// A write whose commit fails leaves the database as it was: its commit offset
-/// and the version id of the next put, which the write takes when it is applied
-/// again. Go fails each of the puts into the batch too, which fail only past 4
-/// GiB in roble. The simulated filesystem fails each of the operations of the
-/// commit in turn, in the log of a store that keeps one.
+/// A write whose commit fails leaves the database as it was: its commit
+/// offset, its checksum and the version id of the next put, which the write
+/// takes when it is applied again. Go fails each of the puts into the batch
+/// too, which fail only past 4 GiB in roble. The simulated filesystem fails
+/// each of the operations of the commit in turn, in the log of a store that
+/// keeps one.
 #[test]
 fn test_db_process_write_fails_when_write_fails() {
     Runtime::block_on_compio(|runtime| async move {
         let request = puts(vec![put("a", "v")]);
+        let checksum = Feature::FEATURE_DB_CHECKSUM;
+        // The checksum once the write is applied, with nothing failing
+        let stores = Stores::new(runtime.clone(), false);
+        let mut db = stores.open(Encoder::Natural).await;
+        enable_features(&mut db, &[checksum], 0).await.unwrap();
+        write(&mut db, &request, 1).await.unwrap();
+        let applied = db.checksum();
+        db.close().await.unwrap();
+
         let mut failures = 0;
         for n in 1.. {
             let stores = Stores::new(runtime.clone(), true);
             let mut db = stores.open(Encoder::Natural).await;
+            enable_features(&mut db, &[checksum], 0).await.unwrap();
+            let before = db.checksum();
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let written = write(&mut db, &request, 0).await;
+            let written = write(&mut db, &request, 1).await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             let errored = written.is_err();
             if let Err(err) = written {
                 assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
-                assert_eq!(commit_offset(&db).await, INVALID_OFFSET, "{n}");
+                assert_eq!(db.checksum(), before, "{n}");
+                assert_eq!(commit_offset(&db).await, 0, "{n}");
                 assert!(!key_exists(&db, b"a").await, "{n}");
-                let response = write(&mut db, &request, 0).await.unwrap();
+                let response = write(&mut db, &request, 1).await.unwrap();
                 assert_eq!(put_results(&response), [(Status::OK, Some((0, 0)))], "{n}");
             }
-            assert_eq!(commit_offset(&db).await, 0, "{n}");
+            assert_eq!(db.checksum(), applied, "{n}");
+            assert_eq!(commit_offset(&db).await, 1, "{n}");
             db.close().await.unwrap();
             failures += usize::from(errored);
             if !failed {

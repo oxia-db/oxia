@@ -15,55 +15,86 @@
 //! What each operation of a write request does to the batch of the request.
 
 use buffa::MessageField;
+use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequestView, DeleteRangeResponse, DeleteRequestView, DeleteResponse, PutRequestView,
     PutResponse, Status, WriteRequestView, WriteResponse,
 };
 use oxia_proto::proto::StorageEntryView;
+use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::db::Scratch;
 use super::inner::{DELETE_RANGE_THRESHOLD, LOG_TARGET};
 use super::records::{decode_entry, put_entry, set_bytes};
 use crate::DbError;
+use crate::feature::Features;
 use crate::kvstore::WriteBatch;
+use crate::notifications::NOTIFICATIONS_PREFIX;
 
 /// The operations of a write request, which it applies to the batch of the request.
 pub(super) struct Operations<'w, 'b, F: Fs> {
     pub(super) batch: &'w mut WriteBatch<'b, F>,
     pub(super) scratch: &'w mut Scratch,
+    pub(super) features: Features,
     /// The version id of the last put: the next put has the one after it.
     pub(super) version_id: i64,
     pub(super) timestamp: u64,
+    /// Whether a range deletion of internal keys deleted notification
+    /// batches, which can't stay cached.
+    pub(super) records_deleted: bool,
+}
+
+/// The kinds of operations of a write request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Op {
+    Put,
+    Delete,
+    DeleteRange,
 }
 
 impl<F: Fs> Operations<'_, '_, F> {
-    /// Applies the operations of `request`, the puts, then the deletions, then the range
-    /// deletions, and writes the response of each to `response`.
+    /// Applies the operations of `request`, and writes the response of each to `response`.
     pub(super) async fn apply(
         &mut self,
-        request: WriteRequestView<'_>,
+        mut request: WriteRequestView<'_>,
         response: &mut WriteResponse,
     ) -> Result<(), DbError> {
-        let (deletes, ranges) = (&request.deletes, &request.delete_ranges);
-        response
-            .puts
-            .resize_with(request.puts.len(), Default::default);
+        let puts = request.puts.as_mut_vec();
+        let deletes = &request.deletes;
+        let ranges = &request.delete_ranges;
+        response.puts.resize_with(puts.len(), Default::default);
         response
             .deletes
             .resize_with(deletes.len(), Default::default);
         response
             .delete_ranges
             .resize_with(ranges.len(), Default::default);
-        // The entry takes the put's secondary indexes
-        for (put, response) in request.puts.into_iter().zip(&mut response.puts) {
-            self.put(put, response).await?;
-        }
-        for (delete, response) in deletes.iter().zip(&mut response.deletes) {
-            self.delete(delete, response).await?;
-        }
-        for (range, response) in ranges.iter().zip(&mut response.delete_ranges) {
-            self.delete_range(range, response).await?;
+        let ordered = self.features.contains(Feature::FEATURE_ORDERED_WRITES);
+        let (mut p, mut d, mut r) = (0, 0, 0);
+        while let Some(op) = next_op(
+            ordered,
+            puts.get(p).map(|put| put.op_index),
+            deletes.get(d).map(|delete| delete.op_index),
+            ranges.get(r).map(|range| range.op_index),
+        ) {
+            match op {
+                Op::Put => {
+                    // The entry takes the put's secondary indexes
+                    let put = std::mem::take(&mut puts[p]);
+                    self.put(put, &mut response.puts[p]).await?;
+                    p += 1;
+                }
+                Op::Delete => {
+                    self.delete(&deletes[d], &mut response.deletes[d]).await?;
+                    d += 1;
+                }
+                Op::DeleteRange => {
+                    self.delete_range(&ranges[r], &mut response.delete_ranges[r])
+                        .await?;
+                    r += 1;
+                }
+            }
         }
         Ok(())
     }
@@ -170,21 +201,55 @@ impl<F: Fs> Operations<'_, '_, F> {
         Ok(())
     }
 
-    /// Applies `range`: up to [`DELETE_RANGE_THRESHOLD`] records, it deletes each of them, and
-    /// past it, their range.
+    /// Applies `range`.
+    ///
+    /// With `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`, a range covers either
+    /// regular keys or internal keys: one that covers both gets
+    /// INVALID_ARGUMENT, before it reads a record and before its notification.
+    /// A range of internal keys deletes the notification batches without
+    /// reading them, since they are not storage entries. Each replica trims
+    /// them when it wants, so the batches in the range differ from one replica
+    /// to the next: the range is deleted with a range deletion, whatever its
+    /// size, since a deletion of each would make the batches, and the
+    /// checksum, differ too.
     async fn delete_range(
         &mut self,
         range: &DeleteRangeRequestView<'_>,
         response: &mut DeleteRangeResponse,
     ) -> Result<(), DbError> {
-        let (start, end) = (range.start_inclusive, range.end_exclusive);
+        let start = range.start_inclusive;
+        let mut end = range.end_exclusive;
+        let mut is_internal = false;
+        if self
+            .features
+            .contains(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS)
+        {
+            if end.is_empty() {
+                // A range without an end stops before the internal keys, which
+                // sort at or after their prefix with either key encoding. Every
+                // regular key sorts before it, but for the natural keys that
+                // start with 0xff bytes, which are not valid UTF-8
+                end = INTERNAL_KEY_PREFIX;
+            }
+            let (internal, regular) = self.batch.range_overlaps(start, end);
+            if internal && regular {
+                response.status = Status::INVALID_ARGUMENT.into();
+                return Ok(());
+            }
+            is_internal = internal;
+        }
+
         let Scratch {
             notifications,
             range_keys,
             range_key_ends,
             ..
         } = &mut *self.scratch;
-        notifications.deleted_range(start, end);
+        // The notification keeps the end of the request, even an empty one
+        // (see Notifications::deleted_range): the end of the scan, the
+        // internal key prefix, would read as another range, since the clients
+        // don't sort the internal keys after the others
+        notifications.deleted_range(start, range.end_exclusive);
 
         range_keys.clear();
         range_key_ends.clear();
@@ -192,17 +257,21 @@ impl<F: Fs> Operations<'_, '_, F> {
         let mut it = self.batch.range_scan(start, end).await?;
         while it.is_valid() {
             let key = it.key();
-            count += 1;
-            if count <= DELETE_RANGE_THRESHOLD {
-                range_keys.extend_from_slice(key);
-                range_key_ends.push(range_keys.len());
+            if is_internal && key.starts_with(NOTIFICATIONS_PREFIX) {
+                self.records_deleted = true;
+            } else {
+                count += 1;
+                if count <= DELETE_RANGE_THRESHOLD {
+                    range_keys.extend_from_slice(key);
+                    range_key_ends.push(range_keys.len());
+                }
+                // A damaged record fails the write, as when it is deleted alone
+                decode_entry(key, it.value())?;
             }
-            // A damaged record fails the write, as when it is deleted alone
-            decode_entry(key, it.value())?;
             it.next().await?;
         }
 
-        if count > DELETE_RANGE_THRESHOLD {
+        if is_internal || count > DELETE_RANGE_THRESHOLD {
             self.batch.delete_range(start, end)?;
         } else {
             let mut key_start = 0;
@@ -220,6 +289,27 @@ impl<F: Fs> Operations<'_, '_, F> {
         response.status = Status::OK.into();
         Ok(())
     }
+}
+
+/// The kind of the next operation to apply, given the `op_index` of the next
+/// operation of each kind, if there is one: with `ordered`, the one of the
+/// lowest index, with ties going to the puts, then the deletions, otherwise
+/// all the puts, then the deletions, then the range deletions. The operations
+/// without an index all tie, which keeps them in the second order.
+fn next_op(ordered: bool, put: Option<u32>, delete: Option<u32>, range: Option<u32>) -> Option<Op> {
+    let mut next: Option<(Op, u32)> = None;
+    for (op, index) in [
+        (Op::Put, put),
+        (Op::Delete, delete),
+        (Op::DeleteRange, range),
+    ] {
+        if let Some(index) = index
+            && next.is_none_or(|(_, lowest)| ordered && index < lowest)
+        {
+            next = Some((op, index));
+        }
+    }
+    next.map(|(op, _)| op)
 }
 
 /// Whether the record at the key of a write, whose entry is `existing` if it

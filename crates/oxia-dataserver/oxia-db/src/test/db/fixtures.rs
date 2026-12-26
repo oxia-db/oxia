@@ -56,9 +56,21 @@ impl<F: Fs> AsRef<DbReader<F>> for DbReader<F> {
     }
 }
 
+impl<F: Fs> Db<F> {
+    /// The checksum of the writes, once an entry enabled `FEATURE_DB_CHECKSUM`, or zero.
+    pub fn checksum(&self) -> Checksum {
+        self.checksum
+    }
+}
+
 /// Enables the notifications of the writes of `db` from now on, or disables them, as a term does.
 pub fn enable_notifications<F: Fs>(db: &Db<F>, enabled: bool) {
     db.reader.inner.notifications_tracker.set_enabled(enabled);
+}
+
+/// Enables `feature`, for the writes of `db` from now on, without an entry that enables it.
+pub fn enable_feature<F: Fs>(db: &Db<F>, feature: Feature) {
+    db.reader.inner.enable_feature(feature);
 }
 
 /// Records `term`, with its `config`, at the time `timestamp`.
@@ -78,6 +90,12 @@ pub async fn record_term<F: Fs>(
 /// The term that the store of `db` records, with its configuration.
 pub async fn stored_term<F: Fs>(db: &impl AsRef<DbReader<F>>) -> Result<Term, DbError> {
     read_term(&db.as_ref().inner.kv, &mut GetBuf::new()).await
+}
+
+/// The checksum of the writes, as the store of `db` records it, or zero without any.
+pub async fn stored_checksum<F: Fs>(db: &impl AsRef<DbReader<F>>) -> Checksum {
+    let checksum = read_number(&db.as_ref().inner.kv, CHECKSUM_KEY, &mut GetBuf::new()).await;
+    Checksum(checksum.unwrap().unwrap_or(0) as u32)
 }
 
 /// The offset of the last entry applied, as the store of `db` records it.
@@ -228,6 +246,7 @@ pub async fn write_at<F: Fs>(
     match process_write(db, view, offset, timestamp, &mut response).await {
         Ok(Applied::Done) => Ok(response),
         Ok(Applied::Rejected(rejection)) => Err(WriteFailure::Rejected(rejection)),
+        Ok(Applied::Control(_)) => unreachable!("a write request"),
         Err(error) => Err(WriteFailure::Failed(error)),
     }
 }
@@ -259,6 +278,27 @@ pub async fn apply_answered<F: Fs>(
     response: &mut WriteResponse,
 ) -> Result<Applied, DbError> {
     db.apply_entry(&view(entry), response).await
+}
+
+/// Applies the control request `request` at `offset`, at the time `timestamp`.
+pub async fn control_at(
+    db: &mut Db<SimFs>,
+    request: &ControlRequest,
+    offset: i64,
+    timestamp: u64,
+) -> Result<Checksum, DbError> {
+    let bytes = request.encode_to_vec();
+    let view = ControlRequestView::decode_view(&bytes).unwrap();
+    db.process_control_request(view, offset, timestamp).await
+}
+
+/// Enables `features` with a control request at `offset`.
+pub async fn enable_features(
+    db: &mut Db<SimFs>,
+    features: &[Feature],
+    offset: i64,
+) -> Result<Checksum, DbError> {
+    control_at(db, &feature_enable(features), offset, 0).await
 }
 
 /// Reads what `request` asks for.

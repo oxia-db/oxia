@@ -113,6 +113,8 @@ impl<F: Fs> Factory<F> {
     /// - [`DbError::Conversion`]: the conversion failed. The database is as it was, or converted.
     /// - [`DbError::UnfinishedInstall`]: the database is a snapshot whose install isn't
     ///   [finished](Self::finish_install).
+    /// - [`DbError::UnsupportedFeatures`]: the database enabled a feature that this binary doesn't
+    ///   support.
     /// - Those of the store, and those of a record that is damaged.
     pub async fn open(
         &self,

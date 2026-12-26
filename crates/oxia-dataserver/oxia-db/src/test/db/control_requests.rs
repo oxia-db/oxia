@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use super::*;
-use crate::error::DbError;
 
 /// A control request whose commit fails leaves the database as it was: its
 /// features and its commit offset, and the request then applies. Go fails each
@@ -27,25 +26,21 @@ fn test_db_process_control_request_fails_when_write_fails() {
         let mut failures = 0;
         for n in 1.. {
             let stores = Stores::new(runtime.clone(), true);
-            let db = stores.open(Encoder::Natural).await;
+            let mut db = stores.open(Encoder::Natural).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let enabled = enable_features(&db, &[checksum], 0).await;
+            let enabled = enable_features(&mut db, &[checksum], 0).await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             let errored = enabled.is_err();
             if let Err(err) = enabled {
                 assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
-                assert!(!db.features().contains(checksum), "{n}");
-                assert_eq!(
-                    db.read_commit_offset().await.unwrap(),
-                    INVALID_OFFSET,
-                    "{n}"
-                );
-                enable_features(&db, &[checksum], 0).await.unwrap();
+                assert!(!db.reader().features().contains(checksum), "{n}");
+                assert_eq!(commit_offset(&db).await, INVALID_OFFSET, "{n}");
+                enable_features(&mut db, &[checksum], 0).await.unwrap();
             }
-            assert!(db.features().contains(checksum), "{n}");
-            assert_eq!(db.read_commit_offset().await.unwrap(), 0, "{n}");
+            assert!(db.reader().features().contains(checksum), "{n}");
+            assert_eq!(commit_offset(&db).await, 0, "{n}");
             db.close().await.unwrap();
             failures += usize::from(errored);
             if !failed {
@@ -62,7 +57,7 @@ fn test_db_process_control_request_fails_when_write_fails() {
 #[test]
 fn test_db_process_control_request_rejects_unsupported_feature() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let unknown = EnumValue::from(999);
         let request = ControlRequest {
             value: FeatureEnableRequest {
@@ -72,17 +67,17 @@ fn test_db_process_control_request_rejects_unsupported_feature() {
             .into(),
             ..Default::default()
         };
-        let err = control_at(&db, &request, 0, 0).await.unwrap_err();
+        let err = control_at(&mut db, &request, 0, 0).await.unwrap_err();
         let rejected =
             matches!(&err, DbError::UnsupportedFeatures(features) if *features == [unknown]);
         assert!(rejected, "{err}");
         let expected = "features not supported by this binary: [Unknown(999)]";
         assert_eq!(err.to_string(), expected);
-        assert_eq!(db.features(), Features::NONE);
+        assert_eq!(db.reader().features(), Features::NONE);
         db.close().await.unwrap();
 
         let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.features(), Features::NONE);
+        assert_eq!(db.reader().features(), Features::NONE);
         db.close().await.unwrap();
     });
 }
@@ -92,28 +87,28 @@ fn test_db_process_control_request_rejects_unsupported_feature() {
 #[test]
 fn test_db_process_control_request_rejects_unknown_type() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = ControlRequest::default();
-        let err = control_at(&db, &request, 0, 0).await.unwrap_err();
+        let err = control_at(&mut db, &request, 0, 0).await.unwrap_err();
         assert!(matches!(err, DbError::UnsupportedControlRequest), "{err}");
         assert_eq!(err.to_string(), "unsupported control request");
         assert!(std::error::Error::source(&err).is_none());
-        assert_eq!(db.read_commit_offset().await.unwrap(), INVALID_OFFSET);
+        assert_eq!(commit_offset(&db).await, INVALID_OFFSET);
         db.close().await.unwrap();
     });
 }
 
 /// A control request that records the checksum returns the checksum of the
 /// writes before it, which it leaves as it is, and records its offset as
-/// applied. Go tests it through the state machine.
+/// applied. Go tests it through the application of an entry.
 #[test]
 fn test_db_process_control_request_records_checksum() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        enable_features(&db, &[Feature::FEATURE_DB_CHECKSUM], 0)
+        let mut db = stores.open(Encoder::Natural).await;
+        enable_features(&mut db, &[Feature::FEATURE_DB_CHECKSUM], 0)
             .await
             .unwrap();
-        write(&db, &puts(vec![put("a", "v")]), 1).await.unwrap();
+        write(&mut db, &puts(vec![put("a", "v")]), 1).await.unwrap();
         let checksum = db.checksum();
         assert!(!checksum.is_zero());
 
@@ -121,9 +116,9 @@ fn test_db_process_control_request_records_checksum() {
             value: RecordChecksumRequest::default().into(),
             ..Default::default()
         };
-        assert_eq!(control_at(&db, &request, 2, 0).await.unwrap(), checksum);
+        assert_eq!(control_at(&mut db, &request, 2, 0).await.unwrap(), checksum);
         assert_eq!(db.checksum(), checksum);
-        assert_eq!(db.read_commit_offset().await.unwrap(), 2);
+        assert_eq!(commit_offset(&db).await, 2);
         db.close().await.unwrap();
     });
 }

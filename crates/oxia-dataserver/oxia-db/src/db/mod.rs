@@ -19,11 +19,12 @@
 //! - A `DbReader` keeps the database open, and a [`WeakDbReader`] doesn't. It reads for the
 //!   clients, which get the [`Gets`], the [`Keys`] or the [`Records`] that they ask for one at a
 //!   time (`cursors`). A database that closes [ends](EndOnClose) the reads of those who may stop.
-//! - The database keeps records for itself, such as its [`Term`].
+//! - The database keeps records for itself, such as its [features](feature) and its [`Term`].
 
 mod apply;
 mod cursors;
 mod db;
+pub mod feature;
 mod inner;
 mod iter;
 mod metrics;

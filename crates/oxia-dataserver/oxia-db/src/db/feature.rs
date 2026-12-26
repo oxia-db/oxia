@@ -21,27 +21,18 @@
 use buffa::{EnumValue, Enumeration};
 use oxia_proto::replication::Feature;
 
-/// The features that this binary supports, as Go's `SupportedFeatures`.
+/// The features that this binary supports, as Go's `SupportedFeatures`, which
+/// the data server announces to the coordinator, in `Handshake` and `GetInfo`.
 ///
-/// The data server announces the whole list to the coordinator, in `Handshake`
-/// and `GetInfo`. But the split's deferred filter, the advertisement of the
-/// commit offset and the inclusive end of a range change no write of the
-/// database, only the splits, the replication and the reads, which are not
-/// ported yet: they have to be ported before a server runs.
-pub const SUPPORTED: [Feature; 13] = [
+/// Most of them change what a write does. The others are of the replication,
+/// with the advertisement of the commit offset, and of the reads, with the
+/// inclusive end of a range.
+pub const SUPPORTED: [Feature; 5] = [
     Feature::FEATURE_DB_CHECKSUM,
-    Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION,
     Feature::FEATURE_ORDERED_WRITES,
-    Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP,
-    Feature::FEATURE_SEQUENCE_LAST_KEY_SEPARATOR,
-    Feature::FEATURE_EPHEMERAL_CLEANUP_NATURAL_SORTING,
     Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS,
-    Feature::FEATURE_SEQUENCE_KEY_VALIDATION,
-    Feature::FEATURE_SECONDARY_INDEX_SKIP_UNCHANGED,
-    Feature::FEATURE_SPLIT_DEFERRED_FILTER,
     Feature::FEATURE_COMMIT_ADVERTISEMENT,
     Feature::FEATURE_RANGE_END_INCLUSIVE,
-    Feature::FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION,
 ];
 
 /// Whether this binary supports `feature`.
@@ -137,5 +128,5 @@ fn bit(feature: Feature) -> u64 {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "test/feature.rs"]
+#[path = "../test/db/feature.rs"]
 pub mod tests;
