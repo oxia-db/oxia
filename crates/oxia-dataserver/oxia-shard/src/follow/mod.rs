@@ -15,7 +15,7 @@
 //! A shard that follows the leader of its term, the [`Follower`], from
 //! `oxiad/dataserver/controller/follow`:
 //!
-//! - it takes the entries of the leader into its log, from one [`Stream`] at a time, acknowledges
+//! - it takes the entries of the leader into its log, from one [`Stream`](crate::rpc::Stream) at a time, acknowledges
 //!   them once they are durable, and learns from it which are committed (`upstream`);
 //! - it applies those that are, as every role does;
 //! - when the leader no longer has the entries that it misses, it goes on from a [`snapshot`] of the
@@ -26,7 +26,6 @@ pub(crate) mod snapshot;
 mod upstream;
 
 pub(crate) use self::follower::Follower;
-pub(crate) use self::upstream::Stream;
 
 #[cfg(test)]
 #[path = "../test/follow/mod.rs"]

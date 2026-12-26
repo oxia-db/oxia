@@ -18,14 +18,14 @@ use oxia_async::Promise;
 use oxia_db::INVALID_TERM;
 use roble::Fs;
 
-use super::{Change, ShardRole};
+use super::{Changed, ShardRole};
 use crate::error::ShardError;
 use crate::fenced::Fenced;
-use crate::follow::{Follower, Stream};
+use crate::follow::Follower;
 use crate::lead::Leader;
 use crate::not_member::NotMember;
 use crate::replica::Storage;
-use crate::rpc::ReplicationRpc;
+use crate::rpc::{ReplicationRpc, Stream};
 use crate::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 
 /// A shard whose files are open, in the role that it has in its term.
@@ -97,7 +97,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for ShardStat
         in_role!(self, role => role.status().await)
     }
 
-    async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Change<F, R, FencedHead> {
+    async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Changed<F, R, FencedHead> {
         in_role!(self, role => role.new_term(term, config).await)
     }
 
@@ -105,11 +105,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for ShardStat
         self,
         leadership: &Leadership,
         cancelled: impl Future<Output = ()>,
-    ) -> Change<F, R, ()> {
+    ) -> Changed<F, R, ()> {
         in_role!(self, role => role.become_leader(leadership, cancelled).await)
     }
 
-    async fn truncate(self, term: i64, head_offset: i64) -> Change<F, R, i64> {
+    async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
         in_role!(self, role => role.truncate(term, head_offset).await)
     }
 
@@ -118,7 +118,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for ShardStat
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Change<F, R, Promise<Result<(), ShardError>>> {
+    ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
         in_role!(self, role => role.replicate(term, split, stream).await)
     }
 
@@ -127,7 +127,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for ShardStat
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Change<F, R, ()> {
+    ) -> Changed<F, R, ()> {
         in_role!(self, role => role.install_snapshot(term, split, stream).await)
     }
 }

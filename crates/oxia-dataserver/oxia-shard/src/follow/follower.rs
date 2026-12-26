@@ -22,12 +22,12 @@ use oxia_db::INVALID_TERM;
 use roble::Fs;
 
 use super::snapshot;
-use super::upstream::{Stream, Upstream};
+use super::upstream::Upstream;
 use crate::error::ShardError;
 use crate::fenced::{Fenced, check_new_term, fence, truncate_log};
 use crate::replica::{Applying, Replica, Storage};
-use crate::rpc::ReplicationRpc;
-use crate::shard::{Change, ShardRole};
+use crate::rpc::{ReplicationRpc, Stream};
+use crate::shard::{Changed, ShardRole};
 use crate::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 
 /// A shard that takes the entries of the leader of its term, and applies those that the
@@ -104,7 +104,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
         self.storage().status(self.role())
     }
 
-    async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Change<F, R, FencedHead> {
+    async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Changed<F, R, FencedHead> {
         if let Err(error) = check_new_term(self.storage(), term, config) {
             return (Some(self.into()), Err(error));
         }
@@ -115,7 +115,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
         self,
         leadership: &Leadership,
         cancelled: impl Future<Output = ()>,
-    ) -> Change<F, R, ()> {
+    ) -> Changed<F, R, ()> {
         if let Err(error) = self.storage().check_term(leadership.term) {
             return (Some(self.into()), Err(error));
         }
@@ -123,7 +123,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
         fenced.become_leader(leadership, cancelled).await
     }
 
-    async fn truncate(self, term: i64, head_offset: i64) -> Change<F, R, i64> {
+    async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
         let truncated = if self.is_streaming() {
             Err(ShardError::Replicating)
         } else if self.joined.get() {
@@ -145,7 +145,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Change<F, R, Promise<Result<(), ShardError>>> {
+    ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
         let is_streaming = self.is_streaming();
         if term == INVALID_TERM && is_streaming {
             return (Some(self.into()), Err(ShardError::Replicating));
@@ -183,7 +183,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
         _: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Change<F, R, ()> {
+    ) -> Changed<F, R, ()> {
         if self.is_streaming() {
             return (Some(self.into()), Err(ShardError::Replicating));
         }

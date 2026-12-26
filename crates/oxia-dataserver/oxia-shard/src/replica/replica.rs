@@ -20,7 +20,7 @@ use roble::Fs;
 use super::{Applying, Storage};
 
 /// This member's copy of a shard: its log and its database, and the task that applies the
-/// committed entries of the one to the other. The task is the only writer of the database.
+/// committed entries of the one to the other. While it runs, nothing else changes the database.
 /// Every role with a term has one.
 ///
 /// It belongs to its role, and the next one makes another: the answers that it gives are of

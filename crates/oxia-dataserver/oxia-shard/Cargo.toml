@@ -41,7 +41,6 @@ oxia-tls.workspace = true
 roble.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "sync"] }
-tokio-util.workspace = true
 tracing.workspace = true
 grpc-compio = { workspace = true, optional = true }
 oxia-config = { workspace = true, optional = true }

@@ -19,10 +19,10 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::fenced::{check_new_term, fence};
-use crate::follow::{Stream, snapshot};
+use crate::follow::snapshot;
 use crate::replica::Storage;
-use crate::rpc::ReplicationRpc;
-use crate::shard::{Change, ShardRole};
+use crate::rpc::{ReplicationRpc, Stream};
+use crate::shard::{Changed, ShardRole};
 use crate::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 
 /// A shard that has no term yet: a leader called this member before the coordinator did,
@@ -54,19 +54,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
         self.storage.status(Role::NotMember)
     }
 
-    async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Change<F, R, FencedHead> {
+    async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Changed<F, R, FencedHead> {
         if let Err(error) = check_new_term(&self.storage, term, config) {
             return (Some(self.into()), Err(error));
         }
         fence(self.storage, term, config).await
     }
 
-    async fn become_leader(self, _: &Leadership, _: impl Future<Output = ()>) -> Change<F, R, ()> {
+    async fn become_leader(self, _: &Leadership, _: impl Future<Output = ()>) -> Changed<F, R, ()> {
         let role = Role::NotMember;
         (Some(self.into()), Err(ShardError::InvalidStatus { role }))
     }
 
-    async fn truncate(self, _: i64, _: i64) -> Change<F, R, i64> {
+    async fn truncate(self, _: i64, _: i64) -> Changed<F, R, i64> {
         let role = Role::NotMember;
         (Some(self.into()), Err(ShardError::InvalidStatus { role }))
     }
@@ -77,7 +77,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
         _: i64,
         _: Option<SplitRange>,
         _: Stream,
-    ) -> Change<F, R, Promise<Result<(), ShardError>>> {
+    ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
         (Some(self.into()), Err(ShardError::NotMember))
     }
 
@@ -86,7 +86,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
         _: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Change<F, R, ()> {
+    ) -> Changed<F, R, ()> {
         snapshot::install(self, split, stream).await
     }
 }

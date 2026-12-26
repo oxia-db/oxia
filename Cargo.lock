@@ -2780,7 +2780,6 @@ dependencies = [
  "roble",
  "thiserror",
  "tokio",
- "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]

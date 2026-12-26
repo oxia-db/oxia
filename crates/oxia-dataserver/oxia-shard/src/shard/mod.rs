@@ -34,15 +34,14 @@ pub use self::shard::Shard;
 pub(crate) use self::state::ShardState;
 pub use self::status::{Role, ShardStatus};
 use crate::error::ShardError;
-use crate::follow::Stream;
 use crate::lead::Leader;
 use crate::replica::Storage;
-use crate::rpc::ReplicationRpc;
+use crate::rpc::{ReplicationRpc, Stream};
 use crate::{FencedHead, Leadership, SplitRange, TermConfig};
 
 /// What a change of a shard gives back: the shard in its next role, or as it was if it
 /// refused the change, or none if its files are closed; and the answer to the call.
-pub(crate) type Change<F, R, T> = (Option<ShardState<F, R>>, Result<T, ShardError>);
+pub(crate) type Changed<F, R, T> = (Option<ShardState<F, R>>, Result<T, ShardError>);
 
 /// What a shard does in a role. A change consumes the role, and gives the next one.
 pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
@@ -54,8 +53,9 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
     /// The log and the database.
     fn storage(&self) -> &Storage<F, R>;
 
-    /// Ends the parts of the role, and gives back what the next one goes on with: nothing
-    /// reads or writes the log and the database until then.
+    /// Ends the parts of the role, and gives back what the next one goes on with: nothing else
+    /// writes to the log or to the database until then, and only the reads in progress of the
+    /// clients still read.
     async fn stop(self) -> Storage<F, R>;
 
     /// The leader, which alone serves the clients.
@@ -72,18 +72,18 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
 
     /// Fences the shard in `term`, with the options of `config`, if the call has some, and
     /// returns where its log ends, for the election.
-    async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Change<F, R, FencedHead>;
+    async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Changed<F, R, FencedHead>;
 
     /// Leads the shard in the term of `leadership`, unless `cancelled` completes first.
     async fn become_leader(
         self,
         leadership: &Leadership,
         cancelled: impl Future<Output = ()>,
-    ) -> Change<F, R, ()>;
+    ) -> Changed<F, R, ()>;
 
     /// Drops the entries of the log after `head_offset`, the last one in common with the
     /// leader of `term`, and returns the offset of the last one left.
-    async fn truncate(self, term: i64, head_offset: i64) -> Change<F, R, i64>;
+    async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64>;
 
     /// Takes the entries of `stream`, of the leader of `term`, or of one that doesn't say
     /// it. The promise is kept once the stream ends.
@@ -92,7 +92,7 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Change<F, R, Promise<Result<(), ShardError>>>;
+    ) -> Changed<F, R, Promise<Result<(), ShardError>>>;
 
     /// Replaces the log and the database with the snapshot of `stream`, of the leader of
     /// `term`, or of one that doesn't say it.
@@ -101,7 +101,7 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Change<F, R, ()>;
+    ) -> Changed<F, R, ()>;
 }
 
 // The tests of a shard, and what those of the other modules look at behind its lock

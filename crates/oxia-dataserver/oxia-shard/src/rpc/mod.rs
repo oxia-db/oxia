@@ -33,6 +33,7 @@ use oxia_proto::replication::{
 pub use self::provider::{ReplicationRpcProvider, TypedStream};
 #[cfg(any(test, feature = "test-util"))]
 pub use self::stream::LocalClient;
+pub(crate) use self::stream::Stream;
 pub use self::stream::{Replies, Requests};
 
 /// Opens the streams of a leader to its followers, as Go's

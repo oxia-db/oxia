@@ -26,11 +26,10 @@ use roble::Fs;
 use super::session::Sessions;
 use crate::error::ShardError;
 use crate::fenced::{Fenced, check_new_term, fence};
-use crate::follow::Stream;
 use crate::lead::quorum::{Proposal, Proposed, Quorum};
 use crate::replica::{Replica, Storage};
-use crate::rpc::ReplicationRpc;
-use crate::shard::{Change, ShardRole};
+use crate::rpc::{ReplicationRpc, Stream};
+use crate::shard::{Changed, ShardRole};
 use crate::{FencedHead, Leadership, NewFollower, Role, ShardStatus, SplitRange, TermConfig};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their
@@ -196,7 +195,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
         }
     }
 
-    async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Change<F, R, FencedHead> {
+    async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Changed<F, R, FencedHead> {
         if let Err(error) = check_new_term(self.storage(), term, config) {
             return (Some(self.into()), Err(error));
         }
@@ -208,12 +207,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
         fence(self.stop().await, term, config).await
     }
 
-    async fn become_leader(self, _: &Leadership, _: impl Future<Output = ()>) -> Change<F, R, ()> {
+    async fn become_leader(self, _: &Leadership, _: impl Future<Output = ()>) -> Changed<F, R, ()> {
         let role = Role::Leader;
         (Some(self.into()), Err(ShardError::InvalidStatus { role }))
     }
 
-    async fn truncate(self, term: i64, head_offset: i64) -> Change<F, R, i64> {
+    async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
         if let Err(error) = self.storage().check_term(term) {
             return (Some(self.into()), Err(error));
         }
@@ -225,7 +224,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Change<F, R, Promise<Result<(), ShardError>>> {
+    ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
         if let Err(error) = self.check_stream_term(term) {
             return (Some(self.into()), Err(error));
         }
@@ -237,7 +236,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Change<F, R, ()> {
+    ) -> Changed<F, R, ()> {
         if let Err(error) = self.check_stream_term(term) {
             return (Some(self.into()), Err(error));
         }

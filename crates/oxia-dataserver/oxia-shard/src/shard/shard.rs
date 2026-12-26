@@ -23,7 +23,7 @@ use oxia_key::compare::Encoder;
 use roble::Fs;
 use tokio::sync::RwLock;
 
-use super::{Change, ShardEnv, ShardRole, ShardState};
+use super::{Changed, ShardEnv, ShardRole, ShardState};
 use crate::error::ShardError;
 use crate::lead::Leader;
 use crate::metrics::DirectorMetrics;
@@ -116,7 +116,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         &self,
         namespace: &str,
         key_sorting: Option<Encoder>,
-        change: impl AsyncFnOnce(ShardState<F, R>) -> Change<F, R, T>,
+        change: impl AsyncFnOnce(ShardState<F, R>) -> Changed<F, R, T>,
     ) -> Result<T, ShardError> {
         let mut state = self.state.write().await;
         let before = self.take(&mut state, namespace, key_sorting).await?;

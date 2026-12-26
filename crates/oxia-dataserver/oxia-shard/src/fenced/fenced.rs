@@ -23,11 +23,11 @@ use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::follow::{Follower, Stream, snapshot};
+use crate::follow::{Follower, snapshot};
 use crate::lead;
 use crate::replica::{Applying, Replica, Storage};
-use crate::rpc::ReplicationRpc;
-use crate::shard::{Change, ShardRole, ShardState};
+use crate::rpc::{ReplicationRpc, Stream};
+use crate::shard::{Changed, ShardRole, ShardState};
 use crate::{Leadership, Role, ShardStatus, SplitRange, TermConfig};
 
 /// Where the log of a shard ends once it is fenced in a new term, which the
@@ -105,7 +105,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
         self.storage().status(Role::Fenced)
     }
 
-    async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Change<F, R, FencedHead> {
+    async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Changed<F, R, FencedHead> {
         if let Err(error) = check_new_term(self.storage(), term, config) {
             return (Some(self.into()), Err(error));
         }
@@ -116,7 +116,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
         self,
         leadership: &Leadership,
         cancelled: impl Future<Output = ()>,
-    ) -> Change<F, R, ()> {
+    ) -> Changed<F, R, ()> {
         if let Err(error) = self.storage().check_term(leadership.term) {
             return (Some(self.into()), Err(error));
         }
@@ -127,7 +127,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
         }
     }
 
-    async fn truncate(self, term: i64, head_offset: i64) -> Change<F, R, i64> {
+    async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
         match truncate_log(self.storage(), term, head_offset).await {
             Ok(head_offset) => {
                 let follower = Follower::new(self.stop().await, None);
@@ -143,7 +143,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Change<F, R, Promise<Result<(), ShardError>>> {
+    ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
         if term != INVALID_TERM
             && let Err(error) = self.storage().check_term(term)
         {
@@ -159,7 +159,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
         _: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Change<F, R, ()> {
+    ) -> Changed<F, R, ()> {
         snapshot::install(self, split, stream).await
     }
 }
@@ -174,7 +174,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationRpc + 'static>(
     mut storage: Storage<F, R>,
     term: i64,
     config: Option<&TermConfig>,
-) -> Change<F, R, FencedHead> {
+) -> Changed<F, R, FencedHead> {
     let current = storage.db.key_sorting();
     let key_sorting = config.and_then(|config| config.key_sorting);
     if let Some(key_sorting) = key_sorting.filter(|wanted| *wanted != current) {

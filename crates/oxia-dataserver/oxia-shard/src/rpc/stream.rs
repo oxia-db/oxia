@@ -26,6 +26,13 @@ use tokio::sync::mpsc;
 
 use crate::error::ShardError;
 
+/// A stream of the leader of a shard: what it sends, and the replies to it.
+#[derive(Debug)]
+pub(crate) struct Stream {
+    pub(crate) requests: Requests,
+    pub(crate) replies: Replies,
+}
+
 /// The messages that a client streams to a task.
 #[derive(Debug)]
 pub struct Requests(mpsc::Receiver<Option<Bytes>>);

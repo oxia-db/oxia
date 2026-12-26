@@ -18,17 +18,17 @@ use std::rc::Rc;
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
-use oxia_db::{Database, DbError, INVALID_TERM, SnapshotLoader};
+use oxia_db::{Change, Database, DbError, INVALID_TERM, SnapshotLoader};
 use oxia_proto::replication::{SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
 
-use super::{Follower, Stream};
+use super::Follower;
 use crate::SplitRange;
 use crate::error::ShardError;
 use crate::replica::Storage;
 use crate::replica::storage::delete_log;
-use crate::rpc::{ReplicationRpc, Replies, Requests};
-use crate::shard::{Change, ShardEnv, ShardRole, ShardState};
+use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
+use crate::shard::{Changed, ShardEnv, ShardRole, ShardState};
 
 /// Replaces the log and the database of the shard in `role` with the snapshot of `stream`,
 /// whose records outside the range of `split`, if any, go. The shard then follows the
@@ -47,7 +47,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
     role: impl ShardRole<F, R>,
     split: Option<SplitRange>,
     stream: Stream,
-) -> Change<F, R, ()> {
+) -> Changed<F, R, ()> {
     let Stream {
         mut requests,
         replies,
@@ -147,7 +147,7 @@ async fn take<F: Fs + 'static, R>(
 ) -> Result<(), ShardError> {
     if let Some(split) = split {
         let timestamp = storage.env.now_millis();
-        let filtered = storage.db.write(oxia_db::Change::Split {
+        let filtered = storage.db.write(Change::Split {
             range: split,
             timestamp,
         });

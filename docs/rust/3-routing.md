@@ -242,7 +242,10 @@ others of its connection.
   server does by default. `h2` answers the client's pings, but sends none of its own.
 - **The shard goes away.** When a shard stops leading or closes, its handlers end their
   calls. A write stream gets `ErrNodeIsNotLeader`, which clients retry, as `WriteStream`
-  does today when the leader's context ends.
+  does today when the leader's context ends. The streams of writes, of notifications and
+  of sequences hold nothing of the shard while they wait, so a client that stops reading
+  one holds up neither a deletion nor the shutdown. One that stops reading a scan does,
+  as in Go: the scan reads from the database, which closes after it.
 
 ## 9. Requests with no shard
 

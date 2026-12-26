@@ -28,14 +28,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replica::Storage;
-use crate::rpc::{Replies, Requests};
-
-/// A stream of the leader: what it sends, and the replies to it.
-#[derive(Debug)]
-pub(crate) struct Stream {
-    pub(crate) requests: Requests,
-    pub(crate) replies: Replies,
-}
+use crate::rpc::Stream;
 
 /// Follower ← leader: appends the entries that the leader sends at the offsets that
 /// it gave them, acknowledges those that are durable, and moves the commit offset.
