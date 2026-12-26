@@ -17,7 +17,6 @@
 //! 127.0.0.1.
 
 use std::fs;
-use std::future::pending;
 use std::io;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::ops::RangeInclusive;
@@ -28,8 +27,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use buffa::Message;
 use bytes::Bytes;
-use grpc_compio::BoxError;
-use grpc_compio::server::{Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_auth::{AuthOptions, PROVIDER_OIDC, TOKEN_PREFIX};
 use oxia_config::DEFAULT_NAMESPACE;
@@ -42,17 +39,10 @@ use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::NewTermRequest;
 use oxia_rpc::client::{Client, ClientStream, build_endpoint};
-use oxia_shard::Director;
-use oxia_shard::rpc::tests::FakeReplicationRpc;
 use roble::FileFs;
 
 use crate::config::Config;
-use crate::slot::{CtlSlot, DataSlot};
 use crate::{CancellationToken, DataServer};
-
-pub(super) type TestDirector = Director<FileFs, FakeReplicationRpc>;
-pub(super) type TestData = DataSlot<TestDirector>;
-pub(super) type TestCtl = CtlSlot<TestDirector>;
 
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
@@ -89,20 +79,6 @@ pub(super) async fn wait_free(ports: [u16; 2]) {
 /// A server with `config`, in a context that only it cancels.
 pub(super) fn new_server(config: Config) -> DataServer {
     DataServer::new(CancellationToken::new(), config)
-}
-
-/// The slots of a server that never serve: the data slots, and the ctl slot.
-pub(super) fn pending_slots() -> (SlotsHandle<TestData>, SlotHandle<TestCtl>) {
-    let bridge = SlotBridge::<TestCtl, TestData>::new();
-    let data = Slots::new("data", 1)
-        .mailbox(|_: SlotContext| pending::<Result<TestData, BoxError>>())
-        .bridge(&bridge)
-        .serve();
-    let ctl = Slot::new("ctl")
-        .mailbox(|_: SlotContext| pending::<Result<TestCtl, BoxError>>())
-        .bridge(&bridge)
-        .serve();
-    (data, ctl)
 }
 
 /// The configuration of a server of `cores` on ports that the system picks, with

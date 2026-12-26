@@ -24,7 +24,9 @@ use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use grpc_compio::server::{Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
+use grpc_compio::server::{
+    Listener, Routes, Server, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
+};
 use oxia_async::CancellationToken;
 use oxia_ctl::manifest::Manifest;
 use oxia_lifecycle::Lifecycle;
@@ -39,7 +41,7 @@ use tokio::sync::oneshot;
 
 use crate::config::{Config, DataServerConfig, StandaloneShards};
 use crate::error::DataServerError;
-use crate::grpc::{GrpcServer, internal_router, public_router, server_without_port};
+use crate::grpc::{GrpcServer, internal_router, public_router};
 use crate::slot::{CtlSlot, DataSlot, NewRpc, SlotConfig, ToCtl};
 
 #[cfg(test)]
@@ -65,17 +67,11 @@ where
     rpc: RpcOfConfig<R>,
     /// The shards that the server leads by itself, without a coordinator.
     standalone: Option<StandaloneShards>,
-    /// None until the server has started.
-    running: Option<Running<Director<F, R>>>,
-}
-
-/// What a server that has started has.
-struct Running<D: ShardDirector + 'static> {
-    public_port: Option<u16>,
-    internal_port: Option<u16>,
-    /// Dropped, they close by themselves.
-    data: SlotsHandle<DataSlot<D>>,
-    ctl: SlotHandle<CtlSlot<D>>,
+    /// None until the slots start. Dropped, they close by themselves.
+    data: Option<SlotsHandle<DataSlot<Director<F, R>>>>,
+    /// Starts with the data slots.
+    ctl: Option<SlotHandle<CtlSlot<Director<F, R>>>>,
+    /// None until the slots are ready, and if they are disabled.
     metrics: Option<PrometheusMetrics>,
 }
 
@@ -106,7 +102,9 @@ impl DataServer {
             fs: FileFs,
             rpc: Box::new(rpc),
             standalone: None,
-            running: None,
+            data: None,
+            ctl: None,
+            metrics: None,
         }
     }
 }
@@ -120,7 +118,9 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataServer<F, R> {
             fs,
             rpc: self.rpc,
             standalone: self.standalone,
-            running: None,
+            data: None,
+            ctl: None,
+            metrics: None,
         }
     }
 
@@ -139,7 +139,9 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataServer<F, R> {
             fs: self.fs,
             rpc: Box::new(move |_| Ok(Arc::clone(&new_rpc) as NewRpc<S>)),
             standalone: self.standalone,
-            running: None,
+            data: None,
+            ctl: None,
+            metrics: None,
         }
     }
 
@@ -165,21 +167,26 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataServer<F, R> {
     /// The port that the clients call, as Go's `PublicPort`, once the server has started.
     #[must_use]
     pub fn public_port(&self) -> Option<u16> {
-        self.running.as_ref()?.public_port
+        self.grpc_port(0)
     }
 
     /// The port that the coordinator and the other members call, as Go's `InternalPort`, once the
     /// server has started. A [standalone](Self::standalone) one has none.
     #[must_use]
     pub fn internal_port(&self) -> Option<u16> {
-        self.running.as_ref()?.internal_port
+        self.grpc_port(1)
     }
 
     /// The port that the metrics are served on, if they are, once the server has started.
     #[must_use]
     pub fn metrics_port(&self) -> Option<u16> {
-        let metrics = self.running.as_ref()?.metrics.as_ref();
-        metrics.map(PrometheusMetrics::port)
+        self.metrics.as_ref().map(PrometheusMetrics::port)
+    }
+
+    /// The port of a gRPC server of the data slots: 0 for the public one, 1 for the internal one.
+    fn grpc_port(&self, server: usize) -> Option<u16> {
+        let addresses = self.data.as_ref()?.local_addrs();
+        addresses.get(server).map(SocketAddr::port)
     }
 }
 
@@ -216,7 +223,7 @@ where
     /// What the server started has then ended, and its ports are free. Its context may be cancelled:
     /// another start takes a new one.
     async fn bootstrap(mut self) -> Result<Self, DataServerError> {
-        if self.running.is_some() {
+        if self.data.is_some() {
             return Ok(self);
         }
         let (ctx, standalone) = (&self.ctx, self.standalone);
@@ -260,8 +267,16 @@ where
         let mut data = Slots::new("data", data_slots)
             .mailbox(move |_: SlotContext| DataSlot::new(data_ctx.clone(), &slot_config))
             .bridge(&bridge)
-            // Ahead of the ports: the grace of their calls is not for the close of the shards
-            .add_server(|_| server_without_port())
+            // A server without a port, ahead of the others: grpc-compio gives a slot as long to close its
+            // shards as the calls of its first server get to end, which is for ever for this one, and not
+            // the 5 s of the ports
+            .add_server(|_| {
+                // Nothing is left that could hand it a connection
+                let (listener, _) = Listener::external();
+                Server::builder()
+                    .listener(listener)
+                    .add_routes(Routes::default())
+            })
             // They close in this order, as Go's
             .add_server(move |slot_ctx| {
                 let server = public.clone();
@@ -275,44 +290,53 @@ where
             .mailbox(move |_: SlotContext| CtlSlot::new(ctl_ctx, data_slots, manifest, assignments))
             .bridge(&bridge)
             .serve();
+        let (data, ctl) = (self.data.insert(data), self.ctl.insert(ctl));
 
         let started = async {
-            wait_started(ctx, &data, &ctl, standalone).await?;
-            if !metric_options.is_enabled() {
+            let ready = async {
+                if let Some(shards) = standalone {
+                    ask_to_lead(ctl, shards).await?;
+                }
+                // Either set may fail while the other waits for it
+                tokio::try_join!(biased; data.ready(), ctl.ready())?;
+                if !metric_options.is_enabled() {
+                    return Ok(None);
+                }
+                let tls = metric_options.tls.try_into_server_tls_conf()?;
+                let bind_address = &metric_options.bind_address;
+                let address = resolve_bind_address(bind_address).await;
+                let address = address.map_err(DataServerError::bind("metrics", bind_address))?;
+                Ok::<_, DataServerError>(Some((address, tls)))
+            };
+            let metrics = tokio::select! {
+                biased;
+                // First: a slot that fails counts before the context, which it cancels
+                ready = ready => ready?,
+                () = ctx.cancelled() => return Err(DataServerError::Cancelled),
+            };
+            let Some((address, tls)) = metrics else {
                 return Ok(None);
-            }
-            let tls = metric_options.tls.try_into_server_tls_conf()?;
-            let bind_address = &metric_options.bind_address;
-            let address = ctx.run_until_cancelled(resolve_bind_address(bind_address));
-            let address = address.await.ok_or(DataServerError::Cancelled)?;
-            let address = address.map_err(DataServerError::bind("metrics", bind_address))?;
+            };
+            // Not cut by the context: dropped halfway, its slot would keep the port for a while
             Ok(Some(PrometheusMetrics::start(address, tls).await?))
         };
-        let started = started.await;
-        let metrics = match started {
-            Ok(metrics) => metrics,
+        match started.await {
+            Ok(metrics) => self.metrics = metrics,
             Err(error) => {
                 // Shards may still open: that ends too
                 ctx.cancel();
-                close_slots(data, ctl).await?;
+                // Why a slot failed counts first
+                self.close().await?;
                 return Err(error);
             }
-        };
+        }
         // The public one, and the internal one if the server has it
         let addresses = data.local_addrs();
         // As Go: some tests wait for this line of a server in a container
         for (name, address) in ["public", "internal"].iter().zip(&addresses) {
             tracing::info!(grpc_server = name, bind_address = %address, "Started Grpc server");
         }
-        let port = |server: usize| addresses.get(server).map(SocketAddr::port);
         spawn(self.config.clone().follow(ctx.clone())).detach();
-        self.running = Some(Running {
-            public_port: port(0),
-            internal_port: port(1),
-            data,
-            ctl,
-            metrics,
-        });
         Ok(self)
     }
 
@@ -321,15 +345,18 @@ where
     /// that still wait for their client. The ctl slot refuses every change meanwhile. The metrics
     /// stop last, as they tell of the close too. The context of the server is cancelled by then.
     async fn close(self) -> Result<(), DataServerError> {
-        let Some(running) = self.running else {
+        let (Some(data), Some(ctl)) = (self.data, self.ctl) else {
             return Ok(());
         };
-        let closed = close_slots(running.data, running.ctl).await;
+        data.shutdown();
+        ctl.shutdown();
+        let (data, ctl) = (data.await, ctl.await);
+        let closed = data.and(ctl).map_err(DataServerError::from);
         if let Err(error) = &closed {
             tracing::error!(%error, "The data server stopped");
         }
         // Last, as they tell of the close too
-        if let Some(metrics) = running.metrics {
+        if let Some(metrics) = self.metrics {
             metrics.close().await;
         }
         closed
@@ -345,38 +372,9 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> fmt::Debug for DataSe
     }
 }
 
-/// Waits until every slot serves, and the `standalone` shards lead, if there are any, or until a
-/// slot fails.
-///
-/// # Errors
-///
-/// Why a slot failed, or a shard didn't lead, or [`DataServerError::Cancelled`] once `ctx` is
-/// cancelled first.
-async fn wait_started<D: ShardDirector + 'static>(
-    ctx: &CancellationToken,
-    data: &SlotsHandle<DataSlot<D>>,
-    ctl: &SlotHandle<CtlSlot<D>>,
-    standalone: Option<StandaloneShards>,
-) -> Result<(), DataServerError> {
-    let started = async {
-        if let Some(shards) = standalone {
-            lead_standalone(ctl, shards).await?;
-        }
-        // Either set may fail while the other waits for it
-        tokio::try_join!(biased; data.ready(), ctl.ready())?;
-        Ok(())
-    };
-    tokio::select! {
-        biased;
-        // First: a slot that fails counts before the context, which it cancels
-        started = started => started,
-        () = ctx.cancelled() => Err(DataServerError::Cancelled),
-    }
-}
-
-/// Has the data slots of a standalone server lead `shards`, before the public
-/// port serves.
-async fn lead_standalone<D: ShardDirector + 'static>(
+/// Asks the ctl slot of a standalone server to have the data slots lead `shards`, before the public
+/// port serves, and waits until they do.
+async fn ask_to_lead<D: ShardDirector + 'static>(
     ctl: &SlotHandle<CtlSlot<D>>,
     shards: StandaloneShards,
 ) -> Result<(), DataServerError> {
@@ -388,21 +386,4 @@ async fn lead_standalone<D: ShardDirector + 'static>(
         Ok(Err(DataServerError::Stopped)) | Err(_) => Ok(()),
         Ok(led) => led,
     }
-}
-
-/// Closes the slots, as Go's `Close`, and waits until they have ended. Each data slot closes its
-/// assignments and its shards, then the ports give the calls left a moment to end. The ctl slot
-/// refuses every change meanwhile.
-///
-/// # Errors
-///
-/// Why a slot failed, before the close or in the middle of it.
-async fn close_slots<D: ShardDirector + 'static>(
-    data: SlotsHandle<DataSlot<D>>,
-    ctl: SlotHandle<CtlSlot<D>>,
-) -> Result<(), DataServerError> {
-    data.shutdown();
-    ctl.shutdown();
-    let (data, ctl) = (data.await, ctl.await);
-    Ok(data.and(ctl)?)
 }

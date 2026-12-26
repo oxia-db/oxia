@@ -34,8 +34,8 @@ mod server;
 
 pub(crate) use self::checks::{CalledAuthority, refuse_authority};
 pub(crate) use self::router::{internal_router, public_router};
+pub(crate) use self::server::GrpcServer;
 pub use self::server::build_server;
-pub(crate) use self::server::{GrpcServer, server_without_port};
 #[cfg(test)]
 pub(crate) use self::{
     checks::{AuthorityCheck, InstanceCheck},

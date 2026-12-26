@@ -181,17 +181,9 @@ async fn test_server_stops_when_a_slot_fails() {
         ];
         assert!(!ctx.is_cancelled());
         if name == "ctl" {
-            fail_ctl_slot(&server.running.as_ref().unwrap().ctl.mailbox()).await;
+            fail_ctl_slot(&server.ctl.as_ref().unwrap().mailbox()).await;
         } else {
-            fail_data_slot(
-                &server
-                    .running
-                    .as_ref()
-                    .unwrap()
-                    .data
-                    .mailbox(SlotId::new(0)),
-            )
-            .await;
+            fail_data_slot(&server.data.as_ref().unwrap().mailbox(SlotId::new(0))).await;
         }
         // Its close says so too if it comes first
         if waits {

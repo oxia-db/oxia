@@ -150,8 +150,13 @@ async fn test_standalone_stops_when_a_slot_fails() {
     let ctx = CancellationToken::new();
     let server = DataServer::new(ctx.clone(), config(1, &dir)).standalone(ONE_SHARD);
     let server = server.bootstrap().await.unwrap();
-    fail_ctl_slot(&server.running.as_ref().unwrap().ctl.mailbox()).await;
+    let port = server.public_port();
+    assert!(port.is_some());
+    assert_eq!(server.internal_port(), None);
+    fail_ctl_slot(&server.ctl.as_ref().unwrap().mailbox()).await;
     ctx.cancelled().await;
+    // It is known as long as the server is
+    assert_eq!(server.public_port(), port);
     let error = server.close().await.unwrap_err().to_string();
     assert!(error.contains("slot ctl panicked"), "{error}");
 }
