@@ -18,7 +18,9 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
+use buffa::Message;
 use oxia_key::compare::Encoder;
+use oxia_proto::proto::StorageEntry;
 use oxia_rt::Runtime;
 use roble::Fs;
 use roble::sim::SimFs;
@@ -45,15 +47,17 @@ pub(crate) const KEY_AFTER_INTERNAL_REGION: &[u8] = b"\xff\xffz";
 /// filesystem, with the options of Go's `NewFactoryOptionsForTest`.
 pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) -> T {
     let fs = SimFs::new();
-    Runtime::block_on_compio(async move |runtime| {
-        let config = FactoryConfig {
-            cache_size_mb: 1,
-            ..FactoryConfig::default()
-        };
-        let factory = Factory::new(fs.clone(), runtime, config);
-        test(factory, fs).await
+    crate::tests::logged(|| {
+        Runtime::block_on_compio(async move |runtime| {
+            let config = FactoryConfig {
+                cache_size_mb: 1,
+                ..FactoryConfig::default()
+            };
+            let factory = Factory::new(fs.clone(), runtime, config);
+            test(factory, fs).await
+        })
+        .expect("compio starts")
     })
-    .expect("compio starts")
 }
 
 /// The store of shard 1, with `encoder`.
@@ -68,6 +72,15 @@ pub(crate) async fn put_all<F: Fs>(kv: &Kv<F>, keys: &[&[u8]]) {
         batch.put(key, &[b"v-", *key].concat()).unwrap();
     }
     batch.commit().await.unwrap();
+}
+
+/// Puts `entry`, encoded into the batch.
+pub(crate) fn put_message(batch: &mut WriteBatch<'_, SimFs>, key: &[u8], entry: &StorageEntry) {
+    batch
+        .put_with(key, entry.encoded_len() as usize, |mut buf| {
+            entry.encode(&mut buf)
+        })
+        .unwrap();
 }
 
 /// The key and the value that `comparison` finds from `key`, as text.
@@ -210,11 +223,6 @@ pub(crate) async fn assert_read_failures<T: PartialEq + Debug>(
         }
     }
     assert!(failures > 0);
-}
-
-/// Polls `future` once: a read that the cache serves completes without waiting.
-pub(crate) fn poll_now<F: Future>(future: F) -> Poll<F::Output> {
-    pin!(future).poll(&mut Context::from_waker(Waker::noop()))
 }
 
 /// How the two keys compare in the order of the store.

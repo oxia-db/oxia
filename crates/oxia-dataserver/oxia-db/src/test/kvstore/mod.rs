@@ -13,10 +13,13 @@
 // limitations under the License.
 
 //! The tests of the store, one file for each behavior, with their shared
-//! fixtures in `fixtures`, whose helpers the tests of the factory use.
+//! fixtures in `fixtures`, whose helpers the tests of other modules use.
+
+#![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
 mod fixtures;
 mod kv;
 mod write_batch;
 
-pub(crate) use self::fixtures::{NAMESPACE, found, get, put_all, simulate};
+pub(crate) use self::fixtures::{NAMESPACE, cold, found, get, put_all, simulate};
+pub use self::fixtures::{kv_metric, metric};

@@ -40,6 +40,19 @@ impl<F: Fs> WriteBatch<'_, F> {
         Ok(self.batch.put(key, value)?)
     }
 
+    /// Puts in `key` a value of `len` bytes, which `fill` writes into the
+    /// batch: a message is encoded once, into the batch, rather than into a
+    /// buffer that is then copied.
+    pub(crate) fn put_with(
+        &mut self,
+        key: &[u8],
+        len: usize,
+        fill: impl FnOnce(&mut [u8]),
+    ) -> Result<(), DbError> {
+        let key = self.encoder.encode(key, &mut self.key);
+        Ok(self.batch.put_with(key, len, fill)?)
+    }
+
     /// Deletes `key`.
     pub(crate) fn delete(&mut self, key: &[u8]) -> Result<(), DbError> {
         let key = self.encoder.encode(key, &mut self.key);
@@ -78,6 +91,10 @@ impl<F: Fs> WriteBatch<'_, F> {
         kv.batch_count_histo.record(count);
         kv.batch_size_histo.record(size);
         let _timer = kv.batch_commit_latency.timer();
-        Ok(self.batch.commit().await?)
+        let committed = self.batch.commit().await;
+        if committed.is_err() {
+            kv.write_errors.inc();
+        }
+        Ok(committed?)
     }
 }

@@ -1,0 +1,182 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::pin::pin;
+
+use buffa::{Message, MessageView};
+use oxia_key::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::{KeyComparisonType, ReadRequest, Status, WriteRequest};
+use roble::sim::SimFs;
+
+use super::*;
+use crate::tests::{
+    NAMESPACE, Stores, get_by, get_value, open, poll_now, put, put_raw, puts, simulate, status,
+    text, write,
+};
+use crate::{Database, DatabaseReader};
+
+/// The records "a" to "d", with the values "3" to "0".
+fn records() -> WriteRequest {
+    let records = [("a", "3"), ("b", "2"), ("c", "1"), ("d", "0")];
+    puts(records.map(|(key, value)| put(key, value)).into())
+}
+
+/// The gets of a read come in their order, and none after the last one.
+#[test]
+fn a_read_gives_the_record_of_each_get() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &records(), 0).await.unwrap();
+        let request = ReadRequest {
+            gets: vec![
+                get_value("b"),
+                get_value("missing"),
+                get_by("bb", KeyComparisonType::CEILING),
+            ],
+            ..Default::default()
+        };
+        let bytes = request.encode_to_vec();
+        let view = ReadRequestView::decode_view(&bytes).unwrap();
+        let mut gets = db.reader().read(&view);
+        let mut read = Vec::new();
+        while let Some(record) = gets.next().await.unwrap() {
+            let bytes = |bytes: &Option<Vec<u8>>| bytes.as_deref().map(text);
+            read.push((
+                status(record.status),
+                bytes(&record.key),
+                bytes(&record.value),
+            ));
+        }
+        let some = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            read,
+            [
+                (Status::OK, None, some("2")),
+                (Status::KEY_NOT_FOUND, None, None),
+                (Status::OK, some("c"), None),
+            ]
+        );
+        assert!(gets.next().await.unwrap().is_none());
+        drop(gets);
+        db.close().await.unwrap();
+    });
+}
+
+/// A cursor has a reader of its own: it goes on once the one that it came from is dropped, and the
+/// database closes once every cursor is dropped too.
+#[test]
+fn a_cursor_keeps_the_database_open_by_itself() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &records(), 0).await.unwrap();
+        let read = ReadRequest {
+            gets: vec![get_by("a", KeyComparisonType::LOWER)],
+            ..Default::default()
+        };
+        let read = read.encode_to_vec();
+        let read = ReadRequestView::decode_view(&read).unwrap();
+        let reader = db.reader().clone();
+        let mut gets = reader.read(&read);
+        drop(reader);
+
+        let mut close = pin!(db.close());
+        assert!(poll_now(close.as_mut()).is_pending());
+        assert!(gets.next().await.unwrap().is_some());
+        drop(gets);
+        close.await.unwrap();
+    });
+}
+
+/// Whoever runs a read ends it by dropping it, even where it waits for the disk: nothing of it is
+/// left, and the database closes.
+#[test]
+fn a_read_that_is_dropped_lets_the_database_close() {
+    simulate(async |stores| {
+        long_records(&stores).await;
+        let read = ReadRequest {
+            gets: vec![get_by("k", KeyComparisonType::CEILING); 2],
+            ..Default::default()
+        };
+        assert_ends_dropped(&stores, async |db| got(&db, &read).await).await;
+    });
+}
+
+/// Drops `read` at each of the operations of the disk that it waits for in turn, from a cache that
+/// is empty, while the database closes.
+async fn assert_ends_dropped(
+    stores: &Stores,
+    read: impl AsyncFn(DbReader<SimFs>) -> Result<Vec<String>, DbError>,
+) {
+    for n in 1.. {
+        let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
+        let mut reading = Box::pin(read(db.reader().clone()));
+        stores.fs.pause_at(n);
+        let waits = poll_now(reading.as_mut()).is_pending();
+        let mut close = pin!(db.close());
+        assert!(poll_now(close.as_mut()).is_pending());
+        drop(reading);
+        close.await.unwrap();
+        if !waits {
+            assert!(n > 1, "the read waits for no operation");
+            break;
+        }
+    }
+}
+
+/// A record that doesn't decode fails the get.
+#[test]
+fn a_damaged_record_fails_the_cursor() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &puts(vec![put("a", "v")]), 0).await.unwrap();
+        put_raw(&db, b"b", &[0xff]).await;
+        let damaged =
+            |err: DbError| matches!(err, DbError::CorruptedRecord { key, .. } if key == b"b");
+
+        let request = ReadRequest {
+            gets: vec![get_value("b")],
+            ..Default::default()
+        };
+        let bytes = request.encode_to_vec();
+        let view = ReadRequestView::decode_view(&bytes).unwrap();
+        assert!(damaged(db.reader().read(&view).next().await.unwrap_err()));
+        db.close().await.unwrap();
+    });
+}
+
+/// Writes the records "k0" to "k2" to a database, and closes it. Each is longer than a block of a
+/// table: it takes a read of its own.
+async fn long_records(stores: &Stores) {
+    let mut db = stores.open(Encoder::Natural).await;
+    let long = "x".repeat(20 * 1024);
+    let puts = (0..3).map(|i| put(format!("k{i}"), &long));
+    let request = WriteRequest {
+        puts: puts.collect(),
+        ..Default::default()
+    };
+    write(&mut db, &request, 0).await.unwrap();
+    db.close().await.unwrap();
+}
+
+/// The keys of the records that the gets of `request` find, as text.
+async fn got(db: &DbReader<SimFs>, request: &ReadRequest) -> Result<Vec<String>, DbError> {
+    let bytes = request.encode_to_vec();
+    let view = ReadRequestView::decode_view(&bytes).unwrap();
+    let mut cursor = db.read(&view);
+    let mut keys = Vec::new();
+    while let Some(record) = cursor.next().await? {
+        keys.push(text(record.key.as_deref().unwrap()));
+    }
+    Ok(keys)
+}

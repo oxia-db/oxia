@@ -23,7 +23,9 @@ use roble::sim::SimFs;
 use super::super::*;
 use super::fixtures::*;
 use crate::DbError;
+use crate::kvstore::Comparison;
 use crate::kvstore::Comparison::{Ceiling, Equal, Floor, Higher, Lower};
+use crate::tests::poll_now;
 
 #[test]
 fn test_kv_double_open() {
@@ -131,6 +133,7 @@ fn test_kv_read_write_ops_metrics() {
         assert_eq!(value("oxia_server_kv_batch_count_sum"), Some(3.0));
         assert_eq!(value("oxia_server_kv_batch_size_bytes_count"), Some(1.0));
         assert!(value("oxia_server_kv_write_bytes_total").unwrap() > 0.0);
+        assert_eq!(value("oxia_server_kv_write_errors_count_total"), Some(0.0));
         assert_eq!(value("oxia_server_kv_read_errors_count_total"), Some(0.0));
         kv.close().await.unwrap();
     });

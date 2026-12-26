@@ -12,21 +12,129 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The database of a shard, on a roble store where the Go server has Pebble
-//! (`docs/rust/2-architecture.md` §5): so far, the store of its records (`kvstore`), which a
-//! [`Factory`] opens.
+//! The database of a shard: the records that the entries of its log give, once applied, as
+//! `oxiad/dataserver/database` is in Go, on a roble store where the Go server has Pebble
+//! (`docs/rust/2-architecture.md` §5).
+//!
+//! A [`Database`] has one owner, which alone changes it, and gives everyone else a
+//! [`DatabaseReader`]: a [`Db`], which a [`Factory`] opens, and its [`DbReader`]s. A write is a
+//! batch of its own.
 
+mod db;
 mod error;
 mod factory;
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "what uses it comes in the next patches"
-)]
+#[cfg(not(any(test, feature = "test-util")))]
+#[allow(dead_code, reason = "what uses it comes in the next patches")]
 mod kvstore;
+#[cfg(any(test, feature = "test-util"))]
+#[allow(dead_code, reason = "what uses it comes in the next patches")]
+pub mod kvstore;
 
+use oxia_proto::io::oxia::proto::v1::{ReadRequestView, WriteResponse};
+use oxia_proto::replication::LogEntryView;
+use roble::Fs;
+
+pub use self::db::{Db, DbReader, Gets, INVALID_OFFSET, WeakDbReader};
 pub use self::error::DbError;
 pub use self::factory::{Factory, FactoryConfig};
 
+// The tests of `db`, whose helpers the tests of other modules use
+#[cfg(any(test, feature = "test-util"))]
+pub use self::db::tests;
+
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();
+
+/// The database of a shard, for its one owner: the records that the entries of its log give, once
+/// applied, as Go's `DB`.
+///
+/// The owner alone changes it: it [applies](Self::apply) the entries of the log. A change has the
+/// database until it ends, so there is never another beside it: each builds on the records and the
+/// version ids that the one before left. Two members that applied the same entries hold the same
+/// records.
+///
+/// Each of them must run to its end, and so must a [flush](DatabaseReader::flush): the store may
+/// flush in any of them, and a flush that is dropped halfway can leave files that never open again.
+///
+/// Everyone else reads it, with a clone of its [`reader`](Self::reader).
+#[allow(
+    async_fn_in_trait,
+    reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
+)]
+pub trait Database {
+    /// The file system of its files.
+    type Fs: Fs;
+    /// What reads it.
+    type Reader: DatabaseReader<Fs = Self::Fs>;
+
+    /// What reads the database: whoever reads it beside its owner takes a clone.
+    fn reader(&self) -> &Self::Reader;
+
+    /// Applies `entry`, a committed one of the log: the one after the last applied. It applies the
+    /// same on every member, whether it leads or not.
+    ///
+    /// `response` is where the response of the write goes, for a client that waits for it: an empty
+    /// one, which stays so if the write fails, or if the entry holds none.
+    ///
+    /// # Errors
+    ///
+    /// An entry that fails changes no record, as a leader appends one request in each. The database
+    /// takes it again, unless its store failed for good.
+    /// - [`DbError::OutOfOrder`]: the entry isn't the one after the last applied.
+    /// - [`DbError::InvalidEntry`], [`DbError::UnknownEntryType`],
+    ///   [`DbError::UnsupportedControlRequest`]: the entry holds no request that this version knows.
+    /// - [`DbError::CorruptedRecord`]: a record that the write reads is damaged.
+    /// - Those of the store.
+    async fn apply(
+        &mut self,
+        entry: &LogEntryView<'_>,
+        response: Option<&mut WriteResponse>,
+    ) -> Result<(), DbError>;
+
+    /// Closes the database, which flushes it, once every reader is dropped, with the reads in
+    /// progress, which have one each.
+    ///
+    /// # Errors
+    ///
+    /// Those of the store, which is closed all the same.
+    async fn close(self) -> Result<(), DbError>;
+
+    /// Closes the database, as [`close`](Self::close) does, and removes its files.
+    ///
+    /// # Errors
+    ///
+    /// Those of the store.
+    async fn delete(self) -> Result<(), DbError>;
+}
+
+/// What reads the [`Database`] of a shard: for the clients of its leader, for a new leader, for a
+/// member that starts from its files, and for the log, which has it flushed.
+///
+/// A read that runs beside a change sees the database as it was before it. A clone is another
+/// reader, and each keeps the database open. So does the cursor of a read, which has a reader of
+/// its own: dropping it ends the read, wherever that was.
+#[allow(
+    async_fn_in_trait,
+    reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
+)]
+pub trait DatabaseReader: Clone {
+    /// The file system of the files of the database.
+    type Fs: Fs;
+
+    /// The offset of the last entry applied, or [`INVALID_OFFSET`] without any.
+    fn applied_offset(&self) -> i64;
+
+    /// The records of the gets of `request`, in their order.
+    fn read<'request>(
+        &self,
+        request: &'request ReadRequestView<'request>,
+    ) -> Gets<'request, Self::Fs>;
+
+    /// Makes durable what was applied: the log trims an entry only after that. It must run to its
+    /// end, as a change of the [`Database`].
+    ///
+    /// # Errors
+    ///
+    /// Those of the store.
+    async fn flush(&self) -> Result<(), DbError>;
+}

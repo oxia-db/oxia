@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The databases of the shards of a data slot, on disk. The [`Factory`] of the slot has them.
+//! The databases of the shards of a data slot, on disk. The [`Factory`] of the slot has them, and
+//! opens each.
 
 mod config;
 mod factory;

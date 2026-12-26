@@ -16,6 +16,7 @@
 
 use std::path::PathBuf;
 
+use buffa::DecodeError;
 use oxia_key::error::KeyError;
 
 /// Why the database fails a call.
@@ -55,4 +56,45 @@ pub enum DbError {
     /// The store failed.
     #[error("{0}")]
     Store(#[from] roble::Error),
+    /// The record at `key` doesn't decode: it is damaged.
+    #[error("the record {} doesn't decode: {source}", key.escape_ascii())]
+    CorruptedRecord {
+        /// The key of the record.
+        key: Vec<u8>,
+        /// Why it doesn't decode.
+        source: DecodeError,
+    },
+    /// A record in which the database keeps a number, such as the commit
+    /// offset, holds something else.
+    #[error("the record {} holds no number", key.escape_ascii())]
+    InvalidNumber {
+        /// The key of the record.
+        key: &'static [u8],
+    },
+    /// A control request, which the database doesn't apply.
+    #[error("unsupported control request")]
+    UnsupportedControlRequest,
+    /// A get with a comparison type that doesn't exist.
+    #[error("unsupported comparison type: {0}")]
+    UnsupportedComparison(i32),
+    /// An entry isn't the one after the last applied: the log has another at the place of that one.
+    #[error("the entry of offset {actual} was appended at offset {expected}")]
+    OutOfOrder {
+        /// The offset after the one of the last entry applied.
+        expected: i64,
+        /// The offset of the entry.
+        actual: i64,
+    },
+    /// The value of an entry of the log doesn't decode.
+    #[error("the entry at offset {offset} of the log doesn't decode: {source}")]
+    InvalidEntry {
+        /// The offset of the entry.
+        offset: i64,
+        /// Why.
+        source: DecodeError,
+    },
+    /// The value of an entry holds no request that this version knows.
+    // Go's message
+    #[error("unknown proposal type")]
+    UnknownEntryType,
 }

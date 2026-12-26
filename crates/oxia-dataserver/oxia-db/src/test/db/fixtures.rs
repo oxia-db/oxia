@@ -1,0 +1,271 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use crate::DbError;
+
+pub const NAMESPACE: &str = "default";
+
+/// The stores of a test, on a simulated filesystem.
+pub struct Stores {
+    pub factory: Factory<SimFs>,
+    pub fs: SimFs,
+    pub runtime: Runtime,
+}
+
+/// Opens the database of `shard` of `namespace`, with `encoder`, or with its own without one.
+pub async fn open<F: Fs>(
+    factory: &Factory<F>,
+    namespace: &str,
+    shard: i64,
+    encoder: Option<Encoder>,
+) -> Db<F> {
+    factory.open(namespace, shard, encoder).await.unwrap()
+}
+
+/// The fixtures read a database through any of its handles.
+impl<F: Fs> AsRef<DbReader<F>> for Db<F> {
+    fn as_ref(&self) -> &DbReader<F> {
+        &self.reader
+    }
+}
+
+impl<F: Fs> AsRef<DbReader<F>> for DbReader<F> {
+    fn as_ref(&self) -> &DbReader<F> {
+        self
+    }
+}
+
+/// The offset of the last entry applied, as the store of `db` records it.
+pub async fn commit_offset<F: Fs>(db: &impl AsRef<DbReader<F>>) -> i64 {
+    let kv = &db.as_ref().inner.kv;
+    let offset = read_number(kv, COMMIT_OFFSET_KEY, &mut GetBuf::new()).await;
+    offset.unwrap().unwrap_or(INVALID_OFFSET)
+}
+
+pub async fn assert_read_failures<T: PartialEq + std::fmt::Debug>(
+    stores: &Stores,
+    read: impl AsyncFn(&Db<SimFs>) -> Result<T, DbError>,
+) {
+    let open = async || open(&stores.cold_factory(), NAMESPACE, 1, None).await;
+    let db = open().await;
+    let expected = read(&db).await.unwrap();
+    db.close().await.unwrap();
+
+    let mut failures = 0;
+    for n in 1.. {
+        let db = open().await;
+        let ops = stores.fs.ops();
+        stores.fs.fail_at(n);
+        let result = read(&db).await;
+        stores.fs.stop_failing();
+        let failed = stores.fs.ops() - ops >= n;
+        match result {
+            Ok(found) => assert_eq!(found, expected, "{n}"),
+            Err(err) => {
+                assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
+                failures += 1;
+            }
+        }
+        db.close().await.unwrap();
+        if !failed {
+            break;
+        }
+    }
+    assert!(failures > 0);
+}
+
+impl Stores {
+    /// Opens the database of shard 1, with `encoder`.
+    pub async fn open(&self, encoder: Encoder) -> Db<SimFs> {
+        open(&self.factory, NAMESPACE, 1, Some(encoder)).await
+    }
+
+    /// A factory of its own over the same files, whose caches are empty: the
+    /// reads of its stores wait on the disk, and fail when it fails.
+    pub fn cold_factory(&self) -> Factory<SimFs> {
+        cold(&self.factory)
+    }
+}
+
+/// Runs `test` in a simulation, on stores with the options of Go's
+/// `NewFactoryOptionsForTest`: without a log of their own, since the data
+/// server's log holds the writes. A commit reads and writes no file.
+pub fn simulate(test: impl AsyncFn(Stores) + Send + Sync + 'static) {
+    simulate_stores(false, test);
+}
+
+/// Runs `test` in a simulation, on stores that keep a log of their writes: a
+/// failure of the filesystem fails a commit.
+pub fn simulate_with_wal(test: impl AsyncFn(Stores) + Send + Sync + 'static) {
+    simulate_stores(true, test);
+}
+
+/// Runs `test` on compio, on stores that keep a log of their writes
+/// if `use_wal`, as [`simulate_with_wal`], or else as [`simulate`].
+pub fn simulate_stores(use_wal: bool, test: impl AsyncFn(Stores) + Send + Sync + 'static) {
+    let test = Arc::new(test);
+    Runtime::block_on_compio(|runtime| {
+        let test = Arc::clone(&test);
+        async move { test(Stores::new(runtime, use_wal)).await }
+    })
+    .expect("compio starts");
+}
+
+impl Stores {
+    /// The stores on a new simulated filesystem, read and written on `runtime`.
+    pub fn new(runtime: Runtime, use_wal: bool) -> Self {
+        let fs = SimFs::new();
+        let config = FactoryConfig {
+            cache_size_mb: 1,
+            ..FactoryConfig::default()
+        };
+        let wal = if use_wal { Wal::Synced } else { Wal::Off };
+        Self {
+            factory: Factory {
+                wal,
+                ..Factory::new(fs.clone(), runtime.clone(), config)
+            },
+            fs,
+            runtime,
+        }
+    }
+}
+
+/// Applies `request`, a write of the term of the shard, at `offset` and at the time
+/// `timestamp`, and writes what it did to `response`.
+pub async fn process_write<F: Fs>(
+    db: &mut Db<F>,
+    request: WriteRequestView<'_>,
+    offset: i64,
+    timestamp: u64,
+    response: &mut WriteResponse,
+) -> Result<(), DbError> {
+    db.process_write(request, offset, timestamp, response).await
+}
+
+/// Applies `request`, a write of the term of the shard, at `offset` and at the time
+/// `timestamp`, and returns its response.
+pub async fn write_at<F: Fs>(
+    db: &mut Db<F>,
+    request: &WriteRequest,
+    offset: i64,
+    timestamp: u64,
+) -> Result<WriteResponse, DbError> {
+    let bytes = request.encode_to_vec();
+    let view = WriteRequestView::decode_view(&bytes).unwrap();
+    let mut response = WriteResponse::default();
+    process_write(db, view, offset, timestamp, &mut response).await?;
+    Ok(response)
+}
+
+/// Applies `request` at `offset`, at the time 0.
+pub async fn write<F: Fs>(
+    db: &mut Db<F>,
+    request: &WriteRequest,
+    offset: i64,
+) -> Result<WriteResponse, DbError> {
+    write_at(db, request, offset, 0).await
+}
+
+/// Applies `entry`, the one after the last applied, as a follower does.
+pub async fn follow<F: Fs>(db: &mut Db<F>, entry: &LogEntry) -> Result<(), DbError> {
+    db.apply(&view(entry), None).await
+}
+
+/// Applies `entry`, as a follower does. Its offset can be any, as in the tests ported from Go.
+pub async fn apply<F: Fs>(db: &mut Db<F>, entry: &LogEntry) -> Result<(), DbError> {
+    apply_answered(db, entry, &mut WriteResponse::default()).await
+}
+
+/// Applies `entry` as [`apply`], and writes the response of its write to `response`, as a leader
+/// does.
+pub async fn apply_answered<F: Fs>(
+    db: &mut Db<F>,
+    entry: &LogEntry,
+    response: &mut WriteResponse,
+) -> Result<(), DbError> {
+    db.apply_entry(&view(entry), response).await
+}
+
+/// Reads what `request` asks for.
+pub async fn get<F: Fs>(
+    db: &impl AsRef<DbReader<F>>,
+    request: &GetRequest,
+) -> Result<GetResponse, DbError> {
+    let bytes = request.encode_to_vec();
+    let view = GetRequestView::decode_view(&bytes).unwrap();
+    let (mut buf, mut response) = (GetBuf::new(), GetResponse::default());
+    let read = db.as_ref().inner.get(&view, &mut buf, &mut response);
+    read.await?;
+    Ok(response)
+}
+
+/// The status of the record of `key`.
+pub async fn status_of<F: Fs>(db: &Db<F>, key: &str) -> Status {
+    let response = get(db, &get_by(key, KeyComparisonType::EQUAL))
+        .await
+        .unwrap();
+    response.status.as_known().unwrap()
+}
+
+/// Puts `value` in `key` as it is, past the database, as Go's `putRawKey`.
+pub async fn put_raw<F: Fs>(db: &impl AsRef<DbReader<F>>, key: &[u8], value: &[u8]) {
+    let mut batch = db.as_ref().inner.kv.write_batch();
+    batch.put(key, value).unwrap();
+    batch.commit().await.unwrap();
+}
+
+/// Whether the store holds `key`, as Go's `keyExists`.
+pub async fn key_exists<F: Fs>(db: &impl AsRef<DbReader<F>>, key: &[u8]) -> bool {
+    stored_value(db, key).await.is_some()
+}
+
+/// The value of `key` as it is stored, or `None` if the store doesn't hold
+/// it.
+pub async fn stored_value<F: Fs>(db: &impl AsRef<DbReader<F>>, key: &[u8]) -> Option<Vec<u8>> {
+    let config = IteratorConfig::SHOW_INTERNAL_KEYS;
+    let mut buf = GetBuf::new();
+    let kv = &db.as_ref().inner.kv;
+    let found = kv.get(key, Comparison::Equal, config, &mut buf).await;
+    found.unwrap().then(|| buf.value().to_vec())
+}
+
+/// Polls `future` once: a read that the cache serves, and a commit without a
+/// log, complete without waiting.
+pub fn poll_now<F: Future>(future: F) -> Poll<F::Output> {
+    pin!(future).poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// The text that a subscriber of the tests logs: each writer that it makes
+/// appends to it.
+#[derive(Clone, Default)]
+pub struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Logs {
+    pub fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+impl io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}

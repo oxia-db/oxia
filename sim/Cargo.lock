@@ -2385,13 +2385,19 @@ dependencies = [
 name = "oxia-db"
 version = "0.0.0-dev"
 dependencies = [
+ "buffa",
  "compio",
  "compio-dst",
  "oxia-key",
  "oxia-metrics",
+ "oxia-proto",
  "oxia-rt",
  "roble",
+ "rustix",
  "thiserror",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

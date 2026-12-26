@@ -13,20 +13,19 @@
 // limitations under the License.
 
 use super::*;
-use crate::error::DbError;
 
 /// A get returns the client identity of the put, with the value or without.
 #[test]
 fn test_db_get_client_identity() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![PutRequest {
             partition_key: Some(b"pk".to_vec()),
             client_identity: Some(b"client-1".to_vec()),
             secondary_indexes: vec![index("idx", "s")],
             ..put("k", "v")
         }]);
-        let response = write(&db, &request, 0).await.unwrap();
+        let response = write(&mut db, &request, 0).await.unwrap();
         assert_eq!(put_statuses(&response), [Status::OK]);
 
         for request in [get_value("k"), get_by("k", KeyComparisonType::EQUAL)] {
@@ -43,9 +42,9 @@ fn test_db_get_client_identity() {
 #[test]
 fn test_db_get_leaves_out_an_empty_value() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![put("empty", ""), put("full", "v")]);
-        write(&db, &request, 0).await.unwrap();
+        write(&mut db, &request, 0).await.unwrap();
 
         for comparison in [KeyComparisonType::EQUAL, KeyComparisonType::FLOOR] {
             let request = GetRequest {
@@ -60,7 +59,9 @@ fn test_db_get_leaves_out_an_empty_value() {
         assert_eq!(response.value.as_deref(), Some(&b"v"[..]));
         let bytes = get_value("empty").encode_to_vec();
         let view = GetRequestView::decode_view(&bytes).unwrap();
-        db.get(&view, &mut GetBuf::new(), &mut response)
+        db.reader
+            .inner
+            .get(&view, &mut GetBuf::new(), &mut response)
             .await
             .unwrap();
         assert_eq!(response.value, None);
@@ -85,9 +86,9 @@ fn test_db_floor_ceiling() {
         ("e", [Some("e"), Some("e"), Some("e"), Some("d"), None]),
     ];
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
+        let mut db = stores.open(Encoder::Hierarchical).await;
         let request = puts(records.map(|(key, value)| put(key, value)).to_vec());
-        write(&db, &request, 0).await.unwrap();
+        write(&mut db, &request, 0).await.unwrap();
 
         for (key, found) in cases {
             for (comparison, found) in [EQUAL, FLOOR, CEILING, LOWER, HIGHER]
@@ -123,8 +124,8 @@ fn test_db_floor_ceiling() {
 #[test]
 fn test_db_get_unsupported_comparison_type() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
-        write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
 
         let request = GetRequest {
             comparison_type: EnumValue::from(99),
@@ -159,13 +160,13 @@ fn test_db_get_fails_on_corrupted_record() {
 #[test]
 fn test_db_get_reuses_response() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let identity = PutRequest {
             client_identity: Some(b"client".to_vec()),
             session_id: Some(5),
             ..put("a", "v")
         };
-        write(&db, &puts(vec![identity, put("c", "w")]), 0)
+        write(&mut db, &puts(vec![identity, put("c", "w")]), 0)
             .await
             .unwrap();
 
@@ -186,7 +187,11 @@ fn test_db_get_reuses_response() {
         for request in &requests {
             let bytes = request.encode_to_vec();
             let view = GetRequestView::decode_view(&bytes).unwrap();
-            db.get(&view, &mut buf, &mut response).await.unwrap();
+            db.reader
+                .inner
+                .get(&view, &mut buf, &mut response)
+                .await
+                .unwrap();
             assert_eq!(response, get(&db, request).await.unwrap(), "{request:?}");
         }
         db.close().await.unwrap();

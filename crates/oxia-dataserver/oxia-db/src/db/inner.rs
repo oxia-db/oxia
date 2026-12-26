@@ -1,0 +1,58 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! What a database shares with its readers.
+
+use std::cell::Cell;
+
+use roble::Fs;
+
+use crate::kvstore::Kv;
+
+/// The target of the logs of the operations, which the filters on them name: the
+/// crate, whichever file they are in.
+pub(super) const LOG_TARGET: &str = "oxia_db";
+
+/// The offset of no log entry: the last applied to a database that applied
+/// none, as Go's `wal.InvalidOffset`. It is also the version id of the records
+/// that the database writes for itself.
+pub const INVALID_OFFSET: i64 = -1;
+
+/// The key of the offset of the last log entry that the database applied.
+pub(crate) const COMMIT_OFFSET_KEY: &[u8] = b"__oxia/commit-offset";
+
+/// The key of the version id of the last put that the database applied.
+pub(crate) const LAST_VERSION_ID_KEY: &[u8] = b"__oxia/last-version-id";
+
+/// What a database shares with its readers: its store, and what they need of
+/// its changes.
+///
+/// The [`Db`](super::Db) alone changes it, and sets each field once the store
+/// has the change: a read that runs while a change waits on the store sees the
+/// records as they were before it. The fields are cells, as the database is
+/// used from one thread, and nothing holds a borrow of them across a wait.
+#[derive(Debug)]
+pub(crate) struct Inner<F: Fs> {
+    pub(crate) kv: Kv<F>,
+    /// The offset of the last entry applied, or [`INVALID_OFFSET`]: the next
+    /// one is at the offset after it.
+    pub(super) applied_offset: Cell<i64>,
+}
+
+impl<F: Fs> Inner<F> {
+    /// Its store.
+    pub(super) fn into_kv(self) -> Kv<F> {
+        self.kv
+    }
+}

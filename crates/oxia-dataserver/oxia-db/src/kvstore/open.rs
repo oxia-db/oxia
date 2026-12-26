@@ -135,6 +135,12 @@ impl<F: Fs> Factory<F> {
                     Unit::NONE,
                     &labels,
                 ),
+                write_errors: new_counter(
+                    "oxia_server_kv_write_errors_count",
+                    "The count of write operations errors",
+                    Unit::NONE,
+                    &labels,
+                ),
                 read_errors: new_counter(
                     "oxia_server_kv_read_errors_count",
                     "The count of read operations errors",

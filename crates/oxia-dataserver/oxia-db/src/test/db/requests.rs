@@ -1,0 +1,147 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The requests and the entries of the tests, and what the tests read of their answers.
+
+use oxia_proto::proto::WriteRequests;
+use oxia_proto::replication::LogEntryView;
+
+use super::*;
+
+/// `entry`, as a cursor of the log reads it.
+pub fn view(entry: &LogEntry) -> LogEntryView<'_> {
+    LogEntryView {
+        term: entry.term,
+        offset: entry.offset,
+        value: &entry.value,
+        timestamp: entry.timestamp,
+        ..LogEntryView::default()
+    }
+}
+
+/// The log entry at `offset` of the write `request`, as the leader of the term 1 writes it.
+pub fn write_entry(offset: i64, request: WriteRequest) -> LogEntry {
+    let requests = WriteRequests {
+        writes: vec![request],
+        ..Default::default()
+    };
+    let value = LogEntryValue {
+        value: requests.into(),
+        ..Default::default()
+    };
+    LogEntry {
+        term: 1,
+        offset,
+        value: value.encode_to_vec(),
+        ..Default::default()
+    }
+}
+
+/// The request of the record of `key`, with its value.
+pub fn get_value(key: &str) -> GetRequest {
+    GetRequest {
+        key: key.into(),
+        include_value: true,
+        ..Default::default()
+    }
+}
+
+/// The request of the record that `comparison` finds from `key`.
+pub fn get_by(key: &str, comparison: KeyComparisonType) -> GetRequest {
+    GetRequest {
+        key: key.into(),
+        comparison_type: comparison.into(),
+        ..Default::default()
+    }
+}
+
+/// The value of `record`, as text.
+pub fn value_of(record: &GetResponse) -> String {
+    text(record.value.as_deref().unwrap())
+}
+
+/// The status of each put of `response`, with the version id and the
+/// modifications count of the put if it has a version.
+pub fn put_results(response: &WriteResponse) -> Vec<(Status, Option<(i64, i64)>)> {
+    let result = |put: &PutResponse| {
+        let version = put.version.as_option();
+        let version = version.map(|version| (version.version_id, version.modifications_count));
+        (status(put.status), version)
+    };
+    response.puts.iter().map(result).collect()
+}
+
+/// The status of each put of `response`.
+pub fn put_statuses(response: &WriteResponse) -> Vec<Status> {
+    response.puts.iter().map(|put| status(put.status)).collect()
+}
+
+/// The status of each deletion of `response`.
+pub fn delete_statuses(response: &WriteResponse) -> Vec<Status> {
+    response
+        .deletes
+        .iter()
+        .map(|delete| status(delete.status))
+        .collect()
+}
+
+/// `status`, which is a known one.
+pub fn status(status: EnumValue<Status>) -> Status {
+    status.as_known().unwrap()
+}
+
+pub fn puts(puts: Vec<PutRequest>) -> WriteRequest {
+    WriteRequest {
+        puts,
+        ..Default::default()
+    }
+}
+
+pub fn put(key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> PutRequest {
+    PutRequest {
+        key: key.as_ref().to_vec(),
+        value: value.as_ref().to_vec(),
+        ..Default::default()
+    }
+}
+
+pub fn delete(key: &str) -> DeleteRequest {
+    DeleteRequest {
+        key: key.into(),
+        ..Default::default()
+    }
+}
+
+/// The secondary index `name` of a put, with the key `key`.
+pub fn index(name: &str, key: &str) -> SecondaryIndex {
+    SecondaryIndex {
+        index_name: name.into(),
+        secondary_key: key.into(),
+        ..Default::default()
+    }
+}
+
+/// The bytes of a storage entry that holds `value`, as Go's `marshalEntry`.
+pub fn entry_of(value: &str) -> Vec<u8> {
+    StorageEntry {
+        value: value.into(),
+        ..Default::default()
+    }
+    .encode_to_vec()
+}
+
+/// A key, or a value, as text: its ASCII, and its other bytes escaped.
+pub fn text(bytes: &[u8]) -> String {
+    bytes.escape_ascii().to_string()
+}
