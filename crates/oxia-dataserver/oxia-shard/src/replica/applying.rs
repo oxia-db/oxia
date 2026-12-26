@@ -29,8 +29,9 @@ use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use super::{Replica, ShardLog, to_offset};
+use super::Replica;
 use crate::error::ShardError;
+use crate::log::{ShardLog, to_offset};
 use crate::shard::{Committed, ShardEnv};
 
 /// Who waits for the entry of a proposal to be applied. Dropped, it tells them that the entry

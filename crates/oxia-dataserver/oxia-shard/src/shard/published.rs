@@ -20,7 +20,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::leader::Serving;
-use crate::replica::ShardLog;
+use crate::log::ShardLog;
 use crate::{Role, ShardStatus};
 
 /// What a shard publishes, for the calls that don't wait for its changes: its status, for the

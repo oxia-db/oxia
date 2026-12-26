@@ -23,7 +23,7 @@ use oxia_proto::replication::{Feature, LogEntry};
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::leader::tests::become_leader;
-use crate::replica::tests::append_all;
+use crate::log::tests::append_all;
 use oxia_db::kvstore::tests::Op;
 use oxia_db::tests::put_raw;
 use oxia_db::{DatabaseReader, INVALID_OFFSET, INVALID_TERM};

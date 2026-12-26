@@ -34,7 +34,7 @@ use crate::leader::tests::{
     Env, NAMESPACE, add_follower, become_leader, capture_logs, follower_head, freeze,
     get as get_record, new_term, new_term_with_features, read_all, simulate,
 };
-use crate::replica::tests::databases;
+use crate::log::tests::databases;
 use crate::rpc::tests::SnapshotEvent;
 use crate::{NewFollower, Observer, Role, Shard, SplitRange};
 

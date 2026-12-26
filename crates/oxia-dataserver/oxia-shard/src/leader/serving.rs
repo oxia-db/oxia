@@ -22,7 +22,7 @@ use roble::Fs;
 use super::session::Sessions;
 use super::{Leader, ReplicaReader};
 use crate::leader::quorum::Quorum;
-use crate::replica::Offsets;
+use crate::log::Offsets;
 use crate::{Role, ShardStatus};
 
 /// What a leader serves its clients with, which it [publishes](crate::shard::Published) while it

@@ -32,7 +32,7 @@ use roble::sim::SimFs;
 
 use super::super::replica::tests::{open_on, started};
 use super::*;
-use crate::replica::tests::{NAMESPACE, SEGMENT_SIZE, append_all, log_config_with, run};
+use crate::log::tests::{NAMESPACE, SEGMENT_SIZE, append_all, log_config_with, run};
 use crate::rpc::tests::FakeReplicationRpc;
 
 /// How long the databases keep their notifications: they are trimmed as often as they can be, every

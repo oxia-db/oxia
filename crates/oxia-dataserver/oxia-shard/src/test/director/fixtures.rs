@@ -26,7 +26,7 @@ use oxia_rt::Runtime;
 use roble::Fs;
 use roble::sim::SimFs;
 
-use crate::replica::tests::{TempDir, databases, log_buffer, log_config};
+use crate::log::tests::{TempDir, databases, log_buffer, log_config};
 use crate::rpc::{LocalClient, ReplicationRpc, ReplicationRpcProvider};
 use crate::{
     Director, DirectorConfig, Leadership, NewTermConfig, Shard, ShardDirector, ShardHandle,

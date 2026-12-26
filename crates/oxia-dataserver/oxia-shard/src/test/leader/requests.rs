@@ -14,7 +14,7 @@
 
 //! The shared fixtures of the leader's tests: the calls that the tests make to the leader, and the requests they send.
 
-use crate::replica::tests::entry_at;
+use crate::log::tests::entry_at;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, GetRequest, GetResponse, PutRequest, ReadRequest, SecondaryIndex,

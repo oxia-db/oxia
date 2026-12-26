@@ -45,6 +45,7 @@ pub mod error;
 mod fenced;
 mod follower;
 mod leader;
+mod log;
 mod metrics;
 mod notmember;
 mod replica;

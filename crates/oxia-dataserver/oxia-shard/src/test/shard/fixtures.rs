@@ -29,7 +29,7 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::leader::quorum::Quorum;
 use crate::leader::session::Sessions;
-use crate::replica::ShardLog;
+use crate::log::ShardLog;
 use crate::rpc::ReplicationRpc;
 use crate::shard::{ShardHandle, ShardRole, ShardState};
 use crate::{Keys, Role, Shard, ShardReader, ShardWriter};

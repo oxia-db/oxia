@@ -27,7 +27,7 @@ use oxia_error::Code;
 
 use super::fixtures::*;
 use crate::error::ShardError;
-use crate::replica::tests::{assert_v1, copy_go_wal, shard_dir};
+use crate::log::tests::{assert_v1, copy_go_wal, shard_dir};
 use crate::rpc::{LocalClient, Stream};
 use crate::shard::{ShardRole, ShardState};
 use oxia_db::kvstore::tests::{DirFs, Op};

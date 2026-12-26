@@ -12,22 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The log of a shard: where it is, how it opens, what it holds, what the shard does when things
-//! happen to it, and how it goes.
+//! The log of a shard: where it is, how it opens, what it holds, and how it goes.
 
-use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use buffa::{Message, MessageView};
-use fanwal::{Append, Buffer, Cursor, Format, Hooks, Log, Recovery};
-use oxia_db::{DatabaseReader, INVALID_OFFSET, INVALID_TERM, WeakDbReader};
+use fanwal::{Append, Buffer, Cursor, Format, Log};
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_key::validation::validate_namespace;
 use oxia_metrics::{labels_for_shard, meter_provider};
 use oxia_proto::replication::{EntryId, LogEntry, LogEntryView};
 use roble::Fs;
 
-use super::offsets::{Offsets, to_offset};
+use super::{Offsets, ShardHooks, to_offset};
 use crate::LogConfig;
 use crate::error::ShardError;
 use crate::shard::ShardEnv;
@@ -63,7 +60,7 @@ impl ShardLog {
     /// # Errors
     ///
     /// [`ShardError::InvalidNamespace`], and the failures of the log.
-    pub(super) async fn open<F: Fs>(
+    pub(crate) async fn open<F: Fs>(
         config: &LogConfig,
         buffer: &Buffer,
         hooks: ShardHooks<F>,
@@ -209,7 +206,7 @@ impl ShardLog {
     ///
     /// Those of the log, [`fanwal::Error::BelowCommit`] if one of them is committed: it then drops
     /// none.
-    pub(super) async fn truncate(&self, head_offset: i64) -> Result<(), fanwal::Error> {
+    pub(crate) async fn truncate(&self, head_offset: i64) -> Result<(), fanwal::Error> {
         let next_offset = u64::try_from(head_offset + 1).unwrap_or(0);
         self.log.truncate(next_offset).await
     }
@@ -219,7 +216,7 @@ impl ShardLog {
     /// # Errors
     ///
     /// Those of the log, which is closed all the same.
-    pub(super) async fn close(self) -> Result<(), ShardError> {
+    pub(crate) async fn close(self) -> Result<(), ShardError> {
         Ok(self.log.close().await?)
     }
 
@@ -229,7 +226,7 @@ impl ShardLog {
     /// # Errors
     ///
     /// The file system failed.
-    pub(super) async fn delete<F: Fs, R>(self, env: &ShardEnv<F, R>) -> Result<(), ShardError> {
+    pub(crate) async fn delete<F: Fs, R>(self, env: &ShardEnv<F, R>) -> Result<(), ShardError> {
         if self.log.delete().await.is_ok() {
             return Ok(());
         }
@@ -252,85 +249,6 @@ fn shard_dir(config: &LogConfig, namespace: &str, shard: i64) -> Result<PathBuf,
         .join(format!("shard-{shard}")))
 }
 
-/// The hooks of the log of a shard: they flush the database before a trim,
-/// and log what happens to the log.
-pub(super) struct ShardHooks<F: Fs> {
-    namespace: String,
-    shard: i64,
-    /// The log holds no handle that keeps it open: it closes before the database.
-    db: WeakDbReader<F>,
-}
-
-impl<F: Fs> ShardHooks<F> {
-    /// The hooks of the log of `shard` of `namespace`, whose entries `db` applies.
-    pub(super) fn new(namespace: &str, shard: i64, db: WeakDbReader<F>) -> Self {
-        ShardHooks {
-            namespace: namespace.to_owned(),
-            shard,
-            db,
-        }
-    }
-}
-
-impl<F: Fs> Hooks for ShardHooks<F> {
-    /// Makes durable what the database applied, before the log trims the entries: the database
-    /// keeps no log of its own, and a crash loses what its memtables hold, which it applies again
-    /// from this one. A trim waits for the flush, and a failed flush skips it: fanwal tries again
-    /// on the next seal or move of the applied offset.
-    async fn before_trim(&self, offset: u64) -> io::Result<()> {
-        let Some(db) = self.db.upgrade() else {
-            return Ok(());
-        };
-        let flushed = db.flush().await.map_err(io::Error::other);
-        flushed.inspect_err(|error| {
-            tracing::warn!(
-                namespace = self.namespace,
-                shard = self.shard,
-                offset,
-                %error,
-                "Failed to flush the database before trimming the wal"
-            );
-        })
-    }
-
-    async fn on_recover(&self, recovery: Recovery) {
-        tracing::info!(
-            namespace = self.namespace,
-            shard = self.shard,
-            head = recovery.head,
-            dropped_bytes = recovery.dropped_bytes,
-            created = recovery.created,
-            "Opened the wal"
-        );
-    }
-
-    async fn on_disk_full(&self) {
-        tracing::warn!(
-            namespace = self.namespace,
-            shard = self.shard,
-            "The disk has no room for the next segment of the wal"
-        );
-    }
-
-    async fn on_write_error(&self, error: Arc<io::Error>) {
-        tracing::warn!(
-            namespace = self.namespace,
-            shard = self.shard,
-            %error,
-            "A write of the wal failed: it fails the writes until the disk recovers"
-        );
-    }
-
-    async fn on_failed(&self, error: Arc<io::Error>) {
-        tracing::error!(
-            namespace = self.namespace,
-            shard = self.shard,
-            %error,
-            "The wal stopped for good: the shard fails its writes until the server restarts"
-        );
-    }
-}
-
 #[cfg(any(test, feature = "test-util"))]
 #[allow(
     missing_docs,
@@ -345,5 +263,5 @@ impl<F: Fs> Hooks for ShardHooks<F> {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "../test/replica/log.rs"]
+#[path = "../test/log/log.rs"]
 pub mod tests;

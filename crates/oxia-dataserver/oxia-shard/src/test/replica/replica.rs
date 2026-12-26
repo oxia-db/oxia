@@ -24,7 +24,7 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::replica::tests::{
+use crate::log::tests::{
     NAMESPACE, SEGMENT_SIZE, append_all, databases, log_buffer, log_config_with, run,
 };
 use crate::rpc::tests::FakeReplicationRpc;

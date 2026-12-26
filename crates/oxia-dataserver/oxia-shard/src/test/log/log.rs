@@ -16,7 +16,6 @@
 //! fixtures of the logs of the other tests.
 
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,7 +24,7 @@ use std::time::Duration;
 use buffa::Message;
 use fanwal::{Buffer, Permits};
 use oxia_db::tests::{follow, put, puts, write_entry};
-use oxia_db::{Database, Db, Factory, FactoryConfig, INVALID_OFFSET};
+use oxia_db::{Database, DatabaseReader, Db, Factory, FactoryConfig, INVALID_OFFSET, WeakDbReader};
 use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
 use oxia_proto::proto::__buffa::oneof::log_entry_value;
 use oxia_proto::proto::{LogEntryValue, WriteRequests};
@@ -507,51 +506,6 @@ fn test_shard_dir_rejects_an_invalid_namespace() {
         super::shard_dir(&config, NAMESPACE, 3).unwrap(),
         dir.0.join("default/shard-3")
     );
-}
-
-/// The hooks only log what happens to the log: fanwal recovers from a failed
-/// write by itself, and a log that stopped for good fails every call.
-#[test]
-fn test_shard_hooks_log_what_happens_to_the_log() {
-    use fanwal::Hooks;
-
-    let logs = oxia_db::tests::CapturedLogs::new(tracing::Level::INFO);
-    run("hooks", async |runtime, _| {
-        let fs = SimFs::new();
-        let mut db = open_db(&runtime, &fs).await;
-        let entry = write_entry(0, puts(vec![put("k", "v")]));
-        follow(&mut db, &entry).await.unwrap();
-        fs.fail_at(1);
-        let hooks = ShardHooks::new(NAMESPACE, 0, db.reader().downgrade());
-        let flushed = hooks.before_trim(0).await.unwrap_err();
-        assert!(flushed.to_string().contains("simulated failure"));
-        hooks.on_disk_full().await;
-        let cause = std::sync::Arc::new(io::Error::other("the disk failed"));
-        hooks.on_write_error(std::sync::Arc::clone(&cause)).await;
-        hooks.on_failed(cause).await;
-    });
-    for expected in [
-        "Failed to flush the database before trimming the wal",
-        "The disk has no room for the next segment of the wal",
-        "A write of the wal failed: it fails the writes until the disk recovers",
-        "The wal stopped for good: the shard fails its writes until the server restarts",
-    ] {
-        assert_eq!(logs.lines(expected).len(), 1, "{expected}");
-    }
-}
-
-/// The hooks don't keep the database open. Once it closed, it has nothing left to flush: a trim
-/// goes on.
-#[test]
-fn test_shard_hooks_flush_nothing_once_the_database_closed() {
-    use fanwal::Hooks;
-
-    run("closed", async |runtime, _| {
-        let db = open_db(&runtime, &SimFs::new()).await;
-        let hooks = ShardHooks::new(NAMESPACE, 0, db.reader().downgrade());
-        db.close().await.unwrap();
-        hooks.before_trim(0).await.unwrap();
-    });
 }
 
 #[test]

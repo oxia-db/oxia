@@ -30,10 +30,10 @@ use oxia_rt::Runtime;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::replica::Replica;
-use crate::replica::tests::{
+use crate::log::tests::{
     TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
 };
+use crate::replica::Replica;
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::rpc::{LocalClient, Replies, Requests};
 use crate::shard::{ShardEnv, ShardState};

@@ -14,7 +14,7 @@
 
 use crate::leader::quorum::downstream::{Downstream, Target, split_metadata};
 use crate::leader::quorum::votes::{Votes, tests::votes};
-use crate::replica::tests::{TempDir, append_all, databases, log_config_with};
+use crate::log::tests::{TempDir, append_all, databases, log_config_with};
 use crate::replica::{Replica, open_replica};
 use fanwal::Log;
 use oxia_async::CancellationToken;
@@ -41,7 +41,7 @@ use oxia_db::tests::write;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
 
-pub(super) use crate::replica::tests::NAMESPACE;
+pub(super) use crate::log::tests::NAMESPACE;
 
 pub(super) const SHARD: i64 = 2;
 

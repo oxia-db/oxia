@@ -22,7 +22,7 @@ use roble::Fs;
 
 use super::Quorum;
 use crate::error::ShardError;
-use crate::replica::ShardLog;
+use crate::log::ShardLog;
 use crate::rpc::ReplicationRpc;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {

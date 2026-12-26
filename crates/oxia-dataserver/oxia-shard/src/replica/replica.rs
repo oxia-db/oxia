@@ -21,9 +21,9 @@ use oxia_db::{Database, DatabaseReader, Db, DbReader, INVALID_OFFSET, Term, Term
 use oxia_key::compare::Encoder;
 use roble::Fs;
 
-use super::log::ShardHooks;
-use super::{Applying, ShardLog};
+use super::Applying;
 use crate::error::ShardError;
+use crate::log::{ShardHooks, ShardLog};
 use crate::shard::ShardEnv;
 use crate::{NewTermConfig, Role, SplitRange};
 

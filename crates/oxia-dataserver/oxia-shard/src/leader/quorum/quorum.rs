@@ -31,7 +31,8 @@ use super::downstream::Downstream;
 use super::members::Member;
 use super::{Proposal, Votes};
 use crate::error::ShardError;
-use crate::replica::{Answer, Answers, Replica, ShardLog};
+use crate::log::ShardLog;
+use crate::replica::{Answer, Answers, Replica};
 use crate::shard::{Committed, ShardEnv};
 use crate::{LogConfig, Promise, Role, ShardWriter};
 

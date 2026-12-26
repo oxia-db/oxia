@@ -32,10 +32,10 @@ use roble::sim::SimFs;
 
 use super::requests::{become_leader, become_leader_request, get, new_term, write};
 use crate::error::ShardError;
-use crate::replica::Replica;
-use crate::replica::tests::{
+use crate::log::tests::{
     TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
 };
+use crate::replica::Replica;
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::shard::{ShardEnv, ShardRole, ShardState};
 use crate::{Director, DirectorConfig, LogConfig, Shard, ShardDirector, ShardHandle};

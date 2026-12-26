@@ -34,7 +34,8 @@ use roble::Fs;
 use super::downstream::Target;
 use super::snapshot_metrics::SnapshotMetrics;
 use crate::error::ShardError;
-use crate::replica::{Replica, ShardLog, to_offset};
+use crate::log::{ShardLog, to_offset};
+use crate::replica::Replica;
 use crate::rpc::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
 use crate::shard::ShardEnv;
 

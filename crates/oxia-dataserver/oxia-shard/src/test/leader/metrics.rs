@@ -15,7 +15,7 @@
 //! The tests of the metrics.
 
 use crate::Shard;
-use crate::replica::tests::{append, entry_at};
+use crate::log::tests::{append, entry_at};
 use oxia_db::kvstore::tests::{kv_metric, metric};
 use oxia_db::tests::control_entry;
 

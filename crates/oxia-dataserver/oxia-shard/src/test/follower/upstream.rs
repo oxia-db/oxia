@@ -27,8 +27,8 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::Role;
+use crate::log::tests::{TempDir, append_all, entry_at};
 use crate::replica::open_in;
-use crate::replica::tests::{TempDir, append_all, entry_at};
 use crate::rpc::tests::FakeReplicationRpc;
 
 #[test]

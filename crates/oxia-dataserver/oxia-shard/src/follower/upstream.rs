@@ -26,7 +26,7 @@ use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::replica::ShardLog;
+use crate::log::ShardLog;
 use crate::rpc::Stream;
 use crate::shard::ShardEnv;
 
