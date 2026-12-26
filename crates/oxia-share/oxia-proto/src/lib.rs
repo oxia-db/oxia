@@ -37,3 +37,7 @@ mod metadata_ext;
 pub mod services;
 
 pub use self::client_ext::InvalidKey;
+
+// The allocator of the tests, whose counters `allocated_bytes` reads (D39)
+#[cfg(test)]
+oxia_rt::test_global_allocator!();

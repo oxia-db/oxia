@@ -111,11 +111,12 @@ impl TaskReplies {
 }
 
 /// The replies of the handler that `handler` starts, on a task of its own, to
-/// the `requests` of the client, of which at most `ahead` wait for it.
-pub(crate) fn stream_apart<F>(
-    mut requests: Streaming<Bytes>,
+/// the `requests` of the client, of which at most `ahead` wait for it. One that
+/// doesn't decode ends the call at once, without those that still wait.
+pub(crate) fn stream_apart<T: 'static, F>(
+    mut requests: Streaming<T>,
     ahead: usize,
-    handler: impl FnOnce(Requests, Replies) -> F,
+    handler: impl FnOnce(Requests<T>, Replies) -> F,
 ) -> ReplyStream
 where
     F: Future<Output = Result<(), Status>> + 'static,

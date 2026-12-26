@@ -40,24 +40,18 @@ pub(crate) struct CalledAuthority(pub(crate) Option<String>);
 /// The refusal of the authority of a call whose method Go checks the shard of
 /// first: the service [refuses](refuse_authority) the call once it names its shard.
 #[derive(Debug, Clone)]
-pub(crate) struct AuthorityRefusal {
-    pub(crate) status: Status,
-    pub(crate) method: ShardMethod,
-}
+pub(crate) struct AuthorityRefusal(Status);
 
-/// Refuses the call of `request`, whose message is `message`, if its authority was: but for one
-/// that doesn't name its shard, which the handler refuses, as Go's does.
+/// Refuses the call of `request`, which names `shard`, if its authority was: but for one that
+/// names none, which the handler refuses, as Go's does.
 ///
 /// # Errors
 ///
 /// The refusal of the authority.
-pub(crate) fn refuse_authority<T>(request: &Request<T>, message: &[u8]) -> Result<(), Status> {
-    let Some(AuthorityRefusal { status, method }) = request.extensions().get() else {
-        return Ok(());
-    };
-    match method.find_shard(request.metadata().as_ref(), message) {
-        Some(_) => Err(status.clone()),
-        None => Ok(()),
+pub(crate) fn refuse_authority<T>(request: &Request<T>, shard: Option<i64>) -> Result<(), Status> {
+    match request.extensions().get() {
+        Some(AuthorityRefusal(status)) if shard.is_some() => Err(status.clone()),
+        _ => Ok(()),
     }
 }
 
@@ -82,11 +76,10 @@ impl Layer for AuthorityCheck {
         if self.validate && !call.path().starts_with("/grpc.health.v1.Health/") {
             let validated = check_authority(&self.assignments, call.authority());
             if let Err(status) = validated {
-                let Some(method) = find_method(call.path()).filter(checks_the_shard_first) else {
+                if !find_method(call.path()).is_some_and(|method| checks_the_shard_first(&method)) {
                     return status;
-                };
-                call.extensions_mut()
-                    .insert(AuthorityRefusal { status, method });
+                }
+                call.extensions_mut().insert(AuthorityRefusal(status));
             }
         }
         if call.path().ends_with(GET_SHARD_ASSIGNMENTS) {

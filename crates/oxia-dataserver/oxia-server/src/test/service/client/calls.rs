@@ -26,14 +26,16 @@ use oxia_error::{Code, ProtocolError};
 use oxia_proto::google::rpc::{ErrorInfo, Status as RpcStatus};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CreateSessionRequest, ListRequest, RangeScanRequest, ReadRequest,
+    WriteRequest,
 };
 use oxia_shard::error::ShardError;
-use oxia_shard::rpc::LocalClient;
+use oxia_shard::rpc::{Replies, Requests};
 use oxia_shard::tests::{simulate, simulate_once};
 use oxia_shard::{Role, Shard, ShardDirector};
+use tokio::sync::mpsc;
 
 use super::fixtures::{
-    Calls, SHARD, ToCaller, capture_logs, finish, handlers, lead, message, serve, stream_of,
+    Calls, SHARD, ToCaller, capture_logs, finish, handlers, lead, message, serve, stream_of, view,
     within, write_on,
 };
 use crate::service::client::complain;
@@ -129,43 +131,6 @@ fn test_public_rpc_server_call_cancelled_after_its_request() {
     });
 }
 
-#[test]
-fn test_public_rpc_server_call_with_a_request_that_does_not_decode() {
-    simulate(async |env| {
-        let led = lead(&env, &[]).await;
-        let calls = Calls::new(&env);
-        let methods = [
-            "Write",
-            "WriteStream",
-            "Read",
-            "List",
-            "RangeScan",
-            "GetNotifications",
-            "GetSequenceUpdates",
-            "CreateSession",
-            "KeepAlive",
-            "CloseSession",
-        ];
-        for method in methods {
-            let request = Bytes::from_static(b"\xff");
-            let (caller, served) = calls.stream(&led, method, Some(request.clone()));
-            if method == "WriteStream" {
-                caller.send(request).await;
-            }
-            let (_, status) = finish(&caller).await;
-            served.await.unwrap();
-            assert_eq!(status.code(), Code::Internal, "{method}");
-            assert!(
-                status
-                    .message()
-                    .starts_with("error decoding the request message"),
-                "{method}: {status}"
-            );
-        }
-        led.close().await.unwrap();
-    });
-}
-
 /// A slot without the shard sends the clients to its leader. One that closes has them try
 /// again.
 #[test]
@@ -173,22 +138,27 @@ fn test_public_rpc_server_calls_for_a_shard_that_is_not_here() {
     simulate(async |env| {
         let handlers = handlers(&env, ShardAssignmentsDispatcher::new());
         // The shard is the field 1 of each request
-        let request = b"\x08\x01";
+        let request = Bytes::from_static(b"\x08\x01");
+        let write = WriteRequest {
+            shard: Some(SHARD),
+            ..WriteRequest::default()
+        };
         let calls = async || {
-            let (_client, requests, replies) = LocalClient::open(1);
+            let (_writes, taken) = mpsc::channel(1);
+            let (replies, _received) = mpsc::channel(1);
+            let (requests, replies) = (Requests::new(taken), Replies::new(replies));
             let mut answers = vec![
-                handlers.write(request).await,
-                handlers.create_session(request).await,
-                handlers.keep_alive(request).await,
-                handlers.close_session(request).await,
+                handlers.write(write.clone()).await,
+                handlers.create_session(&view(request.clone())).await,
+                handlers.keep_alive(&view(request.clone())).await,
+                handlers.close_session(&view(request.clone())).await,
                 handlers
                     .write_stream(SHARD, requests, replies)
                     .await
                     .map(|()| Bytes::new()),
             ];
             for method in STREAMS {
-                let request = Bytes::from_static(request);
-                let stream = stream_of(&handlers, method, request).await;
+                let stream = stream_of(&handlers, method, request.clone()).await;
                 answers.push(stream.into_single().await);
             }
             answers
@@ -212,7 +182,7 @@ fn test_public_rpc_server_calls_for_a_shard_that_is_not_here() {
 fn test_public_rpc_server_call_without_its_shard() {
     simulate(async |env| {
         let handlers = handlers(&env, ShardAssignmentsDispatcher::new());
-        let mut answers = vec![handlers.write(b"").await];
+        let mut answers = vec![handlers.write(WriteRequest::default()).await];
         for method in ["Read", "List", "RangeScan"] {
             let stream = stream_of(&handlers, method, Bytes::new()).await;
             answers.push(stream.into_single().await);

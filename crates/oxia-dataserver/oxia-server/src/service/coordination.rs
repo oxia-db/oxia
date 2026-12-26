@@ -27,7 +27,7 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
 
-use buffa::{EnumValue, Message, MessageView};
+use buffa::{EnumValue, Message};
 use bytes::Bytes;
 use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
@@ -39,13 +39,15 @@ use oxia_proto::io::oxia::proto::v1::__buffa::view::Int32HashRangeView;
 use oxia_proto::io::oxia::proto::v1::{Int32HashRange, ShardAssignments};
 use oxia_proto::replication::__buffa::view::EntryIdView;
 use oxia_proto::replication::{
-    AddFollowerRequestView, AddFollowerResponse, BecomeLeaderRequestView, BecomeLeaderResponse,
-    CoordinationShardAssignmentsResponse, DeleteShardRequestView, DeleteShardResponse, EntryId,
-    Feature, FreezeShardRequestView, FreezeShardResponse, GetInfoRequest, GetInfoResponse,
-    GetStatusRequestView, GetStatusResponse, HandshakeRequest, HandshakeResponse, HandshakeStatus,
-    KeySortingType, NewTermOptionsView, NewTermRequestView, NewTermResponse,
-    RemoveObserverRequestView, RemoveObserverResponse, ServingStatus, ShardStats, TermFeatures,
+    AddFollowerRequest, AddFollowerRequestView, AddFollowerResponse, BecomeLeaderRequest,
+    BecomeLeaderRequestView, BecomeLeaderResponse, CoordinationShardAssignmentsResponse,
+    DeleteShardRequest, DeleteShardResponse, EntryId, Feature, FreezeShardRequest,
+    FreezeShardResponse, GetInfoRequest, GetInfoResponse, GetStatusRequest, GetStatusResponse,
+    HandshakeRequest, HandshakeResponse, HandshakeStatus, KeySortingType, NewTermOptionsView,
+    NewTermRequest, NewTermResponse, RemoveObserverRequest, RemoveObserverResponse, ServingStatus,
+    ShardStats, TermFeatures,
 };
+use oxia_proto::services::RequestView;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
 use oxia_shard::error::ShardError;
 use oxia_shard::{
@@ -55,8 +57,10 @@ use oxia_shard::{
 use tracing::field::display;
 
 use super::stream::run_to_end;
-use crate::error::decode_error;
 use crate::slot::{DataSlot, ToCtl};
+
+/// The answer to a call: the encoding of its response, or the status that it ends with.
+type Answer = Result<Response<Bytes>, Status>;
 
 /// The service of the coordinator on a data slot.
 #[derive(Debug)]
@@ -73,11 +77,11 @@ impl<D: ShardDirector + 'static> CoordinationService<D> {
 
     /// The answer to `request` of `handler`, which goes with the call if the coordinator gives up
     /// on it. The shard goes on without it, but for an election.
-    async fn answer(
+    async fn answer<R>(
         &self,
-        request: Request<Bytes>,
-        handler: impl AsyncFnOnce(&D, &[u8]) -> Result<Bytes, Status>,
-    ) -> Result<Response<Bytes>, Status> {
+        request: Request<R>,
+        handler: impl AsyncFnOnce(&D, &R) -> Result<Bytes, Status>,
+    ) -> Answer {
         let director = &**self.slot_ctx.local().director();
         let answer = handler(director, request.get_ref()).await;
         answer.map(Response::new)
@@ -91,16 +95,15 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
     /// An id that isn't UTF-8 is refused. Go binds the server to it, but writes it
     /// in the `MANIFEST` with U+FFFD in place of the bad bytes, and so belongs to
     /// another instance once it restarts.
-    async fn handshake(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
+    async fn handshake(&self, request: Request<RequestView<HandshakeRequest>>) -> Answer {
         let peer = request.remote_addr().map(display);
-        let request = HandshakeRequest::decode_from_slice(request.get_ref());
-        let instance_id = request.map_err(decode_error)?.instance_id;
+        let instance_id = request.get_ref().reborrow().instance_id;
         tracing::info!(
             peer,
             instance_id = %instance_id.escape_ascii(),
             "Received Handshake request"
         );
-        let instance_id = String::from_utf8(instance_id)
+        let instance_id = String::from_utf8(instance_id.to_vec())
             .map_err(|_| Status::invalid_argument("instance id must be UTF-8"))?;
         let bind = |reply| ToCtl::Bind { instance_id, reply };
         let bound = DataSlot::ask_ctl(&self.slot_ctx, bind).await;
@@ -125,8 +128,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
     }
 
     /// Answers with the features of the binary: `Handshake` has replaced it.
-    async fn get_info(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        GetInfoRequest::decode_from_slice(request.get_ref()).map_err(decode_error)?;
+    async fn get_info(&self, request: Request<RequestView<GetInfoRequest>>) -> Answer {
         let peer = request.remote_addr().map(display);
         tracing::info!(peer, "Received GetInfo request");
         let response = GetInfoResponse {
@@ -146,16 +148,15 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
     /// `OK`. Go sends none, and its coordinator reads the stream only for its end.
     async fn push_shard_assignments(
         &self,
-        request: Request<Streaming<Bytes>>,
-    ) -> Result<Response<Bytes>, Status> {
+        request: Request<Streaming<ShardAssignments>>,
+    ) -> Answer {
         let peer = request.remote_addr().map(display);
         tracing::info!(peer, "Received shard assignment request from coordinator");
         let mut requests = request.into_inner();
         let mut closed = pin!(self.slot_ctx.local().assignments().closed());
         let mut pushed = pin!(async {
-            while let Some(message) = requests.message().await? {
-                let assignments = ShardAssignments::decode_from_slice(&message);
-                let assignments = Box::new(assignments.map_err(decode_error)?);
+            while let Some(assignments) = requests.message().await? {
+                let assignments = Box::new(assignments);
                 let assign = |reply| ToCtl::Assign { assignments, reply };
                 DataSlot::ask_ctl(&self.slot_ctx, assign).await??;
             }
@@ -172,38 +173,41 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
         Ok(Response::new(response.encode_to_bytes()))
     }
 
-    async fn new_term(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
+    async fn new_term(&self, request: Request<RequestView<NewTermRequest>>) -> Answer {
         self.answer(request, new_term).await
     }
 
-    async fn become_leader(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
+    async fn become_leader(&self, request: Request<RequestView<BecomeLeaderRequest>>) -> Answer {
         self.answer(request, become_leader).await
     }
 
-    async fn add_follower(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
+    async fn add_follower(&self, request: Request<RequestView<AddFollowerRequest>>) -> Answer {
         self.answer(request, add_follower).await
     }
 
-    async fn remove_observer(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
+    async fn remove_observer(
+        &self,
+        request: Request<RequestView<RemoveObserverRequest>>,
+    ) -> Answer {
         self.answer(request, remove_observer).await
     }
 
-    async fn freeze_shard(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
+    async fn freeze_shard(&self, request: Request<RequestView<FreezeShardRequest>>) -> Answer {
         self.answer(request, freeze_shard).await
     }
 
-    async fn delete_shard(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        let (slot_ctx, message) = (self.slot_ctx.clone(), request.into_inner());
+    async fn delete_shard(&self, request: Request<RequestView<DeleteShardRequest>>) -> Answer {
+        let (slot_ctx, request) = (self.slot_ctx.clone(), request.into_inner());
         let deleted = run_to_end(async move {
             // Both steps, so that no client that goes away leaves a deleted shard
             // in its slot
             let leave = async |shard| DataSlot::release_shard(&slot_ctx, shard).await;
-            delete_shard(&**slot_ctx.local().director(), &message, leave).await
+            delete_shard(&**slot_ctx.local().director(), &request, leave).await
         });
         deleted.await.map(Response::new)
     }
 
-    async fn get_status(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
+    async fn get_status(&self, request: Request<RequestView<GetStatusRequest>>) -> Answer {
         self.answer(request, get_status).await
     }
 }
@@ -215,8 +219,11 @@ fn list_features() -> Vec<EnumValue<Feature>> {
 }
 
 /// The shard, which it opens if no call did, takes the term.
-async fn new_term(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes, Status> {
-    let request = NewTermRequestView::decode_view(message).map_err(decode_error)?;
+async fn new_term(
+    director: &impl ShardDirector,
+    request: &RequestView<NewTermRequest>,
+) -> Result<Bytes, Status> {
+    let request = request.reborrow();
     let namespace = String::from_utf8_lossy(request.namespace);
     let (shard, term) = (request.shard, request.term);
     tracing::info!(%namespace, shard, term, "Received NewTerm request");
@@ -233,12 +240,15 @@ async fn new_term(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes
 
 /// The shard, which it opens if no call did, leads its term. Dropped, it stops waiting for its
 /// followers, as Go's leader, which waits for them with the context of the call.
-async fn become_leader(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes, Status> {
-    let request = BecomeLeaderRequestView::decode_view(message).map_err(decode_error)?;
+async fn become_leader(
+    director: &impl ShardDirector,
+    request: &RequestView<BecomeLeaderRequest>,
+) -> Result<Bytes, Status> {
+    let request = request.reborrow();
     let namespace = String::from_utf8_lossy(request.namespace);
     let (shard, term) = (request.shard, request.term);
     tracing::info!(shard, term, "Received BecomeLeader request");
-    let leadership = leadership(&request);
+    let leadership = leadership(request);
     let led = async {
         let shard = director.get(shard, None)?;
         shard.become_leader(&namespace, leadership).await
@@ -261,14 +271,17 @@ fn get_leader<D: ShardDirector>(director: &D, id: i64) -> Result<Rc<D::Shard>, S
 }
 
 /// The leader of the shard replicates to one more follower.
-async fn add_follower(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes, Status> {
-    let request = AddFollowerRequestView::decode_view(message).map_err(decode_error)?;
+async fn add_follower(
+    director: &impl ShardDirector,
+    request: &RequestView<AddFollowerRequest>,
+) -> Result<Bytes, Status> {
+    let request = request.reborrow();
     let follower = String::from_utf8_lossy(request.follower_name);
     let (shard, term) = (request.shard, request.term);
     tracing::info!(shard, term, %follower, "Received AddFollower request");
     let added = async {
         let leader = get_leader(director, shard)?;
-        leader.add_follower(new_follower(&request)).await
+        leader.add_follower(new_follower(request)).await
     };
     added.await.inspect_err(|error| {
         tracing::warn!(shard, term, %follower, %error, "AddFollower failed");
@@ -277,8 +290,11 @@ async fn add_follower(director: &impl ShardDirector, message: &[u8]) -> Result<B
 }
 
 /// The leader of the shard stops replicating to an observer, the follower of a split child.
-async fn remove_observer(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes, Status> {
-    let request = RemoveObserverRequestView::decode_view(message).map_err(decode_error)?;
+async fn remove_observer(
+    director: &impl ShardDirector,
+    request: &RequestView<RemoveObserverRequest>,
+) -> Result<Bytes, Status> {
+    let request = request.reborrow();
     let follower = String::from_utf8_lossy(request.follower_name);
     let (shard, term, target_shard) = (request.shard, request.term, request.target_shard);
     tracing::info!(shard, term, %follower, target_shard, "Received RemoveObserver request");
@@ -293,8 +309,11 @@ async fn remove_observer(director: &impl ShardDirector, message: &[u8]) -> Resul
 }
 
 /// The leader of the shard stops taking writes, or takes them again.
-async fn freeze_shard(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes, Status> {
-    let request = FreezeShardRequestView::decode_view(message).map_err(decode_error)?;
+async fn freeze_shard(
+    director: &impl ShardDirector,
+    request: &RequestView<FreezeShardRequest>,
+) -> Result<Bytes, Status> {
+    let request = request.reborrow();
     let (shard, term, frozen) = (request.shard, request.term, request.frozen);
     tracing::info!(shard, term, frozen, "Received FreezeShard request");
     let head_offset = async {
@@ -316,10 +335,10 @@ async fn freeze_shard(director: &impl ShardDirector, message: &[u8]) -> Result<B
 /// leaves a shard that refuses every call, so this one must run to its end.
 async fn delete_shard(
     director: &impl ShardDirector,
-    message: &[u8],
+    request: &RequestView<DeleteShardRequest>,
     leave: impl AsyncFnOnce(i64),
 ) -> Result<Bytes, Status> {
-    let request = DeleteShardRequestView::decode_view(message).map_err(decode_error)?;
+    let request = request.reborrow();
     let namespace = String::from_utf8_lossy(request.namespace);
     let (shard, term) = (request.shard, request.term);
     let deleted = async {
@@ -334,8 +353,11 @@ async fn delete_shard(
 }
 
 /// The status of the shard, whatever its role.
-async fn get_status(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes, Status> {
-    let request = GetStatusRequestView::decode_view(message).map_err(decode_error)?;
+async fn get_status(
+    director: &impl ShardDirector,
+    request: &RequestView<GetStatusRequest>,
+) -> Result<Bytes, Status> {
+    let request = request.reborrow();
     let shard = director.get(request.shard, None)?;
     let status = shard.get_status().await?;
     Ok(get_status_response(status).encode_to_bytes())

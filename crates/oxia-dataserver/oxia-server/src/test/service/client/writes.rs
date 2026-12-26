@@ -239,9 +239,8 @@ fn test_write_stream_ends_when_the_client_cancels_after_its_close() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
-        let request = message(&puts(vec![put("a", "v")]));
         let (caller, end) = calls.open(&led, "WriteStream", None);
-        caller.send(request).await;
+        caller.send(puts(vec![put("a", "v")])).await;
         caller.half_close().await;
         {
             let mut served = pin!(serve(&led, end));
@@ -263,7 +262,7 @@ fn test_write_stream_slow_client_does_not_block_write_callbacks() {
         let total = MAX_WRITE_STREAM_PENDING_WRITES + 100;
         let request = |i: usize| puts((0..64).map(|j| put(format!("k-{i}-{j}"), "v")).collect());
         let mut sent = 0;
-        while sent < total && within(caller.send(message(&request(sent)))).await {
+        while sent < total && within(caller.send(request(sent))).await {
             sent += 1;
         }
         assert!(sent >= MAX_WRITE_STREAM_PENDING_WRITES, "{sent}");
@@ -386,7 +385,7 @@ fn test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write() {
         let calls = Calls::new(&env);
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         let mut sent = 0;
-        let request = |i: usize| message(&puts(vec![put(format!("k-{i}"), "v")]));
+        let request = |i: usize| puts(vec![put(format!("k-{i}"), "v")]);
         while within(caller.send(request(sent))).await {
             sent += 1;
         }
@@ -424,7 +423,7 @@ fn test_write_stream_client_closes_while_waiting_for_a_pending_write() {
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         let mut sent = 0;
         let request = |i: usize| puts((0..64).map(|j| put(format!("k-{i}-{j}"), "v")).collect());
-        while within(caller.send(message(&request(sent)))).await {
+        while within(caller.send(request(sent))).await {
             sent += 1;
         }
         assert!(sent > MAX_WRITE_STREAM_PENDING_WRITES, "{sent}");

@@ -14,7 +14,8 @@
 
 use std::rc::Rc;
 
-use buffa::Message;
+use buffa::view::OwnedView;
+use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_db::tests::Logs;
 use oxia_db::{Factory, FactoryConfig};
@@ -54,6 +55,11 @@ pub(super) fn become_leader(shard: i64, term: i64) -> BecomeLeaderRequest {
         replication_factor: 1,
         ..BecomeLeaderRequest::default()
     }
+}
+
+/// The view of `message`, as the codec decodes it.
+fn view<V: MessageView<'static>>(message: &[u8]) -> OwnedView<V> {
+    OwnedView::decode(Bytes::copy_from_slice(message)).unwrap()
 }
 
 /// The lines that `run` logs from the module, from the info level on.
@@ -109,16 +115,16 @@ impl<R: ReplicationRpc + 'static> Env<R> {
     pub(super) async fn answer(&self, path: &str, message: &[u8]) -> Result<Bytes, Status> {
         let director = &*self.director;
         match path {
-            NEW_TERM => coordination::new_term(director, message).await,
-            BECOME_LEADER => coordination::become_leader(director, message).await,
+            NEW_TERM => coordination::new_term(director, &view(message)).await,
+            BECOME_LEADER => coordination::become_leader(director, &view(message)).await,
             DELETE_SHARD => {
                 let leave = async |id| director.remove(id);
-                coordination::delete_shard(director, message, leave).await
+                coordination::delete_shard(director, &view(message), leave).await
             }
-            ADD_FOLLOWER => coordination::add_follower(director, message).await,
-            REMOVE_OBSERVER => coordination::remove_observer(director, message).await,
-            FREEZE_SHARD => coordination::freeze_shard(director, message).await,
-            GET_STATUS => coordination::get_status(director, message).await,
+            ADD_FOLLOWER => coordination::add_follower(director, &view(message)).await,
+            REMOVE_OBSERVER => coordination::remove_observer(director, &view(message)).await,
+            FREEZE_SHARD => coordination::freeze_shard(director, &view(message)).await,
+            GET_STATUS => coordination::get_status(director, &view(message)).await,
             path => unreachable!("{path} is a stream"),
         }
     }

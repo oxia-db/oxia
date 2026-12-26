@@ -23,7 +23,8 @@ use std::time::Duration;
 use oxia_rt::spawn;
 
 use crate::slot::ShardAssignmentsDispatcher;
-use buffa::Message;
+use buffa::view::OwnedView;
+use buffa::{Message, MessageView};
 use bytes::Bytes;
 use futures_core::Stream;
 use grpc_compio::Request;
@@ -33,12 +34,12 @@ use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{ReadRequest, WriteRequest};
 use oxia_proto::replication::Feature;
 use oxia_proto::services::v1::oxia_client_server::OxiaClient;
-use oxia_shard::rpc::{LocalClient, ReplicationRpcProvider, Replies, Requests};
+use oxia_shard::rpc::{ReplicationRpcProvider, Replies, Requests};
 use oxia_shard::tests::{Env, Sd, new_director};
 use oxia_shard::{Director, Leadership, Shard};
 use roble::Fs;
 use roble::sim::SimFs;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::service::client::{ClientService, Handlers};
 use crate::service::stream::ReplyStream;
@@ -121,7 +122,7 @@ pub(super) fn expected_keys(responses: &[&[&str]]) -> Vec<Vec<Vec<u8>>> {
 
 /// Sends `request` on the stream of `caller`, once it may.
 pub(super) async fn write_on(caller: &CallerEnd, request: &WriteRequest) {
-    caller.send(Bytes::from(request.encode_to_vec())).await;
+    caller.send(request.clone()).await;
 }
 
 /// The responses that are left on the stream of `caller`, and the status
@@ -147,21 +148,24 @@ pub(super) enum ToCaller {
 
 /// The client's end of a call. Dropped, the client is gone.
 pub(super) struct CallerEnd {
-    client: LocalClient,
+    writes: mpsc::Sender<Option<WriteRequest>>,
+    replies: RefCell<mpsc::Receiver<Bytes>>,
     status: RefCell<oneshot::Receiver<Status>>,
 }
 
 impl CallerEnd {
-    pub(super) async fn send(&self, message: impl Into<Bytes>) {
-        self.client.send(message).await;
+    /// Sends `write`, once there is room for it. The handler may have ended.
+    pub(super) async fn send(&self, write: WriteRequest) {
+        let _ = self.writes.send(Some(write)).await;
     }
 
     pub(super) async fn half_close(&self) {
-        self.client.finish().await;
+        let _ = self.writes.send(None).await;
     }
 
     pub(super) async fn next(&self) -> ToCaller {
-        if let Some(message) = self.client.next().await {
+        let reply = poll_fn(|cx| self.replies.borrow_mut().poll_recv(cx));
+        if let Some(message) = reply.await {
             return ToCaller::Message(message);
         }
         let status = poll_fn(|cx| pin!(&mut *self.status.borrow_mut()).poll(cx));
@@ -175,7 +179,7 @@ pub(super) struct CallEnd {
     method: String,
     /// The request, which the transport read before the handler runs.
     request: Option<Bytes>,
-    requests: Requests,
+    requests: Requests<WriteRequest>,
     replies: Replies,
     status: oneshot::Sender<Status>,
 }
@@ -193,16 +197,24 @@ pub(super) async fn stream_of<F: Fs + 'static>(
     let service = ClientService {
         handlers: Rc::clone(handlers),
     };
-    let request = Request::new(request);
     let response = match method {
-        "Read" => service.read(request).await,
-        "List" => service.list(request).await,
-        "RangeScan" => service.range_scan(request).await,
-        "GetNotifications" => service.get_notifications(request).await,
-        "GetSequenceUpdates" => service.get_sequence_updates(request).await,
+        "Read" => service.read(Request::new(view(request))).await,
+        "List" => service.list(Request::new(view(request))).await,
+        "RangeScan" => service.range_scan(Request::new(view(request))).await,
+        "GetNotifications" => service.get_notifications(Request::new(view(request))).await,
+        "GetSequenceUpdates" => {
+            service
+                .get_sequence_updates(Request::new(view(request)))
+                .await
+        }
         name => unreachable!("{name} doesn't stream its replies"),
     };
     response.unwrap().into_inner()
+}
+
+/// The view of `request`, as the codec decodes it.
+pub(super) fn view<V: MessageView<'static>>(request: Bytes) -> OwnedView<V> {
+    OwnedView::decode(request).unwrap()
 }
 
 /// The next reply of `stream`, or the status that it ends with, if it isn't `Ok`.
@@ -237,10 +249,13 @@ pub(super) async fn serve(led: &Sd, end: CallEnd) {
         let request = request.unwrap();
         let handled = async {
             let answered = match method.as_str() {
-                "Write" => handlers.write(&request).await,
-                "CreateSession" => handlers.create_session(&request).await,
-                "KeepAlive" => handlers.keep_alive(&request).await,
-                "CloseSession" => handlers.close_session(&request).await,
+                "Write" => {
+                    let write = WriteRequest::decode_from_slice(&request).unwrap();
+                    handlers.write(write).await
+                }
+                "CreateSession" => handlers.create_session(&view(request)).await,
+                "KeepAlive" => handlers.keep_alive(&view(request)).await,
+                "CloseSession" => handlers.close_session(&view(request)).await,
                 method => {
                     let stream = stream_of(&handlers, method, request).await;
                     return send_stream(stream, &replies).await;
@@ -299,19 +314,21 @@ impl Calls {
         request: Option<Bytes>,
         ahead: usize,
     ) -> (CallerEnd, CallEnd) {
-        let (client, requests, replies) = LocalClient::open(ahead);
+        let (writes, taken) = mpsc::channel(ahead);
+        let (replies, received) = mpsc::channel(ahead);
         let (status, ended) = oneshot::channel();
         let request = request.map(|request| name_shard(led.id(), &request));
         let caller = CallerEnd {
-            client,
+            writes,
+            replies: received.into(),
             status: RefCell::new(ended),
         };
         let end = CallEnd {
             handlers: Rc::clone(&self.0),
             method: method.to_owned(),
             request,
-            requests,
-            replies,
+            requests: Requests::new(taken),
+            replies: Replies::new(replies),
             status,
         };
         (caller, end)
@@ -384,7 +401,7 @@ pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
     tracing::subscriber::with_default(subscriber, run);
     logs.text()
         .lines()
-        .filter(|line| line.contains(" oxia_server::service::client: "))
+        .filter(|line| line.contains(" oxia_server::service::client::handlers: "))
         .map(str::to_owned)
         .collect()
 }

@@ -31,10 +31,10 @@ use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{
     HealthCheckRequest, HealthCheckResponse, HealthListRequest, HealthListResponse,
 };
+use oxia_proto::services::RequestView;
 use oxia_proto::services::health::health_server::Health;
 
 use super::stream::{ReplyStream, stream_replies};
-use crate::error::decode_error;
 use crate::slot::ShardAssignmentsDispatcher;
 
 /// The service whose status says whether the server is ready for the clients,
@@ -60,60 +60,57 @@ impl HealthService {
 }
 
 impl Health for HealthService {
-    async fn check(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        let response = check(request.get_ref(), &self.assignments)?;
+    async fn check(
+        &self,
+        request: Request<RequestView<HealthCheckRequest>>,
+    ) -> Result<Response<Bytes>, Status> {
+        let response = check(request.get_ref().reborrow().service, &self.assignments)?;
         Ok(Response::new(response.encode_to_bytes()))
     }
 
-    async fn list(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        let response = list(request.get_ref(), &self.assignments)?;
+    async fn list(
+        &self,
+        _request: Request<RequestView<HealthListRequest>>,
+    ) -> Result<Response<Bytes>, Status> {
+        let response = list(&self.assignments);
         Ok(Response::new(response.encode_to_bytes()))
     }
 
     type WatchStream = ReplyStream;
 
-    async fn watch(&self, request: Request<Bytes>) -> Result<Response<ReplyStream>, Status> {
-        let service = decode_service(request.get_ref())?;
+    async fn watch(
+        &self,
+        request: Request<RequestView<HealthCheckRequest>>,
+    ) -> Result<Response<ReplyStream>, Status> {
+        let request = request.into_inner();
         let assignments = Rc::clone(&self.assignments);
         Ok(Response::new(stream_replies(|replies| async move {
             let send = async |status| replies.send(status).await;
-            watch(&service, &assignments, send).await
+            watch(request.reborrow().service, &assignments, send).await
         })))
     }
 }
 
-/// Serves `Check`: answers with the status of the service that `message`
-/// names.
+/// Serves `Check`: answers with the status of `service`.
 fn check(
-    message: &[u8],
+    service: &str,
     assignments: &ShardAssignmentsDispatcher,
 ) -> Result<HealthCheckResponse, Status> {
-    let status = serving_status(&decode_service(message)?, assignments);
+    let status = serving_status(service, assignments);
     let status = status.ok_or_else(|| Status::new(Code::NotFound, "unknown service"))?;
     Ok(response(status))
 }
 
-/// Serves `List`, whose request is `message`: answers with the status of each
-/// service.
-fn list(
-    message: &[u8],
-    assignments: &ShardAssignmentsDispatcher,
-) -> Result<HealthListResponse, Status> {
-    HealthListRequest::decode_from_slice(message).map_err(decode_error)?;
+/// Serves `List`: answers with the status of each service.
+fn list(assignments: &ShardAssignmentsDispatcher) -> HealthListResponse {
     let statuses = ["", READINESS].into_iter().filter_map(|service| {
         let status = serving_status(service, assignments)?;
         Some((service.to_owned(), response(status)))
     });
-    Ok(HealthListResponse {
+    HealthListResponse {
         statuses: statuses.collect(),
         ..Default::default()
-    })
-}
-
-/// The service that `message`, the request of `Check` or `Watch`, names.
-fn decode_service(message: &[u8]) -> Result<String, Status> {
-    let request = HealthCheckRequest::decode_from_slice(message).map_err(decode_error)?;
-    Ok(request.service)
+    }
 }
 
 /// Serves `Watch`: has `send` send the client the status of `service`, then

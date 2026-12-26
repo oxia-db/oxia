@@ -65,7 +65,7 @@ and `ShardError` give theirs, as Go's `IntoGrpcStatusError` does.
   service reads on as the client takes the results. So a change of role doesn't wait for
   a slow client, and the close of the database ends its read (§5).
 - **`oxia-shard` never sees a message of the coordinator.** The service of
-  `OxiaCoordination` decodes its calls and moves a shard between terms and roles with
+  `OxiaCoordination` gets its calls decoded and moves a shard between terms and roles with
   plain arguments and the crate's own types, such as `Leadership`, whose results, such
   as `FencedHead`, it encodes in the responses. The shard keeps the checks of Go's
   controllers, such as the fencing of the terms, in their order.
