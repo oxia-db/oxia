@@ -12,9 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Why a duration couldn't be parsed.
+//! Why a duration couldn't be parsed, or a directory resolved.
 
 use std::fmt::Write;
+use std::io;
+use std::path::PathBuf;
 
 /// Why a duration couldn't be parsed, with the messages of Go's
 /// `time.ParseDuration`.
@@ -34,6 +36,16 @@ pub enum ParseDurationError {
         /// The duration.
         input: String,
     },
+}
+
+/// Why a directory of a configuration can't be made absolute: the current directory can't be read.
+#[derive(Debug, thiserror::Error)]
+#[error("failed to resolve the directory {}: {source}", dir.display())]
+pub struct ResolveDirError {
+    /// The directory, as the configuration gives it.
+    pub dir: PathBuf,
+    /// Why the current directory can't be read.
+    pub source: io::Error,
 }
 
 /// Quotes `s` as Go's `time` package quotes it in its errors: with the bytes

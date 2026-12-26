@@ -13,16 +13,18 @@
 // limitations under the License.
 
 //! The options that the servers share, from `oxiad/common/option`, with the
-//! keys of their configuration files.
+//! keys of their configuration files, and the comparison of the directories that they name.
 
 mod defaults;
+mod dirs;
 mod duration;
 mod error;
 mod option;
 
 pub use self::defaults::{DEFAULT_INTERNAL_PORT, DEFAULT_NAMESPACE, DEFAULT_PUBLIC_PORT};
+pub use self::dirs::is_same_dir;
 pub use self::option::{
     DEFAULT_LOG_LEVEL, DEFAULT_METRICS_PORT, LogOptions, MetricOptions, ObservabilityOptions,
 };
 pub use duration::Duration;
-pub use error::ParseDurationError;
+pub use error::{ParseDurationError, ResolveDirError};

@@ -29,12 +29,12 @@ use oxia_auth::{
     AuthOptions, AuthenticationProvider, GrpcAuthenticationDelegator, new_authentication_provider,
 };
 use oxia_metrics::grpc::GoMetrics;
+use oxia_net::resolve_bind_address;
 use oxia_rpc::grpc::{
     MAX_HEADER_LIST_SIZE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL, TCP_KEEPALIVE_RETRIES,
 };
 use oxia_rt::Runtime;
 
-use super::resolve;
 use crate::config::PortConfig;
 use crate::error::DataServerError;
 
@@ -68,10 +68,13 @@ pub(crate) struct Port {
 impl Port {
     /// The port `name` of `config`, which no other server has.
     pub(crate) async fn new(name: &str, config: &PortConfig) -> Result<Self, DataServerError> {
+        let tls = config.tls.try_into_server_tls_conf()?;
+        let bind_address = &config.bind_address;
+        let address = resolve_bind_address(bind_address).await;
         Ok(Port {
-            tls: config.tls.try_into_server_tls_conf()?,
+            address: address.map_err(DataServerError::bind(name, bind_address))?,
+            tls,
             authentication: config.auth.clone(),
-            address: resolve(name, &config.bind_address).await?,
         })
     }
 

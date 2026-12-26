@@ -12,18 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::fs::Permissions;
 use std::io::ErrorKind;
-use std::os::unix::fs::{PermissionsExt, symlink};
-use std::process::{Command, Output};
-use std::{env, fs, iter};
+use std::{env, fs};
 
 use oxia_config::{LogOptions, MetricOptions};
 use oxia_db::tests::CapturedLogs;
 use oxia_yaml::CodecError;
 
 use super::*;
-use crate::config::dirs::current_dir;
 
 /// The case of Go's `TestServer_ConfigurationLoading`, in `cmd/server`: every
 /// key that the file sets, and the defaults of the others.
@@ -385,160 +381,6 @@ fn test_config_validate_rejects_a_negative_wal_cache_size() {
     assert_eq!(err.to_string(), "wal cacheSizeMB must be positive, got -1");
 }
 
-/// The cases of Go's `TestStorageOptionsRejectsSameWalAndDataDir`, and more.
-#[test]
-fn test_options_validate_rejects_same_wal_and_data_dir() {
-    let root = TempDir::new("same-dir");
-    let dir = root.0.join("data");
-    let link = root.0.join("link");
-    fs::create_dir(&dir).unwrap();
-    symlink(&dir, &link).unwrap();
-    fs::create_dir(dir.join("wal")).unwrap();
-    fs::create_dir(dir.join("db")).unwrap();
-    // Symlinks to directories that don't exist yet
-    symlink("new-db", dir.join("new-wal")).unwrap();
-    symlink("other", dir.join("other-wal")).unwrap();
-    let spelled = PathBuf::from(format!("{}/./", dir.display()));
-    let under_root = PathBuf::from(format!("/..{}", dir.display()));
-    let cases = [
-        ("same path", dir.clone(), dir.clone(), true),
-        ("same path spelled differently", spelled, dir.clone(), true),
-        (
-            "relative and absolute path",
-            relative(&dir),
-            dir.clone(),
-            true,
-        ),
-        ("symlink to the data dir", link.clone(), dir.clone(), true),
-        (
-            "symlink to the data dir before it is created",
-            dir.join("new-wal"),
-            dir.join("new-db"),
-            true,
-        ),
-        (
-            "symlink to another dir before it is created",
-            dir.join("other-wal"),
-            dir.join("new-db"),
-            false,
-        ),
-        ("different dirs", dir.join("wal"), dir.join("db"), false),
-        (
-            "wal dir inside the data dir",
-            dir.join("wal"),
-            dir.clone(),
-            false,
-        ),
-        // Not Go's
-        ("a parent dir", dir.join("wal/.."), dir.clone(), true),
-        (
-            "relative dirs before they are created",
-            PathBuf::from("oxia-config-missing/../oxia-config-new"),
-            PathBuf::from("oxia-config-new"),
-            true,
-        ),
-        ("the parent of the root", under_root, dir.clone(), true),
-        (
-            "symlink in a parent dir",
-            link.join("db"),
-            dir.join("db"),
-            true,
-        ),
-    ];
-    for (name, wal_dir, data_dir, same) in cases {
-        let result = storage(&wal_dir, &data_dir).validate();
-        if same {
-            let Err(DataServerError::SameDir {
-                wal_dir: wal,
-                data_dir: data,
-            }) = &result
-            else {
-                panic!("{name}: {result:?}");
-            };
-            assert_eq!((wal, data), (&wal_dir, &data_dir), "{name}");
-            let message = result.unwrap_err().to_string();
-            assert!(
-                message.contains("are the same directory"),
-                "{name}: {message}"
-            );
-        } else {
-            assert!(result.is_ok(), "{name}: {result:?}");
-        }
-    }
-}
-
-/// The cases of Go's `TestStorageOptionsValidateUnresolvableDir`. It runs in
-/// a process of its own, as it changes the current directory.
-#[test]
-fn test_options_validate_unresolvable_dir() {
-    if env::var_os(CHILD).is_some() {
-        // In the directory, which then can't be searched
-        fs::set_permissions(".", Permissions::from_mode(0o000)).unwrap();
-        let other = env::temp_dir();
-        let cases = [
-            ("relative wal dir", Path::new("wal"), other.as_path()),
-            ("relative data dir", other.as_path(), Path::new("db")),
-        ];
-        for (name, wal_dir, data_dir) in cases {
-            let error = storage(wal_dir, data_dir).validate().unwrap_err();
-            let DataServerError::ResolveDir { source, .. } = &error else {
-                panic!("{name}: {error:?}");
-            };
-            assert_eq!(source.kind(), ErrorKind::PermissionDenied, "{name}");
-        }
-        // Absolute directories don't need the current one
-        assert!(
-            storage(&other.join("wal"), &other.join("db"))
-                .validate()
-                .is_ok()
-        );
-        return;
-    }
-    let dir = TempDir::new("unresolvable");
-    let cwd = dir.0.join("unsearchable");
-    fs::create_dir(&cwd).unwrap();
-
-    // As Go's `t.Chdir`, which sets `$PWD`
-    let output = child("test_options_validate_unresolvable_dir", "1", &cwd, &cwd);
-
-    fs::set_permissions(&cwd, Permissions::from_mode(0o755)).unwrap();
-    assert_passed(&output);
-}
-
-/// A relative directory is relative to `$PWD` when it names the current
-/// directory, through a symlink too, as in Go, else to the current directory
-/// itself. It runs in a process of its own, as it changes the current
-/// directory.
-#[test]
-fn test_config_validate_resolves_relative_dirs_from_pwd() {
-    if let Some(case) = env::var_os(CHILD) {
-        let cwd = if case == "pwd" {
-            PathBuf::from(env::var_os("PWD").unwrap())
-        } else {
-            env::current_dir().unwrap()
-        };
-        // Neither exists, for the paths alone to tell
-        let result = storage(Path::new("wal"), &cwd.join("wal")).validate();
-        assert!(
-            matches!(result, Err(DataServerError::SameDir { .. })),
-            "{result:?}"
-        );
-        return;
-    }
-    let dir = TempDir::new("pwd");
-    let real = dir.0.join("real");
-    let link = dir.0.join("link");
-    fs::create_dir(&real).unwrap();
-    symlink(&real, &link).unwrap();
-    let name = "test_config_validate_resolves_relative_dirs_from_pwd";
-
-    // Through the symlink
-    assert_passed(&child(name, "pwd", &link, &link));
-    // Another directory, and a relative one
-    assert_passed(&child(name, "cwd", &link, Path::new("/")));
-    assert_passed(&child(name, "cwd", &link, Path::new(".")));
-}
-
 #[test]
 fn test_ports_config_cores() {
     assert_eq!(PortsConfig::default().cores(), default_cores());
@@ -579,53 +421,11 @@ fn test_feature_flags_options_is_authority_validation_enabled() {
     assert!(config(Some(true)).is_authority_validation_enabled());
 }
 
-/// The variable that tells a test that it runs in a process of its own, and
-/// which of its cases.
-const CHILD: &str = "OXIA_TEST_CHILD";
-
-/// Runs the case `case` of the test `name` in a process of its own, in `cwd`,
-/// with `$PWD` set to `pwd`.
-fn child(name: &str, case: &str, cwd: &Path, pwd: &Path) -> Output {
-    let (_, module) = module_path!().split_once("::").unwrap();
-    oxia_db::tests::output(
-        Command::new(env::current_exe().unwrap())
-            .args([format!("{module}::{name}").as_str(), "--exact"])
-            .env(CHILD, case)
-            .env("PWD", pwd)
-            .current_dir(cwd),
-    )
-}
-
-/// Checks that the process of a test ran it, and that it passed.
-fn assert_passed(output: &Output) {
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
-}
-
 /// The configuration with its defaults.
 fn defaults() -> Config {
     let mut config = Config::default();
     config.fill_defaults();
     config
-}
-
-/// The configuration with the WAL in `wal_dir` and the database in `data_dir`.
-fn storage(wal_dir: &Path, data_dir: &Path) -> Config {
-    let mut config = Config::default();
-    config.storage.wal.dir = wal_dir.to_owned();
-    config.storage.database.dir = data_dir.to_owned();
-    config
-}
-
-/// `path`, relative to the current directory, as the configuration resolves it.
-fn relative(path: &Path) -> PathBuf {
-    let cwd = current_dir().unwrap();
-    // Up to the root, then down to the path
-    let mut relative: PathBuf = iter::repeat_n("..", cwd.components().count() - 1).collect();
-    relative.push(path.strip_prefix("/").unwrap());
-    relative
 }
 
 /// A directory of the test, removed once dropped.

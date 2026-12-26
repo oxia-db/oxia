@@ -18,15 +18,19 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::{env, fs, io};
 
-use crate::error::DataServerError;
+use crate::ResolveDirError;
+
+#[cfg(test)]
+#[path = "test/dirs.rs"]
+mod tests;
 
 /// Whether `a` and `b` name the same directory, which may not exist yet, as Go's
 /// `StorageOptions.Validate` compares them.
 ///
 /// # Errors
 ///
-/// [`DataServerError::ResolveDir`]: one is relative, and the current directory can't be read.
-pub(super) fn is_same_dir(a: &Path, b: &Path) -> Result<bool, DataServerError> {
+/// One is relative, and the current directory can't be read.
+pub fn is_same_dir(a: &Path, b: &Path) -> Result<bool, ResolveDirError> {
     let (a, b) = (resolve_dir(a)?, resolve_dir(b)?);
     // Different paths can still name the same directory, such as through
     // a symlink in a parent directory, or on a file system that ignores
@@ -36,12 +40,12 @@ pub(super) fn is_same_dir(a: &Path, b: &Path) -> Result<bool, DataServerError> {
 
 /// The absolute path of `dir`, or, when `dir` is a symlink, of its target, as
 /// Go's `resolveDir`. The target might not exist yet, and still be the other
-/// directory once the data server makes it.
-fn resolve_dir(dir: &Path) -> Result<PathBuf, DataServerError> {
+/// directory once the server makes it.
+fn resolve_dir(dir: &Path) -> Result<PathBuf, ResolveDirError> {
     let absolute = if dir.is_absolute() {
         clean(dir)
     } else {
-        let cwd = current_dir().map_err(|source| DataServerError::ResolveDir {
+        let cwd = current_dir().map_err(|source| ResolveDirError {
             dir: dir.to_owned(),
             source,
         })?;
@@ -59,7 +63,7 @@ fn resolve_dir(dir: &Path) -> Result<PathBuf, DataServerError> {
 /// The current directory, as Go's `os.Getwd`: `$PWD` when it names the current
 /// directory, with the symlinks that the shell went through to it, else the
 /// directory itself.
-pub(super) fn current_dir() -> io::Result<PathBuf> {
+fn current_dir() -> io::Result<PathBuf> {
     if let Some(pwd) = env::var_os("PWD").map(PathBuf::from)
         && pwd.is_absolute()
     {

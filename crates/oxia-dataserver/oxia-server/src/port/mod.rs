@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The ports of the server: the address that each listens on, and its gRPC server,
-//! grpc-compio's, with the settings of Oxia's ports.
+//! The ports of the server, and the gRPC server of each, grpc-compio's, with the settings of
+//! Oxia's ports.
 //!
 //! The Go server leaves gRPC to grpc-go 1.85, and grpc-compio does what
 //! grpc-go does where a client can tell: it checks the head of a request in
@@ -22,9 +22,7 @@
 //! ends the call at once with its status, whatever the service returns after,
 //! and a deadline that passes resets the call with `CANCEL`.
 
-mod address;
 mod port;
 
-pub(crate) use self::address::resolve;
 pub use self::port::build_server;
 pub(crate) use self::port::{Port, without_port};

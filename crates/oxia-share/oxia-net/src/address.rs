@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The address that a port listens on.
+//! The address that a server listens on.
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -21,10 +21,8 @@ use compio::net::ToSocketAddrsAsync;
 use grpc_compio::server::{Listener, ListenerOptions};
 use socket2::{Domain, Protocol, Socket, Type};
 
-use crate::error::DataServerError;
-
 #[cfg(test)]
-#[path = "../test/port/address.rs"]
+#[path = "test/address.rs"]
 mod tests;
 
 /// The address that `bind_address` names, `host:port`, as Go's `net.Listen`
@@ -37,21 +35,14 @@ mod tests;
 ///
 /// If it isn't an address, or if the port is taken: the sockets of the slots
 /// share the port, and would let another server share it too.
-pub(crate) async fn resolve(name: &str, bind_address: &str) -> Result<SocketAddr, DataServerError> {
-    let resolved = async {
-        let address = lookup(bind_address).await?;
-        if address.port() != 0 {
-            // Its options are Go's: another server that has just closed on
-            // the port doesn't keep it
-            Listener::bind(address, ListenerOptions::new()).await?;
-        }
-        Ok(address)
-    };
-    resolved.await.map_err(|source| DataServerError::Bind {
-        name: name.to_owned(),
-        bind_address: bind_address.to_owned(),
-        source,
-    })
+pub async fn resolve_bind_address(bind_address: &str) -> io::Result<SocketAddr> {
+    let address = lookup(bind_address).await?;
+    if address.port() != 0 {
+        // Its options are Go's: another server that has just closed on
+        // the port doesn't keep it
+        Listener::bind(address, ListenerOptions::new()).await?;
+    }
+    Ok(address)
 }
 
 async fn lookup(bind_address: &str) -> io::Result<SocketAddr> {

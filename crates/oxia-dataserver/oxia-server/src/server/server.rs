@@ -26,6 +26,7 @@ use oxia_async::CancellationToken;
 use oxia_config::MetricOptions;
 use oxia_ctl::manifest::Manifest;
 use oxia_metrics::PrometheusMetrics;
+use oxia_net::resolve_bind_address;
 use oxia_rt::{JoinHandle, Runtime};
 use oxia_shard::rpc::ReplicationRpc;
 use oxia_shard::{Director, ShardDirector};
@@ -37,7 +38,7 @@ use super::actor::{ServerActor, ServerSlots};
 use super::{ServerConfig, StandaloneShards};
 use crate::DataServer;
 use crate::error::DataServerError;
-use crate::port::{Port, resolve, without_port};
+use crate::port::{Port, without_port};
 use crate::route::{internal_router, public_router};
 use crate::slot::{CtlSlot, DataSlot, SlotConfig, ToCtl};
 
@@ -269,6 +270,8 @@ async fn start_metrics(
         return Ok(None);
     }
     let tls = options.tls.try_into_server_tls_conf()?;
-    let address = resolve("metrics", &options.bind_address).await?;
+    let bind_address = &options.bind_address;
+    let address = resolve_bind_address(bind_address).await;
+    let address = address.map_err(DataServerError::bind("metrics", bind_address))?;
     Ok(Some(PrometheusMetrics::start(address, tls).await?))
 }

@@ -20,7 +20,7 @@ use super::*;
 
 /// The address of a bind, as Go's `net.Listen` takes it.
 #[test]
-fn test_resolve() {
+fn test_resolve_bind_address() {
     let any = if maps_ipv4() { "[::]:0" } else { "0.0.0.0:0" };
     Runtime::block_on_compio(|_| async {
         for (bind_address, expected) in [
@@ -32,7 +32,7 @@ fn test_resolve() {
             ("[::]:0", any),
             ("", any),
         ] {
-            let address = resolve("public gRPC", bind_address).await.unwrap();
+            let address = resolve_bind_address(bind_address).await.unwrap();
             assert_eq!(address.to_string(), expected, "{bind_address:?}");
         }
         for (bind_address, why) in [
@@ -40,7 +40,7 @@ fn test_resolve() {
             ("::1:0", "too many colons in address"),
             ("127.0.0.1:x", "invalid port"),
         ] {
-            let error = resolve("public gRPC", bind_address).await.unwrap_err();
+            let error = resolve_bind_address(bind_address).await.unwrap_err();
             assert!(error.to_string().ends_with(why), "{error}");
         }
     })
@@ -50,13 +50,12 @@ fn test_resolve() {
 /// A port that is taken fails, as in Go: the sockets of the slots would share
 /// it.
 #[test]
-fn test_resolve_returns_listen_error() {
+fn test_resolve_bind_address_returns_listen_error() {
     Runtime::block_on_compio(|_| async {
         let taken = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = taken.local_addr().unwrap().to_string();
-        let error = resolve("public gRPC", &address).await.unwrap_err();
-        let expected = format!("failed to start the public gRPC server on {address}: ");
-        assert!(error.to_string().starts_with(&expected), "{error}");
+        let error = resolve_bind_address(&address).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse, "{error}");
 
         // It leaves the port free. Another socket of the machine may take one in
         // between, but not ten in a row
@@ -64,8 +63,8 @@ fn test_resolve_returns_listen_error() {
         for _ in 0..10 {
             let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
             let address = free.unwrap().to_string();
-            left_free |= resolve("public gRPC", &address).await.is_ok()
-                && resolve("public gRPC", &address).await.is_ok();
+            left_free |= resolve_bind_address(&address).await.is_ok()
+                && resolve_bind_address(&address).await.is_ok();
         }
         assert!(left_free);
     })

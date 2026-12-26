@@ -19,6 +19,7 @@ use std::path::PathBuf;
 
 use buffa::DecodeError;
 use grpc_compio::transport;
+use oxia_config::ResolveDirError;
 use oxia_ctl::error::CtlError;
 use oxia_error::{Code, Status};
 use oxia_tls::TlsError;
@@ -32,14 +33,8 @@ pub enum DataServerError {
     ReadConfig(#[from] CodecError),
     /// A directory of the configuration can't be made absolute: the current directory can't be
     /// read.
-    #[error("failed to resolve the directory {}: {source}", dir.display())]
-    ResolveDir {
-        /// The directory, as the configuration gives it.
-        dir: PathBuf,
-        /// Why the current directory can't be read.
-        #[source]
-        source: io::Error,
-    },
+    #[error(transparent)]
+    ResolveDir(#[from] ResolveDirError),
     /// The WAL and the database have the same directory.
     #[error(
         "wal dir {wal_dir:?} and data dir {data_dir:?} are the same directory, which the WAL and the \
@@ -102,6 +97,17 @@ pub enum DataServerError {
     /// Slots stopped without a failure, though nothing told them to.
     #[error("the data server has stopped")]
     Stopped,
+}
+
+impl DataServerError {
+    /// Makes the error of the port `name`, which can't be bound to `bind_address`, from why.
+    pub(crate) fn bind(name: &str, bind_address: &str) -> impl FnOnce(io::Error) -> Self {
+        move |source| DataServerError::Bind {
+            name: name.to_owned(),
+            bind_address: bind_address.to_owned(),
+            source,
+        }
+    }
 }
 
 /// The status of a request message that doesn't decode, as grpc-go answers it.

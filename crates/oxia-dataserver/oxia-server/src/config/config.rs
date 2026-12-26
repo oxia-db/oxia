@@ -18,12 +18,13 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use oxia_auth::AuthOptions;
-use oxia_config::{DEFAULT_INTERNAL_PORT, DEFAULT_PUBLIC_PORT, Duration, ObservabilityOptions};
+use oxia_config::{
+    DEFAULT_INTERNAL_PORT, DEFAULT_PUBLIC_PORT, Duration, ObservabilityOptions, is_same_dir,
+};
 use oxia_tls::TlsOptions;
 use oxia_yaml::{self as codec, null_as_default};
 use serde::Deserialize;
 
-use super::dirs::is_same_dir;
 use crate::error::DataServerError;
 
 #[cfg(test)]

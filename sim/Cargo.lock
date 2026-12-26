@@ -2537,6 +2537,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-net"
+version = "0.0.0-dev"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "grpc-compio",
+ "oxia-rt",
+ "socket2",
+]
+
+[[package]]
 name = "oxia-proto"
 version = "0.0.0-dev"
 dependencies = [
@@ -2590,8 +2601,6 @@ version = "0.0.0-dev"
 dependencies = [
  "buffa",
  "bytes",
- "compio",
- "compio-dst",
  "compio-dst-tls",
  "compio-tls",
  "fanwal",
@@ -2610,6 +2619,7 @@ dependencies = [
  "oxia-key",
  "oxia-logging",
  "oxia-metrics",
+ "oxia-net",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",

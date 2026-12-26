@@ -39,6 +39,7 @@ oxia-error.workspace = true
 oxia-key.workspace = true
 oxia-logging.workspace = true
 oxia-metrics.workspace = true
+oxia-net.workspace = true
 oxia-proto.workspace = true
 oxia-rpc.workspace = true
 oxia-rt.workspace = true
@@ -47,7 +48,6 @@ fanwal.workspace = true
 oxia-yaml.workspace = true
 roble.workspace = true
 serde.workspace = true
-socket2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "sync"] }
 tracing.workspace = true
@@ -56,6 +56,7 @@ tracing.workspace = true
 futures-util.workspace = true
 oxia-shard = { workspace = true, features = ["test-util"] }
 serde_json.workspace = true
+socket2.workspace = true
 oxia-db = { workspace = true, features = ["test-util"] }
 jsonwebtoken.workspace = true
 # The counter of the bytes that the tests of the data path allocate (D39)
@@ -70,12 +71,10 @@ tracing-subscriber.workspace = true
 [lints]
 workspace = true
 
-# compio, or under `--cfg compio_sim` the same releases with compio-sim's hooks
-# (compio-dst, whose library is still `compio`).
+# compio-tls, or under `--cfg compio_sim` the same release with compio-sim's hooks
+# (compio-dst-tls, whose library is still `compio_tls`).
 [target.'cfg(not(compio_sim))'.dependencies]
-compio = { workspace = true, features = ["net"] }
 compio-tls.workspace = true
 
 [target.'cfg(compio_sim)'.dependencies]
-compio-dst = { workspace = true, features = ["net"] }
 compio-dst-tls.workspace = true
