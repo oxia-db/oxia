@@ -17,7 +17,7 @@
 //! that name, so a name must stay inside the data directory, and not take the
 //! name of what the data server keeps beside the namespaces.
 
-use crate::error::{InvalidNamespace, Reason};
+use crate::error::KeyError;
 
 /// The file a data server keeps its manifest in.
 pub const KEYWORD_NAMESPACE_MANIFEST: &str = "MANIFEST";
@@ -28,23 +28,27 @@ pub const KEYWORD_NAMESPACE_SNAPSHOTS: &str = "snapshots";
 /// Checks that `namespace` can name a directory of the data directory: not
 /// empty, of letters, digits, `_`, `.` and `-`, starting with a letter or a
 /// digit, without `..`, and not one of the reserved names, in any letter case.
-pub fn validate_namespace(namespace: &str) -> Result<(), InvalidNamespace> {
+///
+/// # Errors
+///
+/// [`KeyError::InvalidNamespace`]: it can't.
+pub fn validate_namespace(namespace: &str) -> Result<(), KeyError> {
     let reason = if namespace.is_empty() {
-        Reason::Empty
+        "must not be empty"
     } else if namespace.contains("..") {
-        Reason::PathTraversal
+        "contains invalid path traversal sequence"
     } else if namespace.contains(['/', '\\']) {
-        Reason::PathSeparator
+        "contains invalid path separator"
     } else if !has_valid_characters(namespace) {
-        Reason::InvalidCharacters
+        "contains invalid characters"
     } else if namespace.eq_ignore_ascii_case(KEYWORD_NAMESPACE_MANIFEST) {
-        Reason::ReservedManifest
+        "is reserved: it collides with the data server manifest file"
     } else if namespace.eq_ignore_ascii_case(KEYWORD_NAMESPACE_SNAPSHOTS) {
-        Reason::ReservedSnapshots
+        "is reserved: it collides with the data server snapshots directory"
     } else {
         return Ok(());
     };
-    Err(InvalidNamespace {
+    Err(KeyError::InvalidNamespace {
         namespace: namespace.to_owned(),
         reason,
     })
@@ -64,5 +68,5 @@ pub fn is_sequence_value(part: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-#[path = "test/validation.rs"]
+#[path = "../test/encoding/validation.rs"]
 mod tests;

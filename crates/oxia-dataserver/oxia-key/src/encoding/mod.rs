@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The errors of the keys.
+//! What the bytes of a key are: in the store of a shard ([`compare`]), inside
+//! another key ([`url`]), and in the hash that places it in a shard ([`hash`]);
+//! and what a name, or a value of a sequence, can be ([`validation`]).
 
-mod compare;
-mod validation;
+pub mod compare;
+pub mod hash;
+pub mod url;
+pub mod validation;
 
-pub use self::compare::UnknownEncoder;
-pub use self::validation::InvalidNamespace;
-pub(crate) use self::validation::Reason;
+pub use self::compare::INTERNAL_KEY_PREFIX;

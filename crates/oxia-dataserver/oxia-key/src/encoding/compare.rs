@@ -28,9 +28,10 @@
 
 use std::ops::Range;
 
-use crate::error::UnknownEncoder;
+use crate::error::KeyError;
 
-use crate::INTERNAL_KEY_PREFIX;
+/// The prefix of the keys that Oxia keeps for itself.
+pub const INTERNAL_KEY_PREFIX: &[u8] = b"__oxia/";
 
 /// A `/` as the hierarchical encoder stores it, so that it sorts after every
 /// other byte.
@@ -77,11 +78,15 @@ pub enum Encoder {
 
 impl Encoder {
     /// The encoder that [`name`](Self::name) calls `name`.
-    pub fn from_name(name: &str) -> Result<Self, UnknownEncoder> {
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError::UnknownEncoder`]: no encoder has this name.
+    pub fn from_name(name: &str) -> Result<Self, KeyError> {
         match name {
             "hierarchical" => Ok(Self::Hierarchical),
             "natural" => Ok(Self::Natural),
-            _ => Err(UnknownEncoder(name.to_owned())),
+            _ => Err(KeyError::UnknownEncoder(name.to_owned())),
         }
     }
 
@@ -374,5 +379,5 @@ impl PrefixRanges {
 }
 
 #[cfg(test)]
-#[path = "test/compare.rs"]
+#[path = "../test/encoding/compare.rs"]
 mod tests;

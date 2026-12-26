@@ -18,7 +18,7 @@ use buffa::{DecodeError, EnumValue};
 use bytes::Bytes;
 use oxia_db::DbError;
 use oxia_error::{Code, ProtocolError, Status};
-use oxia_key::error::InvalidNamespace;
+use oxia_key::error::KeyError;
 use oxia_proto::replication::Feature;
 
 use crate::term::Role;
@@ -248,7 +248,7 @@ pub enum ShardError {
     Log(#[from] fanwal::Error),
     /// The namespace can't name the directory of a log.
     #[error("{0}")]
-    InvalidNamespace(#[from] InvalidNamespace),
+    InvalidNamespace(#[from] KeyError),
     /// An entry of the log, or its value, doesn't decode.
     #[error("the entry at offset {offset} of the log doesn't decode: {source}")]
     InvalidEntry {
