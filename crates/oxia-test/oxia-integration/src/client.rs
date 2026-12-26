@@ -15,18 +15,27 @@
 use std::time::Duration;
 
 use buffa::Message;
+use bytes::Bytes;
 use http::HeaderMap;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, GetResponse, PutRequest, PutResponse, ReadRequest, ReadResponse,
-    Status as KvStatus, WriteRequest, WriteResponse,
+    CloseSessionRequest, CreateSessionRequest, CreateSessionResponse, GetRequest, GetResponse,
+    ListRequest, ListResponse, PutRequest, PutResponse, RangeScanRequest, RangeScanResponse,
+    ReadRequest, ReadResponse, SessionHeartbeat, Status as KvStatus, WriteRequest, WriteResponse,
 };
-use oxia_rpc::client::ClientPool;
+use oxia_rpc::client::{ClientPool, ClientStream};
 
 use super::cluster::Cluster;
 use super::coordinator::SHARD;
 
+#[cfg(test)]
+#[path = "test/client.rs"]
+mod tests;
+
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The start of the keys of the sessions, which their id ends, in 16 hexadecimal digits.
+const SESSIONS: &str = "__oxia/session/";
 
 /// A client of the shard that a [`Coordinator`](super::Coordinator) drives,
 /// outside the machines of the cluster, which calls the public port of the server it is
@@ -64,13 +73,24 @@ impl<'c> Client<'c> {
     /// The status that the call failed with: the put may or may not be
     /// applied.
     pub async fn write(&self, i: usize, key: &str, value: &[u8]) -> Result<PutResponse, Status> {
+        let put = PutRequest {
+            key: key.into(),
+            value: value.to_vec(),
+            ..PutRequest::default()
+        };
+        self.write_record(i, put).await
+    }
+
+    /// Makes `put` on server `i`, as [`write`](Self::write) does, e.g. of the
+    /// record of a session.
+    ///
+    /// # Errors
+    ///
+    /// As [`write`](Self::write).
+    pub async fn write_record(&self, i: usize, put: PutRequest) -> Result<PutResponse, Status> {
         let request = WriteRequest {
             shard: Some(SHARD),
-            puts: vec![PutRequest {
-                key: key.into(),
-                value: value.to_vec(),
-                ..PutRequest::default()
-            }],
+            puts: vec![put],
             ..WriteRequest::default()
         };
         let response = self.call(i, "Write", &request).await?;
@@ -116,20 +136,137 @@ impl<'c> Client<'c> {
         Ok(response.gets.into_iter().next())
     }
 
-    async fn call(
+    /// The records of the shard that server `i` reads, in the order of their
+    /// keys.
+    ///
+    /// # Errors
+    ///
+    /// The status that the call ended with.
+    pub async fn scan(&self, i: usize) -> Result<Vec<GetResponse>, Status> {
+        let stream = self.open_scan(&self.pool, i, Some(REQUEST_TIMEOUT));
+        read_scan(&stream.await?).await
+    }
+
+    /// Opens a scan of the shard on server `i`, which the client doesn't read:
+    /// the server sends no more than the windows of HTTP/2 take, 64 KiB, and
+    /// stays in the middle of a scan of 10 MiB. It has a connection of its own, as
+    /// a stream that waits holds back the others of its connection, and no
+    /// deadline.
+    ///
+    /// # Errors
+    ///
+    /// The status that opening the call failed with.
+    pub async fn stall_scan(&self, i: usize) -> Result<StalledScan, Status> {
+        let pool = ClientPool::new(None, None);
+        let stream = self.open_scan(&pool, i, None).await?;
+        Ok(StalledScan {
+            stream,
+            _pool: pool,
+        })
+    }
+
+    /// Creates a session on server `i`, which ends once `timeout` passes
+    /// without a keep-alive, and returns its id.
+    ///
+    /// # Errors
+    ///
+    /// The status that the call failed with: the session may exist.
+    pub async fn create_session(&self, i: usize, timeout: Duration) -> Result<i64, Status> {
+        let request = CreateSessionRequest {
+            shard: SHARD,
+            session_timeout_ms: u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX),
+            client_identity: b"client".to_vec(),
+            ..CreateSessionRequest::default()
+        };
+        let response = self.call(i, "CreateSession", &request).await?;
+        Ok(decode::<CreateSessionResponse>(&response)?.session_id)
+    }
+
+    /// Keeps the session `session_id` alive, on server `i`.
+    ///
+    /// # Errors
+    ///
+    /// The status that the call failed with.
+    pub async fn keep_alive(&self, i: usize, session_id: i64) -> Result<(), Status> {
+        let request = SessionHeartbeat {
+            shard: SHARD,
+            session_id,
+            ..SessionHeartbeat::default()
+        };
+        self.call(i, "KeepAlive", &request).await.map(drop)
+    }
+
+    /// Closes the session `session_id`, on server `i`, which deletes its records.
+    ///
+    /// # Errors
+    ///
+    /// The status that the call failed with: the session may be closed.
+    pub async fn close_session(&self, i: usize, session_id: i64) -> Result<(), Status> {
+        let request = CloseSessionRequest {
+            shard: SHARD,
+            session_id,
+            ..CloseSessionRequest::default()
+        };
+        self.call(i, "CloseSession", &request).await.map(drop)
+    }
+
+    /// The ids of the sessions that the database of server `i` holds, in their order:
+    /// also those whose client is gone, until they expire.
+    ///
+    /// # Errors
+    ///
+    /// The status that the call ended with.
+    pub async fn sessions(&self, i: usize) -> Result<Vec<i64>, Status> {
+        let request = ListRequest {
+            shard: Some(SHARD),
+            start_inclusive: SESSIONS.into(),
+            end_exclusive: format!("{SESSIONS}~").into(),
+            include_internal_keys: true,
+            ..ListRequest::default()
+        };
+        let stream = self.open(&self.pool, i, "List", &request, Some(REQUEST_TIMEOUT));
+        let stream = stream.await?;
+        let mut sessions = Vec::new();
+        while let Some(message) = stream.message().await? {
+            let keys = decode::<ListResponse>(&message)?.keys;
+            // Not the keys of their records, which can be in the range too
+            sessions.extend(keys.iter().filter_map(|key| session_id(key)));
+        }
+        Ok(sessions)
+    }
+
+    async fn call(&self, i: usize, method: &str, request: &impl Message) -> Result<Bytes, Status> {
+        let stream = self.open(&self.pool, i, method, request, Some(REQUEST_TIMEOUT));
+        let response = stream.await?.message().await?;
+        response.ok_or_else(|| Status::new(Code::Internal, "no response"))
+    }
+
+    async fn open_scan(
         &self,
+        pool: &ClientPool,
+        i: usize,
+        timeout: Option<Duration>,
+    ) -> Result<ClientStream, Status> {
+        let request = RangeScanRequest {
+            shard: Some(SHARD),
+            ..RangeScanRequest::default()
+        };
+        self.open(pool, i, "RangeScan", &request, timeout).await
+    }
+
+    async fn open(
+        &self,
+        pool: &ClientPool,
         i: usize,
         method: &str,
         request: &impl Message,
-    ) -> Result<bytes::Bytes, Status> {
-        let client = self.pool.connect(&self.cluster.public_address(i))?;
+        timeout: Option<Duration>,
+    ) -> Result<ClientStream, Status> {
+        let client = pool.connect(&self.cluster.public_address(i))?;
         let method = format!("/io.oxia.proto.v1.OxiaClient/{method}");
-        let timeout = Some(REQUEST_TIMEOUT);
-        let stream = client.open(&method, HeaderMap::new(), timeout);
-        let stream = stream.await?;
+        let stream = client.open(&method, HeaderMap::new(), timeout).await?;
         stream.send_last_message(request.encode_to_bytes()).await?;
-        let response = stream.message().await?;
-        response.ok_or_else(|| Status::new(Code::Internal, "no response"))
+        Ok(stream)
     }
 }
 
@@ -137,6 +274,40 @@ impl std::fmt::Debug for Client<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Client").finish_non_exhaustive()
     }
+}
+
+/// A scan that its client doesn't read, from [`Client::stall_scan`]. Dropped, it
+/// cancels the call.
+#[derive(Debug)]
+pub struct StalledScan {
+    stream: ClientStream,
+    /// Its connection, which closes with it.
+    _pool: ClientPool,
+}
+
+impl StalledScan {
+    /// Reads the scan to its end, and returns its records.
+    ///
+    /// # Errors
+    ///
+    /// The status that the call ended with.
+    pub async fn read_on(self) -> Result<Vec<GetResponse>, Status> {
+        read_scan(&self.stream).await
+    }
+}
+
+/// The id of the session whose key is `key`, if it is one.
+fn session_id(key: &[u8]) -> Option<i64> {
+    let id = key.strip_prefix(SESSIONS.as_bytes())?;
+    i64::from_str_radix(std::str::from_utf8(id).ok()?, 16).ok()
+}
+
+async fn read_scan(stream: &ClientStream) -> Result<Vec<GetResponse>, Status> {
+    let mut records = Vec::new();
+    while let Some(message) = stream.message().await? {
+        records.extend(decode::<RangeScanResponse>(&message)?.records);
+    }
+    Ok(records)
 }
 
 fn decode<M: Message + Default>(bytes: &[u8]) -> Result<M, Status> {

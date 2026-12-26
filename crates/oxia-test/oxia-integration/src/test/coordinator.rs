@@ -222,6 +222,25 @@ fn test_coordinator_elect_pushes_the_assignments_until_each_server_takes_them() 
     );
 }
 
+#[test]
+fn test_coordinator_successor_goes_on_from_the_same_term_and_leader() {
+    crate::test(
+        "test_coordinator_successor_goes_on_from_the_same_term_and_leader",
+        |_| async {
+            let cluster = Cluster::new(1, NonZeroUsize::MIN);
+            cluster.start(0).await.unwrap();
+            let coordinator = Coordinator::new(&cluster);
+            coordinator.elect().await.unwrap();
+            let successor = coordinator.successor();
+            assert_eq!((successor.term(), successor.leader()), (1, Some(0)));
+            assert!(successor.leader_serves().await);
+            successor.elect().await.unwrap();
+            assert_eq!((successor.term(), coordinator.term()), (2, 1));
+            assert!(!coordinator.leader_serves().await);
+        },
+    );
+}
+
 /// Runs `a` and `b` together, and returns both of their outputs.
 async fn both<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
     let (mut a, mut b) = (pin!(a), pin!(b));
