@@ -99,6 +99,35 @@ fn test_leader_controller_stop_drops_its_handles_on_the_database() {
     });
 }
 
+/// A leader whose quorum has ended, as its shard closes, does nothing more for the coordinator.
+#[test]
+fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
+    simulate(async |env| {
+        let (state, ctx) = (env.open_files().await.into(), CancellationToken::new());
+        let (state, fenced) = ShardState::new_term(state, 1, None).await;
+        fenced.unwrap();
+        let leadership = become_leader_request(1, 2, &[]);
+        let (state, led) = state.unwrap().become_leader(&leadership, &ctx).await;
+        led.unwrap();
+        let state = state.unwrap();
+        let leader = state.leader().unwrap();
+        leader.quorum().ctx().cancel();
+        let follower = NewFollower {
+            term: 1,
+            head: follower_head("f1", (INVALID_TERM, INVALID_OFFSET), None),
+            ..NewFollower::default()
+        };
+        for refused in [
+            leader.add_follower(&follower, &ctx).await,
+            leader.freeze(true).await.map(drop),
+        ] {
+            let err = refused.unwrap_err();
+            assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        }
+        state.stop().await.close().await.unwrap();
+    });
+}
+
 /// A member that starts to lead as its shard closes hears that it is closed, whenever that is, though
 /// its quorum ends first, and drops the entry that it waits for.
 #[test]

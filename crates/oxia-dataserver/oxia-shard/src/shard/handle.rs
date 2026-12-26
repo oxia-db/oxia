@@ -233,6 +233,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
         .await
     }
 
+    async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError> {
+        self.change("FreezeShard", term, |answer| Change::Freeze {
+            term,
+            frozen,
+            answer,
+        })
+        .await
+    }
+
     /// As Go's follower, it doesn't wait for a change. A coordinator that takes over gives a member
     /// 3 s to say that it is in its place, and elects a leader otherwise, for which the shard would
     /// leave the install of a snapshot halfway.
@@ -304,6 +313,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
             answer,
         })
         .await
+    }
+
+    async fn while_leading<T>(
+        &self,
+        stream: impl Future<Output = T>,
+    ) -> Result<Option<T>, ShardError> {
+        let streams = self.ask_leader(|leader| leader.quorum.env().streams())?;
+        Ok(streams.run_until_cancelled(stream).await)
     }
 
     async fn open(&self, namespace: &str, key_sorting: Option<Encoder>) -> Result<i64, ShardError> {

@@ -42,8 +42,8 @@ use crate::rpc::ReplicateStreamProvider;
 use crate::shard::{Committed, ShardEnv};
 
 /// How many proposals the loop takes at once. The disk and the acks, and the other shards of the
-/// slot, wait for no more than these, but as the leader settles its writes: the loop then takes all
-/// that wait.
+/// slot, wait for no more than these, but as the leader freezes its writes, or settles them: the
+/// loop then takes all that wait.
 const MAX_PROPOSALS_AT_ONCE: usize = 64;
 
 /// A proposal on its way to the log.
@@ -75,6 +75,9 @@ pub(super) enum Call<F: Fs, R> {
         member: Member,
         answer: Resolver<Option<Downstream>>,
     },
+    /// Refuses the proposals, or takes them again. The answer is the offset of the last entry, once
+    /// all those proposed before are durable, if it refuses them.
+    Freeze { frozen: bool, answer: Resolver<i64> },
     /// Answers once every entry proposed before is durable, or dropped by the log.
     Settle(Resolver<i64>),
 }
@@ -104,6 +107,8 @@ pub(super) struct Actor<F: Fs, R> {
     give_back: Resolver<Log>,
     calls: mpsc::UnboundedReceiver<Call<F, R>>,
     proposals: mpsc::Receiver<Proposed>,
+    /// Whether it refuses the proposals, for a split.
+    is_frozen: bool,
     in_flight: VecDeque<InFlight>,
     /// The entry that the log failed to append last, until it appends another.
     failed_offset: Option<i64>,
@@ -151,6 +156,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Actor<F, R> {
             give_back: channels.give_back,
             calls: channels.calls,
             proposals: channels.proposals,
+            is_frozen: false,
             in_flight: VecDeque::new(),
             failed_offset: None,
             to_apply: channels.to_apply,
@@ -212,6 +218,15 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Actor<F, R> {
                 answer,
             } => answer.resolve(self.attach(member, *joining)),
             Call::Detach { member, answer } => answer.resolve(self.downstreams.remove(&member)),
+            Call::Freeze { frozen, answer } => {
+                self.take_proposals();
+                self.is_frozen = frozen;
+                if frozen {
+                    self.in_flight.push_back(InFlight::Mark(answer));
+                } else {
+                    answer.resolve(self.votes.durable_offset());
+                }
+            }
             Call::Settle(answer) => {
                 self.take_proposals();
                 self.in_flight.push_back(InFlight::Mark(answer));
@@ -257,8 +272,13 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Actor<F, R> {
         yield_now().await;
     }
 
-    /// Appends the entry of `proposed` at the next offset of the log.
+    /// Appends the entry of `proposed` at the next offset of the log, unless the quorum is frozen.
     fn append(&mut self, proposed: Proposed) {
+        if self.is_frozen {
+            // Dropped: the clients route their writes again, to the split children once the split
+            // completes
+            return;
+        }
         let Proposed {
             value,
             proposed_at,

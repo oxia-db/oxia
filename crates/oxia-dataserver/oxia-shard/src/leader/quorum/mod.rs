@@ -20,7 +20,8 @@
 //!   (`votes`);
 //! - it has a [`Downstream`](downstream::Downstream) send the entries to each other member: to the
 //!   followers, which vote, and to the observers, which don't (`members`), from the last entry that
-//!   the two logs have in common on (`agree`).
+//!   the two logs have in common on (`agree`);
+//! - it [freezes](Quorum::freeze) the writes, for a split.
 //!
 //! One task has all of it, the loop of its `actor`, and the `Quorum` is the handle on that. What waits
 //! for another member runs in the task of the caller: the loop only gets a member whose log agrees

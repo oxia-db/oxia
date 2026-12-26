@@ -14,38 +14,37 @@
 
 //! The tests of the notifications and the sequence updates.
 
-use crate::controller::term::TermConfig;
+use crate::{NewTermConfig, Shard, ShardReader};
 use oxia_error::Status as GrpcStatus;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetSequenceUpdatesRequestView, NotificationType, PutRequest,
 };
 use std::time::Duration;
 
-use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use oxia_db::tests::{put, puts};
 
-use super::fixtures::{Env, SHARD, simulate};
+use super::fixtures::{Env, NAMESPACE, SHARD, simulate};
 use super::requests::{become_leader, new_term, read_all, write};
-use crate::error::LeaderError;
-use oxia_db::DbError;
+use crate::error::ShardError;
+use oxia_db::{DatabaseReader, DbError, Factory, FactoryConfig, INVALID_OFFSET};
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::NotificationsRequestView;
-use oxia_wal::INVALID_OFFSET;
 use std::rc::Rc;
+use tokio::sync::mpsc;
 
 #[test]
 fn test_leader_controller_notifications() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
-        env.eventually(|| batches.borrow().len() == 1).await;
+        env.eventually(async || batches.borrow().len() == 1).await;
         let confirmation = batches.borrow()[0].clone();
         assert_eq!(confirmation.offset, INVALID_OFFSET);
         assert!(confirmation.notifications.is_empty());
 
         write(&lc, "a").await.unwrap();
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         let batch = batches.borrow()[1].clone();
         assert_eq!(batch.offset, 0);
         assert_eq!(batch.notifications.len(), 1);
@@ -54,7 +53,7 @@ fn test_leader_controller_notifications() {
         assert_eq!(notification.r#type, NotificationType::KEY_CREATED);
         assert_eq!(notification.version_id, Some(0));
 
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         assert!(!subscription.is_finished());
         drop(subscription);
         lc.close().await.unwrap();
@@ -70,13 +69,13 @@ fn test_leader_controller_notifies_two_puts_of_a_new_key_once() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
-        env.eventually(|| batches.borrow().len() == 1).await;
+        env.eventually(async || batches.borrow().len() == 1).await;
 
         let response = lc
-            .write(puts(vec![put("k", "0"), put("k", "1")]))
+            .write_and_wait(puts(vec![put("k", "0"), put("k", "1")]))
             .await
             .unwrap();
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         let batch = batches.borrow()[1].clone();
         assert_eq!(batch.offset, 0);
         assert_eq!(batch.notifications.len(), 1);
@@ -98,7 +97,7 @@ fn test_leader_controller_read_ends_while_a_subscription_goes_on() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
-        env.eventually(|| batches.borrow().len() == 1).await;
+        env.eventually(async || batches.borrow().len() == 1).await;
 
         let get = GetRequest {
             key: "a".into(),
@@ -106,7 +105,7 @@ fn test_leader_controller_read_ends_while_a_subscription_goes_on() {
         };
         assert_eq!(read_all(&lc, vec![get]).await.unwrap().len(), 1);
         write(&lc, "a").await.unwrap();
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         assert_eq!(batches.borrow()[1].offset, 0);
 
         drop(subscription);
@@ -122,7 +121,7 @@ fn test_leader_controller_notifications_resume_echoes_requested_offset() {
             write(&lc, key).await.unwrap();
         }
         let (_subscription, batches) = env.subscribe(&lc, Some(1));
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         let batches = batches.borrow().clone();
         assert_eq!(batches[0].offset, 1);
         assert!(batches[0].notifications.is_empty());
@@ -138,14 +137,14 @@ fn test_leader_controller_notifications_resume_before_the_first_batch() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(-5));
-        env.eventually(|| batches.borrow().len() == 1).await;
+        env.eventually(async || batches.borrow().len() == 1).await;
         assert_eq!(batches.borrow()[0].offset, -5);
         assert!(batches.borrow()[0].notifications.is_empty());
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         assert_eq!(batches.borrow().len(), 1);
 
         write(&lc, "a").await.unwrap();
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         let batches = batches.borrow().clone();
         assert_eq!(batches[1].offset, 0);
         assert_eq!(batches[1].notifications[0].key.as_deref(), Some(&b"a"[..]));
@@ -162,7 +161,7 @@ fn test_leader_controller_notifications_after_the_last_offset_wrap() {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
         let (subscription, batches) = env.subscribe(&lc, Some(i64::MAX));
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         let batches = batches.borrow().clone();
         assert_eq!(batches[0].offset, i64::MAX);
         assert_eq!(batches[1].offset, 0);
@@ -174,35 +173,31 @@ fn test_leader_controller_notifications_after_the_last_offset_wrap() {
 #[test]
 fn test_leader_controller_notifications_resume_after_trimmed() {
     simulate(async |env| {
-        let kv = Factory::new(
-            StoreEnv::new(env.fs.clone(), env.runtime.clone()),
-            FactoryOptions {
-                data_dir: "data".into(),
-                cache_size_mb: 1,
-                use_wal: false,
-                sync_data: false,
-            },
-        )
-        .notifications_retention(Duration::from_millis(300));
+        let config = FactoryConfig {
+            cache_size_mb: 1,
+            notifications_retention: Duration::from_millis(300),
+            ..FactoryConfig::default()
+        };
+        let databases = Factory::new(env.fs.clone(), env.runtime.clone(), config);
         let env = Env {
-            kv: Rc::new(kv),
+            databases: Rc::new(databases),
             ..env
         };
         let lc = env.leader(1).await;
         for key in ["a", "b", "c"] {
             write(&lc, key).await.unwrap();
         }
-        env.eventually(|| lc.db().unwrap().trimmed_notifications_offset() == 2)
+        env.eventually(async || lc.db().await.unwrap().trimmed_notifications_offset() == 2)
             .await;
 
         let (subscription, batches) = env.subscribe(&lc, Some(0));
-        env.eventually(|| batches.borrow().len() == 1).await;
+        env.eventually(async || batches.borrow().len() == 1).await;
         assert_eq!(batches.borrow()[0].offset, 2);
         assert!(batches.borrow()[0].notifications.is_empty());
 
         // Dispatch then resumes after the deleted batches
         write(&lc, "d").await.unwrap();
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         let batches = batches.borrow().clone();
         assert_eq!(batches[1].offset, 3);
         assert_eq!(batches[1].notifications[0].key.as_deref(), Some(&b"d"[..]));
@@ -216,13 +211,13 @@ fn test_leader_controller_notifications_close_leader() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         assert_eq!(batches.borrow().len(), 1);
         assert!(!subscription.is_finished());
 
         lc.close().await.unwrap();
         let err = subscription.join(&env).await.unwrap_err();
-        assert!(matches!(err, LeaderError::Closed), "{err}");
+        assert!(matches!(err, ShardError::Closed), "{err}");
         assert_eq!(
             ProtocolError::from_status(&GrpcStatus::from(err)),
             Some(ProtocolError::ResourceUnavailable)
@@ -231,18 +226,45 @@ fn test_leader_controller_notifications_close_leader() {
 }
 
 #[test]
+fn test_leader_controller_notifications_end_with_the_database() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let mut notifications = lc.notifications(None).await.unwrap();
+        assert_eq!(notifications.next().await.unwrap().len(), 1);
+        lc.close().await.unwrap();
+        let err = notifications.next().await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+    });
+}
+
+#[test]
+fn test_leader_controller_notifications_end_as_a_term_disables_them() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let mut notifications = lc.notifications(None).await.unwrap();
+        assert_eq!(notifications.next().await.unwrap().len(), 1);
+        let config = NewTermConfig::default();
+        lc.new_term(NAMESPACE, 2, Some(config)).await.unwrap();
+        let err = notifications.next().await.unwrap_err();
+        let disabled = matches!(err, ShardError::Db(DbError::NotificationsDisabled));
+        assert!(disabled, "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
 fn test_leader_controller_notifications_new_term() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
-        env.eventually(|| batches.borrow().len() == 1).await;
+        env.eventually(async || batches.borrow().len() == 1).await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         assert!(!subscription.is_finished());
 
         write(&lc, "a").await.unwrap();
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         assert_eq!(
             batches.borrow()[1].notifications[0].key.as_deref(),
             Some(&b"a"[..])
@@ -259,7 +281,7 @@ fn test_leader_controller_notifications_when_not_ready() {
         new_term(&lc, 1).await.unwrap();
         let (subscription, _) = env.subscribe(&lc, Some(INVALID_OFFSET));
         let err = subscription.join(&env).await.unwrap_err();
-        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await.unwrap();
     });
 }
@@ -268,12 +290,12 @@ fn test_leader_controller_notifications_when_not_ready() {
 fn test_leader_controller_notifications_disabled() {
     simulate(async |env| {
         let lc = env.open().await;
-        let config = TermConfig::default();
-        lc.new_term(1, Some(&config)).await.unwrap();
+        let config = NewTermConfig::default();
+        lc.new_term(NAMESPACE, 1, Some(config)).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         let (subscription, _) = env.subscribe(&lc, Some(INVALID_OFFSET));
         let err = subscription.join(&env).await.unwrap_err();
-        assert!(matches!(err, LeaderError::NotificationsNotEnabled), "{err}");
+        assert!(matches!(err, ShardError::NotificationsNotEnabled), "{err}");
         let status = GrpcStatus::from(err);
         assert_eq!(status.code(), Code::FailedPrecondition);
         assert_eq!(
@@ -292,10 +314,10 @@ fn test_leader_controller_get_notifications_starts_at_the_commit_offset() {
             write(&lc, key).await.unwrap();
         }
         let (_subscription, batches) = env.subscribe(&lc, None);
-        env.eventually(|| !batches.borrow().is_empty()).await;
+        env.eventually(async || !batches.borrow().is_empty()).await;
         assert_eq!(batches.borrow()[0].offset, 1);
         write(&lc, "c").await.unwrap();
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         assert_eq!(batches.borrow()[1].offset, 2);
         lc.close().await.unwrap();
     });
@@ -311,12 +333,12 @@ fn test_leader_controller_get_notifications_fails_when_the_confirmation_fails() 
         };
         let err = lc
             .get_notifications(&request, async |_, _: &[u8]| {
-                Err(LeaderError::Db(DbError::UnsupportedControlRequest))
+                Err(ShardError::Db(DbError::UnsupportedControlRequest))
             })
             .await
             .unwrap_err();
         assert!(
-            matches!(err, LeaderError::Db(DbError::UnsupportedControlRequest)),
+            matches!(err, ShardError::Db(DbError::UnsupportedControlRequest)),
             "{err}"
         );
         lc.close().await.unwrap();
@@ -327,7 +349,7 @@ fn test_leader_controller_get_notifications_fails_when_the_confirmation_fails() 
 fn test_leader_controller_get_sequence_updates() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        lc.write(puts(vec![sequential(1), sequential(2), sequential(3)]))
+        lc.write_and_wait(puts(vec![sequential(1), sequential(2), sequential(3)]))
             .await
             .unwrap();
 
@@ -336,17 +358,22 @@ fn test_leader_controller_get_sequence_updates() {
             key: b"a",
             ..GetSequenceUpdatesRequestView::default()
         };
-        let mut waiter = lc.get_sequence_updates(&request).await.unwrap();
-        let mut key = Vec::new();
-        assert!(waiter.receive(&mut key).await);
-        assert_eq!(key, format!("a-{:020}", 6).into_bytes());
-
-        lc.write(puts(vec![sequential(5)])).await.unwrap();
-        assert!(waiter.receive(&mut key).await);
-        assert_eq!(key, format!("a-{:020}", 11).into_bytes());
-
-        lc.close().await.unwrap();
-        assert!(!waiter.receive(&mut key).await);
+        let (sender, mut keys) = mpsc::unbounded_channel();
+        let updates = lc.get_sequence_updates(&request, async |key: &[u8]| {
+            sender.send(key.to_vec()).unwrap();
+            Ok(())
+        });
+        let writes = async {
+            let last = keys.recv().await.unwrap();
+            assert_eq!(last, format!("a-{:020}", 6).into_bytes());
+            lc.write_and_wait(puts(vec![sequential(5)])).await.unwrap();
+            let last = keys.recv().await.unwrap();
+            assert_eq!(last, format!("a-{:020}", 11).into_bytes());
+            // Which ends the updates, without an error
+            lc.close().await.unwrap();
+        };
+        let (updated, ()) = tokio::join!(updates, writes);
+        updated.unwrap();
     });
 }
 
@@ -360,8 +387,9 @@ fn test_leader_controller_get_sequence_updates_not_leader() {
             key: b"a",
             ..GetSequenceUpdatesRequestView::default()
         };
-        let err = lc.get_sequence_updates(&request).await.unwrap_err();
-        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        let updates = lc.get_sequence_updates(&request, async |_: &[u8]| Ok(()));
+        let err = updates.await.unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await.unwrap();
     });
 }

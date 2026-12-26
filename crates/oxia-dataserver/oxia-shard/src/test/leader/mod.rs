@@ -20,6 +20,7 @@ mod close;
 mod fixtures;
 mod followers;
 mod metrics;
+mod notifications;
 mod observers;
 mod read;
 mod recovery;
@@ -28,10 +29,8 @@ mod status;
 mod term;
 mod write;
 
-pub(crate) use self::requests::{capture_logs, capture_logs_at};
-
 pub(crate) use self::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
 pub(crate) use self::requests::{
-    add_follower, add_observer, become_leader, become_leader_request, become_leader_with, new_term,
-    write,
+    add_follower, add_observer, become_leader, become_leader_request, become_leader_with,
+    capture_logs, capture_logs_at, freeze, new_term, read_all, write,
 };

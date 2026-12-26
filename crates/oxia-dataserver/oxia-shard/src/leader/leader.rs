@@ -108,6 +108,32 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         })
     }
 
+    /// Freezes the writes, for a split, or unfreezes them. Returns the head offset: once
+    /// frozen, the last one that the split children must reach.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`]: the term ended.
+    pub(crate) async fn freeze(&self, frozen: bool) -> Result<i64, ShardError> {
+        let env = self.replica.env();
+        if frozen {
+            env.published.freeze(true);
+        }
+        let head_offset = self.quorum.freeze(frozen).await?;
+        if !frozen {
+            env.published.freeze(false);
+        }
+        tracing::info!(
+            namespace = env.namespace,
+            shard = env.shard,
+            frozen,
+            term = self.replica.term().number,
+            head_offset,
+            "Set shard write-freeze"
+        );
+        Ok(head_offset)
+    }
+
     /// Ends the parts of the leader, and gives back the files. The clients that come from now on
     /// hear that the shard doesn't lead. The proposals not applied yet fail, and are left to the
     /// next leader.

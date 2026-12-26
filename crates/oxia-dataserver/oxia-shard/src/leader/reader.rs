@@ -14,14 +14,22 @@
 
 //! The reads of the clients from the replica of a leader.
 
+use std::mem;
 use std::rc::Rc;
 
-use oxia_db::{DatabaseReader, DbReader, EndOnClose, Gets, Keys, ReadInProgress, Records, Stats};
-use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
+use buffa::Message;
+use oxia_db::{
+    DatabaseReader, DbError, DbReader, EndOnClose, Gets, INVALID_OFFSET, Keys, NotificationBatches,
+    NotificationsReader, ReadInProgress, Records, SequenceUpdates, Stats,
+};
+use oxia_proto::io::oxia::proto::v1::{
+    ListRequestView, NotificationBatch, RangeScanRequestView, ReadRequestView,
+};
 use roble::Fs;
 
 use crate::ShardReader;
 use crate::error::ShardError;
+use crate::log::LogReader;
 use crate::replica::Replica;
 
 /// The local replica of a leader, for those who read it: the clients, through their shard, and
@@ -30,6 +38,9 @@ use crate::replica::Replica;
 pub(crate) struct ReplicaReader<F: Fs> {
     shard: i64,
     db: DbReader<F>,
+    log: LogReader,
+    /// Whether the term has notifications.
+    notifications_enabled: bool,
 }
 
 impl<F: Fs> ReplicaReader<F> {
@@ -38,6 +49,8 @@ impl<F: Fs> ReplicaReader<F> {
         ReplicaReader {
             shard: replica.env().shard,
             db: replica.reader().clone(),
+            log: replica.log().clone(),
+            notifications_enabled: replica.term().config.notifications_enabled,
         }
     }
 
@@ -81,7 +94,87 @@ impl<F: Fs + 'static> ShardReader for ReplicaReader<F> {
         Ok(self.db.range_scan(request).await?)
     }
 
+    async fn sequence_updates(&self, key: &[u8]) -> Result<SequenceUpdates, ShardError> {
+        tracing::debug!(
+            shard = self.shard,
+            key = %key.escape_ascii(),
+            "Received get sequence updates request"
+        );
+        Ok(self.db.sequence_updates(key).await?)
+    }
+
+    async fn notifications(&self, after: Option<i64>) -> Result<Notifications<F>, ShardError> {
+        if !self.notifications_enabled {
+            return Err(ShardError::NotificationsNotEnabled);
+        }
+        let offset = match after {
+            Some(offset) => match self.db.trimmed_notifications_offset() {
+                INVALID_OFFSET => offset,
+                trimmed => offset.max(trimmed),
+            },
+            None => self.log.quorum_commit_offset(),
+        };
+        let shard = self.shard;
+        tracing::debug!(shard, offset, "Sending first dummy notification");
+        Ok(Notifications {
+            shard,
+            first: confirmation(shard, offset),
+            confirmed: false,
+            reader: self.db.notifications(offset),
+        })
+    }
+
     fn end_on_close(&self, read: Rc<dyn ReadInProgress>) -> Result<EndOnClose, ShardError> {
         Ok(self.db.end_on_close(read))
+    }
+}
+
+/// The batch that tells a client that it gets the notifications of `shard` after `offset`: an
+/// empty one.
+fn confirmation(shard: i64, offset: i64) -> NotificationBatches {
+    let batch = NotificationBatch {
+        shard,
+        offset,
+        ..NotificationBatch::default()
+    };
+    let mut batches = NotificationBatches::default();
+    batches.push(offset, batch.encode_to_vec(), 0);
+    batches
+}
+
+/// The notifications of a shard, as a client gets them. They keep the database open through a
+/// read only, not while they wait for the next write.
+#[derive(Debug)]
+pub struct Notifications<F: Fs> {
+    shard: i64,
+    /// The batch that `next` gives first.
+    first: NotificationBatches,
+    /// Whether it gave it.
+    confirmed: bool,
+    reader: NotificationsReader<F>,
+}
+
+impl<F: Fs> Notifications<F> {
+    /// The next batches, encoded, each with its offset, once the writes commit some. The
+    /// first one is empty, at the offset that they start after.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::Closed`]: the shard closed the database.
+    /// - Those of the database, as when a term disables the notifications.
+    pub async fn next(&mut self) -> Result<&NotificationBatches, ShardError> {
+        if !mem::replace(&mut self.confirmed, true) {
+            return Ok(&self.first);
+        }
+        let batches = self.reader.next().await.map_err(|error| match error {
+            DbError::Closed => ShardError::Closed,
+            error => error.into(),
+        })?;
+        tracing::debug!(
+            shard = self.shard,
+            list_size = batches.len(),
+            "Got a new list of notification batches"
+        );
+        Ok(batches)
     }
 }

@@ -39,6 +39,8 @@ pub(crate) struct Follower<F: Fs, R> {
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
     /// The follower of `files`, whose role ended: it has nothing of the leader yet.
     pub(crate) fn new(files: Files<F, R>) -> Self {
+        // Another member leads: the streams that the clients opened here end
+        files.replica.env().end_streams();
         // A stream alone makes no follower, as in Go, but its first entry does
         files.replica.publish(Role::Fenced);
         let upstream = Upstream::start(files);

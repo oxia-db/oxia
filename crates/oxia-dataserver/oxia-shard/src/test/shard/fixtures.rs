@@ -19,8 +19,9 @@ use std::rc::Rc;
 use fanwal::Log as Wal;
 use oxia_db::{DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, GetResponse, ListRequestView, RangeScanRequestView, ReadRequestView, Status,
-    WriteRequest, WriteResponse,
+    GetRequest, GetResponse, GetSequenceUpdatesRequestView, ListRequestView,
+    NotificationsRequestView, RangeScanRequestView, ReadRequestView, Status, WriteRequest,
+    WriteResponse,
 };
 use oxia_proto::replication::Feature;
 use roble::Fs;
@@ -30,7 +31,7 @@ use crate::leader::quorum::Quorum;
 use crate::log::LogReader;
 use crate::rpc::ReplicationRpc;
 use crate::shard::{ShardHandle, ShardRole, ShardState};
-use crate::{Keys, Role, ShardReader, ShardWriter};
+use crate::{Keys, Role, Shard, ShardReader, ShardWriter};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
@@ -68,6 +69,39 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
             on_next(record).await?;
         }
         Ok(())
+    }
+
+    pub async fn get_sequence_updates(
+        &self,
+        request: &GetSequenceUpdatesRequestView<'_>,
+        mut on_next: impl AsyncFnMut(&[u8]) -> Result<(), ShardError>,
+    ) -> Result<(), ShardError> {
+        let mut last_keys = self.sequence_updates(request.key).await?;
+        let updates = async {
+            while let Some(key) = last_keys.next().await {
+                on_next(key).await?;
+            }
+            Ok(())
+        };
+        self.while_leading(updates).await?.unwrap_or(Ok(()))
+    }
+
+    pub async fn get_notifications(
+        &self,
+        request: &NotificationsRequestView<'_>,
+        mut on_next: impl AsyncFnMut(i64, &[u8]) -> Result<(), ShardError>,
+    ) -> Result<(), ShardError> {
+        let after = request.start_offset_exclusive;
+        let mut notifications = self.notifications(after).await?;
+        let notified = async {
+            loop {
+                for (offset, batch) in notifications.next().await?.iter() {
+                    on_next(offset, batch).await?;
+                }
+            }
+        };
+        let ended = self.while_leading(notified).await?;
+        ended.unwrap_or(Err(ShardError::Closed))
     }
 
     /// A read in progress of a client, unless the shard refuses it, as it does any other.

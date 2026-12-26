@@ -17,6 +17,7 @@
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise, Resolver, promise};
+use oxia_db::{INVALID_TERM, feature};
 use oxia_key::compare::Encoder;
 use roble::Fs;
 
@@ -126,6 +127,11 @@ pub(super) enum Change {
         target_shard: i64,
         answer: Answer<()>,
     },
+    Freeze {
+        term: i64,
+        frozen: bool,
+        answer: Answer<i64>,
+    },
     Delete {
         namespace: String,
         term: i64,
@@ -151,6 +157,36 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Ended<F, R> {
 }
 
 impl Change {
+    /// The term that the caller says, or [`INVALID_TERM`].
+    pub(super) fn term(&self) -> i64 {
+        match self {
+            Change::Open { .. } => INVALID_TERM,
+            Change::BecomeLeader { leadership, .. } => leadership.term,
+            Change::AddFollower { new_follower, .. } => new_follower.term,
+            Change::NewTerm { term, .. }
+            | Change::Truncate { term, .. }
+            | Change::Replicate { term, .. }
+            | Change::InstallSnapshot { term, .. }
+            | Change::RemoveObserver { term, .. }
+            | Change::Freeze { term, .. }
+            | Change::Delete { term, .. } => *term,
+        }
+    }
+
+    /// The term that it fences the shard in, if it is after `term`, and if this binary supports the
+    /// features that it pins: the shard refuses it otherwise.
+    pub(super) fn new_term_after(&self, term: i64) -> Option<i64> {
+        let Change::NewTerm {
+            term: new, config, ..
+        } = self
+        else {
+            return None;
+        };
+        let pinned = config.iter().flat_map(|config| &config.features);
+        let is_taken = *new > term && feature::unsupported(pinned.copied()).is_empty();
+        is_taken.then_some(*new)
+    }
+
     /// The namespace, and the key sorting if any, that a shard whose files aren't open opens them
     /// with first. None for a change that only a leader takes.
     pub(super) fn opens_with(&self) -> Option<(&str, Option<Encoder>)> {
@@ -171,7 +207,9 @@ impl Change {
             | Change::Replicate { namespace, .. }
             | Change::InstallSnapshot { namespace, .. }
             | Change::Delete { namespace, .. } => Some((namespace, None)),
-            Change::AddFollower { .. } | Change::RemoveObserver { .. } => None,
+            Change::AddFollower { .. } | Change::RemoveObserver { .. } | Change::Freeze { .. } => {
+                None
+            }
         }
     }
 
@@ -180,9 +218,9 @@ impl Change {
         match self {
             Change::NewTerm { answer, .. } => answer.resolve(Err(error)),
             Change::Replicate { answer, .. } => answer.resolve(Err(error)),
-            Change::Open { answer, .. } | Change::Truncate { answer, .. } => {
-                answer.resolve(Err(error));
-            }
+            Change::Open { answer, .. }
+            | Change::Truncate { answer, .. }
+            | Change::Freeze { answer, .. } => answer.resolve(Err(error)),
             Change::BecomeLeader { answer, .. }
             | Change::InstallSnapshot { answer, .. }
             | Change::AddFollower { answer, .. }
@@ -277,6 +315,17 @@ impl Change {
                     Err(error) => Err(error),
                 };
                 Ended::new((Some(state), removed), answer)
+            }
+            Change::Freeze {
+                term,
+                frozen,
+                answer,
+            } => {
+                let head_offset = match leader_in(&state, term) {
+                    Ok(leader) => leader.freeze(frozen).await,
+                    Err(error) => Err(error),
+                };
+                Ended::new((Some(state), head_offset), answer)
             }
             Change::Delete {
                 namespace,

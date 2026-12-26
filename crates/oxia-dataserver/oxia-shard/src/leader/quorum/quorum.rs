@@ -114,6 +114,11 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
 }
 
 impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
+    /// The environment of the shard.
+    pub(crate) fn env(&self) -> &ShardEnv<F, R> {
+        &self.env
+    }
+
     /// The context of the term, cancelled once it ends.
     pub(crate) fn ctx(&self) -> &CancellationToken {
         self.tasks.ctx()
@@ -210,6 +215,17 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         }
     }
 
+    /// Refuses the new proposals, for a split, or takes them again. The members still
+    /// get the entries of the log. Once frozen, every entry proposed before is durable:
+    /// returns the offset of the last one, which the split children must reach.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`]: the term ended.
+    pub(crate) async fn freeze(&self, frozen: bool) -> Result<i64, ShardError> {
+        self.call(|answer| Call::Freeze { frozen, answer }).await
+    }
+
     /// Ends the term: takes no more proposals, stops sending the entries, and waits for
     /// those in flight. Returns the `log`, which it gives back, and which then ends where the
     /// member says it does.
@@ -225,8 +241,8 @@ impl<F: Fs + 'static, R: 'static> ShardWriter for Quorum<F, R> {
     type Response = Committed;
 
     /// Appends the entry of `proposal`, and sends it to the followers once it is durable. The
-    /// promise is what its apply does. A quorum whose term ends before it takes the proposal breaks
-    /// it: the entry is in no log.
+    /// promise is what its apply does. A quorum that is frozen breaks it, as one whose term ends
+    /// before it takes the proposal: the entry is in no log.
     ///
     /// # Errors
     ///

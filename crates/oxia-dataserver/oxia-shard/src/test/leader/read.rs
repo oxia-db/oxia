@@ -17,7 +17,7 @@
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
 use buffa::Message;
-use oxia_proto::io::oxia::proto::v1::{GetResponse, ReadRequest};
+use oxia_proto::io::oxia::proto::v1::{GetResponse, GetSequenceUpdatesRequestView, ReadRequest};
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 use std::task::Poll;
@@ -33,7 +33,7 @@ use super::requests::{
 use crate::error::ShardError;
 use crate::{Shard, ShardWriter};
 use buffa::MessageView;
-use oxia_db::{DatabaseReader, DbError};
+use oxia_db::{DatabaseReader, DbError, INVALID_OFFSET};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
 use oxia_proto::replication::Feature;
@@ -247,6 +247,14 @@ fn test_leader_controller_rejects_reads_when_not_leader() {
 
         let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        let request = GetSequenceUpdatesRequestView {
+            shard: SHARD,
+            key: b"a",
+            ..GetSequenceUpdatesRequestView::default()
+        };
+        let updates = lc.get_sequence_updates(&request, async |_: &[u8]| Ok(()));
+        let err = updates.await.unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let err = lc
             .list_each(&ListRequestView::default(), async |_: &[u8]| Ok(()))
             .await
@@ -368,15 +376,19 @@ fn test_leader_controller_logs_requests_at_debug_level() {
             let lc = env.open().await;
             new_term_with_features(&lc, 1, &[]).await;
             become_leader(&lc, 1, 1, &[]).await.unwrap();
+            let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
             write(&lc, "a").await.unwrap();
+            env.eventually(async || batches.borrow().len() > 1).await;
             read_all(&lc, vec![get_value("a")]).await.unwrap();
             list(&lc, "", "z", false).await;
             range_scan(&lc, "", "z", false).await;
+            drop(subscription);
             lc.close().await.unwrap();
         });
     });
     for message in [
         "Appending proposal to WAL",
+        "Got a new list of notification batches",
         "Received read request",
         "Received list request",
         "Received range-scan request",

@@ -41,7 +41,8 @@ pub enum ShardError {
     /// The shard doesn't lead, as Go's `ErrNodeIsNotLeader`.
     #[error("{}", ProtocolError::NodeIsNotLeader)]
     NotLeader {
-        /// Its role: a leader refuses the writes once its term ends.
+        /// Its role: a leader refuses the writes while it is frozen, for a split, and once
+        /// its term ends.
         role: Role,
     },
     /// The term is not the shard's, or before it, as Go's `ErrInvalidTerm`.
@@ -198,6 +199,9 @@ pub enum ShardError {
         /// The offset of the entry.
         offset: i64,
     },
+    /// The term has no notifications, as Go's `ErrNotificationsNotEnabled`.
+    #[error("{}", ProtocolError::NotificationsNotEnabled)]
+    NotificationsNotEnabled,
     /// The timeout of a new session is out of bounds, as Go's
     /// `ErrInvalidSessionTimeout`.
     #[error("timeoutMs={timeout_ms}: {}", ProtocolError::InvalidSessionTimeout)]
@@ -276,11 +280,12 @@ impl ShardError {
             ShardError::Closed
             | ShardError::Rewound
             | ShardError::NotApplied { .. }
-            | ShardError::Unavailable { .. } => ProtocolError::ResourceUnavailable,
+            | ShardError::Unavailable { .. }
+            | ShardError::Db(DbError::NotificationsTrimmed { .. }) => {
+                ProtocolError::ResourceUnavailable
+            }
             ShardError::NotMember => ProtocolError::NodeIsNotMember,
             ShardError::NotLeader { .. } => ProtocolError::NodeIsNotLeader,
-            ShardError::InvalidSessionTimeout { .. } => ProtocolError::InvalidSessionTimeout,
-            ShardError::SessionNotFound => ProtocolError::SessionNotFound,
             ShardError::InvalidTerm { .. } => ProtocolError::InvalidTerm,
             ShardError::InvalidStatus { .. } => ProtocolError::InvalidStatus,
             ShardError::UnsupportedFeatures { .. }
@@ -289,6 +294,9 @@ impl ShardError {
             ShardError::FollowerAhead { .. }
             | ShardError::TruncateBelowCommitOffset { .. }
             | ShardError::Replicating => ProtocolError::ResourceConflict,
+            ShardError::NotificationsNotEnabled => ProtocolError::NotificationsNotEnabled,
+            ShardError::InvalidSessionTimeout { .. } => ProtocolError::InvalidSessionTimeout,
+            ShardError::SessionNotFound => ProtocolError::SessionNotFound,
             // Without the metadata of the follower's trailers, as grpc-go
             ShardError::Rpc(status) => {
                 let details = Bytes::copy_from_slice(status.details());
