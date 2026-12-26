@@ -20,11 +20,8 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 
 use super::fixtures::*;
-use crate::DbError;
 use crate::split::filter::tests::{key_in_range, split_ranges};
-use crate::tests::{
-    FAILURE_KEY, FakeCallback, entry_of, get, key_exists, list, put, put_raw, simulate, text,
-};
+use crate::tests::{get, list, put, put_raw, simulate, text, write};
 
 #[test]
 fn test_deferred_split_filter_steps() {
@@ -213,7 +210,7 @@ fn test_deferred_split_filter_range_scan_racing_last_step() {
         let request = RangeScanRequest::default().encode_to_vec();
         let view =
             oxia_proto::io::oxia::proto::v1::RangeScanRequestView::decode_view(&request).unwrap();
-        let mut it = db.range_scan(&view).await.unwrap();
+        let mut it = db.scan_records(&view).await.unwrap();
         apply_split_filter_step(&db, 100, records.len() as u32, 0).await;
         assert!(
             db.deferred_split_filter().is_none(),
@@ -228,26 +225,6 @@ fn test_deferred_split_filter_range_scan_racing_last_step() {
         }
         assert_eq!(scanned, kept);
         drop(it);
-        db.close().await.unwrap();
-    });
-}
-
-#[test]
-fn test_deferred_split_filter_step_fails_when_drop_callback_fails() {
-    simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        put_raw(&db, FAILURE_KEY.as_bytes(), &entry_of("v")).await;
-        let filter = filter_excluding(FAILURE_KEY);
-        db.set_deferred_split_filter(filter.clone(), None, 0)
-            .await
-            .unwrap();
-
-        let err = control(&db, &step_request(100, 0), 0, &mut FakeCallback::failure())
-            .await
-            .unwrap_err();
-        assert!(matches!(err, DbError::CorruptedRecord { .. }), "{err}");
-        assert!(key_exists(&db, FAILURE_KEY.as_bytes()).await);
-        assert_eq!(db.deferred_split_filter().as_deref(), Some(&filter));
         db.close().await.unwrap();
     });
 }

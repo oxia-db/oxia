@@ -20,4 +20,4 @@
 mod sequences;
 pub(super) mod waiters;
 
-pub(super) use self::sequences::{generate_key, read_last_key};
+pub(super) use self::sequences::{SequentialKey, generate_key, read_last_key};

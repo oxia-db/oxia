@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use super::*;
-use crate::error::{DbError, Rejection};
 
 /// Each write records the notifications of its keys in a batch of its own,
 /// at its offset, with the shard and the time of the write, and for each key
@@ -33,7 +32,7 @@ fn test_db_notifications() {
         };
 
         let t0 = 1000;
-        write_with(&db, &puts(vec![put("a", "0")]), 0, t0, &mut NoOpCallback)
+        write_at(&db, &puts(vec![put("a", "0")]), 0, t0)
             .await
             .unwrap();
         let expected = [(1, 0, t0, vec![("a".into(), created, Some(0), None)])];
@@ -41,13 +40,9 @@ fn test_db_notifications() {
 
         let (t1, t2) = (1001, 1002);
         let request = puts(vec![put("a", "1")]);
-        let w1 = write_with(&db, &request, 1, t1, &mut NoOpCallback)
-            .await
-            .unwrap();
+        let w1 = write_at(&db, &request, 1, t1).await.unwrap();
         let request = puts(vec![put("b", "0")]);
-        let w2 = write_with(&db, &request, 2, t2, &mut NoOpCallback)
-            .await
-            .unwrap();
+        let w2 = write_at(&db, &request, 2, t2).await.unwrap();
         let expected = [
             (
                 1,
@@ -66,9 +61,7 @@ fn test_db_notifications() {
             deletes: vec![delete("a")],
             ..Default::default()
         };
-        let w3 = write_with(&db, &request, 3, t3, &mut NoOpCallback)
-            .await
-            .unwrap();
+        let w3 = write_at(&db, &request, 3, t3).await.unwrap();
         let notifications = vec![
             ("a".into(), NotificationType::KEY_DELETED, None, None),
             ("c".into(), created, version(&w3, 0), None),
@@ -79,9 +72,7 @@ fn test_db_notifications() {
         // The puts of a key in a write notify it once
         let t4 = 1004;
         let request = puts(vec![put("x1", "0"), put("x1", "1")]);
-        let w4 = write_with(&db, &request, 4, t4, &mut NoOpCallback)
-            .await
-            .unwrap();
+        let w4 = write_at(&db, &request, 4, t4).await.unwrap();
         let expected = [(
             1,
             4,
@@ -110,9 +101,7 @@ fn test_db_notifications_type_of_the_notified_version() {
             ..request
         };
         let write = async |offset, request: &WriteRequest| {
-            let response = write_with(&db, request, offset, 1000, &mut NoOpCallback)
-                .await
-                .unwrap();
+            let response = write_at(&db, request, offset, 1000).await.unwrap();
             let mut reader = db.notifications_reader(offset);
             let batches = read_notifications(&db, &mut reader).await.unwrap().unwrap();
             let summaries: Vec<_> = batches.iter().map(summary).collect();
@@ -400,18 +389,14 @@ fn test_db_notifications_delete_range() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let request = puts(vec![put("a", "0"), put("b", "1"), put("c", "2")]);
-        write_with(&db, &request, 0, 1000, &mut NoOpCallback)
-            .await
-            .unwrap();
+        write_at(&db, &request, 0, 1000).await.unwrap();
 
         let t1 = 1001;
         let request = WriteRequest {
             delete_ranges: vec![delete_range("a", "c")],
             ..Default::default()
         };
-        write_with(&db, &request, 1, t1, &mut NoOpCallback)
-            .await
-            .unwrap();
+        write_at(&db, &request, 1, t1).await.unwrap();
         let mut reader = db.notifications_reader(1);
         let batches = read_notifications(&db, &mut reader).await.unwrap();
         let batches = batches.unwrap();
@@ -464,7 +449,7 @@ fn test_db_delete_range_notification_records() {
                     let err = written.unwrap_err();
                     let rejection = Rejection::InvalidSystemRecord { key: batch_key(0) };
                     let rejected =
-                        matches!(&err, DbError::WriteRejected(found) if *found == rejection);
+                        matches!(&err, WriteFailure::Rejected(found) if *found == rejection);
                     assert!(rejected, "{name}: {err}");
                     assert_eq!(first_notification(&db).await, 0, "{name}");
                 }
@@ -501,9 +486,7 @@ fn test_db_delete_range_notification_records_checksum() {
             for offset in 0..5 {
                 let request = puts(vec![put(format!("k{offset}"), "v")]);
                 for db in &mut replicas {
-                    write_with(db, &request, offset, offset as u64, &mut NoOpCallback)
-                        .await
-                        .unwrap();
+                    write_at(db, &request, offset, offset as u64).await.unwrap();
                 }
             }
 
@@ -523,9 +506,7 @@ fn test_db_delete_range_notification_records_checksum() {
                 ..Default::default()
             };
             for db in &mut replicas {
-                write_with(db, &request, 5, 5, &mut NoOpCallback)
-                    .await
-                    .unwrap();
+                write_at(db, &request, 5, 5).await.unwrap();
             }
             assert_eq!(
                 replicas[0].checksum(),
@@ -542,30 +523,33 @@ fn test_db_delete_range_notification_records_checksum() {
 }
 
 /// With `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`, a range deletion that
-/// covers both regular keys and internal keys gets INVALID_ARGUMENT, before
-/// the callbacks run and before its notification: it would delete the term,
-/// the features and the other internal keys with the regular ones.
+/// covers both regular keys and internal keys gets INVALID_ARGUMENT, before it
+/// deletes the internal keys of a record and before its notification: it would
+/// delete the term, the features and the other internal keys with the regular
+/// ones.
 #[test]
 fn test_db_delete_range_regular_and_internal_keys() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async move |stores| {
             let db = stores.open(encoder).await;
             db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
-            write(&db, &puts(vec![put("a", "v"), put("b", "v")]), 0)
+            let indexed = PutRequest {
+                secondary_indexes: vec![index("idx", "s")],
+                ..put("a", "v")
+            };
+            write(&db, &puts(vec![indexed, put("b", "v")]), 0)
                 .await
                 .unwrap();
 
-            let mut callback = FakeCallback::default();
             let request = WriteRequest {
                 delete_ranges: vec![delete_range("a", "__oxia/zzz")],
                 ..Default::default()
             };
-            let response = write_with(&db, &request, 1, 0, &mut callback)
-                .await
-                .unwrap();
+            let response = write(&db, &request, 1).await.unwrap();
             let statuses = delete_range_statuses(&response);
             assert_eq!(statuses, [Status::INVALID_ARGUMENT], "{encoder:?}");
-            assert_eq!(callback.deletes, 0, "{encoder:?}");
+            let entry = index_key_of(b"a", "idx", "s");
+            assert!(key_exists(&db, &entry).await, "{encoder:?}");
             for key in ["a", "b"] {
                 assert_eq!(status_of(&db, key).await, Status::OK, "{encoder:?}: {key}");
             }
@@ -723,7 +707,7 @@ fn test_db_notifications_delete_range_internal_keys() {
                         let err = written.unwrap_err();
                         let rejected = matches!(
                             err,
-                            DbError::WriteRejected(Rejection::InvalidSystemRecord { .. })
+                            WriteFailure::Rejected(Rejection::InvalidSystemRecord { .. })
                         );
                         assert!(rejected, "{name}: {err}");
                         assert!(batch.is_none(), "{name}");

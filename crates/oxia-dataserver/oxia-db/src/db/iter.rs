@@ -12,111 +12,102 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cell::Cell;
-use std::ops::{Deref, DerefMut};
-use std::rc::Rc;
+//! The iterators of the reads. Each goes over the store as it was when it was made: the writes
+//! committed after it don't change what it returns.
 
-use oxia_key::compare::Encoder;
-use oxia_metrics::Counter;
+use std::rc::Rc;
+use std::time::Instant;
+
+use oxia_metrics::LatencyHistogram;
 use oxia_proto::io::oxia::proto::v1::GetResponse;
 use oxia_proto::proto::StorageEntryView;
-use roble::{FileFs, Fs};
+use roble::Fs;
 
+use super::Db;
 use super::db::SCANNED_AS_STORED_PREFIX;
-use super::read::{ListTimer, record_list};
 use super::records::{add_one, decode_entry, set_found, set_not_found};
-use crate::error::DbError;
-use crate::split::deferred_filter;
-use crate::{DeferredSplitFilter, KeptRecordsIter, kvstore};
+use crate::DbError;
+use crate::kvstore::{self, KeyIter};
+use crate::sec_indexes::keys::parse_secondary_index_key;
+use crate::split::deferred_filter::{self, DeferredSplitFilter};
 
-/// The keys of a list, from [`Db::list`], as Go's `listIterator`: the iterator of
-/// the records kept, which records the latency of the list once dropped.
-///
-/// [`Db::list`]: crate::Db::list
+/// Times a list or a range scan until its caller drops the iterator, as Go records the latency of
+/// one once its iterator is closed.
 #[derive(Debug)]
-pub struct ListIter<F: Fs = FileFs> {
-    pub(super) it: KeptRecordsIter<F>,
-    pub(super) timer: ListTimer,
+pub(super) struct ListTimer<'a> {
+    pub(super) histogram: &'a LatencyHistogram,
+    pub(super) start: Instant,
 }
 
-impl<F: Fs> Deref for ListIter<F> {
-    type Target = KeptRecordsIter<F>;
-
-    fn deref(&self) -> &KeptRecordsIter<F> {
-        &self.it
-    }
-}
-
-impl<F: Fs> DerefMut for ListIter<F> {
-    fn deref_mut(&mut self) -> &mut KeptRecordsIter<F> {
-        &mut self.it
-    }
-}
-
-impl<F: Fs> Drop for ListIter<F> {
+impl Drop for ListTimer<'_> {
     fn drop(&mut self) {
-        record_list(&self.timer);
+        self.histogram.record(self.start.elapsed());
     }
 }
 
-/// The keys of the list of an index, from [`Db::list_prefix`], as Go's
-/// `listPrefixIterator`: a [`PrefixIter`] that records the latency of the list
-/// once dropped.
-///
-/// [`Db::list_prefix`]: crate::Db::list_prefix
+/// The records of a list, from [`Db::list_records`], as Go's `listIterator`. On a split child that
+/// still holds records of the other child, it skips those, as Go's `keptRecordsIterator`, but for
+/// the internal keys.
 #[derive(Debug)]
-pub struct ListPrefixIter<F: Fs = FileFs> {
-    pub(super) it: PrefixIter<F>,
-    pub(super) timer: ListTimer,
+pub(crate) struct ListIter<'a, F: Fs> {
+    pub(super) it: KeyIter<F>,
+    pub(super) filter: Option<Rc<DeferredSplitFilter>>,
+    pub(super) _timer: ListTimer<'a>,
 }
 
-impl<F: Fs> Deref for ListPrefixIter<F> {
-    type Target = PrefixIter<F>;
-
-    fn deref(&self) -> &PrefixIter<F> {
-        &self.it
-    }
-}
-
-impl<F: Fs> DerefMut for ListPrefixIter<F> {
-    fn deref_mut(&mut self) -> &mut PrefixIter<F> {
-        &mut self.it
-    }
-}
-
-impl<F: Fs> Drop for ListPrefixIter<F> {
-    fn drop(&mut self) {
-        record_list(&self.timer);
-    }
-}
-
-/// The records of a range scan, from [`Db::range_scan`]. A method that moves
-/// it returns whether it is on a record: it is on none past the end of the
-/// range, and after an error.
-///
-/// [`Db::range_scan`]: crate::Db::range_scan
-#[derive(Debug)]
-pub struct RangeScanIter<F: Fs = FileFs> {
-    pub(super) it: KeptRecordsIter<F>,
-    pub(super) include_values: bool,
-    pub(super) timer: ListTimer,
-}
-
-impl<F: Fs> Drop for RangeScanIter<F> {
-    fn drop(&mut self) {
-        record_list(&self.timer);
-    }
-}
-
-impl<F: Fs> RangeScanIter<F> {
-    /// Whether it is on a record.
-    #[must_use]
-    pub fn is_valid(&self) -> bool {
+impl<F: Fs> ListIter<'_, F> {
+    /// Whether it is on a record: it is on none past the end of the range, and after an error.
+    pub(crate) fn is_valid(&self) -> bool {
         self.it.is_valid()
     }
 
-    /// Moves to the next record.
-    pub async fn next(&mut self) -> Result<bool, DbError> {
+    /// The key of the record it is on.
+    pub(crate) fn key(&self) -> &[u8] {
+        self.it.key()
+    }
+
+    /// The value of the record it is on, as it is stored.
+    pub(crate) fn value(&self) -> &[u8] {
+        self.it.value()
+    }
+
+    /// Moves to the next record, and returns whether there is one.
+    pub(crate) async fn next(&mut self) -> Result<bool, DbError> {
+        self.it.next().await?;
+        skip_records(&mut self.it, self.filter.as_deref()).await?;
+        Ok(self.it.is_valid())
+    }
+}
+
+/// Moves `it` past the records that a split child with `filter`, if any, doesn't keep.
+pub(super) async fn skip_records<F: Fs>(
+    it: &mut KeyIter<F>,
+    filter: Option<&DeferredSplitFilter>,
+) -> Result<(), DbError> {
+    let Some(filter) = filter else {
+        return Ok(());
+    };
+    while it.is_valid() && !filter.keeps_value(it.key(), it.value()) {
+        it.next().await?;
+    }
+    Ok(())
+}
+
+/// The records of a range scan, from [`Db::scan_records`].
+#[derive(Debug)]
+pub(crate) struct RangeScanIter<'a, F: Fs> {
+    pub(super) it: ListIter<'a, F>,
+    pub(super) include_values: bool,
+}
+
+impl<F: Fs> RangeScanIter<'_, F> {
+    /// Whether it is on a record: it is on none past the end of the range, and after an error.
+    pub(crate) fn is_valid(&self) -> bool {
+        self.it.is_valid()
+    }
+
+    /// Moves to the next record, and returns whether there is one.
+    pub(crate) async fn next(&mut self) -> Result<bool, DbError> {
         self.it.next().await
     }
 
@@ -128,7 +119,7 @@ impl<F: Fs> RangeScanIter<F> {
     /// # Panics
     ///
     /// If the iterator is on no record.
-    pub fn record(&self, response: &mut GetResponse) -> Result<(), DbError> {
+    pub(crate) fn record(&self, response: &mut GetResponse) -> Result<(), DbError> {
         let (key, value) = (self.it.key(), self.it.value());
         let entry = if key.starts_with(SCANNED_AS_STORED_PREFIX) {
             StorageEntryView {
@@ -147,32 +138,34 @@ impl<F: Fs> RangeScanIter<F> {
 /// also reads the records as the store held them when the iterator was made:
 /// the reads of an index find the records of its entries at the same point in
 /// time as the entries. A method that moves it returns whether it is on a key.
-///
-/// [`Db::key_prefix_iterator`]: crate::Db::key_prefix_iterator
 #[derive(Debug)]
-pub struct PrefixIter<F: Fs = FileFs> {
+pub(crate) struct PrefixIter<'a, F: Fs> {
+    pub(super) db: &'a Db<F>,
     pub(super) it: kvstore::PrefixIter<F>,
-    pub(super) read_ops_total: Rc<Cell<u64>>,
-    pub(super) encoder: Encoder,
+    /// The filter that the moves apply to the entries of an index, and the encoded key where
+    /// they stop applying it, or an empty one.
     pub(super) kept: Option<(Rc<DeferredSplitFilter>, Vec<u8>)>,
-    /// The database's, which the reads of records count in, as Go's
-    /// `prefixIterator` does.
-    pub(super) get_counter: Rc<Counter>,
+    /// The timer of the list that it is, if it is one.
+    pub(super) _timer: Option<ListTimer<'a>>,
 }
 
-impl<F: Fs> PrefixIter<F> {
+impl<F: Fs> PrefixIter<'_, F> {
     /// Makes the moves skip the entries of the secondary indexes that a split
     /// child with `filter` doesn't keep (see [`PrefixIter::keeps_index_entry`]),
     /// but those from `end` on, if not empty, which the reads of an index
     /// don't go past, as Go's `keptIndexEntries`. Without a filter, it skips
     /// none. It doesn't move.
-    pub fn keep_index_entries(&mut self, filter: Option<Rc<DeferredSplitFilter>>, end: &[u8]) {
+    pub(crate) fn keep_index_entries(
+        &mut self,
+        filter: Option<Rc<DeferredSplitFilter>>,
+        end: &[u8],
+    ) {
         self.kept = filter.map(|filter| {
             let mut buf = Vec::new();
             let encoded = if end.is_empty() {
                 Vec::new()
             } else {
-                self.encoder.encode(end, &mut buf).to_vec()
+                self.db.encoder().encode(end, &mut buf).to_vec()
             };
             (filter, encoded)
         });
@@ -183,15 +176,13 @@ impl<F: Fs> PrefixIter<F> {
     /// `KeepsIndexEntry`: it keeps the record of the entry, and the record has
     /// the entry. A key that is no entry is kept: the reads of the index
     /// handle it.
-    pub async fn keeps_index_entry(
+    pub(crate) async fn keeps_index_entry(
         &mut self,
         filter: &DeferredSplitFilter,
         index_key: &[u8],
     ) -> Result<bool, DbError> {
         let mut primary_key = Vec::new();
-        let Ok(Some(_)) =
-            crate::indexes::keys::parse_secondary_index_key(index_key, &mut primary_key)
-        else {
+        let Ok(Some(_)) = parse_secondary_index_key(index_key, &mut primary_key) else {
             return Ok(true);
         };
         let value = self.it.lookup(&primary_key).await?;
@@ -221,7 +212,7 @@ impl<F: Fs> PrefixIter<F> {
         let mut encoded = Vec::new();
         while self.it.is_valid() {
             let key = self.it.key().to_vec();
-            if !end.is_empty() && self.encoder.encode(&key, &mut encoded) >= end {
+            if !end.is_empty() && self.db.encoder().encode(&key, &mut encoded) >= end {
                 return Ok(true);
             }
             if self.keeps_index_entry(filter, &key).await? {
@@ -237,37 +228,35 @@ impl<F: Fs> PrefixIter<F> {
     }
 
     /// Whether it is on a key.
-    #[must_use]
-    pub fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         self.it.is_valid()
     }
 
     /// The key it is on.
-    #[must_use]
-    pub fn key(&self) -> &[u8] {
+    pub(crate) fn key(&self) -> &[u8] {
         self.it.key()
     }
 
     /// Moves to the next key with the prefix.
-    pub async fn next(&mut self) -> Result<bool, DbError> {
+    pub(crate) async fn next(&mut self) -> Result<bool, DbError> {
         self.it.next().await?;
         self.skip(true).await
     }
 
     /// Moves to the previous key with the prefix.
-    pub async fn prev(&mut self) -> Result<bool, DbError> {
+    pub(crate) async fn prev(&mut self) -> Result<bool, DbError> {
         self.it.prev().await?;
         self.skip(false).await
     }
 
     /// Moves to the first key with the prefix at or after `key`.
-    pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, DbError> {
+    pub(crate) async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, DbError> {
         self.it.seek_ge(key).await?;
         self.skip(true).await
     }
 
     /// Moves to the last key with the prefix before `key`.
-    pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, DbError> {
+    pub(crate) async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, DbError> {
         self.it.seek_lt(key).await?;
         self.skip(false).await
     }
@@ -277,16 +266,16 @@ impl<F: Fs> PrefixIter<F> {
     /// of an index at `secondary_key` that points to it: its version, and its
     /// value if `include_value`, or KEY_NOT_FOUND, with `key` and
     /// `secondary_key` either way, as Go's reads of an index return it. The
-    /// iterator stays where it is.
-    pub async fn record(
+    /// iterator stays where it is. It counts as a get, as in Go.
+    pub(crate) async fn record(
         &mut self,
         key: &[u8],
         secondary_key: &[u8],
         include_value: bool,
         response: &mut GetResponse,
     ) -> Result<(), DbError> {
-        add_one(&self.read_ops_total);
-        self.get_counter.inc();
+        add_one(&self.db.read_ops_total);
+        self.db.get_counter.inc();
         match self.it.lookup(key).await? {
             Some(value) => {
                 let entry = decode_entry(key, value)?;

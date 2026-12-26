@@ -35,36 +35,23 @@
 
 mod db;
 mod error;
-mod indexes;
 pub mod kvstore;
 mod notifications;
+mod sec_indexes;
 mod sequences;
-mod sessions;
+mod session;
 mod split;
 
 pub use self::db::checkpoint::{Checkpoint, read_checkpoint};
 pub use self::db::feature;
 pub use self::db::term::{INVALID_TERM, TermConfig, TermOptions};
-pub use self::db::{
-    DELETE_RANGE_THRESHOLD, Db, INVALID_OFFSET, ListIter, ListPrefixIter, NoOpCallback, PrefixIter,
-    RangeScanIter, Stats, UpdateCallback,
-};
-pub use self::db::{decode_entry, decode_record, push_hex16, set_not_found};
-pub use self::error::{DbError, Rejection};
-pub use self::indexes::keys as index_keys;
-pub use self::notifications::{NotificationBatches, Notifications, NotificationsReader};
+pub use self::db::{Db, Gets, INVALID_OFFSET, Keys, Records, Rejection, Stats, Written};
+pub use self::error::DbError;
+pub use self::notifications::{NotificationBatches, NotificationsReader};
 pub use self::sequences::waiters::SequenceWaiter;
-pub use self::sessions::keys as session_keys;
-pub use self::split::deferred_filter as split_deferred_filter;
-pub use self::split::deferred_filter::{DeferredSplitFilter, KeptRecordsIter};
-pub use self::split::filter::{SplitFilter, filter_db_for_split, filter_write_request_for_split};
-pub use self::split::notifications as split_notifications;
-
-// What the other modules use of `db`
-use self::db::{
-    CHECKSUM_KEY, COMMIT_OFFSET_KEY, FEATURE_FLAG_PREFIX, LAST_VERSION_ID_KEY, Scratch,
-    put_internal, put_number, set_found,
-};
+pub use self::session::{StoredSession, StoredSessions, session_key};
+pub use self::split::deferred_filter::DeferredSplitFilter;
+pub use self::split::filter::{SplitFilter, filter_db_for_split};
 
 // The tests of `db`, whose helpers the tests of other modules use
 #[cfg(any(test, feature = "test-util"))]

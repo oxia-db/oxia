@@ -14,22 +14,24 @@
 
 use std::cmp::Ordering;
 
-use buffa::{Message, MessageView};
+use buffa::Message;
+use oxia_key::compare::Encoder;
 use oxia_key::hash::xxh332;
-use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::io::oxia::proto::v1::{
-    DeleteRequest, GetRequest, KeyComparisonType, PutRequest, WriteRequest, WriteRequestView,
-    WriteResponse,
+    DeleteRequest, GetRequest, HashRange, KeyComparisonType, PutRequest, WriteRequest,
 };
-use oxia_proto::proto::{ControlRequest, SplitFilterRequest};
+use oxia_proto::proto::{ControlRequest, SessionMetadata, SplitFilterRequest};
+use oxia_proto::replication::Feature;
 use roble::sim::SimFs;
 
 use super::super::*;
+use crate::Db;
 use crate::kvstore::IteratorOpts;
 use crate::split::filter::is_hash_in_range;
 use crate::split::filter::tests::{key_in_range, split_ranges};
-use crate::tests::{put, text};
-use crate::{Db, DbError, NoOpCallback, UpdateCallback};
+use crate::tests::{
+    NAMESPACE, Stores, control_at, enable_features, index, put, session_of, text, write,
+};
 
 pub struct DeferredSplitRecord {
     pub key: String,
@@ -174,42 +176,6 @@ pub async fn held_keys(db: &Db<SimFs>) -> Vec<String> {
     keys
 }
 
-pub async fn write(
-    db: &Db<SimFs>,
-    request: &WriteRequest,
-    offset: i64,
-) -> Result<WriteResponse, DbError> {
-    let bytes = request.encode_to_vec();
-    let mut response = WriteResponse::default();
-    db.process_write(
-        WriteRequestView::decode_view(&bytes).unwrap(),
-        offset,
-        0,
-        &mut NoOpCallback,
-        &mut response,
-    )
-    .await?;
-    Ok(response)
-}
-
-pub async fn write_with_callback(
-    db: &Db<SimFs>,
-    request: &WriteRequest,
-    offset: i64,
-    callback: &mut impl UpdateCallback,
-) {
-    let bytes = request.encode_to_vec();
-    db.process_write(
-        WriteRequestView::decode_view(&bytes).unwrap(),
-        offset,
-        0,
-        callback,
-        &mut WriteResponse::default(),
-    )
-    .await
-    .unwrap();
-}
-
 pub fn step_request(max_records: u32, max_bytes: u32) -> ControlRequest {
     ControlRequest {
         value: SplitFilterRequest {
@@ -222,31 +188,14 @@ pub fn step_request(max_records: u32, max_bytes: u32) -> ControlRequest {
     }
 }
 
-pub async fn control(
-    db: &Db<SimFs>,
-    request: &ControlRequest,
-    offset: i64,
-    callback: &mut impl UpdateCallback,
-) -> Result<oxia_checksum::Checksum, DbError> {
-    let bytes = request.encode_to_vec();
-    let view = oxia_proto::proto::ControlRequestView::decode_view(&bytes).unwrap();
-    db.process_control_request(view, offset, 0, callback).await
-}
-
 pub async fn apply_split_filter_step(
     db: &Db<SimFs>,
     offset: i64,
     max_records: u32,
     max_bytes: u32,
 ) {
-    control(
-        db,
-        &step_request(max_records, max_bytes),
-        offset,
-        &mut NoOpCallback,
-    )
-    .await
-    .unwrap();
+    let step = step_request(max_records, max_bytes);
+    control_at(db, &step, offset, 0).await.unwrap();
 }
 
 pub fn filter_excluding(key: &str) -> DeferredSplitFilter {
@@ -261,5 +210,97 @@ pub fn filter_excluding(key: &str) -> DeferredSplitFilter {
         max_hash: other.max,
         parent_term: 1,
         cursor: Vec::new(),
+    }
+}
+
+/// `count` keys of `format` that the left child keeps, and `count` that it doesn't.
+pub fn split_keys_with(format: &str, count: usize) -> (Vec<String>, Vec<String>) {
+    let (left, right) = split_ranges();
+    let keys_in = |range: &HashRange| {
+        let keys = (0..).map(|i| format.replace("{}", &i.to_string()));
+        let kept = keys.filter(|key| is_hash_in_range(xxh332(key.as_bytes()), range));
+        kept.take(count).collect()
+    };
+    (keys_in(&left), keys_in(&right))
+}
+
+/// The put of the key of the session `id`.
+pub fn session_put(id: i64) -> PutRequest {
+    let metadata = SessionMetadata {
+        timeout_ms: 10_000,
+        ..SessionMetadata::default()
+    };
+    put(session_of(id), metadata.encode_to_vec())
+}
+
+/// The write of the key of the session `session_id`, then of the records `left` and `right`, each
+/// with an entry in the index "idx", and every other one of the session.
+pub fn split_child_records(session_id: i64, left: &[String], right: &[String]) -> WriteRequest {
+    let mut puts = vec![session_put(session_id)];
+    for (i, key) in left.iter().chain(right).enumerate() {
+        puts.push(PutRequest {
+            secondary_indexes: vec![index("idx", &format!("sec-{:02}", i % 7))],
+            session_id: (i % 2 == 0).then_some(session_id),
+            ..put(key, format!("value-{key}"))
+        });
+    }
+    WriteRequest {
+        puts,
+        ..WriteRequest::default()
+    }
+}
+
+/// The write of the records `left` and `right`, each with an entry in the index "idx", and a
+/// value longer than a block of a table.
+pub fn large_records(left: &[String], right: &[String]) -> WriteRequest {
+    let records = left.iter().chain(right).enumerate();
+    let puts = records.map(|(i, key)| PutRequest {
+        secondary_indexes: vec![index("idx", &format!("sec-{i:02}"))],
+        ..put(key, large_value())
+    });
+    WriteRequest {
+        puts: puts.collect(),
+        ..WriteRequest::default()
+    }
+}
+
+/// `write`, with two large records between its own and the internal keys: the open of the
+/// database reads none of its own.
+pub fn with_separators(mut write: WriteRequest) -> WriteRequest {
+    let separators = ["a/b/c/d", "a/b/c/d/e/f"].map(|key| put(key, large_value()));
+    write.puts.extend(separators);
+    write
+}
+
+/// A value longer than a block of a table, of 16 KiB.
+pub fn large_value() -> Vec<u8> {
+    vec![b'v'; 20 * 1024]
+}
+
+/// The database of the left child of a split, which still holds the records of `write`, those of
+/// the other child too.
+pub async fn new_split_child_db(stores: &Stores, write: &WriteRequest) -> Db<SimFs> {
+    let db = stores.open(Encoder::Hierarchical).await;
+    let feature = Feature::FEATURE_SPLIT_DEFERRED_FILTER;
+    enable_features(&db, &[feature], 0).await.unwrap();
+    crate::tests::write(&db, write, 1).await.unwrap();
+    set_left_child_filter(&db).await;
+    db
+}
+
+/// Closes `db`, and opens it again with empty caches.
+pub async fn cold(stores: &Stores, db: Db<SimFs>) -> Db<SimFs> {
+    db.close().await.unwrap();
+    Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
+        .await
+        .unwrap()
+}
+
+/// Reads the entries of the index "idx" into the cache.
+pub async fn warm_index(db: &Db<SimFs>) {
+    let mut it = db.key_prefix_iterator(b"__oxia/idx/idx/", b"").unwrap();
+    it.seek_ge(b"__oxia/idx/idx/").await.unwrap();
+    while it.is_valid() {
+        it.next().await.unwrap();
     }
 }

@@ -15,7 +15,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::feature::Features;
 use buffa::SizeCache;
 use oxia_checksum::Checksum;
 use oxia_key::compare::Encoder;
@@ -26,14 +25,18 @@ use oxia_proto::replication::Feature;
 use roble::{FileFs, Fs};
 use tokio::sync::Mutex;
 
+use super::internal_keys::InternalKeys;
 use super::records::{put_internal, read_features, read_number, read_split_filter};
-use crate::error::DbError;
+use crate::feature::Features;
 use crate::kvstore::{Factory, GetBuf, Kv};
-use crate::notifications::{NotificationsTrimmer, TRIMMED_NOTIFICATIONS_KEY, Tracker};
+use crate::notifications::{
+    Notifications, NotificationsTrimmer, TRIMMED_NOTIFICATIONS_KEY, Tracker,
+};
 use crate::sequences::waiters::{SequenceUpdates, SequenceWaiters};
+use crate::split::deferred_filter::{self, DeferredSplitFilter};
+use crate::split::filter::{SPLIT_FILTER_KEY, SplitFilter};
 use crate::split::notifications::InheritedNotifications;
-use crate::split::{deferred_filter, filter};
-use crate::{DeferredSplitFilter, Notifications, SplitFilter, notifications};
+use crate::{DbError, notifications};
 
 /// The statistics of a shard's database, which [`Db::stats`] gives.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,7 +77,7 @@ pub(crate) const FEATURE_FLAG_PREFIX: &[u8] = b"__oxia/features/";
 
 /// A range deletion with more records than this deletes them with one range
 /// deletion, rather than one deletion each.
-pub const DELETE_RANGE_THRESHOLD: usize = 100;
+pub(crate) const DELETE_RANGE_THRESHOLD: usize = 100;
 
 /// The start of the keys whose records a range scan returns as they are
 /// stored: the notification batches, which are not entries. Without the slash
@@ -122,7 +125,7 @@ pub struct Db<F: Fs = FileFs> {
     pub(super) sequence_waiters: SequenceWaiters,
     /// The reads of the database, as Go's `readOpsTotal`: the gets, the lists, the
     /// range scans, and the records that the iterators of a prefix read.
-    pub(super) read_ops_total: Rc<Cell<u64>>,
+    pub(super) read_ops_total: Cell<u64>,
     /// The operations of the writes applied, as Go's `writeOpsTotal`.
     pub(super) write_ops_total: Cell<u64>,
     /// The filter of a split child, which applies the parent's entries with it.
@@ -139,14 +142,11 @@ pub struct Db<F: Fs = FileFs> {
     pub(crate) inherited_notifications: RefCell<InheritedNotifications>,
     pub(super) batch_write_latency_histo: LatencyHistogram,
     pub(super) get_latency_histo: LatencyHistogram,
-    /// Shared with the lists and the scans, which record their latency once
-    /// their caller drops them, as Go's iterators do once closed.
-    pub(super) list_latency_histo: Rc<LatencyHistogram>,
+    pub(super) list_latency_histo: LatencyHistogram,
     pub(super) put_counter: Counter,
     pub(super) delete_counter: Counter,
     pub(super) delete_ranges_counter: Counter,
-    /// Shared with the prefix iterators, whose reads of records count as gets.
-    pub(super) get_counter: Rc<Counter>,
+    pub(super) get_counter: Counter,
     pub(super) get_sequence_updates_counter: Counter,
     pub(super) list_counter: Counter,
     pub(super) range_scan_counter: Counter,
@@ -155,6 +155,7 @@ pub struct Db<F: Fs = FileFs> {
 /// The buffers of the writes.
 #[derive(Debug, Default)]
 pub(crate) struct Scratch {
+    pub(crate) internal_keys: InternalKeys,
     pub(super) notifications: Notifications,
     /// The key that a sequence generated.
     pub(super) key: Vec<u8>,
@@ -167,7 +168,9 @@ pub(crate) struct Scratch {
     pub(super) sequence_updates: SequenceUpdates,
     /// The sizes of the messages of an entry, as it is encoded.
     pub(crate) sizes: SizeCache,
-    pub(super) dropped: Notifications,
+    /// Takes the notifications of the records that a split child drops as it doesn't keep them:
+    /// they are never enabled, as those records don't exist for its clients.
+    pub(crate) dropped: Notifications,
 }
 
 impl<F: Fs> Db<F> {
@@ -235,7 +238,7 @@ impl<F: Fs> Db<F> {
             notifications_trimmer,
             scratch,
             sequence_waiters: SequenceWaiters::default(),
-            read_ops_total: Rc::default(),
+            read_ops_total: Cell::new(0),
             write_ops_total: Cell::new(0),
             split_filter: Cell::new(split_filter),
             deferred_split_filter: RefCell::new(deferred_split_filter.map(Rc::new)),
@@ -250,11 +253,11 @@ impl<F: Fs> Db<F> {
                 "The time it takes to get from the db",
                 &labels,
             ),
-            list_latency_histo: Rc::new(new_latency_histogram(
+            list_latency_histo: new_latency_histogram(
                 "oxia_server_db_list_latency",
                 "The time it takes to read a list from the db",
                 &labels,
-            )),
+            ),
             put_counter: counter(
                 "oxia_server_db_puts_count",
                 "The total number of put operations",
@@ -267,10 +270,10 @@ impl<F: Fs> Db<F> {
                 "oxia_server_db_delete_ranges_count",
                 "The total number of delete ranges operations",
             ),
-            get_counter: Rc::new(counter(
+            get_counter: counter(
                 "oxia_server_db_gets_count",
                 "The total number of get operations",
-            )),
+            ),
             get_sequence_updates_counter: counter(
                 "oxia_server_db_get_sequence_updates_count",
                 "The total number of get sequence updates operations",
@@ -346,8 +349,7 @@ impl<F: Fs> Db<F> {
         self.features.get()
     }
 
-    /// The store, for what needs it directly, such as
-    /// [`filter_db_for_split`](crate::filter_db_for_split), as Go's `RawKV`.
+    /// The store, for [`filter_db_for_split`](crate::filter_db_for_split), as Go's `RawKV`.
     pub fn raw_kv(&self) -> &Kv<F> {
         &self.kv
     }
@@ -385,7 +387,7 @@ impl<F: Fs> Db<F> {
         put_internal(
             &mut batch,
             &mut SizeCache::new(),
-            filter::SPLIT_FILTER_KEY,
+            SPLIT_FILTER_KEY,
             &value,
             timestamp,
         )?;

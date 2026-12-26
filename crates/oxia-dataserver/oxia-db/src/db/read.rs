@@ -12,23 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::rc::Rc;
 use std::time::Instant;
 
-use oxia_metrics::LatencyHistogram;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequestView, GetResponse, KeyComparisonType, ListRequestView, RangeScanRequestView,
 };
 use roble::Fs;
 
 use super::db::{COMMIT_OFFSET_KEY, Db, INVALID_OFFSET};
-use super::iter::{ListIter, ListPrefixIter, PrefixIter, RangeScanIter};
+use super::iter::{ListIter, ListTimer, PrefixIter, RangeScanIter, skip_records};
 use super::records::{add_one, decode_entry, read_number, set_found, set_not_found};
-use crate::error::DbError;
 use crate::kvstore::{Comparison, GetBuf, IteratorOpts, Snapshot};
-use crate::{
-    KeptRecordsIter, NotificationBatches, NotificationsReader, SequenceWaiter, sequences, split,
-};
+use crate::{DbError, NotificationBatches, NotificationsReader, SequenceWaiter, sequences, split};
 
 impl<F: Fs> Db<F> {
     /// Reads the record that `request` asks for, and writes it to `response`:
@@ -38,7 +33,7 @@ impl<F: Fs> Db<F> {
     /// working space.
     ///
     /// [`Kv::get`]: crate::kvstore::Kv::get
-    pub async fn get(
+    pub(crate) async fn get(
         &self,
         request: &GetRequestView<'_>,
         buf: &mut GetBuf,
@@ -87,51 +82,55 @@ impl<F: Fs> Db<F> {
         Ok(())
     }
 
-    /// The keys that `request` lists, with their values, positioned on the
-    /// first. A split child that holds records it doesn't keep skips them.
-    pub async fn list(&self, request: &ListRequestView<'_>) -> Result<ListIter<F>, DbError> {
+    /// The records that `request` lists by their keys, whatever index it names, positioned on
+    /// the first. A split child that holds records it doesn't keep skips them, as of its filter
+    /// when the list starts.
+    pub(crate) async fn list_records(
+        &self,
+        request: &ListRequestView<'_>,
+    ) -> Result<ListIter<'_, F>, DbError> {
         self.list_counter.inc();
-        add_one(&self.read_ops_total);
+        let (start, end) = (request.start_inclusive, request.end_exclusive);
         let opts = IteratorOpts {
             include_internal_keys: request.include_internal_keys,
             include_upper_bound: request.end_inclusive,
         };
-        let filter = self.deferred_split_filter();
-        let it = self
-            .kv
-            .range_scan(request.start_inclusive, request.end_exclusive, opts)
-            .await?;
-        Ok(ListIter {
-            it: KeptRecordsIter::try_new(it, filter).await?,
-            timer: self.list_timer(),
+        self.kept_records(start, end, opts).await
+    }
+
+    /// The records that `request` scans by their keys, as [`list_records`](Self::list_records)
+    /// lists them.
+    pub(crate) async fn scan_records(
+        &self,
+        request: &RangeScanRequestView<'_>,
+    ) -> Result<RangeScanIter<'_, F>, DbError> {
+        self.range_scan_counter.inc();
+        let (start, end) = (request.start_inclusive, request.end_exclusive);
+        let opts = IteratorOpts {
+            include_internal_keys: request.include_internal_keys,
+            include_upper_bound: request.end_inclusive,
+        };
+        Ok(RangeScanIter {
+            it: self.kept_records(start, end, opts).await?,
+            // Unset is true: the clients that don't know the field want them
+            include_values: request.include_values.unwrap_or(true),
         })
     }
 
-    /// The records that `request` scans, positioned on the first, as the
-    /// store holds them now: the writes committed after it don't change what
-    /// it returns.
-    /// A split child that holds records it doesn't keep skips them, as of the
-    /// filter when the scan starts.
-    pub async fn range_scan(
+    async fn kept_records(
         &self,
-        request: &RangeScanRequestView<'_>,
-    ) -> Result<RangeScanIter<F>, DbError> {
-        self.range_scan_counter.inc();
+        start: &[u8],
+        end: &[u8],
+        opts: IteratorOpts,
+    ) -> Result<ListIter<'_, F>, DbError> {
         add_one(&self.read_ops_total);
-        let opts = IteratorOpts {
-            include_internal_keys: request.include_internal_keys,
-            include_upper_bound: request.end_inclusive,
-        };
         let filter = self.deferred_split_filter();
-        let it = self
-            .kv
-            .range_scan(request.start_inclusive, request.end_exclusive, opts)
-            .await?;
-        Ok(RangeScanIter {
-            it: KeptRecordsIter::try_new(it, filter).await?,
-            // Unset is true: the clients that don't know the field want them
-            include_values: request.include_values.unwrap_or(true),
-            timer: self.list_timer(),
+        let mut it = self.kv.range_scan(start, end, opts).await?;
+        skip_records(&mut it, filter.as_deref()).await?;
+        Ok(ListIter {
+            it,
+            filter,
+            _timer: self.list_timer(),
         })
     }
 
@@ -139,26 +138,32 @@ impl<F: Fs> Db<F> {
     /// them if `end` is empty, internal keys included, as the store holds them
     /// now, with the record of any key at the same point in time. The iterator
     /// is positioned with `seek_ge` or `seek_lt`.
-    pub fn key_prefix_iterator(&self, prefix: &[u8], end: &[u8]) -> Result<PrefixIter<F>, DbError> {
+    pub(crate) fn key_prefix_iterator(
+        &self,
+        prefix: &[u8],
+        end: &[u8],
+    ) -> Result<PrefixIter<'_, F>, DbError> {
         Ok(PrefixIter {
+            db: self,
             it: self.kv.key_prefix_iterator(prefix, end)?,
-            read_ops_total: Rc::clone(&self.read_ops_total),
-            encoder: self.kv.encoder(),
             kept: None,
-            get_counter: Rc::clone(&self.get_counter),
+            _timer: None,
         })
     }
 
     /// The iterator of [`key_prefix_iterator`](Self::key_prefix_iterator), for
     /// the list of an index, as Go's `ListPrefix`: it counts as a read and as
     /// a list, whose latency it records once dropped.
-    pub fn list_prefix(&self, prefix: &[u8], end: &[u8]) -> Result<ListPrefixIter<F>, DbError> {
+    pub(crate) fn list_prefix(
+        &self,
+        prefix: &[u8],
+        end: &[u8],
+    ) -> Result<PrefixIter<'_, F>, DbError> {
         self.list_counter.inc();
         add_one(&self.read_ops_total);
-        Ok(ListPrefixIter {
-            it: self.key_prefix_iterator(prefix, end)?,
-            timer: self.list_timer(),
-        })
+        let mut it = self.key_prefix_iterator(prefix, end)?;
+        it._timer = Some(self.list_timer());
+        Ok(it)
     }
 
     /// Takes a snapshot of the database's files, which a leader sends to a
@@ -235,16 +240,10 @@ impl<F: Fs> Db<F> {
         self.notifications_tracker.trimmed_offset()
     }
 
-    fn list_timer(&self) -> ListTimer {
-        (Rc::clone(&self.list_latency_histo), Instant::now())
+    fn list_timer(&self) -> ListTimer<'_> {
+        ListTimer {
+            histogram: &self.list_latency_histo,
+            start: Instant::now(),
+        }
     }
-}
-
-/// The latency of a list or of a scan: the histogram and its start, which its
-/// iterator records once its caller drops it, as Go's iterators record theirs
-/// once closed.
-pub(super) type ListTimer = (Rc<LatencyHistogram>, Instant);
-
-pub(super) fn record_list((histogram, start): &ListTimer) {
-    histogram.record(start.elapsed());
 }

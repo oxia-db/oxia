@@ -12,29 +12,35 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The database itself, as Go's `db.go`: what a write does besides its records,
-//! the writes and the reads it applies, the iterators of its reads, the records
-//! it keeps for itself, its features and its term, and its checkpoints.
+//! The database itself, as Go's `db.go`: the entries of the log that it applies, the internal keys
+//! that follow their records, the reads of the clients and their iterators, the records that it
+//! keeps for itself, its features and its term, and its checkpoints.
 
-mod callback;
 pub(crate) mod checkpoint;
+mod cursors;
 mod db;
 pub mod feature;
+mod internal_keys;
 mod iter;
 mod operations;
 mod process;
 mod read;
 mod records;
 pub(crate) mod term;
+mod write;
 
-pub use self::callback::{NoOpCallback, UpdateCallback};
+pub use self::cursors::{Gets, Keys, Records};
 pub(super) use self::db::{
     CHECKSUM_KEY, COMMIT_OFFSET_KEY, FEATURE_FLAG_PREFIX, LAST_VERSION_ID_KEY, Scratch,
 };
-pub use self::db::{DELETE_RANGE_THRESHOLD, Db, INVALID_OFFSET, Stats};
-pub use self::iter::{ListIter, ListPrefixIter, PrefixIter, RangeScanIter};
-pub use self::records::{decode_entry, decode_record, push_hex16, set_not_found};
-pub(super) use self::records::{put_internal, put_number, read_number, set_found};
+pub use self::db::{Db, INVALID_OFFSET, Stats};
+pub(crate) use self::iter::PrefixIter;
+pub(super) use self::records::{
+    decode_entry, push_hex16, put_internal, put_number, read_number, set_found, set_not_found,
+};
+pub use self::write::{Rejection, Written};
+
+use self::iter::{ListIter, RangeScanIter};
 
 #[cfg(any(test, feature = "test-util"))]
 #[allow(

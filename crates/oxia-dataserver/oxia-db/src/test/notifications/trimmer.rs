@@ -21,11 +21,10 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::NoOpCallback;
 use crate::notifications::tests::cache_notifications;
 use crate::tests::{
     Logs, NAMESPACE, Stores, batch_key, first_notification, offsets, put, put_raw, puts,
-    read_notifications, simulate, stored_value, write, write_with,
+    read_notifications, simulate, stored_value, write, write_at,
 };
 
 /// The time of the passes that find every batch past its retention, in
@@ -61,7 +60,7 @@ fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
                 } else {
                     start + 3_600_000
                 };
-                write_at(&db, offset, timestamp + offset as u64).await;
+                write_notification_at(&db, offset, timestamp + offset as u64).await;
             }
 
             let name = format!("cached: {cached}");
@@ -224,7 +223,7 @@ fn test_notifications_trimmer_trim_notifications() {
             // A pass with no batch deletes none
             db.trim_notifications(at(0), retention).await.unwrap();
             for offset in 0..100 {
-                write_at(&db, offset, offset as u64).await;
+                write_notification_at(&db, offset, offset as u64).await;
             }
 
             // The time of each pass, and the first batch retained after it.
@@ -266,7 +265,7 @@ fn test_notifications_trimmer_trimmed_offset() {
             }
             assert_eq!(db.trimmed_notifications_offset(), -1);
             for offset in 0..10 {
-                write_at(&db, offset, offset as u64).await;
+                write_notification_at(&db, offset, offset as u64).await;
             }
             let checksum = db.checksum();
 
@@ -351,9 +350,7 @@ fn test_notifications_trimmer_trim_notifications_fails_on_client_entry() {
             // Without a batch of its own, past the others
             db.enable_notifications(false);
             let request = puts(vec![put(&key, value)]);
-            write_with(&db, &request, 5, 1000, &mut NoOpCallback)
-                .await
-                .unwrap();
+            write_at(&db, &request, 5, 1000).await.unwrap();
 
             let trimmed = db.trim_notifications(at(IDLE_NOW), IDLE_RETENTION).await;
             let name = format!("{:?}, {value:?}", String::from_utf8_lossy(&key));
@@ -540,11 +537,9 @@ fn at(millis: u64) -> SystemTime {
 
 /// Applies at `offset`, at the time `timestamp`, a put of the key
 /// `key-<offset>`.
-async fn write_at(db: &Db<SimFs>, offset: i64, timestamp: u64) {
+async fn write_notification_at(db: &Db<SimFs>, offset: i64, timestamp: u64) {
     let request = puts(vec![put(format!("key-{offset}"), "0")]);
-    write_with(db, &request, offset, timestamp, &mut NoOpCallback)
-        .await
-        .unwrap();
+    write_at(db, &request, offset, timestamp).await.unwrap();
 }
 
 /// Puts the batch at `offset`, of the time `timestamp`, past the database, as

@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::feature::Features;
 use buffa::MessageField;
 use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_proto::io::oxia::proto::v1::{
@@ -23,27 +22,30 @@ use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::callback::UpdateCallback;
+use super::Rejection;
 use super::db::{DELETE_RANGE_THRESHOLD, LOG_TARGET, Scratch};
-use super::records::{decode_entry, decode_record, put_entry, set_bytes};
-use crate::error::SequenceError;
-use crate::error::{DbError, Rejection};
+use super::records::{decode_entry, put_entry, set_bytes};
+use crate::DbError;
+use crate::feature::Features;
 use crate::kvstore::WriteBatch;
 use crate::notifications::NOTIFICATIONS_PREFIX;
-use crate::{DeferredSplitFilter, sequences};
+use crate::sec_indexes::has_valid_names;
+use crate::sequences::{self, SequentialKey};
+use crate::split::deferred_filter::DeferredSplitFilter;
 
-/// A write request being applied to its batch.
-pub(super) struct Write<'w, 'b, F: Fs, C> {
+/// The operations of a write request, which it applies to the batch of the request.
+pub(super) struct Operations<'w, 'b, F: Fs> {
     pub(super) batch: &'w mut WriteBatch<'b, F>,
     pub(super) scratch: &'w mut Scratch,
     pub(super) features: Features,
     /// The version id of the last put: the next put has the one after it.
     pub(super) version_id: i64,
     pub(super) timestamp: u64,
-    pub(super) callback: &'w mut C,
     /// Whether a range deletion of internal keys deleted notification
     /// batches, which can't stay cached.
     pub(super) records_deleted: bool,
+    /// The filter of a split child that still holds records of the other child: for the
+    /// operations, those don't exist.
     pub(super) split_filter: Option<&'w DeferredSplitFilter>,
 }
 
@@ -55,14 +57,15 @@ enum Op {
     DeleteRange,
 }
 
-impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
+impl<F: Fs> Operations<'_, '_, F> {
     /// Applies the operations of `request`, and writes the response of each
-    /// to `response`.
+    /// to `response`. Returns why the request is rejected, if it is: the batch, which holds the
+    /// operations before the one that is, must not commit.
     pub(super) async fn apply(
         &mut self,
         mut request: WriteRequestView<'_>,
         response: &mut WriteResponse,
-    ) -> Result<(), DbError> {
+    ) -> Result<Option<Rejection>, DbError> {
         let puts = request.puts.as_mut_vec();
         let deletes = &request.deletes;
         let ranges = &request.delete_ranges;
@@ -85,7 +88,10 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
                 Op::Put => {
                     // The entry takes the put's secondary indexes
                     let put = std::mem::take(&mut puts[p]);
-                    self.put(put, &mut response.puts[p]).await?;
+                    let rejection = self.put(put, &mut response.puts[p]).await?;
+                    if rejection.is_some() {
+                        return Ok(rejection);
+                    }
                     p += 1;
                 }
                 Op::Delete => {
@@ -99,9 +105,11 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
                 }
             }
         }
-        Ok(())
+        Ok(None)
     }
 
+    /// `value`, the record that the write found at `key`, if any. A split child that doesn't
+    /// keep it drops it: for the write, the record doesn't exist.
     async fn filter_entry(
         &mut self,
         key: &[u8],
@@ -116,29 +124,28 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
         if filter.keeps(key, &entry) {
             return Ok(value);
         }
-        self.callback
-            .on_delete(
-                self.batch,
-                &mut self.scratch.dropped,
-                key,
-                &entry,
-                self.features,
-            )
+        let Scratch {
+            internal_keys,
+            dropped,
+            ..
+        } = &mut *self.scratch;
+        internal_keys
+            .delete(self.batch, dropped, key, &entry, self.features)
             .await?;
         self.batch.delete(key)?;
         Ok(None)
     }
 
-    /// Applies `put`.
+    /// Applies `put`, and returns why the request is rejected, if it is.
     async fn put(
         &mut self,
         mut put: PutRequestView<'_>,
         response: &mut PutResponse,
-    ) -> Result<(), DbError> {
-        let status = self.callback.validate_put(&put, self.features);
-        if status != Status::OK {
-            fail_put(response, status);
-            return Ok(());
+    ) -> Result<Option<Rejection>, DbError> {
+        let validates = Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION;
+        if self.features.contains(validates) && !has_valid_names(&put) {
+            fail_put(response, Status::INVALID_ARGUMENT);
+            return Ok(None);
         }
 
         // A sequential put generates its key, which no record has: it never
@@ -146,27 +153,24 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
         let sequential = !put.sequence_key_delta.is_empty();
         let existing = if sequential {
             let key = &mut self.scratch.key;
-            match sequences::generate_key(self.batch, &put, self.features, key).await {
-                Ok(()) => None,
-                Err(SequenceError::BadVersion) => {
+            match sequences::generate_key(self.batch, &put, self.features, key).await? {
+                SequentialKey::Generated => None,
+                SequentialKey::UnexpectedVersion => {
                     fail_put(response, Status::UNEXPECTED_VERSION_ID);
-                    return Ok(());
+                    return Ok(None);
                 }
                 // Only this put fails, rather than the whole request
-                Err(SequenceError::InvalidSequentialKey(_))
+                SequentialKey::Invalid(_)
                     if self
                         .features
                         .contains(Feature::FEATURE_SEQUENCE_KEY_VALIDATION) =>
                 {
                     fail_put(response, Status::INVALID_ARGUMENT);
-                    return Ok(());
+                    return Ok(None);
                 }
-                Err(SequenceError::InvalidSequentialKey(reason)) => {
-                    return Err(DbError::WriteRejected(Rejection::InvalidSequentialKey(
-                        reason,
-                    )));
+                SequentialKey::Invalid(reason) => {
+                    return Ok(Some(Rejection::InvalidSequentialKey(reason)));
                 }
-                Err(SequenceError::Store(e)) => return Err(e),
             }
         } else {
             let existing = self.batch.get(put.key).await?;
@@ -179,27 +183,20 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
         };
         let existing = existing
             .as_deref()
-            .map(|value| decode_record(key, value))
+            .map(|value| decode_entry(key, value))
             .transpose()?;
         if !sequential && !has_expected_version(existing.as_ref(), put.expected_version_id) {
             fail_put(response, Status::UNEXPECTED_VERSION_ID);
-            return Ok(());
+            return Ok(None);
         }
 
-        let status = self
-            .callback
-            .on_put(
-                self.batch,
-                &mut self.scratch.notifications,
-                key,
-                &put,
-                existing.as_ref(),
-                self.features,
-            )
+        let internal_keys = &mut self.scratch.internal_keys;
+        let status = internal_keys
+            .put(self.batch, key, &put, existing.as_ref(), self.features)
             .await?;
         if status != Status::OK {
             fail_put(response, status);
-            return Ok(());
+            return Ok(None);
         }
 
         let version_id = put.override_version_id.unwrap_or_else(|| {
@@ -260,7 +257,7 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
                 .map(|identity| tracing::field::display(identity.escape_ascii())),
             "Applied put operation"
         );
-        Ok(())
+        Ok(None)
     }
 
     /// Applies `delete`.
@@ -273,22 +270,21 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
         let existing = self.filter_entry(delete.key, existing).await?;
         let existing = existing
             .as_deref()
-            .map(|value| decode_record(delete.key, value))
+            .map(|value| decode_entry(delete.key, value))
             .transpose()?;
         let status = if !has_expected_version(existing.as_ref(), delete.expected_version_id) {
             Status::UNEXPECTED_VERSION_ID
         } else if let Some(existing) = &existing {
-            let notifications = &mut self.scratch.notifications;
-            self.callback
-                .on_delete(
-                    self.batch,
-                    notifications,
-                    delete.key,
-                    existing,
-                    self.features,
-                )
+            let Scratch {
+                internal_keys,
+                notifications,
+                ..
+            } = &mut *self.scratch;
+            let (batch, features) = (&mut *self.batch, self.features);
+            internal_keys
+                .delete(batch, notifications, delete.key, existing, features)
                 .await?;
-            self.batch.delete(delete.key)?;
+            batch.delete(delete.key)?;
             notifications.deleted(delete.key);
             tracing::debug!(
                 target: LOG_TARGET,
@@ -306,7 +302,7 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
     ///
     /// With `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`, a range covers either
     /// regular keys or internal keys: one that covers both gets
-    /// INVALID_ARGUMENT, before the callbacks run and before its notification.
+    /// INVALID_ARGUMENT, before it reads a record and before its notification.
     /// A range of internal keys deletes the notification batches without
     /// reading them, since they are not storage entries. Each replica trims
     /// them when it wants, so the batches in the range differ from one replica
@@ -320,7 +316,7 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
     ) -> Result<(), DbError> {
         let start = range.start_inclusive;
         let mut end = range.end_exclusive;
-        let mut internal_keys = false;
+        let mut is_internal = false;
         if self
             .features
             .contains(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS)
@@ -337,10 +333,11 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
                 response.status = Status::INVALID_ARGUMENT.into();
                 return Ok(());
             }
-            internal_keys = internal;
+            is_internal = internal;
         }
 
         let Scratch {
+            internal_keys,
             notifications,
             range_keys,
             range_key_ends,
@@ -358,7 +355,7 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
         let mut it = self.batch.range_scan(start, end).await?;
         while it.is_valid() {
             let key = it.key();
-            if internal_keys && key.starts_with(NOTIFICATIONS_PREFIX) {
+            if is_internal && key.starts_with(NOTIFICATIONS_PREFIX) {
                 self.records_deleted = true;
             } else {
                 count += 1;
@@ -366,15 +363,15 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
                     range_keys.extend_from_slice(key);
                     range_key_ends.push(range_keys.len());
                 }
-                let entry = decode_record(key, it.value())?;
-                self.callback
-                    .on_delete(self.batch, notifications, key, &entry, self.features)
+                let entry = decode_entry(key, it.value())?;
+                internal_keys
+                    .delete(self.batch, notifications, key, &entry, self.features)
                     .await?;
             }
             it.next().await?;
         }
 
-        if internal_keys || count > DELETE_RANGE_THRESHOLD {
+        if is_internal || count > DELETE_RANGE_THRESHOLD {
             self.batch.delete_range(start, end)?;
         } else {
             let mut key_start = 0;

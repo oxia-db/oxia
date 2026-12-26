@@ -13,33 +13,30 @@
 // limitations under the License.
 
 use super::*;
-use crate::error::{DbError, Rejection};
 
-/// The callback validates each put before it applies: once the feature that
-/// validates the names of the secondary indexes is enabled, Go's
-/// `FailureCallback` fails the puts with an index name that has a "/", a
-/// sequential one too, before its key is generated, and before the put that
-/// the callback would fail. The other puts of the write apply.
+/// Each put is validated before it applies: once the feature that validates
+/// the names of the secondary indexes is enabled, the puts with an index name
+/// that has a "/" fail, a sequential one too, before its key is generated, and
+/// an ephemeral one before its session is found missing. The other puts of the
+/// write apply.
 #[test]
 fn test_db_secondary_index_name_validation() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        let mut callback = FakeCallback::failure();
         let legacy = PutRequest {
             secondary_indexes: vec![index("tenant/users", "email")],
             ..put("legacy", "legacy")
         };
-        let response = write_with(&db, &puts(vec![legacy]), 0, 0, &mut callback)
-            .await
-            .unwrap();
+        let response = write(&db, &puts(vec![legacy]), 0).await.unwrap();
         assert_eq!(status(response.puts[0].status), Status::OK);
 
         let validation = Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION;
         enable_features(&db, &[validation], 1).await.unwrap();
 
-        let callback_put = PutRequest {
+        let ephemeral_put = PutRequest {
+            session_id: Some(5),
             secondary_indexes: vec![index("tenant/users", "email")],
-            ..put(FAILURE_KEY, "invalid")
+            ..put("ephemeral", "invalid")
         };
         let sequence_put = PutRequest {
             partition_key: Some(b"sequence".to_vec()),
@@ -51,10 +48,8 @@ fn test_db_secondary_index_name_validation() {
             secondary_indexes: vec![index("tenant", "users/email")],
             ..put("valid", "valid")
         };
-        let request = puts(vec![callback_put, sequence_put, valid_put]);
-        let response = write_with(&db, &request, 2, 0, &mut callback)
-            .await
-            .unwrap();
+        let request = puts(vec![ephemeral_put, sequence_put, valid_put]);
+        let response = write(&db, &request, 2).await.unwrap();
         let invalid = Status::INVALID_ARGUMENT;
         assert_eq!(
             put_results(&response),
@@ -63,7 +58,7 @@ fn test_db_secondary_index_name_validation() {
         // The sequential put has no key
         assert_eq!(response.puts[1].key, None);
 
-        for key in [FAILURE_KEY, "sequence"] {
+        for key in ["ephemeral", "sequence"] {
             assert_eq!(status_of(&db, key).await, Status::KEY_NOT_FOUND, "{key}");
         }
         for key in ["legacy", "valid"] {
@@ -140,17 +135,13 @@ fn test_db_rejected_write() {
             let mut rejecting = open("rejecting").await;
             let mut dropping = open("dropping").await;
             for db in [&mut rejecting, &mut dropping] {
-                write_with(db, &setup, 0, 100, &mut NoOpCallback)
-                    .await
-                    .unwrap();
+                write_at(db, &setup, 0, 100).await.unwrap();
             }
             let checksum = rejecting.checksum();
 
-            let err = write_with(&rejecting, &rejected, 1, 101, &mut NoOpCallback)
-                .await
-                .unwrap_err();
+            let err = write_at(&rejecting, &rejected, 1, 101).await.unwrap_err();
             assert!(
-                matches!(&err, DbError::WriteRejected(found) if *found == cause),
+                matches!(&err, WriteFailure::Rejected(found) if *found == cause),
                 "{name}: {err}"
             );
             assert_eq!(err.to_string(), message, "{name}");
@@ -158,9 +149,7 @@ fn test_db_rejected_write() {
             assert_eq!(rejecting.checksum(), checksum, "{name}");
 
             for db in [&mut rejecting, &mut dropping] {
-                write_with(db, &next, 2, 102, &mut NoOpCallback)
-                    .await
-                    .unwrap();
+                write_at(db, &next, 2, 102).await.unwrap();
             }
             assert_eq!(dropping.checksum(), rejecting.checksum(), "{name}");
             assert_eq!(dump(&dropping).await, dump(&rejecting).await, "{name}");
@@ -172,24 +161,31 @@ fn test_db_rejected_write() {
 }
 
 /// A failure that the request doesn't cause leaves the request to be retried,
-/// with nothing recorded: a failure of the store, or of the callback, or a
-/// value that fails to decode without being a notification batch, i.e. a
-/// damaged one.
+/// with nothing recorded: a failure of the store, a shadow key that names no
+/// record as its session ends, or a value that fails to decode without being a
+/// notification batch, i.e. a damaged one.
 #[test]
 fn test_db_failed_write_is_not_rejected() {
     Runtime::block_on_compio(|runtime| async move {
-        let failing = FakeCallback {
-            on_put: |key| Err(injected_failure(key)),
-            ..Default::default()
-        };
-        // The key of the record that fails, or that the callback fails on
+        let session = session_of(5);
+        let malformed_shadow_key = [&session[..], b"/%zz"].concat();
+        // The key of the record that fails
         let cases = [
-            ("storage-failure", puts(vec![put("b", "b")]), failing, "b"),
+            (
+                "end-of-session-with-malformed-shadow-key",
+                WriteRequest {
+                    deletes: vec![DeleteRequest {
+                        key: session.clone(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                malformed_shadow_key.clone(),
+            ),
             (
                 "put-over-damaged-value",
                 puts(vec![put("x", "x")]),
-                FakeCallback::default(),
-                "x",
+                b"x".to_vec(),
             ),
             // Not in the Go test: a deletion reads the record as a put does
             (
@@ -198,8 +194,7 @@ fn test_db_failed_write_is_not_rejected() {
                     deletes: vec![delete("x")],
                     ..Default::default()
                 },
-                FakeCallback::default(),
-                "x",
+                b"x".to_vec(),
             ),
             (
                 "delete-range-over-damaged-value",
@@ -207,24 +202,25 @@ fn test_db_failed_write_is_not_rejected() {
                     delete_ranges: vec![delete_range("a", "z")],
                     ..Default::default()
                 },
-                FakeCallback::default(),
-                "x",
+                b"x".to_vec(),
             ),
         ];
-        for (name, request, mut callback, failed_key) in cases {
+        for (name, request, failed_key) in cases {
             let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Natural).await;
             write(&db, &puts(vec![put("a", "a")]), 0).await.unwrap();
             // A value that is not a storage entry, at a regular key, which Go
             // writes too
             put_raw(&db, b"x", &[0x08, 0x01]).await;
+            for key in [&session, &malformed_shadow_key] {
+                put_raw(&db, key, b"").await;
+            }
 
-            let err = write_with(&db, &request, 1, 0, &mut callback)
-                .await
-                .unwrap_err();
+            let err = write(&db, &request, 1).await.unwrap_err();
             assert!(
-                matches!(&err, DbError::CorruptedRecord { key, .. }
-                    if key == failed_key.as_bytes()),
+                matches!(&err, WriteFailure::Failed(
+                    DbError::CorruptedRecord { key, .. } | DbError::InvalidShadowKey { key }
+                ) if *key == failed_key),
                 "{name}: {err}"
             );
             assert_eq!(db.read_commit_offset().await.unwrap(), 0, "{name}");

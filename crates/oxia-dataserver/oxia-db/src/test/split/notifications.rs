@@ -14,22 +14,23 @@
 
 use std::collections::BTreeMap;
 
-use buffa::MessageView;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     Notification, NotificationBatch, NotificationEntry, NotificationType, PutRequest, WriteRequest,
-    WriteRequestView, WriteResponse,
 };
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::Db;
+use crate::split::deferred_filter::DeferredSplitFilter;
 use crate::split::deferred_filter::tests::{
-    apply_split_filter_step, control, partition_key_in, step_request,
+    apply_split_filter_step, partition_key_in, step_request,
 };
 use crate::split::filter::tests::split_ranges;
-use crate::tests::{Stores, put, read_notifications, simulate, text};
-use crate::{Db, DeferredSplitFilter, NoOpCallback};
+use crate::tests::{
+    Stores, control_at, put, read_notifications, simulate, text, write, write_of_parent,
+};
 
 #[test]
 fn test_split_notifications_range() {
@@ -192,18 +193,20 @@ fn test_db_inherited_notifications() {
         let (left, right) = split_ranges();
         let whole = range(0, u32::MAX);
 
-        write(&child, &put_keys(&keys, None), 0, false).await;
+        write(&child, &put_keys(&keys, None), 0).await.unwrap();
         child
             .set_deferred_split_filter(filter_of(&right, 1), Some(&whole), 0)
             .await
             .unwrap();
-        write(&child, &put_keys(&keys, None), 1, true).await;
+        write_of_parent(&child, &put_keys(&keys, None), 1).await;
         let inherited: BTreeMap<_, _> = [(0, keys[2..].to_vec()), (1, keys[2..].to_vec())].into();
         assert_eq!(read_notified_keys(&child, 0).await, inherited);
 
         let pk = partition_key_in(&right);
-        write(&child, &put_keys(&keys, Some(&pk)), 2, false).await;
-        write(&child, &put_keys(&keys[..1], Some(&pk)), 3, false).await;
+        write(&child, &put_keys(&keys, Some(&pk)), 2).await.unwrap();
+        write(&child, &put_keys(&keys[..1], Some(&pk)), 3)
+            .await
+            .unwrap();
         let mut expected = inherited.clone();
         expected.insert(2, keys.clone());
         expected.insert(3, keys[..1].to_vec());
@@ -230,7 +233,7 @@ fn test_db_inherited_notifications_filter_completion() {
         let db = stores.open(Encoder::Natural).await;
         let (keys, _) = quarter_keys();
         let (_, right) = split_ranges();
-        write(&db, &put_keys(&keys, None), 0, false).await;
+        write(&db, &put_keys(&keys, None), 0).await.unwrap();
         db.set_deferred_split_filter(filter_of(&right, 1), Some(&range(0, u32::MAX)), 0)
             .await
             .unwrap();
@@ -244,9 +247,9 @@ fn test_db_inherited_notifications_filter_completion() {
             &db,
             &put_keys(&keys, Some(&partition_key_in(&right))),
             offset,
-            false,
         )
-        .await;
+        .await
+        .unwrap();
         let expected: BTreeMap<_, _> = [(0, keys[2..].to_vec()), (offset, keys.clone())].into();
         assert_eq!(read_notified_keys(&db, 0).await, expected);
         db.close().await.unwrap();
@@ -260,23 +263,19 @@ fn test_db_inherited_notifications_child_of_child() {
         let (keys, quarters) = quarter_keys();
         let (_, high) = split_ranges();
 
-        write(&db, &put_keys(&keys, None), 0, false).await;
+        write(&db, &put_keys(&keys, None), 0).await.unwrap();
         db.set_deferred_split_filter(filter_of(&high, 1), Some(&range(0, u32::MAX)), 0)
             .await
             .unwrap();
-        write(
-            &db,
-            &put_keys(&keys, Some(&partition_key_in(&high))),
-            1,
-            false,
-        )
-        .await;
+        write(&db, &put_keys(&keys, Some(&partition_key_in(&high))), 1)
+            .await
+            .unwrap();
 
         db.set_deferred_split_filter(filter_of(&quarters[2], 2), Some(&high), 0)
             .await
             .unwrap();
         let pk = partition_key_in(&quarters[2]);
-        write(&db, &put_keys(&keys, Some(&pk)), 2, false).await;
+        write(&db, &put_keys(&keys, Some(&pk)), 2).await.unwrap();
 
         let expected: BTreeMap<_, _> = [
             (0, keys[2..3].to_vec()),
@@ -302,16 +301,7 @@ fn test_db_close_inherited_notifications_fails_when_write_fails() {
                 .unwrap();
             stores.fs.fail_at(n);
             let request = put_keys(&["a".to_owned()], None);
-            let bytes = request.encode_to_vec();
-            let result = db
-                .process_write(
-                    WriteRequestView::decode_view(&bytes).unwrap(),
-                    0,
-                    0,
-                    &mut NoOpCallback,
-                    &mut WriteResponse::default(),
-                )
-                .await;
+            let result = write(&db, &request, 0).await;
             stores.fs.stop_failing();
             let failed = result.is_err() && is_open(&db.inherited_notifications.borrow());
             let _ = db.close().await;
@@ -338,7 +328,7 @@ fn test_db_process_control_request_fails_when_closing_inherited_notifications_fa
                 .unwrap();
             let filter = db.deferred_split_filter();
             stores.fs.fail_at(n);
-            let result = control(&db, &step_request(100, 0), 0, &mut NoOpCallback).await;
+            let result = control_at(&db, &step_request(100, 0), 0, 0).await;
             stores.fs.stop_failing();
             if result.is_err() {
                 assert_eq!(db.deferred_split_filter(), filter);
@@ -447,21 +437,6 @@ fn put_keys(keys: &[String], partition_key: Option<&str>) -> WriteRequest {
             })
             .collect(),
         ..WriteRequest::default()
-    }
-}
-
-async fn write(db: &Db<SimFs>, request: &WriteRequest, offset: i64, parent: bool) {
-    let bytes = request.encode_to_vec();
-    let view = WriteRequestView::decode_view(&bytes).unwrap();
-    let mut response = WriteResponse::default();
-    if parent {
-        db.process_split_parent_write(view, offset, 0, &mut NoOpCallback, &mut response)
-            .await
-            .unwrap();
-    } else {
-        db.process_write(view, offset, 0, &mut NoOpCallback, &mut response)
-            .await
-            .unwrap();
     }
 }
 

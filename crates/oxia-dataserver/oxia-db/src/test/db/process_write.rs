@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use super::*;
-use crate::error::DbError;
 
 /// A write whose commit fails leaves the database as it was: its commit
 /// offset, its checksum and the version id of the next put, which the write
@@ -92,7 +91,7 @@ fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             let err = written.unwrap_err();
-            let errored = !matches!(err, DbError::WriteRejected(_));
+            let errored = !matches!(err, WriteFailure::Rejected(_));
             if errored {
                 assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
                 assert_eq!(
@@ -101,7 +100,7 @@ fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
                     "{n}"
                 );
                 let err = write(&db, &request, 0).await.unwrap_err();
-                assert!(matches!(err, DbError::WriteRejected(_)), "{n}: {err}");
+                assert!(matches!(err, WriteFailure::Rejected(_)), "{n}: {err}");
             }
             assert_eq!(db.read_commit_offset().await.unwrap(), 0, "{n}");
             db.close().await.unwrap();
@@ -228,13 +227,15 @@ fn test_db_process_write_reuses_response() {
                 .unwrap()
         };
         let (fresh, reused) = (open("fresh").await, open("reused").await);
+        for db in [&fresh, &reused] {
+            put_raw(db, &session_of(5), b"").await;
+        }
         let mut response = WriteResponse::default();
         for (offset, request) in (0..).zip(&requests) {
             let expected = write(&fresh, request, offset).await.unwrap();
             let bytes = request.encode_to_vec();
             let view = WriteRequestView::decode_view(&bytes).unwrap();
-            reused
-                .process_write(view, offset, 0, &mut NoOpCallback, &mut response)
+            process_write(&reused, view, offset, 0, &mut response)
                 .await
                 .unwrap();
             assert_eq!(response, expected, "{offset}");
@@ -277,10 +278,9 @@ fn test_db_process_write_failure_clears_response() {
             for (offset, request) in [(0, &earlier), (1, &request)] {
                 let bytes = request.encode_to_vec();
                 let view = WriteRequestView::decode_view(&bytes).unwrap();
-                let written = db
-                    .process_write(view, offset, 0, &mut NoOpCallback, &mut response)
-                    .await;
-                assert_eq!(written.is_err(), offset == 1, "{name}: {offset}");
+                let written = process_write(&db, view, offset, 0, &mut response).await;
+                let done = matches!(written, Ok(Written::Done));
+                assert_eq!(done, offset == 0, "{name}: {offset}");
             }
             assert_eq!(response, WriteResponse::default(), "{name}");
             assert!(!key_exists(&db, b"c").await, "{name}");
@@ -328,9 +328,7 @@ fn test_db_process_write_allocations() {
             write(&db, &setup, 1).await.unwrap();
             let bytes = request(1).encode_to_vec();
             let view = WriteRequestView::decode_view(&bytes).unwrap();
-            db.process_write(view, 2, 0, &mut NoOpCallback, &mut response)
-                .await
-                .unwrap();
+            process_write(&db, view, 2, 0, &mut response).await.unwrap();
             dbs.push(db);
         }
         let [db, raw] = <[Db<SimFs>; 2]>::try_from(dbs).unwrap();
@@ -340,10 +338,8 @@ fn test_db_process_write_allocations() {
 
         let bytes = request(2).encode_to_vec();
         let view = WriteRequestView::decode_view(&bytes).unwrap();
-        let (n, poll) = allocated_bytes(|| {
-            poll_now(db.process_write(view, 3, 0, &mut NoOpCallback, &mut response))
-        });
-        assert!(matches!(poll, Poll::Ready(Ok(()))));
+        let (n, poll) = allocated_bytes(|| poll_now(process_write(&db, view, 3, 0, &mut response)));
+        assert!(matches!(poll, Poll::Ready(Ok(Written::Done))));
 
         // What the write put, as it stored it
         let sequence_key = seq_key("s", &[2]);
@@ -432,6 +428,7 @@ fn test_db_process_write_logs_operations_at_debug_level() {
     tracing::subscriber::with_default(subscriber, || {
         simulate(async move |stores| {
             let db = stores.open(Encoder::Natural).await;
+            put_raw(&db, &session_of(5), b"").await;
             write(&db, &request, 0).await.unwrap();
             db.close().await.unwrap();
         });

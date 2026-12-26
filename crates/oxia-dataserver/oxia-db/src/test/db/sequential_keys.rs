@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use super::*;
-use crate::error::{DbError, Rejection};
 
 /// A sequential put generates its key: its prefix, the put's key, then each
 /// value of the last key of the sequence plus the put's delta for it. A put
@@ -273,7 +272,7 @@ fn test_db_sequence_key_validation() {
             let err = write(&db, &request, 1).await.unwrap_err();
             let rejection = Rejection::InvalidSequentialKey(reason);
             assert!(
-                matches!(&err, DbError::WriteRejected(found) if *found == rejection),
+                matches!(&err, WriteFailure::Rejected(found) if *found == rejection),
                 "{name}: {err}"
             );
             assert_eq!(list_all(&db).await, keys, "{name}");
@@ -375,7 +374,7 @@ fn test_db_sequential_keys_notification_rejected_write() {
         ];
         for (offset, request) in (1..).zip(&requests) {
             let err = write(&db, request, offset).await.unwrap_err();
-            assert!(matches!(err, DbError::WriteRejected(_)), "{offset}: {err}");
+            assert!(matches!(err, WriteFailure::Rejected(_)), "{offset}: {err}");
             assert_eq!(list_all(&db).await, [seq_key("a", &[1, 1])], "{offset}");
             assert_eq!(receive_now(&mut waiter), Poll::Pending, "{offset}");
         }

@@ -841,9 +841,9 @@ TestQuorumAckTracker_CumulativeAckQuorum = { ported = "oxia_shard::lead::quorum:
 TestQuorumAckTracker_WaitForHeadOffsetOrCommitAdvance = { ported = "oxia_shard::lead::quorum::downstream::tests::streaming::test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it" }
 TestCursorAckerAckAfterTrackerClose = { not_applicable = "The Downstreams of a term, which take the acks, close before its votes go: oxia_shard::lead::quorum::downstream::tests::streaming::test_follower_cursor_close_cancels_the_stream checks that no stream is left." }
 TestQuorumAckTrackerWaitForCommitOffsetCanceled = { not_applicable = "The Rust tasks wait for the commit offset with a subscription to fanwal's CommitWatch, which fanwal tests, and end with their context." }
-TestSessionDeleteShadowKeysReadFailure = { ported = "oxia_shard::lead::session_manager::write::tests::test_session_delete_shadow_keys_read_failure" }
-TestSecondaryIndexGetReadFailure = { ported = "oxia_shard::lead::secondary_indexes::tests::reads::test_secondary_index_reads_fail_on_read_error" }
-TestSecondaryIndexNameValidation = { ported = "oxia_shard::lead::secondary_indexes::write::tests::test_secondary_index_name_validation" }
+TestSessionDeleteShadowKeysReadFailure = { ported = "oxia_db::session::write::tests::test_session_delete_shadow_keys_read_failure" }
+TestSecondaryIndexGetReadFailure = { ported = "oxia_db::sec_indexes::tests::reads::test_secondary_index_reads_fail_on_read_error" }
+TestSecondaryIndexNameValidation = { ported = "oxia_db::sec_indexes::write::tests::test_secondary_index_name_validation" }
 TestSecondaryIndices_List = { ported = "oxia_shard::lead::tests::secondary_index_scan::test_secondary_indices_list" }
 TestSecondaryIndices_RangeScan = { ported = "oxia_shard::lead::tests::secondary_index_scan::test_secondary_indices_range_scan" }
 TestSecondaryIndexRangeScanWithoutValues = { ported = "oxia_shard::lead::tests::secondary_index_scan::test_secondary_index_range_scan_without_values" }
@@ -852,40 +852,40 @@ TestSecondaryIndexRangeScanSkipsLeakedEntries = { ported = "oxia_shard::lead::te
 TestSecondaryIndices_MultipleKeysForSameIdx = { ported = "oxia_shard::lead::tests::secondary_index_scan::test_secondary_indices_multiple_keys_for_same_idx" }
 TestSecondaryIndices_GetBoundedToRequestedIndex = { ported = "oxia_shard::lead::tests::secondary_index_get::test_secondary_indices_get_bounded_to_requested_index" }
 TestSecondaryIndices_GetFollowsKeySorting = { ported = "oxia_shard::lead::tests::secondary_index_get::test_secondary_indices_get_follows_key_sorting" }
-TestSecondaryIndexGetReturnsRecordAsOfEntry = { ported = "oxia_shard::lead::secondary_indexes::get::tests::test_secondary_index_get_returns_record_as_of_entry" }
+TestSecondaryIndexGetReturnsRecordAsOfEntry = { ported = "oxia_db::sec_indexes::get::tests::test_secondary_index_get_returns_record_as_of_entry" }
 TestSecondaryIndexGetSkipsEntriesOfLongerSecondaryKeys = { ported = "oxia_shard::lead::tests::secondary_index_get::test_secondary_index_get_skips_entries_of_longer_secondary_keys" }
-TestSecondaryIndexGetSeeksPastTheEntriesOfLongerSecondaryKeys = { ported = "oxia_shard::lead::secondary_indexes::get::tests::test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys" }
-TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtends = { ported = "oxia_shard::lead::secondary_indexes::find_entry::tests::test_secondary_index_get_finds_keys_that_the_requested_key_extends" }
-TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtendsWithNul = { ported = "oxia_shard::lead::secondary_indexes::find_entry::tests::test_secondary_index_get_finds_keys_that_the_requested_key_extends_with_nul" }
-TestSecondaryIndexCeilingPrefersTheExactKeyOverItsNulExtension = { ported = "oxia_shard::lead::secondary_indexes::find_entry::tests::test_secondary_index_ceiling_prefers_the_exact_key_over_its_nul_extension" }
-TestSecondaryIndexGetChecksTheKeysThatTheRequestedKeyExtendsOnSplitChild = { ported = "oxia_shard::lead::secondary_indexes::get::tests::test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_split_child" }
+TestSecondaryIndexGetSeeksPastTheEntriesOfLongerSecondaryKeys = { ported = "oxia_db::sec_indexes::get::tests::test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys" }
+TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtends = { ported = "oxia_db::sec_indexes::find_entry::tests::test_secondary_index_get_finds_keys_that_the_requested_key_extends" }
+TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtendsWithNul = { ported = "oxia_db::sec_indexes::find_entry::tests::test_secondary_index_get_finds_keys_that_the_requested_key_extends_with_nul" }
+TestSecondaryIndexCeilingPrefersTheExactKeyOverItsNulExtension = { ported = "oxia_db::sec_indexes::find_entry::tests::test_secondary_index_ceiling_prefers_the_exact_key_over_its_nul_extension" }
+TestSecondaryIndexGetChecksTheKeysThatTheRequestedKeyExtendsOnSplitChild = { ported = "oxia_db::sec_indexes::get::tests::test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_split_child" }
 TestSecondaryIndices_ListFollowsKeySorting = { ported = "oxia_shard::lead::tests::secondary_index_scan::test_secondary_indices_list_follows_key_sorting" }
 TestSecondaryIndexListAndRangeScanEndInclusive = { ported = "oxia_shard::lead::tests::secondary_index_scan::test_secondary_index_list_and_range_scan_end_inclusive" }
-TestSecondaryIndexListEndInclusiveSeeksToEndKey = { ported = "oxia_shard::lead::secondary_indexes::list::tests::test_secondary_index_list_end_inclusive_seeks_to_end_key" }
+TestSecondaryIndexListEndInclusiveSeeksToEndKey = { ported = "oxia_db::sec_indexes::list::tests::test_secondary_index_list_end_inclusive_seeks_to_end_key" }
 TestSecondaryIndices_SecondaryKeyWithSeparator = { ported = "oxia_shard::lead::tests::secondary_index_scan::test_secondary_indices_secondary_key_with_separator" }
 TestSecondaryIndices_SessionEnd = { ported = "oxia_shard::lead::tests::secondary_index_scan::test_secondary_indices_session_end" }
-TestSecondaryIndices_OverwriteSkipsUnchangedEntries = { ported = "oxia_shard::lead::secondary_indexes::write::tests::test_secondary_indices_overwrite_skips_unchanged_entries" }
-TestDoSecondaryGet_UnsupportedComparisonType = { ported = "oxia_shard::lead::secondary_indexes::get::tests::test_secondary_index_get_unsupported_comparison_type" }
+TestSecondaryIndices_OverwriteSkipsUnchangedEntries = { ported = "oxia_db::db::internal_keys::tests::test_secondary_indices_overwrite_skips_unchanged_entries" }
+TestDoSecondaryGet_UnsupportedComparisonType = { ported = "oxia_db::sec_indexes::get::tests::test_secondary_index_get_unsupported_comparison_type" }
 TestSecondaryIndexesUpdateCallbackOnPutFailsWhenBatchFails = { not_applicable = "Go's mock batch fails the deletions and the writes of the entries of the indexes: roble's batch fails a write only past the 4 GiB of a memtable, as for TestPebbleBatchPutFailsWhenSetFails of the kvstore. The callback reads nothing from the store for the indexes." }
 TestWrapperUpdateCallbackValidatePutStopsAtSessionRejection = { not_applicable = "Go's session callback validates nothing: its ValidatePut returns OK, which the test replaces to reach the wrapper's check of the status. The Rust callback validates the names of the indexes only, as test_secondary_index_name_validation checks." }
-TestWrapperUpdateCallbackGolden = { ported = "oxia_shard::lead::secondary_indexes::write::tests::test_wrapper_update_callback_golden" }
-TestWrapperUpdateCallbackGoldenChangesWithEachFeature = { ported = "oxia_shard::lead::secondary_indexes::write::tests::test_wrapper_update_callback_golden_changes_with_each_feature" }
+TestWrapperUpdateCallbackGolden = { ported = "oxia_db::db::internal_keys::tests::test_wrapper_update_callback_golden" }
+TestWrapperUpdateCallbackGoldenChangesWithEachFeature = { ported = "oxia_db::db::internal_keys::tests::test_wrapper_update_callback_golden_changes_with_each_feature" }
 TestSecondaryIndexListIteratorPanicsOnUnsupportedCalls = { not_applicable = "Go's iterator of a list refuses the Prev, SeekGE and SeekLT of the interface of its iterators, which the Rust one doesn't have, and its Key panics on a key that is not one of an entry: the Rust list reads the keys of an entry as it moves onto it, and fails the move with InvalidIndexEntryKey, as test_secondary_index_list_fails_on_malformed_entry checks." }
-TestSecondaryIndexRangeScanIteratorKeyIsPrimaryKey = { ported = "oxia_shard::lead::secondary_indexes::range_scan::tests::test_secondary_index_range_scan_iterator_key_is_primary_key" }
+TestSecondaryIndexRangeScanIteratorKeyIsPrimaryKey = { ported = "oxia_db::sec_indexes::range_scan::tests::test_secondary_index_range_scan_iterator_key_is_primary_key" }
 TestSecondaryIndexQueriesFailWhenIteratorCreationFails = { not_applicable = "Go's hook fails the making of the iterator of the list, the range scan and the get through an index: making a prefix iterator reads nothing here, as for TestDBKeyPrefixIteratorFailsWhenScanFails. test_secondary_index_reads_fail_on_read_error checks that the three fail as their reads do." }
-TestSecondaryIndexRangeScanFailsWhenRecordReadFails = { ported = "oxia_shard::lead::secondary_indexes::tests::reads::test_secondary_index_reads_fail_on_read_error" }
-TestSecondaryIndexGetFailsOnMalformedPrimaryKey = { ported = "oxia_shard::lead::secondary_indexes::get::tests::test_secondary_index_get_fails_on_malformed_primary_key" }
-TestSecondaryIndexGetSkipsEntriesWithoutPrimaryKey = { ported = "oxia_shard::lead::secondary_indexes::find_entry::tests::test_secondary_index_get_skips_entries_without_primary_key" }
+TestSecondaryIndexRangeScanFailsWhenRecordReadFails = { ported = "oxia_db::sec_indexes::tests::reads::test_secondary_index_reads_fail_on_read_error" }
+TestSecondaryIndexGetFailsOnMalformedPrimaryKey = { ported = "oxia_db::sec_indexes::get::tests::test_secondary_index_get_fails_on_malformed_primary_key" }
+TestSecondaryIndexGetSkipsEntriesWithoutPrimaryKey = { ported = "oxia_db::sec_indexes::find_entry::tests::test_secondary_index_get_skips_entries_without_primary_key" }
 TestSecondaryIndices_GetHigherSkipsSharedSecondaryKey = { ported = "oxia_shard::lead::tests::secondary_index_get::test_secondary_indices_get_higher_skips_shared_secondary_key" }
 TestSecondaryIndexGetHigherReturnsLongerKeyWithSeparator = { ported = "oxia_shard::lead::tests::secondary_index_get::test_secondary_index_get_higher_returns_longer_key_with_separator" }
-TestSessionKey = { ported = "oxia_db::sessions::keys::tests::test_session_key" }
-TestSessionUpdateOperationCallback_OnPut = { ported = "oxia_shard::lead::session_manager::write::tests::test_session_update_operation_callback_on_put" }
-TestSessionUpdateOperationCallbackOnPutShadowOfSameSession = { ported = "oxia_shard::lead::session_manager::write::tests::test_session_update_operation_callback_on_put_shadow_of_same_session" }
-TestSessionUpdateOperationCallback_OnDeleteWithEntry = { ported = "oxia_shard::lead::session_manager::write::tests::test_session_update_operation_callback_on_delete_with_entry" }
+TestSessionKey = { ported = "oxia_db::session::keys::tests::test_session_key" }
+TestSessionUpdateOperationCallback_OnPut = { ported = "oxia_db::session::write::tests::test_session_update_operation_callback_on_put" }
+TestSessionUpdateOperationCallbackOnPutShadowOfSameSession = { ported = "oxia_db::session::write::tests::test_session_update_operation_callback_on_put_shadow_of_same_session" }
+TestSessionUpdateOperationCallback_OnDeleteWithEntry = { ported = "oxia_db::session::write::tests::test_session_update_operation_callback_on_delete_with_entry" }
 TestSessionUpdateOperationCallbackOnPutFailsWhenBatchFails = { not_applicable = "Go's mock batch fails the release of the read of the session, and the deletions of the shadow keys: a get of roble's batch has nothing to release, and the batch fails a deletion only past the 4 GiB of a memtable. A read of the session that fails fails the put, as test_session_update_operation_callback_on_put_fails_when_read_fails checks." }
-TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsWhenBatchFails = { ported = "oxia_shard::lead::session_manager::write::tests::test_session_update_operation_callback_on_delete_with_entry_fails_when_batch_fails" }
-TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsOnMalformedShadowKey = { ported = "oxia_shard::lead::session_manager::write::tests::test_session_update_operation_callback_on_delete_with_entry_fails_on_malformed_shadow_key" }
-TestShadowKeysRange = { ported = "oxia_db::sessions::keys::tests::test_shadow_keys_range" }
+TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsWhenBatchFails = { ported = "oxia_db::session::write::tests::test_session_update_operation_callback_on_delete_with_entry_fails_when_batch_fails" }
+TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsOnMalformedShadowKey = { ported = "oxia_db::session::write::tests::test_session_update_operation_callback_on_delete_with_entry_fails_on_malformed_shadow_key" }
+TestShadowKeysRange = { ported = "oxia_db::session::keys::tests::test_shadow_keys_range" }
 TestSessionManager = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_through_the_leader" }
 TestSessionManagerCreateSessionFailsWhenRegistrationIsRejected = { not_applicable = "Go replaces the callback of the writes to reject the put of the key of the session. The Rust callback can't be replaced, and rejects no put without a session: the check of the status is kept, as Go's." }
 TestSessionManagerCreateSessionFailsWhenMetadataFailsToMarshal = { not_applicable = "Go fails the encoding of the metadata through a hook of the manager. Encoding a message can't fail in Rust." }
@@ -898,18 +898,18 @@ TestSessionManager_SessionCallsDuringNewTerms = { ported = "oxia_shard::lead::se
 TestSessionManagerReopening = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_reopening" }
 TestSessionManager_CloseDeletesEphemeralRecords = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_close_deletes_ephemeral_records" }
 TestSessionManager_DeleteEphemeralRecord = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_delete_ephemeral_record" }
-TestSession_PutWithExpiredSession = { ported = "oxia_shard::lead::session_manager::write::tests::test_session_update_operation_callback_on_put" }
-TestSplitChild_SessionCreatedDuringCatchUp = { ported = "oxia_shard::lead::session_manager::write::tests::test_split_child_session_created_during_catch_up" }
-TestSplitChild_RecordInternalKeysFollowPartitionKey = { ported = "oxia_shard::lead::session_manager::write::tests::test_split_child_record_internal_keys_follow_partition_key" }
+TestSession_PutWithExpiredSession = { ported = "oxia_db::session::write::tests::test_session_update_operation_callback_on_put" }
+TestSplitChild_SessionCreatedDuringCatchUp = { ported = "oxia_db::session::write::tests::test_split_child_session_created_during_catch_up" }
+TestSplitChild_RecordInternalKeysFollowPartitionKey = { ported = "oxia_db::session::write::tests::test_split_child_record_internal_keys_follow_partition_key" }
 TestSessionManager_CloseWithInFlightExpiry = { not_applicable = "Go's Close waits for the expiry scheduler, which takes the lock of the manager to end. The Rust manager has no lock, and the leader doesn't wait for the expiry task: the task ends on its own once it sees the manager stopped, as test_session_manager_stop_during_expiry_proposal checks." }
 TestSessionManager_SessionCallsOnNodeNotLeading = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_session_calls_on_node_not_leading" }
 TestSessionManagerReopening_KeySorting = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_reopening_key_sorting" }
 TestSessionManagerInitializeSkipsMalformedSessions = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_initialize_skips_malformed_sessions" }
 TestSessionManagerInitializeFailsWhenReadsFail = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_initialize_fails_when_reads_fail" }
 TestSessionManager_DeleteOrphanedEphemeralRecords = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_delete_orphaned_ephemeral_records" }
-TestIsSessionKey = { ported = "oxia_db::sessions::keys::tests::test_is_session_key" }
+TestIsSessionKey = { ported = "oxia_db::session::keys::tests::test_is_session_key" }
 TestSessionManager_ActiveSessionsMetric = { ported = "oxia_shard::lead::session_manager::manager::tests::test_session_manager_active_sessions_metric" }
-TestSessionShadowSkipSameSessionChecksum = { ported = "oxia_shard::lead::session_manager::write::tests::test_session_shadow_skip_same_session_checksum" }
+TestSessionShadowSkipSameSessionChecksum = { ported = "oxia_db::session::write::tests::test_session_shadow_skip_same_session_checksum" }
 TestSession_HeartbeatExtendsDeadline = { ported = "oxia_shard::lead::session::tests::test_session_heartbeat_extends_deadline" }
 TestSession_KeepAliveAfterRemove = { ported = "oxia_shard::lead::session::tests::test_session_keep_alive_after_remove" }
 TestSession_StartNudgesSchedulerOnEarlierDeadline = { ported = "oxia_shard::lead::session::tests::test_session_start_nudges_scheduler_on_earlier_deadline" }
@@ -960,19 +960,19 @@ TestLeaderControllerRetriesFailedApplyWhenTheWalCantBeRead = { ported = "oxia-te
 # TestLeaderControllerRetriesFailedApplyWhenTheWalCantBeRead: its "read" case fails the read at reader.readNext. Its "open" case doesn't apply: opening a Rust reader does no I/O, and fails only past the trimming, which keeps the entries not applied. Its "missing" and "invalid" cases end in an error of the same read, or of decoding its entry, which the retry handles as it does the failed read.
 TestLeaderController_DeferredSplitFilter = { ported = "oxia_shard::lead::split_filter::tests::leader::test_leader_controller_deferred_split_filter" }
 TestLeaderController_DeferredSplitFilterWaitsForQuorum = { ported = "oxia_shard::lead::split_filter::tests::leader::test_leader_controller_deferred_split_filter_waits_for_quorum" }
-TestSecondaryIndexes_DeferredSplitFilter = { ported = "oxia_shard::lead::split_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter" }
-TestSessionDelete_DeferredSplitFilterNotifications = { ported = "oxia_shard::lead::split_filter::tests::sessions::test_session_delete_deferred_split_filter_notifications" }
-TestSecondaryIndexes_DeferredSplitFilterRacingLastStep = { ported = "oxia_shard::lead::split_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_racing_last_step" }
-# TestSecondaryIndexes_DeferredSplitFilterRacingLastStep: its FLOOR get is checked by oxia_shard::lead::split_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_racing_last_step_floor.
-TestSecondaryIndexes_DeferredSplitFilterReplacedRecord = { ported = "oxia_shard::lead::split_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_replaced_record" }
-TestSecondaryIndexesDeferredSplitFilterRacingWrites = { ported = "oxia_shard::lead::split_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_racing_writes" }
-# TestSecondaryIndexesDeferredSplitFilterRacingWrites: its get is checked by oxia_shard::lead::split_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_racing_writes_get.
-TestSecondaryIndexes_DeferredSplitFilterQueryEnd = { ported = "oxia_shard::lead::split_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_query_end" }
+TestSecondaryIndexes_DeferredSplitFilter = { ported = "oxia_db::split::deferred_filter::tests::sec_indexes::test_secondary_indexes_deferred_split_filter" }
+TestSessionDelete_DeferredSplitFilterNotifications = { ported = "oxia_db::split::deferred_filter::tests::sessions::test_session_delete_deferred_split_filter_notifications" }
+TestSecondaryIndexes_DeferredSplitFilterRacingLastStep = { ported = "oxia_db::split::deferred_filter::tests::sec_indexes::test_secondary_indexes_deferred_split_filter_racing_last_step" }
+# TestSecondaryIndexes_DeferredSplitFilterRacingLastStep: its FLOOR get is checked by oxia_db::split::deferred_filter::tests::sec_indexes::test_secondary_indexes_deferred_split_filter_racing_last_step_floor.
+TestSecondaryIndexes_DeferredSplitFilterReplacedRecord = { ported = "oxia_db::split::deferred_filter::tests::sec_indexes::test_secondary_indexes_deferred_split_filter_replaced_record" }
+TestSecondaryIndexesDeferredSplitFilterRacingWrites = { ported = "oxia_db::split::deferred_filter::tests::sec_indexes::test_secondary_indexes_deferred_split_filter_racing_writes" }
+# TestSecondaryIndexesDeferredSplitFilterRacingWrites: its get is checked by oxia_db::split::deferred_filter::tests::sec_indexes::test_secondary_indexes_deferred_split_filter_racing_writes_get.
+TestSecondaryIndexes_DeferredSplitFilterQueryEnd = { ported = "oxia_db::split::deferred_filter::tests::sec_indexes::test_secondary_indexes_deferred_split_filter_query_end" }
 TestLeaderControllerStartDeferredSplitFilterWithoutFeature = { ported = "oxia_shard::lead::split_filter::tests::leader::test_leader_controller_start_deferred_split_filter_without_feature" }
 TestLeaderControllerStartDeferredSplitFilterStopsWhenTermChanges = { ported = "oxia_shard::lead::split_filter::tests::leader::test_leader_controller_start_deferred_split_filter_stops_when_term_changes" }
 TestLeaderControllerApplyDeferredSplitFilter = { ported = "oxia_shard::lead::split_filter::tests::leader::test_leader_controller_apply_deferred_split_filter" }
 # TestLeaderControllerApplyDeferredSplitFilter: the steps that a frozen shard rejects, retried until the term ends, are checked by oxia_shard::lead::split_filter::tests::leader::test_leader_controller_apply_deferred_split_filter_frozen.
-TestKeptIndexEntriesIteratorFailsWhenEntryCheckFails = { ported = "oxia_shard::lead::split_filter::tests::secondary_indexes::test_kept_index_entries_iterator_fails_when_entry_check_fails" }
+TestKeptIndexEntriesIteratorFailsWhenEntryCheckFails = { ported = "oxia_db::split::deferred_filter::tests::sec_indexes::test_kept_index_entries_iterator_fails_when_entry_check_fails" }
 TestLeaderController_BecomeLeader_RF2 = { ported = "oxia_shard::lead::tests::followers::test_leader_controller_become_leader_rf2" }
 TestLeaderController_AddFollower = { ported = "oxia_shard::lead::tests::followers::test_leader_controller_add_follower" }
 TestLeaderController_AddFollowerRepeated = { ported = "oxia_shard::lead::tests::followers::test_leader_controller_add_follower_repeated" }
@@ -1038,36 +1038,36 @@ TestLeaderControllerBecomeLeaderFailsWhenTheTermEntryCantBeAppended = { not_appl
 TestLeaderControllerBecomeLeaderReleasesTheTermItFailsToLead = { ported = "oxia_shard::lead::tests::recovery::test_leader_controller_become_leader_releases_the_term_it_fails_to_lead" }
 
 ["oxiad/dataserver/controller/statemachine"]
-TestApplyLogEntry_WriteRequest = { ported = "oxia_shard::sm::apply::tests::test_apply_log_entry_write_request" }
-TestApplyLogEntry_ControlRequest = { ported = "oxia_shard::sm::apply::tests::test_apply_log_entry_control_request" }
-TestApplyLogEntry_InvalidBytes = { ported = "oxia_shard::sm::apply::tests::test_apply_log_entry_invalid_bytes" }
-TestApplyLogEntry_RejectedWrite = { ported = "oxia_shard::sm::apply::tests::test_apply_log_entry_rejected_write" }
-TestApplyLogEntry_SplitFilter = { ported = "oxia_shard::sm::apply::tests::test_apply_log_entry_split_filter" }
-TestApplyLogEntry_DeferredSplitFilter = { ported = "oxia_shard::sm::apply::tests::test_apply_log_entry_deferred_split_filter" }
-TestApplyLogEntry_MultipleEntries = { ported = "oxia_shard::sm::apply::tests::test_apply_log_entry_multiple_entries" }
-TestApplyLogEntry_ControlRequestPersistsCommitOffsetForWalReplay = { ported = "oxia_shard::sm::apply::tests::test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay" }
-TestApplyLogEntryControlRequestError = { ported = "oxia_shard::sm::apply::tests::test_apply_log_entry_control_request_error" }
-TestApplyLogEntryWriteError = { ported = "oxia_shard::sm::apply::tests::test_apply_log_entry_write_error" }
-TestApplyLogEntryUnknownType = { ported = "oxia_shard::sm::apply::tests::test_apply_log_entry_unknown_type" }
-TestApplyLogEntryWithSplitFilterControlRequest = { ported = "oxia_shard::sm::apply::tests::test_apply_log_entry_with_split_filter_control_request" }
-TestApplyLogEntryWithSplitFilterControlRequestError = { ported = "oxia_shard::sm::apply::tests::test_apply_log_entry_with_split_filter_control_request_error" }
-TestApplyLogEntryWithSplitFilterInvalidBytes = { ported = "oxia_shard::sm::apply::tests::test_apply_log_entry_with_split_filter_invalid_bytes" }
-TestApplyLogEntryWithSplitFilterWriteError = { ported = "oxia_shard::sm::apply::tests::test_apply_log_entry_with_split_filter_write_error" }
-TestApplyLogEntryWithSplitFilterSkipsEntryOutsideRange = { ported = "oxia_shard::sm::apply::tests::test_apply_log_entry_with_split_filter_skips_entry_outside_range" }
-TestApplyLogEntryWithSplitFilterUnknownType = { ported = "oxia_shard::sm::apply::tests::test_apply_log_entry_with_split_filter_unknown_type" }
-TestApplyProposal_Write = { ported = "oxia_shard::sm::apply::tests::test_apply_proposal_write" }
-TestApplyProposal_Control_FeatureEnable = { ported = "oxia_shard::sm::apply::tests::test_apply_proposal_control_feature_enable" }
-TestApplyProposal_Write_MultipleKeys = { ported = "oxia_shard::sm::apply::tests::test_apply_proposal_write_multiple_keys" }
-TestApplyProposal_ThenApplyLogEntry = { ported = "oxia_shard::sm::apply::tests::test_apply_proposal_then_apply_log_entry" }
-TestNotificationsTrimmer_GapFromControlRequests = { ported = "oxia_shard::sm::apply::tests::test_notifications_trimmer_gap_from_control_requests" }
+TestApplyLogEntry_WriteRequest = { ported = "oxia_db::db::write::tests::test_apply_log_entry_write_request" }
+TestApplyLogEntry_ControlRequest = { ported = "oxia_db::db::write::tests::test_apply_log_entry_control_request" }
+TestApplyLogEntry_InvalidBytes = { ported = "oxia_db::db::write::tests::test_apply_log_entry_invalid_bytes" }
+TestApplyLogEntry_RejectedWrite = { ported = "oxia_db::db::write::tests::test_apply_log_entry_rejected_write" }
+TestApplyLogEntry_SplitFilter = { ported = "oxia_db::db::write::tests::test_apply_log_entry_split_filter" }
+TestApplyLogEntry_DeferredSplitFilter = { ported = "oxia_db::db::write::tests::test_apply_log_entry_deferred_split_filter" }
+TestApplyLogEntry_MultipleEntries = { ported = "oxia_db::db::write::tests::test_apply_log_entry_multiple_entries" }
+TestApplyLogEntry_ControlRequestPersistsCommitOffsetForWalReplay = { ported = "oxia_db::db::write::tests::test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay" }
+TestApplyLogEntryControlRequestError = { ported = "oxia_db::db::write::tests::test_apply_log_entry_control_request_error" }
+TestApplyLogEntryWriteError = { ported = "oxia_db::db::write::tests::test_apply_log_entry_write_error" }
+TestApplyLogEntryUnknownType = { ported = "oxia_db::db::write::tests::test_apply_log_entry_unknown_type" }
+TestApplyLogEntryWithSplitFilterControlRequest = { ported = "oxia_db::db::write::tests::test_apply_log_entry_with_split_filter_control_request" }
+TestApplyLogEntryWithSplitFilterControlRequestError = { ported = "oxia_db::db::write::tests::test_apply_log_entry_with_split_filter_control_request_error" }
+TestApplyLogEntryWithSplitFilterInvalidBytes = { ported = "oxia_db::db::write::tests::test_apply_log_entry_with_split_filter_invalid_bytes" }
+TestApplyLogEntryWithSplitFilterWriteError = { ported = "oxia_db::db::write::tests::test_apply_log_entry_with_split_filter_write_error" }
+TestApplyLogEntryWithSplitFilterSkipsEntryOutsideRange = { ported = "oxia_db::db::write::tests::test_apply_log_entry_with_split_filter_skips_entry_outside_range" }
+TestApplyLogEntryWithSplitFilterUnknownType = { ported = "oxia_db::db::write::tests::test_apply_log_entry_with_split_filter_unknown_type" }
+TestApplyProposal_Write = { ported = "oxia_db::db::write::tests::test_apply_proposal_write" }
+TestApplyProposal_Control_FeatureEnable = { ported = "oxia_db::db::write::tests::test_apply_proposal_control_feature_enable" }
+TestApplyProposal_Write_MultipleKeys = { ported = "oxia_db::db::write::tests::test_apply_proposal_write_multiple_keys" }
+TestApplyProposal_ThenApplyLogEntry = { ported = "oxia_db::db::write::tests::test_apply_proposal_then_apply_log_entry" }
+TestNotificationsTrimmer_GapFromControlRequests = { ported = "oxia_db::db::write::tests::test_notifications_trimmer_gap_from_control_requests" }
 TestNewWriteProposal = { ported = "oxia_shard::lead::quorum::quorum::tests::test_new_write_proposal" }
 TestNewControlProposal = { ported = "oxia_shard::lead::quorum::quorum::tests::test_new_control_proposal" }
 TestWriteProposal_ToLogEntry = { ported = "oxia_shard::lead::quorum::proposal::tests::test_write_proposal_to_log_entry" }
 TestControlProposal_ToLogEntry = { ported = "oxia_shard::lead::quorum::proposal::tests::test_control_proposal_to_log_entry" }
-TestControlProposalApplyReturnsDBError = { ported = "oxia_shard::sm::proposal::tests::test_control_proposal_apply_returns_db_error" }
-TestNewProposalFromLogEntry = { ported = "oxia_shard::sm::proposal::tests::test_new_proposal_from_log_entry" }
-TestNewProposalFromLogEntryInvalidBytes = { ported = "oxia_shard::sm::proposal::tests::test_new_proposal_from_log_entry_invalid_bytes" }
-TestNewProposalFromLogEntryUnknownType = { ported = "oxia_shard::sm::proposal::tests::test_new_proposal_from_log_entry_unknown_type" }
+TestControlProposalApplyReturnsDBError = { ported = "oxia_db::db::write::tests::test_control_proposal_apply_returns_db_error" }
+TestNewProposalFromLogEntry = { ported = "oxia_db::db::write::tests::test_new_proposal_from_log_entry" }
+TestNewProposalFromLogEntryInvalidBytes = { ported = "oxia_db::db::write::tests::test_apply_log_entry_invalid_bytes" }
+TestNewProposalFromLogEntryUnknownType = { ported = "oxia_db::db::write::tests::test_apply_log_entry_unknown_type" }
 
 ["oxiad/dataserver/database"]
 TestReadCheckpointReturnsTheCommitOffsetAndTermOfTheFiles = { ported = "oxia_db::db::checkpoint::tests::test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files" }
@@ -1144,7 +1144,7 @@ TestInheritedNotifications_Filter = { ported = "oxia_db::split::notifications::t
 TestInheritedNotificationsFilterFailsOnCorruptedBatch = { ported = "oxia_db::split::notifications::tests::test_inherited_notifications_filter_fails_on_corrupted_batch" }
 TestInheritedNotificationsFilterFailsWhenMarshalFails = { not_applicable = "A batch of notifications is encoded with buffa, which has no error to fail with." }
 TestDeferredSplitFilter_Reads = { ported = "oxia_db::split::deferred_filter::tests::reads::test_deferred_split_filter_reads" }
-TestDeferredSplitFilter_ListSeek = { ported = "oxia_db::split::deferred_filter::tests::reads::test_deferred_split_filter_list_seek" }
+TestDeferredSplitFilter_ListSeek = { not_applicable = "Go seeks and goes back with the iterator of a list. The Rust list only moves forward: its cursor, Keys, gives the next key. test_deferred_split_filter_reads checks that it skips the records that the child doesn't keep, and test_deferred_split_filter_internal_keys that it keeps the internal keys." }
 TestDeferredSplitFilter_InternalKeys = { ported = "oxia_db::split::deferred_filter::tests::reads::test_deferred_split_filter_internal_keys" }
 TestDeferredSplitFilter_Recovery = { ported = "oxia_db::split::deferred_filter::tests::writes::test_deferred_split_filter_recovery" }
 TestDeferredSplitFilter_ParentWrites = { ported = "oxia_db::split::deferred_filter::tests::writes::test_deferred_split_filter_parent_writes" }
@@ -1156,8 +1156,8 @@ TestDeferredSplitFilter_StepKeepsChildRecords = { ported = "oxia_db::split::defe
 TestDeferredSplitFilter_UnreadableRecord = { ported = "oxia_db::split::deferred_filter::tests::steps::test_deferred_split_filter_unreadable_record" }
 TestDeferredSplitFilter_RangeScanRacingLastStep = { ported = "oxia_db::split::deferred_filter::tests::steps::test_deferred_split_filter_range_scan_racing_last_step" }
 TestEntryPartitionKeyRejectsMalformedEntry = { ported = "oxia_db::split::deferred_filter::tests::reads::test_entry_partition_key_rejects_malformed_entry" }
-TestDeferredSplitFilterChildWriteFailsWhenDropCallbackFails = { ported = "oxia_db::split::deferred_filter::tests::writes::test_deferred_split_filter_child_write_fails_when_drop_callback_fails" }
-TestDeferredSplitFilterStepFailsWhenDropCallbackFails = { ported = "oxia_db::split::deferred_filter::tests::steps::test_deferred_split_filter_step_fails_when_drop_callback_fails" }
+TestDeferredSplitFilterChildWriteFailsWhenDropCallbackFails = { not_applicable = "Go replaces the callback that deletes the internal keys of a dropped record. The Rust database deletes them itself, from the entry of the record, which is a regular one: that reads nothing from the store, and roble's batch fails a deletion only past the 4 GiB of a memtable. the_internal_keys_of_a_dropped_record_go_with_it checks that they go with the record." }
+TestDeferredSplitFilterStepFailsWhenDropCallbackFails = { not_applicable = "Go replaces the callback that deletes the internal keys of a dropped record. The Rust database deletes them itself, from the entry of the record, which is a regular one: that reads nothing from the store, and roble's batch fails a deletion only past the 4 GiB of a memtable. the_internal_keys_of_a_dropped_record_go_with_it checks that they go with the record." }
 TestPrefixIteratorKeepsIndexEntry = { ported = "oxia_db::split::deferred_filter::tests::reads::test_prefix_iterator_keeps_index_entry" }
 TestDeferredSplitFilterGetFailsOnCorruptedRecord = { ported = "oxia_db::split::deferred_filter::tests::reads::test_deferred_split_filter_get_fails_on_corrupted_record" }
 TestDeferredSplitFilterGetRejectsUnknownComparison = { ported = "oxia_db::split::deferred_filter::tests::reads::test_deferred_split_filter_get_rejects_unknown_comparison" }
@@ -1262,8 +1262,8 @@ TestNotificationsTrimmerGetFirstLastWhenBatchesVanish = { not_applicable = "Go's
 TestNotificationsTrimmerTrimNotificationsSkipsVanishedFirstBatch = { not_applicable = "As TestNotificationsTrimmerGetFirstLastWhenBatchesVanish, for the first batch, whose time a pass reads from the scan that finds it." }
 TestNotificationsTrimmerTrimNotificationsWithSparseOffsets = { ported = "oxia_db::notifications::trimmer::tests::test_notifications_trimmer_trim_notifications_with_sparse_offsets" }
 TestNotificationsTrimmerReadFromPastLastBatch = { not_applicable = "Go's readFrom finds no batch from an offset once the batches after it were deleted, as in TestNotificationsTrimmerGetFirstLastWhenBatchesVanish: a pass reads from an offset at or before the last batch, which isn't deleted while it runs. test_notifications_trimmer_get_first_last_fails_on_invalid_key checks a read of the binary search that finds a key that holds no offset." }
-TestParseSecondaryIndexKey = { ported = "oxia_db::indexes::keys::tests::test_parse_secondary_index_key" }
-TestParseSecondaryIndexKeyRejectsMalformedKey = { ported = "oxia_db::indexes::keys::tests::test_parse_secondary_index_key_rejects_malformed_key" }
+TestParseSecondaryIndexKey = { ported = "oxia_db::sec_indexes::keys::tests::test_parse_secondary_index_key" }
+TestParseSecondaryIndexKeyRejectsMalformedKey = { ported = "oxia_db::sec_indexes::keys::tests::test_parse_secondary_index_key_rejects_malformed_key" }
 
 ["oxiad/dataserver/database/kvstore"]
 TestOpenSnapshotReaderFailsOnUnknownKeyEncoding = { ported = "oxia_db::kvstore::snapshot_reader::tests::test_open_snapshot_reader_fails_on_unknown_key_encoding" }

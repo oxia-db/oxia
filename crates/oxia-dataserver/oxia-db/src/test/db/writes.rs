@@ -150,9 +150,7 @@ fn test_db_same_key_mutations() {
         let db = stores.open(Encoder::Natural).await;
         let (t0, t1) = (1000, 2000);
         let request = puts(vec![put("k1", "v0")]);
-        let response = write_with(&db, &request, 0, t0, &mut NoOpCallback)
-            .await
-            .unwrap();
+        let response = write_at(&db, &request, 0, t0).await.unwrap();
         assert_eq!(status(response.puts[0].status), Status::OK);
         let version = response.puts[0].version.as_option().unwrap();
         assert_eq!(version.version_id, 0);
@@ -181,9 +179,7 @@ fn test_db_same_key_mutations() {
             }],
             ..Default::default()
         };
-        let response = write_with(&db, &request, 1, t1, &mut NoOpCallback)
-            .await
-            .unwrap();
+        let response = write_at(&db, &request, 1, t1).await.unwrap();
         assert_eq!(status(response.puts[0].status), Status::OK);
         let version = response.puts[0].version.as_option().unwrap();
         let version_id = version.version_id;
@@ -412,20 +408,17 @@ fn test_db_get_while_write_waits() {
 fn test_db_version_id_with_error() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        let mut callback = FakeCallback::failure();
+        // A record that doesn't decode fails the write of a put over it
+        put_raw(&db, b"damaged", &[0xff]).await;
         let request = puts(vec![
             put("/version-id/success", "3"),
-            put(FAILURE_KEY, "0"),
-            put(FAILURE_KEY, "2"),
+            put("damaged", "0"),
+            put("damaged", "2"),
         ]);
-        write_with(&db, &request, 0, 0, &mut callback)
-            .await
-            .unwrap_err();
+        write(&db, &request, 0).await.unwrap_err();
 
         let request = puts(vec![put("a", "0"), put("b", "1"), put("c", "2")]);
-        let response = write_with(&db, &request, 0, 0, &mut callback)
-            .await
-            .unwrap();
+        let response = write(&db, &request, 0).await.unwrap();
         assert_eq!(
             put_results(&response),
             [

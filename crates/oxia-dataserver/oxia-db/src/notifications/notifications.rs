@@ -22,11 +22,13 @@ use buffa::types::{
 use buffa::{DecodeError, DecodeOptions, EncodeSink};
 use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_proto::io::oxia::proto::v1::{NotificationBatch, NotificationType};
+use oxia_proto::proto::StorageEntryView;
 use roble::Fs;
 
+use crate::db::push_hex16;
 use crate::kvstore::{Comparison, GetBuf, IteratorOpts, Kv, WriteBatch};
-use crate::{DbError, DeferredSplitFilter, INVALID_OFFSET, push_hex16};
-use oxia_proto::proto::StorageEntryView;
+use crate::split::deferred_filter::DeferredSplitFilter;
+use crate::{DbError, INVALID_OFFSET};
 
 /// The start of the keys of the notification batches, whose values are not
 /// storage entries.
@@ -48,7 +50,7 @@ pub(crate) const MAX_READ_BATCHES: usize = 100;
 /// notification batch of its log entry. They are kept from one write to the
 /// next, with the room of their buffers (D39).
 #[derive(Debug, Default)]
-pub struct Notifications {
+pub(crate) struct Notifications {
     /// Whether the database's notifications are enabled: when they are not,
     /// it records none, and writes no batch.
     pub(super) enabled: bool,
@@ -97,7 +99,7 @@ impl Notifications {
 
     /// Records that the write put `key`, which now has `version_id`: it
     /// created the key if the key was never modified.
-    pub fn modified(&mut self, key: &[u8], version_id: i64, modifications_count: i64) {
+    pub(crate) fn modified(&mut self, key: &[u8], version_id: i64, modifications_count: i64) {
         let kind = if modifications_count > 0 {
             NotificationType::KEY_MODIFIED
         } else {
@@ -107,7 +109,7 @@ impl Notifications {
     }
 
     /// Records that the write deleted `key`.
-    pub fn deleted(&mut self, key: &[u8]) {
+    pub(crate) fn deleted(&mut self, key: &[u8]) {
         self.add(NotificationType::KEY_DELETED, key, None, None);
     }
 
@@ -115,8 +117,7 @@ impl Notifications {
     /// ephemeral record of a session that ends, is notified with
     /// [`Notifications::deleted_record`], rather than
     /// [`Notifications::deleted`], as Go's `NeedsDeletedRecord`.
-    #[must_use]
-    pub fn needs_deleted_record(&self) -> bool {
+    pub(crate) fn needs_deleted_record(&self) -> bool {
         self.enabled && self.split_filter.is_some()
     }
 
@@ -124,7 +125,7 @@ impl Notifications {
     /// `entry`, if it found it, as Go's `DeletedRecord`: a split child that
     /// still holds records outside its hash range doesn't notify the deletion
     /// of one it doesn't keep, which doesn't exist for its clients.
-    pub fn deleted_record(&mut self, key: &[u8], entry: Option<&StorageEntryView<'_>>) {
+    pub(crate) fn deleted_record(&mut self, key: &[u8], entry: Option<&StorageEntryView<'_>>) {
         if let (Some(filter), Some(entry)) = (&self.split_filter, entry)
             && !filter.keeps(key, entry)
         {
@@ -140,7 +141,7 @@ impl Notifications {
     /// Records that the write deleted the keys from `start` up to `end`. An
     /// empty end is kept as it is: the clients read it as all the keys from
     /// `start` on, which is what the write deletes.
-    pub fn deleted_range(&mut self, start: &[u8], end: &[u8]) {
+    pub(crate) fn deleted_range(&mut self, start: &[u8], end: &[u8]) {
         self.add(NotificationType::KEY_RANGE_DELETED, start, None, Some(end));
     }
 

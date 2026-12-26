@@ -34,10 +34,10 @@ use super::super::cache;
 use super::*;
 use crate::tests::{
     Logs, NAMESPACE, WakeCounter, batch_key, delete, delete_range, delete_range_statuses,
-    first_notification, notification_keys, offsets, poll_now, put, put_raw, puts,
-    read_notifications, simulate, stored_value, write, write_notification, write_with,
+    first_notification, notification_keys, offsets, poll_now, process_write, put, put_raw, puts,
+    read_notifications, simulate, stored_value, write, write_at, write_notification,
 };
-use crate::{Db, NoOpCallback, NotificationBatches};
+use crate::{Db, NotificationBatches, Written};
 
 /// The bytes of each batch are those that Go encodes, which the versions
 /// before it encoded from a map of the notifications by key: the golden bytes
@@ -298,9 +298,7 @@ fn test_db_notifications_cache_checksum() {
                 ..Default::default()
             };
             for db in &mut replicas {
-                write_with(db, &request, offset, offset as u64, &mut NoOpCallback)
-                    .await
-                    .unwrap();
+                write_at(db, &request, offset, offset as u64).await.unwrap();
             }
             assert!(!replicas[0].checksum().is_zero());
             let checksums = [replicas[0].checksum(), replicas[1].checksum()];
@@ -643,10 +641,9 @@ fn test_notifications_tracker_cached_write_allocations() {
         for db in &mut dbs {
             let view = WriteRequestView::decode_view(&bytes).unwrap();
             let mut response = WriteResponse::default();
-            let (n, poll) = allocated_bytes(|| {
-                poll_now(db.process_write(view, total, 0, &mut NoOpCallback, &mut response))
-            });
-            assert!(matches!(poll, Poll::Ready(Ok(()))));
+            let (n, poll) =
+                allocated_bytes(|| poll_now(process_write(db, view, total, 0, &mut response)));
+            assert!(matches!(poll, Poll::Ready(Ok(Written::Done))));
             counts.push(n);
         }
         assert_eq!(counts[0], counts[1]);

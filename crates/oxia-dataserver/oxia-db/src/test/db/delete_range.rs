@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use super::*;
-use crate::error::{DbError, Rejection};
 
 /// Each range deletion of a write deletes the keys from its start up to its
 /// end, with the operations before it applied.
@@ -56,7 +55,7 @@ fn test_db_delete_range_error_closes_iterator() {
         let err = write(&db, &request, 1).await.unwrap_err();
         let rejection = Rejection::InvalidSystemRecord { key: batch_key(0) };
         assert!(
-            matches!(&err, DbError::WriteRejected(found) if *found == rejection),
+            matches!(&err, WriteFailure::Rejected(found) if *found == rejection),
             "{err}"
         );
         db.close().await.unwrap();
@@ -90,49 +89,46 @@ fn test_db_delete_range_inverted_range() {
     }
 }
 
-/// A callback that fails on a key of a range deletion fails the write, which
-/// deletes nothing.
+/// A range deletion that fails on the internal keys of one of its records fails
+/// the write, which deletes nothing: here, the end of a session, one of whose
+/// shadow keys names no record. Go's callback fails on a key.
 #[test]
 fn test_db_process_write_fails_when_delete_range_callback_fails() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        write(&db, &puts(vec![put(FAILURE_KEY, "v")]), 0)
-            .await
-            .unwrap();
+        let session = session_of(5);
+        let shadow_key = [&session[..], b"/%zz"].concat();
+        for key in [&session, &shadow_key] {
+            put_raw(&db, key, b"").await;
+        }
 
         let request = WriteRequest {
-            delete_ranges: vec![delete_range("a", "z")],
+            delete_ranges: vec![delete_range("__oxia/session/", "__oxia/session/~")],
             ..Default::default()
         };
-        let err = write_with(&db, &request, 1, 0, &mut FakeCallback::failure())
-            .await
-            .unwrap_err();
-        let failed =
-            matches!(&err, DbError::CorruptedRecord { key, .. } if key == FAILURE_KEY.as_bytes());
+        let err = write(&db, &request, 1).await.unwrap_err();
+        let failed = matches!(&err, WriteFailure::Failed(DbError::InvalidShadowKey { key })
+            if *key == shadow_key);
         assert!(failed, "{err}");
-        assert_eq!(status_of(&db, FAILURE_KEY).await, Status::OK);
+        for key in [&session, &shadow_key] {
+            assert!(key_exists(&db, key).await, "{}", key.escape_ascii());
+        }
         db.close().await.unwrap();
     });
 }
 
-/// A put that the callback fails with a status, as the sessions fail the put
-/// of a session that doesn't exist, gets the status, writes nothing and takes
-/// no version id. The rest of the write applies. Not in the Go tests.
+/// An ephemeral put whose session doesn't exist gets a status, writes nothing
+/// and takes no version id. The rest of the write applies. Not in the Go tests.
 #[test]
-fn test_db_process_write_put_fails_with_callback_status() {
+fn test_db_process_write_put_fails_without_its_session() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        let mut callback = FakeCallback {
-            on_put: |key| match key {
-                b"a" => Ok(Status::SESSION_DOES_NOT_EXIST),
-                _ => Ok(Status::OK),
-            },
-            ..Default::default()
+        let ephemeral = PutRequest {
+            session_id: Some(5),
+            ..put("a", "0")
         };
-        let request = puts(vec![put("a", "0"), put("b", "1")]);
-        let response = write_with(&db, &request, 0, 0, &mut callback)
-            .await
-            .unwrap();
+        let request = puts(vec![ephemeral, put("b", "1")]);
+        let response = write(&db, &request, 0).await.unwrap();
         assert_eq!(
             put_results(&response),
             [
@@ -186,7 +182,7 @@ fn test_db_delete_range_without_end() {
                         (false, Encoder::Natural) => {
                             let err = written.unwrap_err();
                             let rejection = Rejection::InvalidSystemRecord { key: batch_key(0) };
-                            let rejected = matches!(&err, DbError::WriteRejected(found)
+                            let rejected = matches!(&err, WriteFailure::Rejected(found)
                                 if *found == rejection);
                             assert!(rejected, "{name}: {err}");
                         }
@@ -235,7 +231,9 @@ fn test_db_delete_range_without_end_past_threshold() {
             delete_ranges: vec![delete_range("b", "")],
             ..Default::default()
         };
-        let err = write(&db, &request, 1).await.unwrap_err();
+        let WriteFailure::Failed(err) = write(&db, &request, 1).await.unwrap_err() else {
+            panic!("the write is rejected");
+        };
         let refused =
             matches!(err, DbError::Store(_)) && err.to_string().contains("is not below its end");
         assert!(refused, "{err}");

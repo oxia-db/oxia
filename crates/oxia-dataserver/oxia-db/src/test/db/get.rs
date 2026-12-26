@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use super::*;
-use crate::error::DbError;
 
 /// A get returns the client identity of the put, with the value or without.
 #[test]
@@ -165,6 +164,7 @@ fn test_db_get_reuses_response() {
             session_id: Some(5),
             ..put("a", "v")
         };
+        put_raw(&db, &session_of(5), b"").await;
         write(&db, &puts(vec![identity, put("c", "w")]), 0)
             .await
             .unwrap();

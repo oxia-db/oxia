@@ -27,8 +27,8 @@ const GO_DATABASES: [Encoder; 2] = [Encoder::Hierarchical, Encoder::Natural];
 /// 2026-01-01T00:00:00Z.
 const GOLDEN_TIMESTAMP: u64 = 1_767_225_600_000;
 
-/// The batches that the Go database commits as it applies log entries with the
-/// leader's callback, from `TestWrapperUpdateCallbackGolden` in
+/// The batches that the Go database commits as it applies log entries, with the
+/// leader's sessions and secondary indexes, from `TestWrapperUpdateCallbackGolden` in
 /// `oxiad/dataserver/controller/lead/secondary_indexes_test.go`.
 const GO_BATCHES_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -173,9 +173,7 @@ fn test_db_golden() {
                             control_at(&db, &request, offset, timestamp).await.unwrap();
                         }
                         GoldenEntry::Write(request) => {
-                            write_with(&db, &request, offset, timestamp, &mut NoOpCallback)
-                                .await
-                                .unwrap();
+                            write_at(&db, &request, offset, timestamp).await.unwrap();
                         }
                     }
                     if flush {

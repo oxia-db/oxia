@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use super::*;
-use crate::error::DbError;
 
 /// A control request whose commit fails leaves the database as it was: its
 /// features and its commit offset, and the request then applies. Go fails each

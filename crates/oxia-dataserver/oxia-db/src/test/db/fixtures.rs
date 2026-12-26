@@ -12,10 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::fmt;
+
 use oxia_key::url::path_escape;
+use oxia_proto::io::oxia::proto::v1::HashRange;
+use oxia_proto::proto::__buffa::oneof::log_entry_value;
+use oxia_proto::proto::WriteRequests;
+use oxia_proto::replication::LogEntryView;
 
 use super::*;
-use crate::error::{DbError, Rejection};
+use crate::DbError;
 
 pub const NAMESPACE: &str = "default";
 
@@ -124,30 +130,131 @@ impl Stores {
     }
 }
 
-/// Applies `request` at `offset`, at the time `timestamp`, with `callback`,
-/// and returns its response.
-pub async fn write_with<F: Fs + 'static>(
+/// Why a write has no response.
+#[derive(Debug)]
+pub enum WriteFailure {
+    /// It was rejected, and recorded as applied.
+    Rejected(Rejection),
+    /// It failed, and changed nothing.
+    Failed(DbError),
+}
+
+impl fmt::Display for WriteFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WriteFailure::Rejected(rejection) => rejection.fmt(f),
+            WriteFailure::Failed(error) => error.fmt(f),
+        }
+    }
+}
+
+/// Applies `request`, a write of the term of the shard, at `offset` and at the time
+/// `timestamp`, and writes what it did to `response`.
+pub async fn process_write<F: Fs>(
+    db: &Db<F>,
+    request: WriteRequestView<'_>,
+    offset: i64,
+    timestamp: u64,
+    response: &mut WriteResponse,
+) -> Result<Written, DbError> {
+    let filter = db.deferred_split_filter();
+    let mut scratch = db.scratch.lock().await;
+    let filter = filter.as_deref();
+    db.process_write(request, offset, timestamp, filter, &mut scratch, response)
+        .await
+}
+
+/// Applies `request`, a write of the term of the shard, at `offset` and at the time
+/// `timestamp`, and returns its response.
+pub async fn write_at<F: Fs>(
     db: &Db<F>,
     request: &WriteRequest,
     offset: i64,
     timestamp: u64,
-    callback: &mut impl UpdateCallback,
-) -> Result<WriteResponse, DbError> {
+) -> Result<WriteResponse, WriteFailure> {
     let bytes = request.encode_to_vec();
     let view = WriteRequestView::decode_view(&bytes).unwrap();
     let mut response = WriteResponse::default();
-    db.process_write(view, offset, timestamp, callback, &mut response)
-        .await?;
-    Ok(response)
+    match process_write(db, view, offset, timestamp, &mut response).await {
+        Ok(Written::Done) => Ok(response),
+        Ok(Written::Rejected(rejection)) => Err(WriteFailure::Rejected(rejection)),
+        Ok(Written::Control(_)) => unreachable!("a write request"),
+        Err(error) => Err(WriteFailure::Failed(error)),
+    }
 }
 
-/// Applies `request` at `offset`, at the time 0, with the no-op callback.
-pub async fn write<F: Fs + 'static>(
+/// Applies `request` at `offset`, at the time 0.
+pub async fn write<F: Fs>(
     db: &Db<F>,
     request: &WriteRequest,
     offset: i64,
-) -> Result<WriteResponse, DbError> {
-    write_with(db, request, offset, 0, &mut NoOpCallback).await
+) -> Result<WriteResponse, WriteFailure> {
+    write_at(db, request, offset, 0).await
+}
+
+/// Applies `request` at `offset` to a split child, as its parent applied it.
+pub async fn write_of_parent<F: Fs>(
+    db: &Db<F>,
+    request: &WriteRequest,
+    offset: i64,
+) -> WriteResponse {
+    let bytes = request.encode_to_vec();
+    let view = WriteRequestView::decode_view(&bytes).unwrap();
+    let mut response = WriteResponse::default();
+    let mut scratch = db.scratch.lock().await;
+    let written = db.process_write(view, offset, 0, None, &mut scratch, &mut response);
+    assert_eq!(written.await.unwrap(), Written::Done);
+    response
+}
+
+/// Applies `entry`, as a follower does, with the hash range `range` that the stream of its
+/// leader gives, if any.
+pub async fn apply<F: Fs>(
+    db: &Db<F>,
+    entry: &LogEntry,
+    range: Option<&HashRange>,
+) -> Result<Written, DbError> {
+    db.apply(&view(entry), range, &mut WriteResponse::default())
+        .await
+}
+
+/// `entry`, as a cursor of the log reads it.
+pub fn view(entry: &LogEntry) -> LogEntryView<'_> {
+    LogEntryView {
+        term: entry.term,
+        offset: entry.offset,
+        value: &entry.value,
+        timestamp: entry.timestamp,
+        ..LogEntryView::default()
+    }
+}
+
+/// The log entry at `offset` of the write `request`, as the leader of the term 1 writes it.
+pub fn write_entry(offset: i64, request: WriteRequest) -> LogEntry {
+    let requests = WriteRequests {
+        writes: vec![request],
+        ..Default::default()
+    };
+    log_entry(offset, requests.into())
+}
+
+/// The log entry at `offset` of the control request `request`, as the leader of the term 1
+/// writes it.
+pub fn control_entry(offset: i64, request: ControlRequest) -> LogEntry {
+    log_entry(offset, request.into())
+}
+
+fn log_entry(offset: i64, value: Option<log_entry_value::Value>) -> LogEntry {
+    let value = LogEntryValue {
+        value,
+        ..Default::default()
+    };
+    LogEntry {
+        term: 1,
+        offset,
+        value: value.encode_to_vec(),
+        ..Default::default()
+    }
 }
 
 /// Applies the control request `request` at `offset`, at the time `timestamp`.
@@ -159,7 +266,8 @@ pub async fn control_at(
 ) -> Result<Checksum, DbError> {
     let bytes = request.encode_to_vec();
     let view = ControlRequestView::decode_view(&bytes).unwrap();
-    db.process_control_request(view, offset, timestamp, &mut NoOpCallback)
+    let mut scratch = db.scratch.lock().await;
+    db.process_control_request(view, offset, timestamp, &mut scratch)
         .await
 }
 
@@ -224,7 +332,7 @@ pub async fn status_of(db: &Db<SimFs>, key: &str) -> Status {
 pub async fn list<F: Fs>(db: &Db<F>, request: &ListRequest) -> Vec<String> {
     let bytes = request.encode_to_vec();
     let view = ListRequestView::decode_view(&bytes).unwrap();
-    let mut it = db.list(&view).await.unwrap();
+    let mut it = db.list_records(&view).await.unwrap();
     let mut keys = Vec::new();
     while it.is_valid() {
         keys.push(text(it.key()));
@@ -252,7 +360,7 @@ pub fn list_range(start: &str, end: &str) -> ListRequest {
 pub async fn range_scan(db: &Db<SimFs>, request: &RangeScanRequest) -> Vec<GetResponse> {
     let bytes = request.encode_to_vec();
     let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-    let mut it = db.range_scan(&view).await.unwrap();
+    let mut it = db.scan_records(&view).await.unwrap();
     let mut records = Vec::new();
     while it.is_valid() {
         let mut record = GetResponse::default();
@@ -269,7 +377,7 @@ pub async fn scan_keys(
     db: &Db<SimFs>,
     request: &RangeScanRequestView<'_>,
 ) -> Result<Vec<String>, DbError> {
-    let mut it = db.range_scan(request).await?;
+    let mut it = db.scan_records(request).await?;
     let mut record = GetResponse::default();
     let mut keys = Vec::new();
     while it.is_valid() {
@@ -376,8 +484,8 @@ pub async fn sequential_key(
             assert_eq!(status(response.puts[0].status), Status::OK);
             Ok(text(response.puts[0].key.as_deref().unwrap()))
         }
-        Err(DbError::WriteRejected(rejection)) => Err(rejection),
-        Err(err) => panic!("{err}"),
+        Err(WriteFailure::Rejected(rejection)) => Err(rejection),
+        Err(WriteFailure::Failed(err)) => panic!("{err}"),
     }
 }
 
@@ -591,91 +699,6 @@ pub fn find_notification<'a>(batch: &'a NotificationBatch, key: &str) -> Option<
     Some(&entry.value)
 }
 
-/// A callback that runs the hooks of a test, and otherwise does nothing, as
-/// the no-op callback.
-pub struct FakeCallback {
-    pub validate_put: fn(&PutRequestView<'_>, Features) -> Status,
-    pub on_put: fn(&[u8]) -> Result<Status, DbError>,
-    pub on_delete: fn(&[u8]) -> Result<(), DbError>,
-    /// How many deletions it ran on.
-    pub deletes: usize,
-}
-
-impl Default for FakeCallback {
-    fn default() -> Self {
-        FakeCallback {
-            validate_put: |_, _| Status::OK,
-            on_put: |_| Ok(Status::OK),
-            on_delete: |_| Ok(()),
-            deletes: 0,
-        }
-    }
-}
-
-/// The key that Go's `FailureCallback` fails the writes of.
-pub const FAILURE_KEY: &str = "failure";
-
-impl FakeCallback {
-    /// The callback of Go's `FailureCallback`: it fails the puts with a
-    /// secondary index whose name has a "/", once the feature that validates
-    /// the names is enabled, and the puts and the deletions of
-    /// [`FAILURE_KEY`].
-    pub fn failure() -> Self {
-        FakeCallback {
-            validate_put: |put, features| {
-                let invalid = put
-                    .secondary_indexes
-                    .iter()
-                    .any(|index| index.index_name.contains(&b'/'));
-                if invalid && features.contains(Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION) {
-                    Status::INVALID_ARGUMENT
-                } else {
-                    Status::OK
-                }
-            },
-            on_put: |key| match key == FAILURE_KEY.as_bytes() {
-                true => Err(injected_failure(key)),
-                false => Ok(Status::OK),
-            },
-            on_delete: |key| match key == FAILURE_KEY.as_bytes() {
-                true => Err(injected_failure(key)),
-                false => Ok(()),
-            },
-            ..Default::default()
-        }
-    }
-}
-
-impl UpdateCallback for FakeCallback {
-    fn validate_put(&self, put: &PutRequestView<'_>, features: Features) -> Status {
-        (self.validate_put)(put, features)
-    }
-
-    async fn on_put<F: Fs>(
-        &mut self,
-        _: &mut WriteBatch<'_, F>,
-        _: &mut Notifications,
-        key: &[u8],
-        _: &PutRequestView<'_>,
-        _: Option<&StorageEntryView<'_>>,
-        _: Features,
-    ) -> Result<Status, DbError> {
-        (self.on_put)(key)
-    }
-
-    async fn on_delete<F: Fs>(
-        &mut self,
-        _: &mut WriteBatch<'_, F>,
-        _: &mut Notifications,
-        key: &[u8],
-        _: &StorageEntryView<'_>,
-        _: Features,
-    ) -> Result<(), DbError> {
-        self.deletes += 1;
-        (self.on_delete)(key)
-    }
-}
-
 /// The text that a subscriber of the tests logs: each writer that it makes
 /// appends to it.
 #[derive(Clone, Default)]
@@ -711,16 +734,6 @@ impl WakeCounter {
 impl Wake for WakeCounter {
     fn wake(self: Arc<Self>) {
         self.0.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-/// The error that the fake callback injects: a record that it reads, at
-/// `key`, is damaged, as the callbacks of the leader find one.
-pub fn injected_failure(key: &[u8]) -> DbError {
-    let source = StorageEntryView::decode_view(&[0xff]).unwrap_err();
-    DbError::CorruptedRecord {
-        key: key.to_vec(),
-        source,
     }
 }
 

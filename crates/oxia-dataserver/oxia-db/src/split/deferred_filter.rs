@@ -21,8 +21,8 @@ use std::rc::Rc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use buffa::MessageView;
 use buffa::encoding::{Tag, WireType, decode_varint, skip_field};
+use buffa::{MessageView, SizeCache};
 use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{GetRequestView, GetResponse, HashRange};
@@ -30,14 +30,15 @@ use oxia_proto::proto::{SplitFilterRequestView, StorageEntryView};
 use roble::Fs;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::indexes::keys::index_key;
-use crate::kvstore::{Comparison, GetBuf, IteratorOpts, KeyIter, Kv, WriteBatch};
-use crate::notifications::Notifications;
-use crate::split::filter::SPLIT_FILTER_KEY;
-use crate::split::notifications::{
-    INHERITED_NOTIFICATIONS_KEY, put_inherited_notifications, split_notifications_range, with_split,
+use super::filter::SPLIT_FILTER_KEY;
+use super::notifications::{
+    INHERITED_NOTIFICATIONS_KEY, InheritedNotifications, put_inherited_notifications,
+    split_notifications_range, with_split,
 };
-use crate::{Db, DbError, UpdateCallback, decode_entry, put_internal, set_found, set_not_found};
+use crate::db::{Scratch, decode_entry, put_internal, set_found, set_not_found};
+use crate::kvstore::{Comparison, GetBuf, IteratorOpts, Kv, WriteBatch};
+use crate::sec_indexes::keys::index_key;
+use crate::{Db, DbError};
 
 pub(crate) const DEFERRED_SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-deferred-filter";
 
@@ -50,8 +51,8 @@ pub(super) const PARTITION_KEY_FIELD: u32 = 8;
 /// `SplitFilterRequest`). Until then:
 ///
 /// - The child applies the entries of its parent, of the terms up to
-///   `parent_term`, as the parent applied them (see
-///   [`Db::process_split_parent_write`]): their outcome, such as the version
+///   `parent_term`, as the parent applied them, as Go's
+///   `ProcessSplitParentWrite`: their outcome, such as the version
 ///   ids they assign, can depend on the records of the other child.
 /// - Its reads skip the records it doesn't keep, and so do the writes of its
 ///   own terms, for which the records don't exist: they drop one they find.
@@ -182,29 +183,15 @@ impl<F: Fs> Db<F> {
         self.deferred_split_filter.borrow().clone()
     }
 
-    /// Applies a write request of the parent of a split child as the parent
-    /// applied it, with the records of the other child, as Go's
-    /// `ProcessSplitParentWrite` (see [`DeferredSplitFilter`]). As
-    /// [`Db::process_write`] otherwise.
-    pub async fn process_split_parent_write(
-        &self,
-        request: oxia_proto::io::oxia::proto::v1::WriteRequestView<'_>,
-        commit_offset: i64,
-        timestamp: u64,
-        callback: &mut impl UpdateCallback,
-        response: &mut oxia_proto::io::oxia::proto::v1::WriteResponse,
-    ) -> Result<(), DbError> {
-        self.write_with_filter(request, commit_offset, timestamp, callback, response, None)
-            .await
-    }
-
+    /// Deletes from `batch` the records that the child doesn't keep, with their internal keys,
+    /// among the next ones that `step` goes through, and returns the filter of the next step, or
+    /// none after the last one.
     pub(crate) async fn apply_split_filter(
         &self,
         batch: &mut WriteBatch<'_, F>,
         step: &SplitFilterRequestView<'_>,
-        callback: &mut impl UpdateCallback,
-        dropped: &mut Notifications,
         timestamp: u64,
+        scratch: &mut Scratch,
     ) -> Result<Option<DeferredSplitFilter>, DbError> {
         let Some(filter) = self.deferred_split_filter() else {
             return Ok(None);
@@ -225,10 +212,15 @@ impl<F: Fs> Db<F> {
             })
             .await?;
         let features = self.features.get();
+        let Scratch {
+            internal_keys,
+            dropped,
+            ..
+        } = scratch;
         for (key, value) in &drop {
             if let Ok(entry) = StorageEntryView::decode_view(value) {
-                callback
-                    .on_delete(batch, dropped, key, &entry, features)
+                internal_keys
+                    .delete(batch, dropped, key, &entry, features)
                     .await?;
             }
             batch.delete(key)?;
@@ -299,91 +291,11 @@ fn put_deferred_split_filter<F: Fs>(
     let value = serde_json::to_vec(filter).expect("integers and a string serialize");
     put_internal(
         batch,
-        &mut buffa::SizeCache::new(),
+        &mut SizeCache::new(),
         DEFERRED_SPLIT_FILTER_KEY,
         &value,
         timestamp,
     )
-}
-
-/// The records of a list or a range scan on a split child that holds records
-/// it doesn't keep, as Go's `keptRecordsIterator`: it skips those, but for
-/// the internal keys. On any other shard, it has no filter, and skips none. A
-/// method that moves it returns whether it is on a record.
-#[derive(Debug)]
-pub struct KeptRecordsIter<F: Fs> {
-    it: KeyIter<F>,
-    filter: Option<Rc<DeferredSplitFilter>>,
-}
-
-impl<F: Fs> KeptRecordsIter<F> {
-    pub(crate) async fn try_new(
-        it: KeyIter<F>,
-        filter: Option<Rc<DeferredSplitFilter>>,
-    ) -> Result<Self, DbError> {
-        let mut kept = KeptRecordsIter { it, filter };
-        kept.skip(true).await?;
-        Ok(kept)
-    }
-
-    async fn skip(&mut self, forward: bool) -> Result<bool, DbError> {
-        let Some(filter) = &self.filter else {
-            return Ok(self.it.is_valid());
-        };
-        while self.it.is_valid() {
-            if filter.keeps_value(self.it.key(), self.it.value()) {
-                return Ok(true);
-            }
-            if forward {
-                self.it.next().await?;
-            } else {
-                self.it.prev().await?;
-            }
-        }
-        Ok(false)
-    }
-
-    /// Whether it is on a record.
-    #[must_use]
-    pub fn is_valid(&self) -> bool {
-        self.it.is_valid()
-    }
-
-    /// The key of the record it is on.
-    #[must_use]
-    pub fn key(&self) -> &[u8] {
-        self.it.key()
-    }
-
-    /// The value of the record it is on.
-    #[must_use]
-    pub fn value(&self) -> &[u8] {
-        self.it.value()
-    }
-
-    /// Moves to the next record.
-    pub async fn next(&mut self) -> Result<bool, DbError> {
-        self.it.next().await?;
-        self.skip(true).await
-    }
-
-    /// Moves to the previous record.
-    pub async fn prev(&mut self) -> Result<bool, DbError> {
-        self.it.prev().await?;
-        self.skip(false).await
-    }
-
-    /// Moves to the first record at or after `key`.
-    pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, DbError> {
-        self.it.seek_ge(key).await?;
-        self.skip(true).await
-    }
-
-    /// Moves to the last record before `key`.
-    pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, DbError> {
-        self.it.seek_lt(key).await?;
-        self.skip(false).await
-    }
 }
 
 pub(crate) fn keeps_index_entry(
@@ -431,7 +343,7 @@ pub(crate) async fn read_deferred_split_filter<F: Fs>(
 pub(crate) async fn read_inherited_notifications<F: Fs>(
     kv: &Kv<F>,
     buf: &mut GetBuf,
-) -> Result<crate::split::notifications::InheritedNotifications, DbError> {
+) -> Result<InheritedNotifications, DbError> {
     let found = kv
         .get(
             INHERITED_NOTIFICATIONS_KEY,

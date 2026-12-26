@@ -21,6 +21,6 @@
 //! It delivers, of the notifications that it inherits, those of its side of the
 //! split ([`notifications`]).
 
-pub mod deferred_filter;
-pub mod filter;
-pub mod notifications;
+pub(crate) mod deferred_filter;
+pub(crate) mod filter;
+pub(crate) mod notifications;

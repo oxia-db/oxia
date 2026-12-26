@@ -24,12 +24,13 @@ use oxia_proto::proto::StorageEntryView;
 use roble::Fs;
 use serde::{Deserialize, Serialize};
 
+use crate::DbError;
 use crate::db::term::{TERM_KEY, TERM_OPTIONS_KEY};
-use crate::indexes::keys::delete_entries;
+use crate::db::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, FEATURE_FLAG_PREFIX, LAST_VERSION_ID_KEY};
 use crate::kvstore::{IteratorOpts, Kv, WriteBatch};
 use crate::notifications::{NOTIFICATIONS_PREFIX, decode_notification_batch};
-use crate::sessions::keys::delete_shadow_key;
-use crate::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, DbError, FEATURE_FLAG_PREFIX, LAST_VERSION_ID_KEY};
+use crate::sec_indexes::delete_entries;
+use crate::session::delete_shadow_key;
 
 /// The key of the record of the [`SplitFilter`] of a split child.
 pub(crate) const SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-filter";
@@ -275,8 +276,7 @@ pub(crate) fn is_hash_in_range(hash: u32, hash_range: &HashRange) -> bool {
 ///   deletion by its partition key without sending it, so a record could
 ///   come back. With one, even empty, it goes by its hash.
 /// - The range deletions are kept.
-#[must_use]
-pub fn filter_write_request_for_split<'a>(
+pub(crate) fn filter_write_request_for_split<'a>(
     mut request: WriteRequestView<'a>,
     hash_range: &HashRange,
 ) -> Option<WriteRequestView<'a>> {

@@ -12,9 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The errors of the database.
+//! The error of the database.
 
-use std::fmt;
 use std::path::PathBuf;
 
 use buffa::{DecodeError, EnumValue};
@@ -23,42 +22,7 @@ use oxia_proto::replication::Feature;
 
 use crate::kvstore::Comparison;
 
-/// Why a write request was rejected: for its content, or for the records it
-/// applies to, rather than for a failure. Every replica that applies it to
-/// the same records rejects it the same way, and retrying it can't succeed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Rejection {
-    /// A sequential put can't generate its key, for the reason given. With
-    /// `FEATURE_SEQUENCE_KEY_VALIDATION`, it fails the put alone instead.
-    InvalidSequentialKey(&'static str),
-    /// The write reads the notification batch at `key` as a record, e.g. a
-    /// range deletion without an end, with the natural key encoding. Each
-    /// replica trims the batches when it wants: the request is only rejected
-    /// where some are left.
-    InvalidSystemRecord {
-        /// The key of the batch.
-        key: Vec<u8>,
-    },
-}
-
-impl fmt::Display for Rejection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Rejection::InvalidSequentialKey(reason) => {
-                write!(f, "invalid sequential key: {reason}")
-            }
-            Rejection::InvalidSystemRecord { key } => {
-                write!(
-                    f,
-                    "a write reads the notification record {} as a record",
-                    key.escape_ascii()
-                )
-            }
-        }
-    }
-}
-
-/// An error of the database.
+/// Why the database fails a call.
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
     /// The namespace can't name a directory of the data directory.
@@ -180,10 +144,18 @@ pub enum DbError {
         /// The key of the entry.
         key: Vec<u8>,
     },
-    /// The write request was rejected, and recorded as applied, with no
-    /// effect.
-    #[error("write rejected: {0}")]
-    WriteRejected(Rejection),
+    /// The value of an entry of the log doesn't decode.
+    #[error("the entry at offset {offset} of the log doesn't decode: {source}")]
+    InvalidEntry {
+        /// The offset of the entry.
+        offset: i64,
+        /// Why.
+        source: DecodeError,
+    },
+    /// The value of an entry holds no request that this version knows.
+    // Go's message
+    #[error("unknown proposal type")]
+    UnknownEntryType,
     /// A reader of the notifications waits while they are disabled.
     #[error("notifications disabled")]
     NotificationsDisabled,
@@ -249,15 +221,4 @@ pub enum DbError {
         /// The directory of the snapshot.
         dir: PathBuf,
     },
-}
-
-/// Why a sequential put has no key.
-#[derive(Debug)]
-pub(crate) enum SequenceError {
-    /// The put expects a version of its key, which a sequential put can't.
-    BadVersion,
-    /// The put, or the last key of its sequence, gives no key: why.
-    InvalidSequentialKey(&'static str),
-    /// The store failed.
-    Store(DbError),
 }

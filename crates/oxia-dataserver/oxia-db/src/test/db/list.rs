@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use super::*;
-use crate::error::DbError;
 
 #[test]
 fn test_db_list_fails_when_scan_fails() {
@@ -30,7 +29,7 @@ fn test_db_list_fails_when_scan_fails() {
         let bytes = ListRequest::default().encode_to_vec();
         let view = ListRequestView::decode_view(&bytes).unwrap();
         assert_read_failures(&stores, async |db| {
-            let it = db.list(&view).await?;
+            let it = db.list_records(&view).await?;
             Ok(text(it.key()))
         })
         .await;
@@ -195,7 +194,7 @@ fn test_db_range_scan_reads_one_point_in_time() {
 
         let bytes = scan_range("a", "z").encode_to_vec();
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-        let mut it = db.range_scan(&view).await.unwrap();
+        let mut it = db.scan_records(&view).await.unwrap();
         let request = WriteRequest {
             puts: vec![put("b", "new"), put("b2", "b2")],
             deletes: vec![delete("c")],
@@ -212,6 +211,7 @@ fn test_db_range_scan_reads_one_point_in_time() {
             it.next().await.unwrap();
         }
         assert_eq!(records, ["a=a", "b=b", "c=c"]);
+        drop(it);
         let records = range_scan(&db, &scan_range("a", "z")).await;
         assert_eq!(keys_of(&records), ["a", "b", "b2"]);
         db.close().await.unwrap();
@@ -317,9 +317,10 @@ fn test_db_range_scan_fails_on_corrupted_record() {
 
         let bytes = scan_range("a", "b").encode_to_vec();
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-        let it = db.range_scan(&view).await.unwrap();
+        let it = db.scan_records(&view).await.unwrap();
         assert!(it.is_valid());
         let err = it.record(&mut GetResponse::default()).unwrap_err();
+        drop(it);
         assert!(
             matches!(&err, DbError::CorruptedRecord { key, .. } if key == b"a"),
             "{err}"
@@ -361,7 +362,7 @@ fn test_db_range_scan_allocations() {
         let mut counts = Vec::new();
         for _ in 0..2 {
             counts.clear();
-            let mut it = db.range_scan(&view).await.unwrap();
+            let mut it = db.scan_records(&view).await.unwrap();
             for record in &records {
                 let (n, read) = allocated_bytes(|| it.record(&mut response));
                 read.unwrap();
@@ -399,6 +400,7 @@ fn test_db_range_scan_allocations() {
             counts.iter().zip(&allowed).all(|(n, r)| r.contains(n)),
             "{counts:?}"
         );
+        drop(it);
         db.close().await.unwrap();
     });
 }
@@ -461,6 +463,7 @@ fn test_db_key_prefix_iterator() {
             assert_eq!(response, expected, "{request:?}");
         }
         assert_eq!(it.key(), b"p/1");
+        drop(it);
         db.close().await.unwrap();
     });
 }

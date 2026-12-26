@@ -27,6 +27,7 @@ use crate::split::filter::is_hash_in_range;
 use crate::split::filter::tests::{index_entry_key, split_ranges};
 use crate::tests::{
     assert_read_failures, entry_of, get, index, list, put, put_raw, range_scan, simulate, text,
+    write,
 };
 
 #[test]
@@ -99,46 +100,6 @@ fn test_deferred_split_filter_reads() {
 }
 
 #[test]
-fn test_deferred_split_filter_list_seek() {
-    simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        let records = deferred_split_records("key-{:03}");
-        put_deferred_split_records(&db, &records).await;
-        set_left_child_filter(&db).await;
-        let kept = kept_keys(&db, &records);
-
-        let request = ListRequest::default().encode_to_vec();
-        let view = oxia_proto::io::oxia::proto::v1::ListRequestView::decode_view(&request).unwrap();
-        let mut it = db.list(&view).await.unwrap();
-        for record in &records {
-            let ceiling = expected_get(&db, &kept, &record.key, KeyComparisonType::CEILING);
-            assert_eq!(
-                it.seek_ge(record.key.as_bytes()).await.unwrap(),
-                ceiling.is_some()
-            );
-            if let Some(ceiling) = ceiling {
-                assert_eq!(text(it.key()), ceiling);
-            }
-            let lower = expected_get(&db, &kept, &record.key, KeyComparisonType::LOWER);
-            assert_eq!(
-                it.seek_lt(record.key.as_bytes()).await.unwrap(),
-                lower.is_some()
-            );
-            if let Some(lower) = lower {
-                assert_eq!(text(it.key()), lower);
-                let before = expected_get(&db, &kept, &lower, KeyComparisonType::LOWER);
-                assert_eq!(it.prev().await.unwrap(), before.is_some());
-                if let Some(before) = before {
-                    assert_eq!(text(it.key()), before);
-                }
-            }
-        }
-        drop(it);
-        db.close().await.unwrap();
-    });
-}
-
-#[test]
 fn test_deferred_split_filter_internal_keys() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
@@ -195,8 +156,7 @@ fn test_prefix_iterator_keeps_index_entry() {
             }],
             ..WriteRequest::default()
         };
-        write_with_callback(&db, &request, 0, &mut crate::NoOpCallback).await;
-        put_raw(&db, &index_entry_key("idx", b"x", "a"), &[]).await;
+        write(&db, &request, 0).await.unwrap();
         let filter = DeferredSplitFilter {
             max_hash: u32::MAX,
             ..DeferredSplitFilter::default()
@@ -302,8 +262,7 @@ fn test_prefix_iterator_keeps_index_entry_fails_when_record_read_fails() {
             }],
             ..WriteRequest::default()
         };
-        write_with_callback(&db, &request, 0, &mut crate::NoOpCallback).await;
-        put_raw(&db, &index_entry_key("idx", b"x", "k-150a"), &[]).await;
+        write(&db, &request, 0).await.unwrap();
         db.close().await.unwrap();
 
         let filter = DeferredSplitFilter {
@@ -378,7 +337,7 @@ fn test_kept_records_iterator_fails_when_value_read_fails() {
         let bytes = ListRequest::default().encode_to_vec();
         let view = ListRequestView::decode_view(&bytes).unwrap();
         assert_read_failures(&stores, async |db| {
-            let mut it = db.list(&view).await?;
+            let mut it = db.list_records(&view).await?;
             let mut keys = Vec::new();
             while it.is_valid() {
                 keys.push(text(it.key()));

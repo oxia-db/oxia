@@ -14,14 +14,25 @@
 
 use std::io::Write as _;
 
-use crate::feature::Features;
 use oxia_key::validation::is_sequence_value;
 use oxia_proto::io::oxia::proto::v1::PutRequestView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use crate::error::{DbError, SequenceError};
+use crate::DbError;
+use crate::feature::Features;
 use crate::kvstore::{IteratorOpts, Kv, WriteBatch};
+
+/// Whether a sequential put has a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SequentialKey {
+    /// Its sequence generated it.
+    Generated,
+    /// It has none: it expects a version of its key, which a sequential put can't.
+    UnexpectedVersion,
+    /// It has none, as the put, or the last key of its sequence, gives none, for the reason.
+    Invalid(&'static str),
+}
 
 /// Generates into `key` the key of the sequential put `put`: its prefix, then
 /// each value of the last key of the sequence, of 20 digits, plus the put's
@@ -32,20 +43,20 @@ pub(crate) async fn generate_key<F: Fs>(
     put: &PutRequestView<'_>,
     features: Features,
     key: &mut Vec<u8>,
-) -> Result<(), SequenceError> {
+) -> Result<SequentialKey, DbError> {
     if put.partition_key.is_none() {
         // All the keys need to be in same shard to guarantee atomicity
-        return Err(SequenceError::InvalidSequentialKey("missing partition key"));
+        return Ok(SequentialKey::Invalid("missing partition key"));
     }
     if put.expected_version_id.is_some() {
-        return Err(SequenceError::BadVersion);
+        return Ok(SequentialKey::UnexpectedVersion);
     }
 
     let prefix = put.key;
     key.clear();
     key.extend_from_slice(prefix);
     push_value(key, u64::MAX);
-    let last = batch.find_lower(key).await.map_err(SequenceError::Store)?;
+    let last = batch.find_lower(key).await?;
     let separator = features.contains(Feature::FEATURE_SEQUENCE_LAST_KEY_SEPARATOR);
     // Without the feature, like the versions before it, also take as the last
     // key a plain key below an empty sequence that only starts with the
@@ -59,9 +70,7 @@ pub(crate) async fn generate_key<F: Fs>(
     if count > deltas.len() && !features.contains(Feature::FEATURE_SEQUENCE_KEY_VALIDATION) {
         // With the feature, the missing deltas are 0 instead: every replica
         // must generate the same keys
-        return Err(SequenceError::InvalidSequentialKey(
-            "missing sequence deltas",
-        ));
+        return Ok(SequentialKey::Invalid("missing sequence deltas"));
     }
 
     key.truncate(prefix.len());
@@ -70,9 +79,7 @@ pub(crate) async fn generate_key<F: Fs>(
         let delta = deltas.get(i).copied().unwrap_or(0);
         if i == 0 && delta == 0 {
             // Otherwise the keys could be reordered
-            return Err(SequenceError::InvalidSequentialKey(
-                "the first delta must be above zero",
-            ));
+            return Ok(SequentialKey::Invalid("the first delta must be above zero"));
         }
         let last = match values.next() {
             Some(value) if separator && !is_sequence_value(value) => None,
@@ -81,20 +88,18 @@ pub(crate) async fn generate_key<F: Fs>(
             Some(value) => scan_sequence_value(value),
             None => Some(0),
         };
-        let last = last.ok_or(SequenceError::InvalidSequentialKey(
-            "a key is not part of the sequence",
-        ))?;
+        let Some(last) = last else {
+            return Ok(SequentialKey::Invalid("a key is not part of the sequence"));
+        };
         if delta >= u64::MAX - last {
             // Past the max, the value would wrap: the key would sort below the
             // last one. At the max, the next put wouldn't find the key, since
             // the last key is looked up below the max
-            return Err(SequenceError::InvalidSequentialKey(
-                "the sequence overflows",
-            ));
+            return Ok(SequentialKey::Invalid("the sequence overflows"));
         }
         push_value(key, last + delta);
     }
-    Ok(())
+    Ok(SequentialKey::Generated)
 }
 
 /// Reads into `key` the last key of `sequence`, as Go's `GetSequenceUpdates`

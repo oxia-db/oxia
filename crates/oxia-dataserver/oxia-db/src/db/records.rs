@@ -15,7 +15,6 @@
 use std::cell::Cell;
 use std::io::Write as _;
 
-use crate::feature::{self, Features};
 use buffa::{EnumValue, MessageField, MessageView, SizeCache, ViewEncode};
 use oxia_proto::io::oxia::proto::v1::{GetResponse, Status};
 use oxia_proto::proto::StorageEntryView;
@@ -23,11 +22,10 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::db::{FEATURE_FLAG_PREFIX, INVALID_OFFSET};
-use crate::SplitFilter;
-use crate::error::{DbError, Rejection};
+use crate::DbError;
+use crate::feature::{self, Features};
 use crate::kvstore::{Comparison, GetBuf, IteratorOpts, Kv, SnapshotReader, WriteBatch};
-use crate::notifications::NOTIFICATIONS_PREFIX;
-use crate::split::filter::SPLIT_FILTER_KEY;
+use crate::split::filter::{SPLIT_FILTER_KEY, SplitFilter};
 
 /// Writes to `response` that a read found the record whose entry is `entry`:
 /// the version of the entry, its value if `include_value`, and the `key` and
@@ -57,7 +55,11 @@ pub(crate) fn set_found(
 
 /// Writes to `response` that a read found no record, with the `key` and the
 /// `secondary_key` that the response returns all the same, if any.
-pub fn set_not_found(response: &mut GetResponse, key: Option<&[u8]>, secondary_key: Option<&[u8]>) {
+pub(crate) fn set_not_found(
+    response: &mut GetResponse,
+    key: Option<&[u8]>,
+    secondary_key: Option<&[u8]>,
+) {
     response.status = Status::KEY_NOT_FOUND.into();
     response.version = MessageField::none();
     response.value = None;
@@ -222,7 +224,7 @@ pub(super) fn add_one(counter: &Cell<u64>) {
 /// Appends `value` to `out` as Go's `%016x` formats it, in the keys of the
 /// notification batches and of the sessions: 16 hexadecimal digits, or, for a
 /// negative value, a sign and 15 digits of its magnitude, at least.
-pub fn push_hex16(value: i64, out: &mut Vec<u8>) {
+pub(crate) fn push_hex16(value: i64, out: &mut Vec<u8>) {
     let written = if value < 0 {
         write!(out, "-{:015x}", value.unsigned_abs())
     } else {
@@ -245,21 +247,12 @@ fn feature_of_flag(digits: &[u8]) -> Option<EnumValue<Feature>> {
 }
 
 /// The entry of the record at `key`, which `value` holds.
-pub fn decode_entry<'a>(key: &[u8], value: &'a [u8]) -> Result<StorageEntryView<'a>, DbError> {
+pub(crate) fn decode_entry<'a>(
+    key: &[u8],
+    value: &'a [u8],
+) -> Result<StorageEntryView<'a>, DbError> {
     StorageEntryView::decode_view(value).map_err(|source| DbError::CorruptedRecord {
         key: key.to_vec(),
         source,
-    })
-}
-
-/// The entry of the record at `key` that a write reads. A notification batch
-/// is not an entry: a write that reads one as a record is rejected, rather
-/// than the record found damaged.
-pub fn decode_record<'a>(key: &[u8], value: &'a [u8]) -> Result<StorageEntryView<'a>, DbError> {
-    decode_entry(key, value).map_err(|e| match e {
-        DbError::CorruptedRecord { key, .. } if key.starts_with(NOTIFICATIONS_PREFIX) => {
-            DbError::WriteRejected(Rejection::InvalidSystemRecord { key })
-        }
-        e => e,
     })
 }

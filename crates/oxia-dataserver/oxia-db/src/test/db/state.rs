@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use super::*;
-use crate::error::DbError;
 
 #[test]
 fn test_new_db_fails_on_invalid_namespace() {
@@ -421,6 +420,7 @@ fn test_db_stats() {
         it.record(b"a", b"", false, &mut GetResponse::default())
             .await
             .unwrap();
+        drop(it);
         db.list_prefix(b"p/", b"").unwrap();
 
         let stats = db.stats().await;

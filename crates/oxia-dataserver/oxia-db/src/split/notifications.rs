@@ -24,16 +24,17 @@ use oxia_proto::io::oxia::proto::v1::HashRange;
 use roble::Fs;
 use serde::{Deserialize, Serialize};
 
+use crate::DbError;
+use crate::db::put_internal;
 use crate::kvstore::WriteBatch;
 use crate::notifications::{NotificationBatches, decode_notification_batch};
-use crate::{DbError, put_internal};
 
 pub(crate) const INHERITED_NOTIFICATIONS_KEY: &[u8] = b"__oxia/split-notifications";
 
 /// The `last_offset` of the batches that a split child inherits at a split,
 /// until it writes a batch of its own: every batch it holds until then is
 /// inherited.
-pub const INHERITED_NOTIFICATIONS_OPEN: i64 = i64::MAX;
+pub(crate) const INHERITED_NOTIFICATIONS_OPEN: i64 = i64::MAX;
 
 /// The notification batches that a split child copied from its parent, which
 /// the other child copied as well, as Go's `inheritedNotifications`: one entry
@@ -43,12 +44,12 @@ pub const INHERITED_NOTIFICATIONS_OPEN: i64 = i64::MAX;
 /// notifications that the child delivers of it. The batches of the child's own
 /// writes follow the last split: it delivers them all. It is recorded in JSON,
 /// with Go's field names.
-pub type InheritedNotifications = Vec<InheritedNotificationsSplit>;
+pub(crate) type InheritedNotifications = Vec<InheritedNotificationsSplit>;
 
 /// The batches that a split child inherited at a split.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
-pub struct InheritedNotificationsSplit {
+pub(crate) struct InheritedNotificationsSplit {
     /// The offset of the last batch that the child inherited at the split, or
     /// [`INHERITED_NOTIFICATIONS_OPEN`].
     pub last_offset: i64,
@@ -71,8 +72,7 @@ pub struct InheritedNotificationsSplit {
 /// space knows that it is on that side of the split, and delivers its own
 /// range. Any other child delivers all the notifications: the subscriber gets
 /// those of its range twice, rather than miss the others.
-#[must_use]
-pub fn split_notifications_range(
+pub(crate) fn split_notifications_range(
     child_range: &HashRange,
     parent_range: Option<&HashRange>,
 ) -> (u32, u32) {
@@ -97,8 +97,7 @@ pub fn split_notifications_range(
 /// max_hash]`, as Go's `withSplit`: of the batches that its parent inherited,
 /// those in the range of the parent that are in this range too, and of the
 /// batches of the parent, those in this range, up to the batch it writes first.
-#[must_use]
-pub fn with_split(
+pub(crate) fn with_split(
     in_: &[InheritedNotificationsSplit],
     min_hash: u32,
     max_hash: u32,
@@ -121,16 +120,17 @@ pub fn with_split(
 
 /// Whether the child hasn't written a batch of its own since its last split,
 /// as Go's `open`.
-#[must_use]
-pub fn is_open(in_: &[InheritedNotificationsSplit]) -> bool {
+pub(crate) fn is_open(in_: &[InheritedNotificationsSplit]) -> bool {
     in_.last()
         .is_some_and(|split| split.last_offset == INHERITED_NOTIFICATIONS_OPEN)
 }
 
 /// The inherited notifications of a child whose batches of the last split end
 /// at `last_offset`, as Go's `closedAt`.
-#[must_use]
-pub fn closed_at(in_: &[InheritedNotificationsSplit], last_offset: i64) -> InheritedNotifications {
+pub(crate) fn closed_at(
+    in_: &[InheritedNotificationsSplit],
+    last_offset: i64,
+) -> InheritedNotifications {
     let mut res = in_.to_vec();
     if let Some(last) = res.last_mut() {
         last.last_offset = last_offset;
@@ -141,7 +141,7 @@ pub fn closed_at(in_: &[InheritedNotificationsSplit], last_offset: i64) -> Inher
 /// Keeps in `batches` the notifications that the child delivers, as Go's
 /// `filter`: it filters the batches it inherited. A batch left without
 /// notifications stays, so that the subscriber moves past its offset.
-pub fn filter(
+pub(crate) fn filter(
     in_: &[InheritedNotificationsSplit],
     batches: &mut NotificationBatches,
 ) -> Result<(), DbError> {

@@ -1,0 +1,201 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use buffa::{Message, MessageView};
+use oxia_key::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::{
+    GetRequest, KeyComparisonType, ListRequest, PutRequest, RangeScanRequest, ReadRequest, Status,
+    WriteRequest,
+};
+use roble::sim::SimFs;
+
+use super::*;
+use crate::tests::{
+    assert_read_failures, get_by, get_value, index, list_range, put, put_raw, puts, scan_range,
+    simulate, status, text, write,
+};
+
+/// The records "a" to "d", with the values and the secondary keys "3" to "0".
+fn records() -> WriteRequest {
+    let records = [("a", "3"), ("b", "2"), ("c", "1"), ("d", "0")];
+    puts(records.map(|(key, value)| indexed(key, value)).into())
+}
+
+fn indexed(key: &str, value: &str) -> PutRequest {
+    PutRequest {
+        secondary_indexes: vec![index("idx", value)],
+        ..put(key, value)
+    }
+}
+
+/// The gets of a read come in their order, each by its key or through the index that it
+/// names, and none after the last one.
+#[test]
+fn a_read_gives_the_record_of_each_get() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        write(&db, &records(), 0).await.unwrap();
+        let request = ReadRequest {
+            gets: vec![
+                get_value("b"),
+                GetRequest {
+                    secondary_index_name: Some(b"idx".to_vec()),
+                    ..get_value("0")
+                },
+                get_value("missing"),
+                get_by("bb", KeyComparisonType::CEILING),
+            ],
+            ..Default::default()
+        };
+        let bytes = request.encode_to_vec();
+        let view = ReadRequestView::decode_view(&bytes).unwrap();
+        let mut gets = db.read(&view);
+        let mut read = Vec::new();
+        while let Some(record) = gets.next().await.unwrap() {
+            let bytes = |bytes: &Option<Vec<u8>>| bytes.as_deref().map(text);
+            read.push((
+                status(record.status),
+                bytes(&record.key),
+                bytes(&record.value),
+            ));
+        }
+        let some = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            read,
+            [
+                (Status::OK, None, some("2")),
+                (Status::OK, some("d"), some("0")),
+                (Status::KEY_NOT_FOUND, None, None),
+                (Status::OK, some("c"), None),
+            ]
+        );
+        assert!(gets.next().await.unwrap().is_none());
+        db.close().await.unwrap();
+    });
+}
+
+/// A list and a range scan give what is in their range, in the order of the keys, or of the
+/// secondary keys through an index, and none after the last one.
+#[test]
+fn a_list_and_a_range_scan_go_over_their_range() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        write(&db, &records(), 0).await.unwrap();
+        for (name, start, end, keys) in [
+            (None, "b", "d", ["b", "c"]),
+            (Some("idx"), "1", "3", ["c", "b"]),
+        ] {
+            let name = name.map(|name: &str| name.as_bytes().to_vec());
+            let list = ListRequest {
+                secondary_index_name: name.clone(),
+                ..list_range(start, end)
+            };
+            assert_eq!(listed(&db, &list).await.unwrap(), keys, "{name:?}");
+            let scan = RangeScanRequest {
+                secondary_index_name: name.clone(),
+                ..scan_range(start, end)
+            };
+            assert_eq!(scanned(&db, &scan).await.unwrap(), keys, "{name:?}");
+        }
+        db.close().await.unwrap();
+    });
+}
+
+/// A read that fails gives its error, rather than an end: a list and a range scan as they
+/// start or as they move, by the keys and through an index.
+#[test]
+fn a_read_of_the_disk_that_fails_fails_the_cursor() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        // Longer than a block of a table, so that each record takes a read of its own
+        let long = "x".repeat(20 * 1024);
+        let puts = (0..3).map(|i| indexed(&format!("k{i}"), &format!("{i}{long}")));
+        let request = WriteRequest {
+            puts: puts.collect(),
+            ..Default::default()
+        };
+        write(&db, &request, 0).await.unwrap();
+        db.close().await.unwrap();
+
+        for (name, start, end) in [(None, "k", "l"), (Some("idx"), "0", "3")] {
+            let name = name.map(|name: &str| name.as_bytes().to_vec());
+            let list = ListRequest {
+                secondary_index_name: name.clone(),
+                ..list_range(start, end)
+            };
+            assert_read_failures(&stores, async |db| listed(db, &list).await).await;
+            let scan = RangeScanRequest {
+                secondary_index_name: name,
+                ..scan_range(start, end)
+            };
+            assert_read_failures(&stores, async |db| scanned(db, &scan).await).await;
+        }
+    });
+}
+
+/// A record that doesn't decode fails the get, and the scan that comes to it.
+#[test]
+fn a_damaged_record_fails_the_cursor() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        write(&db, &puts(vec![put("a", "v")]), 0).await.unwrap();
+        put_raw(&db, b"b", &[0xff]).await;
+        let damaged =
+            |err: DbError| matches!(err, DbError::CorruptedRecord { key, .. } if key == b"b");
+
+        let request = ReadRequest {
+            gets: vec![get_value("b")],
+            ..Default::default()
+        };
+        let bytes = request.encode_to_vec();
+        let view = ReadRequestView::decode_view(&bytes).unwrap();
+        assert!(damaged(db.read(&view).next().await.unwrap_err()));
+
+        let bytes = scan_range("a", "c").encode_to_vec();
+        let view = RangeScanRequestView::decode_view(&bytes).unwrap();
+        let mut records = db.range_scan(&view).await.unwrap();
+        let first = records.next().await.unwrap().unwrap();
+        assert_eq!(first.key.as_deref(), Some(&b"a"[..]));
+        assert!(damaged(records.next().await.unwrap_err()));
+        drop(records);
+        db.close().await.unwrap();
+    });
+}
+
+/// The keys that `request` lists, as text.
+async fn listed(db: &Db<SimFs>, request: &ListRequest) -> Result<Vec<String>, DbError> {
+    let bytes = request.encode_to_vec();
+    let view = ListRequestView::decode_view(&bytes).unwrap();
+    let mut cursor = db.list(&view).await?;
+    let mut keys = Vec::new();
+    while let Some(key) = cursor.next().await? {
+        keys.push(text(key));
+    }
+    assert!(cursor.next().await?.is_none());
+    Ok(keys)
+}
+
+/// The keys of the records that `request` scans, as text.
+async fn scanned(db: &Db<SimFs>, request: &RangeScanRequest) -> Result<Vec<String>, DbError> {
+    let bytes = request.encode_to_vec();
+    let view = RangeScanRequestView::decode_view(&bytes).unwrap();
+    let mut cursor = db.range_scan(&view).await?;
+    let mut keys = Vec::new();
+    while let Some(record) = cursor.next().await? {
+        assert_eq!(status(record.status), Status::OK);
+        keys.push(text(record.key.as_deref().unwrap()));
+    }
+    assert!(cursor.next().await?.is_none());
+    Ok(keys)
+}
