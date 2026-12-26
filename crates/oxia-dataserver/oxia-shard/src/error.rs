@@ -198,6 +198,16 @@ pub enum ShardError {
         /// The offset of the entry.
         offset: i64,
     },
+    /// The timeout of a new session is out of bounds, as Go's
+    /// `ErrInvalidSessionTimeout`.
+    #[error("timeoutMs={timeout_ms}: {}", ProtocolError::InvalidSessionTimeout)]
+    InvalidSessionTimeout {
+        /// The timeout that the client asked for, in milliseconds.
+        timeout_ms: u32,
+    },
+    /// No live session has the id, as Go's `ErrSessionNotFound`.
+    #[error("{}", ProtocolError::SessionNotFound)]
+    SessionNotFound,
     /// The client of the call is gone, or the shard gave up on the server that the call waited for,
     /// as Go's `context.Canceled`.
     #[error("context canceled")]
@@ -269,6 +279,8 @@ impl ShardError {
             | ShardError::Unavailable { .. } => ProtocolError::ResourceUnavailable,
             ShardError::NotMember => ProtocolError::NodeIsNotMember,
             ShardError::NotLeader { .. } => ProtocolError::NodeIsNotLeader,
+            ShardError::InvalidSessionTimeout { .. } => ProtocolError::InvalidSessionTimeout,
+            ShardError::SessionNotFound => ProtocolError::SessionNotFound,
             ShardError::InvalidTerm { .. } => ProtocolError::InvalidTerm,
             ShardError::InvalidStatus { .. } => ProtocolError::InvalidStatus,
             ShardError::UnsupportedFeatures { .. }

@@ -25,6 +25,7 @@ mod leader;
 pub(crate) mod quorum;
 mod reader;
 mod serving;
+pub(crate) mod session;
 
 pub use self::become_leader::Leadership;
 pub(crate) use self::become_leader::become_leader;

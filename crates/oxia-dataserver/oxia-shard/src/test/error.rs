@@ -64,6 +64,11 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
             closed().unavailable("x"),
             ProtocolError::ResourceUnavailable,
         ),
+        (
+            ShardError::InvalidSessionTimeout { timeout_ms: 1 },
+            ProtocolError::InvalidSessionTimeout,
+        ),
+        (ShardError::SessionNotFound, ProtocolError::SessionNotFound),
     ];
     for (error, expected) in protocol {
         let message = error.to_string();
