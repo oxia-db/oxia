@@ -37,20 +37,31 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// The start of the keys of the sessions, which their id ends, in 16 hexadecimal digits.
 const SESSIONS: &str = "__oxia/session/";
 
-/// A client of the shard that a [`Coordinator`](super::Coordinator) drives,
-/// outside the machines of the cluster, which calls the public port of the server it is
-/// told is the leader.
+/// A client of a shard, outside the machines of the cluster, which calls the
+/// public port of the server it is told is the leader.
 pub struct Client<'c> {
     cluster: &'c Cluster,
+    shard: i64,
     pool: ClientPool,
 }
 
 impl<'c> Client<'c> {
-    /// A client of `cluster`, outside its machines.
+    /// A client of the shard that a [`Coordinator`](super::Coordinator) of
+    /// `cluster` drives.
     #[must_use]
     pub fn new(cluster: &'c Cluster) -> Self {
+        Client::of_shard(cluster, SHARD)
+    }
+
+    /// A client of `shard`, such as a child of a [`Split`](super::Split).
+    #[must_use]
+    pub fn of_shard(cluster: &'c Cluster, shard: i64) -> Self {
         let pool = ClientPool::new(None, None);
-        Client { cluster, pool }
+        Client {
+            cluster,
+            shard,
+            pool,
+        }
     }
 
     /// Puts `value` in `key` through server `i`, and returns the status of the
@@ -89,7 +100,7 @@ impl<'c> Client<'c> {
     /// As [`write`](Self::write).
     pub async fn write_record(&self, i: usize, put: PutRequest) -> Result<PutResponse, Status> {
         let request = WriteRequest {
-            shard: Some(SHARD),
+            shard: Some(self.shard),
             puts: vec![put],
             ..WriteRequest::default()
         };
@@ -123,7 +134,7 @@ impl<'c> Client<'c> {
 
     async fn read(&self, i: usize, key: &str) -> Result<Option<GetResponse>, Status> {
         let request = ReadRequest {
-            shard: Some(SHARD),
+            shard: Some(self.shard),
             gets: vec![GetRequest {
                 key: key.into(),
                 include_value: true,
@@ -173,7 +184,7 @@ impl<'c> Client<'c> {
     /// The status that the call failed with: the session may exist.
     pub async fn create_session(&self, i: usize, timeout: Duration) -> Result<i64, Status> {
         let request = CreateSessionRequest {
-            shard: SHARD,
+            shard: self.shard,
             session_timeout_ms: u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX),
             client_identity: b"client".to_vec(),
             ..CreateSessionRequest::default()
@@ -189,7 +200,7 @@ impl<'c> Client<'c> {
     /// The status that the call failed with.
     pub async fn keep_alive(&self, i: usize, session_id: i64) -> Result<(), Status> {
         let request = SessionHeartbeat {
-            shard: SHARD,
+            shard: self.shard,
             session_id,
             ..SessionHeartbeat::default()
         };
@@ -203,7 +214,7 @@ impl<'c> Client<'c> {
     /// The status that the call failed with: the session may be closed.
     pub async fn close_session(&self, i: usize, session_id: i64) -> Result<(), Status> {
         let request = CloseSessionRequest {
-            shard: SHARD,
+            shard: self.shard,
             session_id,
             ..CloseSessionRequest::default()
         };
@@ -218,7 +229,7 @@ impl<'c> Client<'c> {
     /// The status that the call ended with.
     pub async fn sessions(&self, i: usize) -> Result<Vec<i64>, Status> {
         let request = ListRequest {
-            shard: Some(SHARD),
+            shard: Some(self.shard),
             start_inclusive: SESSIONS.into(),
             end_exclusive: format!("{SESSIONS}~").into(),
             include_internal_keys: true,
@@ -248,7 +259,7 @@ impl<'c> Client<'c> {
         timeout: Option<Duration>,
     ) -> Result<ClientStream, Status> {
         let request = RangeScanRequest {
-            shard: Some(SHARD),
+            shard: Some(self.shard),
             ..RangeScanRequest::default()
         };
         self.open(pool, i, "RangeScan", &request, timeout).await
