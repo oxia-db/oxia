@@ -16,7 +16,7 @@
 
 use std::rc::Rc;
 
-use oxia_db::{Database, DatabaseReader};
+use oxia_db::{Database, DatabaseReader, INVALID_OFFSET};
 use oxia_key::compare::Encoder;
 use roble::Fs;
 
@@ -27,7 +27,8 @@ use crate::shard::ShardEnv;
 
 /// What a shard has on this member: its log, and its replica, whose database the log is applied to.
 ///
-/// It goes from one role of the shard to the next, and both stay open meanwhile.
+/// It goes from one role of the shard to the next. Both stay open meanwhile: only another sorting
+/// of the keys replaces them.
 ///
 /// The database opens first, and closes last. The log opens after the last entry that the database
 /// applied, and has it flushed before it trims.
@@ -64,6 +65,78 @@ impl<F: Fs + 'static, R: 'static> Files<F, R> {
                 Err(error)
             }
         }
+    }
+
+    /// Closes the files, and opens them again with `key_sorting`, which converts the database. The
+    /// member still knows what its leaders told it. After a failure, the shard
+    /// [recovers](Self::recover).
+    pub(crate) async fn convert(self, key_sorting: Encoder) -> Result<Self, ShardError> {
+        let env = Rc::clone(self.replica.env());
+        let heard = self.log.heard_offset();
+        self.close().await?;
+        let mut files = Files::open(env, Some(key_sorting)).await?;
+        files.log.hear(heard);
+        Ok(files)
+    }
+
+    /// Opens the files as they are on disk, after a failure closed them: the shard goes on with
+    /// them, and still knows the commit offset that its leaders told it, `heard`. None if they
+    /// don't open: the next call that opens the shard tries again.
+    pub(crate) async fn recover(env: Rc<ShardEnv<F, R>>, heard: i64) -> Option<Self> {
+        let (namespace, shard) = (env.namespace.clone(), env.shard);
+        tracing::warn!(namespace, shard, "Recovering database after a failure");
+        let opened = Files::open(env, None).await;
+        let opened = opened.inspect_err(|error| {
+            tracing::error!(
+                namespace,
+                shard,
+                %error,
+                "Failed to recover database, the shard is closed until its next call"
+            );
+        });
+        let mut files = opened.ok()?;
+        files.log.hear(heard);
+        Some(files)
+    }
+
+    /// Drops the entries of the log after `head_offset`, the last one that it has in common with
+    /// the leader. Returns the offset of the last one left.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::TruncateBelowCommitOffset`]: that drops entries that the database
+    ///   applied.
+    /// - [`ShardError::Unavailable`]: the log failed, or refused to drop an entry that a
+    ///   majority committed.
+    pub(crate) async fn truncate(&mut self, head_offset: i64) -> Result<i64, ShardError> {
+        let commit_offset = self.log.reader().applied_offset();
+        if head_offset < commit_offset {
+            return Err(ShardError::TruncateBelowCommitOffset {
+                offset: head_offset,
+                commit_offset,
+            });
+        }
+        let last_offset = self.log.reader().last_offset();
+        if last_offset == INVALID_OFFSET {
+            return Ok(INVALID_OFFSET);
+        }
+        let truncated = self.log.truncate(head_offset).await;
+        if let Err(fanwal::Error::BelowCommit { commit }) = &truncated {
+            let env = self.replica.env();
+            tracing::error!(
+                namespace = env.namespace,
+                shard = env.shard,
+                head_offset,
+                commit,
+                "Bug: the leader truncates entries that a quorum committed"
+            );
+        }
+        truncated.map_err(|error| {
+            ShardError::from(error).unavailable(format!(
+                "failed to truncate wal. truncate-offset: {head_offset} - wal-last-offset: {last_offset}"
+            ))
+        })?;
+        Ok(self.log.reader().last_offset())
     }
 
     /// Closes the log, then the database, once every reader of it is dropped, such as those of the

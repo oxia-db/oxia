@@ -44,12 +44,15 @@ pub(super) struct Actor<F: Fs + 'static, R: ReplicationRpc + 'static> {
     ctx: CancellationToken,
     calls: mpsc::UnboundedReceiver<Call<F, R>>,
     /// None while a change has it, or while the files of the shard aren't open: no call opened it
-    /// yet. It is boxed for the loop to be small, which every shard has all the time.
+    /// yet, or they didn't open again after a failure. It is boxed for the loop to be small, which
+    /// every shard has all the time.
     state: Option<Box<ShardState<F, R>>>,
     /// What the shard waits for: a task that has its state, or that opens its files.
     under_way: Option<Promise<Event<F, R>>>,
     /// The calls that wait for what is under way, in the order in which they came.
     waiting: VecDeque<Call<F, R>>,
+    /// Whether the files opened once: the snapshots that a previous run left are gone.
+    has_opened: bool,
 }
 
 /// What a task that is under way ends with.
@@ -78,6 +81,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
             state: None,
             under_way: None,
             waiting: VecDeque::new(),
+            has_opened: false,
         }
     }
 
@@ -105,7 +109,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
     fn on_event(&mut self, event: Option<Event<F, R>>) {
         self.under_way = None;
         match event {
-            Some(Event::Opened(Ok(state))) => self.put(Some(state)),
+            Some(Event::Opened(Ok(state))) => {
+                self.has_opened = true;
+                self.put(Some(state));
+            }
             Some(Event::Opened(Err(error))) => {
                 if let Some(Call::Change(change)) = self.waiting.pop_front() {
                     change.refuse(error);
@@ -144,8 +151,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
         let (namespace, key_sorting) = change.opens_with();
         let (config, published) = (Rc::clone(&self.config), Rc::clone(&self.published));
         let env = ShardEnv::new(namespace, self.id, config, self.ctx.clone(), published);
+        let has_opened = self.has_opened;
         self.waiting.push_front(Call::Change(change));
-        let opened = Box::pin(open(env, key_sorting));
+        let opened = Box::pin(open(env, key_sorting, has_opened));
         self.start(async move { Event::Opened(opened.await) });
     }
 
@@ -202,13 +210,16 @@ async fn ended<F: Fs + 'static, R: ReplicationRpc + 'static>(
 }
 
 /// Opens the files of the shard of `env`, with `key_sorting` if the database is new. The snapshots
-/// that a previous run left go first.
+/// that a previous run left go first, unless the files opened in this one, which has its own.
 async fn open<F: Fs + 'static, R: ReplicationRpc + 'static>(
     env: ShardEnv<F, R>,
     key_sorting: Option<Encoder>,
+    has_opened: bool,
 ) -> Result<Box<ShardState<F, R>>, ShardError> {
-    let removed = env.config.databases.remove_snapshots(env.shard).await;
-    removed.map_err(ShardError::Snapshots)?;
+    if !has_opened {
+        let removed = env.config.databases.remove_snapshots(env.shard).await;
+        removed.map_err(ShardError::Snapshots)?;
+    }
     let env = Rc::new(env);
     let files = Files::open(Rc::clone(&env), key_sorting).await?;
     tracing::info!(

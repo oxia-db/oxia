@@ -14,13 +14,126 @@
 
 use std::path::Path;
 
-use crate::Shard;
+use crate::{NewTermConfig, Role, Shard, ShardStatus};
+use oxia_checksum::Checksum;
+use oxia_error::Code;
+use oxia_key::compare::Encoder;
+use oxia_proto::replication::Feature;
 use roble::sim::SimFs;
 
 use super::fixtures::*;
 use crate::error::ShardError;
-use oxia_db::tests::put_raw;
-use oxia_db::{Database, DbError};
+use crate::rpc::{LocalClient, Stream};
+use crate::shard::{ShardRole, ShardState};
+use buffa::Message;
+use oxia_db::tests::{put, put_raw, puts, record_term, stored_checksum, write_entry};
+use oxia_db::{Database, DatabaseReader, DbError, INVALID_OFFSET, INVALID_TERM, TermConfig};
+
+#[test]
+fn test_follower_restore_commit_offset() {
+    simulate(async |env| {
+        let mut db = env.open_db().await;
+        let entry = write_entry(9, puts(vec![put("xx", "")]));
+        apply(&mut db, &entry).await;
+        record_term(&mut db, 6, &TermConfig::default(), 0)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+
+        let fc = env.open().await;
+        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.term().await, 6);
+        assert_eq!(fc.applied_offset().await, 9);
+        assert_eq!(get_status(&fc).await.unwrap().head_offset, 9);
+        let res = new_term(&fc, 7).await.unwrap();
+        assert_eq!(head(&res), (INVALID_TERM, 9));
+        assert_eq!(res.commit_offset, 9);
+        fc.close().await.unwrap();
+    });
+}
+
+/// The handle of a follower on the database, that of its apply, goes with its role. The stream of
+/// its leader, which writes to the log, has none. Not in the Go tests.
+#[test]
+fn test_follower_stop_drops_its_handles_on_the_database() {
+    simulate(async |env| {
+        let state = env.open_files().await.into();
+        let (state, fenced) = ShardState::new_term(state, 1, None).await;
+        fenced.unwrap();
+        let (leader, requests, replies) = LocalClient::open(AHEAD);
+        let stream = Stream { requests, replies };
+        let (state, replicated) = state.unwrap().replicate(1, stream).await;
+        let ended = replicated.unwrap();
+        let append = add_request(1, 0, &[("a", "0")], 0);
+        leader.send(append.encode_to_vec()).await;
+        assert!(leader.next().await.is_some(), "no ack");
+        let state = state.unwrap();
+        assert!(matches!(&state, ShardState::Follower(f) if f.is_streaming()));
+        let db = format!("{:?}", state.replica().reader());
+        assert_eq!(db, "DbReader { handles: 2, .. }");
+
+        let files = state.stop().await;
+        assert_eq!(
+            format!("{:?}", files.replica.reader()),
+            "DbReader { handles: 1, .. }"
+        );
+        assert_eq!(files.log.reader().last_offset(), 0);
+        assert!(matches!(ended.await, Ok(Err(ShardError::StreamEnded))));
+        files.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_closed() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        assert_eq!(fc.term().await, INVALID_TERM);
+        assert_eq!(fc.role().await, Role::NotMember);
+        fc.close().await.unwrap();
+
+        let err = new_term(&fc, 2).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        assert_eq!(err.to_string(), "oxia: resource unavailable");
+        let err = truncate(&fc, 2, 1).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_get_status() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 2).await.unwrap();
+        let stream = env.append_entries(&fc, 2);
+        stream
+            .add_request(add_request(2, 0, &[("a", "0"), ("b", "1")], INVALID_OFFSET))
+            .await;
+        stream
+            .add_request(add_request(2, 1, &[("a", "0"), ("b", "1")], 0))
+            .await;
+        stream
+            .add_request(add_request(2, 2, &[("a", "0"), ("b", "1")], 1))
+            .await;
+        for offset in 0..3 {
+            assert_eq!(stream.get_response().await, offset);
+        }
+        env.eventually(async || get_status(&fc).await.unwrap().commit_offset == 1)
+            .await;
+        let res = get_status(&fc).await.unwrap();
+        assert_eq!(
+            res,
+            ShardStatus {
+                term: 2,
+                role: Role::Follower,
+                head_offset: 2,
+                commit_offset: 1,
+            }
+        );
+        fc.close().await.unwrap();
+        stream.join().await.unwrap_err();
+    });
+}
 
 #[test]
 fn test_follower_invalid_namespace_does_not_escape_data_dir() {
@@ -36,6 +149,49 @@ fn test_follower_invalid_namespace_does_not_escape_data_dir() {
                 .is_none()
         );
     });
+}
+
+#[test]
+fn test_follower_closes_database_on_wal_failure() {
+    for with_records in [false, true] {
+        for n in 1..=60 {
+            simulate(async move |env| {
+                if with_records {
+                    env.follower_with_records().await.close().await.unwrap();
+                } else {
+                    env.open().await.close().await.unwrap();
+                }
+                env.fs.fail_at(n);
+                let fc = env.shard();
+                let opened = fc.open(NAMESPACE, None).await;
+                env.fs.stop_failing();
+                match opened {
+                    Ok(_) => fc.close().await.unwrap(),
+                    Err(_) => env.open().await.close().await.unwrap(),
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn test_follower_controller_new_follower_controller_opens_database_with_term_key_sorting() {
+    for (key_sorting, encoder) in [
+        (Some(Encoder::Natural), Encoder::Natural),
+        (Some(Encoder::Hierarchical), Encoder::Hierarchical),
+        (None, Encoder::Hierarchical),
+    ] {
+        simulate(async move |env| {
+            let config = NewTermConfig {
+                key_sorting,
+                ..NewTermConfig::default()
+            };
+            let fc = env.shard();
+            new_term_with(&fc, 1, &config).await.unwrap();
+            assert_eq!(fc.db().await.unwrap().key_sorting(), encoder);
+            fc.close().await.unwrap();
+        });
+    }
 }
 
 #[test]
@@ -56,6 +212,57 @@ fn test_follower_controller_new_follower_controller_fails_on_corrupt_state() {
             }
         });
     }
+}
+
+#[test]
+fn test_follower_controller_rejects_requests_once_closed() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        fc.close().await.unwrap();
+
+        let stream = env.append_entries(&fc, 1);
+        let err = stream.end().await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err:?}");
+        assert_eq!(err.status().code(), Code::Unavailable);
+        assert!(matches!(get_status(&fc).await, Err(ShardError::Closed)));
+    });
+}
+
+#[test]
+fn test_follower_controller_reports_the_features_and_the_checksum_of_the_database() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        assert!(!fc.has_feature(Feature::FEATURE_DB_CHECKSUM).await);
+        let checksum = stored_checksum(&fc.db().await.unwrap()).await;
+        assert_eq!(checksum, Checksum(0));
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_new_follower_controller_applies_new_term_options() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        fc.close().await.unwrap();
+
+        let config = NewTermConfig {
+            notifications_enabled: false,
+            ..NewTermConfig::default()
+        };
+        let fc = env.shard();
+        new_term_with(&fc, 2, &config).await.unwrap();
+        assert_eq!(fc.term().await, 2);
+        assert_eq!(fc.role().await, Role::Fenced);
+        let mut reader = fc.db().await.unwrap().notifications(INVALID_OFFSET);
+        let read = reader.next().await;
+        assert!(
+            matches!(read, Err(DbError::NotificationsDisabled)),
+            "{read:?}"
+        );
+        fc.close().await.unwrap();
+    });
 }
 
 #[test]

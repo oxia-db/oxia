@@ -17,14 +17,14 @@
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise, Tasks, promise};
-use oxia_db::{Database, DatabaseReader, Db, DbReader, NewTermConfig, Term, TermConfig};
+use oxia_db::{Database, DatabaseReader, Db, DbReader, Term, TermConfig};
 use roble::Fs;
 
 use super::Applying;
-use crate::Role;
 use crate::error::ShardError;
 use crate::log::{LogReader, WatchedOffset};
 use crate::shard::ShardEnv;
+use crate::{NewTermConfig, Role};
 
 /// This member's copy of a shard, in its term: its database, and the task that applies the
 /// committed entries of the log to it.
@@ -114,6 +114,16 @@ impl<F: Fs, R> Replica<F, R> {
         match &self.owner {
             Owner::Replica(db) => db.reader(),
             Owner::Task(task) => &task.reader,
+        }
+    }
+
+    /// Checks that `term`, of a call, is the one of the shard.
+    pub(crate) fn check_term(&self, term: i64) -> Result<(), ShardError> {
+        let current = self.term.number;
+        if term == current {
+            Ok(())
+        } else {
+            Err(ShardError::InvalidTerm { term, current })
         }
     }
 

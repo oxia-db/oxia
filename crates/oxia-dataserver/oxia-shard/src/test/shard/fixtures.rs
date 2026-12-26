@@ -15,9 +15,11 @@
 //! What the tests ask a shard.
 
 use fanwal::Log as Wal;
-use oxia_db::DbReader;
+use oxia_db::{DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM};
+use oxia_proto::replication::Feature;
 use roble::Fs;
 
+use crate::Role;
 use crate::log::LogReader;
 use crate::rpc::ReplicationRpc;
 use crate::shard::{ShardHandle, ShardRole, ShardState};
@@ -30,6 +32,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
         look: impl FnOnce(&ShardState<F, R>) -> T + 'static,
     ) -> Option<T> {
         self.look(look).await.ok()
+    }
+
+    pub async fn role(&self) -> Role {
+        self.ask(ShardRole::role).await.unwrap_or(Role::NotMember)
+    }
+
+    pub async fn term(&self) -> i64 {
+        let term = self.ask(|state| state.replica().term().number);
+        term.await.unwrap_or(INVALID_TERM)
     }
 
     /// A reader of the database, which the shard then waits for as it closes it.
@@ -45,6 +56,17 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     /// fanwal's own handle on the log.
     pub(crate) async fn wal(&self) -> Wal {
         self.log().await.wal().clone()
+    }
+
+    /// The offset of the last entry applied.
+    pub async fn applied_offset(&self) -> i64 {
+        let applied = self.ask(|state| state.replica().log().applied_offset());
+        applied.await.unwrap_or(INVALID_OFFSET)
+    }
+
+    pub async fn has_feature(&self, feature: Feature) -> bool {
+        let db = self.db().await;
+        db.is_some_and(|db| db.features().contains(feature))
     }
 
     /// Closes the log under the shard: its writes then fail, and its close.

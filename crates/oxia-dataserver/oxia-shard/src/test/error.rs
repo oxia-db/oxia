@@ -35,6 +35,25 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
             ShardError::InvalidStatus { role: Role::Fenced },
             ProtocolError::InvalidStatus,
         ),
+        (
+            ShardError::UnsupportedFeatures {
+                term: 1,
+                features: vec![EnumValue::from(999)],
+            },
+            ProtocolError::UnsupportedFeatures,
+        ),
+        (
+            ShardError::TruncateBelowCommitOffset {
+                offset: 0,
+                commit_offset: 1,
+            },
+            ProtocolError::ResourceConflict,
+        ),
+        (ShardError::Replicating, ProtocolError::ResourceConflict),
+        (
+            closed().unavailable("x"),
+            ProtocolError::ResourceUnavailable,
+        ),
     ];
     for (error, expected) in protocol {
         let message = error.to_string();
@@ -63,4 +82,11 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
         assert_eq!(status.code(), code, "{message}");
         assert_eq!(status.message(), message);
     }
+}
+
+#[test]
+fn an_unavailable_shard_says_what_failed_and_why() {
+    let error = ShardError::Db(DbError::Closed).unavailable("x");
+    let expected = format!("x: oxia: resource unavailable; {}", DbError::Closed);
+    assert_eq!(error.to_string(), expected);
 }

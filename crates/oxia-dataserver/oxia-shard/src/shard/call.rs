@@ -20,7 +20,8 @@ use roble::Fs;
 
 use super::{Changed, ShardRole, ShardState};
 use crate::error::ShardError;
-use crate::rpc::ReplicationRpc;
+use crate::rpc::{ReplicationRpc, Stream};
+use crate::{FencedHead, NewTermConfig};
 
 /// What a call finds in a shard, which it doesn't change.
 type Look<F, R> = Box<dyn FnOnce(Option<&ShardState<F, R>>)>;
@@ -77,6 +78,25 @@ pub(super) enum Change {
         key_sorting: Option<Encoder>,
         answer: Answer<i64>,
     },
+    NewTerm {
+        namespace: String,
+        term: i64,
+        config: Option<NewTermConfig>,
+        answer: Answer<FencedHead>,
+    },
+    Truncate {
+        namespace: String,
+        term: i64,
+        head_offset: i64,
+        answer: Answer<i64>,
+    },
+    /// Its answer comes as the stream starts, with the promise of how it ends.
+    Replicate {
+        namespace: String,
+        term: i64,
+        stream: Stream,
+        answer: Answer<Promise<Result<(), ShardError>>>,
+    },
 }
 
 /// A change that ended.
@@ -106,17 +126,33 @@ impl Change {
                 key_sorting,
                 ..
             } => (namespace, *key_sorting),
+            Change::NewTerm {
+                namespace, config, ..
+            } => {
+                let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
+                (namespace, key_sorting)
+            }
+            Change::Truncate { namespace, .. } | Change::Replicate { namespace, .. } => {
+                (namespace, None)
+            }
         }
     }
 
     /// Answers with `error`, without a change.
     pub(super) fn refuse(self, error: ShardError) {
         match self {
-            Change::Open { answer, .. } => answer.resolve(Err(error)),
+            Change::NewTerm { answer, .. } => answer.resolve(Err(error)),
+            Change::Replicate { answer, .. } => answer.resolve(Err(error)),
+            Change::Open { answer, .. } | Change::Truncate { answer, .. } => {
+                answer.resolve(Err(error));
+            }
         }
     }
 
     /// Changes the shard, which is in `state`.
+    ///
+    /// The large changes are in boxes of their own: a task has room for the largest, and moving it
+    /// about would take most of a stack.
     pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
         self,
         state: ShardState<F, R>,
@@ -126,6 +162,27 @@ impl Change {
                 let term = state.replica().term().number;
                 Ended::new((Some(state), Ok(term)), answer)
             }
+            Change::NewTerm {
+                term,
+                config,
+                answer,
+                ..
+            } => Ended::new(
+                Box::pin(state.new_term(term, config.as_ref())).await,
+                answer,
+            ),
+            Change::Truncate {
+                term,
+                head_offset,
+                answer,
+                ..
+            } => Ended::new(Box::pin(state.truncate(term, head_offset)).await, answer),
+            Change::Replicate {
+                term,
+                stream,
+                answer,
+                ..
+            } => Ended::new(Box::pin(state.replicate(term, stream)).await, answer),
         }
     }
 }

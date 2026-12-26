@@ -1,0 +1,131 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A shard that follows the leader of its term.
+
+use oxia_async::Promise;
+use oxia_db::INVALID_TERM;
+use roble::Fs;
+
+use super::upstream::Upstream;
+use crate::error::ShardError;
+use crate::fenced::{check_new_term, fence};
+use crate::files::Files;
+use crate::replica::Replica;
+use crate::rpc::{ReplicationRpc, Stream};
+use crate::shard::{Changed, ShardRole};
+use crate::{FencedHead, NewTermConfig, Role};
+
+/// A shard that takes the entries of the leader of its term, and applies those that the
+/// leader committed.
+pub(crate) struct Follower<F: Fs, R> {
+    /// What has the files, for the entries of the streams of the leader.
+    upstream: Upstream<F, R>,
+}
+
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
+    /// The follower of `files`, whose role ended: it has nothing of the leader yet.
+    pub(crate) fn new(files: Files<F, R>) -> Self {
+        // A stream alone makes no follower, as in Go, but its first entry does
+        files.replica.publish(Role::Fenced);
+        let upstream = Upstream::start(files);
+        Follower { upstream }
+    }
+
+    /// The leader truncated the log: the shard reports that it follows.
+    pub(crate) fn join(&self) {
+        self.replica().env().published.follow();
+    }
+
+    /// Takes the entries of `stream`, in place of the one before. The promise is kept once `stream`
+    /// ends.
+    pub(crate) fn follow(&mut self, stream: Stream) -> Promise<Result<(), ShardError>> {
+        self.upstream.follow(stream)
+    }
+
+    pub(super) fn is_streaming(&self) -> bool {
+        self.upstream.is_streaming()
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<F, R> {
+    fn replica(&self) -> &Replica<F, R> {
+        self.upstream.replica()
+    }
+
+    async fn stop(self) -> Files<F, R> {
+        self.upstream.close().await
+    }
+
+    async fn new_term(
+        self,
+        term: i64,
+        config: Option<&NewTermConfig>,
+    ) -> Changed<F, R, FencedHead> {
+        if let Err(error) = check_new_term(self.replica(), term, config) {
+            return (Some(self.into()), Err(error));
+        }
+        fence(self.stop().await, term, config).await
+    }
+
+    async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
+        let role = self.role();
+        let refused = if self.is_streaming() {
+            Some(ShardError::Replicating)
+        } else if role == Role::Follower {
+            Some(ShardError::InvalidStatus { role })
+        } else {
+            self.replica().check_term(term).err()
+        };
+        if let Some(error) = refused {
+            return (Some(self.into()), Err(error));
+        }
+        let mut files = self.stop().await;
+        let truncated = files.truncate(head_offset).await;
+        let follower = Follower::new(files);
+        if truncated.is_ok() {
+            follower.join();
+        }
+        (Some(follower.into()), truncated)
+    }
+
+    /// A stream of the leader of the term takes the place of the one before. One that
+    /// doesn't say its term doesn't, as it may be of an earlier leader.
+    async fn replicate(
+        mut self,
+        term: i64,
+        stream: Stream,
+    ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
+        let is_streaming = self.is_streaming();
+        if term == INVALID_TERM && is_streaming {
+            return (Some(self.into()), Err(ShardError::Replicating));
+        }
+        if term != INVALID_TERM
+            && let Err(error) = self.replica().check_term(term)
+        {
+            return (Some(self.into()), Err(error));
+        }
+        if is_streaming {
+            let env = self.replica().env();
+            tracing::warn!(
+                namespace = env.namespace,
+                shard = env.shard,
+                term,
+                "Replacing the replication stream of the leader"
+            );
+        }
+        let ended = self.follow(stream);
+        (Some(self.into()), Ok(ended))
+    }
+}

@@ -14,16 +14,19 @@
 
 //! A shard without a term.
 
+use oxia_async::Promise;
 use roble::Fs;
 
-use crate::Role;
+use crate::error::ShardError;
+use crate::fenced::{check_new_term, fence};
 use crate::files::Files;
 use crate::replica::Replica;
-use crate::rpc::ReplicationRpc;
-use crate::shard::ShardRole;
+use crate::rpc::{ReplicationRpc, Stream};
+use crate::shard::{Changed, ShardRole};
+use crate::{FencedHead, NewTermConfig, Role};
 
 /// A shard that has no term yet: a leader called this member before the coordinator did,
-/// or the member lost its files.
+/// or the member lost its files. It takes a new term.
 pub(crate) struct NotMember<F: Fs, R> {
     files: Files<F, R>,
 }
@@ -42,5 +45,25 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
 
     async fn stop(self) -> Files<F, R> {
         self.files
+    }
+
+    async fn new_term(
+        self,
+        term: i64,
+        config: Option<&NewTermConfig>,
+    ) -> Changed<F, R, FencedHead> {
+        if let Err(error) = check_new_term(&self.files.replica, term, config) {
+            return (Some(self.into()), Err(error));
+        }
+        fence(self.files, term, config).await
+    }
+
+    async fn truncate(self, _: i64, _: i64) -> Changed<F, R, i64> {
+        let role = Role::NotMember;
+        (Some(self.into()), Err(ShardError::InvalidStatus { role }))
+    }
+
+    async fn replicate(self, _: i64, _: Stream) -> Changed<F, R, Promise<Result<(), ShardError>>> {
+        (Some(self.into()), Err(ShardError::NotMember))
     }
 }

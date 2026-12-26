@@ -20,9 +20,13 @@
 //! calls.
 //!
 //! The state is the role that the shard has in its term, as Go's leader and follower controllers. So
-//! far, there is one: `NotMember`, before the first term. The `Log` and the `Replica`, this member's
-//! copy of the shard with its [database](oxia_db), go from one role to the next, open. What takes the
-//! entries of a leader is there too (`follower`), and so are the calls between the members ([`rpc`]).
+//! far, there are three: `NotMember` before its first term, `Fenced` between two leaders, and a
+//! `Follower` of the leader of its term (`follower`). The `Log` and the `Replica`, this member's
+//! copy of the shard with its [database](oxia_db), go from one role to the next, open. The calls
+//! between the members are in [`rpc`].
+//!
+//! The arguments and the results of the coordinator's calls, such as [`FencedHead`], are of the
+//! crate: the data server decodes the calls into them, and encodes the results into the responses.
 //!
 //! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data server
 //! runs their calls on the shards.
@@ -35,12 +39,8 @@
 mod config;
 mod director;
 pub mod error;
+mod fenced;
 mod files;
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "what uses it comes in the next patches"
-)]
 mod follower;
 #[allow(
     dead_code,
@@ -49,11 +49,6 @@ mod follower;
 )]
 mod log;
 mod notmember;
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "what uses it comes in the next patches"
-)]
 mod replica;
 pub mod rpc;
 mod shard;
@@ -64,14 +59,19 @@ use oxia_key::compare::Encoder;
 
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::Director;
+pub use self::fenced::FencedHead;
 pub use self::shard::{Role, ShardHandle, ShardStatus};
+/// What the coordinator sets for a new term, beyond its number.
+pub use oxia_db::NewTermConfig;
 
 use self::error::ShardError;
+use self::rpc::{Replies, Requests};
 
 /// A shard of a data slot on this member, as Go's leader and follower controllers.
 ///
-/// The calls that change it run one at a time, in the order in which they come. A call goes on to
-/// its end even if its caller goes away. [`get_status`](Self::get_status) doesn't wait for them.
+/// The calls of the coordinator and of the leaders of other servers open it, and move it from one
+/// role to the next, one at a time, in the order in which they come. A call goes on to its end even
+/// if its caller goes away. [`get_status`](Self::get_status) doesn't wait for them.
 ///
 /// Once it is [closed](Self::close), or once the server closes, it refuses every call, with
 /// [`ShardError::Closed`].
@@ -82,6 +82,25 @@ pub trait Shard {
 
     // The coordinator
 
+    /// Fences the shard in `term`, as Go's `NewTerm`: it stops following the leader of the term
+    /// before, records the term, with `config`, if the call has one, and returns where its log ends
+    /// and its commit offset, for the election.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::InvalidTerm`]: the term is before the shard's.
+    /// - [`ShardError::UnsupportedFeatures`]: the term pins features that this binary doesn't
+    ///   support.
+    /// - [`ShardError::Unavailable`]: the database didn't take the key sorting of the term, which
+    ///   leaves it as it was, or the database or the log failed.
+    /// - Those of [`open`](Self::open).
+    async fn new_term(
+        &self,
+        namespace: &str,
+        term: i64,
+        config: Option<NewTermConfig>,
+    ) -> Result<FencedHead, ShardError>;
+
     /// The status of the shard, as Go's `GetStatus`. While a change is under way, it is the one
     /// from before it.
     ///
@@ -89,6 +108,48 @@ pub trait Shard {
     ///
     /// [`ShardError::NotMember`]: the files of the shard aren't open.
     async fn get_status(&self) -> Result<ShardStatus, ShardError>;
+
+    // The leaders of other servers
+
+    /// Truncates the log after `head_offset`, which the leader of `term` chose, as Go's `Truncate`,
+    /// and makes the fenced shard a follower. Returns the offset of the last entry left.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::Replicating`]: a replication stream is open.
+    /// - [`ShardError::InvalidStatus`]: the shard isn't fenced.
+    /// - [`ShardError::InvalidTerm`]: the term isn't the shard's.
+    /// - [`ShardError::TruncateBelowCommitOffset`]: the head is before the entries applied to the
+    ///   database.
+    /// - [`ShardError::Unavailable`]: the log failed.
+    async fn truncate(
+        &self,
+        namespace: &str,
+        term: i64,
+        head_offset: i64,
+    ) -> Result<i64, ShardError>;
+
+    /// Serves the replication stream of the leader of the shard in `term`, or of a leader that
+    /// doesn't send its term when it is -1, as Go's `AppendEntries`: the shard appends the entries
+    /// that the leader sends, and acks them once durable, until the stream ends. A stream of the
+    /// leader of the term replaces the one it opened before.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::NotMember`]: the shard has no term yet.
+    /// - [`ShardError::InvalidTerm`]: the term isn't the shard's, or an entry's is not.
+    /// - [`ShardError::Replicating`]: a leader without a term opens a stream while another is open.
+    /// - [`ShardError::InvalidNextOffset`]: an entry doesn't follow the last one.
+    /// - [`ShardError::StreamEnded`]: the stream was replaced, or the shard got a new term or
+    ///   closed, or the leader is gone.
+    /// - Those of the log.
+    async fn append_entries(
+        &self,
+        namespace: &str,
+        term: i64,
+        requests: Requests,
+        replies: Replies,
+    ) -> Result<(), ShardError>;
 
     // A standalone server, the backups, and the close of the server
 

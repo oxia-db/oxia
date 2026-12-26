@@ -17,8 +17,21 @@
 use oxia_db::tests::CapturedLogs;
 
 use crate::Shard;
-use crate::director::tests::{NAMESPACE, simulate, simulate_once};
+use crate::director::tests::{NAMESPACE, follow_with_entry, simulate, simulate_once};
 use crate::error::ShardError;
+
+#[test]
+fn test_shards_director_get_or_create_follower_after_close() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        sd.close().await.unwrap();
+
+        let err = sd.new_term(NAMESPACE, 1, None).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        let err = sd.truncate(NAMESPACE, 1, 0).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+    });
+}
 
 #[test]
 fn test_shards_director_commit_offset_fails_when_closed() {
@@ -31,13 +44,31 @@ fn test_shards_director_commit_offset_fails_when_closed() {
     });
 }
 
-/// A shard that fails to close is logged, and is closed all the same.
+/// A shard that fails to close is closed all the same.
+#[test]
+fn test_shards_director_close_when_the_database_fails_to_close() {
+    for n in 1..=40 {
+        simulate_once(async |env| {
+            let sd = env.shard(1);
+            sd.new_term(NAMESPACE, 1, None).await.unwrap();
+            let fs = env.fs.clone();
+            fs.fail_at(n);
+            let _ = sd.close().await;
+            fs.stop_failing();
+            let err = sd.get_status().await.unwrap_err();
+            assert!(matches!(err, ShardError::Closed), "{err}");
+        });
+    }
+}
+
+/// A shard with an entry in its log that fails to close is logged, and is
+/// closed all the same.
 #[test]
 fn test_shards_director_close_logs_the_shard_that_fails_to_close() {
     let logs = CapturedLogs::new(tracing::Level::ERROR);
     simulate_once(async |env| {
         let sd = env.shard(1);
-        sd.open(NAMESPACE, None).await.unwrap();
+        follow_with_entry(&env, &sd).await;
         sd.close_log().await;
 
         sd.close().await.unwrap_err();

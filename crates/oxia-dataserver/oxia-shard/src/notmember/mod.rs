@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! A shard without a term, [`NotMember`]: a leader called this member before the coordinator did, or
-//! the member lost its files.
+//! the member lost its files. It takes a new term, which fences it, and refuses the other calls.
 
 mod notmember;
 

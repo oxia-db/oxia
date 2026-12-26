@@ -12,10 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the calls that open a shard.
+//! The tests of the calls that open a shard and move it from one role to the next.
 
 use crate::Shard;
-use crate::director::tests::simulate;
+use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, simulate};
+use crate::error::ShardError;
+
+#[test]
+fn test_shards_director_open_with_an_invalid_namespace() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        sd.new_term(INVALID_NAMESPACE, 1, None).await.unwrap_err();
+        let err = sd.get_status().await.unwrap_err();
+        assert!(matches!(err, ShardError::NotMember), "{err}");
+        sd.new_term(NAMESPACE, 1, None).await.unwrap();
+        sd.close().await.unwrap();
+    });
+}
 
 #[test]
 fn test_shards_director_debug() {

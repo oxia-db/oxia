@@ -14,10 +14,11 @@
 
 //! The error of the shards.
 
-use buffa::DecodeError;
+use buffa::{DecodeError, EnumValue};
 use oxia_db::DbError;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_key::error::KeyError;
+use oxia_proto::replication::Feature;
 
 use crate::Role;
 
@@ -36,7 +37,7 @@ pub enum ShardError {
     /// `ErrNodeIsNotMember`.
     #[error("{}", ProtocolError::NodeIsNotMember)]
     NotMember,
-    /// The term is not the shard's, as Go's `ErrInvalidTerm`.
+    /// The term is not the shard's, or before it, as Go's `ErrInvalidTerm`.
     #[error("{}", ProtocolError::InvalidTerm)]
     InvalidTerm {
         /// The term of the call.
@@ -51,6 +52,34 @@ pub enum ShardError {
         /// The role of the shard.
         role: Role,
     },
+    /// A new term pins features that this binary doesn't support, as Go's
+    /// wrapped `ErrUnsupportedFeatures`.
+    #[error(
+        "term {term} pins features {features:?} not supported by this binary: {}",
+        ProtocolError::UnsupportedFeatures
+    )]
+    UnsupportedFeatures {
+        /// The term.
+        term: i64,
+        /// The features.
+        features: Vec<EnumValue<Feature>>,
+    },
+    /// A truncation below the entries applied, as Go's wrapped
+    /// `ErrResourceConflict`.
+    #[error(
+        "truncating below the commit offset. truncate-offset: {offset} - commit-offset: \
+         {commit_offset}: {}",
+        ProtocolError::ResourceConflict
+    )]
+    TruncateBelowCommitOffset {
+        /// The head that the truncation asks for.
+        offset: i64,
+        /// The offset of the last entry applied.
+        commit_offset: i64,
+    },
+    /// A replication stream is open, as Go's `ErrResourceConflict`.
+    #[error("{}", ProtocolError::ResourceConflict)]
+    Replicating,
     /// An entry that doesn't follow the last one appended: entries were lost
     /// on their way, as Go's wrapped `ErrInvalidArgument`.
     #[error(
@@ -72,6 +101,15 @@ pub enum ShardError {
     /// The client of the call is gone, as Go's `context.Canceled`.
     #[error("context canceled")]
     Cancelled,
+    /// The log, the database or a stream failed while the shard changed role, as
+    /// Go's wrapped `ErrResourceUnavailable`.
+    #[error("{context}: {}; {source}", ProtocolError::ResourceUnavailable)]
+    Unavailable {
+        /// What failed.
+        context: String,
+        /// Why.
+        source: Box<ShardError>,
+    },
     /// The snapshots that a previous run left of the shard couldn't be removed.
     #[error("failed to delete the database snapshots: {0}")]
     Snapshots(#[source] DbError),
@@ -98,14 +136,28 @@ pub enum ShardError {
 }
 
 impl ShardError {
+    /// `self`, which failed `context`.
+    pub(crate) fn unavailable(self, context: impl Into<String>) -> Self {
+        ShardError::Unavailable {
+            context: context.into(),
+            source: Box::new(self),
+        }
+    }
+
     /// The status of the error, as Go's `IntoGrpcStatusError` gives it: the code
     /// and the reason of its protocol error, or `Unknown` with its text.
     pub(crate) fn status(&self) -> Status {
         let protocol = match self {
-            ShardError::Closed => ProtocolError::ResourceUnavailable,
+            ShardError::Closed | ShardError::Unavailable { .. } => {
+                ProtocolError::ResourceUnavailable
+            }
             ShardError::NotMember => ProtocolError::NodeIsNotMember,
             ShardError::InvalidTerm { .. } => ProtocolError::InvalidTerm,
             ShardError::InvalidStatus { .. } => ProtocolError::InvalidStatus,
+            ShardError::UnsupportedFeatures { .. } => ProtocolError::UnsupportedFeatures,
+            ShardError::TruncateBelowCommitOffset { .. } | ShardError::Replicating => {
+                ProtocolError::ResourceConflict
+            }
             ShardError::Cancelled => return Status::new(Code::Cancelled, self.to_string()),
             ShardError::InvalidMessage(_) => return Status::new(Code::Internal, self.to_string()),
             ShardError::InvalidNextOffset { .. }
