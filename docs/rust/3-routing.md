@@ -4,15 +4,15 @@
 > Previous: [2. Architecture](2-architecture.md). Next: [4. Compatibility](4-compatibility.md).
 
 How a gRPC request reaches the event loop that owns its shard, and how the answer gets
-back. Everything here is a proposal except what D2, D6, D9, D10, D11, D44 and D45 fix.
-What a hop costs was measured on two cores of a virtual machine, by a spike of phase 0
-(§13).
+back. Everything here is a proposal except what D2, D6, D9, D10, D11, D44, D45, D51 and
+D52 fix. What a hop costs was measured on two cores of a virtual machine, by a spike of
+phase 0 (§13).
 
-The code is in `oxia-server` ([implementation plan](implementation-plan.md) §2): the routing
-and the checks of the calls (`route`: §2, §3, §7), the services, which run each call on the
-shards of `oxia-shard` and serve the requests with no shard (`service`: §9), and the slots
-(`slot`). The table of the shards (§6) and the messages between the slots (§5) are in
-`oxia-ctl`.
+The code is in `oxia-server` ([implementation plan](implementation-plan.md) §2): the
+routing and the checks of the calls (`route`: §2, §3, §7), the services, which run each
+call on its shard and serve the requests with no shard (`service`: §8, §9), and the
+slots, with the messages that they send each other (`slot`: §5). The table of the shards
+(§6) and the latest assignments (§9) are in `oxia-ctl`, which the ctl slot runs.
 
 ## 1. The problem
 
@@ -55,14 +55,15 @@ shard's core is an optimization on top (§12).
   core that runs it (§6). grpc-compio then hands the call over to that core (§4).
 - **Shard**, on its own core: a service that grpc-compio's generator makes from the
   protobuf definitions gets the call, checks its authority or its instance (§3), and
-  passes its message to a handler, a function that decodes the request, executes it and
-  encodes the response. It knows nothing of HTTP/2, which is what lets a caller in the
-  same process use it directly (§11).
+  passes its message to a handler, a function that decodes the request, gets the shard
+  from the director of its slot, calls it, and encodes the response. It knows nothing of
+  HTTP/2, which is what lets a caller in the same process use it directly (§11).
 
 In the code, a core is a *data slot* of grpc-compio's `Slots`: a thread with a compio
 runtime of its own, which accepts connections, with `SO_REUSEPORT`, and runs shards. One
 more slot, the *ctl slot*, places the shards (§6) and makes the changes of the whole
-server (§9). It listens on no port. Slots share nothing: they only send messages.
+server (§9). It listens on no port. Slots share nothing but the latest assignments,
+which the data slots watch (§9): for the rest, they send messages.
 
 ## 3. Finding the shard
 
@@ -89,10 +90,11 @@ The shard is found without decoding the request. Where it is, in `main` today:
   only one. It scans the top-level tags of the message for the field, skipping the
   others by their length, and decodes nothing else. A missing optional field is
   answered as Go answers it (§7).
-- **The handler reads the shard again**, from the request that it decodes, and finds that
-  shard on its slot, or refuses the call. Protobuf doesn't promise that a writer emits
-  fields in order, and a scan that stopped at the first match must not be what a write
-  goes by.
+- **The handler reads the shard again**, from the request that it decodes, and gets that
+  shard from the director of its slot: with `get`, or with `get_leader` for a call that
+  only a leader serves. A shard that the slot doesn't run is refused as in the Go server
+  (§7). Protobuf doesn't promise that a writer emits fields in order, and a scan that
+  stopped at the first match must not be what a write goes by.
 
 The public port serves `OxiaClient` under two names, `io.oxia.proto.v1.OxiaClient` and
 the older `io.streamnative.oxia.proto.OxiaClient`, with the same handlers. An unknown
@@ -121,26 +123,29 @@ a copy, and the accepting core's time goes to connections only.
 
 ## 5. The control path
 
-Each slot has a mailbox, and a `SlotBridge` joins that of the ctl slot to those of
-the data slots. A mailbox takes its messages in the order they went in, whoever sent them.
+Each slot has a mailbox, and a `SlotBridge` joins that of the ctl slot to those of the
+data slots. A mailbox takes its messages in the order they went in, whoever sent them.
+The messages are the server's (`slot/messages.rs`), as they are how its slots talk:
+`oxia-ctl` has only operations, which the ctl slot calls for the messages that it gets.
 
 | To the ctl slot | |
 |---|---|
 | `Find` | Where is this shard? With whether the call may open it, and the instance that the call names. The answer is the shard's slot, or none, and the instance that the server is bound to; or that no handshake has bound the server yet. |
 | `Left` | The shard was deleted on its slot. |
-| `Assign` | From `PushShardAssignments`: a new version of the assignments, for every data slot. |
+| `Assign` | From `PushShardAssignments`: a new version of the assignments. The answer comes once the data slots can take it (§9). |
 | `Bind` | From `Handshake`: bind the server to an instance. |
+| `Lead` | Have the data slots lead these shards. Only in a standalone server, until it embeds a coordinator. |
 
 | To a data slot | |
 |---|---|
-| `Assignments` | A new version of the assignments, whole: a copy for each slot. |
 | `Left` | A shard was deleted: forget its slot. |
-| `Lead` | Lead these shards. Only in a standalone server, until it embeds a coordinator. |
+| `Lead` | Lead these shards. Only in a standalone server, as above. |
 
 An answer comes back on a channel of its own, which a call awaits, never the handling of
-a message. No message says that the server starts, is bound or closes: each side has a
-status of its own (pending, serving, closing), a data slot hears of the instance with its
-first answer, and grpc-compio tells each slot of the shutdown.
+a message. No message brings the assignments to a data slot, which watches them (§9).
+And none says that the server starts, is bound or closes: each side has a status of its
+own (pending, serving, closing), a data slot hears of the instance with its first
+answer, and grpc-compio tells each slot of the shutdown.
 
 ## 6. The table of shards
 
@@ -160,8 +165,9 @@ by shard id behind a read-write lock.
   its shards evenly as it starts.
 - **Only a call of the server's own instance opens a shard**: the ctl slot checks it
   before it assigns anything, and the token of the call is checked before that.
-- **Making.** The ctl slot tells no slot that a shard is its own. The slot that the
-  call reaches doesn't have the shard, asks too, hears its own number, and makes it.
+- **Making.** The ctl slot tells no slot that a shard is its own. The slot that the call
+  reaches doesn't have the shard, asks too, hears its own number, and has its director
+  create the shard.
 - **Nothing persisted.** A shard's directories are its own, not a slot's, so placement
   starts afresh at every start, and the number of slots can change between two runs. The
   shard removes the snapshots that a previous run left of it before it opens anything.
@@ -171,17 +177,19 @@ by shard id behind a read-write lock.
 
 **A shard must never run on two slots.** Two races could have it do so:
 
-1. **A deletion.** The shard's files are deleted first, under its lock. If that fails, the
-   shard stays on its slot, and the coordinator's retry comes to it. Then the slot mails
-   `Left`, and waits until the ctl slot's mailbox has it. Only then does the slot drop
-   the shard. A client that goes away meanwhile doesn't stop it (§8). It leaves once: a second deletion that waited for the first is refused, or its
+1. **A deletion.** The shard's files are deleted first, under its lock. If that fails,
+   the shard stays on its slot, and the coordinator's retry comes to it. Then the slot
+   mails `Left`, and waits until the ctl slot's mailbox has it. Only then does the
+   slot's director forget the shard. A client that goes away meanwhile doesn't stop it
+   (§8). It leaves once: a second deletion that waited for the first is refused, or its
    `Left` would have the ctl slot forget where the shard went since. In the other order,
-   a call in between would ask, hear "here", and make the shard again, while the ctl slot
-   gives it to another slot. A call that waited for the shard while it was deleted is
-   refused, and the coordinator's retry opens the shard again.
+   a call in between would ask, hear "here", and make the shard again, while the ctl
+   slot gives it to another slot. A call that waited for the shard while it was deleted
+   is refused, and the coordinator's retry opens the shard again.
 2. **An answer that is old.** After every answer, the slot looks again: another call may
-   have made the shard, and if it deleted any shard since it asked, it asks again. Nothing
-   waits between that look and the making of the shard.
+   have made the shard, and if any shard left the slot since it asked, which its
+   director counts, it asks again. Nothing waits between that look and the making of the
+   shard.
 
 A slot that gets a call for a shard that it no longer has asks like any other, and
 grpc-compio passes the call on, a few times at most before the call fails with
@@ -197,7 +205,7 @@ They must be the ones the Go server gives, with the same codes and details
 |---|---|---|
 | A public request without its shard | `InvalidArgument`, "shard id is required" (`resolveLeader`). | The accepting core. |
 | `WriteStream`, `Replicate` or `SendSnapshot` without their headers | The error of `ReadHeaderInt64` or `readHeader`. | The accepting core. |
-| Authority validation is on, and the assignments haven't arrived | `ErrNotInitialized` (`validateAuthority`). | The accepting core, from its copy of the assignments (§9). |
+| Authority validation is on, and the assignments haven't arrived | `ErrNotInitialized` (`validateAuthority`). | The accepting core, from its reference to the assignments (§9). |
 | An authority that isn't allowed | `PermissionDenied`, "unexpected authority". | The accepting core. |
 | A public request for a shard this server doesn't lead | `ErrNodeIsNotLeader`, with the leader that the assignments name as a hint (`resolveLeader`). | The accepting core when no core runs the shard, after asking the ctl slot. The shard's core when the shard is here as a follower. |
 | A coordination request for a shard that isn't here in the role it needs | `ErrNodeIsNotLeader` from `GetLeader`, `ErrShardNotMember` from `GetFollower`, `ErrNodeIsNotMember` from `GetStatus` when the shard is in neither role, `ErrInvalidTerm` when a late request would close a leader of another term (`GetOrCreateFollower`). | The same. |
@@ -205,10 +213,10 @@ They must be the ones the Go server gives, with the same codes and details
 
 ## 8. Flow control and the end of a stream
 
-**How a handler runs** (`stream`, in `oxia-server`). One that only reads runs on the task of its
-call, and stops with it. One that changes the shard runs on a task of its own, to its end:
-a client that goes away doesn't stop a change halfway. A stream that changes the shard,
-such as `WriteStream`, runs apart too, and two channels join it to its call.
+**How a handler runs** (`service::stream`). One that only reads runs on the task of its
+call, and stops with it. One that changes the shard runs on a task of its own, to its
+end: a client that goes away doesn't stop a change halfway. A stream that changes the
+shard, such as `WriteStream`, runs apart too, and two channels join it to its call.
 
 - **Requests.** A message that the handler hasn't taken stays in the transport: HTTP/2's
   window fills, and the client waits. A `WriteStream` has at most Go's
@@ -240,25 +248,35 @@ others of its connection.
 
 | RPC | Where it is served |
 |---|---|
-| `PushShardAssignments` | The accepting core, which mails each update to the ctl slot, and that one a copy to every data slot. |
-| `GetShardAssignments` | The accepting core, from its copy of the assignments, with a task per client stream that sends each new version. Nothing hops. |
-| The authority check, and the leader hint | The same copy. |
+| `PushShardAssignments` | The accepting core, which mails each update to the ctl slot: the ctl stores it, for every data slot (below). |
+| `GetShardAssignments` | The accepting core, from its reference to the latest assignments: the stream of each client sends each new version. Nothing hops. |
+| The authority check, and the leader hint | The same reference. |
 | `Handshake` | The accepting core, which mails the instance to the ctl slot, the owner of the server's `MANIFEST`. |
 | `GetInfo` | The accepting core. |
-| `grpc.health.v1` | The accepting core, from its copy of the assignments. |
+| `grpc.health.v1` | The accepting core, from the same reference. |
+
+**One watch has the latest assignments** (D52), and the ctl owns it. The ctl makes a
+version of each update, with what the calls look up in it, the leader of each shard and
+the authorities that a call may name, and stores it in place of the one before. Each
+data slot subscribes to the watch before it serves. A task of the slot waits for the
+next version, keeps the slot's own reference to it, and wakes the streams of its
+clients. So the slots share each version, and copy only what a client is sent. A slot
+that was busy while several came takes the last one, as each client does in the Go
+server. The calls read the reference of their slot, and take no lock for it
+([architecture](2-architecture.md) §2).
 
 **The updates get one order.** A coordinator that was deposed and doesn't know it yet
-can push while the new one does, each through a slot of its own. The updates go
-through the ctl slot's mailbox, which it handles one message at a time: it mails each
-to every data slot, so they all end up with the same assignments. In the Go server, the
+can push while the new one does, each through a slot of its own. The updates go through
+the ctl slot's mailbox, which it handles one message at a time, and the watch only has
+the last one: so the slots all end up with the same assignments. In the Go server, the
 dispatcher's lock does it.
 
 **A core can be behind.** As in the Go server, no answer tells the coordinator that an
-update was applied. Until a core reads it in its mailbox, the core answers as the Go server
-does before it applies one: with `ErrNotInitialized` before the first, with the leader of
-the version before as the hint, and with `PermissionDenied` for an authority that only the
-new version allows. A client of `GetShardAssignments` gets the version before, then the
-new one.
+update was applied. Until the task of a core takes a version, the core answers as the Go
+server does before it applies one: with `ErrNotInitialized` before the first, with the
+leader of the version before as the hint, and with `PermissionDenied` for an authority
+that only the new version allows. A client of `GetShardAssignments` gets the version
+before, then the new one.
 
 **A handshake is answered once the `MANIFEST` has the id.** It goes through the
 same mailbox, as two coordinators can call at once. The data slots hear of the instance with
@@ -272,9 +290,9 @@ which never ends it: with `OK`, as in the Go server.
 What health reports stays what the Go server reports
 ([compatibility](4-compatibility.md) §4): the default service serves from the start,
 `oxia-readiness` serves from the first assignments, and only a shutdown turns them off.
-Nothing keeps these statuses: a core tells them from its copy of the assignments, which
-learns of the first ones, and of the close. Nothing in the Go server makes it unhealthy
-from inside. With one loop per shard, a loop that is stuck stops every shard it owns
+Nothing keeps these statuses: a core tells them from whether the first assignments have
+come, and whether the server closes. Nothing in the Go server makes it unhealthy from
+inside. With one loop per shard, a loop that is stuck stops every shard it owns
 while the other cores go on answering health checks, so §13 asks whether the ctl
 slot should ping the cores.
 
