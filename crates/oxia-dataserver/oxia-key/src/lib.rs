@@ -15,14 +15,10 @@
 //! Oxia's keys: their encodings and order, their hash, the escaping of a key
 //! inside another, and the checks of names and values.
 
-pub mod compare;
+mod encoding;
 pub mod error;
-pub mod hash;
-mod internal_key;
-pub mod url;
-pub mod validation;
 
-pub use self::internal_key::INTERNAL_KEY_PREFIX;
+pub use self::encoding::{INTERNAL_KEY_PREFIX, compare, hash, url, validation};
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();
