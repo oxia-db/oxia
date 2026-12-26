@@ -17,7 +17,8 @@ use std::pin::pin;
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
-    KeyComparisonType, ListRequest, PutRequest, RangeScanRequest, ReadRequest, Status, WriteRequest,
+    GetRequest, KeyComparisonType, ListRequest, PutRequest, RangeScanRequest, ReadRequest, Status,
+    WriteRequest,
 };
 use oxia_proto::replication::Feature;
 use roble::sim::SimFs;
@@ -42,7 +43,8 @@ fn indexed(key: &str, value: &str) -> PutRequest {
     }
 }
 
-/// The gets of a read come in their order, and none after the last one.
+/// The gets of a read come in their order, each by its key or through the index that it
+/// names, and none after the last one.
 #[test]
 fn a_read_gives_the_record_of_each_get() {
     simulate(async |stores| {
@@ -51,6 +53,10 @@ fn a_read_gives_the_record_of_each_get() {
         let request = ReadRequest {
             gets: vec![
                 get_value("b"),
+                GetRequest {
+                    secondary_index_name: Some(b"idx".to_vec()),
+                    ..get_value("0")
+                },
                 get_value("missing"),
                 get_by("bb", KeyComparisonType::CEILING),
             ],
@@ -73,6 +79,7 @@ fn a_read_gives_the_record_of_each_get() {
             read,
             [
                 (Status::OK, None, some("2")),
+                (Status::OK, some("d"), some("0")),
                 (Status::KEY_NOT_FOUND, None, None),
                 (Status::OK, some("c"), None),
             ]
@@ -169,7 +176,10 @@ fn a_cursor_keeps_the_database_open_by_itself() {
             let mut db = stores.open(Encoder::Natural).await;
             write(&mut db, &records(), 0).await.unwrap();
             let read = ReadRequest {
-                gets: vec![get_by("a", KeyComparisonType::LOWER)],
+                gets: vec![GetRequest {
+                    secondary_index_name: index.clone(),
+                    ..get_by("a", KeyComparisonType::LOWER)
+                }],
                 ..Default::default()
             };
             let list = ListRequest {
@@ -216,13 +226,17 @@ fn a_cursor_keeps_the_database_open_by_itself() {
 fn a_read_that_is_dropped_lets_the_database_close() {
     simulate(async |stores| {
         long_records(&stores).await;
-        let read = ReadRequest {
-            gets: vec![get_by("k", KeyComparisonType::CEILING); 2],
-            ..Default::default()
-        };
-        assert_ends_dropped(&stores, async |db| got(&db, &read).await).await;
         for (name, start, end) in [(None, "k", "l"), (Some("idx"), "0", "3")] {
             let name = name.map(|name: &str| name.as_bytes().to_vec());
+            let get = GetRequest {
+                secondary_index_name: name.clone(),
+                ..get_by(start, KeyComparisonType::CEILING)
+            };
+            let read = ReadRequest {
+                gets: vec![get; 2],
+                ..Default::default()
+            };
+            assert_ends_dropped(&stores, async |db| got(&db, &read).await).await;
             let list = ListRequest {
                 secondary_index_name: name.clone(),
                 ..list_range(start, end)

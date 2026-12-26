@@ -150,7 +150,7 @@ impl<F: Fs> DbReader<F> {
     /// The keys that start with `prefix` and sort before `end`, or all of
     /// them if `end` is empty, internal keys included, as the store holds them
     /// now, with the record of any key at the same point in time. The iterator
-    /// is positioned with `seek_ge`.
+    /// is positioned with `seek_ge` or `seek_lt`.
     pub(crate) fn key_prefix_iterator(
         &self,
         prefix: &[u8],

@@ -26,7 +26,8 @@ use roble::{FileFs, Fs};
 use super::iter::{ListIter, RangeScanIter};
 use crate::kvstore::GetBuf;
 use crate::sec_indexes::{
-    IndexListIter, IndexRangeScanIter, secondary_index_list, secondary_index_range_scan,
+    IndexGetBuf, IndexListIter, IndexRangeScanIter, secondary_index_get, secondary_index_list,
+    secondary_index_range_scan,
 };
 use crate::{DbError, DbReader};
 
@@ -36,6 +37,7 @@ pub struct Gets<'request, F: Fs = FileFs> {
     db: DbReader<F>,
     requests: slice::Iter<'request, GetRequestView<'request>>,
     buf: GetBuf,
+    index_buf: IndexGetBuf,
     /// A get writes every field of it, in the buffers that the gets before it grew (D39).
     response: GetResponse,
 }
@@ -47,6 +49,7 @@ impl<'request, F: Fs> Gets<'request, F> {
             db,
             requests: request.gets.iter(),
             buf: GetBuf::new(),
+            index_buf: IndexGetBuf::default(),
             response: GetResponse::default(),
         }
     }
@@ -60,10 +63,14 @@ impl<'request, F: Fs> Gets<'request, F> {
         let Some(get) = self.requests.next() else {
             return Ok(None);
         };
-        self.db
-            .inner
-            .get(get, &mut self.buf, &mut self.response)
-            .await?;
+        if get.secondary_index_name.is_some() {
+            secondary_index_get(&self.db, get, &mut self.index_buf, &mut self.response).await?;
+        } else {
+            self.db
+                .inner
+                .get(get, &mut self.buf, &mut self.response)
+                .await?;
+        }
         Ok(Some(&self.response))
     }
 }

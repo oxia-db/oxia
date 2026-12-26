@@ -18,11 +18,10 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{GetRequestView, GetResponse, KeyComparisonType};
 use roble::Fs;
 
-use oxia_db::{Db, DbError, PrefixIter, set_not_found};
-
 use super::find_entry::find_entry;
-use crate::controller::lead::leader_controller::split_deferred_filter::kept_index_entries;
-use oxia_db::index_keys::{ENTRIES_END, INDEX_KEY_PREFIX, NUL, SEPARATOR};
+use super::keys::{ENTRIES_END, INDEX_KEY_PREFIX, NUL, SEPARATOR};
+use crate::db::{PrefixIter, set_not_found};
+use crate::{DbError, DbReader};
 
 /// Writes to `response` the record whose entry in the index of `request` the
 /// comparison of the request finds from its key, as Go's `secondaryIndexGet`:
@@ -32,8 +31,8 @@ use oxia_db::index_keys::{ENTRIES_END, INDEX_KEY_PREFIX, NUL, SEPARATOR};
 /// keys: a key before the keys that extend it, and the others in the order of
 /// the store. Fails on an entry whose key of a record doesn't unescape, and, as
 /// Go's does, with an unknown comparison once it is on an entry.
-pub async fn secondary_index_get<F: Fs>(
-    db: &Db<F>,
+pub(crate) async fn secondary_index_get<F: Fs>(
+    db: &DbReader<F>,
     request: &GetRequestView<'_>,
     buf: &mut IndexGetBuf,
     response: &mut GetResponse,
@@ -41,30 +40,15 @@ pub async fn secondary_index_get<F: Fs>(
     buf.set_index(request.secondary_index_name.unwrap_or_default());
     // The iterator only visits the entries of the index, which the
     // hierarchical key sorting groups by level (see `IndexListIter::new`)
-    let split_filter = db.deferred_split_filter();
     let mut it = db.key_prefix_iterator(&buf.prefix, b"")?;
-    if split_filter.is_some() {
-        let end = secondary_get_skip_end(&buf.prefix, request);
-        kept_index_entries(split_filter, &mut it, &end);
-    }
-    get_from(&mut it, db.encoder(), request, buf, response).await
-}
-
-fn secondary_get_skip_end(prefix: &[u8], request: &GetRequestView<'_>) -> Vec<u8> {
-    let comparison = request.comparison_type.as_known();
-    let floor_of_plain_key = comparison == Some(KeyComparisonType::FLOOR)
-        && !request.key.iter().any(|&b| b == NUL || b == SEPARATOR);
-    if comparison == Some(KeyComparisonType::EQUAL) || floor_of_plain_key {
-        return [prefix, request.key, &[ENTRIES_END]].concat();
-    }
-    Vec::new()
+    get_from(&mut it, db.inner.kv.encoder(), request, buf, response).await
 }
 
 /// The working space of the gets through an index: a caller that keeps it
 /// across them makes a get allocate nothing of its own once it has grown
 /// (D39).
 #[derive(Debug, Default)]
-pub struct IndexGetBuf {
+pub(crate) struct IndexGetBuf {
     /// The prefix of the entries of the index.
     pub(super) prefix: Vec<u8>,
     /// The key that the get seeks from: the prefix, the requested key and the
@@ -242,5 +226,5 @@ async fn skip_longer_secondary_keys<F: Fs>(
 }
 
 #[cfg(test)]
-#[path = "../../../test/controller/lead/secondary_indexes/get.rs"]
+#[path = "../test/sec_indexes/get.rs"]
 mod tests;

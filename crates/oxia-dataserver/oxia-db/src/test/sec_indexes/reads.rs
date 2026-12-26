@@ -19,7 +19,7 @@ use std::task::Poll;
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
-    GetResponse, ListRequestView, PutRequest, RangeScanRequestView,
+    GetResponse, KeyComparisonType, ListRequestView, PutRequest, RangeScanRequestView,
 };
 use oxia_proto::replication::Feature;
 #[cfg(not(target_env = "msvc"))]
@@ -33,9 +33,12 @@ use crate::{Database, Db, DbError};
 
 /// A list or a range scan through an index fails when a read of the disk
 /// fails: as it starts, or as it moves, which reads the next entries and, for
-/// a range scan, their records. It is then on no entry. Go fails the making of
-/// the iterator and the reads of the records with a hook on the database;
-/// making a prefix iterator reads nothing here, as for
+/// a range scan, their records. It is then on no entry. A get through an index
+/// fails as its reads do too: a FLOOR that fails its seek doesn't go on to the
+/// entry before, which Go's did once, nor does a LOWER that fails to read the
+/// entries of a shorter key answer with the entry before the search key. Go
+/// fails the making of the iterator and the reads of the records with a hook
+/// on the database; making a prefix iterator reads nothing here, as for
 /// TestDBKeyPrefixIteratorFailsWhenScanFails. The secondary keys and the
 /// values are long, so that each entry and each record takes reads of its
 /// own. The entries of the index "a" sort first, and fill the block that the
@@ -69,6 +72,22 @@ fn test_secondary_index_reads_fail_on_read_error() {
             let scanned = failed_at(&scan_failures, at);
             let context = format!("{at:?}: {list_failures:?} {scan_failures:?}");
             assert!(0 < listed && listed < scanned, "{context}");
+        }
+        for (comparison, key) in [
+            (KeyComparisonType::EQUAL, format!("s1{long}")),
+            (KeyComparisonType::FLOOR, format!("s1{long}")),
+            // The walk back from the search key finds the entry of "/0", and
+            // then LOWER reads the entries of the secondary key of "/1", which
+            // the requested key extends
+            (KeyComparisonType::LOWER, format!("s1{long}\x01")),
+        ] {
+            let get = get_request("idx", key, comparison);
+            let get_failures = read_failures(&stores, async |db| {
+                let response = get_index(db, &get).await;
+                response.map_err(|err| (FailedAt::Start, err))
+            })
+            .await;
+            assert!(!get_failures.is_empty(), "{comparison:?}");
         }
     });
 }
