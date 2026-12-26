@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The term of the shard, which the database keeps with its options, as
+//! The term of the shard, which the database keeps with its configuration, as
 //! `UpdateTerm` and `ReadTerm` do in Go's `db.go`.
 
 use buffa::EnumValue;
@@ -22,22 +22,43 @@ use roble::Fs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::kvstore::{Comparison, GetBuf, IteratorOpts};
-use super::{Db, DbError, decode_entry, put_internal, put_number, read_number};
+use super::Db;
+use super::records::{decode_entry, put_internal, put_number, read_number};
+use crate::DbError;
+use crate::kvstore::{GetBuf, Kv};
 
 /// The term of a database that never recorded one, as Go's `wal.InvalidTerm`.
 pub const INVALID_TERM: i64 = -1;
 
 /// The key of the term, in ASCII.
-pub(super) const TERM_KEY: &[u8] = b"__oxia/term";
+const TERM_KEY: &[u8] = b"__oxia/term";
 
-/// The key of the options of the term, in JSON.
-pub(super) const TERM_OPTIONS_KEY: &[u8] = b"__oxia/term-options";
+/// The key of the configuration of the term, Go's `TermOptions`, in JSON.
+const TERM_OPTIONS_KEY: &[u8] = b"__oxia/term-options";
+
+/// A term of the shard, with its configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Term {
+    /// Its number, or [`INVALID_TERM`] for the term of a database that never recorded one, whose
+    /// configuration is the default one.
+    pub number: i64,
+    /// Its configuration.
+    pub config: TermConfig,
+}
+
+impl Default for Term {
+    fn default() -> Self {
+        Term {
+            number: INVALID_TERM,
+            config: TermConfig::default(),
+        }
+    }
+}
 
 /// What the coordinator sets for a new term of the shard, beyond its number:
 /// the options of a `NewTerm` call.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TermConfig {
+pub struct NewTermConfig {
     /// Whether the writes of the term record notifications.
     pub notifications_enabled: bool,
     /// The key sorting of the shard's namespace, which its database takes, or
@@ -48,14 +69,14 @@ pub struct TermConfig {
     pub features: Vec<EnumValue<Feature>>,
 }
 
-/// The options of a term, as Go's `TermOptions`, which the database keeps with
-/// the term.
+/// The configuration of a term, as Go's `TermOptions`, which the database keeps
+/// with the term.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TermOptions {
+pub struct TermConfig {
     /// Whether the writes of the term record notifications.
     pub notifications_enabled: bool,
     /// The number of the key sorting of the shard's namespace, as the
-    /// coordinator's enum numbers it. [`TermOptions::of_new_term`] leaves it
+    /// coordinator's enum numbers it. [`TermConfig::of_new_term`] leaves it
     /// out, as Go's `ToDbOption` does: the database records 0, unknown.
     pub key_sorting: i32,
     /// The features negotiated for the term, which its entries are applied
@@ -64,28 +85,28 @@ pub struct TermOptions {
     pub features: Vec<EnumValue<Feature>>,
 }
 
-impl TermOptions {
-    /// The options of a new term, from the configuration of its call, if it
+impl TermConfig {
+    /// The configuration of a new term, from `config`, that of its call, if it
     /// has one, as Go's `ToDbOption`: without it, the notifications are
     /// enabled. The features are sorted by number, and the key sorting is left
     /// out.
-    pub fn of_new_term(options: Option<&TermConfig>) -> Self {
-        let Some(options) = options else {
-            return TermOptions {
+    pub fn of_new_term(config: Option<&NewTermConfig>) -> Self {
+        let Some(config) = config else {
+            return TermConfig {
                 notifications_enabled: true,
-                ..TermOptions::default()
+                ..TermConfig::default()
             };
         };
-        let mut features = options.features.clone();
+        let mut features = config.features.clone();
         features.sort_by_key(EnumValue::to_i32);
-        TermOptions {
-            notifications_enabled: options.notifications_enabled,
+        TermConfig {
+            notifications_enabled: config.notifications_enabled,
             features,
-            ..TermOptions::default()
+            ..TermConfig::default()
         }
     }
 
-    /// The options in the JSON that Go's `encoding/json` writes for them.
+    /// The configuration in the JSON that Go's `encoding/json` writes for it.
     fn to_json(&self) -> Vec<u8> {
         let json = Json {
             notifications_enabled: self.notifications_enabled,
@@ -96,7 +117,7 @@ impl TermOptions {
         serde_json::to_vec(&json).expect("a bool and integers serialize")
     }
 
-    /// The options in `json`, from what any release wrote: a field that is
+    /// The configuration in `json`, from what any release wrote: a field that is
     /// missing takes its default, as do the features when `null`, and all of
     /// them in a `null` document, as Go reads them.
     fn from_json(json: &[u8]) -> Result<Self, serde_json::Error> {
@@ -106,7 +127,7 @@ impl TermOptions {
             Some(object) => serde_json::from_value(Value::Object(object))?,
             None => Json::default(),
         };
-        Ok(TermOptions {
+        Ok(TermConfig {
             notifications_enabled: json.notifications_enabled,
             key_sorting: json.key_sorting,
             features: json
@@ -119,9 +140,9 @@ impl TermOptions {
     }
 }
 
-/// The options as Go's `encoding/json` writes a `TermOptions`: its fields, by
-/// their names and in their order, with the enums as their numbers, and `null`
-/// for no features.
+/// The configuration as Go's `encoding/json` writes a `TermOptions`: its fields,
+/// by their names and in their order, with the enums as their numbers, and
+/// `null` for no features.
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
 struct Json {
@@ -131,54 +152,44 @@ struct Json {
 }
 
 impl<F: Fs> Db<F> {
-    /// Records `term`, with its `options`, created at `timestamp`, and flushes
-    /// the store: a new term isn't an entry of the log, which would apply it
-    /// again after a crash.
+    /// Records `term`, created at `timestamp`, and flushes the store: a new term
+    /// isn't an entry of the log, which would apply it again after a crash.
     ///
-    /// After an error, the term may be recorded, with its options, or not, and
-    /// durably or not. The store may also record nothing more until the
+    /// After an error, the term may be recorded, with its configuration, or not,
+    /// and durably or not. The store may also record nothing more until the
     /// database opens again: a store whose MANIFEST failed refuses the next
     /// commits, where Go panics.
-    pub async fn update_term(
-        &self,
-        term: i64,
-        options: &TermOptions,
-        timestamp: u64,
-    ) -> Result<(), DbError> {
-        let mut scratch = self.scratch.lock().await;
-        let sizes = &mut scratch.sizes;
-        let mut batch = self.kv.write_batch();
-        put_number(&mut batch, sizes, TERM_KEY, term, timestamp)?;
-        let json = options.to_json();
+    pub(super) async fn record_term(&mut self, term: &Term, timestamp: u64) -> Result<(), DbError> {
+        let inner = &self.reader.inner;
+        let recorded = inner.term.borrow().number;
+        if term.number < recorded {
+            let term = term.number;
+            return Err(DbError::InvalidTerm { term, recorded });
+        }
+        let sizes = &mut self.scratch.sizes;
+        let mut batch = inner.kv.write_batch();
+        put_number(&mut batch, sizes, TERM_KEY, term.number, timestamp)?;
+        let json = term.config.to_json();
         put_internal(&mut batch, sizes, TERM_OPTIONS_KEY, &json, timestamp)?;
         batch.commit().await?;
-        self.kv.flush().await
+        inner.kv.flush().await?;
+        inner.term.replace(term.clone());
+        Ok(())
     }
+}
 
-    /// The term that the database recorded, with its options, or
-    /// [`INVALID_TERM`] if it recorded none. A term recorded without options,
-    /// as the releases before them left it, has the default ones.
-    pub async fn read_term(&self) -> Result<(i64, TermOptions), DbError> {
-        let mut buf = GetBuf::new();
-        let Some(term) = read_number(&*self.kv, TERM_KEY, &mut buf).await? else {
-            return Ok((INVALID_TERM, TermOptions::default()));
-        };
-        let found = self
-            .kv
-            .get(
-                TERM_OPTIONS_KEY,
-                Comparison::Equal,
-                IteratorOpts::NO_INTERNAL_KEYS,
-                &mut buf,
-            )
-            .await?;
-        if !found {
-            return Ok((term, TermOptions::default()));
-        }
+/// The term that `kv` holds, with its configuration. A term recorded without
+/// one, as the releases before it left it, has the default one.
+pub(super) async fn read_term<F: Fs>(kv: &Kv<F>, buf: &mut GetBuf) -> Result<Term, DbError> {
+    let Some(number) = read_number(kv, TERM_KEY, buf).await? else {
+        return Ok(Term::default());
+    };
+    let mut config = TermConfig::default();
+    if kv.get_equal(TERM_OPTIONS_KEY, buf).await? {
         let entry = decode_entry(TERM_OPTIONS_KEY, buf.value())?;
-        let options = TermOptions::from_json(entry.value).map_err(DbError::InvalidTermOptions)?;
-        Ok((term, options))
+        config = TermConfig::from_json(entry.value).map_err(DbError::InvalidTermConfig)?;
     }
+    Ok(Term { number, config })
 }
 
 #[cfg(any(test, feature = "test-util"))]
@@ -195,5 +206,5 @@ impl<F: Fs> Db<F> {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "test/term.rs"]
+#[path = "../test/db/term.rs"]
 pub mod tests;

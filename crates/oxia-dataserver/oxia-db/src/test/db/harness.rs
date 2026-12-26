@@ -14,7 +14,12 @@
 
 //! What the tests of the crate share.
 
+use std::future::Future;
+
+use oxia_rt::Runtime;
 use tracing::subscriber::DefaultGuard;
+
+use crate::tests::Logs;
 
 /// Runs `run` with its logs written to nowhere, at the trace level, unless a
 /// test already set where they go: their fields are evaluated, as in a server
@@ -22,6 +27,16 @@ use tracing::subscriber::DefaultGuard;
 pub fn logged<T>(run: impl FnOnce() -> T) -> T {
     let _logged = log_to_nowhere();
     run()
+}
+
+/// Runs the async test `body` on compio, with its logs written to nowhere as
+/// in [`logged`].
+pub fn logged_test<F, Fut>(body: F)
+where
+    F: FnOnce(Runtime) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    logged(|| Runtime::block_on_compio(body).expect("compio starts"));
 }
 
 /// Writes the logs of this thread to nowhere, at the trace level, while the
@@ -38,4 +53,43 @@ fn log_to_nowhere() -> Option<DefaultGuard> {
                 .finish(),
         )
     })
+}
+
+/// The logs of this thread at `level` and above, kept while it lives. Made in
+/// a test body, it keeps the logs of the body and of its tasks, which run on
+/// the thread of the seed.
+pub struct CapturedLogs {
+    logs: Logs,
+    _guard: DefaultGuard,
+    _other: tracing::Dispatch,
+}
+
+impl CapturedLogs {
+    pub fn new(level: tracing::Level) -> Self {
+        let other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let logs = Logs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_max_level(level)
+            .with_writer({
+                let logs = logs.clone();
+                move || logs.clone()
+            })
+            .finish();
+        CapturedLogs {
+            logs,
+            _guard: tracing::subscriber::set_default(subscriber),
+            _other: other,
+        }
+    }
+
+    /// The lines kept so far that contain `pattern`, without their indent.
+    pub fn lines(&self, pattern: &str) -> Vec<String> {
+        self.logs
+            .text()
+            .lines()
+            .filter(|line| line.contains(pattern))
+            .map(|line| line.trim_start().to_owned())
+            .collect()
+    }
 }

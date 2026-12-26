@@ -2521,6 +2521,8 @@ dependencies = [
  "oxia-rt",
  "roble",
  "rustix",
+ "serde",
+ "serde_json",
  "thiserror",
  "tokio-util",
  "tracing",

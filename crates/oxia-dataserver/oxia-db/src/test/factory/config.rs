@@ -21,6 +21,7 @@ fn test_factory_options_ensure_defaults_fills_missing_fields() {
     let mut config = FactoryConfig {
         data_dir: PathBuf::new(),
         cache_size_mb: 0,
+        ..FactoryConfig::default()
     };
     config.ensure_defaults();
     assert_eq!(config.data_dir, Path::new("data"));
@@ -32,6 +33,7 @@ fn test_factory_options_ensure_defaults_keeps_set_fields() {
     let mut config = FactoryConfig {
         data_dir: PathBuf::from("/my/data"),
         cache_size_mb: 7,
+        close_grace: Duration::from_secs(2),
     };
     config.ensure_defaults();
     assert_eq!(config.data_dir, Path::new("/my/data"));

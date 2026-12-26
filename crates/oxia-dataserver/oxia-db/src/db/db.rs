@@ -14,8 +14,9 @@
 
 //! The database: what it keeps from one change to the next, its open and its close.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
+use std::rc::Rc;
 
 use buffa::SizeCache;
 use oxia_key::compare::Encoder;
@@ -26,6 +27,7 @@ use roble::{FileFs, Fs};
 use super::DbReader;
 use super::inner::{COMMIT_OFFSET_KEY, INVALID_OFFSET, Inner, LAST_VERSION_ID_KEY};
 use super::records::read_number;
+use super::term::{Term, read_term};
 use crate::kvstore::{GetBuf, Kv};
 use crate::{Database, DbError, Factory};
 
@@ -70,9 +72,13 @@ impl<F: Fs> Db<F> {
         let version_id = read_number(&kv, LAST_VERSION_ID_KEY, &mut buf)
             .await?
             .unwrap_or(INVALID_OFFSET);
+        let term = read_term(&kv, &mut buf).await?;
         let inner = Inner {
             kv,
             applied_offset: Cell::new(applied_offset),
+            term: RefCell::new(term),
+            in_progress: Rc::default(),
+            close_grace: factory.config.close_grace,
         };
         Ok(Db {
             reader: DbReader::new(inner),
@@ -109,6 +115,10 @@ impl<F: Fs> Database for Db<F> {
         response: Option<&mut WriteResponse>,
     ) -> Result<(), DbError> {
         self.apply_in_order(entry, response).await
+    }
+
+    async fn set_term(&mut self, term: &Term, timestamp: u64) -> Result<(), DbError> {
+        self.record_term(term, timestamp).await
     }
 
     async fn close(self) -> Result<(), DbError> {

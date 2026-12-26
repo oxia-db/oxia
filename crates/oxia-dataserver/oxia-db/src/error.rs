@@ -71,6 +71,9 @@ pub enum DbError {
         /// The key of the record.
         key: &'static [u8],
     },
+    /// The record of the configuration of the term holds no configuration in JSON.
+    #[error("the options of the term don't parse: {0}")]
+    InvalidTermConfig(#[source] serde_json::Error),
     /// A control request, which the database doesn't apply.
     #[error("unsupported control request")]
     UnsupportedControlRequest,
@@ -84,6 +87,15 @@ pub enum DbError {
         expected: i64,
         /// The offset of the entry.
         actual: i64,
+    },
+    /// A term before the one that the database recorded.
+    // Go's message
+    #[error("oxia: invalid term")]
+    InvalidTerm {
+        /// The term.
+        term: i64,
+        /// The term recorded.
+        recorded: i64,
     },
     /// The value of an entry of the log doesn't decode.
     #[error("the entry at offset {offset} of the log doesn't decode: {source}")]
