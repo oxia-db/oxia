@@ -21,9 +21,9 @@ On top of the guide, the module files and the names of the API follow the conven
 (its `style/api.md`), the gRPC library that the Rust servers use.
 
 Read the clock with std (`Instant::now()`, `SystemTime::now()`) and wait with `oxia_rt::{sleep, sleep_until, timeout}`:
-the simulation replaces both. Only what starts tasks takes a `Runtime`: the slot owns it, hears of the panics of its
-tasks, and hands it down. A binary has an async main (`#[compio::main]`), and a library never starts a runtime but for
-the slots: `Runtime::block_on_compio` is for the tests (`test-util`).
+the simulation replaces both. Only what starts tasks takes a `Runtime`: the slot makes it, and hands it
+down, and the first panic of its tasks cancels the context of the server. A binary has an async main
+(`#[compio::main]`), and a library never starts a runtime but for the slots: `Runtime::block_on_compio` is for the tests (`test-util`).
 
 ## Crates
 
@@ -70,7 +70,7 @@ The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
   What several own is in the nearest directory that they share.
 - **Names**: the directory of a type is its name in lower case, without a `_`, e.g. `leader/` and `notmember/`.
 - **Traits**: a trait is for what several types implement, e.g. the states of a shard, or for what another crate calls:
-  then the trait has the full name and the type a short one, e.g. `DataServer` and `Server`. Without a trait, the docs
+  then the trait has the full name and the type a short one, e.g. `ServerCtl` and `Ctl`. Without a trait, the docs
   of the `mod.rs` say what its main type does.
 - **Configuration**: it is in a file of its own, e.g. `config.rs`, apart from what is made of it. Its type is a
   `Config`, e.g. `SlotConfig`, never `Options`.
@@ -90,7 +90,8 @@ The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
 - **Fields**: private fields with accessors by default; public fields only on passive records, such as options,
   configurations and results.
 - **Context**: a `CancellationToken` is named `ctx`, and is the first parameter after `self`, as Go's
-  `context.Context`.
+  `context.Context`. A type that lives in a context takes it in its constructor, first, and not in a later call:
+  `Server::new(ctx, config)`, then `bootstrap()`.
 - **Exceptions**: names that must match Go or the wire format keep their form: the generated protobuf types, the
   methods named after an RPC (`get_status`, `get_notifications`), configuration keys, metric names, and the
   tests named after the Go test that they port.

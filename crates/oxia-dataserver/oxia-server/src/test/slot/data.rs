@@ -27,6 +27,7 @@ use oxia_ctl::{Assignments, Binding};
 use oxia_db::tests::poll_now;
 use oxia_error::Code;
 use oxia_proto::replication::KeySortingType;
+use oxia_rt::FirstPanic;
 use oxia_shard::Shard;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{ReplicateStreamProvider, ReplicationRpcProvider};
@@ -300,7 +301,13 @@ fn test_director_config_takes_the_interval_of_the_checksums() {
         let mut config = Config::default();
         config.scheduler.checksum.interval = oxia_config::Duration::from_secs(seconds);
         let new_rpc = |_| ReplicationRpcProvider::new(None, String::new);
-        let slot_config = SlotConfig::new(config, FileFs, Box::new(new_rpc), watch().1);
+        let slot_config = SlotConfig::new(
+            config,
+            FileFs,
+            Box::new(new_rpc),
+            watch().1,
+            FirstPanic::default(),
+        );
         let rpc = ReplicationRpcProvider::new(None, String::new);
         let director_config = director_config(&slot_config, &Runtime::compio(), rpc);
         assert_eq!(director_config.checksum_interval, expected);

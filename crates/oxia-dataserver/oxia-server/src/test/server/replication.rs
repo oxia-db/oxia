@@ -34,14 +34,13 @@ use oxia_proto::replication::{
 use oxia_rpc::client::Client;
 use oxia_shard::INVALID_OFFSET;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
-use roble::FileFs;
 
 use super::fixtures::{
-    BECOME_LEADER, DataDir, GET_STATUS, NEW_TERM, READ, WRITE, bind, bind_instance, bootstrap,
-    call, config, connect, coordinate, databases, get_metrics, new_term_request, open_log, ports,
+    BECOME_LEADER, DataDir, GET_STATUS, NEW_TERM, READ, WRITE, bind, bind_instance, call, config,
+    connect, coordinate, databases, get_metrics, new_server, new_term_request, open_log, ports,
     run, seed_shard, start, value,
 };
-use crate::{DataServer, Server, ServerConfig};
+use crate::DataServer;
 
 const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
 const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
@@ -77,10 +76,12 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
         );
         run(async |runtime| {
             let servers = [
-                bootstrap(ServerConfig::new(config(1, &leader_dir)))
+                new_server(config(1, &leader_dir))
+                    .bootstrap()
                     .await
                     .unwrap(),
-                bootstrap(ServerConfig::new(config(2, &follower_dir)))
+                new_server(config(2, &follower_dir))
+                    .bootstrap()
                     .await
                     .unwrap(),
             ];
@@ -165,9 +166,9 @@ fn test_server_split_as_the_coordinator_drives_it() {
         for dir in &dirs {
             let mut config = config(1, dir);
             config.feature_flags.authority_validation = Some(false);
-            servers.push(bootstrap(ServerConfig::new(config)).await.unwrap());
+            servers.push(new_server(config).bootstrap().await.unwrap());
         }
-        let internal: Vec<_> = servers.iter().map(Server::internal_port).collect();
+        let internal: Vec<_> = servers.iter().map(DataServer::internal_port).collect();
         let public: Vec<_> = servers.iter().map(DataServer::public_port).collect();
         let metrics_port = servers[0].metrics_port().unwrap();
         let coordinators: Vec<_> = internal.iter().map(|&port| connect(port)).collect();
@@ -392,7 +393,7 @@ fn test_server_start_with_rpc_calls_the_followers_through_it() {
         }
     };
     run(async |_| {
-        let server = bootstrap(ServerConfig::with_rpc(config(1, &dir), FileFs, new_rpc)).await;
+        let server = new_server(config(1, &dir)).rpc(new_rpc).bootstrap().await;
         let server = server.unwrap();
         let client = connect(server.internal_port());
         bind(&client).await;

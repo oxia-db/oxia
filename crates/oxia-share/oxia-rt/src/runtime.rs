@@ -20,12 +20,26 @@ use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::{Pin, pin};
 use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 #[cfg(any(test, feature = "test-util"))]
 use std::task::Waker;
 use std::task::{Context, Poll};
-use std::{fmt, mem};
+use std::{fmt, mem, thread};
 
 use compio::runtime::ResumeUnwind;
+use tokio_util::sync::CancellationToken;
+
+/// The panic of a task.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskPanic {
+    /// The name of the thread that ran the task, such as that of a slot.
+    pub thread: String,
+    /// Its message, as [`panic_message`] gives it.
+    pub message: String,
+}
+
+/// The first panic of the tasks of the [`Runtime`]s that share it, on any threads.
+pub type FirstPanic = Arc<OnceLock<TaskPanic>>;
 
 /// What starts the tasks of a thread, and hears of the first that panics.
 ///
@@ -43,7 +57,7 @@ impl Runtime {
     ///
     /// Spawning panics on a thread that compio doesn't run. Only the handle of a
     /// task gets its panic: whoever starts one awaits it, or takes a runtime
-    /// that [reports](Self::compio_reporting) it.
+    /// that [keeps](Self::new) it.
     #[must_use]
     pub fn compio() -> Self {
         Runtime {
@@ -51,13 +65,13 @@ impl Runtime {
         }
     }
 
-    /// The runtime of a thread that compio runs, as [`compio`](Self::compio),
-    /// which calls `report` with the message of the first of its tasks that
-    /// panics.
+    /// The runtime of a thread that compio runs, as [`compio`](Self::compio), in
+    /// the context `ctx`: the first of its tasks that panics cancels it, once
+    /// `panicked` has the panic, unless it had one of another runtime.
     #[must_use]
-    pub fn compio_reporting(report: impl FnOnce(String) + 'static) -> Self {
+    pub fn new(ctx: CancellationToken, panicked: FirstPanic) -> Self {
         let panics = Panics {
-            report: Cell::new(Some(Box::new(report))),
+            shared: Some((ctx, panicked)),
             ..Panics::default()
         };
         Runtime {
@@ -102,7 +116,7 @@ impl Runtime {
     /// Starts `future` as a task of this thread.
     ///
     /// If the task panics, its handle resumes the panic, and the runtime
-    /// [reports](Self::compio_reporting) it.
+    /// [keeps](Self::new) it.
     pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
     where
         F: Future + 'static,
@@ -128,9 +142,6 @@ async fn recorded<F: Future>(panics: Rc<Panics>, future: F) -> F::Output {
     .await
 }
 
-/// What takes the message of a panic.
-type Report = Box<dyn FnOnce(String)>;
-
 /// The first panic of the tasks of a runtime of compio's, which its executor
 /// keeps from the thread.
 #[derive(Default)]
@@ -140,8 +151,8 @@ struct Panics {
     /// The run of `block_on_compio`, to wake at the first panic.
     #[cfg(any(test, feature = "test-util"))]
     waiter: Cell<Option<Waker>>,
-    /// What the first panic is told to, if anything.
-    report: Cell<Option<Report>>,
+    /// What the first panic cancels, once the other keeps it, if anything.
+    shared: Option<(CancellationToken, FirstPanic)>,
 }
 
 impl Panics {
@@ -153,8 +164,12 @@ impl Panics {
         if let Some(waiter) = self.waiter.take() {
             waiter.wake();
         }
-        if let Some(report) = self.report.take() {
-            report(panic_message(panic));
+        if let Some((ctx, panicked)) = &self.shared {
+            let thread = thread::current().name().unwrap_or_default().to_owned();
+            let message = panic_message(panic);
+            // Another runtime may have one already, the first
+            let _ = panicked.set(TaskPanic { thread, message });
+            ctx.cancel();
         }
     }
 

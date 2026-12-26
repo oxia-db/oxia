@@ -2834,6 +2834,7 @@ dependencies = [
  "thiserror",
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
+ "tokio-util",
 ]
 
 [[package]]

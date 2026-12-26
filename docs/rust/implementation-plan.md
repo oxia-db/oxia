@@ -95,7 +95,7 @@ and where a trait has the full name, its type has the short one, as `ServerCtl` 
 
 ```
 oxia-server       DataServer, DataServerError
-  server            what a server starts from, the Server, and the actor that runs it
+  server            the Server, which is what it starts from, and the RunningServer
   slot              the data slots and the ctl slot, their messages, and the
                     assignments of a data slot
   route             from a call to the slot of its shard, and the checks of the ports
@@ -178,7 +178,7 @@ libc's clocks and random numbers ([testing](5-testing.md) §5.1).
 | Failpoints | None. | None either: the paths that Go's force are reached through the disk, the network, the order of the tasks and the crashes ([testing](5-testing.md) §4). |
 
 Two rules follow. Code reads the clock with std, sleeps with compio's timers, and starts
-its tasks with the runtime of its slot, which hears of their panics: the slot hands the
+its tasks with the runtime of its slot, whose first panic cancels the context of the server: the slot hands the
 runtime down to what starts tasks, and to nothing else (D50). And no core keeps its state in
 thread-locals: its state is passed to it, so that many cores share one thread in a
 simulation, and two servers share one process when embedded (D3).

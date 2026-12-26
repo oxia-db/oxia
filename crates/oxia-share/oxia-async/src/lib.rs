@@ -26,4 +26,4 @@ mod watch;
 pub use self::promise::{Broken, Promise, Resolver, promise};
 pub use self::tasks::Tasks;
 pub use self::watch::{Publisher, Watch, watch};
-pub use tokio_util::sync::CancellationToken;
+pub use tokio_util::sync::{CancellationToken, DropGuard};

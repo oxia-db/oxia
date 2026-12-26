@@ -28,6 +28,9 @@ use oxia_yaml::CodecError;
 /// Why the data server doesn't start, or fails once it does. A call fails with a [`Status`].
 #[derive(Debug, thiserror::Error)]
 pub enum DataServerError {
+    /// The context of the server was cancelled before the server was ready. Nothing failed.
+    #[error("the context was cancelled before the server was ready")]
+    Cancelled,
     /// The configuration file can't be read, or isn't the YAML of a configuration.
     #[error(transparent)]
     ReadConfig(#[from] CodecError),
@@ -94,7 +97,7 @@ pub enum DataServerError {
         /// The message of the panic.
         message: String,
     },
-    /// Slots stopped without a failure, though nothing told them to.
+    /// A slot has stopped, and no longer answers.
     #[error("the data server has stopped")]
     Stopped,
 }

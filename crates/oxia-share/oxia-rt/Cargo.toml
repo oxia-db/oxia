@@ -24,6 +24,8 @@ publish.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+# The context that the first panic of a task cancels
+tokio-util.workspace = true
 
 # compio, or under `--cfg compio_sim` the same release with compio-sim's hooks
 # (compio-dst, whose library is still `compio`). `polling` beside the default

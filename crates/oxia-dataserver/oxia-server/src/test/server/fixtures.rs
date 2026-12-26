@@ -30,9 +30,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::BoxError;
-use grpc_compio::server::{
-    MailboxRef, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
-};
+use grpc_compio::server::{Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_auth::{AuthOptions, PROVIDER_OIDC, TOKEN_PREFIX};
 use oxia_config::DEFAULT_NAMESPACE;
@@ -47,14 +45,12 @@ use oxia_proto::replication::NewTermRequest;
 use oxia_rpc::client::{Client, ClientStream, build_endpoint};
 use oxia_rt::Runtime;
 use oxia_shard::Director;
-use oxia_shard::rpc::ReplicationRpc;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
-use roble::{FileFs, Fs};
+use roble::FileFs;
 
 use crate::config::Config;
-use crate::error::DataServerError;
-use crate::slot::{CtlSlot, DataSlot, ToCtl};
-use crate::{CancellationToken, DataServer, Server, ServerConfig};
+use crate::slot::{CtlSlot, DataSlot};
+use crate::{CancellationToken, RunningServer, Server};
 
 pub(super) type TestDirector = Director<FileFs, FakeReplicationRpc>;
 pub(super) type TestData = DataSlot<TestDirector>;
@@ -96,34 +92,23 @@ pub(super) async fn wait_free(ports: [u16; 2]) {
     panic!("a server still listens on one of {ports:?}");
 }
 
-/// Starts a server with `config`, in a context that only its handle cancels.
-pub(super) async fn bootstrap<F, R>(config: ServerConfig<F, R>) -> Result<Server, DataServerError>
-where
-    F: Fs + Clone + Send + Sync + 'static,
-    R: ReplicationRpc + 'static,
-{
-    Server::bootstrap(CancellationToken::new(), config).await
+/// A server with `config`, in a context that only it cancels.
+pub(super) fn new_server(config: Config) -> Server {
+    Server::new(CancellationToken::new(), config)
 }
 
 /// A server whose leaders panic as they call a follower.
-pub(super) async fn start_panicking(ctx: CancellationToken, config: Config) -> Server {
-    let config = ServerConfig::with_rpc(config, FileFs, |_| {
+pub(super) async fn start_panicking(
+    ctx: CancellationToken,
+    config: Config,
+) -> RunningServer<FileFs, FakeReplicationRpc> {
+    let server = Server::new(ctx, config).rpc(|_| {
         let rpc = FakeReplicationRpc::default();
         *rpc.get_replicate_stream.borrow_mut() =
             Box::new(|follower| panic!("the call of {follower}"));
         Rc::new(rpc)
     });
-    Server::bootstrap(ctx, config).await.unwrap()
-}
-
-/// A server, started as its bootstrap does, and the mailbox of its ctl slot.
-pub(super) async fn start_with_ctl(
-    ctx: CancellationToken,
-    config: ServerConfig,
-) -> (Server, MailboxRef<ToCtl>) {
-    let actor = Server::start(ctx, config).await.unwrap();
-    let ctl = actor.slots.ctl.as_ref().unwrap().mailbox();
-    (Server::new(actor), ctl)
+    server.bootstrap().await.unwrap()
 }
 
 /// The slots of a server that never serve: the data slots, and the ctl slot, which drops `held` as

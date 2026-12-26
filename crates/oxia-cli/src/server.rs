@@ -21,12 +21,13 @@ use oxia_banner::Banner;
 use oxia_config::Duration as DurationFlag;
 use oxia_ctl::manifest::read_instance_id;
 use oxia_file::watch_file;
+use oxia_logging::reconfigure_logger;
 use oxia_server::config::Config;
-use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
+use oxia_server::error::DataServerError;
+use oxia_server::{CancellationToken, DataServer, Server};
 use oxia_signal::notify_context;
 use oxia_tls::TlsOptions;
 use roble::FileFs;
-use tokio::sync::watch;
 
 use crate::common::tls_version::parse_tls_version;
 use crate::common::version::{self, Info};
@@ -167,12 +168,15 @@ impl Cmd {
             // As in Go, a banner that can't be written doesn't stop the server
             let _ = write!(out, "{banner}");
         }
-        let (publish, config_watch) = watch::channel(config.clone());
         let signalled = notify_context()?;
         version::register_metric(&Info::current());
         let ctx = signalled.child_token();
-        let config = ServerConfig::new(config).with_changes(config_watch);
-        let started = Server::bootstrap(ctx.clone(), config).await;
+        let mut previous = config.clone();
+        let started = Server::new(ctx.clone(), config).bootstrap().await;
+        // A signal that comes during the start ends the process as one that comes after it
+        if let Err(DataServerError::Cancelled) = started {
+            return Ok(());
+        }
         let server = started.map_err(io::Error::other)?;
         tracing::info!(
             public_port = server.public_port(),
@@ -180,7 +184,16 @@ impl Cmd {
             "Started the data server"
         );
         if let Some(path) = &self.sconfig {
-            publish_changes(&ctx, path, &flags, content, publish).await;
+            // As Go's `backgroundHandleConfChange`, all that applies while the server runs
+            let apply = |current: Config| {
+                tracing::info!(?previous, ?current, "configuration file has changed.");
+                let log = &current.observability.log;
+                if reconfigure_logger(log) {
+                    tracing::info!(options = ?log, "reconfigured log options");
+                }
+                previous = current;
+            };
+            watch_config(&ctx, path, &flags, content, apply).await;
         }
         ctx.cancelled().await;
         // A server that fails cancels it too, and its close says why
@@ -275,17 +288,17 @@ async fn instance_id(data_dir: &Path) -> String {
     }
 }
 
-/// Publishes the configuration of the file at `path`, over the `flags`, each
+/// Has `apply` take the configuration of the file at `path`, over the `flags`, each
 /// time that its content changes, first from `content`, until `ctx` is
 /// cancelled, as Go's watch of the file. A configuration that is refused is
 /// left out, with a warning, and so are all of them if the file can't be
 /// watched, as in Go: the server goes on with the one that it has.
-async fn publish_changes(
+async fn watch_config(
     ctx: &CancellationToken,
     path: &Path,
     flags: &Config,
     mut content: Option<Vec<u8>>,
-    publish: watch::Sender<Config>,
+    mut apply: impl FnMut(Config),
 ) {
     let mut changes = match watch_file(ctx.clone(), path) {
         Ok(changes) => changes,
@@ -306,11 +319,7 @@ async fn publish_changes(
         }
         content = read;
         match current {
-            Ok(current) => {
-                let previous = publish.borrow().clone();
-                tracing::info!(?previous, ?current, "configuration file has changed.");
-                publish.send_replace(current);
-            }
+            Ok(current) => apply(current),
             Err(err) => tracing::warn!(%err, "parse updated configuration file failed"),
         }
     }

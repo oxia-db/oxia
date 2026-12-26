@@ -53,8 +53,6 @@ roble.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-# The changes of the configuration of --sconfig, which the data server applies
-tokio = { workspace = true, features = ["sync"] }
 
 # The runtime of `main`. `polling` beside the default io_uring, as in oxia-rt:
 # compio uses epoll where the kernel refuses io_uring. Under `--cfg compio_sim`,

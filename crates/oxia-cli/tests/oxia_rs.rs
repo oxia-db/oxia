@@ -186,6 +186,7 @@ fn test_server_with_sconfig() {
     server.wait_for("parse updated configuration file failed");
     std::fs::write(&path, config("debug")).unwrap();
     server.wait_for("configuration file has changed.");
+    server.wait_for("reconfigured log options");
     server.stop("INT");
 }
 
@@ -295,6 +296,28 @@ fn test_standalone_stops_on_sigterm() {
         ("Data Dir", &data),
     ];
     assert_banner(&logs, &fields);
+}
+
+/// A signal that comes during the start ends the process as one that comes after it.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_standalone_stops_on_sigterm_during_its_start() {
+    let dir = TempDir::new("standalone-start");
+    let server = RunningServer::start(&[
+        "standalone",
+        "-p",
+        "127.0.0.1:0",
+        "-m",
+        "127.0.0.1:0",
+        "--wal-dir",
+        &dir.path("wal"),
+        "--data-dir",
+        &dir.path("db"),
+        "--shards",
+        "64",
+    ]);
+    server.wait_for("Starting Oxia standalone");
+    server.stop("TERM");
 }
 
 /// As [`test_server_names_the_client_of_a_call`], for the public port.

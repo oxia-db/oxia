@@ -37,7 +37,6 @@ oxia-ctl.workspace = true
 oxia-shard.workspace = true
 oxia-error.workspace = true
 oxia-key.workspace = true
-oxia-logging.workspace = true
 oxia-metrics.workspace = true
 oxia-net.workspace = true
 oxia-proto.workspace = true
@@ -53,6 +52,7 @@ tokio = { workspace = true, features = ["macros", "sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
+oxia-logging.workspace = true
 futures-util.workspace = true
 oxia-shard = { workspace = true, features = ["test-util"] }
 serde_json.workspace = true

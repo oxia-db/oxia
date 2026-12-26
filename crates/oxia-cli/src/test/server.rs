@@ -225,65 +225,64 @@ async fn test_instance_id_unknown() {
     assert_eq!(instance_id(&dir.0).await, "unknown");
 }
 
-/// The changes that a data server gets, from the flags and the file that it started with.
+/// The changes that a data server applies, from the flags and the file that it started with.
 #[compio::test]
-async fn test_publish_changes_of_the_config_file() {
+async fn test_watch_config_applies_the_changes_of_the_config_file() {
     let dir = TempDir::new("sconfig");
     let path = dir.0.join("dataserver.yaml");
     let level = |level: &str| format!("observability:\n  log:\n    level: {level}\n");
     fs::write(&path, level("info")).unwrap();
     let flags = parse(&["--wal-dir=logs"]).flags();
-    let started_with = Config::read(&path, flags.clone()).unwrap();
-    let (publish, mut config) = watch::channel(started_with);
+    let (publish, mut changes) = unbounded_channel();
+    let apply = |config| publish.send(config).unwrap();
     let (ctx, content) = (CancellationToken::new(), fs::read(&path).ok());
     // Before the watch begins
     fs::write(&path, level("warn")).unwrap();
 
-    let publishing = publish_changes(&ctx, &path, &flags, content, publish);
-    let changes = async {
-        let mut published = async |expected: &str| {
-            config.changed().await.unwrap();
-            let current = config.borrow_and_update().clone();
+    let watching = watch_config(&ctx, &path, &flags, content, apply);
+    let edits = async {
+        let mut applied = async |expected: &str| {
+            let current: Config = changes.recv().await.unwrap();
             assert_eq!(current.observability.log.level, expected);
             // The flags still fill what the file leaves out
             assert_eq!(current.storage.wal.dir, Path::new("logs"));
         };
-        published("warn").await;
+        applied("warn").await;
 
-        // Refused, then saved again: the empty file, a configuration too, is not one to publish
+        // Refused, then saved again: the empty file, a configuration too, is not one to apply
         fs::write(&path, "server: [").unwrap();
         sleep(SETTLED).await;
         fs::write(&path, "").unwrap();
         fs::write(&path, level("debug")).unwrap();
-        published("debug").await;
+        applied("debug").await;
 
         // Gone, then back
         fs::remove_file(&path).unwrap();
         sleep(SETTLED).await;
         replace(&path, &level("error"));
-        published("error").await;
+        applied("error").await;
 
         // Saved with the same content
         replace(&path, &level("error"));
         sleep(SETTLED).await;
-        assert!(!config.has_changed().unwrap());
+        assert!(changes.try_recv().is_err());
         ctx.cancel();
     };
-    tokio::join!(publishing, changes);
+    tokio::join!(watching, edits);
 }
 
 /// Without a watch, as when the system gives no more, the server serves.
 #[compio::test]
-async fn test_publish_changes_returns_when_the_file_cant_be_watched() {
-    let (publish, _config) = watch::channel(Config::default());
+async fn test_watch_config_returns_when_the_file_cant_be_watched() {
     let (ctx, path) = (
         CancellationToken::new(),
         Path::new("/nonexistent/oxia.yaml"),
     );
-    publish_changes(&ctx, path, &Config::default(), None, publish).await;
+    let apply = |_| unreachable!("nothing tells of a change");
+    watch_config(&ctx, path, &Config::default(), None, apply).await;
 }
 
-/// Longer than a change of the file takes to be published.
+/// Longer than a change of the file takes to be applied.
 const SETTLED: Duration = Duration::from_secs(1);
 
 /// The process ends, with an error, once a task of a slot has panicked, though
@@ -301,13 +300,13 @@ async fn test_exec_fails_when_a_slot_panics() {
     assert!(output.status.success(), "{output:?}");
 }
 
-/// So it does once a task of the main thread has: here the server's own, as it
-/// logs that the configuration changed. The panic is that of the command.
+/// So it does once the command itself has: here as it logs that the configuration
+/// changed.
 #[compio::test]
-async fn test_exec_panics_when_the_task_of_the_server_does() {
-    let test = "test_exec_panics_when_the_task_of_the_server_does";
+async fn test_exec_ends_the_process_when_it_panics() {
+    let test = "test_exec_ends_the_process_when_it_panics";
     if let Some(dir) = std::env::var_os(CHILD) {
-        let ended = exec_with_a_bug(Path::new(&dir), "configuration options has changed").await;
+        let ended = exec_with_a_bug(Path::new(&dir), "configuration file has changed").await;
         println!("the command returned {ended:?}");
         return;
     }

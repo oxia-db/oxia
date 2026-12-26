@@ -26,7 +26,7 @@ use futures_util::stream::poll_fn;
 use grpc_compio::client::{Channel, Endpoint, Grpc};
 use grpc_compio::server::{Server, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
 use grpc_compio::{BoxError, Request};
-use oxia_async::{Publisher, watch};
+use oxia_async::{CancellationToken, Publisher, watch};
 use oxia_ctl::Assignments;
 use oxia_ctl::manifest::Manifest;
 use oxia_db::tests::Logs;
@@ -120,7 +120,12 @@ impl TestServer {
                 if let Some(op) = failed_op {
                     fs.fail_at(op);
                 }
-                Ok::<_, BoxError>(TestCtl::new(1, Some(manifest), assignments))
+                Ok::<_, BoxError>(TestCtl::new(
+                    CancellationToken::new(),
+                    1,
+                    Some(manifest),
+                    assignments,
+                ))
             })
             .bridge(&self.bridge)
             .serve();

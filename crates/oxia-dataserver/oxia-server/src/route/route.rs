@@ -128,7 +128,8 @@ pub(crate) fn route_call(request: &RouteRequest<'_>) -> Route {
     if method.shard != ShardIn::Header && request.message().is_none() {
         // A client that names the shard in the headers saves the read. The
         // shard of the message counts, once the handler reads it
-        return read_shard_header(request).map_or(Route::ReadMessage, route_to_shard);
+        let shard = read_header_int64(request.metadata().as_ref(), METADATA_SHARD_ID);
+        return shard.map_or(Route::ReadMessage, route_to_shard);
     }
     // The client sent none: it isn't an empty one, which may be for shard 0
     if request.message_missing() {
@@ -141,11 +142,6 @@ pub(crate) fn route_call(request: &RouteRequest<'_>) -> Route {
 
 fn route_to_shard(shard: i64) -> Route {
     Route::Key(RouteKey::from(shard.cast_unsigned()))
-}
-
-fn read_shard_header(request: &RouteRequest<'_>) -> Option<i64> {
-    let value = request.metadata().get(METADATA_SHARD_ID)?;
-    value.to_str().ok()?.parse().ok()
 }
 
 /// The slot of each shard, for grpc-compio, as the slot of the context finds

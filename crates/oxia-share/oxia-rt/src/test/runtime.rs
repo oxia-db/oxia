@@ -46,20 +46,25 @@ fn test_runtime_block_on_compio_panics_with_the_first_task_panic() {
     assert_eq!(panic_message(&*panicked.unwrap_err()), "first");
 }
 
-/// A runtime that reports its panics says the first one, once, and the others
-/// go on.
+/// The first panic cancels the context of the runtime, which keeps that one, and the others go on.
 #[test]
-fn test_runtime_compio_reporting_reports_the_first_task_panic() {
-    let (report, reported) = std::sync::mpsc::channel();
+fn test_runtime_new_cancels_its_context_on_the_first_task_panic() {
+    let panicked = FirstPanic::default();
     Runtime::block_on_compio(|_| async {
-        let runtime = Runtime::compio_reporting(move |message| report.send(message).unwrap());
+        let ctx = CancellationToken::new();
+        let runtime = Runtime::new(ctx.clone(), Arc::clone(&panicked));
+        runtime.spawn(async {}).await;
+        assert!(!ctx.is_cancelled());
         for message in ["first", "second"] {
             runtime.spawn(async move { panic!("{message}") }).detach();
         }
+        ctx.cancelled().await;
         runtime.spawn(async {}).await;
     })
     .unwrap();
-    assert_eq!(reported.iter().collect::<Vec<_>>(), ["first"]);
+    let first = panicked.get().unwrap();
+    assert_eq!(first.message, "first");
+    assert_eq!(Some(first.thread.as_str()), thread::current().name());
 }
 
 /// A task that panics in compio's last run of the tasks, once `main` has

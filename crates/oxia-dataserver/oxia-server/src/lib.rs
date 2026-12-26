@@ -17,8 +17,21 @@
 //! ports. Its shards are in `oxia-shard`, and what the coordinator changes in the whole server
 //! in `oxia-ctl`.
 //!
-//! A [`DataServer`] is a [`Server`]: a member of a cluster, whose coordinator gives it its
-//! shards, or a [standalone](ServerConfig::standalone) one, which leads every shard itself.
+//! A [`Server`] is made from its context and its configuration, and starts once it is told to. It is a member of a
+//! cluster, whose coordinator gives it its shards, or a [standalone](Server::standalone) one,
+//! which leads every shard itself. Whoever starts it gets a [`RunningServer`], waits for its
+//! context, which ends if the server fails too, and closes it:
+//!
+//! ```no_run
+//! # use oxia_server::error::DataServerError;
+//! # use oxia_server::{CancellationToken, DataServer, Server, config::Config};
+//! # async fn run(config: Config, ctx: CancellationToken) -> Result<(), DataServerError> {
+//! let server = Server::new(ctx.clone(), config).bootstrap().await?;
+//! println!("serving on {}", server.public_port());
+//! ctx.cancelled().await;
+//! server.close().await
+//! # }
+//! ```
 
 pub mod config;
 pub mod error;
@@ -28,59 +41,38 @@ mod server;
 mod service;
 mod slot;
 
-use oxia_shard::rpc::ReplicationRpc;
-use roble::Fs;
-
 use self::error::DataServerError;
-pub use self::server::{Server, ServerConfig, StandaloneShards};
+pub use self::server::{RunningServer, Server, StandaloneShards};
 /// The context of a server, as Go's `context.Context`.
 pub use oxia_async::CancellationToken;
 
-/// The life of a data server, which runs by itself from its [`bootstrap`](Self::bootstrap) until
-/// its context is cancelled, or until it fails. Dropped, it closes too, which nothing waits for.
+/// A data server that runs, from its [`bootstrap`](Server::bootstrap) to its close. Dropped, it
+/// closes too, which nothing waits for.
 #[allow(
     async_fn_in_trait,
     reason = "a server runs on the thread that started it: its futures are not sent"
 )]
 pub trait DataServer: Sized {
-    /// Starts a data server from `config`, and returns once every slot serves, and the metrics if
-    /// they are enabled. Its files are on `F`, and its leaders call their followers through `R`. It
-    /// must be called on a runtime of compio's, which the server needs until it has ended.
-    ///
-    /// The server runs until `ctx` is cancelled, and then closes, as [`close`](Self::close) says.
-    /// If that comes before it has started, it closes once it has. Each server takes a context of
-    /// its own, as it cancels it too.
-    ///
-    /// If it fails, which takes a bug, such as a panic, it stops by itself, and cancels `ctx`:
-    /// whoever runs a server waits for that, and then hears why from [`close`](Self::close). Its
-    /// slots stop at once, and not in order, as a shard may be half-updated.
-    ///
-    /// # Errors
-    ///
-    /// If the configuration is refused; if the `MANIFEST` can't be opened, if the TLS or the
-    /// authentication of a port can't be configured, if a port can't be bound, that of the
-    /// metrics too, or if a slot fails as it starts. What the server started has then ended,
-    /// and its ports are free. `ctx` isn't cancelled for it.
-    async fn bootstrap<F, R>(
-        ctx: CancellationToken,
-        config: ServerConfig<F, R>,
-    ) -> Result<Self, DataServerError>
-    where
-        F: Fs + Clone + Send + Sync + 'static,
-        R: ReplicationRpc + 'static;
-
     /// The port that the clients call, as Go's `PublicPort`.
     #[must_use]
     fn public_port(&self) -> u16;
+
+    /// The port that the coordinator and the other members call, as Go's `InternalPort`, or 0 for
+    /// a [standalone](Server::standalone) server, which has none.
+    #[must_use]
+    fn internal_port(&self) -> u16;
 
     /// The port that the metrics are served on, if they are.
     #[must_use]
     fn metrics_port(&self) -> Option<u16>;
 
-    /// Closes the server, as Go's `Close`, by cancelling its context, and waits until it has
-    /// ended. Each data slot closes its assignments and its shards, then each port gives the calls
-    /// left 5 s to end, and cuts those that still wait for their client. The ctl slot refuses every
-    /// change meanwhile. The metrics stop last, as they tell of the close too.
+    /// Closes the server, as Go's `Close`, and waits until it has ended. The ctl slot ends first.
+    /// Each data slot closes its assignments and its shards, then each port gives the calls left
+    /// 5 s to end, and cuts those that still wait for their client. The metrics stop last, as they
+    /// tell of the close too. The context of the server is cancelled by then.
+    ///
+    /// If the server failed, its slots stop at once, and not in order, as a shard may be
+    /// half-updated.
     ///
     /// # Errors
     ///

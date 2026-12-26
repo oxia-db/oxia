@@ -12,23 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A data server ([architecture](../../../../../docs/rust/2-architecture.md) §2): what it starts
-//! from, a [`ServerConfig`], and its life, from its bootstrap to its close, a [`Server`].
+//! A data server ([architecture](../../../../../docs/rust/2-architecture.md) §2): a [`Server`],
+//! which is what it starts from, and then a [`RunningServer`], from its bootstrap to its close.
 //!
 //! It starts two sets of slots, threads of grpc-compio's, joined by a bridge: the data slots
 //! ([`DataSlot`](crate::slot::DataSlot)), which run the shards and serve the ports, and
-//! the ctl slot ([`CtlSlot`](crate::slot::CtlSlot)). It is then an actor: one task of its own, on
-//! the thread that started it, has the slots and the metrics
-//! ([`ServerActor`](actor::ServerActor)). Its main loop waits for the context of the server to
-//! be cancelled, for a slot to fail, and for the configuration to change, and it alone ends the
-//! slots. The [`Server`] is only the handle of that task.
+//! the ctl slot ([`CtlSlot`](crate::slot::CtlSlot)). It has no task of its own: each slot cancels
+//! the context of the server as it ends, or as a task of it panics, and whoever started the server
+//! waits for that context, and closes it.
 
-mod actor;
-mod config;
+mod running;
 mod server;
+mod standalone;
 
-pub use self::config::{ServerConfig, StandaloneShards};
+pub use self::running::RunningServer;
 pub use self::server::Server;
+pub use self::standalone::StandaloneShards;
 
 #[cfg(test)]
 #[path = "../test/server/mod.rs"]

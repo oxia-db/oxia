@@ -25,11 +25,11 @@ use oxia_proto::replication::{
 };
 
 use super::fixtures::{
-    BECOME_LEADER, DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, bind_instance, bootstrap,
-    call, config, connect, coordinate, get_metrics, new_term_request, ports, run, seed_shard,
+    BECOME_LEADER, DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, bind_instance, call,
+    config, connect, coordinate, get_metrics, new_server, new_term_request, ports, run, seed_shard,
     start, value,
 };
-use crate::{DataServer, ServerConfig};
+use crate::DataServer;
 
 const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
 const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
@@ -62,8 +62,9 @@ fn test_server_serves_the_go_metrics() {
     // The client of the test calls the authority `a:1`
     config.feature_flags.authority_validation = Some(false);
     run(async |_| {
-        let server = bootstrap(ServerConfig::new(config)).await.unwrap();
-        let follower = bootstrap(ServerConfig::new(self::config(1, &follower_dir)))
+        let server = new_server(config).bootstrap().await.unwrap();
+        let follower = new_server(self::config(1, &follower_dir))
+            .bootstrap()
             .await
             .unwrap();
         let (public, follower_port) = (server.public_port(), follower.internal_port());

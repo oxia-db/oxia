@@ -18,6 +18,7 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
 use std::pin::pin;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -31,22 +32,21 @@ use oxia_error::{Code, ProtocolError};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
 use oxia_rpc::client::{Client, build_endpoint};
-use oxia_rt::Runtime;
+use oxia_rt::{FirstPanic, Runtime};
 use oxia_shard::rpc::tests::FakeReplicationRpc;
 use oxia_tls::TlsOptions;
-use roble::FileFs;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
-use tokio::sync::mpsc::unbounded_channel;
 
 use super::fixtures::{
     DataDir, HEALTH_CHECK, NEW_TERM, READ, TestCtl, TestData, WRITE, are_free, authenticate,
-    bind_instance, bootstrap, config, connect, coordinate, get_metrics, health, new_term_request,
+    bind_instance, config, connect, coordinate, get_metrics, health, new_server, new_term_request,
     pending_slots, ports, run, run_alone, start, value,
 };
 use crate::config::Config;
 use crate::error::DataServerError;
+use crate::server::running::ServerSlots;
 use crate::server::server::wait_started;
-use crate::{CancellationToken, DataServer, Server, ServerConfig, StandaloneShards};
+use crate::{CancellationToken, DataServer, Server, StandaloneShards};
 
 /// A server starts bound to the instance of its `MANIFEST`: the calls of the
 /// cluster reach the shards on every slot without a handshake.
@@ -56,7 +56,7 @@ fn test_server_start_binds_the_slots_to_the_instance_of_the_manifest() {
     let dir = DataDir::new("slots-manifest");
     bind_instance(&dir);
     run(async |_| {
-        let server = bootstrap(ServerConfig::new(config(2, &dir))).await.unwrap();
+        let server = new_server(config(2, &dir)).bootstrap().await.unwrap();
         let client = connect(server.internal_port());
         for shard in [1, 2] {
             let request = NewTermRequest {
@@ -77,7 +77,7 @@ fn test_server_start_serves_the_metrics() {
     let dir = DataDir::new("slots-metrics");
     run(async |_| {
         let mut config = config(1, &dir);
-        let server = bootstrap(ServerConfig::new(config.clone())).await.unwrap();
+        let server = new_server(config.clone()).bootstrap().await.unwrap();
         let port = server.metrics_port().unwrap();
         let metrics = get_metrics(port);
         assert!(metrics.starts_with("HTTP/1.1 200 OK\r\n"), "{metrics}");
@@ -92,14 +92,14 @@ fn test_server_start_serves_the_metrics() {
         assert!(are_free([port, port]));
 
         config.observability.metric.enabled = Some(false);
-        let server = bootstrap(ServerConfig::new(config)).await.unwrap();
+        let server = new_server(config).bootstrap().await.unwrap();
         assert_eq!(server.metrics_port(), None);
         server.close().await.unwrap();
     });
 }
 
 /// A start that fails says why, and has ended what it started: its ports are
-/// free, and the next start opens the same directory, in the same context.
+/// free, and the next start opens the same directory.
 #[test]
 fn test_server_start_releases_what_it_started_on_error() {
     /// What a case sets in the configuration, with the address of another server.
@@ -189,14 +189,12 @@ fn test_server_start_releases_what_it_started_on_error() {
             failing.server.internal.bind_address = internal;
             let valid = failing.clone();
             set(&mut failing, taken.clone());
-            let ctx = CancellationToken::new();
-            let started = Server::bootstrap(ctx.clone(), ServerConfig::new(failing)).await;
+            let started = new_server(failing).bootstrap().await;
             let error = started.unwrap_err().to_string();
             assert!(error.contains(reason), "{reason}: {error}");
             assert!(are_free(picked), "{reason}");
-            assert!(!ctx.is_cancelled(), "{reason}");
 
-            let started = Server::bootstrap(ctx, ServerConfig::new(valid)).await;
+            let started = new_server(valid).bootstrap().await;
             let server = started.unwrap();
             let served = [server.public_port(), server.internal_port()];
             assert_eq!(served, picked);
@@ -213,7 +211,7 @@ fn test_server_start_fails_on_the_port_of_another_server() {
     let dir = DataDir::new("slots-first");
     let other = DataDir::new("slots-second");
     run(async |_| {
-        let first = bootstrap(ServerConfig::new(config(2, &dir))).await.unwrap();
+        let first = new_server(config(2, &dir)).bootstrap().await.unwrap();
         for port in [first.public_port(), first.internal_port()] {
             let address = format!("127.0.0.1:{port}");
             let mut public = config(2, &other);
@@ -221,7 +219,7 @@ fn test_server_start_fails_on_the_port_of_another_server() {
             let mut internal = config(2, &other);
             internal.server.internal.bind_address = address;
             for config in [public, internal] {
-                let error = bootstrap(ServerConfig::new(config)).await.unwrap_err();
+                let error = new_server(config).bootstrap().await.unwrap_err();
                 assert!(matches!(error, DataServerError::Bind { .. }), "{error}");
             }
         }
@@ -241,7 +239,8 @@ fn test_server_start_fails_with_one_address_for_both_ports() {
         let mut config = config(2, &dir);
         config.server.public.bind_address.clone_from(&address);
         config.server.internal.bind_address = address;
-        let error = bootstrap(ServerConfig::new(config))
+        let error = new_server(config)
+            .bootstrap()
             .await
             .unwrap_err()
             .to_string();
@@ -259,14 +258,14 @@ fn test_server_start_rejects_same_wal_and_data_dir() {
         let rpc = |_: Box<dyn Fn() -> String>| -> Rc<FakeReplicationRpc> {
             unreachable!("the configuration is refused")
         };
-        let started = bootstrap(ServerConfig::with_rpc(config.clone(), FileFs, rpc)).await;
+        let started = new_server(config.clone()).rpc(rpc).bootstrap().await;
         let shards = StandaloneShards {
             count: 1,
             key_sorting: KeySortingType::HIERARCHICAL,
             notifications_enabled: true,
         };
-        let standalone = bootstrap(ServerConfig::standalone(config, shards)).await;
-        for started in [started, standalone] {
+        let standalone = new_server(config).standalone(shards).bootstrap().await;
+        for started in [started.map(drop), standalone.map(drop)] {
             let error = started.unwrap_err();
             assert!(matches!(error, DataServerError::SameDir { .. }), "{error}");
             assert!(error.to_string().contains("are the same directory"));
@@ -288,7 +287,7 @@ fn test_server_start_fills_the_defaults() {
     config.server.internal.bind_address = "127.0.0.1:0".to_owned();
     config.observability.metric.bind_address = "127.0.0.1:0".to_owned();
     run(async |_| {
-        let server = bootstrap(ServerConfig::new(config)).await.unwrap();
+        let server = new_server(config).bootstrap().await.unwrap();
         server.close().await.unwrap();
     });
     assert!(Path::new("data/db/MANIFEST").exists());
@@ -309,7 +308,7 @@ fn test_server_start_checks_the_authority_as_its_options_say() {
         ] {
             let mut config = config(1, &dir);
             config.feature_flags.authority_validation = validation;
-            let server = bootstrap(ServerConfig::new(config)).await.unwrap();
+            let server = new_server(config).bootstrap().await.unwrap();
             let client = connect(server.public_port());
             let read = start(&client, READ, &[], &[b"\x08\x05"]).await;
             let error = ProtocolError::from_status(&read.end().await.unwrap_err());
@@ -332,7 +331,7 @@ fn test_server_start_checks_the_shard_before_the_authority() {
     let _ports = ports();
     let dir = DataDir::new("slots-shard-first");
     run(async |_| {
-        let server = bootstrap(ServerConfig::new(config(1, &dir))).await.unwrap();
+        let server = new_server(config(1, &dir)).bootstrap().await.unwrap();
         let client = connect(server.public_port());
         let named = [("shard-id", "5"), ("namespace", "default")];
         let not_initialized = Some(ProtocolError::NotInitialized);
@@ -390,7 +389,7 @@ fn test_server_start_fails_without_its_manifest() {
     let mut config = config(1, &dir);
     config.storage.database.dir = file.join("db");
     run(async |_| {
-        let error = bootstrap(ServerConfig::new(config)).await.unwrap_err();
+        let error = new_server(config).bootstrap().await.unwrap_err();
         assert!(matches!(error, DataServerError::Ctl(_)), "{error}");
     });
 }
@@ -415,7 +414,7 @@ fn test_server_start_fails_without_files_to_open() {
         let mut held: Vec<_> = iter::from_fn(|| File::open("/dev/null").ok()).collect();
         let mut failed_slots = 0;
         let server = loop {
-            match bootstrap(ServerConfig::new(config(1, &dir))).await {
+            match new_server(config(1, &dir)).bootstrap().await {
                 Ok(server) => break server,
                 Err(DataServerError::Slot(_)) => failed_slots += 1,
                 Err(_) => {}
@@ -435,11 +434,9 @@ fn test_server_start_fails_when_a_slot_panics() {
     let dir = DataDir::new("slots-panic");
     run(async |_| {
         let config = config(2, &dir);
-        let started = bootstrap(ServerConfig::with_rpc(
-            config,
-            FileFs,
-            |_| -> Rc<FakeReplicationRpc> { panic!("the calls of a slot") },
-        ));
+        let started = new_server(config)
+            .rpc(|_| -> Rc<FakeReplicationRpc> { panic!("the calls of a slot") })
+            .bootstrap();
         let error = started.await.unwrap_err().to_string();
         // Either of them first
         let error = error.replace("data-1", "data-0");
@@ -453,22 +450,138 @@ fn test_server_start_fails_when_a_slot_panics() {
 fn test_server_start_fails_when_a_task_panics() {
     run(async |_| {
         let (data, ctl) = pending_slots(());
-        let (panicked, mut panics) = unbounded_channel();
-        let slot = "data-0".to_owned();
-        let runtime = Runtime::compio_reporting(move |message| {
-            let _ = panicked.send(DataServerError::Panicked { slot, message });
-        });
-        let error = {
-            let mut started = pin!(wait_started(&data, &ctl, &mut panics, None));
+        let (ctx, panicked) = (CancellationToken::new(), FirstPanic::default());
+        let runtime = Runtime::new(ctx.clone(), Arc::clone(&panicked));
+        {
+            let mut started = pin!(wait_started(&ctx, &data, &ctl, None));
             assert!(poll_now(started.as_mut()).is_pending());
             runtime.spawn(async { panic!("a task") }).detach();
-            started.await.unwrap_err()
+            let error = started.await.unwrap_err();
+            assert!(matches!(error, DataServerError::Cancelled), "{error}");
+        }
+        let slots = ServerSlots {
+            data,
+            ctl,
+            panicked,
         };
-        assert_eq!(error.to_string(), "data-0 panicked: a task");
-        data.shutdown_with_grace(Duration::ZERO);
-        data.await.unwrap();
-        ctl.shutdown_with_grace(Duration::ZERO);
-        ctl.await.unwrap();
+        let error = slots.close().await.unwrap_err().to_string();
+        assert!(error.ends_with(" panicked: a task"), "{error}");
+    });
+}
+
+/// A server whose context is cancelled before its start starts nothing, and writes nothing.
+#[test]
+fn test_server_start_does_nothing_in_a_cancelled_context() {
+    let dir = DataDir::new("slots-cancelled-before");
+    run(async |_| {
+        let ctx = CancellationToken::new();
+        ctx.cancel();
+        let started = Server::new(ctx, config(1, &dir)).bootstrap().await;
+        let error = started.unwrap_err();
+        assert!(matches!(error, DataServerError::Cancelled), "{error}");
+        assert!(!dir.0.exists());
+    });
+}
+
+/// A start ends with its context, though its slots would never be ready.
+#[test]
+fn test_server_start_ends_with_its_context() {
+    run(async |_| {
+        let (data, ctl) = pending_slots(());
+        let ctx = CancellationToken::new();
+        {
+            let mut started = pin!(wait_started(&ctx, &data, &ctl, None));
+            assert!(poll_now(started.as_mut()).is_pending());
+            ctx.cancel();
+            let error = started.await.unwrap_err();
+            assert!(matches!(error, DataServerError::Cancelled), "{error}");
+        }
+        let slots = ServerSlots {
+            data,
+            ctl,
+            panicked: FirstPanic::default(),
+        };
+        slots.close().await.unwrap();
+    });
+}
+
+/// The end of the context cuts the start of a slot too: here of one that waits for the document of
+/// an OIDC issuer, which takes the connection and never answers.
+#[test]
+fn test_server_start_cancelled_while_a_slot_waits_for_an_issuer() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-cancelled-issuer");
+    let issuer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("https://{}", issuer.local_addr().unwrap());
+    let picked = [(); 2].map(|()| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+    let picked = picked.map(|socket| socket.local_addr().unwrap().port());
+    let mut config = config(2, &dir);
+    let [public, internal] = picked.map(|port| format!("127.0.0.1:{port}"));
+    config.server.public.bind_address = public;
+    config.server.internal.bind_address = internal;
+    config.server.public.auth.provider = PROVIDER_OIDC.to_owned();
+    config.server.public.auth.provider_params =
+        format!(r#"{{"issuers": {{"{url}": {{"allowedAudiences": "oxia"}}}}}}"#);
+    run(async |_| {
+        let ctx = CancellationToken::new();
+        let asked = ctx.clone();
+        let accepting = std::thread::spawn(move || {
+            let connection = issuer.accept().unwrap();
+            asked.cancel();
+            (issuer, connection)
+        });
+        let started = Server::new(ctx.clone(), config).bootstrap();
+        let cancelled = async {
+            ctx.cancelled().await;
+            // The issuer has 30 s to answer
+            oxia_rt::sleep(Duration::from_secs(10)).await;
+        };
+        let error = tokio::select! {
+            started = started => started.unwrap_err(),
+            () = cancelled => panic!("the start goes on"),
+        };
+        assert!(matches!(error, DataServerError::Cancelled), "{error}");
+        assert!(are_free(picked));
+        accepting.join().unwrap();
+    });
+}
+
+/// Whenever the context is cancelled, as the shards open, as they lead or just as the server is
+/// ready, the start gives a server or says that it was cancelled, and leaves nothing behind.
+#[test]
+fn test_server_start_cancelled_at_any_time_frees_the_ports() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-cancelled-during");
+    let shards = StandaloneShards {
+        count: 4,
+        key_sorting: KeySortingType::HIERARCHICAL,
+        notifications_enabled: true,
+    };
+    let picked = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = picked.local_addr().unwrap().port();
+    drop(picked);
+    run(async |runtime| {
+        let mut config = config(2, &dir);
+        config.server.public.bind_address = format!("127.0.0.1:{port}");
+        let mut cancelled = 0;
+        for delay in (0..40).map(Duration::from_millis) {
+            let ctx = CancellationToken::new();
+            let server = Server::new(ctx.clone(), config.clone()).standalone(shards);
+            let cancelling = runtime.spawn(async move {
+                oxia_rt::sleep(delay).await;
+                ctx.cancel();
+            });
+            match server.bootstrap().await {
+                Ok(server) => server.close().await.unwrap(),
+                Err(DataServerError::Cancelled) => cancelled += 1,
+                Err(error) => panic!("{delay:?}: {error}"),
+            }
+            assert!(are_free([port, port]), "{delay:?}");
+            cancelling.await;
+        }
+        assert!(cancelled > 0);
+        let server = new_server(config).standalone(shards).bootstrap().await;
+        server.unwrap().close().await.unwrap();
     });
 }
 
@@ -483,7 +596,7 @@ fn test_server_start_fails_when_a_slot_that_would_lead_fails() {
             .bridge(&bridge)
             .serve();
         let ctl = Slot::new("ctl")
-            .mailbox(|_: SlotContext| TestCtl::new(1, None, watch().0))
+            .mailbox(|_: SlotContext| TestCtl::new(CancellationToken::new(), 1, None, watch().0))
             .bridge(&bridge)
             .serve();
         let shards = StandaloneShards {
@@ -491,8 +604,7 @@ fn test_server_start_fails_when_a_slot_that_would_lead_fails() {
             key_sorting: KeySortingType::HIERARCHICAL,
             notifications_enabled: true,
         };
-        let (_panicked, mut panics) = unbounded_channel();
-        let started = wait_started(&data, &ctl, &mut panics, Some(shards)).await;
+        let started = wait_started(&CancellationToken::new(), &data, &ctl, Some(shards)).await;
         let error = started.unwrap_err();
         assert!(matches!(error, DataServerError::Slot(_)), "{error}");
         assert!(error.to_string().contains("no data slot"), "{error}");
@@ -527,7 +639,7 @@ fn test_server_start_serves_tls_and_checks_the_tokens() {
     config.server.internal.tls = tls;
     let token = authenticate(&mut config, &dir);
     run(async |_| {
-        let server = bootstrap(ServerConfig::new(config)).await.unwrap();
+        let server = new_server(config).bootstrap().await.unwrap();
         let client = TlsOptions {
             enabled: Some(true),
             insecure_skip_verify: true,

@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
-use oxia_async::Publisher;
+use oxia_async::{CancellationToken, DropGuard, Publisher};
 use oxia_ctl::manifest::Manifest;
 use oxia_ctl::{Assignments, Ctl, ServerCtl};
 use oxia_shard::{ShardDirector, ShardReader};
@@ -37,19 +37,23 @@ type FsOf<D> = <<D as ShardDirector>::Shard as ShardReader>::Fs;
 /// The slot that runs the [`Ctl`] of the server, and tells the data slots what they need to hear
 /// of its changes. They expect it to be the slot 0 of its set.
 pub(crate) struct CtlSlot<D: ShardDirector> {
+    /// Cancels the context of the server as the slot ends, whatever ends it.
+    _guard: DropGuard,
     ctl: Ctl<FsOf<D>>,
     data_slots: usize,
 }
 
 impl<D: ShardDirector> CtlSlot<D> {
-    /// The ctl slot of a server of `data_slots`, with its `manifest`, if it isn't standalone. It
-    /// gives them the `assignments`.
+    /// The ctl slot of a server of `data_slots` in the context `ctx`, with its `manifest`, if it
+    /// isn't standalone. It gives them the `assignments`.
     pub(crate) fn new(
+        ctx: CancellationToken,
         data_slots: usize,
         manifest: Option<Manifest<FsOf<D>>>,
         assignments: Publisher<Arc<Assignments>>,
     ) -> Self {
         CtlSlot {
+            _guard: ctx.drop_guard(),
             ctl: Ctl::new(data_slots, manifest, assignments),
             data_slots,
         }

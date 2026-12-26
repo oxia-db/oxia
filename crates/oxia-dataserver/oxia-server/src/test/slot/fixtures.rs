@@ -26,10 +26,10 @@ use grpc_compio::BoxError;
 use grpc_compio::server::{
     MailboxRef, Router, Routes, Server, Slot, SlotBridge, SlotContext, SlotHandle, Slots,
 };
-use oxia_async::{Publisher, Watch, watch};
+use oxia_async::{CancellationToken, Publisher, Watch, watch};
 use oxia_ctl::manifest::Manifest;
 use oxia_ctl::{Assignments, Found};
-use oxia_rt::Runtime;
+use oxia_rt::{FirstPanic, Runtime};
 use oxia_shard::Director;
 use oxia_shard::rpc::ReplicationRpcProvider;
 use oxia_shard::tests::TempDir;
@@ -54,8 +54,14 @@ pub(crate) fn new_data_slot(wal_dir: &Path, assignments: Watch<Arc<Assignments>>
     config.storage.database.dir = PathBuf::from("db");
     config.fill_defaults();
     let new_rpc = |_| ReplicationRpcProvider::new(None, String::new);
-    let slot_config = SlotConfig::new(config, SimFs::new(), Box::new(new_rpc), assignments);
-    DataSlot::new(Runtime::compio(), &slot_config)
+    let slot_config = SlotConfig::new(
+        config,
+        SimFs::new(),
+        Box::new(new_rpc),
+        assignments,
+        FirstPanic::default(),
+    );
+    DataSlot::new(CancellationToken::new(), &slot_config)
 }
 
 /// What a ctl slot starts with.
@@ -75,13 +81,18 @@ pub(crate) async fn new_ctl_slot(
     assignments: Publisher<Arc<Assignments>>,
 ) -> Result<TestCtl, BoxError> {
     if matches!(start, Start::Standalone) {
-        return Ok(TestCtl::new(2, None, assignments));
+        return Ok(TestCtl::new(CancellationToken::new(), 2, None, assignments));
     }
     let manifest = Manifest::open(SimFs::new(), Path::new("db")).await?;
     if matches!(start, Start::Bound) {
         manifest.set_instance_id(INSTANCE).await?;
     }
-    Ok(TestCtl::new(2, Some(manifest), assignments))
+    Ok(TestCtl::new(
+        CancellationToken::new(),
+        2,
+        Some(manifest),
+        assignments,
+    ))
 }
 
 /// Runs `check` on two data slots at once, with a barrier for their steps, and

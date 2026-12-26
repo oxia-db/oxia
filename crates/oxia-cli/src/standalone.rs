@@ -23,7 +23,8 @@ use oxia_banner::Banner;
 use oxia_config::Duration;
 use oxia_proto::replication::KeySortingType;
 use oxia_server::config::Config;
-use oxia_server::{DataServer, Server, ServerConfig, StandaloneShards};
+use oxia_server::error::DataServerError;
+use oxia_server::{DataServer, Server, StandaloneShards};
 use oxia_signal::notify_context;
 
 use crate::common::version::{self, Info};
@@ -91,9 +92,13 @@ impl Cmd {
         }
         let signalled = notify_context()?;
         version::register_metric(&Info::current());
-        let config = ServerConfig::standalone(config, shards);
         let ctx = signalled.child_token();
-        let started = Server::bootstrap(ctx.clone(), config).await;
+        let server = Server::new(ctx.clone(), config).standalone(shards);
+        let started = server.bootstrap().await;
+        // A signal that comes during the start ends the process as one that comes after it
+        if let Err(DataServerError::Cancelled) = started {
+            return Ok(());
+        }
         let server = started.map_err(io::Error::other)?;
         tracing::info!(
             public_port = server.public_port(),
