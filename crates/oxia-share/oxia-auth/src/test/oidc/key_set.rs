@@ -28,9 +28,8 @@ fn test_provider_metadata_discover() {
         server.issue(&[]);
         let client = HttpClient::system();
 
-        let metadata = ProviderMetadata::discover(&runtime, &client, &server.url).await;
-        let slash =
-            ProviderMetadata::discover(&runtime, &client, &format!("{}/", server.url)).await;
+        let metadata = ProviderMetadata::discover(&client, &server.url).await;
+        let slash = ProviderMetadata::discover(&client, &format!("{}/", server.url)).await;
 
         let expected = ProviderMetadata {
             issuer: server.url.clone(),
@@ -50,16 +49,16 @@ fn test_provider_metadata_discover_fails() {
     run(|runtime| async move {
         let server = HttpServer::start(&runtime).await;
         let client = HttpClient::system();
-        let missing = ProviderMetadata::discover(&runtime, &client, &server.url).await;
+        let missing = ProviderMetadata::discover(&client, &server.url).await;
         let error = missing.unwrap_err();
         assert!(error.contains("unexpected status 404"), "{error}");
         // The text of an error has its causes
-        let refused = ProviderMetadata::discover(&runtime, &client, "http://127.0.0.1:1").await;
+        let refused = ProviderMetadata::discover(&client, "http://127.0.0.1:1").await;
         let error = refused.unwrap_err();
         assert!(error.contains("Connection refused"), "{error}");
         server.route(DISCOVERY, (200, json!({"issuer": server.url}).to_string()));
 
-        let error = ProviderMetadata::discover(&runtime, &HttpClient::system(), &server.url).await;
+        let error = ProviderMetadata::discover(&HttpClient::system(), &server.url).await;
 
         assert!(error.unwrap_err().contains("missing field `jwks_uri`"));
     });
@@ -75,12 +74,12 @@ fn test_remote_key_set_verify_fetches_the_keys_once() {
         let token = sign(&key, &server.url, Some("key"));
 
         let first = runtime.spawn({
-            let (runtime, key_set, token) = (runtime.clone(), Rc::clone(&key_set), token.clone());
-            async move { key_set.verify(&runtime, &token).await.unwrap() }
+            let (key_set, token) = (Rc::clone(&key_set), token.clone());
+            async move { key_set.verify(&token).await.unwrap() }
         });
-        let second = key_set.verify(&runtime, &token).await.unwrap();
+        let second = key_set.verify(&token).await.unwrap();
         let first = first.await;
-        let third = key_set.verify(&runtime, &token).await.unwrap();
+        let third = key_set.verify(&token).await.unwrap();
 
         for token in [first, second, third] {
             assert_eq!(token.claims["sub"], "user");
@@ -99,10 +98,10 @@ fn test_remote_key_set_verify_limits_the_fetches() {
         let key_set = key_set(&runtime, &server).await;
         let token = sign(&key, &server.url, Some("key"));
 
-        let failed = key_set.verify(&runtime, &token).await.unwrap_err();
+        let failed = key_set.verify(&token).await.unwrap_err();
         server.issue(&[key.jwk("key")]);
-        let limited = key_set.verify(&runtime, &token).await.unwrap_err();
-        let malformed = key_set.verify(&runtime, "malformed").await.unwrap_err();
+        let limited = key_set.verify(&token).await.unwrap_err();
+        let malformed = key_set.verify("malformed").await.unwrap_err();
 
         let expected = "oidc: fetching keys: get {}/keys: unexpected status 500";
         let expected = expected.replace("{}", &server.url);
@@ -127,12 +126,12 @@ fn test_remote_key_set_fetch_outlives_its_call() {
         let token = sign(&key, &server.url, Some("key"));
 
         // The call starts the fetch, and goes away before its answer
-        let mut gone = Box::pin(key_set.verify(&runtime, &token));
+        let mut gone = Box::pin(key_set.verify(&token));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(gone.as_mut().poll(&mut cx).is_pending());
         drop(gone);
 
-        let token = key_set.verify(&runtime, &token).await.unwrap();
+        let token = key_set.verify(&token).await.unwrap();
         assert_eq!(token.claims["sub"], "user");
         assert_eq!(server.hits("/keys"), 1);
     });
@@ -140,10 +139,10 @@ fn test_remote_key_set_fetch_outlives_its_call() {
 
 async fn key_set(runtime: &Runtime, server: &HttpServer) -> RemoteKeySet {
     let client = HttpClient::system();
-    let metadata = ProviderMetadata::discover(runtime, &client, &server.url)
+    let metadata = ProviderMetadata::discover(&client, &server.url)
         .await
         .unwrap();
-    RemoteKeySet::new(client, metadata, &["audience".to_owned()])
+    RemoteKeySet::new(runtime.clone(), client, metadata, &["audience".to_owned()])
 }
 
 fn sign(key: &SigningKey, issuer: &str, kid: Option<&str>) -> String {

@@ -82,7 +82,7 @@ fn test_new_oidc_provider_legacy_configuration() {
         for (server, kid) in [(&first, "first"), (&second, "second")] {
             let claims =
                 json!({"iss": server.url, "aud": "audience", "email": kid, "exp": unix(HOUR)});
-            let user_name = authenticate(&runtime, &provider, &rs256(&key, kid, &claims)).await;
+            let user_name = authenticate(&provider, &rs256(&key, kid, &claims)).await;
             assert_eq!(user_name.unwrap(), kid);
         }
     });
@@ -107,24 +107,12 @@ fn test_new_oidc_provider_new_configuration() {
         let provider = new_provider(&runtime, &params).await.unwrap();
         let claims = |server: &HttpServer, audience: &str| json!({"iss": server.url, "aud": audience, "sub": "subject", "email": "email", "exp": unix(HOUR)});
 
-        let first_user = authenticate(
-            &runtime,
-            &provider,
-            &rs256(&key, "key", &claims(&first, "first")),
-        )
-        .await;
-        let second_user = authenticate(
-            &runtime,
-            &provider,
-            &rs256(&key, "key", &claims(&second, "second")),
-        )
-        .await;
-        let forbidden = authenticate(
-            &runtime,
-            &provider,
-            &rs256(&key, "key", &claims(&first, "second")),
-        )
-        .await;
+        let first_user =
+            authenticate(&provider, &rs256(&key, "key", &claims(&first, "first"))).await;
+        let second_user =
+            authenticate(&provider, &rs256(&key, "key", &claims(&second, "second"))).await;
+        let forbidden =
+            authenticate(&provider, &rs256(&key, "key", &claims(&first, "second"))).await;
 
         assert_eq!(first_user.unwrap(), "email");
         assert_eq!(second_user.unwrap(), "subject");
@@ -146,7 +134,7 @@ fn test_new_oidc_provider_with_static_key_file() {
             Rc::new(new_provider(&runtime, &params).await.unwrap());
         let claims = json!({"iss": ISSUER, "aud": "audience", "sub": "user", "exp": unix(HOUR)});
 
-        let user_name = provider.authenticate(&runtime, &key.sign(&claims)).await;
+        let user_name = provider.authenticate(&key.sign(&claims)).await;
 
         assert_eq!(user_name.unwrap(), "user");
     });
@@ -259,7 +247,7 @@ fn test_oidc_provider_authenticate_errors() {
             ),
         ];
         for (token, expected) in cases {
-            let error = authenticate(&runtime, &provider, &token).await.unwrap_err();
+            let error = authenticate(&provider, &token).await.unwrap_err();
             assert_eq!(error.to_string(), expected, "{token}");
         }
     });
@@ -281,7 +269,7 @@ fn test_oidc_provider_authenticate_ignores_unsupported_issuer_key() {
         let claims =
             json!({"iss": server.url, "aud": "audience", "sub": "user", "exp": unix(HOUR)});
 
-        let user_name = authenticate(&runtime, &provider, &rs256(&key, "supported", &claims)).await;
+        let user_name = authenticate(&provider, &rs256(&key, "supported", &claims)).await;
 
         assert_eq!(user_name.unwrap(), "user");
     });
@@ -299,17 +287,15 @@ fn test_oidc_provider_authenticate_cache() {
         let verified = rs256(&key, "key", &claims("audience"));
         let rejected = rs256(&key, "key", &claims("other"));
 
-        let user_name = authenticate(&runtime, &provider, &verified).await.unwrap();
+        let user_name = authenticate(&provider, &verified).await.unwrap();
         server.route("/keys", (200, json!({"keys": []}).to_string()));
-        let cached = authenticate(&runtime, &provider, &verified).await.unwrap();
-        let error = authenticate(&runtime, &provider, &rejected)
-            .await
-            .unwrap_err();
+        let cached = authenticate(&provider, &verified).await.unwrap();
+        let error = authenticate(&provider, &rejected).await.unwrap_err();
 
         assert_eq!(user_name, "user");
         assert_eq!(cached, "user");
         assert!(matches!(error, AuthError::Unauthenticated(_)), "{error}");
-        let now = runtime.system_time();
+        let now = SystemTime::now();
         assert_eq!(
             provider.verified_tokens.get(&verified, now).as_deref(),
             Some("user")
@@ -424,12 +410,8 @@ async fn new_provider(runtime: &Runtime, params: &Value) -> Result<OidcProvider,
     OidcProvider::try_new(runtime, &HttpClient::system(), &params.to_string()).await
 }
 
-async fn authenticate(
-    runtime: &Runtime,
-    provider: &OidcProvider,
-    token: &str,
-) -> Result<String, AuthError> {
-    provider.authenticate(runtime, token).await
+async fn authenticate(provider: &OidcProvider, token: &str) -> Result<String, AuthError> {
+    provider.authenticate(token).await
 }
 
 fn static_key_params(path: &str) -> Value {

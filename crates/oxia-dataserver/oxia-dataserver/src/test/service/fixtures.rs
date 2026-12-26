@@ -318,7 +318,7 @@ async fn serve(
     let listener = Listener::bind(address, ListenerOptions::new()).await?;
     let number = listener.local_addr()?.port();
     ports.lock().unwrap()[slot_ctx.id().index()][port as usize] = number;
-    Ok(build_server(&Runtime::compio(), None, None)
+    Ok(build_server(None, None)
         .listener(listener)
         .route_by(Placed(slot_ctx.clone()), route_call)
         .fallback(Whereabouts(slot_ctx.clone())))

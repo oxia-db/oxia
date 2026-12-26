@@ -275,7 +275,7 @@ fn target_of(machine: Machine) -> String {
 /// is killed.
 fn serve_on(machine: Machine) -> Process {
     process::spawn_on(machine, "server", || async {
-        let server = build_server(&Runtime::compio(), None, None);
+        let server = build_server(None, None);
         let server = server.listen(([0, 0, 0, 0], PORT).into()).fallback(Fake);
         server.serve().await.expect("the server serves");
     })
