@@ -21,12 +21,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use grpc_compio::BoxError;
+use grpc_compio::server::{Slot, SlotBridge, SlotContext, Slots};
 use http::HeaderMap;
+use oxia_async::watch;
 use oxia_auth::{METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC};
 use oxia_db::tests::poll_now;
 use oxia_error::Code;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
-use oxia_proto::replication::{NewTermRequest, NewTermResponse};
+use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::Runtime;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
@@ -36,13 +39,14 @@ use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tokio::sync::mpsc::unbounded_channel;
 
 use super::fixtures::{
-    DataDir, HEALTH_CHECK, NEW_TERM, are_free, authenticate, bind_instance, bootstrap, config,
-    connect, coordinate, health, new_term_request, pending_slots, ports, run, run_alone,
+    DataDir, HEALTH_CHECK, NEW_TERM, TestCtl, TestData, are_free, authenticate, bind_instance,
+    bootstrap, config, connect, coordinate, get_metrics, health, new_term_request, pending_slots,
+    ports, run, run_alone, value,
 };
 use crate::config::Config;
 use crate::error::DataServerError;
 use crate::server::server::wait_started;
-use crate::{CancellationToken, DataServer, Server, ServerConfig};
+use crate::{CancellationToken, DataServer, Server, ServerConfig, StandaloneShards};
 
 /// A server starts bound to the instance of its `MANIFEST`: the calls of the
 /// cluster reach the shards on every slot without a handshake.
@@ -65,6 +69,35 @@ fn test_server_start_binds_the_slots_to_the_instance_of_the_manifest() {
     });
 }
 
+/// The metrics are those of the process, on the port of the configuration, until the
+/// server has closed, unless they are disabled.
+#[test]
+fn test_server_start_serves_the_metrics() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-metrics");
+    run(async |_| {
+        let mut config = config(1, &dir);
+        let server = bootstrap(ServerConfig::new(config.clone())).await.unwrap();
+        let port = server.metrics_port().unwrap();
+        let metrics = get_metrics(port);
+        assert!(metrics.starts_with("HTTP/1.1 200 OK\r\n"), "{metrics}");
+        // Made at zero for each method that the server has
+        let started = value(
+            &metrics,
+            "grpc_server_started_total",
+            &["grpc_method=\"NewTerm\""],
+        );
+        assert!(started.is_some(), "{metrics}");
+        server.close().await.unwrap();
+        assert!(are_free([port, port]));
+
+        config.observability.metric.enabled = Some(false);
+        let server = bootstrap(ServerConfig::new(config)).await.unwrap();
+        assert_eq!(server.metrics_port(), None);
+        server.close().await.unwrap();
+    });
+}
+
 /// A start that fails says why, and has ended what it started: its ports are
 /// free, and the next start opens the same directory, in the same context.
 #[test]
@@ -77,7 +110,7 @@ fn test_server_start_releases_what_it_started_on_error() {
             ..TlsOptions::default()
         }
     }
-    let cases: [(Set, &str); 10] = [
+    let cases: [(Set, &str); 12] = [
         (
             |config, _| {
                 let storage = &mut config.storage;
@@ -131,6 +164,14 @@ fn test_server_start_releases_what_it_started_on_error() {
                 config.server.public.auth.provider_params = "{}".to_owned();
             },
             "empty issuer URL",
+        ),
+        (
+            |config, taken| config.observability.metric.bind_address = taken,
+            "failed to start the metrics server on 127.0.0.1:",
+        ),
+        (
+            |config, _| config.observability.metric.tls = invalid_tls(),
+            "cert",
         ),
     ];
     let _ports = ports();
@@ -218,10 +259,18 @@ fn test_server_start_rejects_same_wal_and_data_dir() {
         let rpc = |_: Box<dyn Fn() -> String>| -> Rc<FakeReplicationRpc> {
             unreachable!("the configuration is refused")
         };
-        let started = bootstrap(ServerConfig::with_rpc(config, FileFs, rpc)).await;
-        let error = started.unwrap_err();
-        assert!(matches!(error, DataServerError::SameDir { .. }), "{error}");
-        assert!(error.to_string().contains("are the same directory"));
+        let started = bootstrap(ServerConfig::with_rpc(config.clone(), FileFs, rpc)).await;
+        let shards = StandaloneShards {
+            count: 1,
+            key_sorting: KeySortingType::HIERARCHICAL,
+            notifications_enabled: true,
+        };
+        let standalone = bootstrap(ServerConfig::standalone(config, shards)).await;
+        for started in [started, standalone] {
+            let error = started.unwrap_err();
+            assert!(matches!(error, DataServerError::SameDir { .. }), "{error}");
+            assert!(error.to_string().contains("are the same directory"));
+        }
         assert!(!dir.0.exists());
     });
 }
@@ -323,7 +372,7 @@ fn test_server_start_fails_when_a_task_panics() {
             let _ = panicked.send(DataServerError::Panicked { slot, message });
         });
         let error = {
-            let mut started = pin!(wait_started(&data, &ctl, &mut panics));
+            let mut started = pin!(wait_started(&data, &ctl, &mut panics, None));
             assert!(poll_now(started.as_mut()).is_pending());
             runtime.spawn(async { panic!("a task") }).detach();
             started.await.unwrap_err()
@@ -332,6 +381,37 @@ fn test_server_start_fails_when_a_task_panics() {
         data.shutdown_with_grace(Duration::ZERO);
         data.await.unwrap();
         ctl.shutdown_with_grace(Duration::ZERO);
+        ctl.await.unwrap();
+    });
+}
+
+/// A slot that fails as it starts leads no shard of a standalone server: the start says why the
+/// slot failed, and not that it has stopped.
+#[test]
+fn test_server_start_fails_when_a_slot_that_would_lead_fails() {
+    run(async |_| {
+        let bridge = SlotBridge::<TestCtl, TestData>::new();
+        let data = Slots::new("data", 1)
+            .mailbox(|_: SlotContext| Err::<TestData, BoxError>("no data slot".into()))
+            .bridge(&bridge)
+            .serve();
+        let ctl = Slot::new("ctl")
+            .mailbox(|_: SlotContext| TestCtl::new(1, None, watch().0))
+            .bridge(&bridge)
+            .serve();
+        let shards = StandaloneShards {
+            count: 1,
+            key_sorting: KeySortingType::HIERARCHICAL,
+            notifications_enabled: true,
+        };
+        let (_panicked, mut panics) = unbounded_channel();
+        let started = wait_started(&data, &ctl, &mut panics, Some(shards)).await;
+        let error = started.unwrap_err();
+        assert!(matches!(error, DataServerError::Slot(_)), "{error}");
+        assert!(error.to_string().contains("no data slot"), "{error}");
+        let ended = data.await.unwrap_err();
+        assert_eq!(ended.to_string(), error.to_string());
+        ctl.shutdown();
         ctl.await.unwrap();
     });
 }

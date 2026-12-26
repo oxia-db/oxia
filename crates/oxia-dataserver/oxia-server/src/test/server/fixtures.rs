@@ -13,11 +13,14 @@
 // limitations under the License.
 
 //! What the tests of a server on slots share: its configuration and its directory,
-//! and a client of its ports, which are on 127.0.0.1.
+//! the shards that it finds there, and a client of its ports, which are on
+//! 127.0.0.1.
 
 use std::fs;
 use std::future::pending;
-use std::net::{Ipv4Addr, TcpListener};
+use std::io;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
@@ -34,8 +37,10 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_auth::{AuthOptions, PROVIDER_OIDC, TOKEN_PREFIX};
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_ctl::manifest::Manifest;
-use oxia_db::tests::{OnDisk, output};
+use oxia_db::tests::{OnDisk, follow, open, output, put, puts, write_entry};
+use oxia_db::{Database, Factory, FactoryConfig};
 use oxia_error::Status;
+use oxia_key::compare::Encoder;
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::NewTermRequest;
@@ -60,6 +65,8 @@ pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
 pub(super) const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
 pub(super) const PUSH_SHARD_ASSIGNMENTS: &str =
     "/replication.OxiaCoordination/PushShardAssignments";
+pub(super) const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
+pub(super) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
 pub(super) const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 pub(super) const WATCH: &str = "/grpc.health.v1.Health/Watch";
 
@@ -149,6 +156,71 @@ pub(super) fn config(cores: usize, dir: &DataDir) -> Config {
     config.storage.wal.dir = dir.0.join("wal");
     config.observability.metric.bind_address = "127.0.0.1:0".to_owned();
     config
+}
+
+/// Writes the shard 0 of `namespace` of the server in `dir`, before it starts:
+/// its log holds the writes of `entries`, of term 1, and its database applied
+/// those up to `applied`, as a trimming of the log leaves them. Each write
+/// puts `key-<offset>`. The server is bound to [`INSTANCE`].
+pub(super) fn seed_shard(
+    dir: &DataDir,
+    namespace: &str,
+    entries: RangeInclusive<i64>,
+    applied: i64,
+) {
+    Runtime::block_on_compio(|runtime| async move {
+        let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+        manifest.set_instance_id("cluster-a").await.unwrap();
+        let key_sorting = Some(Encoder::Hierarchical);
+        // The entries record notifications, as those of a term that has them
+        let mut db = open(&databases(&runtime, dir), namespace, 0, key_sorting).await;
+        let wal = open_log(dir, namespace, *entries.start(), 1).await;
+        for offset in 0..=entries.end().max(&applied).to_owned() {
+            let entry = write_entry(offset, puts(vec![put(format!("key-{offset}"), "value")]));
+            if entries.contains(&offset) {
+                let appended = wal
+                    .append(wal.next_offset(), &entry.encode_to_vec())
+                    .await
+                    .unwrap();
+                assert_eq!(appended.offset, offset as u64);
+            }
+            if offset <= applied {
+                follow(&mut db, &entry).await.unwrap();
+            }
+        }
+        wal.close().await.unwrap();
+        db.close().await.unwrap();
+    })
+    .unwrap();
+}
+
+/// What opens the databases of the server in `dir`, as the server does.
+pub(super) fn databases(runtime: &Runtime, dir: &DataDir) -> Factory {
+    let config = FactoryConfig {
+        data_dir: dir.0.clone(),
+        cache_size_mb: 1,
+        ..FactoryConfig::default()
+    };
+    Factory::new(FileFs, runtime.clone(), config)
+}
+
+/// Opens the log of the shard 0 of `namespace` of the server in `dir`, in the
+/// Go WAL's format, as the server does: one it creates starts at `first`,
+/// chained after `previous_crc`. Nothing trims it.
+pub(super) async fn open_log(
+    dir: &DataDir,
+    namespace: &str,
+    first: i64,
+    previous_crc: u32,
+) -> fanwal::Log {
+    let path = dir.0.join("wal").join(namespace).join("shard-0");
+    fanwal::Log::builder(path)
+        .format(fanwal::Format::V1)
+        .initial_offset(u64::try_from(first).unwrap())
+        .initial_crc(previous_crc)
+        .open()
+        .await
+        .unwrap()
 }
 
 /// Binds the server of `dir` to the instance of [`INSTANCE`], before it
@@ -268,6 +340,16 @@ pub(super) fn health(status: ServingStatus) -> Bytes {
     Bytes::from(response.encode_to_vec())
 }
 
+/// The response to a GET of `/metrics` on `port` of 127.0.0.1.
+pub(super) fn get_metrics(port: u16) -> String {
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let request = "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    io::Write::write_all(&mut stream, request.as_bytes()).unwrap();
+    let mut response = String::new();
+    io::Read::read_to_string(&mut stream, &mut response).unwrap();
+    response
+}
+
 /// Held by each test that binds ports, while it runs, as Go runs the tests of
 /// a package one at a time: a port that a test frees stays free until it
 /// binds it again.
@@ -299,6 +381,21 @@ impl Drop for DataDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// The value of the series of the metric `name` in `text`, as the endpoint
+/// of the metrics gives it, whose labels have each of `labels`, written
+/// `key="value"`.
+pub(super) fn value(text: &str, name: &str, labels: &[&str]) -> Option<f64> {
+    text.lines().find_map(|line| {
+        let series = line.strip_prefix(name)?;
+        if !series.starts_with(['{', ' ']) {
+            return None;
+        }
+        let (series, value) = series.rsplit_once(' ')?;
+        let matches = labels.iter().all(|label| series.contains(label));
+        matches.then(|| value.parse().unwrap())
+    })
 }
 
 /// Runs the test `test` of the module `module` (its `module_path!()`) again, in

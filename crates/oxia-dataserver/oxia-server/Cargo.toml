@@ -37,6 +37,7 @@ oxia-ctl.workspace = true
 oxia-shard.workspace = true
 oxia-error.workspace = true
 oxia-key.workspace = true
+oxia-logging.workspace = true
 oxia-metrics.workspace = true
 oxia-proto.workspace = true
 oxia-rpc.workspace = true

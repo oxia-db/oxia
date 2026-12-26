@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The actor of a data server: what it waits for, and how its slots end.
+//! The actor of a data server: its main loop, and how its slots end.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -20,19 +20,26 @@ use std::time::Duration;
 use grpc_compio::server::{SlotHandle, SlotsHandle};
 use grpc_compio::transport;
 use oxia_async::CancellationToken;
+use oxia_logging::reconfigure_logger;
+use oxia_metrics::PrometheusMetrics;
 use oxia_shard::ShardDirector;
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::watch;
 
+use crate::config::Config;
 use crate::error::DataServerError;
 use crate::slot::{CtlSlot, DataSlot};
 
-/// What runs a data server that has started, in a task of its own. It alone has the slots, and
-/// it alone hears of what happens to them.
+/// What runs a data server that has started, in a task of its own. It alone has the slots and
+/// the metrics, and it alone hears of what happens to them.
 pub(super) struct ServerActor<D: ShardDirector + 'static> {
     /// The context of the server: once cancelled, the server closes. It ends with the actor,
     /// whatever ends that.
     pub(super) ctx: CancellationToken,
     pub(super) slots: ServerSlots<D>,
+    pub(super) metrics: Option<PrometheusMetrics>,
+    /// The configuration as it changes, if anything gives its changes.
+    pub(super) changes: Option<watch::Receiver<Config>>,
 }
 
 impl<D: ShardDirector + 'static> ServerActor<D> {
@@ -43,7 +50,7 @@ impl<D: ShardDirector + 'static> ServerActor<D> {
     ///
     /// Why the server failed, before its close or in the middle of it.
     pub(super) async fn run(mut self) -> Result<(), DataServerError> {
-        match self.serve().await {
+        let ended = match self.serve().await {
             Ok(()) => self.slots.close().await,
             Err(error) => {
                 tracing::error!(%error, "The data server stopped");
@@ -51,20 +58,29 @@ impl<D: ShardDirector + 'static> ServerActor<D> {
                 self.slots.stop().await;
                 Err(error)
             }
+        };
+        // Last, as they tell of the close too
+        if let Some(metrics) = self.metrics.take() {
+            metrics.close().await;
         }
+        ended
     }
 
-    /// Waits until the context is cancelled.
+    /// The main loop of the server: it applies the changes of the configuration, until the
+    /// context is cancelled.
     ///
     /// # Errors
     ///
-    /// Why the slots [failed](ServerSlots::failed), if they do first.
+    /// Why the slots [failed](ServerSlots::failed), once they do.
     async fn serve(&mut self) -> Result<(), DataServerError> {
-        tokio::select! {
-            biased;
-            // First: slots that failed stop at once, even if the server is to close
-            error = self.slots.failed() => Err(error),
-            () = self.ctx.cancelled() => Ok(()),
+        loop {
+            tokio::select! {
+                biased;
+                // First: slots that failed stop at once, even if the server is to close
+                error = self.slots.failed() => return Err(error),
+                () = self.ctx.cancelled() => return Ok(()),
+                Some(config) = next_change(&mut self.changes) => apply_change(&config),
+            }
         }
     }
 }
@@ -100,7 +116,7 @@ impl<D: ShardDirector + 'static> ServerSlots<D> {
         }
     }
 
-    /// The addresses of the ports: the public one, and the internal one.
+    /// The addresses of the ports: the public one, and the internal one if the server has it.
     pub(super) fn local_addrs(&self) -> Vec<SocketAddr> {
         let data = self.data.as_ref();
         data.map(SlotsHandle::local_addrs).unwrap_or_default()
@@ -175,4 +191,22 @@ async fn end_of<M, N>(slots: &mut Option<SlotsHandle<M, N>>) -> Result<(), trans
     let ended = running.await;
     *slots = None;
     ended
+}
+
+/// The next version of a configuration, which `changes` gives, once it comes. None if no other
+/// can come.
+async fn next_change(changes: &mut Option<watch::Receiver<Config>>) -> Option<Config> {
+    let changes = changes.as_mut()?;
+    changes.changed().await.ok()?;
+    Some(changes.borrow_and_update().clone())
+}
+
+/// Applies what a server can of a new version of its configuration while it runs, as Go's
+/// `backgroundHandleConfChange`: the level of the logs.
+fn apply_change(config: &Config) {
+    let log = &config.observability.log;
+    tracing::info!("configuration options has changed. processing the dynamic updates.");
+    if reconfigure_logger(log) {
+        tracing::info!(options = ?log, "reconfigured log options");
+    }
 }

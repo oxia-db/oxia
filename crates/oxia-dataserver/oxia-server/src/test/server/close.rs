@@ -98,7 +98,7 @@ fn test_server_close_as_soon_as_it_starts() {
 }
 
 /// A server whose context is cancelled closes by itself, in the order of its close: the health
-/// checks say `NOT_SERVING` before their calls end.
+/// checks say `NOT_SERVING` before their calls end, and the metrics stop last.
 #[test]
 fn test_server_closes_once_its_context_is_cancelled() {
     let _ports = ports();
@@ -107,7 +107,7 @@ fn test_server_closes_once_its_context_is_cancelled() {
         let ctx = CancellationToken::new();
         let config = ServerConfig::new(config(2, &dir));
         let server = Server::bootstrap(config, ctx.clone()).await.unwrap();
-        let ports = [server.public_port(), server.internal_port()];
+        let ports = [server.internal_port(), server.metrics_port().unwrap()];
         let public = connect(server.public_port());
         let watch = start(&public, WATCH, &[], &[b""]).await;
         assert_eq!(watch.next().await, Some(health(ServingStatus::SERVING)));
@@ -130,7 +130,7 @@ fn test_server_closes_once_it_has_started_in_a_cancelled_context() {
         ctx.cancel();
         let config = ServerConfig::new(config(1, &dir));
         let server = Server::bootstrap(config, ctx).await.unwrap();
-        wait_free([server.public_port(), server.internal_port()]).await;
+        wait_free([server.internal_port(), server.metrics_port().unwrap()]).await;
         server.close().await.unwrap();
     });
 }
@@ -301,12 +301,14 @@ fn actor(ctx: &CancellationToken, slots: ServerSlots<TestDirector>) -> ServerAct
     ServerActor {
         ctx: ctx.clone(),
         slots,
+        metrics: None,
+        changes: None,
     }
 }
 
 /// Has the ctl slot of the mailbox `ctl` panic: the one that waits for the answer to
 /// a message panics as it gets it.
-async fn fail_ctl_slot(ctl: &MailboxRef<ToCtl>) {
+pub(super) async fn fail_ctl_slot(ctl: &MailboxRef<ToCtl>) {
     struct Panicking(Sender<()>);
 
     impl Wake for Panicking {

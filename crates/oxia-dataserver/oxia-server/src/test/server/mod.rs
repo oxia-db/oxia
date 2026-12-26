@@ -18,4 +18,6 @@
 mod close;
 mod config;
 mod fixtures;
+mod metrics;
+mod standalone;
 mod start;

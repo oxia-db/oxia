@@ -25,11 +25,11 @@ use oxia_proto::replication::{
 };
 
 use super::fixtures::{
-    BECOME_LEADER, DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, bind_instance, call,
-    connect, coordinate, get_metrics, new_term_request, options, ports, run, seed_shard, start,
-    value,
+    BECOME_LEADER, DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, bind_instance, bootstrap,
+    call, config, connect, coordinate, get_metrics, new_term_request, ports, run, seed_shard,
+    start, value,
 };
-use crate::server::Server;
+use crate::{DataServer, ServerConfig};
 
 const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
 const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
@@ -40,7 +40,8 @@ const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssign
 /// metrics of it all on `/metrics`: those of the gRPC calls, of the log, of
 /// the database and of its store, roble's, of the leader, of its follower and
 /// of the snapshot it sends it, of the checksums, of the sessions, of the
-/// controllers and of the clients of the assignments, and the target's.
+/// shards that lead and follow, and of the clients of the assignments, and the
+/// target's.
 #[test]
 fn test_server_serves_the_go_metrics() {
     // The leader's database holds the entries up to 9, and its log the
@@ -57,12 +58,12 @@ fn test_server_serves_the_go_metrics() {
     let follower_dir = DataDir::new("go-metrics-follower");
     seed_shard(&leader_dir, NAMESPACE, APPLIED + 1..=HEAD, APPLIED);
     bind_instance(&follower_dir);
-    let mut options = options(1, &leader_dir);
+    let mut config = config(1, &leader_dir);
     // The client of the test calls the authority `a:1`
-    options.feature_flags.authority_validation = Some(false);
-    run(async |runtime| {
-        let server = Server::start(options).await.unwrap();
-        let follower = Server::start(self::options(1, &follower_dir))
+    config.feature_flags.authority_validation = Some(false);
+    run(async |_| {
+        let server = bootstrap(ServerConfig::new(config)).await.unwrap();
+        let follower = bootstrap(ServerConfig::new(self::config(1, &follower_dir)))
             .await
             .unwrap();
         let (public, follower_port) = (server.public_port(), follower.internal_port());
@@ -153,7 +154,7 @@ fn test_server_serves_the_go_metrics() {
             if acked.is_some_and(|acked| acked > HEAD as f64) && checksum.is_some() {
                 break;
             }
-            runtime.sleep(Duration::from_millis(10)).await;
+            oxia_rt::sleep(Duration::from_millis(10)).await;
         }
         check_metrics(&text, &follower_label, &SHARD, HEAD);
         server.close().await.unwrap();
@@ -169,13 +170,14 @@ fn check_metrics(text: &str, follower_label: &str, shard: &[&str], head: i64) {
         ("grpc_server_handled_total", "counter"),
         ("grpc_server_msg_received_total", "counter"),
         ("grpc_server_msg_sent_total", "counter"),
-        ("oxia_server_wal_append_bytes_total", "counter"),
-        ("oxia_server_wal_append_latency_seconds", "histogram"),
-        ("oxia_server_wal_sync_latency_seconds", "histogram"),
-        ("oxia_server_wal_read_bytes_total", "counter"),
-        ("oxia_server_wal_trim_count_total", "counter"),
-        ("oxia_server_wal_write_errors_count_total", "counter"),
-        ("oxia_server_wal_entries_count", "gauge"),
+        // The log's are fanwal's, not the Go WAL's
+        ("fanwal_append_bytes_bytes_total", "counter"),
+        ("fanwal_append_duration_seconds", "histogram"),
+        ("fanwal_disk_sync_duration_seconds", "histogram"),
+        ("fanwal_cursor_read_bytes_bytes_total", "counter"),
+        ("fanwal_trims_total", "counter"),
+        ("fanwal_append_errors_total", "counter"),
+        ("fanwal_segments", "gauge"),
         ("oxia_server_db_puts_count_total", "counter"),
         ("oxia_server_db_lists_count_total", "counter"),
         ("oxia_server_db_batch_write_latency_seconds", "histogram"),

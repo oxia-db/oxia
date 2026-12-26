@@ -12,25 +12,68 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! How a data slot of a standalone server leads its shards. It is temporary,
-//! with [`ToData::Lead`](oxia_dsapi::messages::ToData::Lead): once the
-//! coordinator is written in Rust, a standalone server embeds it, and it leads
-//! them.
+//! What stands in for the coordinator of a standalone server, on the ctl slot and on the data
+//! slots. It is temporary: once the coordinator is written in Rust, a standalone server embeds
+//! it, and this goes, with [`ToCtl::Lead`](super::ToCtl::Lead) and [`ToData::Lead`].
 
-use std::future::pending;
-use std::rc::Rc;
-
-use oxia_dsapi::error::LeadError;
+use grpc_compio::routing::SlotId;
+use oxia_config::DEFAULT_NAMESPACE;
+use oxia_ctl::error::CtlError;
+use oxia_ctl::{Found, ServerCtl, generate_assignments};
 use oxia_proto::replication::Feature;
-use roble::Fs;
+use oxia_shard::error::ShardError;
+use oxia_shard::{Leadership, NewTermConfig, Shard, ShardDirector};
+use tokio::sync::oneshot;
 
-use crate::controller::shard_director::{ShardController, ShardDirector};
-use crate::controller::term::{Leadership, TermConfig};
-use crate::error::DirectorError;
-use crate::rpc::rpc_provider::ReplicationRpc;
+use super::ToData;
+use crate::error::DataServerError;
+use crate::server::StandaloneShards;
+use crate::service::key_encoder;
 
-/// The namespace of the shards of a standalone server.
-const NAMESPACE: &str = "default";
+#[cfg(test)]
+#[path = "../test/slot/standalone.rs"]
+mod tests;
+
+/// Places the `shards` on the `data_slots`, evenly, has each slot lead its part of them, and then
+/// gives the slots the assignments, which their public port waits for. `mail` goes on once
+/// the slot has the message, or has stopped.
+///
+/// # Errors
+///
+/// - [`DataServerError::Lead`]: a slot failed to lead one of its shards, the first that says so.
+/// - [`DataServerError::Stopped`]: a slot has stopped.
+/// - [`CtlError::Closing`]: the server closes.
+pub(super) async fn lead_standalone(
+    ctl: &impl ServerCtl,
+    data_slots: usize,
+    shards: StandaloneShards,
+    mail: impl AsyncFn(SlotId, ToData),
+) -> Result<(), DataServerError> {
+    let count = shards.count.max(1);
+    let mut placed = vec![Vec::new(); data_slots];
+    for shard in 0..i64::from(count) {
+        let Found::Slot { slot, .. } = ctl.place_shard(shard, None) else {
+            return Err(CtlError::Closing.into());
+        };
+        placed[slot.index()].push(shard);
+    }
+    let mut answers = Vec::with_capacity(data_slots);
+    for (data_slot, led) in (0..).map(SlotId::new).zip(placed) {
+        let (reply, answer) = oneshot::channel();
+        let lead = ToData::Lead {
+            shards: led,
+            standalone: shards,
+            reply,
+        };
+        mail(data_slot, lead).await;
+        answers.push(answer);
+    }
+    for answer in answers {
+        answer.await.unwrap_or(Err(DataServerError::Stopped))?;
+    }
+    ctl.assign(generate_assignments(count, shards.key_sorting))?;
+    Ok(())
+}
 
 /// The features that a standalone server enables on its shards, as Go's: those
 /// that are safe on one node, without those of a cluster, such as the
@@ -48,19 +91,21 @@ const FEATURES: [Feature; 10] = [
     Feature::FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION,
 ];
 
-/// Leads `shards` on the slot of `director`, in their order, each in a new
-/// term with `config`, as Go's `initializeShards`, until one fails.
-pub(super) async fn lead_shards<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &Rc<ShardDirector<F, R>>,
+/// Leads `shards`, of those of a `standalone` server, on the slot of `director`, in their order,
+/// each in a new term, as Go's `initializeShards`, until one fails.
+pub(super) async fn lead_shards(
+    director: &impl ShardDirector,
     shards: Vec<i64>,
-    config: &TermConfig,
-) -> Result<(), LeadError> {
+    standalone: StandaloneShards,
+) -> Result<(), DataServerError> {
+    let config = NewTermConfig {
+        notifications_enabled: standalone.notifications_enabled,
+        key_sorting: key_encoder(standalone.key_sorting.into()),
+        features: Vec::new(),
+    };
     for shard in shards {
-        let led = async {
-            let controller = director.get_or_create(shard).ok_or(DirectorError::Closed)?;
-            lead_shard(&controller, config).await
-        };
-        led.await.map_err(|error| LeadError {
+        let led = lead_shard(director, shard, &config).await;
+        led.map_err(|error| DataServerError::Lead {
             shard,
             source: error.into(),
         })?;
@@ -70,21 +115,23 @@ pub(super) async fn lead_shards<F: Fs + 'static, R: ReplicationRpc + 'static>(
 
 /// The term is the one after the shard's, with a replication factor of one and
 /// the features of [`FEATURES`].
-async fn lead_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    shard: &ShardController<F, R>,
-    config: &TermConfig,
-) -> Result<(), DirectorError> {
-    let leader = shard
-        .get_or_create_leader(NAMESPACE, config.key_sorting)
+async fn lead_shard(
+    director: &impl ShardDirector,
+    shard: i64,
+    config: &NewTermConfig,
+) -> Result<(), ShardError> {
+    let shard = director.get_or_create(shard)?;
+    let namespace = DEFAULT_NAMESPACE;
+    let term = shard.open(namespace, config.key_sorting).await?;
+    let term = term.wrapping_add(1);
+    shard
+        .new_term(namespace, term, Some(config.clone()))
         .await?;
-    let term = leader.term().wrapping_add(1);
-    leader.new_term(term, Some(config)).await?;
     let leadership = Leadership {
         term,
         replication_factor: 1,
         followers: Vec::new(),
         features_supported: FEATURES.iter().map(|&feature| feature.into()).collect(),
     };
-    leader.become_leader(&leadership, pending()).await?;
-    Ok(())
+    shard.become_leader(namespace, leadership).await
 }

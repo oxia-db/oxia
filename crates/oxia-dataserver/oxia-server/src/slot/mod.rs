@@ -23,6 +23,7 @@ mod config;
 mod ctl;
 mod data;
 mod messages;
+mod standalone;
 
 pub(crate) use self::assignment::ShardAssignmentsDispatcher;
 pub(crate) use self::config::{NewRpc, SlotConfig};
