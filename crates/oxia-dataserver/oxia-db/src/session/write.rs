@@ -15,19 +15,19 @@
 //! What the writes do to the sessions: the shadow keys of the ephemeral records, and the
 //! end of a session when its key is deleted.
 
-use oxia_db::feature::Features;
 use oxia_key::url::path_unescape;
 use oxia_proto::io::oxia::proto::v1::{PutRequestView, Status};
 use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use oxia_db::kvstore::WriteBatch;
-use oxia_db::session_keys::delete_shadow_key;
-use oxia_db::{self as db, Notifications, decode_record};
-
-use oxia_db::index_keys::delete_entries;
-use oxia_db::session_keys::{as_session_key, session_key, shadow_key, shadow_keys_range};
+use super::keys::{as_session_key, session_key, shadow_key, shadow_keys_range};
+use crate::DbError;
+use crate::db::decode_entry;
+use crate::feature::Features;
+use crate::kvstore::WriteBatch;
+use crate::notifications::Notifications;
+use crate::sec_indexes::delete_entries;
 
 /// Writes to `batch` what the put of `key` does to the sessions: an ephemeral
 /// put fails with SESSION_DOES_NOT_EXIST unless its session exists, and
@@ -36,14 +36,14 @@ use oxia_db::session_keys::{as_session_key, session_key, shadow_key, shadow_keys
 /// with FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION, the put is of the same
 /// session, whose shadow key the record already has. `buf` is the room of the
 /// keys.
-pub(in crate::controller::lead) async fn on_put<F: Fs>(
+pub(crate) async fn on_put<F: Fs>(
     batch: &mut WriteBatch<'_, F>,
     key: &[u8],
     put: &PutRequestView<'_>,
     existing: Option<&StorageEntryView<'_>>,
     features: Features,
     buf: &mut Vec<u8>,
-) -> Result<Status, db::DbError> {
+) -> Result<Status, DbError> {
     let Some(session_id) = put.session_id else {
         delete_shadow_key(batch, key, existing, buf)?;
         return Ok(Status::OK);
@@ -72,7 +72,7 @@ pub(in crate::controller::lead) async fn on_put<F: Fs>(
 /// notification of each. With FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP, the
 /// entries of their secondary indexes go with them. Fails on a shadow key that
 /// doesn't unescape. `buf` and `record` are the room of the keys.
-pub(in crate::controller::lead) async fn on_delete<F: Fs>(
+pub(crate) async fn on_delete<F: Fs>(
     batch: &mut WriteBatch<'_, F>,
     notifications: &mut Notifications,
     key: &[u8],
@@ -80,7 +80,7 @@ pub(in crate::controller::lead) async fn on_delete<F: Fs>(
     features: Features,
     buf: &mut Vec<u8>,
     record: &mut Vec<u8>,
-) -> Result<(), db::DbError> {
+) -> Result<(), DbError> {
     delete_shadow_key(batch, key, Some(entry), buf)?;
     let Some(session_key) = as_session_key(key) else {
         return Ok(());
@@ -92,7 +92,7 @@ pub(in crate::controller::lead) async fn on_delete<F: Fs>(
         batch.delete(shadow_key)?;
         record.clear();
         path_unescape(&shadow_key[start.len()..], record).ok_or_else(|| {
-            db::DbError::InvalidShadowKey {
+            DbError::InvalidShadowKey {
                 key: shadow_key.to_vec(),
             }
         })?;
@@ -104,34 +104,42 @@ pub(in crate::controller::lead) async fn on_delete<F: Fs>(
     Ok(())
 }
 
-/// Deletes the ephemeral record at `key`, of a session that ends, and
-/// notifies its deletion, unless a split child doesn't keep it. With FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP, the
-/// entries of its secondary indexes, which its entry lists, go with it.
+/// Deletes the ephemeral record at `key`, of a session that ends, and notifies its deletion. With
+/// FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP, the entries of its secondary indexes, which its entry
+/// lists, go with it.
 async fn delete_ephemeral_record<F: Fs>(
     batch: &mut WriteBatch<'_, F>,
     notifications: &mut Notifications,
     key: &[u8],
     features: Features,
     buf: &mut Vec<u8>,
-) -> Result<(), db::DbError> {
-    let index_cleanup = features.contains(Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP);
-    let value = if index_cleanup || notifications.needs_deleted_record() {
-        batch.get(key).await?
-    } else {
-        None
-    };
-    let entry = value
-        .as_deref()
-        .map(|value| decode_record(key, value))
-        .transpose()?;
-    if index_cleanup && let Some(entry) = &entry {
+) -> Result<(), DbError> {
+    if features.contains(Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP)
+        && let Some(value) = batch.get(key).await?
+    {
+        let entry = decode_entry(key, &value)?;
         delete_entries(batch, key, &entry.secondary_indexes, buf)?;
     }
     batch.delete(key)?;
-    notifications.deleted_record(key, entry.as_ref());
+    notifications.deleted(key);
+    Ok(())
+}
+
+/// Deletes the shadow key of the record at `key`, whose entry is `entry`, if
+/// it is ephemeral.
+fn delete_shadow_key<F: Fs>(
+    batch: &mut WriteBatch<'_, F>,
+    key: &[u8],
+    entry: Option<&StorageEntryView<'_>>,
+    buf: &mut Vec<u8>,
+) -> Result<(), DbError> {
+    if let Some(session_id) = entry.and_then(|entry| entry.session_id) {
+        shadow_key(session_id, key, buf);
+        batch.delete(buf)?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
-#[path = "../../../test/controller/lead/session_manager/write.rs"]
+#[path = "../test/session/write.rs"]
 mod tests;

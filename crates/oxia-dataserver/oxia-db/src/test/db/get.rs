@@ -166,6 +166,7 @@ fn test_db_get_reuses_response() {
             session_id: Some(5),
             ..put("a", "v")
         };
+        put_raw(&db, &session_of(5), b"").await;
         write(&mut db, &puts(vec![identity, put("c", "w")]), 0)
             .await
             .unwrap();

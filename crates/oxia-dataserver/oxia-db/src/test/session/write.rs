@@ -12,151 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_db as db;
-use oxia_db::feature::Features;
-use oxia_proto::replication::Feature;
-
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
-use oxia_key::hash::xxh332;
-use oxia_proto::io::oxia::proto::v1::{
-    DeleteRequest, HashRange, PutRequest, Status, WriteRequest, WriteResponse,
-};
-use oxia_proto::proto::{SessionMetadata, StorageEntry};
-use oxia_proto::replication::LogEntryView;
-
-use crate::controller::lead::WrapperUpdateCallback;
-use crate::controller::lead::session_manager::tests::*;
-use crate::controller::lead::tests::{
-    Write, assert_writes, count_read_failures, keys, new_kv, put_records,
-};
-use crate::controller::statemachine::apply_log_entry_with_split_filter;
-use crate::controller::statemachine::tests::write_entry;
-use oxia_db::tests::{index_key_of, session_of, shadow_of};
+use oxia_proto::io::oxia::proto::v1::{DeleteRequest, PutRequest, Status, WriteRequest};
+use oxia_proto::proto::StorageEntry;
 use oxia_rt::Runtime;
+use roble::sim::SimFs;
 
-use oxia_db::tests::{
-    NAMESPACE, Stores, compute, get, get_value, index, notification_batch, notification_keys, put,
-    put_statuses, puts, simulate, stored_value, text, write_with,
+use super::*;
+use crate::tests::{
+    NAMESPACE, Stores, Write, assert_writes, compute, count_read_failures, index, index_key_of,
+    keys, new_kv, notification_batch, notification_keys, open, put, put_records, put_statuses,
+    puts, session_of, shadow_of, simulate, text, write,
 };
-use oxia_db::{Db, filter_db_for_split};
+use crate::{Database, DbError};
 
-#[test]
-fn test_split_child_session_created_during_catch_up() {
-    simulate(async move |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
-        let session_id = 10;
-        let mid = u32::MAX / 2;
-        let child = if xxh332(&session_of(session_id)) <= mid {
-            HashRange {
-                min: mid + 1,
-                max: u32::MAX,
-                ..HashRange::default()
-            }
-        } else {
-            HashRange {
-                min: 0,
-                max: mid,
-                ..HashRange::default()
-            }
-        };
-        let key = (0..1000)
-            .map(|i| format!("ephemeral-{i}"))
-            .find(|key| (child.min..=child.max).contains(&xxh332(key.as_bytes())))
-            .unwrap();
-        let metadata = SessionMetadata {
-            timeout_ms: 5000,
-            ..SessionMetadata::default()
-        };
-        let session_put = PutRequest {
-            key: session_of(session_id),
-            value: metadata.encode_to_vec(),
-            ..PutRequest::default()
-        };
-        let ephemeral_put = PutRequest {
-            session_id: Some(session_id),
-            ..put(&key, "v")
-        };
-        for (offset, put) in [(session_id, session_put), (session_id + 1, ephemeral_put)] {
-            let entry = write_entry(offset, puts(vec![put])).encode_to_vec();
-            let entry = LogEntryView::decode_view(&entry).unwrap();
-            apply_log_entry_with_split_filter(
-                &db,
-                &entry,
-                &mut WrapperUpdateCallback::default(),
-                &child,
-                &mut WriteResponse::default(),
-            )
-            .await
-            .unwrap();
-        }
+/// The session of the tests.
+const SESSION_ID: i64 = 12345;
 
-        let response = get(&db, &get_value(&key)).await.unwrap();
-        assert_eq!(response.status.as_known(), Some(Status::OK));
-        assert_eq!(response.version.session_id, Some(session_id));
-        db.close().await.unwrap();
-    });
-}
-
-#[test]
-fn test_split_child_record_internal_keys_follow_partition_key() {
-    Runtime::block_on_compio(|runtime| async move {
-        let mid = u32::MAX / 2;
-        let partition_key = "pk-7";
-        let session_id = 1;
-        let records: Vec<String> = (0..20)
-            .map(|i| format!("{partition_key}/rec-{i:06}"))
-            .collect();
-        for child in [(0, mid), (mid + 1, u32::MAX)] {
-            let stores = Stores::new(runtime.clone(), false);
-            let child = HashRange {
-                min: child.0,
-                max: child.1,
-                ..HashRange::default()
-            };
-            let db = stores.open(Encoder::Hierarchical).await;
-            let mut write = puts(vec![PutRequest {
-                key: session_of(session_id),
-                ..PutRequest::default()
-            }]);
-            for key in &records {
-                write.puts.push(PutRequest {
-                    partition_key: Some(partition_key.into()),
-                    session_id: Some(session_id),
-                    secondary_indexes: vec![index("pk", partition_key)],
-                    ..put(key, "v")
-                });
-            }
-            write_with(
-                &db,
-                &write,
-                session_id,
-                0,
-                &mut WrapperUpdateCallback::default(),
-            )
-            .await
-            .unwrap();
-
-            filter_db_for_split(db.raw_kv(), &child).await.unwrap();
-
-            let owner = (child.min..=child.max).contains(&xxh332(partition_key.as_bytes()));
-            for record in &records {
-                let record = record.as_bytes();
-                let index_key = index_key_of(record, "pk", partition_key);
-                for key in [record.to_vec(), index_key, shadow_of(session_id, record)] {
-                    assert_eq!(
-                        stored_value(&db, &key).await.is_some(),
-                        owner,
-                        "{}",
-                        key.escape_ascii()
-                    );
-                }
-            }
-            db.close().await.unwrap();
-        }
-    })
-    .expect("compio starts");
-}
+/// The key of the records of the tests.
+const KEY: &[u8] = b"a/b/c";
 
 /// A put without a session deletes the shadow key of the record that it
 /// replaces, if that is ephemeral. One with a session fails with
@@ -326,10 +201,12 @@ fn test_session_update_operation_callback_on_put_shadow_of_same_session() {
 fn test_session_shadow_skip_same_session_checksum() {
     let checksums = |enabled: bool| {
         compute(false, async move |stores| {
-            let db = stores.open(Encoder::Hierarchical).await;
-            db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+            let mut db = stores.open(Encoder::Hierarchical).await;
+            db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
             if enabled {
-                db.enable_feature(Feature::FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION);
+                db.reader
+                    .inner
+                    .enable_feature(Feature::FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION);
             }
             let ephemeral = |value| PutRequest {
                 session_id: Some(1),
@@ -340,12 +217,9 @@ fn test_session_shadow_skip_same_session_checksum() {
                 puts(vec![ephemeral("1")]),
                 puts(vec![ephemeral("2")]),
             ];
-            let mut callback = WrapperUpdateCallback::default();
             let mut checksums = Vec::new();
-            for (offset, write) in writes.iter().enumerate() {
-                write_with(&db, write, offset as i64, 0, &mut callback)
-                    .await
-                    .unwrap();
+            for (offset, request) in (0..).zip(&writes) {
+                write(&mut db, request, offset).await.unwrap();
                 checksums.push(db.checksum().0);
             }
             db.close().await.unwrap();
@@ -417,11 +291,10 @@ fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session(
         ];
         for (features, left, notified) in cases {
             let stores = Stores::new(runtime.clone(), false);
-            let db = stores.open(Encoder::Natural).await;
+            let mut db = stores.open(Encoder::Natural).await;
             for &feature in &features {
-                db.enable_feature(feature);
+                db.reader.inner.enable_feature(feature);
             }
-            let mut callback = WrapperUpdateCallback::default();
             let ephemeral = |key: &str, id| PutRequest {
                 session_id: Some(id),
                 ..put(key, "v")
@@ -437,7 +310,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session(
                 ephemeral("", SESSION_ID),
                 ephemeral("x", other),
             ]);
-            let response = write_with(&db, &setup, 0, 0, &mut callback).await.unwrap();
+            let response = write(&mut db, &setup, 0).await.unwrap();
             assert_eq!(put_statuses(&response), [Status::OK; 6]);
             let end = WriteRequest {
                 deletes: vec![DeleteRequest {
@@ -446,7 +319,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session(
                 }],
                 ..Default::default()
             };
-            write_with(&db, &end, 1, 0, &mut callback).await.unwrap();
+            write(&mut db, &end, 1).await.unwrap();
 
             let context = format!("{features:?}");
             let mut expected: Vec<String> = left.into_iter().map(String::from).collect();
@@ -524,7 +397,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_fails_on_malforme
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, db::DbError::InvalidShadowKey { key } if *key == shadow),
+            matches!(&err, DbError::InvalidShadowKey { key } if *key == shadow),
             "{err}"
         );
         let expected = format!("invalid shadow key {}", shadow.escape_ascii());
@@ -551,7 +424,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_fails_on_damaged_
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, db::DbError::CorruptedRecord { key, .. } if key == b"/a"),
+            matches!(&err, DbError::CorruptedRecord { key, .. } if key == b"/a"),
             "{err}"
         );
     });
@@ -583,11 +456,10 @@ fn test_session_delete_shadow_keys_read_failure() {
         let mut failures = 0;
         for n in 1.. {
             let factory = stores.cold_factory();
-            let db = Db::open(&factory, NAMESPACE, 1, None).await.unwrap();
+            let mut db = open(&factory, NAMESPACE, 1, None).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let written =
-                write_with(&db, &request, 0, 0, &mut WrapperUpdateCallback::default()).await;
+            let written = write(&mut db, &request, 0).await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             match written {
@@ -604,4 +476,45 @@ fn test_session_delete_shadow_keys_read_failure() {
         }
         assert!(failures > 0);
     });
+}
+
+/// A put of the key of the tests, of the session `session_id`, if any.
+fn ephemeral_put(session_id: Option<i64>) -> PutRequest {
+    PutRequest {
+        session_id,
+        ..put(KEY, "b")
+    }
+}
+
+/// Writes to `batch` what `put` does to the sessions, over the record whose
+/// entry is `existing`, if any.
+async fn session_on_put(
+    batch: &mut WriteBatch<'_, SimFs>,
+    put: &PutRequest,
+    existing: Option<&StorageEntry>,
+    features: Features,
+) -> Result<Status, DbError> {
+    let bytes = put.encode_to_vec();
+    let view = PutRequestView::decode_view(&bytes).unwrap();
+    let existing = existing.map(|entry| entry.encode_to_vec());
+    let existing = existing
+        .as_deref()
+        .map(|bytes| StorageEntryView::decode_view(bytes).unwrap());
+    let buf = &mut Vec::new();
+    on_put(batch, &put.key, &view, existing.as_ref(), features, buf).await
+}
+
+/// Writes to `batch` what the deletion of the record at `key`, whose entry is
+/// `entry`, does to the sessions.
+async fn session_on_delete(
+    batch: &mut WriteBatch<'_, SimFs>,
+    key: &[u8],
+    entry: &StorageEntry,
+    features: Features,
+) -> Result<(), DbError> {
+    let bytes = entry.encode_to_vec();
+    let view = StorageEntryView::decode_view(&bytes).unwrap();
+    let notifications = &mut Notifications::default();
+    let (buf, record) = (&mut Vec::new(), &mut Vec::new());
+    on_delete(batch, notifications, key, &view, features, buf, record).await
 }

@@ -522,9 +522,10 @@ fn test_db_delete_range_notification_records_checksum() {
 }
 
 /// With `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`, a range deletion that
-/// covers both regular keys and internal keys gets INVALID_ARGUMENT, before its
-/// notification: it would delete the term, the features and the other internal
-/// keys with the regular ones.
+/// covers both regular keys and internal keys gets INVALID_ARGUMENT, before it
+/// deletes the internal keys of a record and before its notification: it would
+/// delete the term, the features and the other internal keys with the regular
+/// ones.
 #[test]
 fn test_db_delete_range_regular_and_internal_keys() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
@@ -533,7 +534,11 @@ fn test_db_delete_range_regular_and_internal_keys() {
             db.reader
                 .inner
                 .enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
-            write(&mut db, &puts(vec![put("a", "v"), put("b", "v")]), 0)
+            let indexed = PutRequest {
+                secondary_indexes: vec![index("idx", "s")],
+                ..put("a", "v")
+            };
+            write(&mut db, &puts(vec![indexed, put("b", "v")]), 0)
                 .await
                 .unwrap();
 
@@ -544,6 +549,8 @@ fn test_db_delete_range_regular_and_internal_keys() {
             let response = write(&mut db, &request, 1).await.unwrap();
             let statuses = delete_range_statuses(&response);
             assert_eq!(statuses, [Status::INVALID_ARGUMENT], "{encoder:?}");
+            let entry = index_key_of(b"a", "idx", "s");
+            assert!(key_exists(&db, &entry).await, "{encoder:?}");
             for key in ["a", "b"] {
                 assert_eq!(status_of(&db, key).await, Status::OK, "{encoder:?}: {key}");
             }

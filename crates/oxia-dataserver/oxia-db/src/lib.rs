@@ -20,9 +20,11 @@
 //! [`DatabaseReader`]: a [`Db`], which a [`Factory`] opens, and its [`DbReader`]s. A write is a
 //! batch of its own, which the checksum of the database chains to the ones before.
 //!
-//! A write also keeps the notifications of its records (`notifications`), which the owner trims
-//! once past their retention. It generates the keys of the sequences, and gives them to those who
-//! wait for them (`sequences`).
+//! A write also keeps what follows from its records: the entries of their secondary indexes
+//! (`sec_indexes`), the keys by which the end of a session deletes its ephemeral records
+//! (`session`), and their notifications (`notifications`), which the owner trims once past their
+//! retention. It generates the keys of the sequences, and gives them to those who wait for them
+//! (`sequences`).
 //!
 //! Not ported yet: Go's logs of an open that finds no notification, and of a pass of the trimmer that
 //! doesn't fail.
@@ -45,6 +47,7 @@ mod kvstore;
 )]
 pub mod kvstore;
 mod notifications;
+mod sec_indexes;
 mod sequences;
 mod session;
 
@@ -67,7 +70,7 @@ pub use self::factory::{Checkpoint, CheckpointState, Factory, FactoryConfig};
 pub use self::kvstore::{Snapshot, SnapshotChunk, SnapshotLoader};
 pub use self::notifications::{NotificationBatches, NotificationsReader};
 pub use self::sequences::waiters::SequenceUpdates;
-pub use self::session::session_key;
+pub use self::session::{StoredSession, StoredSessions, session_key};
 
 use self::feature::Features;
 
@@ -122,7 +125,8 @@ pub trait Database {
     /// - [`DbError::UnsupportedFeatures`]: the entry enables a feature that this binary doesn't
     ///   support. Applying the ones after it without the feature would silently diverge from the
     ///   members that have it.
-    /// - [`DbError::CorruptedRecord`]: a record that the write reads is damaged.
+    /// - [`DbError::CorruptedRecord`], [`DbError::InvalidShadowKey`]: a record that the write reads
+    ///   is damaged.
     /// - Those of the store.
     async fn apply(
         &mut self,
@@ -248,6 +252,13 @@ pub trait DatabaseReader: Clone {
 
     /// The offset of the last notifications that the retention deleted, or [`INVALID_OFFSET`].
     fn trimmed_notifications_offset(&self) -> i64;
+
+    /// The sessions that a new leader restores, and the ephemeral records whose session is gone.
+    ///
+    /// # Errors
+    ///
+    /// Those of the store, and a record that is damaged.
+    async fn sessions(&self) -> Result<StoredSessions, DbError>;
 
     /// A snapshot of the files, for a member that starts from them, or for a backup. It holds every
     /// change made before it, and the database takes others meanwhile. It must run to its end, as a

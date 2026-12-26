@@ -14,6 +14,61 @@
 
 use super::*;
 
+/// Each put is validated before it applies: once the feature that validates
+/// the names of the secondary indexes is enabled, the puts with an index name
+/// that has a "/" fail, a sequential one too, before its key is generated, and
+/// an ephemeral one before its session is found missing. The other puts of the
+/// write apply.
+#[test]
+fn test_db_secondary_index_name_validation() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let legacy = PutRequest {
+            secondary_indexes: vec![index("tenant/users", "email")],
+            ..put("legacy", "legacy")
+        };
+        let response = write(&mut db, &puts(vec![legacy]), 0).await.unwrap();
+        assert_eq!(status(response.puts[0].status), Status::OK);
+
+        let validation = Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION;
+        enable_features(&mut db, &[validation], 1).await.unwrap();
+
+        let ephemeral_put = PutRequest {
+            session_id: Some(5),
+            secondary_indexes: vec![index("tenant/users", "email")],
+            ..put("ephemeral", "invalid")
+        };
+        let sequence_put = PutRequest {
+            partition_key: Some(b"sequence".to_vec()),
+            sequence_key_delta: vec![1],
+            secondary_indexes: vec![index("valid", "key"), index("invalid/name", "key")],
+            ..put("sequence", "invalid")
+        };
+        let valid_put = PutRequest {
+            secondary_indexes: vec![index("tenant", "users/email")],
+            ..put("valid", "valid")
+        };
+        let request = puts(vec![ephemeral_put, sequence_put, valid_put]);
+        let response = write(&mut db, &request, 2).await.unwrap();
+        let invalid = Status::INVALID_ARGUMENT;
+        assert_eq!(
+            put_results(&response),
+            [(invalid, None), (invalid, None), (Status::OK, Some((1, 0)))]
+        );
+        // The sequential put has no key
+        assert_eq!(response.puts[1].key, None);
+
+        for key in ["ephemeral", "sequence"] {
+            assert_eq!(status_of(&db, key).await, Status::KEY_NOT_FOUND, "{key}");
+        }
+        for key in ["legacy", "valid"] {
+            assert_eq!(status_of(&db, key).await, Status::OK, "{key}");
+        }
+        assert_eq!(commit_offset(&db).await, 2);
+        db.close().await.unwrap();
+    });
+}
+
 /// A write request that can't be applied is rejected: it has no effect, and
 /// only its offset is recorded, so that its log entry counts as applied. The
 /// database stays the same as on a replica that dropped the request without
@@ -114,13 +169,27 @@ fn test_db_rejected_write() {
 }
 
 /// A failure that the request doesn't cause leaves the request to be retried,
-/// with nothing recorded: a value that fails to decode without being a
+/// with nothing recorded: a failure of the store, a shadow key that names no
+/// record as its session ends, or a value that fails to decode without being a
 /// notification batch, i.e. a damaged one.
 #[test]
 fn test_db_failed_write_is_not_rejected() {
     Runtime::block_on_compio(|runtime| async move {
+        let session = session_of(5);
+        let malformed_shadow_key = [&session[..], b"/%zz"].concat();
         // The key of the record that fails
         let cases = [
+            (
+                "end-of-session-with-malformed-shadow-key",
+                WriteRequest {
+                    deletes: vec![DeleteRequest {
+                        key: session.clone(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                malformed_shadow_key.clone(),
+            ),
             (
                 "put-over-damaged-value",
                 puts(vec![put("x", "x")]),
@@ -151,11 +220,15 @@ fn test_db_failed_write_is_not_rejected() {
             // A value that is not a storage entry, at a regular key, which Go
             // writes too
             put_raw(&db, b"x", &[0x08, 0x01]).await;
+            for key in [&session, &malformed_shadow_key] {
+                put_raw(&db, key, b"").await;
+            }
 
             let err = write(&mut db, &request, 1).await.unwrap_err();
             assert!(
-                matches!(&err, WriteFailure::Failed(DbError::CorruptedRecord { key, .. })
-                    if *key == failed_key),
+                matches!(&err, WriteFailure::Failed(
+                    DbError::CorruptedRecord { key, .. } | DbError::InvalidShadowKey { key }
+                ) if *key == failed_key),
                 "{name}: {err}"
             );
             assert_eq!(commit_offset(&db).await, 0, "{name}");

@@ -12,19 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The helpers of the tests of the leader's modules.
+//! The stores of the tests of the internal keys: the sessions and the secondary indexes.
 
 use oxia_checksum::Checksum;
 use oxia_key::compare::Encoder;
 use roble::sim::SimFs;
 
-use oxia_db::kvstore::{Kv, WriteBatch};
-use oxia_db::tests::{NAMESPACE, Stores, dump, text};
-use oxia_db::{Db, DbError};
+use super::{NAMESPACE, Stores, dump, text};
+use crate::kvstore::{Kv, WriteBatch};
+use crate::{Db, DbError};
 
-/// A write that a callback adds to a batch.
+/// A write of an internal key.
 #[derive(Debug)]
-pub(super) enum Write {
+pub(crate) enum Write {
     /// The put of an empty value at the key, as of a shadow key or of the
     /// entry of an index.
     Put(Vec<u8>),
@@ -33,7 +33,7 @@ pub(super) enum Write {
 }
 
 /// Opens the store of `shard`, with `encoder`.
-pub(super) async fn new_kv(stores: &Stores, shard: i64, encoder: Encoder) -> Kv<SimFs> {
+pub(crate) async fn new_kv(stores: &Stores, shard: i64, encoder: Encoder) -> Kv<SimFs> {
     let factory = &stores.factory;
     factory
         .new_kv(NAMESPACE, shard, Some(encoder))
@@ -42,7 +42,7 @@ pub(super) async fn new_kv(stores: &Stores, shard: i64, encoder: Encoder) -> Kv<
 }
 
 /// Puts `records`, keys and values, in `kv`.
-pub(super) async fn put_records(kv: &Kv<SimFs>, records: &[(&[u8], &[u8])]) {
+pub(crate) async fn put_records(kv: &Kv<SimFs>, records: &[(&[u8], &[u8])]) {
     let mut batch = kv.write_batch();
     for (key, value) in records {
         batch.put(key, value).unwrap();
@@ -52,7 +52,7 @@ pub(super) async fn put_records(kv: &Kv<SimFs>, records: &[(&[u8], &[u8])]) {
 
 /// Asserts that `batch` holds `writes`, in their order: it holds the bytes of
 /// a batch of `kv` with these writes.
-pub(super) fn assert_writes(
+pub(crate) fn assert_writes(
     kv: &Kv<SimFs>,
     batch: &WriteBatch<'_, SimFs>,
     writes: &[Write],
@@ -74,7 +74,7 @@ pub(super) fn assert_writes(
 /// caches, with the n-th operation of the filesystem failing, from the first,
 /// until a run doesn't reach it. A run either succeeds or fails with the
 /// simulated failure. Returns how many failed.
-pub(super) async fn count_read_failures(
+pub(crate) async fn count_read_failures(
     stores: &Stores,
     mut run: impl AsyncFnMut(&Kv<SimFs>) -> Result<(), DbError>,
 ) -> usize {
@@ -105,7 +105,7 @@ pub(super) async fn count_read_failures(
 
 /// The keys of the records of `db`, as text, sorted: the regular ones, and
 /// those of the sessions and of the entries of the indexes.
-pub(super) async fn keys(db: &Db<SimFs>) -> Vec<String> {
+pub async fn keys(db: &Db<SimFs>) -> Vec<String> {
     let kept = |key: &[u8]| {
         !key.starts_with(b"__oxia/")
             || key.starts_with(b"__oxia/session/")

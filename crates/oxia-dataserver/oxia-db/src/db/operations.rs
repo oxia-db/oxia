@@ -32,6 +32,7 @@ use crate::DbError;
 use crate::feature::Features;
 use crate::kvstore::WriteBatch;
 use crate::notifications::NOTIFICATIONS_PREFIX;
+use crate::sec_indexes::has_valid_names;
 use crate::sequences::{self, SequentialKey};
 
 /// The operations of a write request, which it applies to the batch of the request.
@@ -112,6 +113,12 @@ impl<F: Fs> Operations<'_, '_, F> {
         mut put: PutRequestView<'_>,
         response: &mut PutResponse,
     ) -> Result<Option<Rejection>, DbError> {
+        let validates = Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION;
+        if self.features.contains(validates) && !has_valid_names(&put) {
+            fail_put(response, Status::INVALID_ARGUMENT);
+            return Ok(None);
+        }
+
         // A sequential put generates its key, which no record has: it never
         // reads one
         let sequential = !put.sequence_key_delta.is_empty();
@@ -150,6 +157,15 @@ impl<F: Fs> Operations<'_, '_, F> {
             .transpose()?;
         if !sequential && !has_expected_version(existing.as_ref(), put.expected_version_id) {
             fail_put(response, Status::UNEXPECTED_VERSION_ID);
+            return Ok(None);
+        }
+
+        let internal_keys = &mut self.scratch.internal_keys;
+        let status = internal_keys
+            .put(self.batch, key, &put, existing.as_ref(), self.features)
+            .await?;
+        if status != Status::OK {
+            fail_put(response, status);
             return Ok(None);
         }
 
@@ -227,9 +243,18 @@ impl<F: Fs> Operations<'_, '_, F> {
             .transpose()?;
         let status = if !has_expected_version(existing.as_ref(), delete.expected_version_id) {
             Status::UNEXPECTED_VERSION_ID
-        } else if existing.is_some() {
-            self.batch.delete(delete.key)?;
-            self.scratch.notifications.deleted(delete.key);
+        } else if let Some(existing) = &existing {
+            let Scratch {
+                internal_keys,
+                notifications,
+                ..
+            } = &mut *self.scratch;
+            let (batch, features) = (&mut *self.batch, self.features);
+            internal_keys
+                .delete(batch, notifications, delete.key, existing, features)
+                .await?;
+            batch.delete(delete.key)?;
+            notifications.deleted(delete.key);
             tracing::debug!(
                 target: LOG_TARGET,
                 key = %delete.key.escape_ascii(), "Applied delete operation"
@@ -281,6 +306,7 @@ impl<F: Fs> Operations<'_, '_, F> {
         }
 
         let Scratch {
+            internal_keys,
             notifications,
             range_keys,
             range_key_ends,
@@ -306,8 +332,10 @@ impl<F: Fs> Operations<'_, '_, F> {
                     range_keys.extend_from_slice(key);
                     range_key_ends.push(range_keys.len());
                 }
-                // A damaged record fails the write, as when it is deleted alone
-                decode_entry(key, it.value())?;
+                let entry = decode_entry(key, it.value())?;
+                internal_keys
+                    .delete(self.batch, notifications, key, &entry, self.features)
+                    .await?;
             }
             it.next().await?;
         }

@@ -559,3 +559,11 @@ impl Lcg {
         (self.0 >> 33) % bound
     }
 }
+
+/// Runs `test` once on compio, on stores that keep a log of their
+/// writes if `use_wal`, and returns what it computes: for a test that compares
+/// the results of several runs.
+pub fn compute<T: 'static>(use_wal: bool, test: impl AsyncFnOnce(Stores) -> T + 'static) -> T {
+    Runtime::block_on_compio(|runtime| async move { test(Stores::new(runtime, use_wal)).await })
+        .expect("compio starts")
+}

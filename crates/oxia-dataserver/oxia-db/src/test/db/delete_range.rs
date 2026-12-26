@@ -89,6 +89,58 @@ fn test_db_delete_range_inverted_range() {
     }
 }
 
+/// A range deletion that fails on the internal keys of one of its records fails
+/// the write, which deletes nothing: here, the end of a session, one of whose
+/// shadow keys names no record. Go's callback fails on a key.
+#[test]
+fn test_db_process_write_fails_when_delete_range_callback_fails() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let session = session_of(5);
+        let shadow_key = [&session[..], b"/%zz"].concat();
+        for key in [&session, &shadow_key] {
+            put_raw(&db, key, b"").await;
+        }
+
+        let request = WriteRequest {
+            delete_ranges: vec![delete_range("__oxia/session/", "__oxia/session/~")],
+            ..Default::default()
+        };
+        let err = write(&mut db, &request, 1).await.unwrap_err();
+        let failed = matches!(&err, WriteFailure::Failed(DbError::InvalidShadowKey { key })
+            if *key == shadow_key);
+        assert!(failed, "{err}");
+        for key in [&session, &shadow_key] {
+            assert!(key_exists(&db, key).await, "{}", key.escape_ascii());
+        }
+        db.close().await.unwrap();
+    });
+}
+
+/// An ephemeral put whose session doesn't exist gets a status, writes nothing
+/// and takes no version id. The rest of the write applies. Not in the Go tests.
+#[test]
+fn test_db_process_write_put_fails_without_its_session() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let ephemeral = PutRequest {
+            session_id: Some(5),
+            ..put("a", "0")
+        };
+        let request = puts(vec![ephemeral, put("b", "1")]);
+        let response = write(&mut db, &request, 0).await.unwrap();
+        assert_eq!(
+            put_results(&response),
+            [
+                (Status::SESSION_DOES_NOT_EXIST, None),
+                (Status::OK, Some((0, 0))),
+            ]
+        );
+        assert_eq!(status_of(&db, "a").await, Status::KEY_NOT_FOUND);
+        db.close().await.unwrap();
+    });
+}
+
 /// A range deletion without an end covers the keys after its start, up to the
 /// internal keys, which it doesn't delete. Without
 /// `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`, it reaches the internal keys
