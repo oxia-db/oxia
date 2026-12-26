@@ -12,11 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The databases of the shards of a data slot, on disk. The [`Factory`] of the slot has them: it
-//! opens each, and converts it to another key sorting if it is asked to.
+//! The databases of the shards of a data slot, on disk. The [`Factory`] of the slot has them:
+//!
+//! - it opens each, and converts it to another key sorting if it is asked to;
+//! - it [loads a snapshot](Factory::load_snapshot) in the place of one;
+//! - it [reads](Factory::read_checkpoint) what the files of a [`Checkpoint`] hold, and tells whether
+//!   the database on disk is still the one of the checkpoint.
 
+mod checkpoint;
 mod config;
 mod factory;
 
+pub use self::checkpoint::{Checkpoint, CheckpointState};
 pub use self::config::FactoryConfig;
 pub use self::factory::Factory;

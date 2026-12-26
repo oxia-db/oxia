@@ -41,8 +41,7 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 use roble::{Fs, Wal};
 
-use super::inner::{COMMIT_OFFSET_KEY, LAST_VERSION_ID_KEY};
-use super::records::read_number;
+use super::inner::LAST_VERSION_ID_KEY;
 use super::term::read_term;
 use super::*;
 use crate::kvstore::tests::cold;

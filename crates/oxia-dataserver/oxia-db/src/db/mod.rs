@@ -30,13 +30,15 @@ mod process;
 mod read;
 mod reader;
 mod records;
-mod term;
+pub(crate) mod term;
 
 pub use self::cursors::Gets;
 pub use self::db::Db;
+pub(super) use self::inner::COMMIT_OFFSET_KEY;
 pub use self::inner::INVALID_OFFSET;
 pub(super) use self::reader::InProgress;
 pub use self::reader::{DbReader, EndOnClose, WeakDbReader};
+pub(super) use self::records::read_number;
 pub use self::term::{INVALID_TERM, NewTermConfig, Term, TermConfig};
 
 #[cfg(any(test, feature = "test-util"))]

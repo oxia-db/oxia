@@ -26,6 +26,10 @@
 //! from two sublevels, where Pebble's score of L0, twice its depth over
 //! `L0CompactionThreshold` (4), reaches one.
 //!
+//! A [`Snapshot`] is a checkpoint of a store that a leader sends to a follower
+//! chunk by chunk, and a [`SnapshotLoader`] installs it in place of the
+//! follower's store, as Go's do.
+//!
 //! A store whose key encoding isn't the one asked for is converted to it when
 //! it opens (`formats`).
 //!
@@ -35,13 +39,21 @@ mod formats;
 mod iterators;
 mod kv;
 mod open;
+mod snapshot;
+mod snapshot_loader;
+mod snapshot_reader;
 mod write_batch;
 
 pub(crate) use roble::Comparison;
 
+pub(crate) use self::formats::sync_replacement;
 pub(crate) use self::iterators::{KeyIter, PrefixIter};
 pub(crate) use self::kv::{GetBuf, IteratorConfig, Kv};
-pub(crate) use self::open::StoreEnv;
+pub(crate) use self::open::{StoreEnv, database_replaced, generation_key, remove_all};
+pub use self::snapshot::{Snapshot, SnapshotChunk};
+pub use self::snapshot_loader::SnapshotLoader;
+pub(crate) use self::snapshot_loader::{has_install_mark, remove_install_mark};
+pub(crate) use self::snapshot_reader::{SnapshotReader, open_snapshot_reader};
 pub(crate) use self::write_batch::WriteBatch;
 
 #[cfg(any(test, feature = "test-util"))]

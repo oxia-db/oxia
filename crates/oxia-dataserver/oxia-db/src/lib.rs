@@ -48,7 +48,8 @@ pub use self::db::{
     WeakDbReader,
 };
 pub use self::error::DbError;
-pub use self::factory::{Factory, FactoryConfig};
+pub use self::factory::{Checkpoint, CheckpointState, Factory, FactoryConfig};
+pub use self::kvstore::{Snapshot, SnapshotChunk, SnapshotLoader};
 
 // The tests of `db`, whose helpers the tests of other modules use
 #[cfg(any(test, feature = "test-util"))]
@@ -66,8 +67,9 @@ oxia_rt::test_global_allocator!();
 /// version ids that the one before left. Two members that applied the same entries hold the same
 /// records.
 ///
-/// Each of them must run to its end, and so must a [flush](DatabaseReader::flush): the store may
-/// flush in any of them, and a flush that is dropped halfway can leave files that never open again.
+/// Each of them must run to its end, and so must a [snapshot](DatabaseReader::snapshot) and a
+/// [flush](DatabaseReader::flush): the store may flush in any of them, and a flush that is dropped
+/// halfway can leave files that never open again.
 ///
 /// Everyone else reads it, with a clone of its [`reader`](Self::reader).
 #[allow(
@@ -167,6 +169,17 @@ pub trait DatabaseReader: Clone {
         &self,
         request: &'request ReadRequestView<'request>,
     ) -> Gets<'request, Self::Fs>;
+
+    /// A snapshot of the files, for a member that starts from them, or for a backup. It holds every
+    /// change made before it, and the database takes others meanwhile. It must run to its end, as a
+    /// change of the [`Database`].
+    ///
+    /// # Errors
+    ///
+    /// - [`DbError::SnapshotExists`]: the directory of the snapshot holds files already.
+    /// - [`DbError::Store`]: the store failed, which can leave a part of the snapshot behind, until
+    ///   the server starts again.
+    async fn snapshot(&self) -> Result<Snapshot<Self::Fs>, DbError>;
 
     /// Makes durable what was applied: the log trims an entry only after that. It must run to its
     /// end, as a change of the [`Database`].

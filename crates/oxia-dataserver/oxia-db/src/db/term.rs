@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::Db;
-use super::records::{decode_entry, put_internal, put_number, read_number};
+use super::records::{PointReader, decode_entry, put_internal, put_number, read_number};
 use crate::DbError;
 use crate::kvstore::{GetBuf, Kv};
 
@@ -31,10 +31,10 @@ use crate::kvstore::{GetBuf, Kv};
 pub const INVALID_TERM: i64 = -1;
 
 /// The key of the term, in ASCII.
-const TERM_KEY: &[u8] = b"__oxia/term";
+pub(crate) const TERM_KEY: &[u8] = b"__oxia/term";
 
 /// The key of the configuration of the term, Go's `TermOptions`, in JSON.
-const TERM_OPTIONS_KEY: &[u8] = b"__oxia/term-options";
+pub(crate) const TERM_OPTIONS_KEY: &[u8] = b"__oxia/term-options";
 
 /// A term of the shard, with its configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
