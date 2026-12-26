@@ -277,25 +277,26 @@ fn test_leader_controller_freeze_covers_accepted_writes() {
     });
 }
 
-/// A leader takes the writes again once its quorum does: until then it refuses them at once, and it
-/// refuses none that it took.
+/// A leader refuses the writes at once before its quorum does, for a split, and until its quorum takes
+/// them again: it refuses none that it took.
 #[test]
-fn test_leader_controller_refuses_no_write_that_it_took_as_it_thaws() {
+fn test_leader_controller_refuses_no_write_that_it_took_as_it_freezes_or_thaws() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        freeze(&lc, 1, true).await.unwrap();
-        let mut thawed = pin!(freeze(&lc, 1, false));
-        let mut taken = Vec::new();
-        while poll_now(thawed.as_mut()).is_pending() {
-            if let Ok(written) = lc.write(puts(vec![put("a", "a")])).await {
-                taken.push(written);
+        for frozen in [true, false] {
+            let mut changed = pin!(freeze(&lc, 1, frozen));
+            let mut taken = Vec::new();
+            while poll_now(changed.as_mut()).is_pending() {
+                if let Ok(written) = lc.write(puts(vec![put("a", "a")])).await {
+                    taken.push(written);
+                }
+                yield_now().await;
             }
-            yield_now().await;
+            for written in taken {
+                written.await.unwrap();
+            }
+            assert_eq!(write(&lc, "b").await.is_err(), frozen);
         }
-        for written in taken {
-            written.await.unwrap();
-        }
-        write(&lc, "b").await.unwrap();
         lc.close().await.unwrap();
     });
 }

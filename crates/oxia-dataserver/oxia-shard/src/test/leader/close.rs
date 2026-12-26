@@ -17,6 +17,7 @@
 use oxia_proto::io::oxia::proto::v1::Status;
 use roble::Disk;
 use std::path::Path;
+use std::pin::pin;
 use std::rc::Rc;
 
 use super::fixtures::{NAMESPACE, SHARD, for_each_failing_op, simulate};
@@ -28,10 +29,11 @@ use crate::leader::quorum::Proposal;
 use crate::shard::{ShardRole, ShardState};
 use crate::{Leadership, NewFollower, Observer, Role, Shard, ShardWriter};
 use oxia_async::CancellationToken;
-use oxia_db::tests::{put, puts};
+use oxia_db::tests::{poll_now, put, puts};
 use oxia_db::{CheckpointState, DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
+use oxia_rt::yield_now;
 use roble::Fs;
 use std::time::Duration;
 
@@ -129,6 +131,37 @@ fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
         }
         state.stop().await.close().await.unwrap();
     });
+}
+
+/// A member that starts to lead as its shard closes hears that it is closed, whenever that is, though
+/// its quorum ends first, and drops the entry that it waits for.
+#[test]
+fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
+    for turns in 0..10 {
+        simulate(async move |env| {
+            env.append_writes(0..1).await;
+            let (state, fenced) =
+                ShardState::new_term(env.open_files().await.into(), 2, None).await;
+            fenced.unwrap();
+            let state = state.unwrap();
+            let shard_ctx = state.replica().env().ctx.clone();
+            let ctx = shard_ctx.child_token();
+            // No other member holds its entries
+            let leadership = become_leader_request(2, 2, &[]);
+            let mut leading = pin!(state.become_leader(&leadership, &ctx));
+            for _ in 0..turns {
+                assert!(poll_now(leading.as_mut()).is_pending());
+                yield_now().await;
+            }
+            assert!(poll_now(leading.as_mut()).is_pending());
+            shard_ctx.cancel();
+            yield_now().await;
+            let (state, led) = leading.await;
+            let err = led.unwrap_err();
+            assert!(matches!(err, ShardError::Closed), "{turns}: {err}");
+            state.unwrap().stop().await.close().await.unwrap();
+        });
+    }
 }
 
 /// The clients of a leader that ends hear at once that it doesn't lead any more, while it still
