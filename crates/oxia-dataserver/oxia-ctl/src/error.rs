@@ -16,11 +16,14 @@
 
 use std::path::PathBuf;
 
-use oxia_error::{Code, Status};
+use oxia_error::{Code, ProtocolError, Status};
 
 /// Why a change of the whole server fails.
 #[derive(Debug, thiserror::Error)]
 pub enum CtlError {
+    /// The server closes, and changes nothing any more, as Go's `ErrResourceUnavailable`.
+    #[error("{}", ProtocolError::ResourceUnavailable)]
+    Closing,
     /// The `MANIFEST` couldn't be read.
     #[error("failed to read {}: {source}", path.display())]
     ReadManifest {
@@ -62,6 +65,7 @@ pub enum CtlError {
 impl From<CtlError> for Status {
     fn from(error: CtlError) -> Self {
         match error {
+            CtlError::Closing => ProtocolError::ResourceUnavailable.into(),
             CtlError::EmptyInstanceId => Status::invalid_argument(error.to_string()),
             // As grpc-go answers an error that is no status
             _ => Status::new(Code::Unknown, error.to_string()),
