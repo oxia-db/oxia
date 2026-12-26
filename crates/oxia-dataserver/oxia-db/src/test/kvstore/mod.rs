@@ -18,7 +18,10 @@
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
 mod fixtures;
+mod iterators;
 mod kv;
+mod range_scan;
+mod read_errors;
 mod write_batch;
 
 pub(crate) use self::fixtures::{NAMESPACE, cold, found, get, put_all, simulate};

@@ -2388,6 +2388,7 @@ dependencies = [
  "buffa",
  "compio",
  "compio-dst",
+ "oxia-checksum",
  "oxia-key",
  "oxia-metrics",
  "oxia-proto",

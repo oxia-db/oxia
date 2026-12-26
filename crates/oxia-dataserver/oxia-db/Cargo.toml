@@ -24,6 +24,7 @@ publish.workspace = true
 
 [dependencies]
 buffa.workspace = true
+oxia-checksum.workspace = true
 oxia-key.workspace = true
 oxia-metrics.workspace = true
 oxia-proto.workspace = true

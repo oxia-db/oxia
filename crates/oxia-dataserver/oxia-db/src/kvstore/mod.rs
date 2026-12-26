@@ -29,12 +29,14 @@
 //! A store records Oxia's own metrics, `oxia_server_kv_*`.
 
 mod formats;
+mod iterators;
 mod kv;
 mod open;
 mod write_batch;
 
 pub(crate) use roble::Comparison;
 
+pub(crate) use self::iterators::{KeyIter, PrefixIter};
 pub(crate) use self::kv::{GetBuf, IteratorConfig, Kv};
 pub(crate) use self::open::StoreEnv;
 pub(crate) use self::write_batch::WriteBatch;

@@ -24,10 +24,18 @@ mod db;
 mod error;
 mod factory;
 #[cfg(not(any(test, feature = "test-util")))]
-#[allow(dead_code, reason = "what uses it comes in the next patches")]
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "what uses it comes in the next patches"
+)]
 mod kvstore;
 #[cfg(any(test, feature = "test-util"))]
-#[allow(dead_code, reason = "what uses it comes in the next patches")]
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "what uses it comes in the next patches"
+)]
 pub mod kvstore;
 
 use oxia_proto::io::oxia::proto::v1::{ReadRequestView, WriteResponse};

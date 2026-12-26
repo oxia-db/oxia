@@ -19,6 +19,8 @@ use std::path::PathBuf;
 use buffa::DecodeError;
 use oxia_key::error::KeyError;
 
+use crate::kvstore::Comparison;
+
 /// Why the database fails a call.
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -56,6 +58,9 @@ pub enum DbError {
     /// The store failed.
     #[error("{0}")]
     Store(#[from] roble::Error),
+    /// A seek in the store with a comparison that it doesn't take.
+    #[error("unsupported comparison type: {0:?}")]
+    UnsupportedSeek(Comparison),
     /// The record at `key` doesn't decode: it is damaged.
     #[error("the record {} doesn't decode: {source}", key.escape_ascii())]
     CorruptedRecord {

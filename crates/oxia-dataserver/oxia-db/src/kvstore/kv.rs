@@ -14,10 +14,13 @@
 
 //! The store itself, as Go's `KV`.
 
+use std::ops::Bound;
+
 use oxia_key::compare::Encoder;
 use oxia_metrics::{Counter, Histogram, LatencyHistogram};
-use roble::{Db, Fs};
+use roble::{Db, Fs, Scan};
 
+use super::iterators::{KeyIter, PrefixIter};
 use super::write_batch::WriteBatch;
 use crate::DbError;
 use crate::kvstore::Comparison;
@@ -28,17 +31,22 @@ pub(crate) struct IteratorConfig {
     /// Whether the internal keys are returned, the keys that Oxia keeps for
     /// itself.
     pub(crate) include_internal_keys: bool,
+    /// Whether a range scan returns the key of its upper bound. An empty upper
+    /// bound is then the empty key, rather than no bound.
+    pub(crate) include_upper_bound: bool,
 }
 
 impl IteratorConfig {
     /// The regular keys only.
     pub(crate) const NO_INTERNAL_KEYS: IteratorConfig = IteratorConfig {
         include_internal_keys: false,
+        include_upper_bound: false,
     };
 
     /// The internal keys too.
     pub(crate) const SHOW_INTERNAL_KEYS: IteratorConfig = IteratorConfig {
         include_internal_keys: true,
+        include_upper_bound: false,
     };
 }
 
@@ -104,6 +112,8 @@ impl<F: Fs> Kv<F> {
             batch: self.db.indexed_batch(),
             encoder: self.encoder,
             key: Vec::new(),
+            end: Vec::new(),
+            prefix: Vec::new(),
         }
     }
 
@@ -226,6 +236,166 @@ impl<F: Fs> Kv<F> {
         Ok(found)
     }
 
+    /// The keys from `lower` up to `upper`, with their values, positioned on
+    /// the first. An empty bound is no bound, except for an upper bound that
+    /// `config` includes, which can be the empty key.
+    pub(crate) async fn range_scan(
+        &self,
+        lower: &[u8],
+        upper: &[u8],
+        config: IteratorConfig,
+    ) -> Result<KeyIter<F>, DbError> {
+        let mut lower_buf = Vec::new();
+        let lower = if lower.is_empty() {
+            None
+        } else {
+            Some(self.encoder.encode(lower, &mut lower_buf))
+        };
+        let mut upper_buf = Vec::new();
+        let successor;
+        let upper = if config.include_upper_bound {
+            // The smallest key after the bound's. Appending to the key rather
+            // than to its encoding wouldn't do: with the hierarchical encoding,
+            // a key ending in "//" would move to the next level
+            successor = encoded_successor(self.encoder.encode(upper, &mut upper_buf));
+            Some(successor.as_slice())
+        } else if upper.is_empty() {
+            None
+        } else {
+            Some(self.encoder.encode(upper, &mut upper_buf))
+        };
+        let scan = self.bounded_scan(lower, upper, config)?;
+        let mut it = KeyIter::new(scan, self.encoder, config);
+        it.first().await?;
+        Ok(it)
+    }
+
+    /// The keys from `lower` up to `upper`, with their values, positioned on
+    /// the last. An empty bound is no bound.
+    pub(crate) async fn key_range_scan_reverse(
+        &self,
+        lower: &[u8],
+        upper: &[u8],
+        config: IteratorConfig,
+    ) -> Result<KeyIter<F>, DbError> {
+        let mut lower_buf = Vec::new();
+        let lower = if lower.is_empty() {
+            None
+        } else {
+            Some(self.encoder.encode(lower, &mut lower_buf))
+        };
+        let mut upper_buf = Vec::new();
+        let upper = if upper.is_empty() {
+            None
+        } else {
+            Some(self.encoder.encode(upper, &mut upper_buf))
+        };
+        let scan = self.bounded_scan(lower, upper, config)?;
+        let mut it = KeyIter::new(scan, self.encoder, config);
+        it.last().await?;
+        Ok(it)
+    }
+
+    /// The keys that start with `prefix` and sort before `end`, or all of
+    /// them if `end` is empty, internal keys included, as the store holds them
+    /// now: the iterator is positioned with `seek_ge` or `seek_lt`, and its
+    /// lookups read the other keys at the same point in time.
+    pub(crate) fn key_prefix_iterator(
+        &self,
+        prefix: &[u8],
+        end: &[u8],
+    ) -> Result<PrefixIter<F>, DbError> {
+        let ranges = self.encoder.prefix_ranges(prefix);
+        let mut buf = Vec::new();
+        let (lower, mut upper) = ranges.bounds();
+        if !end.is_empty() {
+            // An end before the keys with the prefix leaves none
+            let end = self.encoder.encode(end, &mut buf);
+            if end < lower {
+                upper = Some(lower);
+            } else if upper.is_none_or(|upper| end < upper) {
+                upper = Some(end);
+            }
+        }
+        let snapshot = self.db.snapshot()?;
+        let scan = snapshot.range((Bound::Included(lower), bound(upper)))?;
+        Ok(PrefixIter {
+            snapshot,
+            scan,
+            encoder: self.encoder,
+            ranges,
+            key: Vec::new(),
+            buf,
+            found: roble::GetBuf::new(),
+        })
+    }
+
+    /// The regular keys from the one that [`get`](Self::get) finds with
+    /// `comparison`, which can't be `Equal`, moving away from `key`: with
+    /// `next` for `Ceiling` and `Higher`, and with `prev` for `Floor` and
+    /// `Lower`.
+    pub(crate) async fn seek(
+        &self,
+        key: &[u8],
+        comparison: Comparison,
+    ) -> Result<KeyIter<F>, DbError> {
+        self.read_count.inc();
+        let mut buf = Vec::new();
+        let k = self.encoder.encode(key, &mut buf);
+        let successor;
+        let (lower, upper) = match comparison {
+            Comparison::Ceiling | Comparison::Higher => (Some(k), None),
+            Comparison::Floor => {
+                successor = encoded_successor(k);
+                (None, Some(successor.as_slice()))
+            }
+            // Below the empty key, which leaves no key
+            Comparison::Lower => (None, Some(k)),
+            Comparison::Equal => return Err(DbError::UnsupportedSeek(comparison)),
+        };
+        let config = IteratorConfig::NO_INTERNAL_KEYS;
+        let scan = self.bounded_scan(lower, upper, config)?;
+        let mut it = KeyIter::new(scan, self.encoder, config);
+        match comparison {
+            Comparison::Ceiling | Comparison::Higher => {
+                // The lower bound is the key itself, which Higher steps over
+                if it.first().await? && comparison == Comparison::Higher && it.scan.key() == k {
+                    it.next().await?;
+                }
+            }
+            _ => {
+                it.last().await?;
+            }
+        }
+        Ok(it)
+    }
+
+    /// Visits the regular keys, with their values, in order from the stored
+    /// key `start` on, until `visit` returns false. It returns the stored key
+    /// to start the next scan from, right after the last key visited, or
+    /// `None` if that was the last key. A stored key keeps its position, which
+    /// the key decoded from it can lose (see [`Encoder::decode`]).
+    pub(crate) async fn scan<E: From<DbError>>(
+        &self,
+        start: &[u8],
+        mut visit: impl FnMut(&[u8], &[u8]) -> Result<bool, E>,
+    ) -> Result<Option<Vec<u8>>, E> {
+        let config = IteratorConfig::NO_INTERNAL_KEYS;
+        let scan = self
+            .bounded_scan(Some(start), None, config)
+            .map_err(DbError::from)?;
+        let mut it = KeyIter::new(scan, self.encoder, config);
+        let mut valid = it.first().await?;
+        while valid {
+            if !visit(it.key(), it.value())? {
+                let next = encoded_successor(it.scan.key());
+                return Ok(it.next().await?.then_some(next));
+            }
+            valid = it.next().await?;
+        }
+        Ok(None)
+    }
+
     /// Writes what the memtable holds to a table.
     pub(crate) async fn flush(&self) -> Result<(), DbError> {
         self.db.flush().await?;
@@ -251,4 +421,37 @@ impl<F: Fs> Kv<F> {
     pub(crate) async fn disk_usage(&self) -> Result<u64, DbError> {
         Ok(self.db.disk_usage().await?)
     }
+
+    /// A scan of the encoded keys from `lower` up to `upper`. Unless `config`
+    /// shows them, it leaves out the internal keys with the hierarchical
+    /// encoding, where they run to the end of the keyspace: the regular keys
+    /// all sort before them.
+    fn bounded_scan(
+        &self,
+        lower: Option<&[u8]>,
+        mut upper: Option<&[u8]>,
+        config: IteratorConfig,
+    ) -> roble::Result<Scan<F>> {
+        if let (start, None) = self.encoder.internal_key_range()
+            && !config.include_internal_keys
+            && upper.is_none_or(|upper| start < upper)
+        {
+            upper = Some(start);
+        }
+        let lower = lower.map_or(Bound::Unbounded, Bound::Included);
+        self.db.range((lower, bound(upper)))
+    }
+}
+
+/// The smallest encoded key after `encoded`.
+pub(super) fn encoded_successor(encoded: &[u8]) -> Vec<u8> {
+    let mut successor = Vec::with_capacity(encoded.len() + 1);
+    successor.extend_from_slice(encoded);
+    successor.push(0);
+    successor
+}
+
+/// An upper bound, which `None` leaves open.
+pub(super) fn bound(upper: Option<&[u8]>) -> Bound<&[u8]> {
+    upper.map_or(Bound::Unbounded, Bound::Excluded)
 }
