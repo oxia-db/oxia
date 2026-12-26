@@ -16,7 +16,9 @@
 
 use crate::log::tests::entry_at;
 use buffa::Message;
-use oxia_proto::io::oxia::proto::v1::{GetRequest, GetResponse, ReadRequest};
+use oxia_proto::io::oxia::proto::v1::{
+    DeleteRequest, GetRequest, GetResponse, PutRequest, ReadRequest, SecondaryIndex,
+};
 use roble::Fs;
 
 use oxia_db::tests::{CapturedLogs, get_value, put, puts};
@@ -27,7 +29,7 @@ use crate::{FencedHead, FollowerHead, Leadership, NewFollower, NewTermConfig, Ob
 use buffa::{EnumValue, MessageView};
 use oxia_db::DbReader;
 use oxia_proto::io::oxia::proto::v1::{
-    ListRequestView, RangeScanRequestView, ReadRequestView, WriteResponse,
+    ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
 };
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
 use oxia_proto::replication::{EntryId, Feature, LogEntry};
@@ -203,6 +205,32 @@ pub(super) fn scanned_keys(records: Vec<GetResponse>) -> Vec<String> {
         .into_iter()
         .map(|record| String::from_utf8(record.key.unwrap()).unwrap())
         .collect()
+}
+
+pub(super) fn indexed_puts() -> WriteRequest {
+    let indexed = ["/a", "/b", "/c", "/d", "/e"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| PutRequest {
+            secondary_indexes: vec![SecondaryIndex {
+                index_name: b"my-idx".to_vec(),
+                secondary_key: i.to_string().into_bytes(),
+                ..SecondaryIndex::default()
+            }],
+            ..put(key, i.to_string())
+        })
+        .collect();
+    puts(indexed)
+}
+
+pub(super) fn delete(key: &str) -> WriteRequest {
+    WriteRequest {
+        deletes: vec![DeleteRequest {
+            key: key.as_bytes().to_vec(),
+            ..DeleteRequest::default()
+        }],
+        ..WriteRequest::default()
+    }
 }
 
 pub(in crate::leader) async fn entries(lc: &Lc) -> Vec<LogEntry> {

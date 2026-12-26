@@ -18,13 +18,15 @@ use std::rc::Rc;
 
 use buffa::EnumValue;
 use oxia_async::CancellationToken;
-use oxia_db::{DatabaseReader, feature};
+use oxia_db::{DatabaseReader, StoredSessions, feature};
+use oxia_proto::io::oxia::proto::v1::{DeleteRequest, WriteRequest};
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::Serving;
 use super::leader::Leader;
+use super::session::Sessions;
 use crate::ShardWriter;
 use crate::error::ShardError;
 use crate::files::Files;
@@ -32,6 +34,10 @@ use crate::leader::quorum::{FollowerHead, Proposal, Quorum};
 use crate::replica::{Applying, Replica};
 use crate::rpc::ReplicationRpc;
 use crate::shard::Changed;
+
+/// The deletions of the ephemeral records whose session is gone that a new leader proposes
+/// in one entry, as Go's `orphanedEphemeralsBatchSize`.
+pub(super) const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
 
 /// The term that a fenced shard leads, and its followers.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -60,7 +66,7 @@ pub struct Leadership {
 /// - [`ShardError::Closed`]: the shard closed meanwhile.
 /// - [`ShardError::MissingFeatures`]: the database enabled features that the ensemble
 ///   doesn't support.
-/// - Those of the log, and of an entry that doesn't apply.
+/// - Those of the database and of the log, and of an entry that doesn't apply.
 pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     files: Files<F, R>,
     leadership: &Leadership,
@@ -72,8 +78,9 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     };
     let Files { log, mut replica } = files;
     let env = Rc::clone(replica.env());
+    let leading = env.ctx.child_token();
     let (quorum, answers, log) = Quorum::start(
-        env.ctx.child_token(),
+        leading.child_token(),
         &replica,
         log,
         head,
@@ -81,17 +88,28 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     );
     let mut applying = Applying::new(&replica).answering(answers);
     let caught_up = catch_up(&mut replica, &quorum, &mut applying, leadership, ctx);
-    if let Err(error) = caught_up.await {
-        let log = quorum.close(log).await;
-        return (Some(Files { log, replica }.into()), Err(error));
-    }
-    let leader = Leader {
-        replica: replica.start(env.ctx.child_token(), applying),
-        quorum: Rc::new(quorum),
-        log,
+    let stored_sessions = match caught_up.await {
+        Ok(stored_sessions) => stored_sessions,
+        Err(error) => {
+            let log = quorum.close(log).await;
+            return (Some(Files { log, replica }.into()), Err(error));
+        }
     };
-    let enabled = leader.enable_features(&leadership.features_supported);
-    if let Err(error) = enabled.await {
+    let StoredSessions {
+        sessions,
+        orphaned_records,
+    } = stored_sessions;
+    let quorum = Rc::new(quorum);
+    let ctx = leading.child_token();
+    let sessions = Sessions::start(ctx, &env, Rc::clone(&quorum), sessions);
+    let leader = Leader {
+        replica: replica.start(leading.child_token(), applying),
+        quorum,
+        log,
+        sessions: Rc::new(sessions),
+        ctx: leading,
+    };
+    if let Err(error) = leader.start(leadership, orphaned_records).await {
         return (Some(leader.close().await.into()), Err(error));
     }
     env.published.lead(Serving::new(&leader));
@@ -105,21 +123,32 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
 }
 
 /// Commits the log of `replica`, once the followers of `leadership` are attached, and applies it
-/// with `applying`. The ensemble must then support the features that the database enabled.
+/// with `applying`. Returns the sessions that the database then holds.
 async fn catch_up<F: Fs + 'static, R: ReplicationRpc + 'static>(
     replica: &mut Replica<F, R>,
     quorum: &Quorum<F, R>,
     applying: &mut Applying<F, R>,
     leadership: &Leadership,
     ctx: &CancellationToken,
-) -> Result<(), ShardError> {
+) -> Result<StoredSessions, ShardError> {
     for follower in &leadership.followers {
         quorum.add_follower(follower, replica, ctx).await?;
     }
     commit_log(replica, quorum, ctx).await?;
     let quorum_commit_offset = replica.log().quorum_commit_offset();
     replica.apply_up_to(applying, quorum_commit_offset).await?;
-    check_features(replica, &leadership.features_supported)
+    let sessions = replica.reader().sessions().await;
+    let sessions = sessions.inspect_err(|error| {
+        tracing::error!(
+            namespace = replica.env().namespace,
+            shard = replica.env().shard,
+            term = replica.term().number,
+            %error,
+            "Failed to initialize session manager"
+        );
+    })?;
+    check_features(replica, &leadership.features_supported)?;
+    Ok(sessions)
 }
 
 /// Commits every entry of the log of `replica`. The votes for those of an earlier term don't: they
@@ -169,6 +198,17 @@ fn check_features<F: Fs + 'static, R>(
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
+    /// Proposes what the leader has to, ahead of the writes of its clients.
+    async fn start(
+        &self,
+        leadership: &Leadership,
+        orphaned_ephemerals: Vec<Vec<u8>>,
+    ) -> Result<(), ShardError> {
+        self.enable_features(&leadership.features_supported).await?;
+        self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
+        Ok(())
+    }
+
     /// Enables the features that the ensemble supports, ahead of every write of the term:
     /// its entries are applied with the same ones throughout.
     async fn enable_features(&self, supported: &[EnumValue<Feature>]) -> Result<(), ShardError> {
@@ -189,5 +229,53 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         };
         let enabled = self.quorum.write(Proposal::Control(request)).await?;
         self.quorum.durable(enabled).await
+    }
+
+    /// Deletes the ephemeral records at `keys`, whose session is gone, in batches, without
+    /// waiting for them to be applied. A failure is only logged: the next leader finds the
+    /// records again.
+    async fn delete_orphaned_ephemerals(&self, keys: Vec<Vec<u8>>) {
+        if keys.is_empty() {
+            return;
+        }
+        let (env, term) = (self.replica.env(), self.replica.term().number);
+        tracing::info!(
+            namespace = env.namespace,
+            shard = env.shard,
+            term,
+            count = keys.len(),
+            "Deleting the ephemeral records of sessions that are gone"
+        );
+        let mut keys = keys.into_iter().peekable();
+        let deleted = async {
+            let mut last = None;
+            while keys.peek().is_some() {
+                let keys = keys.by_ref().take(ORPHANED_EPHEMERALS_BATCH_SIZE);
+                let deletes = keys.map(|key| DeleteRequest {
+                    key,
+                    ..DeleteRequest::default()
+                });
+                let request = WriteRequest {
+                    shard: Some(env.shard),
+                    deletes: deletes.collect(),
+                    ..WriteRequest::default()
+                };
+                last = Some(self.quorum.write(Proposal::Write(request)).await?);
+            }
+            if let Some(last) = last {
+                // The log drops it with any before it
+                self.quorum.durable(last).await?;
+            }
+            Ok::<_, ShardError>(())
+        };
+        if let Err(error) = deleted.await {
+            tracing::warn!(
+                namespace = env.namespace,
+                shard = env.shard,
+                term,
+                %error,
+                "Failed to delete the ephemeral records of sessions that are gone"
+            );
+        }
     }
 }

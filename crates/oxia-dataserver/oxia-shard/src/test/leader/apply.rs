@@ -16,10 +16,12 @@
 
 use crate::{Leadership, Promise, Shard, ShardWriter};
 use buffa::Message;
+use oxia_proto::io::oxia::proto::v1::PutRequest;
 use std::pin::Pin;
 use std::task::{Context, Waker};
 use std::time::Duration;
 
+use crate::leader::session::tests::create_session;
 use oxia_db::tests::{commit_offset, put, puts};
 
 use super::fixtures::{Env, simulate};
@@ -194,6 +196,37 @@ fn test_leader_controller_retries_failed_apply() {
             become_leader(&lc, 3, 1, &checksum).await.unwrap();
             env.assert_same_as(&lc, &follower).await;
             follower.close().await.unwrap();
+        }
+        let _ = lc.close().await;
+        (failed, written.is_ok())
+    });
+}
+
+#[test]
+fn test_leader_controller_retries_failed_apply_from_wal() {
+    retries_each_failure(async |env, n| {
+        let lc = env.leader(1).await;
+        let session = create_session(&lc, 60_000).await.unwrap();
+        let lc = env.reopen_cold(lc).await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+
+        let ops = env.fs.ops();
+        env.fs.fail_at(n);
+        let request = PutRequest {
+            sequence_key_delta: vec![1],
+            partition_key: Some("x".into()),
+            session_id: Some(session),
+            ..put("k100", "s")
+        };
+        let written = lc.write_and_wait(puts(vec![request])).await;
+        env.fs.stop_failing();
+        let failed = env.fs.ops() - ops >= n;
+        if let Ok(response) = &written {
+            assert_eq!(
+                response.puts[0].key.as_deref(),
+                Some(format!("k100-{:020}", 1).as_bytes())
+            );
         }
         let _ = lc.close().await;
         (failed, written.is_ok())

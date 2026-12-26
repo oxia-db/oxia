@@ -73,6 +73,9 @@ fn a_later_term_ends_the_wait_for_a_new_follower() {
 
         write(&lc, "b").await.unwrap();
         assert_eq!(read_all(&lc, vec![get_value("b")]).await.unwrap().len(), 1);
+        let session = lc.create_session(60_000, b"").await.unwrap();
+        lc.keep_alive(session).await.unwrap();
+        lc.close_session(session).await.unwrap();
 
         new_term(&lc, 3).await.unwrap();
         let err = adding.await.unwrap_err();
@@ -315,6 +318,7 @@ fn a_change_goes_on_without_its_caller() {
 fn a_change_that_is_refused_does_not_interrupt_the_clients() {
     simulate(async |env| {
         let lc = env.leader(2).await;
+        let session = lc.create_session(60_000, b"").await.unwrap();
         let is_done = Cell::new(false);
         let changes = async {
             for refused in [
@@ -334,6 +338,7 @@ fn a_change_that_is_refused_does_not_interrupt_the_clients() {
             let mut calls = 0;
             while !is_done.get() {
                 lc.reading().await.unwrap();
+                lc.keep_alive(session).await.unwrap();
                 drop(lc.write(puts(vec![put("a", "v")])).await.unwrap());
                 calls += 1;
                 yield_now().await;

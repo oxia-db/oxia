@@ -47,9 +47,23 @@ pub(crate) struct Sessions {
 }
 
 impl Sessions {
-    /// The sessions of the term that `quorum` leads, in the context `ctx`: those that are `stored`
-    /// in the database of the shard of `env` are live again, from now on. Their actor doesn't run
-    /// yet.
+    /// Starts the sessions of the term that `quorum` leads, in the context `ctx`: those that are
+    /// `stored` in the database of the shard of `env` are live again, from now on.
+    pub(crate) fn start<F: Fs, R, W>(
+        ctx: CancellationToken,
+        env: &ShardEnv<F, R>,
+        quorum: Rc<W>,
+        stored: BTreeMap<i64, StoredSession>,
+    ) -> Self
+    where
+        W: ShardWriter<Request = Proposal, Response = Committed> + 'static,
+    {
+        let (sessions, actor) = Self::new(ctx, env, quorum, stored);
+        sessions.tasks.spawn(actor.run());
+        sessions
+    }
+
+    /// The sessions of [`start`](Self::start), and their actor, which doesn't run yet.
     pub(super) fn new<F: Fs, R, W>(
         ctx: CancellationToken,
         env: &ShardEnv<F, R>,
@@ -132,6 +146,13 @@ impl Sessions {
         answered
             .await
             .unwrap_or(Err(ShardError::NotLeader { role }))
+    }
+
+    /// Ends the sessions with their term, as Go's `stop`: the calls from now on hear that it has
+    /// ended. It waits for the answers of the writes that are in flight, so the quorum and the
+    /// replica of the leader, which give them, end first.
+    pub(crate) async fn close(&self) {
+        self.tasks.close().await;
     }
 }
 

@@ -16,8 +16,9 @@
 
 use oxia_proto::io::oxia::proto::v1::{GetRequest, GetResponse, KeyComparisonType, PutRequest};
 
-use crate::controller::lead::secondary_indexes::tests::{found, get_request, got};
-use crate::controller::lead::session_manager::tests::create_session;
+use crate::Shard;
+use crate::leader::session::tests::create_session;
+use oxia_db::tests::sec_indexes::{found, get_request, got};
 use oxia_db::tests::{index, put, puts};
 
 use super::fixtures::simulate;
@@ -28,7 +29,7 @@ use oxia_key::compare::Encoder;
 fn test_secondary_indices_get() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        lc.write(indexed_puts()).await.unwrap();
+        lc.write_and_wait(indexed_puts()).await.unwrap();
         let get = GetRequest {
             key: b"2".to_vec(),
             include_value: true,
@@ -59,7 +60,7 @@ fn test_secondary_indices_get_bounded_to_requested_index() {
             secondary_indexes: vec![index(name, secondary_key)],
             ..put(key, value)
         });
-        lc.write(puts(write.into())).await.unwrap();
+        lc.write_and_wait(puts(write.into())).await.unwrap();
 
         let md5 = || found("/md5-m", "m");
         let cases = [
@@ -121,7 +122,7 @@ fn test_secondary_indices_get_follows_key_sorting() {
                 secondary_indexes: vec![index("idx", key), index("other", key)],
                 ..put(key, key)
             });
-            lc.write(puts(records.into())).await.unwrap();
+            lc.write_and_wait(puts(records.into())).await.unwrap();
 
             for key in keys {
                 let get = get_request("idx", key, KeyComparisonType::EQUAL);
@@ -168,7 +169,7 @@ fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
                 secondary_indexes: vec![index("my-idx", secondary_key)],
                 ..put(key, key)
             });
-            lc.write(puts(write.into())).await.unwrap();
+            lc.write_and_wait(puts(write.into())).await.unwrap();
 
             let cases = [
                 (KeyComparisonType::EQUAL, "a", Some("/a")),
@@ -211,7 +212,7 @@ fn test_secondary_indices_get_higher_skips_shared_secondary_key() {
                     secondary_indexes: vec![index("idx", secondary_key)],
                     ..put(&key, &key)
                 });
-            lc.write(puts(write.collect())).await.unwrap();
+            lc.write_and_wait(puts(write.collect())).await.unwrap();
 
             let cases = [
                 ("l", found("m-00", "m")),
@@ -243,7 +244,7 @@ fn test_secondary_index_get_higher_returns_longer_key_with_separator() {
                 secondary_indexes: vec![index("idx", secondary_key)],
                 ..put(key, key)
             });
-            lc.write(puts(write.into())).await.unwrap();
+            lc.write_and_wait(puts(write.into())).await.unwrap();
 
             let get = get_request("idx", "a", KeyComparisonType::HIGHER);
             let response = read_one(&lc, get).await;

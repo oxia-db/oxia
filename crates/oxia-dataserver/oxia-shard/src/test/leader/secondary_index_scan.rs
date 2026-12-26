@@ -19,10 +19,9 @@ use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, DeleteRequest, GetResponse, KeyComparisonType, PutRequest, Status,
 };
 
-use crate::controller::lead::secondary_indexes::tests::{
-    found, get_request, got, scanned, scanned_record,
-};
-use crate::controller::lead::session_manager::tests::{close_session, create_session};
+use crate::Shard;
+use crate::leader::session::tests::{close_session, create_session};
+use oxia_db::tests::sec_indexes::{found, get_request, got, scanned, scanned_record};
 use oxia_db::tests::{index, put, puts};
 
 use super::fixtures::{Lc, simulate};
@@ -35,16 +34,16 @@ use oxia_proto::replication::Feature;
 fn test_secondary_indices_list() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        lc.write(indexed_puts()).await.unwrap();
+        lc.write_and_wait(indexed_puts()).await.unwrap();
 
         assert_eq!(index_list(&lc, "my-idx", "1", "3").await, ["/b", "/c"]);
         assert!(index_list(&lc, "wrong-idx", "/a", "/d").await.is_empty());
 
-        lc.write(delete("/b")).await.unwrap();
+        lc.write_and_wait(delete("/b")).await.unwrap();
         let keys = index_list(&lc, "my-idx", "0", "99999").await;
         assert_eq!(keys, ["/a", "/c", "/d", "/e"]);
 
-        lc.write(delete_range("/a", "/d")).await.unwrap();
+        lc.write_and_wait(delete_range("/a", "/d")).await.unwrap();
         assert_eq!(index_list(&lc, "my-idx", "0", "99999").await, ["/d", "/e"]);
         lc.close().await.unwrap();
     });
@@ -54,7 +53,7 @@ fn test_secondary_indices_list() {
 fn test_secondary_indices_range_scan() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        lc.write(indexed_puts()).await.unwrap();
+        lc.write_and_wait(indexed_puts()).await.unwrap();
 
         let results = index_range_scan(&lc, "my-idx", "1", "3").await;
         let records: Vec<_> = results
@@ -78,11 +77,11 @@ fn test_secondary_indices_range_scan() {
                 .is_empty()
         );
 
-        lc.write(delete("/b")).await.unwrap();
+        lc.write_and_wait(delete("/b")).await.unwrap();
         let keys = scanned_keys(index_range_scan(&lc, "my-idx", "0", "99999").await);
         assert_eq!(keys, ["/a", "/c", "/d", "/e"]);
 
-        lc.write(delete_range("/a", "/d")).await.unwrap();
+        lc.write_and_wait(delete_range("/a", "/d")).await.unwrap();
         let keys = scanned_keys(index_range_scan(&lc, "my-idx", "0", "99999").await);
         assert_eq!(keys, ["/d", "/e"]);
         lc.close().await.unwrap();
@@ -105,7 +104,7 @@ fn test_secondary_index_range_scan_without_values() {
                 ..put("/b", "1")
             },
         ]);
-        lc.write(write).await.unwrap();
+        lc.write_and_wait(write).await.unwrap();
 
         let request = RangeScanRequestView {
             start_inclusive: b"0",
@@ -132,7 +131,7 @@ fn test_secondary_index_range_scan_without_values() {
 fn test_secondary_index_range_scan_returns_records_as_of_start() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        lc.write(indexed_puts()).await.unwrap();
+        lc.write_and_wait(indexed_puts()).await.unwrap();
 
         let request = RangeScanRequestView {
             start_inclusive: b"0",
@@ -141,7 +140,7 @@ fn test_secondary_index_range_scan_returns_records_as_of_start() {
             ..RangeScanRequestView::default()
         };
         let mut keys = Vec::new();
-        lc.range_scan(&request, async |record: &GetResponse| {
+        lc.scan_each(&request, async |record: &GetResponse| {
             if keys.is_empty() {
                 // Once the scan started
                 let write = WriteRequest {
@@ -157,7 +156,7 @@ fn test_secondary_index_range_scan_returns_records_as_of_start() {
                         .into(),
                     ..WriteRequest::default()
                 };
-                lc.write(write).await.unwrap();
+                lc.write_and_wait(write).await.unwrap();
             }
             let key = String::from_utf8(record.key.clone().unwrap()).unwrap();
             assert_eq!(record.status, Status::OK, "{key}");
@@ -192,7 +191,7 @@ fn test_secondary_index_range_scan_skips_leaked_entries() {
                 ..put("/persistent", "1")
             },
         ]);
-        lc.write(write).await.unwrap();
+        lc.write_and_wait(write).await.unwrap();
         close_session(&lc, session_id).await.unwrap();
 
         // The index still lists the record of the ended session
@@ -216,7 +215,7 @@ fn test_secondary_indices_multiple_keys_for_same_idx() {
             secondary_indexes: vec![index("idx", key), index("idx", &key.to_uppercase())],
             ..put(format!("/{key}"), "0")
         });
-        lc.write(puts(records.into())).await.unwrap();
+        lc.write_and_wait(puts(records.into())).await.unwrap();
 
         assert_eq!(index_list(&lc, "idx", "b", "d").await, ["/b", "/c"]);
         // Using alternate values on the same index
@@ -225,7 +224,7 @@ fn test_secondary_indices_multiple_keys_for_same_idx() {
         let expected = ["/a", "/b", "/c", "/d", "/e", "/a", "/b", "/c", "/d", "/e"];
         assert_eq!(index_list(&lc, "idx", "A", "z").await, expected);
 
-        lc.write(delete("/b")).await.unwrap();
+        lc.write_and_wait(delete("/b")).await.unwrap();
         let keys = index_list(&lc, "idx", "a", "z").await;
         assert_eq!(keys, ["/a", "/c", "/d", "/e"]);
         lc.close().await.unwrap();
@@ -265,7 +264,7 @@ fn test_secondary_indices_list_follows_key_sorting() {
                 secondary_indexes: vec![index("idx", key), index("other", key)],
                 ..put(key, key)
             });
-            lc.write(puts(records.into())).await.unwrap();
+            lc.write_and_wait(puts(records.into())).await.unwrap();
 
             let list = async |start: &str, end: &str, index: Option<&str>| {
                 let request = ListRequestView {
@@ -353,7 +352,8 @@ fn test_secondary_index_list_and_range_scan_end_inclusive() {
             a.cmp(key_sorting.encode(b.as_bytes(), &mut b_buf))
         };
         simulate(async |env| {
-            let lc = env.leader_with(key_sorting, &[]).await;
+            let features = [Feature::FEATURE_RANGE_END_INCLUSIVE];
+            let lc = env.leader_with(key_sorting, &features).await;
             let session_id = create_session(&lc, 60_000).await.unwrap();
             let indexed = records.iter().map(|(key, secondary_key)| PutRequest {
                 session_id: (key == ephemeral).then_some(session_id),
@@ -361,7 +361,7 @@ fn test_secondary_index_list_and_range_scan_end_inclusive() {
                 ..put(key, key)
             });
             let all = indexed.chain(unindexed.map(|key| put(key, key))).collect();
-            lc.write(puts(all)).await.unwrap();
+            lc.write_and_wait(puts(all)).await.unwrap();
 
             let list = async |index: Option<&str>, start: &str, end: &str, end_inclusive| {
                 let request = ListRequestView {
@@ -495,7 +495,7 @@ fn test_secondary_indices_secondary_key_with_separator() {
                 ..put("/b", "1")
             },
         ]);
-        lc.write(write).await.unwrap();
+        lc.write_and_wait(write).await.unwrap();
 
         let list = ListRequestView {
             end_exclusive: b"\xff",
@@ -556,7 +556,7 @@ fn test_secondary_indices_session_end() {
                     ..put("/persistent", "1")
                 },
             ]);
-            lc.write(write).await.unwrap();
+            lc.write_and_wait(write).await.unwrap();
             close_session(&lc, session_id).await.unwrap();
             assert_eq!(lc.value_of(b"/ephemeral").await, None);
 

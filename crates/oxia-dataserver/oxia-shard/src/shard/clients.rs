@@ -26,6 +26,7 @@ use roble::Fs;
 use super::{Promise, ShardHandle};
 use crate::error::ShardError;
 use crate::leader::quorum::Proposal;
+use crate::leader::session::Sessions;
 use crate::leader::{ReplicaReader, Serving};
 use crate::rpc::ReplicationRpc;
 use crate::{Notifications, ShardReader, ShardWriter};
@@ -53,6 +54,17 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     /// The replica of the shard, which leads. A read goes on with it while the shard changes.
     fn replica(&self) -> Result<Rc<ReplicaReader<F>>, ShardError> {
         self.ask_leader(|leader| Rc::clone(&leader.replica))
+    }
+
+    /// The sessions of the term that the shard leads, as Go's `currentSessionManager`: they
+    /// refuse the calls once the term ends.
+    pub(super) fn sessions(&self) -> Result<Rc<Sessions>, ShardError> {
+        self.ask_leader(|leader| Rc::clone(&leader.sessions))
+    }
+
+    /// The [sessions](Self::sessions), for a call that writes.
+    pub(super) fn writable_sessions(&self) -> Result<Rc<Sessions>, ShardError> {
+        self.ask_writer(|leader| Rc::clone(&leader.sessions))
     }
 }
 

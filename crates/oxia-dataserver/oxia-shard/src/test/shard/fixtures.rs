@@ -28,6 +28,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::leader::quorum::Quorum;
+use crate::leader::session::Sessions;
 use crate::log::LogReader;
 use crate::rpc::ReplicationRpc;
 use crate::shard::{ShardHandle, ShardRole, ShardState};
@@ -165,6 +166,20 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
         let quorum = self.ask(|state| state.leader().map(|leader| Rc::clone(leader.quorum())));
         let quorum = quorum.await.expect("the shard is open");
         quorum.expect("the shard leads")
+    }
+
+    /// The sessions of the term that the shard leads.
+    pub(crate) async fn leading_sessions(&self) -> Rc<Sessions> {
+        let sessions = self.ask(|state| {
+            let published = &state.replica().env().published;
+            published.ask_leader(|leader| Rc::clone(&leader.sessions))
+        });
+        let sessions = sessions.await.expect("the shard is open");
+        sessions.expect("the shard leads")
+    }
+
+    pub(crate) async fn flush_db(&self) {
+        self.db().await.unwrap().flush().await.unwrap();
     }
 
     /// Closes the log under the shard: its writes then fail, and its close.
