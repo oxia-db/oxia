@@ -25,10 +25,16 @@ use crate::error::ShardError;
 /// The answer to a write that a [`ShardWriter`](crate::ShardWriter) took, which comes later: a
 /// future of it.
 ///
-/// It never hangs: once the term that took the write ends, it fails with
-/// [`ShardError::NotApplied`] if the write is in the log, whose next leader decides, and with
-/// [`ShardError::NotLeader`] if nobody has it. It borrows nothing of the shard, and dropping it
-/// doesn't take the write back.
+/// It never hangs, and fails with:
+///
+/// - [`ShardError::WriteRejected`]: the write was rejected, and applied with no effect.
+/// - [`ShardError::NotApplied`]: the term ended before the write was applied, as it or an entry
+///   before it kept failing to apply. It is in the log: the next leader decides.
+/// - [`ShardError::NotLeader`]: the term ended, and nobody has the write.
+/// - [`ShardError::Rewound`]: an append before it failed, and the log dropped it.
+/// - Those of the log.
+///
+/// It borrows nothing of the shard, and dropping it doesn't take the write back.
 #[derive(Debug)]
 #[must_use = "the answer comes with it, and so does an error"]
 pub struct Promise<T> {

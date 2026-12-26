@@ -14,7 +14,7 @@
 
 //! The tests of the notifications and the sequence updates.
 
-use crate::NewTermConfig;
+use crate::{NewTermConfig, Shard};
 use oxia_error::Status as GrpcStatus;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetSequenceUpdatesRequestView, NotificationType, PutRequest,

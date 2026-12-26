@@ -16,6 +16,7 @@
 
 use oxia_proto::io::oxia::proto::v1::{GetRequest, GetResponse, KeyComparisonType, PutRequest};
 
+use crate::Shard;
 use crate::leader::session::tests::create_session;
 use oxia_db::tests::sec_indexes::{found, get_request, got};
 use oxia_db::tests::{index, put, puts};

@@ -21,9 +21,9 @@ use std::task::Poll;
 
 use oxia_db::tests::{put, puts};
 
-use crate::Role;
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, lead, simulate};
 use crate::error::ShardError;
+use crate::{Role, Shard};
 
 #[test]
 fn test_shards_director_delete_shard_leader() {

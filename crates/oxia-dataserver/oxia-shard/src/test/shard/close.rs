@@ -18,6 +18,7 @@ use std::path::Path;
 
 use oxia_db::tests::{CapturedLogs, put, puts};
 
+use crate::Shard;
 use crate::director::tests::{NAMESPACE, follow_with_entry, lead, simulate, simulate_once};
 use crate::error::ShardError;
 

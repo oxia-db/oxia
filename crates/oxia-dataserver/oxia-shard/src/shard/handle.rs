@@ -12,41 +12,35 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The handle on a shard, and how it starts, closes and goes.
+//! The handle on a shard, and its calls.
 
 use std::cell::Cell;
 use std::fmt;
+use std::path::Path;
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise, Tasks, promise};
+use oxia_db::{Checkpoint, DatabaseReader, DbReader};
 use oxia_key::compare::Encoder;
 use roble::Fs;
 use tokio::sync::mpsc;
 
 use super::actor::Actor;
 use super::call::{Answer, Call, Change};
-use super::{Published, ShardState};
+use super::{Published, ShardEnv, ShardRole, ShardState};
 use crate::error::ShardError;
 use crate::metrics::DirectorMetrics;
-use crate::rpc::ReplicationRpc;
-use crate::{DirectorConfig, Role};
+use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
+use crate::{
+    DirectorConfig, FencedHead, Leadership, NewFollower, NewTermConfig, Role, Shard, ShardStatus,
+    SplitRange,
+};
 
-/// A shard of a data slot on this member, as Go's leader and follower controllers: a handle on
-/// its actor, the task that alone changes it.
-///
-/// The calls of the coordinator and of the leaders of other servers open it, as Go's
-/// `GetOrCreateLeader` and `GetOrCreateFollower` do, and move it from one role to the next, one
-/// at a time, in the order in which they come. A call goes on to its end even if its caller goes
-/// away, but for [`become_leader`](Self::become_leader). A later [term](Self::new_term) goes ahead
-/// of the calls that wait. The one under way ends early for it, if it waits for another server, and
-/// so it does for the [deletion](Self::delete) of the shard, and for the next
-/// [snapshot](Self::install_snapshot) of the same leader.
-///
-/// The calls of the clients don't wait for those: they go to the leader, or hear at once that
-/// there is none. Nor does [`get_status`](Self::get_status).
-///
-/// Once it is [closed](Self::close), or [deleted](Self::delete), or once the server closes, it
-/// refuses every call, with [`ShardError::Closed`]. It closes as its last handle is dropped too.
+/// A reader of the database of a shard, with the environment that names it.
+type OpenDatabase<F, R> = (Rc<ShardEnv<F, R>>, DbReader<F>);
+
+/// The [`Shard`] of a [`Director`](crate::Director): a handle on its actor, the task that alone
+/// changes it. The shard closes as its last handle is dropped too.
 pub struct ShardHandle<F: Fs + 'static, R: ReplicationRpc + 'static> {
     id: i64,
     /// The calls to the actor, which takes them in their order.
@@ -101,36 +95,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
         }
     }
 
-    /// The id of the shard.
-    #[must_use]
-    pub fn id(&self) -> i64 {
-        self.id
-    }
-
-    /// Opens the shard, if no call did yet, and returns its term, or -1 without one.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::Closed`], and those of the database and of the log.
-    pub async fn open(
-        &self,
-        namespace: &str,
-        key_sorting: Option<Encoder>,
-    ) -> Result<i64, ShardError> {
-        self.change(|answer| Change::Open {
-            namespace: namespace.to_owned(),
-            key_sorting,
-            answer,
-        })
-        .await
-    }
-
     /// Has the actor make the change that `change` makes with what gives its answer, which this
     /// returns.
-    pub(super) async fn change<T>(
-        &self,
-        change: impl FnOnce(Answer<T>) -> Change,
-    ) -> Result<T, ShardError> {
+    async fn change<T>(&self, change: impl FnOnce(Answer<T>) -> Change) -> Result<T, ShardError> {
         let (answer, answered) = promise();
         self.answer_to(Call::Change(Box::new(change(answer))), answered)
             .await
@@ -196,35 +163,226 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
         })
     }
 
-    /// Closes the shard, as the server shuts down. Closing it again does nothing.
-    ///
-    /// # Errors
-    ///
-    /// Those of the log and of the database, which are logged too. Both close even if one of
-    /// them fails to, and the shard is closed all the same.
-    pub async fn close(&self) -> Result<(), ShardError> {
-        self.actor.close().await;
-        match self.closed.take() {
-            Some(closed) => closed.await.unwrap_or(Ok(())),
-            None => Ok(()),
-        }
+    /// A reader of the database of the shard, with its environment. The shard waits for it to be
+    /// dropped before it closes the database, or replaces it.
+    async fn database(&self) -> Result<OpenDatabase<F, R>, ShardError> {
+        self.look(|state| {
+            let replica = state.replica();
+            (Rc::clone(replica.env()), replica.reader().clone())
+        })
+        .await
+    }
+}
+
+/// Those that move the shard from one role to the next, or that need its database in any role, are
+/// messages to its actor. The others don't wait for it.
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
+    fn id(&self) -> i64 {
+        self.id
     }
 
-    /// Deletes the shard in `term`, as Go's `DeleteShard`, with its log and its database. It
-    /// doesn't wait for another server: a call that does ends. The caller then has the director
-    /// [forget](crate::ShardDirector::remove) the shard.
-    ///
-    /// # Errors
-    ///
-    /// - [`ShardError::Closed`]: the server shut down, or another call deleted the shard.
-    /// - [`ShardError::InvalidTerm`]: the term is before the shard's.
-    /// - Those of the log and of the database. What is left opens again for the next call.
-    pub async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError> {
+    async fn new_term(
+        &self,
+        namespace: &str,
+        term: i64,
+        config: Option<NewTermConfig>,
+    ) -> Result<FencedHead, ShardError> {
+        self.change(|answer| Change::NewTerm {
+            namespace: namespace.to_owned(),
+            term,
+            config,
+            answer,
+        })
+        .await
+    }
+
+    async fn become_leader(
+        &self,
+        namespace: &str,
+        leadership: Leadership,
+    ) -> Result<(), ShardError> {
+        self.change(|answer| Change::BecomeLeader {
+            namespace: namespace.to_owned(),
+            leadership,
+            answer,
+        })
+        .await
+    }
+
+    async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
+        self.change(|answer| Change::AddFollower {
+            new_follower,
+            answer,
+        })
+        .await
+    }
+
+    async fn remove_observer(
+        &self,
+        term: i64,
+        follower: &str,
+        target_shard: i64,
+    ) -> Result<(), ShardError> {
+        self.change(|answer| Change::RemoveObserver {
+            term,
+            follower: follower.to_owned(),
+            target_shard,
+            answer,
+        })
+        .await
+    }
+
+    async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError> {
+        self.change(|answer| Change::Freeze {
+            term,
+            frozen,
+            answer,
+        })
+        .await
+    }
+
+    /// As Go's follower, it doesn't wait for a change. A coordinator that takes over gives a member
+    /// 3 s to say that it is in its place, and elects a leader otherwise, for which the shard would
+    /// leave the install of a snapshot halfway.
+    async fn get_status(&self) -> Result<ShardStatus, ShardError> {
+        self.check_open()?;
+        let mut status = self.published.status()?;
+        if let Ok(replica) = self
+            .published
+            .ask_leader(|leader| Rc::clone(&leader.replica))
+        {
+            status.stats = Some(replica.stats().await);
+        }
+        Ok(status)
+    }
+
+    async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError> {
         self.change(|answer| Change::Delete {
             namespace: namespace.to_owned(),
             term,
             answer,
         })
         .await
+    }
+
+    async fn truncate(
+        &self,
+        namespace: &str,
+        term: i64,
+        head_offset: i64,
+    ) -> Result<i64, ShardError> {
+        self.change(|answer| Change::Truncate {
+            namespace: namespace.to_owned(),
+            term,
+            head_offset,
+            answer,
+        })
+        .await
+    }
+
+    async fn append_entries(
+        &self,
+        namespace: &str,
+        term: i64,
+        split: Option<SplitRange>,
+        requests: Requests,
+        replies: Replies,
+    ) -> Result<(), ShardError> {
+        let replicated = self.change(|answer| Change::Replicate {
+            namespace: namespace.to_owned(),
+            term,
+            split,
+            stream: Stream { requests, replies },
+            answer,
+        });
+        // The follower serves it, while the shard takes other calls
+        let ended = replicated.await?;
+        ended.await.unwrap_or(Err(ShardError::StreamEnded))
+    }
+
+    async fn install_snapshot(
+        &self,
+        namespace: &str,
+        term: i64,
+        split: Option<SplitRange>,
+        requests: Requests,
+        replies: Replies,
+    ) -> Result<(), ShardError> {
+        self.change(|answer| Change::InstallSnapshot {
+            namespace: namespace.to_owned(),
+            term,
+            split,
+            stream: Stream { requests, replies },
+            answer,
+        })
+        .await
+    }
+
+    async fn create_session(&self, timeout_ms: u32, identity: &[u8]) -> Result<i64, ShardError> {
+        let sessions = self.sessions()?;
+        sessions.create_session(timeout_ms, identity).await
+    }
+
+    async fn keep_alive(&self, session_id: i64) -> Result<(), ShardError> {
+        self.sessions()?.keep_alive(session_id)
+    }
+
+    async fn close_session(&self, session_id: i64) -> Result<(), ShardError> {
+        self.sessions()?.close_session(session_id).await
+    }
+
+    async fn while_leading<T>(
+        &self,
+        stream: impl Future<Output = T>,
+    ) -> Result<Option<T>, ShardError> {
+        let streams = self.ask_leader(|leader| leader.quorum.env().streams())?;
+        Ok(streams.run_until_cancelled(stream).await)
+    }
+
+    async fn open(&self, namespace: &str, key_sorting: Option<Encoder>) -> Result<i64, ShardError> {
+        self.change(|answer| Change::Open {
+            namespace: namespace.to_owned(),
+            key_sorting,
+            answer,
+        })
+        .await
+    }
+
+    async fn commit_offset(&self) -> Result<i64, ShardError> {
+        self.look(|state| state.replica().log().offsets().applied_offset())
+            .await
+    }
+
+    async fn checkpoint(&self) -> Result<Checkpoint<F>, ShardError> {
+        let (env, db) = self.database().await?;
+        let snapshot = db.snapshot().await?;
+        let generation = env.config.databases.generation(&env.namespace, env.shard);
+        Ok(Checkpoint {
+            snapshot,
+            generation,
+        })
+    }
+
+    async fn with_database<T>(
+        &self,
+        generation: u64,
+        f: impl AsyncFnOnce(&Path) -> T,
+    ) -> Result<T, ShardError> {
+        let (env, db) = self.database().await?;
+        let databases = &env.config.databases;
+        if databases.generation(&env.namespace, env.shard) != generation {
+            return Err(ShardError::DatabaseReplaced);
+        }
+        let used = f(&databases.dir(&env.namespace, env.shard)).await;
+        drop(db);
+        Ok(used)
+    }
+
+    async fn close(&self) -> Result<(), ShardError> {
+        self.actor.close().await;
+        match self.closed.take() {
+            Some(closed) => closed.await.unwrap_or(Ok(())),
+            None => Ok(()),
+        }
     }
 }

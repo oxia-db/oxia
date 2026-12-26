@@ -15,7 +15,7 @@
 //! The tests of the writes.
 
 use crate::leader::session::MIN_SESSION_TIMEOUT;
-use crate::{Role, ShardWriter};
+use crate::{Role, Shard, ShardWriter};
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, KeyComparisonType, Status};
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};

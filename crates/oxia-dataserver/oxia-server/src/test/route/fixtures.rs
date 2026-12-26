@@ -28,9 +28,9 @@ use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::Runtime;
-use oxia_shard::ShardDirector;
 use oxia_shard::tests::NAMESPACE;
 use oxia_shard::tests::TempDir;
+use oxia_shard::{Shard, ShardDirector};
 use tokio::sync::oneshot;
 
 use crate::port::build_server;

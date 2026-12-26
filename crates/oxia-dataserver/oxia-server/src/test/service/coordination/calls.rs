@@ -19,7 +19,7 @@ use oxia_proto::replication::{
     AddFollowerRequest, DeleteShardRequest, FreezeShardRequest, GetStatusRequest,
     RemoveObserverRequest,
 };
-use oxia_shard::ShardDirector;
+use oxia_shard::{Shard, ShardDirector};
 
 use super::fixtures::{
     ADD_FOLLOWER, BECOME_LEADER, DELETE_SHARD, FREEZE_SHARD, GET_STATUS, NEW_TERM, REMOVE_OBSERVER,

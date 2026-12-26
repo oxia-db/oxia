@@ -30,7 +30,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::LocalClient;
 use oxia_shard::tests::{simulate, simulate_once};
-use oxia_shard::{Role, ShardDirector};
+use oxia_shard::{Role, Shard, ShardDirector};
 
 use super::fixtures::{
     Calls, SHARD, ToCaller, capture_logs, finish, handlers, lead, message, serve, within, write_on,

@@ -34,6 +34,7 @@ use crate::leader::tests::{
 };
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::shard::{ShardRole, ShardState};
+use crate::{Role, Shard};
 
 type State = ShardState<SimFs, FakeReplicationRpc>;
 

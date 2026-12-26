@@ -25,6 +25,7 @@ use oxia_proto::io::oxia::proto::v1::{
     ReadResponse,
 };
 use oxia_proto::replication::Feature;
+use oxia_shard::Shard;
 use oxia_shard::rpc::LocalClient;
 use oxia_shard::tests::{simulate, simulate_once};
 

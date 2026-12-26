@@ -14,9 +14,9 @@
 
 //! The tests of the recovery of the shard from its log.
 
-use crate::Role;
 use crate::leader::session::tests::create_session;
 use crate::replica::tests::append;
+use crate::{Role, Shard};
 use oxia_db::tests::{put, puts, write_entry};
 
 use super::fixtures::{Env, Lc, NAMESPACE, for_each_failing_op, simulate};

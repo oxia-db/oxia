@@ -29,7 +29,7 @@ use oxia_proto::io::oxia::proto::v1::ListRequestView;
 
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, Sd, lead, simulate, simulate_once};
 use crate::error::ShardError;
-use crate::{Leadership, Role};
+use crate::{Leadership, Role, Shard};
 
 /// A shard has its checkpoint and its commit offset in every role.
 #[test]

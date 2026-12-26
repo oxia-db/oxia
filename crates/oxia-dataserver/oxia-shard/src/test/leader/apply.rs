@@ -14,7 +14,7 @@
 
 //! The tests of the apply of the committed entries, and its retries.
 
-use crate::{Leadership, Promise, ShardWriter};
+use crate::{Leadership, Promise, Shard, ShardWriter};
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 use std::pin::Pin;

@@ -26,7 +26,7 @@ use super::requests::{
 use crate::error::ShardError;
 use crate::leader::quorum::Proposal;
 use crate::shard::{ShardRole, ShardState};
-use crate::{Leadership, NewFollower, Observer, Role, ShardWriter};
+use crate::{Leadership, NewFollower, Observer, Role, Shard, ShardWriter};
 use oxia_async::CancellationToken;
 use oxia_db::tests::{put, puts};
 use oxia_db::{CheckpointState, DbError, INVALID_OFFSET, INVALID_TERM};

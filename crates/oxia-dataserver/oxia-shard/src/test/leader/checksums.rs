@@ -20,6 +20,7 @@ use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use oxia_proto::proto::LogEntryValue;
 
 use super::*;
+use crate::Shard;
 use crate::leader::tests::{
     Env, Lc, become_leader, capture_logs, entries, freeze, new_term, new_term_with_features,
     simulate, write,

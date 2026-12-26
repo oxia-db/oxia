@@ -38,8 +38,8 @@ use crate::rpc::tests::FakeReplicationRpc;
 use crate::rpc::{LocalClient, Replies, Requests};
 use crate::shard::{ShardEnv, ShardState};
 use crate::{
-    Director, DirectorConfig, FencedHead, LogConfig, NewTermConfig, ShardDirector, ShardHandle,
-    ShardStatus, SplitRange,
+    Director, DirectorConfig, FencedHead, LogConfig, NewTermConfig, Shard, ShardDirector,
+    ShardHandle, ShardStatus, SplitRange,
 };
 use fanwal::Buffer;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};

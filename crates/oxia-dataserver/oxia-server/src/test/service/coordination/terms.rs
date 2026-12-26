@@ -19,10 +19,10 @@ use std::time::Duration;
 use oxia_db::tests::poll_now;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
-use oxia_shard::INVALID_OFFSET;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
 use oxia_shard::tests::{append_all, open};
+use oxia_shard::{INVALID_OFFSET, Shard};
 
 use super::fixtures::{
     BECOME_LEADER, NAMESPACE, NEW_TERM, become_leader, new_term, simulate, simulate_with,

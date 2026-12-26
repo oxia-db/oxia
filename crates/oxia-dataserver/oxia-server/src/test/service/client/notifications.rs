@@ -25,7 +25,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_shard::rpc::LocalClient;
 use oxia_shard::tests::{simulate, simulate_once};
-use oxia_shard::{Leadership, NewTermConfig};
+use oxia_shard::{Leadership, NewTermConfig, Shard};
 
 use super::fixtures::{
     Calls, SHARD, ToCaller, capture_logs, fence, finish, handlers, lead, lead_cold, message, serve,

@@ -17,6 +17,7 @@ use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CreateSessionRequest, CreateSessionResponse, SessionHeartbeat,
 };
+use oxia_shard::Shard;
 use oxia_shard::tests::simulate;
 
 use super::fixtures::{Calls, SHARD, capture_logs, fence, lead};

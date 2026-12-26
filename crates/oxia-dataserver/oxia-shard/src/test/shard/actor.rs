@@ -30,7 +30,7 @@ use crate::leader::tests::{
     become_leader_with, freeze, new_term, read_all, simulate, write,
 };
 use crate::rpc::LocalClient;
-use crate::{NewTermConfig, ShardStatus, ShardWriter};
+use crate::{NewTermConfig, Shard, ShardStatus, ShardWriter};
 
 /// A new term after the one of an election ends it, as it waits for its followers, who may never
 /// commit its entries. Go's waits for the election.

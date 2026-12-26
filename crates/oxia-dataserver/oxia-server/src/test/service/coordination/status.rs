@@ -19,7 +19,7 @@ use buffa::Message;
 use oxia_db::tests::poll_now;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{GetStatusRequest, GetStatusResponse, ServingStatus};
-use oxia_shard::ShardDirector;
+use oxia_shard::{Shard, ShardDirector};
 
 use super::fixtures::{GET_STATUS, NAMESPACE, NEW_TERM, new_term, simulate};
 

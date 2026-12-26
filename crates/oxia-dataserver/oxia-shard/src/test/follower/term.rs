@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{FollowerHead, Leadership, NewTermConfig, Role};
+use crate::{FollowerHead, Leadership, NewTermConfig, Role, Shard};
 
 use std::rc::Rc;
 

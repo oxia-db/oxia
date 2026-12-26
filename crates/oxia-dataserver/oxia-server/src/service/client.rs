@@ -40,7 +40,7 @@ use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read
 use oxia_rt::Runtime;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{Replies, Requests};
-use oxia_shard::{Promise, Role, ShardDirector, ShardOf, ShardReader, ShardWriter};
+use oxia_shard::{Promise, Role, Shard, ShardDirector, ShardReader, ShardWriter};
 use tokio::sync::mpsc;
 
 use super::stream::{
@@ -201,7 +201,7 @@ struct Handlers<D: ShardDirector + 'static> {
 
 impl<D: ShardDirector + 'static> Handlers<D> {
     /// The shard `id`, which leads.
-    fn leader(&self, id: i64) -> Result<ShardOf<D>, ShardError> {
+    fn leader(&self, id: i64) -> Result<Rc<D::Shard>, ShardError> {
         self.director.get(id, Some(Role::Leader))
     }
 

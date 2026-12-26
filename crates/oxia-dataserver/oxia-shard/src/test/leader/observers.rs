@@ -14,7 +14,7 @@
 
 //! The tests of the observers.
 
-use crate::{NewFollower, Observer, Role};
+use crate::{NewFollower, Observer, Role, Shard};
 use oxia_rpc::headers::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,

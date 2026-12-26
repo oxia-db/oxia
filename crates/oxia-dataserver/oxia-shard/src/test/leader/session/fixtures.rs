@@ -25,6 +25,7 @@ use oxia_proto::io::oxia::proto::v1::{PutRequest, Status};
 use oxia_proto::proto::SessionMetadata;
 use oxia_proto::replication::Feature;
 
+use crate::Shard;
 use crate::error::ShardError;
 use crate::leader::tests::{Env, Lc, become_leader, new_term};
 

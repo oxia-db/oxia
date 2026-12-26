@@ -15,7 +15,7 @@
 use buffa::Message;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{DeleteShardRequest, FreezeShardRequest, FreezeShardResponse};
-use oxia_shard::ShardDirector;
+use oxia_shard::{Shard, ShardDirector};
 
 use super::fixtures::{DELETE_SHARD, FREEZE_SHARD, NAMESPACE, simulate};
 

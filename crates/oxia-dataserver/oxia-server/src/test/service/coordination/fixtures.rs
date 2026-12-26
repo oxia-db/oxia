@@ -23,7 +23,7 @@ use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
 use oxia_rt::Runtime;
 use oxia_shard::rpc::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_shard::tests::{TempDir, log_buffer, log_config};
-use oxia_shard::{Director, DirectorConfig, Leadership, ShardDirector, ShardHandle};
+use oxia_shard::{Director, DirectorConfig, Leadership, Shard, ShardDirector, ShardHandle};
 use roble::sim::SimFs;
 
 use crate::service::coordination;

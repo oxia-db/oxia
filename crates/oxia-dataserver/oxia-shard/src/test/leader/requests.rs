@@ -25,7 +25,7 @@ use oxia_db::tests::{CapturedLogs, get_value, put, puts};
 
 use super::fixtures::{Lc, NAMESPACE, SHARD};
 use crate::error::ShardError;
-use crate::{FencedHead, FollowerHead, Leadership, NewFollower, NewTermConfig, Observer};
+use crate::{FencedHead, FollowerHead, Leadership, NewFollower, NewTermConfig, Observer, Shard};
 use buffa::{EnumValue, MessageView};
 use oxia_db::DbReader;
 use oxia_proto::io::oxia::proto::v1::{

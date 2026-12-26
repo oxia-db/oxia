@@ -38,7 +38,7 @@ use crate::replica::tests::{
 };
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::shard::{ShardEnv, ShardRole, ShardState};
-use crate::{Director, DirectorConfig, LogConfig, ShardDirector, ShardHandle};
+use crate::{Director, DirectorConfig, LogConfig, Shard, ShardDirector, ShardHandle};
 
 pub(crate) const NAMESPACE: &str = "default";
 

@@ -22,7 +22,7 @@ use roble::Disk;
 
 use std::rc::Rc;
 
-use crate::{NewTermConfig, Role, ShardStatus};
+use crate::{NewTermConfig, Role, Shard, ShardStatus};
 use oxia_checksum::Checksum;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};

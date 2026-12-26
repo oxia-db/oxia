@@ -32,7 +32,7 @@ use crate::leader::session::Sessions;
 use crate::replica::ShardLog;
 use crate::rpc::ReplicationRpc;
 use crate::shard::{ShardHandle, ShardRole, ShardState};
-use crate::{Keys, Role, ShardReader, ShardWriter};
+use crate::{Keys, Role, Shard, ShardReader, ShardWriter};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {

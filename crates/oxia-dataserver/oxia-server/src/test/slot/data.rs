@@ -27,6 +27,7 @@ use oxia_ctl::{Assignments, Binding};
 use oxia_db::tests::poll_now;
 use oxia_error::Code;
 use oxia_proto::replication::KeySortingType;
+use oxia_shard::Shard;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{ReplicateStreamProvider, ReplicationRpcProvider};
 use oxia_shard::tests::{NAMESPACE, TempDir};

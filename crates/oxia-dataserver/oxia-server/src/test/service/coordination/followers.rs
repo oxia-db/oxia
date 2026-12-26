@@ -19,7 +19,7 @@ use oxia_proto::replication::{
     AddFollowerRequest, BecomeLeaderRequest, EntryId, FreezeShardRequest, RemoveObserverRequest,
 };
 use oxia_shard::rpc::tests::FakeReplicationRpc;
-use oxia_shard::{FollowerHead, NewFollower, Observer};
+use oxia_shard::{FollowerHead, NewFollower, Observer, Shard};
 
 use super::fixtures::{
     ADD_FOLLOWER, BECOME_LEADER, FREEZE_SHARD, NAMESPACE, NEW_TERM, REMOVE_OBSERVER, become_leader,

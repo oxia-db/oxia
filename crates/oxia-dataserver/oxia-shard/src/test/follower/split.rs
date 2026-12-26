@@ -29,7 +29,7 @@ use roble::sim::SimFs;
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::leader::tests::become_leader;
-use crate::{Role, SplitRange};
+use crate::{Role, Shard, SplitRange};
 
 #[test]
 fn test_follower_split_hash_range_filtering() {

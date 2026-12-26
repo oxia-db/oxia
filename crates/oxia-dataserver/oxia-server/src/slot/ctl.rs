@@ -21,7 +21,7 @@ use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_async::Publisher;
 use oxia_ctl::manifest::Manifest;
 use oxia_ctl::{Assignments, Ctl, ServerCtl};
-use oxia_shard::ShardDirector;
+use oxia_shard::{ShardDirector, ShardReader};
 
 use super::standalone::lead_standalone;
 use super::{DataSlot, ToCtl, ToData};
@@ -30,10 +30,14 @@ use super::{DataSlot, ToCtl, ToData};
 #[path = "../test/slot/ctl.rs"]
 mod tests;
 
+/// The file system of the shards of `D`, the directors of the data slots, which the `MANIFEST` is
+/// on too.
+type FsOf<D> = <<D as ShardDirector>::Shard as ShardReader>::Fs;
+
 /// The slot that runs the [`Ctl`] of the server, and tells the data slots what they need to hear
 /// of its changes. They expect it to be the slot 0 of its set.
 pub(crate) struct CtlSlot<D: ShardDirector> {
-    ctl: Ctl<D::Fs>,
+    ctl: Ctl<FsOf<D>>,
     data_slots: usize,
 }
 
@@ -42,7 +46,7 @@ impl<D: ShardDirector> CtlSlot<D> {
     /// gives them the `assignments`.
     pub(crate) fn new(
         data_slots: usize,
-        manifest: Option<Manifest<D::Fs>>,
+        manifest: Option<Manifest<FsOf<D>>>,
         assignments: Publisher<Arc<Assignments>>,
     ) -> Self {
         CtlSlot {

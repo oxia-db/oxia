@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{NewTermConfig, Role};
+use crate::{NewTermConfig, Role, Shard};
 use buffa::Message;
 use bytes::Bytes;
 

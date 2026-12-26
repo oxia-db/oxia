@@ -22,6 +22,7 @@
 
 use std::future::poll_fn;
 use std::pin::pin;
+use std::rc::Rc;
 use std::task::Poll;
 
 use buffa::{EnumValue, Message, MessageView};
@@ -46,8 +47,8 @@ use oxia_proto::replication::{
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
 use oxia_shard::error::ShardError;
 use oxia_shard::{
-    FencedHead, FollowerHead, Leadership, NewFollower, NewTermConfig, Observer, Role,
-    ShardDirector, ShardOf, ShardStatus, Stats, feature,
+    FencedHead, FollowerHead, Leadership, NewFollower, NewTermConfig, Observer, Role, Shard,
+    ShardDirector, ShardStatus, Stats, feature,
 };
 
 use super::stream::run_to_end;
@@ -240,7 +241,7 @@ async fn become_leader(director: &impl ShardDirector, message: &[u8]) -> Result<
 /// The shard `id`, for a call that only its leader takes, as Go's `GetLeader`: `NotLeader` if it
 /// isn't here. In another role, the shard refuses the call itself, as it comes to it, once it has
 /// checked its term: a call of an earlier one isn't to be tried again.
-fn get_leader<D: ShardDirector>(director: &D, id: i64) -> Result<ShardOf<D>, ShardError> {
+fn get_leader<D: ShardDirector>(director: &D, id: i64) -> Result<Rc<D::Shard>, ShardError> {
     director.get(id, None).map_err(|error| match error {
         ShardError::NotMember => ShardError::NotLeader {
             role: Role::NotMember,

@@ -24,7 +24,7 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::metrics::DirectorMetrics;
 use crate::rpc::ReplicationRpc;
-use crate::{DirectorConfig, Role, ShardDirector, ShardHandle};
+use crate::{DirectorConfig, Role, Shard, ShardDirector, ShardHandle};
 
 /// The [`ShardDirector`] of a data slot, which owns it.
 ///
@@ -53,8 +53,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Director<F, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector for Director<F, R> {
-    type Fs = F;
-    type Rpc = R;
+    type Shard = ShardHandle<F, R>;
 
     fn get(&self, id: i64, role: Option<Role>) -> Result<Rc<ShardHandle<F, R>>, ShardError> {
         let shard = self.shards.borrow().get(&id).cloned();

@@ -19,6 +19,7 @@ use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, DeleteRequest, GetResponse, KeyComparisonType, PutRequest, Status,
 };
 
+use crate::Shard;
 use crate::leader::session::tests::{close_session, create_session};
 use oxia_db::tests::sec_indexes::{found, get_request, got, scanned, scanned_record};
 use oxia_db::tests::{index, put, puts};

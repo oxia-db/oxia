@@ -33,7 +33,7 @@ use oxia_rpc::headers::{
 use oxia_rt::Runtime;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{Replies, Requests};
-use oxia_shard::{ShardDirector, SplitRange};
+use oxia_shard::{Shard, ShardDirector, SplitRange};
 
 use super::stream::{ReplyStream, stream_apart};
 use crate::error::decode_error;

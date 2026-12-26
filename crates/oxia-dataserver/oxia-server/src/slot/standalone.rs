@@ -22,7 +22,7 @@ use oxia_ctl::error::CtlError;
 use oxia_ctl::{Found, ServerCtl, generate_assignments};
 use oxia_proto::replication::Feature;
 use oxia_shard::error::ShardError;
-use oxia_shard::{Leadership, NewTermConfig, ShardDirector};
+use oxia_shard::{Leadership, NewTermConfig, Shard, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::ToData;

@@ -30,7 +30,7 @@ use oxia_proto::io::oxia::proto::v1::{ReadRequest, WriteRequest};
 use oxia_proto::replication::Feature;
 use oxia_shard::rpc::{LocalClient, ReplicationRpcProvider, Replies, Requests};
 use oxia_shard::tests::{Env, Sd, new_director};
-use oxia_shard::{Director, Leadership};
+use oxia_shard::{Director, Leadership, Shard};
 use roble::sim::SimFs;
 use tokio::sync::oneshot;
 
