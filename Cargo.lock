@@ -2717,6 +2717,7 @@ name = "oxia-logging"
 version = "0.0.0-dev"
 dependencies = [
  "oxia-config",
+ "thiserror",
  "tracing",
  "tracing-subscriber",
 ]

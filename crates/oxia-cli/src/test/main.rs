@@ -72,10 +72,9 @@ fn test_profile_flags() {
 
 #[test]
 fn test_log_level_error_lists_the_levels() {
-    assert_eq!(
-        parse_log_level("verbose").unwrap_err(),
-        "unknown log level (verbose): use one of debug, info, warn or error"
-    );
+    let error = parse(&["-l", "verbose"]).unwrap_err().to_string();
+    let expected = "unknown log level (verbose): use one of debug, info, warn or error";
+    assert!(error.contains(expected), "{error}");
 }
 
 #[compio::test]

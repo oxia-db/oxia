@@ -55,7 +55,7 @@ Documentation: https://oxia-db.github.io/docs/what-is-oxia",
 )]
 struct Cli {
     /// Set logging level [debug|info|warn|error]
-    #[arg(short = 'l', long, global = true, default_value = "info", value_parser = parse_log_level)]
+    #[arg(short = 'l', long, global = true, default_value = "info", value_parser = logging::parse_log_level)]
     log_level: Level,
 
     /// Print logs in JSON format
@@ -85,12 +85,6 @@ enum Command {
     Standalone(standalone::Cmd),
     Completion(completion::Cmd),
     Health(health::Cmd),
-}
-
-fn parse_log_level(level: &str) -> Result<Level, String> {
-    logging::parse_log_level(level).ok_or_else(|| {
-        format!("unknown log level ({level}): use one of debug, info, warn or error")
-    })
 }
 
 /// 0 when the command succeeds, 1 when it fails, and 2 on a usage error, which
