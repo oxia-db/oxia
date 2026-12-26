@@ -70,8 +70,12 @@ pub(super) struct Env<F: Fs = DirFs> {
 
 impl<F: Fs + 'static> Env<F> {
     pub(super) fn new(fs: F, runtime: Runtime, base_dir: &Path) -> Self {
+        Self::with_log(fs, runtime, base_dir, Rc::new(WalDir::new("follower")))
+    }
+
+    /// As [`new`](Self::new), with the logs in `wal_dir`.
+    fn with_log(fs: F, runtime: Runtime, base_dir: &Path, wal_dir: Rc<WalDir>) -> Self {
         let databases_in = |dir| databases(fs.clone(), runtime.clone(), base_dir.join(dir));
-        let wal_dir = Rc::new(WalDir::new("follower"));
         Env {
             databases: databases_in("data"),
             leader_databases: databases_in("leader"),
@@ -379,9 +383,22 @@ pub(super) fn run_on<F: Fs + 'static, T>(
     base_dir: &Path,
     test: impl AsyncFnOnce(Env<F>) -> T,
 ) -> T {
+    run_with_log(fs, base_dir, &Rc::new(WalDir::new("follower")), test)
+}
+
+/// As [`run_on`], with the logs in `wal_dir`, where the next life finds them: a crash of `fs` loses
+/// nothing of them.
+pub(super) fn run_with_log<F: Fs + 'static, T>(
+    fs: F,
+    base_dir: &Path,
+    wal_dir: &Rc<WalDir>,
+    test: impl AsyncFnOnce(Env<F>) -> T,
+) -> T {
     oxia_db::tests::logged(|| {
-        Runtime::block_on_compio(async |runtime| test(Env::new(fs, runtime, base_dir)).await)
-            .unwrap()
+        Runtime::block_on_compio(async |runtime| {
+            test(Env::with_log(fs, runtime, base_dir, Rc::clone(wal_dir))).await
+        })
+        .unwrap()
     })
 }
 

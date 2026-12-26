@@ -530,8 +530,8 @@ fn test_follower_controller_new_fails_when_the_log_cant_open() {
     });
 }
 
-/// A follower whose log can't be removed fails its delete, and a snapshot
-/// that would replace it fails too.
+/// A follower whose log can't be removed fails its delete. It fails the install of a snapshot too,
+/// which is in its place by then: it opens with it once the log can go, and not before.
 #[test]
 fn test_follower_controller_delete_fails_when_the_log_cant_be_removed() {
     use std::os::unix::fs::PermissionsExt;
@@ -544,12 +544,17 @@ fn test_follower_controller_delete_fails_when_the_log_cant_be_removed() {
         std::fs::set_permissions(&shards, read_only).unwrap();
 
         let chunks = env.snapshot_chunks(1).await;
-        let err = env.install_snapshot(&fc, &chunks).await.unwrap_err();
-        assert!(err.to_string().starts_with("failed to delete WAL"), "{err}");
         let err = delete(&fc, 1).await.unwrap_err();
         assert!(err.to_string().starts_with("delete shard failed"), "{err}");
+        let err = env.install_snapshot(&fc, &chunks).await.unwrap_err();
+        assert!(err.to_string().contains("failed to delete WAL"), "{err}");
+        let err = new_term(&fc, 2).await.unwrap_err();
+        assert!(err.to_string().contains("failed to delete WAL"), "{err}");
 
         let writable = std::fs::Permissions::from_mode(0o755);
         std::fs::set_permissions(&shards, writable).unwrap();
+        let fenced = new_term(&fc, 2).await.unwrap();
+        assert_eq!(head(&fenced), (INVALID_TERM, 99));
+        fc.close().await.unwrap();
     });
 }

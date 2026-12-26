@@ -33,6 +33,7 @@ use oxia_rt::Runtime;
 use roble::{Fs, Options};
 
 use super::formats::{self, DbConversion};
+use super::has_install_mark;
 use super::kv::Kv;
 use crate::{DbError, Factory};
 
@@ -74,6 +75,8 @@ impl<F: Fs> Factory<F> {
     /// - [`DbError::Conversion`]: the conversion failed. The store is left as
     ///   it was, or converted with its backup left for the next open to
     ///   remove.
+    /// - [`DbError::UnfinishedInstall`]: the store is a snapshot whose install
+    ///   isn't [finished](Factory::finish_install).
     /// - [`DbError::Open`]: the marker or the store couldn't be opened.
     pub(crate) async fn new_kv(
         &self,
@@ -85,14 +88,18 @@ impl<F: Fs> Factory<F> {
         let dir = self.dir(namespace, shard);
         let conversion = DbConversion::new(&self.env, &self.caches, &dir);
         conversion.restore_backup().await?;
+        let failed = |source| DbError::Open {
+            dir: dir.clone(),
+            source,
+        };
+        // Before a conversion, whose copy doesn't have the mark
+        if has_install_mark(&self.env.fs, &dir).await.map_err(failed)? {
+            return Err(DbError::UnfinishedInstall { dir });
+        }
         let encoder = formats::key_encoder(&self.env.fs, &dir, key_sorting).await?;
         conversion.check_convert_db(encoder).await?;
-        formats::create_marker(&self.env.fs, &dir, encoder)
-            .await
-            .map_err(|source| DbError::Open {
-                dir: dir.clone(),
-                source,
-            })?;
+        let marked = formats::create_marker(&self.env.fs, &dir, encoder).await;
+        marked.map_err(failed)?;
         let mut options = Options::new()
             .caches(self.caches.clone())
             .wal(self.wal)

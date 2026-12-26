@@ -325,8 +325,9 @@ fn test_kv_db_conversion_skips_unknown_marker() {
 fn test_kv_db_conversion_fails_when_marker_is_unreadable() {
     simulate(async |factory, fs| {
         write_marker(&fs, &factory.dir(NAMESPACE, 0), b"natural").await;
-        // After the looks for the store and the backup, and the marker's open
-        fs.fail_at(5);
+        // After the looks for the store, the mark of an install and the backup,
+        // and the marker's open
+        fs.fail_at(6);
         let err = factory
             .new_kv(NAMESPACE, 0, Some(Encoder::Natural))
             .await

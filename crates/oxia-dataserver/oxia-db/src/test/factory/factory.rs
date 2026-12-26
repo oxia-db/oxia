@@ -28,8 +28,8 @@ use roble::sim::SimFs;
 use super::*;
 use crate::kvstore::Comparison::{Ceiling, Equal, Floor, Higher, Lower};
 use crate::kvstore::tests::{
-    DirFs, NAMESPACE, NO_INTERNAL_KEYS, Reader, SHOW_INTERNAL_KEYS, collected, found, get, new_kv,
-    put_all, read_snapshot, simulate, simulate_on,
+    DirFs, NAMESPACE, NO_INTERNAL_KEYS, Reader, SHOW_INTERNAL_KEYS, collected, finish_install,
+    found, get, new_kv, put_all, read_snapshot, simulate, simulate_on,
 };
 use crate::kvstore::{GetBuf, KeyIter};
 use crate::tests::poll_now;
@@ -175,9 +175,9 @@ fn test_factory_rejects_invalid_namespace() {
 #[test]
 fn test_factory_new_kv_fails_when_marker_cannot_be_created() {
     simulate(async |factory, fs| {
-        // After the backup, the marker and the files of the directory were
-        // looked for
-        fs.fail_at(4);
+        // After the backup, the mark of an install, the marker and the files of
+        // the directory were looked for
+        fs.fail_at(5);
         let err = factory
             .new_kv(NAMESPACE, 1, Some(Encoder::Natural))
             .await
@@ -321,6 +321,7 @@ fn test_database_generation_counts_replacements_and_deletions() {
         );
         loader.close().await.unwrap();
 
+        assert!(finish_install(&factory).await);
         let kv = new_kv(&factory, Encoder::Natural).await;
         assert_eq!(
             factory.generation(NAMESPACE, 1),

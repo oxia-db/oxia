@@ -27,7 +27,7 @@ use oxia_error::Code;
 
 use super::fixtures::*;
 use crate::error::ShardError;
-use crate::log::tests::{assert_v1, copy_go_wal, shard_dir};
+use crate::log::tests::{TempDir, assert_v1, copy_go_wal, shard_dir};
 use crate::rpc::{LocalClient, Stream};
 use crate::shard::{ShardRole, ShardState};
 use oxia_db::kvstore::tests::{DirFs, Op};
@@ -612,23 +612,46 @@ fn test_follower_controller_install_snapshot_keeps_the_database_on_disk() {
     });
 }
 
-/// A crash of the machine at any operation of an install leaves the follower
-/// with the database that it had or with the leader's, whole, and with its
-/// term. The leader can install its snapshot again.
+/// A crash of the machine at any operation of an install leaves the follower with the snapshot,
+/// whole, or with all that it had, its log included: it tells the next election every entry that it
+/// acknowledged, also those that its database doesn't have on disk. The leader can install its
+/// snapshot again.
 #[test]
 fn test_follower_controller_install_snapshot_survives_a_crash() {
+    // One past the log of the follower, and one before its end, whose leader has other entries
+    // there
+    for last in [99, 4] {
+        crash_as_it_installs(last);
+    }
+}
+
+/// Crashes a follower at each operation of the install of a snapshot of the entries up to `last`.
+fn crash_as_it_installs(last: i64) {
     let base_dir = Path::new("");
     let chunks = run_on(DirFs::default(), base_dir, async |env| {
-        env.snapshot_chunks(1).await
+        env.snapshot_chunks_up_to(1, last).await
     });
     let mut installed = Vec::new();
     let mut acknowledged = false;
     for n in 1.. {
-        let fs = DirFs::default();
-        run_on(fs.clone(), base_dir, async |env| {
-            env.write_log(1, 0..2).await;
+        let (fs, wal_dir) = (DirFs::default(), Rc::new(TempDir::new("crashed")));
+        run_with_log(fs.clone(), base_dir, &wal_dir, async |env| {
+            // It acknowledged the entries up to 5, applies those up to 3, and has those up to 1 on
+            // disk without its log
+            env.write_log(1, 0..6).await;
             env.write_db(1, 0..2).await;
-            let (state, ctx) = (env.open_files().await.into(), CancellationToken::new());
+            let state = ShardState::from(env.open_files().await);
+            let (leader, requests, replies) = LocalClient::open(AHEAD);
+            let stream = Stream { requests, replies };
+            let (state, streaming) = state.replicate(1, None, stream).await;
+            let state = state.unwrap();
+            leader.send(advertisement(3).encode_to_vec()).await;
+            env.eventually(async || state.replica().log().applied_offset() == 3)
+                .await;
+            leader.finish().await;
+            streaming.unwrap().await.unwrap().unwrap();
+
+            let ctx = CancellationToken::new();
             let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
             let stream = Stream { requests, replies };
             let install = ShardState::install_snapshot(state, INVALID_TERM, None, stream, &ctx);
@@ -641,21 +664,25 @@ fn test_follower_controller_install_snapshot_survives_a_crash() {
             }
         });
 
-        let new = run_on(fs, base_dir, async |env| {
+        let new = run_with_log(fs, base_dir, &wal_dir, async |env| {
             let fc = env.open().await;
             assert_eq!((fc.role().await, fc.term().await), (Role::Fenced, 1), "{n}");
             let status = get_status(&fc).await.unwrap();
-            let new = status.commit_offset == 99;
-            let (offset, a, key) = match new {
-                true => (99, None, Some("value-7")),
-                false => (1, Some("1"), None),
-            };
-            assert_eq!((status.head_offset, status.commit_offset), (offset, offset));
-            assert_eq!(read_value(&fc, "a").await.as_deref(), a, "{n}");
-            assert_eq!(read_value(&fc, "key-7").await.as_deref(), key, "{n}");
+            let new = read_value(&fc, "key-3").await.is_some();
+            let (a, commits) = (read_value(&fc, "a").await, status.commit_offset.to_string());
+            let told = head(&new_term(&fc, 1).await.unwrap());
+            if new {
+                assert_eq!((status.head_offset, status.commit_offset), (last, last));
+                assert_eq!((told, a), ((INVALID_TERM, last), None), "{n}");
+            } else {
+                assert!([1, 3].contains(&status.commit_offset), "{n}: {commits}");
+                assert_eq!((status.head_offset, a), (5, Some(commits)), "{n}");
+                assert_eq!(told, (1, 5), "{n}");
+            }
 
             env.install_snapshot(&fc, &chunks).await.unwrap();
-            assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
+            assert_eq!(read_value(&fc, "key-3").await.as_deref(), Some("value-3"));
+            assert_eq!(get_status(&fc).await.unwrap().head_offset, last);
             fc.close().await.unwrap();
             new
         });
@@ -664,10 +691,54 @@ fn test_follower_controller_install_snapshot_survives_a_crash() {
             break;
         }
     }
-    // The database that it had until one of the operations, and the leader's
-    // from it on
+    // All that it had until one of the operations, and the snapshot from it on
     assert!(installed.is_sorted(), "{installed:?}");
     assert_eq!((installed[0], installed.last()), (false, Some(&true)));
+}
+
+/// The log that a follower writes after a snapshot is its own: a crash leaves it the entries that
+/// it acknowledged since.
+#[test]
+fn test_follower_keeps_the_log_that_it_wrote_after_a_snapshot() {
+    simulate(async |env| {
+        let fc = env.follower_with_records().await;
+        let chunks = env.snapshot_chunks(1).await;
+        env.install_snapshot(&fc, &chunks).await.unwrap();
+        let stream = env.append_entries(&fc, 1);
+        let append = add_request(1, 100, &[("a", "100")], INVALID_OFFSET);
+        stream.add_request(append).await;
+        assert_eq!(stream.get_response().await, 100);
+
+        let crashed = env.crash(fc);
+        let fc = crashed.open().await;
+        assert_eq!(head(&new_term(&fc, 2).await.unwrap()), (1, 100));
+        fc.close().await.unwrap();
+    });
+}
+
+/// The first call after a process that died as the snapshot took its place can want another key
+/// sorting, which converts the snapshot as it opens: the former log goes all the same.
+#[test]
+fn test_follower_new_key_sorting_after_an_unfinished_install_drops_the_former_log() {
+    simulate(async |env| {
+        env.write_log(1, 0..6).await;
+        env.write_db(1, 0..2).await;
+        let chunks = env.snapshot_chunks_up_to(1, 4).await;
+        let mut loader = env.databases.load_snapshot(NAMESPACE, SHARD).await.unwrap();
+        for chunk in &chunks {
+            let name = std::str::from_utf8(&chunk.name).unwrap();
+            let added = loader.add_chunk(name, 0, 1, &chunk.content);
+            added.await.unwrap();
+        }
+        loader.complete().await.unwrap();
+        loader.close().await.unwrap();
+
+        let fc = env.shard();
+        let res = new_term_with(&fc, 2, &natural()).await.unwrap();
+        assert_eq!((head(&res), res.commit_offset), ((INVALID_TERM, 4), 4));
+        assert_eq!(read_value(&fc, "key-3").await.as_deref(), Some("value-3"));
+        fc.close().await.unwrap();
+    });
 }
 
 #[test]

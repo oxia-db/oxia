@@ -537,9 +537,9 @@ fn test_follower_knows_the_commit_offset_that_its_leader_told_it_after_a_failed_
         );
         env.fs.heal();
 
-        // The log went first
+        // And its log is still there
         let res = new_term(&fc, 2).await.unwrap();
-        assert_eq!((head(&res), res.commit_offset), ((INVALID_TERM, 0), 5));
+        assert_eq!((head(&res), res.commit_offset), ((1, 0), 5));
         fc.close().await.unwrap();
     });
 }

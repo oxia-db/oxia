@@ -20,7 +20,7 @@ use oxia_db::tests::{
     control_entry, feature_enable, follow, index, index_key_of, key_exists, notification_batch,
     read_notifications, record_term, session_of, shadow_of, text, write, write_entry,
 };
-use oxia_db::{Database, Db, TermConfig};
+use oxia_db::{Database, Db, DbError, TermConfig};
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, HashRange, Int32HashRange, PutRequest, Status, WriteRequest,
@@ -547,6 +547,9 @@ async fn install_split_snapshot(env: &Env) -> Db<DirFs> {
     }
     loader.complete().await.unwrap();
     loader.close().await.unwrap();
+    // The child has no log yet
+    let finished = databases.finish_install(NAMESPACE, CHILD_SHARD, async || Ok::<_, DbError>(()));
+    finished.await.unwrap();
     let mut child = databases.open(NAMESPACE, CHILD_SHARD, None).await.unwrap();
     split(&mut child).await;
     env.rpc.respond_snapshot(Ok(SnapshotResponse {

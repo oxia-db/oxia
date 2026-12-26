@@ -135,6 +135,19 @@ pub(crate) async fn snapshot_files<F: Fs>(
     files
 }
 
+/// Finishes the install of a snapshot as the store of shard 1, as the shard does before it opens
+/// it. Returns whether there was one to finish, whose log had to go.
+pub(crate) async fn finish_install<F: Fs>(factory: &Factory<F>) -> bool {
+    let mut removed = false;
+    let remove_log = async || {
+        removed = true;
+        Ok::<_, DbError>(())
+    };
+    let finished = factory.finish_install(NAMESPACE, 1, remove_log).await;
+    finished.unwrap();
+    removed
+}
+
 /// Checks that the store holds the `count` keys of [`put_keys`].
 pub(crate) async fn assert_keys<F: Fs>(kv: &Kv<F>, count: usize) {
     let mut buf = GetBuf::new();

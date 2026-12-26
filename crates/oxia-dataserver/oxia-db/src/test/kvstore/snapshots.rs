@@ -51,6 +51,7 @@ fn test_snapshot_loader() {
         );
         loader.close().await.unwrap();
 
+        assert!(finish_install(&factory).await);
         let kv = factory.new_kv(NAMESPACE, 1, None).await.unwrap();
         assert_eq!(kv.encoder(), Encoder::Natural);
         assert_keys(&kv, 100).await;
@@ -96,11 +97,14 @@ fn test_snapshot_loader_survives_machine_crash() {
             loader.complete().await.unwrap();
             loader.close().await.unwrap();
             if open_before_crash {
+                assert!(finish_install(&factory).await);
                 let kv = factory.new_kv(NAMESPACE, 1, None).await.unwrap();
                 kv.close().await.unwrap();
             }
             fs.crash();
 
+            // Its own log stays
+            assert_eq!(finish_install(&factory).await, !open_before_crash);
             let kv = factory.new_kv(NAMESPACE, 1, None).await.unwrap();
             assert_eq!(kv.encoder(), Encoder::Natural);
             assert_keys(&kv, 100).await;
@@ -133,7 +137,8 @@ enum Found {
 /// An installation that stops, at any of its operations of the filesystem,
 /// leaves the store that it replaces or the new one, whole: the next open finds
 /// it, in its own encoding, and a crash after that open changes nothing. As
-/// Go's `TestPebbleSnapshotLoaderLeavesWholeDatabaseWhereverItStops`.
+/// Go's `TestPebbleSnapshotLoaderLeavesWholeDatabaseWhereverItStops`. The log of
+/// the shard goes with the store that it is of, and never with the other one.
 #[test]
 fn test_snapshot_loader_leaves_a_whole_store_wherever_it_stops() {
     for found in [Found::Store, Found::StoreAndBackup, Found::BackupOnly] {
@@ -193,12 +198,18 @@ fn stop_installation(found: Found, stop: Stop, n: u64) -> (bool, bool) {
         }
 
         let restart = || cold(&factory);
+        let log_goes = finish_install(&restart()).await;
+        // No crash brings the old store back without its log
+        fs.crash();
         let new = holds_snapshot(&restart()).await;
+        assert_eq!(log_goes, new, "{found:?}, {stop:?} at {n}");
         assert!(fs.list(&backup).await.unwrap().is_empty());
         fs.crash();
+        assert!(!finish_install(&restart()).await, "{found:?} at {n}");
         let still_new = holds_snapshot(&restart()).await;
         assert_eq!(new, still_new, "{found:?}, {stop:?} at {n}");
         install(&factory, &files).await.unwrap();
+        assert!(finish_install(&factory).await);
         assert!(holds_snapshot(&factory).await);
         (completed, new)
     })
@@ -234,6 +245,75 @@ async fn holds_snapshot<F: Fs>(factory: &Factory<F>) -> bool {
     }
     kv.close().await.unwrap();
     new
+}
+
+/// The store of an install that isn't finished doesn't open, nor convert: its copy wouldn't say
+/// that the log isn't its own. Wherever the end of the install stops, the log is gone by the time
+/// the store opens, and no crash has a later one removed.
+#[test]
+fn test_finish_install_removes_the_log_until_it_ends() {
+    for stop in [Stop::Failure, Stop::ProcessDeath, Stop::MachineCrash] {
+        for n in 1.. {
+            let ended = simulate_on(DirFs::default(), async |factory, fs| {
+                assert!(!finish_install(&factory).await, "there is no store");
+                let files = snapshot_files(&factory, &fs, 100).await;
+                install(&factory, &files).await.unwrap();
+                for key_sorting in [None, Some(Encoder::Hierarchical)] {
+                    let err = factory.new_kv(NAMESPACE, 1, key_sorting).await.unwrap_err();
+                    assert!(matches!(err, DbError::UnfinishedInstall { .. }), "{err}");
+                    let dir = factory.dir(NAMESPACE, 1);
+                    assert!(err.to_string().contains(dir.to_str().unwrap()), "{err}");
+                }
+
+                let mut removed = false;
+                let remove_log = async || {
+                    removed = true;
+                    Ok::<_, DbError>(())
+                };
+                let finishing = factory.finish_install(NAMESPACE, 1, remove_log);
+                let ended = if stop == Stop::Failure {
+                    fs.fail_at(n);
+                    let finished = finishing.await;
+                    fs.stop_failing();
+                    finished.is_ok()
+                } else {
+                    let finished = fs.stop_at(n, finishing).await;
+                    finished.map(Result::unwrap).is_some()
+                };
+                if stop == Stop::MachineCrash {
+                    fs.crash();
+                }
+                let removed_again = finish_install(&cold(&factory)).await;
+                assert!(removed || removed_again, "{stop:?} at {n}");
+                assert!(!(ended && removed_again), "{stop:?} at {n}");
+                assert!(holds_snapshot(&cold(&factory)).await);
+                fs.crash();
+                assert!(!finish_install(&cold(&factory)).await, "{stop:?} at {n}");
+                ended
+            });
+            if ended {
+                break;
+            }
+        }
+    }
+}
+
+/// A log that can't be removed is left to the next call, and the install with it.
+#[test]
+fn test_finish_install_fails_as_the_removal_of_the_log_does() {
+    simulate_on(DirFs::default(), async |factory, fs| {
+        let files = snapshot_files(&factory, &fs, 100).await;
+        install(&factory, &files).await.unwrap();
+        let remove_log = async || Err(DbError::Closed);
+        let finished = factory.finish_install(NAMESPACE, 1, remove_log).await;
+        assert!(matches!(finished, Err(DbError::Closed)));
+        assert!(finish_install(&factory).await);
+        assert!(!finish_install(&factory).await);
+
+        let escaped = factory.finish_install("../other", 1, async || Ok::<_, DbError>(()));
+        let err = escaped.await.unwrap_err();
+        assert!(matches!(err, DbError::InvalidNamespace(_)), "{err}");
+    });
 }
 
 /// On disk, the installation replaces the store in the steps of
@@ -289,13 +369,15 @@ fn test_snapshot_loader_syncs_each_step_before_the_next() {
                 (Op::Remove, backup),
             ]
         );
+        assert!(finish_install(&factory).await);
         assert!(holds_snapshot(&factory).await);
     });
 }
 
 /// The files that an installation wrote before the process died aren't
 /// installed with those of the next one, and the checkpoints of the shard,
-/// which are beside them, stay.
+/// which are beside them, stay. The mark of the install, which is in their place
+/// until it is finished, has a name that Pebble removes as it opens a store.
 #[test]
 fn test_snapshot_loader_starts_from_no_file() {
     simulate_on(DirFs::default(), async |factory, fs| {
@@ -310,6 +392,7 @@ fn test_snapshot_loader_starts_from_no_file() {
 
         install(&factory, &files).await.unwrap();
         let mut installed: Vec<_> = files.iter().map(|(name, _)| name.as_str()).collect();
+        installed.push("temporary.000000.dbtmp");
         installed.sort_unstable();
         let dir = factory.dir(NAMESPACE, 1);
         let found = fs.list(&dir).await.unwrap();
@@ -550,6 +633,7 @@ fn test_kv_snapshot_installs_through_the_loader() {
         snapshot.close().await.unwrap();
         kv.close().await.unwrap();
 
+        assert!(finish_install(&factory).await);
         let kv = factory.new_kv(NAMESPACE, 1, None).await.unwrap();
         assert_eq!(kv.encoder(), Encoder::Hierarchical);
         assert_keys(&kv, 100).await;

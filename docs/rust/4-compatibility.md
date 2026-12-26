@@ -231,7 +231,7 @@ Everything a Go data server keeps, under its two directories:
 | Path | What | Written |
 |---|---|---|
 | `<db>/MANIFEST` | JSON, `{"instance_id":"…"}`, or `{}` before a cluster binds the server. | At start, and once by `Handshake`, through a temporary file, a sync, a rename and a sync of the directory. A standalone server has none. |
-| `<db>/<namespace>/shard-<id>/` | The shard's Pebble store, and the file `oxia-key-encoding-format`. | §2.1. |
+| `<db>/<namespace>/shard-<id>/` | The shard's Pebble store, and the file `oxia-key-encoding-format`. For a moment, as the Rust server installs a snapshot, the empty file `temporary.000000.dbtmp` too. | §2.1, §2.3. |
 | `<db>/<namespace>/shard-<id>-backup/`, `…-tmp-<encoding>/` | A store being converted to another key encoding. The backup is also the store that a snapshot replaces. | §2.1, §2.3. |
 | `<db>/snapshots/shard-<id>/snapshot-<n>/` | A checkpoint being sent to a follower. | §2.3. The files under `snapshots` are removed at start. |
 | `<db>/snapshots/shard-<id>/install/` | A snapshot being installed. | §2.3. The same. |
@@ -255,7 +255,8 @@ where Go reads it as bound, and let a `Handshake` from another cluster bind it.
 
 **The Rust server keeps these files and no others** (D4). Nothing of the design needs a
 file of its own: which core runs a shard is not stored ([routing](3-routing.md) §6), and
-where it does better than the Go server, it does it with the names above (§2.3).
+where it does better than the Go server, it does it with the names above, and with one
+of Pebble's, whose file a Go server removes by itself (§2.3).
 
 ### 2.1 The database
 
@@ -357,7 +358,7 @@ integers are 32 bits, big-endian.
 | Opening an empty directory | A segment at the offset after the database's commit offset: `0.txnx` for a new shard. |
 | Recovery | The last segment is scanned. A damaged tail that starts past the committed offset (the database's, when the log opens) is a write that a crash cut short: it is dropped, and its bytes are zeroed. Damage at or below it fails the open. |
 | Truncating to an offset | The segments above it are deleted, and the bytes after that entry are zeroed. A truncation that would drop a committed entry fails. |
-| Installing a snapshot | The log's directory is renamed, then removed: a crash leaves the whole log or none. The log then opens again, empty, after the last entry of the snapshot, and starts over at the first entry that the leader sends, chained after the CRC that comes with it. |
+| Installing a snapshot | Once the snapshot is in the place of the store (§2.3), the log's directory is renamed, then removed: a crash leaves the whole log or none. The log then opens again, empty, after the last entry of the snapshot, and starts over at the first entry that the leader sends, chained after the CRC that comes with it. |
 | Starting over at an offset | The new first segment is written as `reset-<offset>.pending`, a name that the Go server doesn't list. The old segments are removed, then it takes its own name: a crash leaves the old log or the new one, empty. |
 | Trimming | Once the database applied the last entry of the oldest sealed segment, the database is flushed, then the segment is deleted. `storage.wal.retention` is ignored, with a warning. |
 
@@ -387,9 +388,10 @@ A follower too far behind receives the whole database (`SendSnapshot`).
   `SnapshotChunk` carries the term, the file's name, the chunk's index and count, and
   the content. The namespace, shard and term are request headers.
 - **Installed** by writing and syncing the files of the new store beside the old one,
-  then, once all of them are there, clearing the log, closing the old store, and opening
-  the new one in its place. The answer is the commit offset read from the installed
-  store. The Go server clears the log and closes the store at the first chunk.
+  then, once all of them are there, closing the log and the old store, moving the new
+  one into its place, and only then removing the log (below). The answer is the commit
+  offset read from the installed store. The Go server clears the log and closes the
+  store at the first chunk.
 
 **The installation is made safe against a crash** (D22). In both servers, it keeps one
 whole store on disk at every step, and makes each step durable before the next one
@@ -417,19 +419,37 @@ if the store is there, as after an interrupted conversion (`checkConvertDB` in G
 after a crash at any point, whichever implementation starts next finds the old store or
 the new one, whole.
 
-**An installation that ends before the snapshot is whole**, as its leader is gone or as a
-later term cuts it (D53), leaves the follower all that it had: its store, its log, and
-the commit offset that its leader told it. The next election counts on them. A member
-that answered with less than it acknowledged could have the coordinator elect a leader
-without an entry that is committed: of the Go server's members, one whose installation
-fails has lost its log.
+**The log goes with the old store, and not before.** It has entries that the member
+acknowledged, and that the old store may not have on disk. Nor may it stay beside the
+new store, which may not know some of its entries. So the rename of step 3 settles both:
+the new files come with a mark, the empty file `temporary.000000.dbtmp`, which says that
+the log beside them isn't theirs. A shard that finds the mark as it opens, at the end of
+the installation or after a crash, removes the log, then the mark. Each is durable
+before the next, step 3 first, which the process can have died in. Only then it opens
+the store, which it may convert to another key encoding, and a new log. So whenever the
+process dies, the shard has its old store and its log, or the new store without it.
 
-**An installation that fails after that**, as it replaces the files, leaves the follower
-with the old store, or the new one, and an empty log: the log goes first, as it must not
-hold entries that the new store doesn't know. The member still tells the commit offset
-that it heard, below which the leader truncates nothing. Its head is the store's commit
-offset, of no term, as with a snapshot just installed: the leader streams the entries
-after it if its log still has the next one, and sends the snapshot again otherwise.
+The mark has the name of a temporary file of Pebble's, with a number that Pebble gives
+to none. roble leaves such a file alone, and Pebble removes it, durably, as it opens a
+store. So the mark never has the Rust server remove a log that a Go server wrote to
+since. A Go server that starts between step 3 and the removal of the log keeps that log
+beside the new store: the member tells its head, which is what it acknowledged, and the
+leader sends it the rest, or the snapshot again.
+
+**An installation that ends before the snapshot is in its place**, as its leader is
+gone, as a later term cuts it (D53), or as it fails, leaves the follower all that it
+had: its store, its log, and the commit offset that its leader told it. The next
+election counts on them. A member that answered with less than it acknowledged could
+have the coordinator elect a leader without an entry that is committed: of the Go
+server's members, one whose installation fails has lost its log. A crash loses only the
+commit offset that it heard.
+
+**An installation that fails after that** leaves it the new store, and an empty log. The
+member still tells the commit offset that it heard, below which the leader truncates
+nothing. Its head is the store's commit offset, of no term, as with a snapshot just
+installed: the leader streams the entries after it if its log still has the next one,
+and sends the snapshot again otherwise. While the log can't be removed, the shard
+doesn't open.
 
 **The backup is put back before the key encoding is read.** A shard opened without a
 key sorting, as a follower is by `Replicate` or `Truncate`, takes its encoding from the
@@ -649,6 +669,8 @@ any moment, including after a crash:
   the other finishes or discards as the first would (§2.1, §2.3). For a snapshot left
   between its two renames, that needs the Go server to put a backup back before it
   reads the key encoding, which `main` does since PR #1918, and no release yet (§2.3).
+  The mark of a snapshot whose log isn't gone is the Rust server's alone, and Pebble
+  removes it (§2.3).
 - **A feature in the database.** A node only goes to an implementation that has every
   feature its databases have enabled (§4).
 

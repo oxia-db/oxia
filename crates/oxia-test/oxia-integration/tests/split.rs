@@ -32,8 +32,9 @@ use compio_sim::net::{self, Group};
 use compio_sim::rand::{below, chance};
 use oxia_error::Code;
 use oxia_integration::{
-    Client, Cluster, Coordinator, History, Split, add_followers, check_history, check_members,
-    install_dir, join, join_all, scenario, wait_caught_up, wait_until,
+    Client, Cluster, Coordinator, DATABASE_DIR, History, Split, WAL_DIR, add_followers,
+    check_history, check_members, install_dir, join, join_all, scenario, wait_caught_up,
+    wait_until,
 };
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::GetResponse;
@@ -184,6 +185,82 @@ fn test_election_while_a_slow_leader_sends_both_snapshots_keeps_the_writes() {
             .await
         },
     );
+}
+
+/// The follower of a split child that has the last acknowledged entries in its log
+/// alone dies as the snapshot of its leader, whole on its disk, takes the place of its
+/// files: before one of the operations that do it, which the seed picks. Its leader dies
+/// too. The followers elect one of them, which has every acknowledged write: the dead
+/// one starts again with all that it had, or with the snapshot.
+#[test]
+fn test_kill_while_a_snapshot_takes_its_place_keeps_the_writes() {
+    scenario(
+        "test_kill_while_a_snapshot_takes_its_place_keeps_the_writes",
+        |_| async move {
+            let cluster = Cluster::new(3, CORES);
+            let parent = Coordinator::new(&cluster);
+            let mut history = History::new();
+            cluster.start_all().await.expect("the servers start");
+            let leader = parent.elect_and_add_followers().await;
+            let split = Split::new(&parent, once(0..=u32::MAX));
+            let child = split.child(0);
+            let seeded = seed_child(&cluster, &parent, &split, leader, &mut history).await;
+            let [lagging, restarted] = match seeded {
+                Ok(followers) => followers,
+                Err(failure) => return vec![failure],
+            };
+
+            // The other follower has no snapshot either by the election
+            for n in 1..=HELD_INSTALLS {
+                let disk = cluster.disk(lagging);
+                disk.pause_at(n, HELD_INSTALL, installs_of(child.shard()));
+            }
+            let steps = replacements_of(child.shard());
+            let held = &steps[usize::try_from(below(steps.len() as u64)).expect("a step")];
+            let disk = cluster.disk(restarted);
+            let before = disk.ops(held);
+            disk.pause_at(1, HINDERED, held.clone());
+            net::heal_all();
+            let replacing = async || disk.ops(held) > before;
+            if let Err(failure) = wait_until(CATCH_UP, "the install", replacing).await {
+                return vec![failure];
+            }
+            cluster.kill(leader);
+            cluster.kill(restarted);
+            let started = cluster.start(restarted).await;
+            started.expect("the killed server starts");
+            let elected = child.elect_with_retries().await;
+            let client = Client::of_shard(&cluster, child.shard());
+            let mut failures = check_history(&client, &history, elected).await;
+
+            // And it goes on with its log, once the dead leader is back
+            let started = cluster.start(leader).await;
+            started.expect("the killed server starts");
+            if let Err(others) = add_followers(&cluster, child, CATCH_UP).await {
+                failures.extend(others);
+            }
+            put(&client, elected, keys("after"), &mut history).await;
+            failures.extend(check_members(&cluster, child, &client, CATCH_UP).await);
+            failures
+        },
+    );
+}
+
+/// The operations on the disk of a server that put a snapshot in the place of its files
+/// of `shard`, in their order: its database moves to its backup, the snapshot to its
+/// place, then the log goes, and last the mark that says that it has to.
+fn replacements_of(shard: i64) -> [OpFilter; 4] {
+    let dir = format!("{DATABASE_DIR}/default/shard-{shard}");
+    let renames = |path: &str| OpFilter::any().under(path).kinds([DiskOp::Rename]);
+    let mark = format!("{dir}/temporary.000000.dbtmp");
+    [
+        renames(&format!("{dir}-backup")),
+        OpFilter::any()
+            .under(install_dir(shard))
+            .kinds([DiskOp::Rename]),
+        renames(&format!("{WAL_DIR}/default/shard-{shard}")),
+        OpFilter::any().under(mark).kinds([DiskOp::Unlink]),
+    ]
 }
 
 /// The writes of an install that a disk holds, more than a small one makes.

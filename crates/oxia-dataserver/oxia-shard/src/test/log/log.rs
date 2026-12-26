@@ -557,6 +557,29 @@ fn test_shard_log_hears_of_more_than_it_commits() {
     });
 }
 
+/// The files of a log that isn't open go, and it opens again, empty. There can be none to remove,
+/// nor any of its namespace.
+#[test]
+fn test_remove_log_removes_its_files() {
+    run("remove", async |_, dir| {
+        let config = log_config_with(&dir, SEGMENT_SIZE);
+        Log::remove(&config, NAMESPACE, 0).await.unwrap();
+        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        append_all(&wal, (0..3).map(|o| entry(1, o, 10))).await;
+        wal.close().await.unwrap();
+        for _ in 0..2 {
+            Log::remove(&config, NAMESPACE, 0).await.unwrap();
+            assert!(!shard_dir(&dir, 0).exists());
+        }
+        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        assert_eq!(wal.head(), 0);
+        wal.close().await.unwrap();
+
+        let err = Log::remove(&config, "../other", 0).await.unwrap_err();
+        assert!(matches!(err, ShardError::InvalidNamespace(_)), "{err}");
+    });
+}
+
 /// The files of a log go with it, also those of one that can't delete itself any more.
 #[test]
 fn test_delete_log_removes_its_files() {

@@ -48,6 +48,14 @@ pub enum DbError {
         /// The directory of the store.
         dir: PathBuf,
     },
+    /// The store is a snapshot whose install isn't
+    /// [finished](crate::Factory::finish_install): the log beside it is still the
+    /// one of the store that it replaced.
+    #[error("the install of the snapshot in {} isn't finished", dir.display())]
+    UnfinishedInstall {
+        /// The directory of the store.
+        dir: PathBuf,
+    },
     /// The conversion of the store to another key encoding failed at `step`.
     #[error("failed to convert the store in {}: {step}: {source}", dir.display())]
     Conversion {

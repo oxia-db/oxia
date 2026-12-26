@@ -25,7 +25,7 @@ use oxia_rt::Runtime;
 use roble::{Caches, DEFAULT_OPEN_TABLES, FileFs, Fs, Wal};
 
 use super::FactoryConfig;
-use crate::kvstore::{StoreEnv, generation_key, remove_all};
+use crate::kvstore::{StoreEnv, generation_key, has_install_mark, remove_all, remove_install_mark};
 use crate::{Db, DbError, SnapshotLoader};
 
 /// Opens the databases of the shards of a data slot, which share one block cache, and has their
@@ -66,10 +66,42 @@ impl<F: Fs> Factory<F> {
         }
     }
 
+    /// Finishes the install of a snapshot as the database of `shard` of `namespace`, if there is
+    /// one to finish: `remove_log` removes the log beside it, which is the one of the database that
+    /// it replaced, and may hold entries that the snapshot doesn't know. No crash may bring that
+    /// log back once it returns.
+    ///
+    /// The shard calls this before it [opens](Self::open) the database, and opens its log after it:
+    /// a log that has entries of its own is never removed. If it fails, or stops, the next call
+    /// starts over.
+    ///
+    /// # Errors
+    ///
+    /// Those of `remove_log`, [`DbError::InvalidNamespace`], and [`DbError::Store`]: the filesystem
+    /// failed.
+    pub async fn finish_install<E: From<DbError>>(
+        &self,
+        namespace: &str,
+        shard: i64,
+        remove_log: impl AsyncFnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
+        validate_namespace(namespace).map_err(DbError::from)?;
+        let (fs, dir) = (&self.env.fs, self.dir(namespace, shard));
+        if !has_install_mark(fs, &dir).await.map_err(DbError::from)? {
+            return Ok(());
+        }
+        // The install can have stopped before the snapshot was in its place for good: a crash would
+        // bring the former database back, without its log
+        let in_place = fs.sync_dir(&self.config.data_dir.join(namespace)).await;
+        in_place.map_err(DbError::from)?;
+        remove_log().await?;
+        Ok(remove_install_mark(fs, &dir).await.map_err(DbError::from)?)
+    }
+
     /// Opens the database of `shard` of `namespace`, which it creates if there is none, with the
     /// key sorting `key_sorting`, or with its own without one. A database of another sorting is
-    /// converted to it. A conversion, or the install of a snapshot, that stopped before it did is
-    /// finished, or undone.
+    /// converted to it. A conversion that stopped before it did is finished, or undone. An install
+    /// that stopped before the snapshot was in its place is undone.
     ///
     /// # Errors
     ///
@@ -77,6 +109,8 @@ impl<F: Fs> Factory<F> {
     /// - [`DbError::UnknownKeyEncoding`], [`DbError::LegacyEncoding`]: the key sorting of the
     ///   database isn't known.
     /// - [`DbError::Conversion`]: the conversion failed. The database is as it was, or converted.
+    /// - [`DbError::UnfinishedInstall`]: the database is a snapshot whose install isn't
+    ///   [finished](Self::finish_install).
     /// - [`DbError::UnsupportedFeatures`]: the database enabled a feature that this binary doesn't
     ///   support.
     /// - Those of the store, and those of a record that is damaged.
@@ -91,7 +125,8 @@ impl<F: Fs> Factory<F> {
 
     /// Loads a snapshot to take the place of the database of `shard` of `namespace`, as Go's
     /// `NewSnapshotLoader`. The database can be open while the snapshot loads, but not as it
-    /// [takes its place](SnapshotLoader::complete).
+    /// [takes its place](SnapshotLoader::complete). The install is then to be
+    /// [finished](Self::finish_install).
     ///
     /// # Errors
     ///

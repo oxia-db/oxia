@@ -14,7 +14,8 @@
 
 //! What a shard has on this member, the [`Files`], which go from one role of the shard to the next:
 //! its [log](crate::log), and its [replica](crate::replica), whose database the log is applied to.
-//! What is about both is here: how they open, convert, truncate, close and go.
+//! What is about both is here: how they open, convert, truncate, close and go, and how a snapshot
+//! takes their place.
 
 mod files;
 

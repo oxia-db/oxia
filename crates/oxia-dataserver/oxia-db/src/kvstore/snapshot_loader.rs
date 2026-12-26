@@ -16,15 +16,25 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
+use std::{fmt, io};
 
-use roble::{Disk, FileFs, Fs, WriteBuf};
+use roble::{Access, Disk, FileFs, Fs, WriteBuf};
 
 use super::formats::{holds_files, make_db_backup_path, remove_stale_backup, rename_durably};
 use super::{database_replaced, remove_all};
 use crate::DbError;
+
+/// The mark of an install that isn't finished, an empty file among those of the
+/// snapshot: the log of the shard is still the one of the database that it
+/// replaces.
+///
+/// It has the name of a temporary file of Pebble's, with a number that Pebble
+/// gives to none. roble leaves such a file alone, and Pebble removes it as it
+/// opens a store. So a Go server that opens the shard first makes the log its
+/// own: this server must not remove what the Go server then writes to it.
+const INSTALL_MARK: &str = "temporary.000000.dbtmp";
 
 /// Installs a snapshot that a leader sends, chunk by chunk, in place of the
 /// database of a shard, as Go's `pebbleSnapshotLoader`: the files of a checkpoint
@@ -38,6 +48,11 @@ use crate::DbError;
 /// durable: the leader doesn't send it again once the follower acknowledged
 /// it. [`close`](Self::close) removes what a loader that didn't complete
 /// wrote.
+///
+/// The log of the shard isn't the snapshot's: it goes once the snapshot is in its
+/// place, before the shard opens it
+/// ([`finish_install`](crate::Factory::finish_install)). So a shard has the two
+/// that belong together at any point.
 pub struct SnapshotLoader<F: Fs = FileFs> {
     fs: F,
     /// The directory of the database.
@@ -76,6 +91,11 @@ impl<F: Fs> SnapshotLoader<F> {
         // What an installation that a crash interrupted left
         remove_all(&fs, &staged_dir).await?;
         fs.mkdir_all(&staged_dir).await?;
+        // Its name is durable with those of the other files
+        let mark = fs.create(&staged_dir.join(INSTALL_MARK)).await?;
+        let synced = mark.sync(Default::default()).await;
+        mark.close().await?;
+        synced?;
         // The first database of the namespace makes its directory, which must
         // survive a crash too
         fs.mkdir_all(dir.parent().unwrap_or(Path::new(""))).await?;
@@ -206,6 +226,23 @@ impl<F: Fs> SnapshotLoader<F> {
         }
         Ok(remove_all(&self.fs, &self.staged_dir).await?)
     }
+}
+
+/// Whether the store in `dir` is a snapshot whose install isn't finished: the log
+/// beside it isn't its own.
+pub(crate) async fn has_install_mark<F: Fs>(fs: &F, dir: &Path) -> roble::Result<bool> {
+    match fs.open(&dir.join(INSTALL_MARK), Access::ReadOnly).await {
+        Ok(mark) => mark.close().await.map(|()| true),
+        Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Removes the mark of the snapshot in `dir`, once the log beside it is gone. No
+/// crash brings it back.
+pub(crate) async fn remove_install_mark<F: Fs>(fs: &F, dir: &Path) -> roble::Result<()> {
+    fs.remove(&dir.join(INSTALL_MARK)).await?;
+    fs.sync_dir(dir).await
 }
 
 /// Whether `name` is the name of a file in a directory, as the sender of a

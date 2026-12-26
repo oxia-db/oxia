@@ -433,11 +433,14 @@ and a new term that sorts the keys in another way, which converts the database. 
 change of the files fails, the shard opens what is on disk again, and goes on fenced; if
 that fails too, the next call of the coordinator or of a leader opens it.
 
-**An install changes nothing until the snapshot is whole** (D53). It loads beside the log
-and the database, and only then takes their place, without waiting for the leader any more.
-So a later term that cuts it leaves the shard all that it acknowledged, which the election
-counts on: a member that answered with less could have the coordinator elect a leader
-without an entry that is committed ([compatibility](4-compatibility.md) §2.3).
+**An install changes nothing until the snapshot is in its place** (D53). It loads beside
+the log and the database, and once it is whole, it takes the place of both in one
+rename, without waiting for the leader any more: it brings a mark that the log beside it
+isn't its own, and the shard removes that log before it opens a new one. So whatever
+cuts the install, a later term, a failure or a crash, leaves the shard all that it
+acknowledged, or the snapshot. The election counts on that: a member that answered with
+less could have the coordinator elect a leader without an entry that is committed
+([compatibility](4-compatibility.md) §2.3).
 
 What a role change ends, and with which error, is the Go server's
 ([routing](3-routing.md) §8, [compatibility](4-compatibility.md) §1): the writes not
@@ -508,9 +511,9 @@ truncates nothing that is committed.
   disk. A flush that fails skips the trim, which fanwal tries again later. There is
   no retention by time: `storage.wal.retention` is ignored, with a warning, and a
   follower further behind than the log gets a snapshot.
-- **Snapshots.** Installing one replaces the follower's log with an empty one; the first
-  entry after it starts the log at its offset (`reset`), chained after the CRC the leader
-  sends.
+- **Snapshots.** One that takes the place of the database makes the log void (§3.4): a
+  new one starts, empty. The first entry after the snapshot starts it at its offset
+  (`reset`), chained after the CRC the leader sends.
 - **Divergence.** The highest entry of a term is found by a binary search on the terms
   of the entries, which never go down.
 - **Failure.** fanwal recovers from a failed write by itself (`WriteFailed`, above).

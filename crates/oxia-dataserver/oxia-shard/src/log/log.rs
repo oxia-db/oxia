@@ -14,14 +14,16 @@
 
 //! The log of a shard: where it is, how it opens, what changes it, and how it goes.
 
+use std::io;
 use std::path::PathBuf;
 
 use buffa::Message;
 use fanwal::{Append, Buffer, Format};
+use oxia_db::DbError;
 use oxia_key::validation::validate_namespace;
 use oxia_metrics::{labels_for_shard, meter_provider};
 use oxia_proto::replication::LogEntry;
-use roble::Fs;
+use roble::{FileFs, Fs};
 
 use super::{LogReader, ShardHooks, WatchedOffset};
 use crate::LogConfig;
@@ -97,6 +99,27 @@ impl Log {
             heard_offset: applied_offset,
             encoded: Vec::new(),
         })
+    }
+
+    /// Removes the log of `shard` of `namespace`, which isn't open, if there is one. No crash
+    /// brings it back once this returns.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::InvalidNamespace`], and the failures of the file system.
+    pub(crate) async fn remove(
+        config: &LogConfig,
+        namespace: &str,
+        shard: i64,
+    ) -> Result<(), ShardError> {
+        fanwal::remove(shard_dir(config, namespace, shard)?).await?;
+        // That syncs nothing for a log that is gone already, and the process of an earlier removal
+        // can have died before it did
+        match FileFs.sync_dir(&config.base_dir.join(namespace)).await {
+            // The namespace has no log
+            Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            synced => Ok(synced.map_err(DbError::from)?),
+        }
     }
 
     /// What reads the log: whoever reads it beside its owner takes a clone.

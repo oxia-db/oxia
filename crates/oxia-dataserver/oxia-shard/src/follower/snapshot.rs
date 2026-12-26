@@ -42,10 +42,10 @@ use crate::shard::{Changed, ShardEnv, ShardRole, ShardState};
 /// member that answered with less than it acknowledged could cost the shard entries that are
 /// committed.
 ///
-/// From then on, nothing waits for another server. The log goes before the database: after a crash
-/// between the two, it must not hold entries that the snapshot doesn't know. On a failure, the
-/// shard goes on, fenced, with the database that is on disk, its own or the snapshot, whole, and
-/// with the commit offset that its leaders told it.
+/// From then on, nothing waits for another server, and the snapshot takes the place of the log and
+/// of the database at once ([`Files::install`]): a crash or a failure leaves the shard all that it
+/// had, or the snapshot. After a failure, it goes on, fenced, with what is on disk, and with the
+/// commit offset that its leaders told it.
 ///
 /// # Errors
 ///
@@ -162,18 +162,9 @@ async fn replace<F: Fs + 'static, R: 'static>(
     files: Files<F, R>,
     loaded: Loaded<F>,
 ) -> Result<Files<F, R>, ShardError> {
-    let env = Rc::clone(files.replica.env());
-    let Loaded { mut loader, size } = loaded;
-    let replaced = async {
-        files.delete_log().await?;
-        let completed = loader.complete().await;
-        completed.map_err(failed("failed to complete snapshot"))
-    };
-    let replaced = replaced.await;
-    let _ = loader.close().await;
-    replaced?;
-    let opened = Files::open(Rc::clone(&env), None).await;
-    let files = opened.map_err(|error| error.unavailable("failed to initialize database"))?;
+    let Loaded { loader, size } = loaded;
+    let files = files.install(loader).await?;
+    let env = files.replica.env();
     tracing::info!(
         namespace = env.namespace,
         shard = env.shard,
