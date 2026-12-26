@@ -28,31 +28,42 @@ threads there are, and starts the slots. The
 [implementation plan](implementation-plan.md) §2 has all the crates, and what each
 directory of these holds.
 
-Each of the three has one trait at its root, which says what it does, one type that
-implements it, and one error (D52). `oxia-db`, below the shards, has two, as who changes
-a database and who reads it are not the same. A method of a trait is a whole operation,
-so that a caller has no step to remember between two calls:
+Each has the traits that say what it does at its root, with its one error (D52), and so
+does `oxia-db`, below the shards. A method of a trait is a whole operation, so that a
+caller has no step to remember between two calls:
 
 | Crate | Trait | Type | Error |
 |---|---|---|---|
 | `oxia-server` | `DataServer`, the life of a server (§6). | `Server` | `DataServerError`: why the server doesn't start, or stops by itself. |
 | `oxia-ctl` | `ServerCtl`, what changes the whole server. | `Ctl` | `CtlError` |
-| `oxia-shard` | `ShardDirector`, the shards of a data slot. | `Director` | `ShardError` |
+| `oxia-shard` | `ShardDirector`, the shards of a data slot, and `Shard`, one of them: a `ShardWriter` and a `ShardReader` for its clients, with the calls of the coordinator and of the other servers. | `Director` and `ShardHandle` | `ShardError` |
 | `oxia-db` | `Database`, the records of a shard, for the owner that changes them, and `DatabaseReader`, for whoever reads them (§5). | `Db` and `DbReader` | `DbError` |
 
 An error wraps those of the crates below. A call fails with a gRPC status: `CtlError`
 and `ShardError` give theirs, as Go's `IntoGrpcStatusError` does.
 
 - **The director only holds the shards.** A service gets the `Shard` of its call from
-  the director of its slot, with `get`, or with `get_leader` when only a leader serves
-  the call, and then calls the shard. So the director has no copy of the calls of a
-  shard, and what a shard is made of, its actor (§3.2) and its state (§3.3), stays inside
-  it. What the director does itself is about which shards there are: it makes one
-  (`create`), forgets one that was deleted (`remove`), and closes them all, together
-  (`close`).
-- **The clients read through a `Reader`.** The shard gives the service one, over the
-  leader's database, and the service reads from it as the client takes the results. A
-  change of role doesn't wait for a slow client: only the close of the database does.
+  the director of its slot (`get`), and then calls the shard. A call of a client asks
+  for the leader's, and is refused at once if the shard has another role. One that
+  changes the shard asks for no role: it waits for the changes before it, and the shard
+  checks its role as it starts (§3.2). So the director has no copy of the calls of a
+  shard, and what a shard is made of, its actor (§3.2) and its state (§3.3), stays
+  inside it. What the director does itself is about which shards there are: it makes the
+  one that a call opens (`get_or_create`), forgets one that was deleted (`remove`), and
+  closes them all, together (`close`).
+- **Every request goes to the shard**, and from there to the part that serves it. A
+  shard that leads passes a write on to its quorum, which puts it in the log, and a read
+  to its replica, which reads the database. Each part has the trait of what it does, and
+  the shard has both:
+
+  ```
+  request -> Shard -> Quorum  (ShardWriter) -> log
+                   -> Replica (ShardReader) -> database
+  ```
+
+  A read is a cursor, which has a reader of the database, and nothing of the shard. The
+  service reads on as the client takes the results. So a change of role doesn't wait for
+  a slow client, and the close of the database ends its read (§5).
 - **`oxia-shard` never sees a message of the coordinator.** The service of
   `OxiaCoordination` decodes its calls and moves a shard between terms and roles with
   plain arguments and the crate's own types, such as `Leadership`, whose results, such
@@ -222,18 +233,18 @@ wait in the actor, and start in the order in which they came. After the loop, th
 wait hear that the shard is closed, the change under way ends, then the role, and the files
 close.
 
-The `Shard` that the director holds is a handle: the calls are its methods, all of them
-`async`, and it has no state. A shard closes with its last handle too.
+What the director holds is a handle on the actor, the `ShardHandle`, which implements
+`Shard`, and has no state. A shard closes with its last handle too.
 
 **Who doesn't wait.** The clients and `GetStatus` don't go through the loop. Each role
 publishes itself as it starts: its term and its log, and a leader what its clients need,
-which is its quorum, its sessions and a reader of its database. A client takes its
-handles there, and goes on with them, so a change doesn't wait for a long read, nor for a
-write that no majority holds yet. A leader publishes itself last as it starts, and
-withdraws first as it stops: a client that comes while the shard changes hears at once
-that it doesn't lead, where Go's waits, and tries again. While the leader attaches a
-follower, or freezes the writes, its clients go on, and a change that is refused never
-interrupts them.
+which is its quorum, its sessions and a reader of its replica. The handle passes the
+call of a client on to them, and the call then goes on without the shard: so a change
+doesn't wait for a long read, nor for a write that no majority holds yet. A leader
+publishes itself last as it starts, and withdraws first as it stops: a client that comes
+while the shard changes hears at once that it doesn't lead, where Go's waits, and tries
+again. While the leader attaches a follower, or freezes the writes, its clients go on,
+and a change that is refused never interrupts them.
 
 The status of a shard that changes is the one from before the change, as Go's follower
 gives it. Only a leader that ends says so at once. A coordinator that takes over gives each
@@ -298,7 +309,7 @@ Who owns what, which the directories follow (D52):
 
 ```
 Director          the shards of a data slot, by their id
-└─ Shard          the handle on its actor, which has its state, one of:
+└─ ShardHandle    the handle on the actor of a shard, which has its state, one of:
    ├─ NotMember   Replica
    ├─ Fenced      Replica
    ├─ Follower    Replica, Upstream
@@ -339,7 +350,8 @@ A part closes in one way: it cancels its context, which ends those of its own pa
 then waits for its tasks. A task leaves only where it waits, so nothing cuts an apply
 halfway, and the appends in flight are durable, or dropped by the log, once the state
 has ended. The readers of the database that a task has go with it: those left are of the
-reads in progress of the clients, which the close of the database waits for.
+reads in progress of the clients, which go on in the next role, and end as the database
+closes (§5).
 
 **A proposal, then an entry.** What a leader wants to change is a `Proposal`: a write of
 a client, a new session, or a request of the leader itself. One kind is empty: the first
@@ -516,6 +528,16 @@ that a shard sees of a database (D52):
 
 The owner closes the database, or deletes it. That waits until the readers are dropped,
 with those of the reads in progress: nothing reads a database that is closed.
+
+**The close ends the reads of the clients.** The transport runs a call only while its
+client takes the answer. So a client that stops reading stops the read too, with its
+cursor, and the close would wait for that client, as Go's does. The read wouldn't hear
+of a cancelled context either, as nothing runs it. So the call registers how to end its
+read, for as long as that runs (`end_on_close`), and the close first ends each of those
+(`ReadInProgress`): the call drops its handler, with the cursor, and fails with
+`Unavailable`, for the client to try again ([routing](3-routing.md) §8). It costs a read
+no allocation. What reads the database for no client, such as a snapshot for another
+member, doesn't register: it ends by itself, and the close waits for it.
 
 **One change at a time**, though everything runs on one thread. A change waits in the
 middle: it reads the records that it replaces, some of them from the disk, and other

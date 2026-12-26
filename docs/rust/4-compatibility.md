@@ -527,6 +527,11 @@ What the ported tests define (D5). The parts that no file or message shows:
   the watches with `OK`. A watch of the Go server often ends without that last status.
   The Rust server always sends it first, so the coordinator, which probes and watches
   the default service, learns at once that the node stops.
+- **Clients that stop reading.** In Go, one that takes nothing more of a scan holds up
+  the close of the database, and so the install of a snapshot, a deletion and the stop
+  of the server, for as long as it stays connected. The Rust server ends the read as the
+  database closes, with `RESOURCE_UNAVAILABLE`. As it stops, it gives the calls left on
+  each port 5 s to end, once its shards are closed ([routing](3-routing.md) §8).
 - **The instance id.** `Handshake` binds a data server to a cluster by writing the id
   to the `MANIFEST`, answers `BOUND`, `ALREADY_BOUND` or `MISMATCH`, and the internal
   port refuses calls with another id. The Rust server refuses an id that isn't UTF-8,

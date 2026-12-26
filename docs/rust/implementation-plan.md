@@ -109,9 +109,10 @@ oxia-ctl          ServerCtl, CtlError
   assignments       a version of the assignments, and what the calls look up in it
   manifest          the MANIFEST, and its JSON
 
-oxia-shard        ShardDirector, ShardError, and the Director with its configuration
-  shard             the Shard, a handle; its actor, with the calls that it takes and the
-                    state that it has; and what it publishes
+oxia-shard        ShardDirector, Shard, ShardWriter, ShardReader, ShardError, and the
+                  Director with its configuration
+  shard             the ShardHandle, which implements Shard; its actor, with the calls
+                    that it takes and the state that it has; and what it publishes
   notmember         NotMember
   fenced            Fenced, and how a shard is fenced in a new term
   follower          Follower, its Upstream, and the install of a snapshot
@@ -124,7 +125,7 @@ oxia-shard        ShardDirector, ShardError, and the Director with its configura
                     the one to the other
   rpc               the calls to the followers, and the streams that a shard serves
 
-oxia-db           Database, DatabaseReader, DbError
+oxia-db           Database, DatabaseReader, ReadInProgress, DbError
   db                the Db, which makes the changes, its DbReaders, and what it keeps
                     for itself, such as its term and its features
   factory           how the databases of a core open

@@ -91,10 +91,10 @@ The shard is found without decoding the request. Where it is, in `main` today:
   others by their length, and decodes nothing else. A missing optional field is
   answered as Go answers it (§7).
 - **The handler reads the shard again**, from the request that it decodes, and gets that
-  shard from the director of its slot: with `get`, or with `get_leader` for a call that
-  only a leader serves. A shard that the slot doesn't run is refused as in the Go server
-  (§7). Protobuf doesn't promise that a writer emits fields in order, and a scan that
-  stopped at the first match must not be what a write goes by.
+  shard from the director of its slot, which refuses a call of a client unless the shard
+  leads. A shard that the slot doesn't run is refused as in the Go server (§7). Protobuf
+  doesn't promise that a writer emits fields in order, and a scan that stopped at the
+  first match must not be what a write goes by.
 
 The public port serves `OxiaClient` under two names, `io.oxia.proto.v1.OxiaClient` and
 the older `io.streamnative.oxia.proto.OxiaClient`, with the same handlers. An unknown
@@ -246,17 +246,22 @@ others of its connection.
   server does by default. `h2` answers the client's pings, but sends none of its own.
 - **The server closes.** Its ports stop once every shard is closed, however long that
   takes, one port after the other, as in Go. Each gives the calls that are left 5 s to
-  end. The shards have ended theirs by then, so what still runs only waits for its client.
-  One that is slow gets all that was sent to it, with the status of its call. The port
-  cuts the call of one that takes nothing, where Go's `GracefulStop` waits for ever.
-  grpc-compio bounds the close of the shards by the grace of the first server of their
-  slot. So a server that has no port, and no grace, comes before the two ports.
+  end. The shards have ended theirs by then, so what still runs only waits for its
+  client. One that is slow gets all that was sent to it, with the status of its call.
+  The port cuts the call of one that takes nothing, where Go's `GracefulStop` waits for
+  ever. grpc-compio bounds the close of the shards by the grace of the first server of
+  their slot. So a server that has no port, and no grace, comes before the two ports.
 - **The shard goes away.** When a shard stops leading or closes, its handlers end their
   calls. A write stream gets `ErrNodeIsNotLeader`, which clients retry, as `WriteStream`
   does today when the leader's context ends. The streams of writes, of notifications and
   of sequences hold nothing of the shard while they wait, so a client that stops reading
-  one holds up neither a deletion nor the shutdown. One that stops reading a scan does,
-  as in Go: the scan reads from the database, which closes after it.
+  one holds up neither a deletion nor the shutdown.
+- **The database closes**, for the install of a snapshot, for another sorting of its
+  keys, for a deletion, or as the server closes. It first ends the calls that read it,
+  `Read`, `List`, `RangeScan`, and `GetNotifications` while it reads, even those of a
+  client that stopped reading ([architecture](2-architecture.md) §5). They fail with
+  `ErrResourceUnavailable`, after what was sent already, and the client tries again. In
+  Go, the database waits for them. A change of role alone doesn't end them.
 
 ## 9. Requests with no shard
 
