@@ -25,6 +25,7 @@ mod notification_batches;
 mod process_write;
 mod rejections;
 mod requests;
+mod sequential_keys;
 mod state;
 mod writes;
 
@@ -60,8 +61,9 @@ use super::term::read_term;
 use super::*;
 use crate::feature::{self, Features};
 use crate::kvstore::tests::{Op, cold, kv_metric, on_disk};
-use crate::kvstore::{Comparison, GetBuf, IteratorConfig};
+use crate::kvstore::{Comparison, GetBuf, IteratorConfig, WriteBatch};
 use crate::notifications::notification_key;
+use crate::sequences::waiters::tests::{receive_now, received, sequences};
 use crate::{
     Database, DatabaseReader, DbError, Factory, FactoryConfig, NotificationsReader, TermConfig,
     notifications,

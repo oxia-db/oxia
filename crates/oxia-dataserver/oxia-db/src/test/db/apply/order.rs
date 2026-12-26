@@ -28,8 +28,8 @@ use oxia_rt::allocation::allocated_bytes;
 use super::*;
 use crate::tests::{
     Stores, commit_offset, control_entry, dump, enable_feature, follow, get, get_value, open,
-    poll_now, process_write, put, put_statuses, puts, simulate, simulate_stores, simulate_with_wal,
-    value_of, view, write_entry,
+    poll_now, process_write, put, put_statuses, puts, sequential, simulate, simulate_stores,
+    simulate_with_wal, value_of, view, write_entry,
 };
 use crate::{Database, DatabaseReader, INVALID_OFFSET};
 
@@ -81,8 +81,8 @@ fn an_entry_out_of_order_is_refused() {
     });
 }
 
-/// Whatever an entry holds, it is applied once the database made it: a request of the leader, and
-/// a write without any operation. One that fails isn't, and applies again.
+/// Whatever an entry holds, it is applied once the database made it: a request of the leader, a
+/// write that is rejected, and one without any operation. One that fails isn't, and applies again.
 #[test]
 fn every_entry_moves_the_last_applied() {
     simulate(async |stores| {
@@ -91,31 +91,37 @@ fn every_entry_moves_the_last_applied() {
             value: RecordChecksumRequest::default().into(),
             ..Default::default()
         };
+        let no_partition = PutRequest {
+            partition_key: None,
+            ..sequential("s", &[1])
+        };
         let entries = [
             control_entry(0, record_checksum),
-            write_entry(1, WriteRequest::default()),
+            write_entry(1, puts(vec![no_partition])),
+            write_entry(2, WriteRequest::default()),
         ];
         for (offset, entry) in (0..).zip(&entries) {
             let applied = follow(&mut db, entry).await.unwrap();
             assert_eq!(matches!(applied, Applied::Control(_)), offset == 0);
+            assert_eq!(matches!(applied, Applied::Rejected(_)), offset == 1);
             assert_eq!(db.reader().applied_offset(), offset);
             assert_eq!(commit_offset(&db).await, offset);
         }
 
         let damaged = LogEntry {
             value: vec![0xff],
-            ..write_entry(2, WriteRequest::default())
+            ..write_entry(3, WriteRequest::default())
         };
         let err = follow(&mut db, &damaged).await.unwrap_err();
         assert!(
-            matches!(err, DbError::InvalidEntry { offset: 2, .. }),
+            matches!(err, DbError::InvalidEntry { offset: 3, .. }),
             "{err}"
         );
-        assert_eq!(db.reader().applied_offset(), 1);
-        follow(&mut db, &write_entry(2, puts(vec![put("a", "v")])))
+        assert_eq!(db.reader().applied_offset(), 2);
+        follow(&mut db, &write_entry(3, puts(vec![put("a", "v")])))
             .await
             .unwrap();
-        assert_eq!(db.reader().applied_offset(), 2);
+        assert_eq!(db.reader().applied_offset(), 3);
         db.close().await.unwrap();
     });
 }

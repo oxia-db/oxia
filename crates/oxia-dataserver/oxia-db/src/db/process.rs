@@ -80,6 +80,7 @@ impl<F: Fs> Db<F> {
             offset,
             timestamp,
         );
+        scratch.generated_keys.clear();
         let mut operations = Operations {
             batch: &mut batch,
             scratch,
@@ -101,10 +102,7 @@ impl<F: Fs> Db<F> {
             Err(DbError::CorruptedRecord { key, .. }) if key.starts_with(NOTIFICATIONS_PREFIX) => {
                 Some(Rejection::InvalidSystemRecord { key })
             }
-            applied => {
-                applied?;
-                None
-            }
+            applied => applied?,
         };
         if let Some(rejection) = rejection {
             drop(batch);
@@ -148,6 +146,11 @@ impl<F: Fs> Db<F> {
         inner
             .notifications_tracker
             .committed(&scratch.notifications);
+        // Only once committed, as in Go: a waiter must never get a key that
+        // no record has, e.g. of a write that failed after its sequential put
+        for (sequence, key) in scratch.generated_keys.iter() {
+            inner.sequence_waiters.updated(sequence, key);
+        }
         Ok(Applied::Done)
     }
 

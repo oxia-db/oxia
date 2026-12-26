@@ -27,10 +27,12 @@ use oxia_proto::replication::Feature;
 /// Most of them change what a write does. The others are of the replication,
 /// with the advertisement of the commit offset, and of the reads, with the
 /// inclusive end of a range.
-pub const SUPPORTED: [Feature; 5] = [
+pub const SUPPORTED: [Feature; 7] = [
     Feature::FEATURE_DB_CHECKSUM,
     Feature::FEATURE_ORDERED_WRITES,
+    Feature::FEATURE_SEQUENCE_LAST_KEY_SEPARATOR,
     Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS,
+    Feature::FEATURE_SEQUENCE_KEY_VALIDATION,
     Feature::FEATURE_COMMIT_ADVERTISEMENT,
     Feature::FEATURE_RANGE_END_INCLUSIVE,
 ];

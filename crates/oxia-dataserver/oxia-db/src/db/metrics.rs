@@ -26,6 +26,7 @@ pub(super) struct Metrics {
     pub(super) deletes: Counter,
     pub(super) delete_ranges: Counter,
     pub(super) gets: Counter,
+    pub(super) sequence_updates: Counter,
     pub(super) lists: Counter,
     pub(super) range_scans: Counter,
 }
@@ -65,6 +66,10 @@ impl Metrics {
             gets: counter(
                 "oxia_server_db_gets_count",
                 "The total number of get operations",
+            ),
+            sequence_updates: counter(
+                "oxia_server_db_get_sequence_updates_count",
+                "The total number of get sequence updates operations",
             ),
             lists: counter(
                 "oxia_server_db_lists_count",

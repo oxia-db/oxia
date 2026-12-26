@@ -173,6 +173,23 @@ pub fn put(key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> PutRequest {
     }
 }
 
+/// A put of the value "0" whose key the sequence of `key` generates, with
+/// the partition key "x".
+pub fn sequential(key: &str, deltas: &[u64]) -> PutRequest {
+    PutRequest {
+        partition_key: Some(b"x".to_vec()),
+        sequence_key_delta: deltas.to_vec(),
+        ..put(key, "0")
+    }
+}
+
+/// The key of the sequence of `prefix` with `values`.
+pub fn seq_key(prefix: &str, values: &[u64]) -> String {
+    values.iter().fold(prefix.to_string(), |key, value| {
+        format!("{key}-{value:020}")
+    })
+}
+
 pub fn delete(key: &str) -> DeleteRequest {
     DeleteRequest {
         key: key.into(),

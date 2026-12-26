@@ -36,6 +36,7 @@ use crate::kvstore::{GetBuf, Kv};
 use crate::notifications::{
     self, Notifications, TRIMMED_NOTIFICATIONS_KEY, Tracker, trimming_interval,
 };
+use crate::sequences::waiters::{GeneratedKeys, SequenceWaiters};
 use crate::{Database, DbError, Factory};
 
 /// The [`Database`] of a shard, on roble. A [`Factory`] opens it.
@@ -64,12 +65,15 @@ pub(crate) struct Scratch {
     /// The response of an entry that nobody waits for.
     pub(super) response: WriteResponse,
     pub(super) notifications: Notifications,
-    /// The key of the flag of a feature.
+    /// The key that a sequence generated.
     pub(super) key: Vec<u8>,
     /// The keys that a range deletion deletes one by one, one after the
     /// other, and where each ends.
     pub(super) range_keys: Vec<u8>,
     pub(super) range_key_ends: Vec<usize>,
+    /// The keys that the sequential puts generated, for the waiters of their
+    /// sequences once the write commits.
+    pub(super) generated_keys: GeneratedKeys,
     /// The sizes of the messages of an entry, as it is encoded.
     pub(crate) sizes: SizeCache,
 }
@@ -121,6 +125,7 @@ impl<F: Fs> Db<F> {
             features: Cell::new(features),
             term: RefCell::new(term),
             notifications_tracker,
+            sequence_waiters: SequenceWaiters::default(),
             in_progress: Rc::default(),
             close_grace: factory.config.close_grace,
             read_ops_total: Cell::new(0),

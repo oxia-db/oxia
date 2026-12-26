@@ -21,7 +21,8 @@
 //! batch of its own, which the checksum of the database chains to the ones before.
 //!
 //! A write also keeps the notifications of its records (`notifications`), which the owner trims
-//! once past their retention.
+//! once past their retention. It generates the keys of the sequences, and gives them to those who
+//! wait for them (`sequences`).
 //!
 //! Not ported yet: Go's logs of an open that finds no notification, and of a pass of the trimmer that
 //! doesn't fail.
@@ -44,6 +45,8 @@ mod kvstore;
 )]
 pub mod kvstore;
 mod notifications;
+mod sequences;
+mod session;
 
 use std::time::{Instant, SystemTime};
 
@@ -63,6 +66,8 @@ pub use self::error::DbError;
 pub use self::factory::{Checkpoint, CheckpointState, Factory, FactoryConfig};
 pub use self::kvstore::{Snapshot, SnapshotChunk, SnapshotLoader};
 pub use self::notifications::{NotificationBatches, NotificationsReader};
+pub use self::sequences::waiters::SequenceUpdates;
+pub use self::session::session_key;
 
 use self::feature::Features;
 
@@ -153,7 +158,7 @@ pub trait Database {
     /// Closes the database, which flushes it, once every reader is dropped, with the reads in
     /// progress, which have one each. Those of the clients have a
     /// [moment](FactoryConfig::close_grace) to end, and it then [ends](DbReader::end_on_close) those
-    /// left. The readers of its notifications hold none: they end.
+    /// left. The readers of its notifications and of its sequences hold none: they end.
     ///
     /// # Errors
     ///
@@ -230,6 +235,13 @@ pub trait DatabaseReader: Clone {
         &self,
         request: &RangeScanRequestView<'_>,
     ) -> Result<Records<Self::Fs>, DbError>;
+
+    /// The last key of `sequence`, if it has one, then the key of each write that commits one.
+    ///
+    /// # Errors
+    ///
+    /// Those of the store.
+    async fn sequence_updates(&self, sequence: &[u8]) -> Result<SequenceUpdates, DbError>;
 
     /// The notifications of the entries after the offset `after`.
     fn notifications(&self, after: i64) -> NotificationsReader<Self::Fs>;

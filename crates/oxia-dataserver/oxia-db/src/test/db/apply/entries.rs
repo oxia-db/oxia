@@ -86,6 +86,46 @@ fn test_apply_log_entry_invalid_bytes() {
     });
 }
 
+/// A write that the leader rejects applies on a follower, with no effect: the
+/// commit offset of each moves past it.
+#[test]
+fn test_apply_log_entry_rejected_write() {
+    let sequential_put = |deltas: &[u64]| {
+        puts(vec![PutRequest {
+            partition_key: Some(b"s".to_vec()),
+            sequence_key_delta: deltas.to_vec(),
+            ..put("s", "s")
+        }])
+    };
+    simulate(async move |stores| {
+        let mut dbs = Vec::new();
+        for namespace in ["leader", "follower"] {
+            let db = open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
+            dbs.push((namespace, db, WriteResponse::default()));
+        }
+        // Fewer deltas than the parts of the sequence, the second time
+        for (offset, request) in (0..).zip([sequential_put(&[1, 1]), sequential_put(&[1])]) {
+            let entry = write_entry(offset, request);
+            for (namespace, db, response) in &mut dbs {
+                let context = format!("{namespace}, {offset}");
+                let applied = apply_answered(db, &entry, response).await;
+                let rejected = matches!(
+                    applied.unwrap(),
+                    Applied::Rejected(Rejection::InvalidSequentialKey(_))
+                );
+                assert_eq!(rejected, offset == 1, "{context}");
+                // The rejected write says nothing, rather than what the write
+                // before it said. Not in the Go test
+                assert_eq!(response.puts.is_empty(), offset == 1, "{context}");
+            }
+        }
+        for (_, db, _) in dbs {
+            assert_eq!(commit_offset(&db).await, 1);
+            db.close().await.unwrap();
+        }
+    });
+}
+
 /// The entries apply one after the other: a control request, then writes.
 #[test]
 fn test_apply_log_entry_multiple_entries() {

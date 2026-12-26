@@ -24,6 +24,7 @@ use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
+use super::apply::Rejection;
 use super::db::Scratch;
 use super::inner::{DELETE_RANGE_THRESHOLD, LOG_TARGET};
 use super::records::{decode_entry, put_entry, set_bytes};
@@ -31,6 +32,7 @@ use crate::DbError;
 use crate::feature::Features;
 use crate::kvstore::WriteBatch;
 use crate::notifications::NOTIFICATIONS_PREFIX;
+use crate::sequences::{self, SequentialKey};
 
 /// The operations of a write request, which it applies to the batch of the request.
 pub(super) struct Operations<'w, 'b, F: Fs> {
@@ -54,12 +56,14 @@ enum Op {
 }
 
 impl<F: Fs> Operations<'_, '_, F> {
-    /// Applies the operations of `request`, and writes the response of each to `response`.
+    /// Applies the operations of `request`, and writes the response of each
+    /// to `response`. Returns why the request is rejected, if it is: the batch, which holds the
+    /// operations before the one that is, must not commit.
     pub(super) async fn apply(
         &mut self,
         mut request: WriteRequestView<'_>,
         response: &mut WriteResponse,
-    ) -> Result<(), DbError> {
+    ) -> Result<Option<Rejection>, DbError> {
         let puts = request.puts.as_mut_vec();
         let deletes = &request.deletes;
         let ranges = &request.delete_ranges;
@@ -82,7 +86,10 @@ impl<F: Fs> Operations<'_, '_, F> {
                 Op::Put => {
                     // The entry takes the put's secondary indexes
                     let put = std::mem::take(&mut puts[p]);
-                    self.put(put, &mut response.puts[p]).await?;
+                    let rejection = self.put(put, &mut response.puts[p]).await?;
+                    if rejection.is_some() {
+                        return Ok(rejection);
+                    }
                     p += 1;
                 }
                 Op::Delete => {
@@ -96,24 +103,54 @@ impl<F: Fs> Operations<'_, '_, F> {
                 }
             }
         }
-        Ok(())
+        Ok(None)
     }
 
-    /// Applies `put`.
+    /// Applies `put`, and returns why the request is rejected, if it is.
     async fn put(
         &mut self,
         mut put: PutRequestView<'_>,
         response: &mut PutResponse,
-    ) -> Result<(), DbError> {
-        let key = put.key;
-        let existing = self.batch.get(key).await?;
+    ) -> Result<Option<Rejection>, DbError> {
+        // A sequential put generates its key, which no record has: it never
+        // reads one
+        let sequential = !put.sequence_key_delta.is_empty();
+        let existing = if sequential {
+            let key = &mut self.scratch.key;
+            match sequences::generate_key(self.batch, &put, self.features, key).await? {
+                SequentialKey::Generated => None,
+                SequentialKey::UnexpectedVersion => {
+                    fail_put(response, Status::UNEXPECTED_VERSION_ID);
+                    return Ok(None);
+                }
+                // Only this put fails, rather than the whole request
+                SequentialKey::Invalid(_)
+                    if self
+                        .features
+                        .contains(Feature::FEATURE_SEQUENCE_KEY_VALIDATION) =>
+                {
+                    fail_put(response, Status::INVALID_ARGUMENT);
+                    return Ok(None);
+                }
+                SequentialKey::Invalid(reason) => {
+                    return Ok(Some(Rejection::InvalidSequentialKey(reason)));
+                }
+            }
+        } else {
+            self.batch.get(put.key).await?
+        };
+        let key: &[u8] = if sequential {
+            &self.scratch.key
+        } else {
+            put.key
+        };
         let existing = existing
             .as_deref()
             .map(|value| decode_entry(key, value))
             .transpose()?;
-        if !has_expected_version(existing.as_ref(), put.expected_version_id) {
+        if !sequential && !has_expected_version(existing.as_ref(), put.expected_version_id) {
             fail_put(response, Status::UNEXPECTED_VERSION_ID);
-            return Ok(());
+            return Ok(None);
         }
 
         let version_id = put.override_version_id.unwrap_or_else(|| {
@@ -157,6 +194,10 @@ impl<F: Fs> Operations<'_, '_, F> {
         version.modified_timestamp = self.timestamp;
         version.session_id = put.session_id;
         set_bytes(&mut version.client_identity, put.client_identity);
+        set_bytes(&mut response.key, sequential.then_some(key));
+        if sequential {
+            self.scratch.generated_keys.push(put.key, key);
+        }
         tracing::debug!(
             target: LOG_TARGET,
             key = %key.escape_ascii(),
@@ -170,7 +211,7 @@ impl<F: Fs> Operations<'_, '_, F> {
                 .map(|identity| tracing::field::display(identity.escape_ascii())),
             "Applied put operation"
         );
-        Ok(())
+        Ok(None)
     }
 
     /// Applies `delete`.
@@ -323,8 +364,9 @@ fn has_expected_version(existing: Option<&StorageEntryView<'_>>, expected: Optio
     }
 }
 
-/// Fails a put with `status`: it has no version.
+/// Fails a put with `status`: it has no version, nor key.
 fn fail_put(response: &mut PutResponse, status: Status) {
     response.status = status.into();
     response.version = MessageField::none();
+    response.key = None;
 }

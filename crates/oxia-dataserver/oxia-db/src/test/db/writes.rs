@@ -106,6 +106,7 @@ fn test_db_records_its_metrics() {
         get(&db, &get_value("b")).await.unwrap();
         list(&db, &list_range("a", "z")).await;
         range_scan(&db, &RangeScanRequest::default()).await;
+        db.reader().sequence_updates(b"seq").await.unwrap();
         let mut reader = db.reader().notifications(-1);
         assert!(reader.read().await.unwrap());
 
@@ -117,6 +118,7 @@ fn test_db_records_its_metrics() {
             ("oxia_server_db_gets_count_total", 1.0),
             ("oxia_server_db_lists_count_total", 1.0),
             ("oxia_server_db_range_scans_count_total", 1.0),
+            ("oxia_server_db_get_sequence_updates_count_total", 1.0),
             ("oxia_server_db_batch_write_latency_seconds_count", 1.0),
             ("oxia_server_db_get_latency_seconds_count", 1.0),
             ("oxia_server_db_list_latency_seconds_count", 2.0),

@@ -27,7 +27,7 @@ use super::iter::{ListIter, RangeScanIter};
 use super::records::{add_one, decode_entry, set_found, set_not_found};
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig};
 use crate::notifications::Cursor;
-use crate::{DbError, DbReader, NotificationBatches};
+use crate::{DbError, DbReader, NotificationBatches, SequenceUpdates, sequences};
 
 impl<F: Fs> Inner<F> {
     /// Reads the record that `request` asks for, and writes it to `response`:
@@ -147,6 +147,23 @@ impl<F: Fs> DbReader<F> {
 }
 
 impl<F: Fs> Inner<F> {
+    /// The last key of `sequence`, as Go's `GetSequenceUpdates`: the one that the database holds,
+    /// if any, then the key of every write that commits one.
+    pub(super) async fn sequence_updates(
+        &self,
+        sequence: &[u8],
+    ) -> Result<SequenceUpdates, DbError> {
+        self.metrics.sequence_updates.inc();
+        // Registered before the read, as in Go: a write that commits during
+        // the read gives its key, which the read's doesn't override
+        let updates = self.sequence_waiters.register(sequence);
+        let mut key = Vec::new();
+        if sequences::read_last_key(&self.kv, sequence, &mut key).await? {
+            updates.offer_read(&key);
+        }
+        Ok(updates)
+    }
+
     /// Reads into `batches` the next batches of `cursor`, at most 100, and
     /// moves it past them, once it waited for the first one, as Go's
     /// `ReadNextNotifications` reads once it waited.
