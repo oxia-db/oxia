@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The reads.
+//! The reads, but for those through a secondary index (`sec_indexes`).
 
 use std::time::Instant;
 
@@ -23,7 +23,7 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::inner::Inner;
-use super::iter::{ListIter, RangeScanIter};
+use super::iter::{ListIter, PrefixIter, RangeScanIter};
 use super::records::{add_one, decode_entry, set_found, set_not_found};
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig};
 use crate::notifications::Cursor;
@@ -77,12 +77,12 @@ impl<F: Fs> Inner<F> {
             )
             .await?
         {
-            set_not_found(response);
+            set_not_found(response, None, None);
             return Ok(());
         }
         let entry = decode_entry(buf.key(), buf.value())?;
         let key = (comparison != Comparison::Equal).then_some(buf.key());
-        set_found(response, key, &entry, request.include_value);
+        set_found(response, key, None, &entry, request.include_value);
         Ok(())
     }
 
@@ -95,7 +95,8 @@ impl<F: Fs> Inner<F> {
 }
 
 impl<F: Fs> DbReader<F> {
-    /// The records that `request` lists, positioned on the first.
+    /// The records that `request` lists by their keys, whatever index it names, positioned on
+    /// the first.
     pub(crate) async fn list_records(
         &self,
         request: &ListRequestView<'_>,
@@ -109,7 +110,8 @@ impl<F: Fs> DbReader<F> {
         self.records(start, end, config).await
     }
 
-    /// The records that `request` scans, positioned on the first.
+    /// The records that `request` scans by their keys, as [`list_records`](Self::list_records)
+    /// lists them.
     pub(crate) async fn scan_records(
         &self,
         request: &RangeScanRequestView<'_>,
@@ -143,6 +145,33 @@ impl<F: Fs> DbReader<F> {
             end_inclusive: config.include_upper_bound,
             made_at: Instant::now(),
         })
+    }
+
+    /// The keys that start with `prefix` and sort before `end`, or all of
+    /// them if `end` is empty, internal keys included, as the store holds them
+    /// now, with the record of any key at the same point in time. The iterator
+    /// is positioned with `seek_ge`.
+    pub(crate) fn key_prefix_iterator(
+        &self,
+        prefix: &[u8],
+        end: &[u8],
+    ) -> Result<PrefixIter<F>, DbError> {
+        Ok(PrefixIter {
+            db: self.clone(),
+            it: self.inner.kv.key_prefix_iterator(prefix, end)?,
+            listed_at: None,
+        })
+    }
+
+    /// The iterator of [`key_prefix_iterator`](Self::key_prefix_iterator), for
+    /// the list of an index, as Go's `ListPrefix`: it counts as a read and as
+    /// a list, whose latency it records once dropped.
+    pub(crate) fn list_prefix(&self, prefix: &[u8], end: &[u8]) -> Result<PrefixIter<F>, DbError> {
+        self.inner.metrics.lists.inc();
+        add_one(&self.inner.read_ops_total);
+        let mut it = self.key_prefix_iterator(prefix, end)?;
+        it.listed_at = Some(Instant::now());
+        Ok(it)
     }
 }
 

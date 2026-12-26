@@ -14,36 +14,28 @@
 
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
-use crate::controller::lead::secondary_indexes::list::secondary_index_list;
-use crate::controller::lead::secondary_indexes::range_scan::secondary_index_range_scan;
-use crate::controller::lead::secondary_indexes::write::WrapperUpdateCallback;
-use oxia_db::DbError;
-use oxia_proto::io::oxia::proto::v1::GetResponse;
-use oxia_proto::io::oxia::proto::v1::KeyComparisonType;
-use oxia_proto::io::oxia::proto::v1::ListRequestView;
-use oxia_proto::io::oxia::proto::v1::RangeScanRequestView;
-
 use std::task::Poll;
 
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::PutRequest;
+use oxia_proto::io::oxia::proto::v1::{
+    GetResponse, ListRequestView, PutRequest, RangeScanRequestView,
+};
+use oxia_proto::replication::Feature;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::*;
-use oxia_db::Db;
-use oxia_db::tests::{Stores, index, poll_now, put, puts, simulate, write_with};
+use crate::sec_indexes::{secondary_index_list, secondary_index_range_scan};
+use crate::tests::{Stores, enable_feature, index, poll_now, put, puts, simulate, write};
+use crate::{Database, Db, DbError};
 
 /// A list or a range scan through an index fails when a read of the disk
 /// fails: as it starts, or as it moves, which reads the next entries and, for
-/// a range scan, their records. It is then on no entry. A get through an index
-/// fails as its reads do too: a FLOOR that fails its seek doesn't go on to the
-/// entry before, which Go's did once, nor does a LOWER that fails to read the
-/// entries of a shorter key answer with the entry before the search key. Go
-/// fails the making of the iterator and the reads of the records with a hook
-/// on the database; making a prefix iterator reads nothing here, as for
+/// a range scan, their records. It is then on no entry. Go fails the making of
+/// the iterator and the reads of the records with a hook on the database;
+/// making a prefix iterator reads nothing here, as for
 /// TestDBKeyPrefixIteratorFailsWhenScanFails. The secondary keys and the
 /// values are long, so that each entry and each record takes reads of its
 /// own. The entries of the index "a" sort first, and fill the block that the
@@ -52,7 +44,7 @@ use oxia_db::tests::{Stores, index, poll_now, put, puts, simulate, write_with};
 #[test]
 fn test_secondary_index_reads_fail_on_read_error() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let long = "x".repeat(100_000);
         let records = (0..3).map(|i| PutRequest {
             secondary_indexes: vec![
@@ -61,10 +53,7 @@ fn test_secondary_index_reads_fail_on_read_error() {
             ],
             ..put(format!("/{i}"), &long)
         });
-        let mut callback = WrapperUpdateCallback::default();
-        write_with(&db, &puts(records.collect()), 0, 0, &mut callback)
-            .await
-            .unwrap();
+        write(&mut db, &puts(records.collect()), 0).await.unwrap();
         // The entries and the records go to the disk
         db.close().await.unwrap();
 
@@ -81,22 +70,6 @@ fn test_secondary_index_reads_fail_on_read_error() {
             let context = format!("{at:?}: {list_failures:?} {scan_failures:?}");
             assert!(0 < listed && listed < scanned, "{context}");
         }
-        for (comparison, key) in [
-            (KeyComparisonType::EQUAL, format!("s1{long}")),
-            (KeyComparisonType::FLOOR, format!("s1{long}")),
-            // The walk back from the search key finds the entry of "/0", and
-            // then LOWER reads the entries of the secondary key of "/1", which
-            // the requested key extends
-            (KeyComparisonType::LOWER, format!("s1{long}\x01")),
-        ] {
-            let get = get_request("idx", key, comparison);
-            let get_failures = read_failures(&stores, async |db| {
-                let response = get_index(db, &get).await;
-                response.map_err(|err| (FailedAt::Start, err))
-            })
-            .await;
-            assert!(!get_failures.is_empty(), "{comparison:?}");
-        }
     });
 }
 
@@ -110,7 +83,8 @@ fn test_secondary_index_reads_fail_on_read_error() {
 #[cfg(not(target_env = "msvc"))]
 fn test_secondary_index_reads_allocations() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
+        enable_feature(&db, Feature::FEATURE_RANGE_END_INCLUSIVE);
         // In the order of their entries. The first is the longest, so that its
         // keys grow the buffers
         let records = [
@@ -121,20 +95,17 @@ fn test_secondary_index_reads_allocations() {
             // Extends "b" with the separator
             ("/d", "b\x01x"),
         ];
-        let write = records.map(|(key, secondary_key)| PutRequest {
+        let indexed = records.map(|(key, secondary_key)| PutRequest {
             secondary_indexes: vec![index("idx", secondary_key)],
             ..put(key, "v")
         });
-        let mut callback = WrapperUpdateCallback::default();
-        write_with(&db, &puts(write.into()), 0, 0, &mut callback)
-            .await
-            .unwrap();
+        write(&mut db, &puts(indexed.into()), 0).await.unwrap();
 
         // To the entry of "/c", seeking past the one of "/b", then past the
         // end, skipping the one of "/d"
         let bytes = list_request(Some("idx"), "a", "b", true).encode_to_vec();
         let view = ListRequestView::decode_view(&bytes).unwrap();
-        let mut it = secondary_index_list(&db, &view).await.unwrap();
+        let mut it = secondary_index_list(&db.reader, &view).await.unwrap();
         assert_eq!(it.key(), b"/aaaaaaaa");
         let (to_c, moved) = allocated_bytes(|| poll_now(it.next()));
         assert!(matches!(moved, Poll::Ready(Ok(true))));
@@ -146,6 +117,7 @@ fn test_secondary_index_reads_allocations() {
         // The same moves of its prefix iterator
         let prefix = b"__oxia/idx/idx/";
         let mut raw = db
+            .reader
             .key_prefix_iterator(prefix, b"__oxia/idx/idx/b\x02")
             .unwrap();
         let start = poll_now(raw.seek_ge(b"__oxia/idx/idx/a"));
@@ -166,11 +138,11 @@ fn test_secondary_index_reads_allocations() {
 
         let bytes = scan_request(Some("idx"), "a", "c", false).encode_to_vec();
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-        let mut scan = secondary_index_range_scan(&db, &view).await.unwrap();
+        let mut scan = secondary_index_range_scan(&db.reader, &view).await.unwrap();
         let bytes = list_request(Some("idx"), "a", "c", false).encode_to_vec();
         let view = ListRequestView::decode_view(&bytes).unwrap();
-        let mut list = secondary_index_list(&db, &view).await.unwrap();
-        let mut reader = db.key_prefix_iterator(b"", b"").unwrap();
+        let mut list = secondary_index_list(&db.reader, &view).await.unwrap();
+        let mut reader = db.reader.key_prefix_iterator(b"", b"").unwrap();
         let mut response = GetResponse::default();
         // The first record grows the buffers of the response
         let read = poll_now(reader.record(b"/aaaaaaaa", b"aaaaaaaa", true, &mut response));

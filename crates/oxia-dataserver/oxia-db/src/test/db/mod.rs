@@ -75,3 +75,4 @@ pub use self::harness::{CapturedLogs, OnDisk, logged, logged_test, output};
 pub use self::requests::*;
 pub use self::stores::keys;
 pub(crate) use self::stores::{Write, assert_writes, count_read_failures, new_kv, put_records};
+pub use crate::sec_indexes::tests as sec_indexes;

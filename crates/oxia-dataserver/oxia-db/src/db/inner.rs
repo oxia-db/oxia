@@ -102,8 +102,9 @@ pub(crate) struct Inner<F: Fs> {
     /// longer than `close_grace`. Each adds itself, and leaves as it ends.
     pub(super) in_progress: Rc<InProgress>,
     pub(super) close_grace: Duration,
-    /// The reads of the database, as Go's `readOpsTotal`: the gets, the lists and the range scans.
-    /// The readers count them.
+    /// The reads of the database, as Go's `readOpsTotal`: the gets, the lists, the
+    /// range scans, and the records that the iterators of a prefix read. The
+    /// readers count them.
     pub(super) read_ops_total: Cell<u64>,
     /// The operations of the writes applied, as Go's `writeOpsTotal`.
     pub(super) write_ops_total: Cell<u64>,

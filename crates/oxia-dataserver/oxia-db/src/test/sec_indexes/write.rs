@@ -18,12 +18,10 @@ use oxia_proto::replication::Feature;
 use oxia_rt::Runtime;
 
 use crate::Database;
+use crate::sec_indexes::tests::*;
 use crate::tests::{
     Stores, index, index_key_of, keys, put, put_statuses, puts, session_of, text, write,
 };
-
-/// The session of the tests.
-const SESSION_ID: i64 = 12345;
 
 /// With FEATURE_SECONDARY_INDEX_NAME_VALIDATION, a put fails with
 /// INVALID_ARGUMENT if the name of one of its indexes has a '/'.
@@ -79,8 +77,9 @@ fn test_secondary_index_name_validation() {
 
 /// The end of a session deletes the entries of the indexes of its ephemeral
 /// records with FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP, and leaves them
-/// otherwise. The session is the key of the session that the session manager
-/// writes, without the manager.
+/// otherwise, which the lists through the indexes return. The test reads the
+/// entries from the store too. The session is the key of the session that the
+/// session manager writes, without the manager.
 #[test]
 fn test_secondary_indices_session_end() {
     Runtime::block_on_compio(|runtime| async move {
@@ -90,6 +89,8 @@ fn test_secondary_indices_session_end() {
                 "feature enabled",
                 vec![Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP],
                 vec![entry("my-idx", "1", b"/persistent")],
+                vec!["/persistent"],
+                vec![],
             ),
             (
                 "feature disabled",
@@ -99,9 +100,11 @@ fn test_secondary_indices_session_end() {
                     entry("my-idx", "1", b"/persistent"),
                     entry("other-idx", "0", b"/ephemeral"),
                 ],
+                vec!["/ephemeral", "/persistent"],
+                vec!["/ephemeral"],
             ),
         ];
-        for (name, features, entries) in cases {
+        for (name, features, entries, my_index, other_index) in cases {
             let stores = Stores::new(runtime.clone(), false);
             let mut db = stores.open(Encoder::Hierarchical).await;
             for &feature in &features {
@@ -137,6 +140,13 @@ fn test_secondary_indices_session_end() {
             expected.push("/persistent".to_string());
             expected.sort();
             assert_eq!(keys(&db).await, expected, "{name}");
+            let list = |index| list_request(Some(index), "", b"\xff", false);
+            assert_eq!(list_index(&db, &list("my-idx")).await, my_index, "{name}");
+            assert_eq!(
+                list_index(&db, &list("other-idx")).await,
+                other_index,
+                "{name}"
+            );
             db.close().await.unwrap();
         }
     })

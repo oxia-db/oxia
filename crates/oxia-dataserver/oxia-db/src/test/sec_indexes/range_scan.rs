@@ -14,22 +14,17 @@
 
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
-use oxia_proto::io::oxia::proto::v1::RangeScanRequestView;
-use oxia_proto::io::oxia::proto::v1::Status;
-
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
-    DeleteRangeRequest, PutRequest, RangeScanRequest, WriteRequest,
+    DeleteRangeRequest, PutRequest, RangeScanRequest, RangeScanRequestView, Status, WriteRequest,
 };
 use roble::sim::SimFs;
 
 use super::*;
-use crate::controller::lead::secondary_indexes::tests::*;
-use crate::controller::lead::secondary_indexes::write::*;
-use oxia_db::Db;
-use oxia_db::tests::session_of;
-use oxia_db::tests::{index, put, puts, simulate, status, text, write_with};
+use crate::sec_indexes::tests::*;
+use crate::tests::{index, put, puts, session_of, simulate, status, text, write};
+use crate::{Database, Db};
 
 /// A range scan through an index returns the records whose secondary key is
 /// in its range, in the order of their secondary keys, with them, until the
@@ -37,11 +32,8 @@ use oxia_db::tests::{index, put, puts, simulate, status, text, write_with};
 #[test]
 fn test_secondary_indices_range_scan() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
-        let mut callback = WrapperUpdateCallback::default();
-        write_with(&db, &indexed_puts("my-idx"), 0, 0, &mut callback)
-            .await
-            .unwrap();
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        write(&mut db, &indexed_puts("my-idx"), 0).await.unwrap();
         let scan = async |db: &Db<SimFs>, start, end| {
             let records = scan_index(db, &scan_request(Some("my-idx"), start, end, false)).await;
             scanned(&records)
@@ -54,9 +46,7 @@ fn test_secondary_indices_range_scan() {
         assert!(scan_index(&db, &wrong_index).await.is_empty());
 
         // Individual delete
-        write_with(&db, &deletes(&[b"/b"]), 1, 0, &mut callback)
-            .await
-            .unwrap();
+        write(&mut db, &deletes(&[b"/b"]), 1).await.unwrap();
         let expected = [
             record("/a", "0"),
             record("/c", "2"),
@@ -74,9 +64,7 @@ fn test_secondary_indices_range_scan() {
             }],
             ..Default::default()
         };
-        write_with(&db, &delete_range, 2, 0, &mut callback)
-            .await
-            .unwrap();
+        write(&mut db, &delete_range, 2).await.unwrap();
         let expected = [record("/d", "3"), record("/e", "4")];
         assert_eq!(scan(&db, "0", "99999").await, expected);
         db.close().await.unwrap();
@@ -88,8 +76,8 @@ fn test_secondary_indices_range_scan() {
 #[test]
 fn test_secondary_index_range_scan_without_values() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
-        let write = puts(vec![
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        let request = puts(vec![
             PutRequest {
                 secondary_indexes: vec![index("my-idx", "1")],
                 ..put("/a", "0")
@@ -99,9 +87,7 @@ fn test_secondary_index_range_scan_without_values() {
                 ..put("/b", "1")
             },
         ]);
-        write_with(&db, &write, 0, 0, &mut WrapperUpdateCallback::default())
-            .await
-            .unwrap();
+        write(&mut db, &request, 0).await.unwrap();
 
         let request = RangeScanRequest {
             include_values: Some(false),
@@ -124,35 +110,28 @@ fn test_secondary_index_range_scan_without_values() {
 #[test]
 fn test_secondary_index_range_scan_returns_records_as_of_start() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
-        let mut callback = WrapperUpdateCallback::default();
-        write_with(&db, &indexed_puts("my-idx"), 0, 0, &mut callback)
-            .await
-            .unwrap();
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        write(&mut db, &indexed_puts("my-idx"), 0).await.unwrap();
 
         let bytes = scan_request(Some("my-idx"), "0", "9", false).encode_to_vec();
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-        let mut it = secondary_index_range_scan(&db, &view).await.unwrap();
+        let mut it = secondary_index_range_scan(&db.reader, &view).await.unwrap();
         // Once the scan started
-        let write = WriteRequest {
+        let request = WriteRequest {
             puts: vec![PutRequest {
                 secondary_indexes: vec![index("my-idx", "8")],
                 ..put("/c", "8")
             }],
             ..deletes(&[b"/b", b"/e"])
         };
-        write_with(&db, &write, 1, 0, &mut callback).await.unwrap();
+        write(&mut db, &request, 1).await.unwrap();
         let mut keys = Vec::new();
         while it.is_valid() {
             let record = it.record();
-            assert_eq!(status(record.status), Status::OK, "{}", text(it.key()));
-            assert_eq!(
-                record.value,
-                record.secondary_index_key,
-                "{}",
-                text(it.key())
-            );
-            keys.push(text(it.key()));
+            let key = text(record.key.as_deref().unwrap());
+            assert_eq!(status(record.status), Status::OK, "{key}");
+            assert_eq!(record.value, record.secondary_index_key, "{key}");
+            keys.push(key);
             it.next().await.unwrap();
         }
         assert_eq!(keys, ["/a", "/b", "/c", "/d", "/e"]);
@@ -169,13 +148,12 @@ fn test_secondary_index_range_scan_returns_records_as_of_start() {
 #[test]
 fn test_secondary_index_range_scan_skips_leaked_entries() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
-        let mut callback = WrapperUpdateCallback::default();
+        let mut db = stores.open(Encoder::Hierarchical).await;
         let session = session_of(SESSION_ID);
-        write_with(&db, &puts(vec![put(&session, "")]), 0, 0, &mut callback)
+        write(&mut db, &puts(vec![put(&session, "")]), 0)
             .await
             .unwrap();
-        let write = puts(vec![
+        let request = puts(vec![
             PutRequest {
                 session_id: Some(SESSION_ID),
                 secondary_indexes: vec![index("my-idx", "0")],
@@ -186,10 +164,8 @@ fn test_secondary_index_range_scan_skips_leaked_entries() {
                 ..put("/persistent", "1")
             },
         ]);
-        write_with(&db, &write, 1, 0, &mut callback).await.unwrap();
-        write_with(&db, &deletes(&[&session]), 2, 0, &mut callback)
-            .await
-            .unwrap();
+        write(&mut db, &request, 1).await.unwrap();
+        write(&mut db, &deletes(&[&session]), 2).await.unwrap();
 
         // The index still lists the record of the ended session
         let list = list_request(Some("my-idx"), "0", "9", false);
@@ -207,20 +183,18 @@ fn test_secondary_index_range_scan_skips_leaked_entries() {
 #[test]
 fn test_secondary_index_range_scan_iterator_key_is_primary_key() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        let write = puts(vec![PutRequest {
+        let mut db = stores.open(Encoder::Natural).await;
+        let request = puts(vec![PutRequest {
             secondary_indexes: vec![index("idx", "s")],
             ..put("/a", "v")
         }]);
-        write_with(&db, &write, 0, 0, &mut WrapperUpdateCallback::default())
-            .await
-            .unwrap();
+        write(&mut db, &request, 0).await.unwrap();
 
         let bytes = scan_request(Some("idx"), "a", "z", false).encode_to_vec();
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-        let mut it = secondary_index_range_scan(&db, &view).await.unwrap();
+        let mut it = secondary_index_range_scan(&db.reader, &view).await.unwrap();
         assert!(it.is_valid());
-        assert_eq!(it.key(), b"/a");
+        assert_eq!(it.record().key.as_deref(), Some(&b"/a"[..]));
         assert!(!it.next().await.unwrap());
         assert!(!it.is_valid());
         drop(it);

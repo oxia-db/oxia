@@ -15,17 +15,16 @@
 //! A range scan through an index: the records of its entries in a range.
 
 use oxia_proto::io::oxia::proto::v1::{GetResponse, RangeScanRequestView, Status};
-use roble::{FileFs, Fs};
-
-use oxia_db::{Db, DbError};
+use roble::Fs;
 
 use super::list::IndexListIter;
+use crate::{DbError, DbReader};
 
 /// Scans the records whose entry in the index of `request` has a secondary
 /// key in the range of the request, positioned on the first, as Go's
 /// `newSecondaryIndexRangeScanIterator`.
-pub async fn secondary_index_range_scan<F: Fs>(
-    db: &Db<F>,
+pub(crate) async fn secondary_index_range_scan<F: Fs>(
+    db: &DbReader<F>,
     request: &RangeScanRequestView<'_>,
 ) -> Result<IndexRangeScanIter<F>, DbError> {
     let list = IndexListIter::new(
@@ -54,7 +53,7 @@ pub async fn secondary_index_range_scan<F: Fs>(
 /// returns whether it is on a record: it is on none past the end of the range,
 /// and after an error.
 #[derive(Debug)]
-pub struct IndexRangeScanIter<F: Fs = FileFs> {
+pub(crate) struct IndexRangeScanIter<F: Fs> {
     list: IndexListIter<F>,
     include_values: bool,
     /// The record of the entry it is on.
@@ -62,28 +61,25 @@ pub struct IndexRangeScanIter<F: Fs = FileFs> {
 }
 
 impl<F: Fs> IndexRangeScanIter<F> {
-    /// Whether it is on a record.
-    #[must_use]
-    pub fn is_valid(&self) -> bool {
-        self.list.is_valid()
+    /// Whether the entries of the end of its range are a part of it.
+    pub(crate) fn is_end_inclusive(&self) -> bool {
+        self.list.is_end_inclusive()
     }
 
-    /// The key of the record it is on.
-    #[must_use]
-    pub fn key(&self) -> &[u8] {
-        self.list.key()
+    /// Whether it is on a record.
+    pub(crate) fn is_valid(&self) -> bool {
+        self.list.is_valid()
     }
 
     /// The record it is on, with its key and the secondary key of its entry:
     /// the records come in the order of their secondary keys, which the
     /// clients need to merge those of several shards in that order.
-    #[must_use]
-    pub fn record(&self) -> &GetResponse {
+    pub(crate) fn record(&self) -> &GetResponse {
         &self.record
     }
 
     /// Moves to the next record.
-    pub async fn next(&mut self) -> Result<bool, DbError> {
+    pub(crate) async fn next(&mut self) -> Result<bool, DbError> {
         self.list.next().await?;
         self.read_record().await
     }
@@ -109,5 +105,5 @@ impl<F: Fs> IndexRangeScanIter<F> {
 }
 
 #[cfg(test)]
-#[path = "../../../test/controller/lead/secondary_indexes/range_scan.rs"]
+#[path = "../test/sec_indexes/range_scan.rs"]
 mod tests;

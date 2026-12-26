@@ -16,21 +16,20 @@
 
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;
-use roble::{FileFs, Fs};
+use roble::Fs;
 
-use oxia_db::{Db, DbError, ListPrefixIter};
-
-use crate::controller::lead::leader_controller::split_deferred_filter::kept_index_entries;
-use oxia_db::index_keys::{
+use super::keys::{
     ENTRIES_END, INDEX_KEY_PREFIX, SEPARATOR, parse_secondary_index_key, range_bound,
 };
+use crate::db::PrefixIter;
+use crate::{DbError, DbReader};
 
 /// Lists the keys of the records whose entry in the index of `request` has a
 /// secondary key in the range of the request, positioned on the first, as
 /// Go's `newSecondaryIndexListIterator`: in the order of the secondary keys,
 /// and a record once for each of its entries in the range.
-pub async fn secondary_index_list<F: Fs>(
-    db: &Db<F>,
+pub(crate) async fn secondary_index_list<F: Fs>(
+    db: &DbReader<F>,
     request: &ListRequestView<'_>,
 ) -> Result<IndexListIter<F>, DbError> {
     IndexListIter::new(
@@ -49,11 +48,12 @@ pub async fn secondary_index_list<F: Fs>(
 /// and returns whether it is on an entry: it is on none past the end of the
 /// range, and after an error.
 #[derive(Debug)]
-pub struct IndexListIter<F: Fs = FileFs> {
+pub(crate) struct IndexListIter<F: Fs> {
     /// The entries of the index, from the start of the range to its end.
-    pub(super) it: ListPrefixIter<F>,
+    pub(super) it: PrefixIter<F>,
     /// The encoding of the keys, which gives their order in the store.
     encoder: Encoder,
+    end_inclusive: bool,
     /// With an inclusive end, the start of the entries of the end key, which
     /// it goes through after the range without its end, skipping the ones of
     /// the secondary keys that extend the end key with the separator. Empty
@@ -76,16 +76,18 @@ pub struct IndexListIter<F: Fs = FileFs> {
 
 impl<F: Fs> IndexListIter<F> {
     /// The entries of the index `name` whose secondary key is in [`start`,
-    /// `end`), followed, if `end_inclusive` and `start` is not after `end`, by
-    /// the entries of `end`, positioned on the first.
+    /// `end`), followed, if `end_inclusive`, on a shard with
+    /// `FEATURE_RANGE_END_INCLUSIVE`, and if `start` is not after `end`, by the
+    /// entries of `end`, positioned on the first.
     pub(super) async fn new(
-        db: &Db<F>,
+        db: &DbReader<F>,
         name: &[u8],
         start: &[u8],
         end: &[u8],
         end_inclusive: bool,
     ) -> Result<Self, DbError> {
-        let encoder = db.encoder();
+        let end_inclusive = end_inclusive && db.inner.has_inclusive_ends();
+        let encoder = db.inner.kv.encoder();
         let (mut a, mut b) = (Vec::new(), Vec::new());
         // The iterator only visits the entries of the index. With the
         // hierarchical key sorting, they are not contiguous: they are grouped
@@ -107,12 +109,11 @@ impl<F: Fs> IndexListIter<F> {
             encoded_end_key_entries = encoder.encode(&end_key_entries, &mut b).to_vec();
             read_end = [&prefix, end, &[ENTRIES_END]].concat();
         }
-        let split_filter = db.deferred_split_filter();
-        let mut entries = db.list_prefix(&prefix, &read_end)?;
-        kept_index_entries(split_filter, &mut entries, b"");
+        let entries = db.list_prefix(&prefix, &read_end)?;
         let mut it = Self {
             it: entries,
             encoder,
+            end_inclusive,
             end_key_entries,
             encoded_end,
             encoded_end_key_entries,
@@ -126,20 +127,23 @@ impl<F: Fs> IndexListIter<F> {
         Ok(it)
     }
 
+    /// Whether the entries of the end of its range are a part of it.
+    pub(crate) fn is_end_inclusive(&self) -> bool {
+        self.end_inclusive
+    }
+
     /// Whether it is on an entry.
-    #[must_use]
-    pub fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         self.valid
     }
 
     /// The key of the record of the entry it is on.
-    #[must_use]
-    pub fn key(&self) -> &[u8] {
+    pub(crate) fn key(&self) -> &[u8] {
         &self.primary_key
     }
 
     /// Moves to the next entry.
-    pub async fn next(&mut self) -> Result<bool, DbError> {
+    pub(crate) async fn next(&mut self) -> Result<bool, DbError> {
         self.valid = false;
         self.it.next().await?;
         self.read_key().await
@@ -190,5 +194,5 @@ impl<F: Fs> IndexListIter<F> {
 }
 
 #[cfg(test)]
-#[path = "../../../test/controller/lead/secondary_indexes/list.rs"]
+#[path = "../test/sec_indexes/list.rs"]
 mod tests;

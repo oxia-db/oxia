@@ -30,12 +30,14 @@ use crate::feature::{self, Features};
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig, Kv, SnapshotReader, WriteBatch};
 
 /// Writes to `response` that a read found the record whose entry is `entry`:
-/// the version of the entry, its value if `include_value`, and the `key` that
-/// the response returns, if any. An empty value is left out, as Go leaves it:
-/// its stored entry doesn't encode it, and reads back as none.
+/// the version of the entry, its value if `include_value`, and the `key` and
+/// the `secondary_key` that the response returns, if any. An empty value is
+/// left out, as Go leaves it: its stored entry doesn't encode it, and reads
+/// back as none.
 pub(crate) fn set_found(
     response: &mut GetResponse,
     key: Option<&[u8]>,
+    secondary_key: Option<&[u8]>,
     entry: &StorageEntryView<'_>,
     include_value: bool,
 ) {
@@ -50,14 +52,21 @@ pub(crate) fn set_found(
     let value = include_value.then_some(entry.value);
     set_bytes(&mut response.value, value.filter(|value| !value.is_empty()));
     set_bytes(&mut response.key, key);
+    set_bytes(&mut response.secondary_index_key, secondary_key);
 }
 
-/// Writes to `response` that a read found no record.
-pub(crate) fn set_not_found(response: &mut GetResponse) {
+/// Writes to `response` that a read found no record, with the `key` and the
+/// `secondary_key` that the response returns all the same, if any.
+pub(crate) fn set_not_found(
+    response: &mut GetResponse,
+    key: Option<&[u8]>,
+    secondary_key: Option<&[u8]>,
+) {
     response.status = Status::KEY_NOT_FOUND.into();
     response.version = MessageField::none();
     response.value = None;
-    response.key = None;
+    set_bytes(&mut response.key, key);
+    set_bytes(&mut response.secondary_index_key, secondary_key);
 }
 
 /// Sets `field` to a copy of `value`, in the room that it has.

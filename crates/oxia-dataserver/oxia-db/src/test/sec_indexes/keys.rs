@@ -14,9 +14,6 @@
 
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
-use crate::DbError;
-use oxia_key::url::path_escape;
-
 use super::*;
 use crate::tests::text;
 

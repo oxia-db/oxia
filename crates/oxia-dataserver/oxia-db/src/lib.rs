@@ -220,17 +220,18 @@ pub trait DatabaseReader: Clone {
         request: &'request ReadRequestView<'request>,
     ) -> Gets<'request, Self::Fs>;
 
-    /// The keys in the range of `request`: those of the records as they are when it starts. The end
-    /// that a request asks to include is a part of the range on a shard with
-    /// `FEATURE_RANGE_END_INCLUSIVE` only: the cursor [says](Keys::is_end_inclusive) whether it is.
+    /// The keys in the range of `request`, through its index if it names one: those of the records
+    /// as they are when it starts. The end that a request asks to include is a part of the range on
+    /// a shard with `FEATURE_RANGE_END_INCLUSIVE` only: the cursor [says](Keys::is_end_inclusive)
+    /// whether it is.
     ///
     /// # Errors
     ///
     /// Those of the store, and a record that is damaged.
     async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<Self::Fs>, DbError>;
 
-    /// The records in the range of `request`, as they are when it starts. The end of the range is
-    /// as of [`list`](Self::list).
+    /// The records in the range of `request`, through its index if it names one, as they are when
+    /// it starts. The end of the range is as of [`list`](Self::list).
     ///
     /// # Errors
     ///
