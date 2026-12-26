@@ -2446,14 +2446,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-checksum"
-version = "0.0.0-dev"
-dependencies = [
- "crc-fast",
- "oxia-rt",
-]
-
-[[package]]
 name = "oxia-cli"
 version = "0.0.0-dev"
 dependencies = [
@@ -2507,6 +2499,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-crc"
+version = "0.0.0-dev"
+dependencies = [
+ "crc-fast",
+ "oxia-rt",
+]
+
+[[package]]
 name = "oxia-ctl"
 version = "0.0.0-dev"
 dependencies = [
@@ -2536,7 +2536,7 @@ dependencies = [
  "nanometer",
  "opentelemetry",
  "opentelemetry_sdk",
- "oxia-checksum",
+ "oxia-crc",
  "oxia-key",
  "oxia-metrics",
  "oxia-proto",
@@ -2767,8 +2767,8 @@ dependencies = [
  "http",
  "oxia-async",
  "oxia-backoff",
- "oxia-checksum",
  "oxia-config",
+ "oxia-crc",
  "oxia-db",
  "oxia-error",
  "oxia-key",

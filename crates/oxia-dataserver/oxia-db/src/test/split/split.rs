@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_checksum::Checksum;
+use oxia_crc::Checksum;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::Status;
 use roble::sim::SimFs;

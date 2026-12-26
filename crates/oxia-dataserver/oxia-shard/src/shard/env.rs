@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use oxia_async::CancellationToken;
-use oxia_checksum::Checksum;
+use oxia_crc::Checksum;
 use oxia_metrics::{
     LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram, new_sync_gauge,
 };

@@ -17,7 +17,7 @@
 //! parent's log entries, to the child's hash range.
 
 use buffa::{Message, MessageView, SizeCache};
-use oxia_checksum::Checksum;
+use oxia_crc::Checksum;
 use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{HashRange, WriteRequestView};

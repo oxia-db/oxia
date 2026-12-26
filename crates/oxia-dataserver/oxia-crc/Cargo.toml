@@ -13,7 +13,7 @@
 # limitations under the License.
 
 [package]
-name = "oxia-checksum"
+name = "oxia-crc"
 description = "The checksum of Oxia's log records and database batches"
 version.workspace = true
 edition.workspace = true

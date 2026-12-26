@@ -39,7 +39,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::{fs, io};
 
 use buffa::{EnumValue, Message, MessageView};
-use oxia_checksum::Checksum;
+use oxia_crc::Checksum;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType,
