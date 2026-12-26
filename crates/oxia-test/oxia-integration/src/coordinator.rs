@@ -51,7 +51,7 @@ const ELECTION_RETRY: Duration = Duration::from_secs(1);
 /// Its state, the term and the leader, stays in memory: it doesn't crash.
 pub struct Coordinator<'c> {
     cluster: &'c Cluster,
-    calls: Calls<'c>,
+    pub(super) calls: Calls<'c>,
     term: Cell<i64>,
     leader: Cell<Option<usize>>,
     elected: RefCell<Vec<(i64, usize)>>,
@@ -66,7 +66,7 @@ impl<'c> Coordinator<'c> {
     }
 
     /// The coordinator of `shard`, which has no term yet.
-    fn of_shard(cluster: &'c Cluster, shard: i64) -> Self {
+    pub(super) fn of_shard(cluster: &'c Cluster, shard: i64) -> Self {
         Coordinator {
             cluster,
             calls: Calls::new(cluster, shard),
@@ -87,8 +87,12 @@ impl<'c> Coordinator<'c> {
         successor
     }
 
+    pub(super) fn cluster(&self) -> &'c Cluster {
+        self.cluster
+    }
+
     /// Goes on from `leader`, if any, in `term`.
-    fn record(&self, term: i64, leader: Option<usize>) {
+    pub(super) fn record(&self, term: i64, leader: Option<usize>) {
         self.term.set(term);
         self.leader.set(leader);
     }
@@ -143,7 +147,7 @@ impl<'c> Coordinator<'c> {
         let term = self.term.get() + 1;
         self.term.set(term);
         let features = self.calls.negotiate_features().await;
-        *self.term_features.borrow_mut() = features.clone();
+        *self.term_features.borrow_mut() = features;
         let heads = self.fence_quorum(term).await;
         if heads.len() < self.cluster.len() / 2 + 1 {
             let message = format!(
@@ -153,36 +157,15 @@ impl<'c> Coordinator<'c> {
             );
             return Err(Status::new(Code::Unavailable, message));
         }
-        let head = |response: &NewTermResponse| {
-            let head = response
-                .head_entry_id
-                .as_option()
-                .cloned()
-                .unwrap_or_default();
-            (head.term, head.offset)
-        };
-        let (leader, _) = heads
-            .iter()
-            .max_by_key(|(i, response)| (head(response), Some(*i) == preferred, Reverse(*i)))
-            .expect("checked: a majority");
-        let leader = *leader;
+        let leader = most_up_to_date(&heads, preferred).expect("checked: a majority");
         let followers = heads.iter().filter(|(i, _)| *i != leader);
         let request = BecomeLeaderRequest {
-            namespace: DEFAULT_NAMESPACE.into(),
-            shard: self.shard(),
-            term,
-            replication_factor: u32::try_from(self.cluster.len()).unwrap_or(u32::MAX),
-            follower_maps: followers
-                .clone()
-                .map(|(i, response)| (self.cluster.internal_address(*i), entry(response)))
-                .collect(),
             follower_commit_offsets: followers
                 .filter_map(|(i, response)| {
                     Some((self.cluster.internal_address(*i), response.commit_offset?))
                 })
                 .collect(),
-            features_supported: features,
-            ..BecomeLeaderRequest::default()
+            ..self.leadership(term, leader, &heads)
         };
         self.calls.call(leader, "BecomeLeader", &request).await?;
         self.leader.set(Some(leader));
@@ -202,9 +185,7 @@ impl<'c> Coordinator<'c> {
     /// `FailedPrecondition` when no leader is elected, or the status of the
     /// call that failed.
     pub async fn add_follower(&self, i: usize) -> Result<(), Status> {
-        let Some(leader) = self.leader.get() else {
-            return Err(Status::new(Code::FailedPrecondition, "no leader"));
-        };
+        let leader = self.leader.get().ok_or_else(no_leader)?;
         let term = self.term.get();
         let following = self
             .status(i)
@@ -292,6 +273,33 @@ impl<'c> Coordinator<'c> {
         leader
     }
 
+    /// Elects the leader again, in a new term, whatever the logs of the others
+    /// hold, as Go's split does for a child, whose members had their entries from
+    /// the leader of the parent (`reelectChild`). `BecomeLeader` has no deadline:
+    /// a follower that needs a snapshot can take long.
+    ///
+    /// # Errors
+    ///
+    /// `FailedPrecondition` when no leader is elected, and those of
+    /// [`elect`](Self::elect).
+    pub(super) async fn reelect(&self) -> Result<(), Status> {
+        let leader = self.leader.get().ok_or_else(no_leader)?;
+        // Recorded first: a leader refuses the term that it leads already
+        let term = self.term.get() + 1;
+        self.term.set(term);
+        let features = self.calls.negotiate_features().await;
+        *self.term_features.borrow_mut() = features;
+        let options = self.term_options();
+        let heads = self.calls.fence_ensemble(term, Some(&options)).await?;
+        let request = self.leadership(term, leader, &heads);
+        let led = self
+            .calls
+            .call_within(None, leader, "BecomeLeader", &request);
+        led.await?;
+        self.elected.borrow_mut().push((term, leader));
+        Ok(())
+    }
+
     /// Deletes the shard on server `i`, in the current term.
     ///
     /// # Errors
@@ -366,11 +374,37 @@ impl<'c> Coordinator<'c> {
     }
 
     async fn fence(&self, i: usize, term: i64) -> Result<NewTermResponse, Status> {
-        let options = NewTermOptions {
+        let options = Some(self.term_options());
+        self.calls.new_term(i, term, options).await
+    }
+
+    fn term_options(&self) -> NewTermOptions {
+        NewTermOptions {
             features: self.term_features.borrow().clone(),
             ..NewTermOptions::default()
-        };
-        self.calls.new_term(i, term, options).await
+        }
+    }
+
+    /// What makes server `leader` the leader of `term`, with the others of
+    /// `heads`, which are fenced, as its followers.
+    fn leadership(
+        &self,
+        term: i64,
+        leader: usize,
+        heads: &[(usize, NewTermResponse)],
+    ) -> BecomeLeaderRequest {
+        let followers = heads.iter().filter(|(i, _)| *i != leader);
+        BecomeLeaderRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            shard: self.shard(),
+            term,
+            replication_factor: u32::try_from(self.cluster.len()).unwrap_or(u32::MAX),
+            follower_maps: followers
+                .map(|(i, response)| (self.cluster.internal_address(*i), entry(response)))
+                .collect(),
+            features_supported: self.term_features.borrow().clone(),
+            ..BecomeLeaderRequest::default()
+        }
     }
 }
 
@@ -381,6 +415,24 @@ impl std::fmt::Debug for Coordinator<'_> {
             .field("leader", &self.leader.get())
             .finish_non_exhaustive()
     }
+}
+
+fn no_leader() -> Status {
+    Status::new(Code::FailedPrecondition, "no leader")
+}
+
+/// The server of `heads` with the highest head entry: of several, `preferred`,
+/// else the first.
+pub(super) fn most_up_to_date(
+    heads: &[(usize, NewTermResponse)],
+    preferred: Option<usize>,
+) -> Option<usize> {
+    let rank = |(i, response): &(usize, NewTermResponse)| {
+        let head = entry(response);
+        let is_preferred = Some(*i) == preferred;
+        (head.term, head.offset, is_preferred, Reverse(*i))
+    };
+    heads.iter().max_by_key(|head| rank(head)).map(|(i, _)| *i)
 }
 
 fn entry(response: &NewTermResponse) -> EntryId {

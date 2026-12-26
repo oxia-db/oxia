@@ -14,6 +14,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -27,13 +28,15 @@ use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
 use oxia_proto::replication::{
-    DeleteShardRequest, Feature, GetStatusRequest, GetStatusResponse, HandshakeRequest,
-    HandshakeResponse, NewTermOptions, NewTermRequest, NewTermResponse,
+    DeleteShardRequest, Feature, FreezeShardRequest, FreezeShardResponse, GetStatusRequest,
+    GetStatusResponse, HandshakeRequest, HandshakeResponse, NewTermOptions, NewTermRequest,
+    NewTermResponse,
 };
 use oxia_rpc::client::ClientPool;
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
 
 use super::cluster::Cluster;
+use super::join::join_all;
 
 const INSTANCE: &str = "simulation";
 
@@ -65,13 +68,13 @@ impl<'c> Calls<'c> {
         self.shard
     }
 
-    /// Fences server `i` in `term`, with `options`, once it is bound to this
-    /// coordinator, and returns where its log ends.
+    /// Fences server `i` in `term`, with `options` if any, once it is bound to
+    /// this coordinator, and returns where its log ends.
     pub(super) async fn new_term(
         &self,
         i: usize,
         term: i64,
-        options: NewTermOptions,
+        options: Option<NewTermOptions>,
     ) -> Result<NewTermResponse, Status> {
         self.handshake(i).await?;
         let request = NewTermRequest {
@@ -84,6 +87,31 @@ impl<'c> Calls<'c> {
         decode(&self.call(i, "NewTerm", &request).await?)
     }
 
+    /// Fences every server in `term`, as [`new_term`](Self::new_term), and waits
+    /// for each to answer or to fail, as Go's `fenceEnsemble` of a split.
+    /// Returns those that are fenced, a majority at least.
+    pub(super) async fn fence_ensemble(
+        &self,
+        term: i64,
+        options: Option<&NewTermOptions>,
+    ) -> Result<Vec<(usize, NewTermResponse)>, Status> {
+        let count = self.cluster.len();
+        let fences = (0..count).map(|i| -> Pin<Box<dyn Future<Output = _>>> {
+            Box::pin(self.new_term(i, term, options.cloned()))
+        });
+        let fenced = join_all(fences.collect()).await;
+        let fenced: Vec<_> = fenced
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, fenced)| Some((i, fenced.ok()?)))
+            .collect();
+        if fenced.len() < count / 2 + 1 {
+            let message = format!("quorum not reached: {} of {count}", fenced.len());
+            return Err(Status::new(Code::Unavailable, message));
+        }
+        Ok(fenced)
+    }
+
     /// Deletes the shard on server `i`, which must not have a later term.
     pub(super) async fn delete_shard(&self, i: usize, term: i64) -> Result<(), Status> {
         let request = DeleteShardRequest {
@@ -93,6 +121,20 @@ impl<'c> Calls<'c> {
             ..DeleteShardRequest::default()
         };
         self.call(i, "DeleteShard", &request).await.map(drop)
+    }
+
+    /// Has `leader`, which leads `term`, refuse the writes from then on, and
+    /// returns the offset of its last entry.
+    pub(super) async fn freeze_shard(&self, leader: usize, term: i64) -> Result<i64, Status> {
+        let request = FreezeShardRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            shard: self.shard,
+            term,
+            frozen: true,
+            ..FreezeShardRequest::default()
+        };
+        let response = self.call(leader, "FreezeShard", &request).await?;
+        Ok(decode::<FreezeShardResponse>(&response)?.head_offset)
     }
 
     pub(super) async fn status(&self, i: usize) -> Result<GetStatusResponse, Status> {
@@ -156,11 +198,11 @@ impl<'c> Calls<'c> {
     /// a server that its health checks, which bind it, find available
     /// (`openAssignmentsStream`).
     pub(super) async fn push_assignments_with_retries(&self, i: usize, leader: usize) {
-        let mut back_off = new_back_off();
-        while self.handshake(i).await.is_err() || self.push_assignments(i, leader).await.is_err() {
-            let wait = back_off.next().expect("the backoff never ends");
-            oxia_rt::sleep(wait).await;
-        }
+        retry(async || {
+            self.handshake(i).await?;
+            self.push_assignments(i, leader).await
+        })
+        .await;
     }
 
     async fn push_assignments(&self, i: usize, leader: usize) -> Result<(), Status> {
@@ -200,13 +242,39 @@ impl<'c> Calls<'c> {
         method: &str,
         request: &impl Message,
     ) -> Result<Bytes, Status> {
+        self.call_within(Some(RPC_TIMEOUT), i, method, request)
+            .await
+    }
+
+    /// Makes a call that ends within `timeout`, if any.
+    pub(super) async fn call_within(
+        &self,
+        timeout: Option<Duration>,
+        i: usize,
+        method: &str,
+        request: &impl Message,
+    ) -> Result<Bytes, Status> {
         let client = self.pool.connect(&self.cluster.internal_address(i))?;
         let method = format!("/replication.OxiaCoordination/{method}");
         let request = request.encode_to_bytes();
-        let timeout = Some(RPC_TIMEOUT);
         client
             .invoke(&method, request, HeaderMap::new(), timeout)
             .await
+    }
+}
+
+/// Makes `step` until it goes through, with the waits of Go's `NewBackOff`
+/// between two tries.
+pub(super) async fn retry<T>(step: impl AsyncFn() -> Result<T, Status>) -> T {
+    let mut back_off = new_back_off();
+    loop {
+        match step().await {
+            Ok(done) => return done,
+            Err(_) => {
+                let wait = back_off.next().expect("the backoff never ends");
+                oxia_rt::sleep(wait).await;
+            }
+        }
     }
 }
 

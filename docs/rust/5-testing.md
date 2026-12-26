@@ -227,7 +227,7 @@ the real compio. It appears in no test of theirs.
   decides.
 - **The coordinator** is a driver that makes the coordinator's calls: elections with
   Go's retries, fencing a quorum, ensemble changes, shard assignments, deletions, and
-  later splits. When the Rust coordinator exists
+  splits (`Split`). When the Rust coordinator exists
   ([the coordinator and the rest](6-coordinator.md)), it replaces the driver as a process
   of its own, and the scenarios don't change.
 - **The client** is the crate's own, on the public gRPC API: shard assignments, writes,
