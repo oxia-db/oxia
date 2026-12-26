@@ -14,7 +14,6 @@
 
 //! The shards of a data slot, as `oxiad/dataserver` has those of the server in Go. A
 //! [`ShardDirector`] holds them, by their id: a call gets its [`Shard`] there, and then calls it.
-//!
 //! The clients write to it as to a [`ShardWriter`], and read from it as from a [`ShardReader`].
 //! The arguments and the results of the coordinator's calls, such as [`Leadership`] and
 //! [`FencedHead`], are of the crate: the data server decodes the calls into them, and encodes the
@@ -26,13 +25,12 @@
 //!
 //! The state is the role that the shard has in its term, as Go's leader and follower controllers:
 //! `NotMember` before its first term, `Fenced` between two leaders, a `Follower` of the leader of its
-//! term (`follower`), or its `Leader` (`leader`), which has the `Quorum`. So far, a leader sends its
-//! entries to no other member. The `Log` and the `Replica`, this member's copy of the shard with
-//! its [database](oxia_db), go from one role to the next, open. The calls between the members are
-//! in [`rpc`].
+//! term (`follower`), or its `Leader` (`leader`), which has the `Quorum`, and sends the entries to
+//! the other members with the calls of [`rpc`]. The `Log` and the `Replica`, this member's copy of
+//! the shard with its [database](oxia_db), go from one role to the next, open.
 //!
 //! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data server
-//! runs their calls on the shards.
+//! (`oxia-server`) runs their calls on the shards.
 
 #![allow(
     async_fn_in_trait,
@@ -51,11 +49,6 @@ mod follower;
     reason = "what uses it comes in the next patches"
 )]
 mod leader;
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "what uses it comes in the next patches"
-)]
 mod log;
 mod notmember;
 mod replica;
@@ -75,13 +68,15 @@ use roble::Fs;
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::Director;
 pub use self::fenced::FencedHead;
-pub use self::leader::Leadership;
+pub use self::leader::{FollowerHead, Leadership, NewFollower, Observer};
 pub use self::shard::{Promise, Role, ShardHandle, ShardStatus};
+/// The features that the shards support, which the server announces to the coordinator.
+pub use oxia_db::feature;
 /// What the reads of a shard give, and what ends one before its database closes.
 pub use oxia_db::{EndOnClose, Gets, Keys, ReadInProgress, Records};
-/// What the coordinator sets for a new term, beyond its number, and the statistics of the database
-/// of a shard.
-pub use oxia_db::{NewTermConfig, Stats};
+/// What the coordinator sets for a new term, beyond its number, the statistics of the database of a
+/// shard, and the offset of no entry.
+pub use oxia_db::{INVALID_OFFSET, NewTermConfig, Stats};
 
 use self::error::ShardError;
 use self::rpc::{Replies, Requests};
@@ -202,22 +197,53 @@ pub trait Shard:
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError>;
 
-    /// Leads the shard in the term of `leadership`, as Go's `BecomeLeader`: it commits the
+    /// Leads the shard in the term of `leadership`, as Go's `BecomeLeader`: it attaches each of its
+    /// followers, once it truncates the follower's log where it diverges from its own, commits the
     /// entries of its log, applies those that its database doesn't hold, and serves the clients
-    /// from then on. The shard stays fenced on a failure. Dropped, it waits for a majority to hold
-    /// its entries no longer, and ends, as Go's with the context of its call.
+    /// from then on. The shard stays fenced on a failure. Dropped, it waits for the followers no
+    /// longer, and ends, as Go's with the context of its call.
     ///
     /// # Errors
     ///
     /// - [`ShardError::InvalidStatus`]: the shard has no term, or leads it already.
-    /// - [`ShardError::InvalidTerm`]: the term isn't the shard's.
+    /// - [`ShardError::InvalidTerm`]: the term isn't the shard's, or a follower's head entry has a
+    ///   later term than the leader's.
+    /// - [`ShardError::FollowerAhead`]: a follower committed entries that the leader doesn't have.
+    /// - [`ShardError::Rpc`]: the truncation of a follower failed.
+    /// - [`ShardError::TooManyFollowers`]: the replication factor has no room for all of them.
     /// - [`ShardError::MissingFeatures`]: the database enabled features that the ensemble doesn't
     ///   support.
-    /// - Those of the log, and of the entries that don't apply.
+    /// - Those of the database and of the log, and of the entries that don't apply.
     async fn become_leader(
         &self,
         namespace: &str,
         leadership: Leadership,
+    ) -> Result<(), ShardError>;
+
+    /// Attaches `new_follower` to the shard, which leads its term, as Go's `AddFollower`: once the
+    /// leader truncates the follower's log where it diverges from its own, it sends the follower
+    /// the entries it misses. A follower already attached is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::NotLeader`]: the shard doesn't lead.
+    /// - [`ShardError::FollowerMissingFeatures`]: the follower doesn't support the features that
+    ///   the shard requires.
+    /// - [`ShardError::AllFollowersAttached`]: the replication factor has no room for another one.
+    /// - Those of a follower that [`become_leader`](Self::become_leader) attaches.
+    async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError>;
+
+    /// Detaches from the shard, which leads `term`, the observer `follower` of `target_shard`, as
+    /// Go's `RemoveObserver`. One not attached is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`], and [`ShardError::InvalidTerm`]: the term isn't the shard's.
+    async fn remove_observer(
+        &self,
+        term: i64,
+        follower: &str,
+        target_shard: i64,
     ) -> Result<(), ShardError>;
 
     /// The status of the shard, as Go's `GetStatus`. While a change is under way, it is the one

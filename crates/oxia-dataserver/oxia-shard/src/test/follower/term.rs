@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{NewTermConfig, Role, Shard};
+use crate::{FollowerHead, Leadership, NewTermConfig, Role, Shard};
 
 use std::rc::Rc;
 
@@ -455,8 +455,8 @@ fn test_follower_controller_new_term_reports_the_advertised_commit_offset() {
 }
 
 /// The commit offset that a leader told a member can be past what the member holds. The member
-/// knows it from one term to the next, and through a change of the key sorting, even one that
-/// fails. Not in the Go tests.
+/// knows it from one term to the next, through a change of the key sorting, even one that fails,
+/// and through a failure to lead. Not in the Go tests.
 #[test]
 fn test_follower_knows_the_commit_offset_that_its_leader_told_it() {
     on_disk("follower-told", async |env| {
@@ -479,6 +479,20 @@ fn test_follower_knows_the_commit_offset_that_its_leader_told_it() {
         assert_eq!(new_term(&fc, 4).await.unwrap().commit_offset, 5);
         let res = new_term_with(&fc, 5, &natural()).await.unwrap();
         assert_eq!((head(&res), res.commit_offset), ((1, 0), 5));
+
+        let too_many = Leadership {
+            term: 5,
+            replication_factor: 1,
+            followers: vec![FollowerHead {
+                name: "f1".to_owned(),
+                head_entry_id: res.head_entry_id,
+                commit_offset: None,
+            }],
+            ..Leadership::default()
+        };
+        let err = fc.become_leader(NAMESPACE, too_many).await.unwrap_err();
+        assert!(matches!(err, ShardError::TooManyFollowers { .. }), "{err}");
+        assert_eq!(new_term(&fc, 6).await.unwrap().commit_offset, 5);
         fc.close().await.unwrap();
     });
 }

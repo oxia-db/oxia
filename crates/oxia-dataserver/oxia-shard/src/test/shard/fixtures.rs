@@ -128,10 +128,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
 
     /// The quorum of the term that the shard leads.
     pub(crate) async fn quorum(&self) -> Rc<Quorum<F, R>> {
-        let quorum = self.ask(|state| {
-            let published = &state.replica().env().published;
-            published.ask_leader(|leader| Rc::clone(&leader.quorum))
-        });
+        let quorum = self.ask(|state| state.leader().map(|leader| Rc::clone(leader.quorum())));
         let quorum = quorum.await.expect("the shard is open");
         quorum.expect("the shard leads")
     }

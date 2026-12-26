@@ -14,15 +14,18 @@
 
 //! The tests of the recovery of the shard from its log.
 
-use crate::Shard;
 use crate::log::tests::append;
+use crate::{Role, Shard};
 use oxia_db::tests::{put, puts, write_entry};
 
-use super::fixtures::{NAMESPACE, simulate};
-use super::requests::{become_leader, head, new_term, read_value, write};
+use super::fixtures::{Env, Lc, NAMESPACE, simulate};
+use super::requests::{
+    become_leader, become_leader_request, become_leader_with, give_up_on, head, new_term,
+    read_value, write,
+};
 use crate::error::ShardError;
 use buffa::Message;
-use oxia_db::{Database, DbError, INVALID_OFFSET};
+use oxia_db::{Database, DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 use oxia_proto::replication::LogEntry;
 
@@ -136,6 +139,26 @@ fn test_leader_controller_wal_recovery_with_corrupted_entry() {
         );
         env.open_db().await.close().await.unwrap();
     });
+}
+
+#[test]
+fn test_leader_controller_become_leader_releases_the_term_it_fails_to_lead() {
+    simulate(async |env| {
+        env.append_writes(0..1).await;
+        env.rpc.manual_acks.set(true);
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
+        give_up_on(become_leader_with(&lc, &leadership)).await;
+        assert_released(&env, &lc).await;
+        lc.close().await.unwrap();
+    });
+}
+
+/// A member that fails to become the leader ends its parts, and stays fenced.
+async fn assert_released(env: &Env, lc: &Lc) {
+    assert_eq!(lc.role().await, Role::Fenced);
+    assert_eq!(env.rpc.open.get(), 0);
 }
 
 /// A member doesn't lead with an entry at another offset than its own, rather than apply it

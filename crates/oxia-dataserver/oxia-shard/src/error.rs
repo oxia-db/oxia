@@ -85,6 +85,34 @@ pub enum ShardError {
         /// The features.
         features: Vec<EnumValue<Feature>>,
     },
+    /// A follower doesn't support the features that the shard requires, as
+    /// Go's wrapped `ErrUnsupportedFeatures`.
+    #[error(
+        "follower {follower} does not support features {features:?} required by the shard: {}",
+        ProtocolError::UnsupportedFeatures
+    )]
+    FollowerMissingFeatures {
+        /// The follower.
+        follower: String,
+        /// The features.
+        features: Vec<EnumValue<Feature>>,
+    },
+    /// A follower committed entries that the leader doesn't have, as Go's
+    /// wrapped `ErrResourceConflict`: it must not lead, or they'd get lost.
+    #[error(
+        "the follower has committed entries the leader doesn't have. follower-commit-offset: \
+         {follower_commit_offset} - leader-head-offset: {leader_head_offset}: {}",
+        ProtocolError::ResourceConflict
+    )]
+    FollowerAhead {
+        /// The commit offset of the follower.
+        follower_commit_offset: i64,
+        /// The head offset of the leader.
+        leader_head_offset: i64,
+    },
+    /// The replication factor has no room for another follower.
+    #[error("all followers are already attached")]
+    AllFollowersAttached,
     /// A new leader has more followers than its replication factor has room
     /// for, as Go's `ErrInvalidArgument`.
     #[error("too many cursors for a replication factor of {replication_factor}")]
@@ -243,12 +271,12 @@ impl ShardError {
             ShardError::NotLeader { .. } => ProtocolError::NodeIsNotLeader,
             ShardError::InvalidTerm { .. } => ProtocolError::InvalidTerm,
             ShardError::InvalidStatus { .. } => ProtocolError::InvalidStatus,
-            ShardError::UnsupportedFeatures { .. } | ShardError::MissingFeatures { .. } => {
-                ProtocolError::UnsupportedFeatures
-            }
-            ShardError::TruncateBelowCommitOffset { .. } | ShardError::Replicating => {
-                ProtocolError::ResourceConflict
-            }
+            ShardError::UnsupportedFeatures { .. }
+            | ShardError::MissingFeatures { .. }
+            | ShardError::FollowerMissingFeatures { .. } => ProtocolError::UnsupportedFeatures,
+            ShardError::FollowerAhead { .. }
+            | ShardError::TruncateBelowCommitOffset { .. }
+            | ShardError::Replicating => ProtocolError::ResourceConflict,
             // Without the metadata of the follower's trailers, as grpc-go
             ShardError::Rpc(status) => {
                 let details = Bytes::copy_from_slice(status.details());
@@ -256,7 +284,8 @@ impl ShardError {
             }
             ShardError::Cancelled => return Status::new(Code::Cancelled, self.to_string()),
             ShardError::InvalidMessage(_) => return Status::new(Code::Internal, self.to_string()),
-            ShardError::TooManyFollowers { .. }
+            ShardError::AllFollowersAttached
+            | ShardError::TooManyFollowers { .. }
             | ShardError::AckOffsetPastHead { .. }
             | ShardError::SnapshotWithoutEntry
             | ShardError::InvalidNextOffset { .. }

@@ -28,31 +28,35 @@ use super::leader::Leader;
 use crate::ShardWriter;
 use crate::error::ShardError;
 use crate::files::Files;
-use crate::leader::quorum::{Proposal, Quorum};
+use crate::leader::quorum::{FollowerHead, Proposal, Quorum};
 use crate::replica::{Applying, Replica};
 use crate::rpc::ReplicationRpc;
 use crate::shard::Changed;
 
-/// The term that a fenced shard leads.
+/// The term that a fenced shard leads, and its followers.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Leadership {
     /// The term, which must be the shard's.
     pub term: i64,
     /// How many members of the shard, the leader with them, hold each entry.
     pub replication_factor: u32,
+    /// The followers that the leader attaches first, in this order.
+    pub followers: Vec<FollowerHead>,
     /// The features that every member of the ensemble supports.
     pub features_supported: Vec<EnumValue<Feature>>,
 }
 
 /// Leads the shard of `files`, whose role ended, in its term, as Go's `BecomeLeader`: it
-/// commits the entries of the earlier terms, applies those that its database doesn't hold, and
-/// serves the clients from then on. On a failure, the shard is fenced again. It waits for a
-/// majority to hold its entries as long as `ctx` lasts, as Go's with the context of its call.
+/// attaches the followers of `leadership`, commits the entries of the earlier terms, applies
+/// those that its database doesn't hold, and serves the clients from then on. On a failure, the
+/// shard is fenced again. It waits for the followers as long as `ctx` lasts, as Go's with the
+/// context of its call.
 ///
 /// # Errors
 ///
-/// - [`ShardError::Cancelled`]: `ctx` was cancelled while the leader waited for a majority to hold
-///   its entries.
+/// - Those of [`Quorum::add_follower`].
+/// - [`ShardError::Cancelled`]: `ctx` was cancelled while the leader waited for its followers to
+///   commit its entries.
 /// - [`ShardError::Closed`]: the shard closed meanwhile.
 /// - [`ShardError::MissingFeatures`]: the database enabled features that the ensemble
 ///   doesn't support.
@@ -62,12 +66,17 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     leadership: &Leadership,
     ctx: &CancellationToken,
 ) -> Changed<F, R, ()> {
+    let head = match files.log.reader().last_entry_id().await {
+        Ok(head) => head,
+        Err(error) => return (Some(files.into()), Err(error)),
+    };
     let Files { log, mut replica } = files;
     let env = Rc::clone(replica.env());
     let (quorum, answers, log) = Quorum::start(
         env.ctx.child_token(),
         &replica,
         log,
+        head,
         leadership.replication_factor,
     );
     let mut applying = Applying::new(&replica).answering(answers);
@@ -95,8 +104,8 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     (Some(leader.into()), Ok(()))
 }
 
-/// Commits the log of `replica`, and applies it with `applying`. The ensemble of `leadership` must
-/// then support the features that the database enabled.
+/// Commits the log of `replica`, once the followers of `leadership` are attached, and applies it
+/// with `applying`. The ensemble must then support the features that the database enabled.
 async fn catch_up<F: Fs + 'static, R: ReplicationRpc + 'static>(
     replica: &mut Replica<F, R>,
     quorum: &Quorum<F, R>,
@@ -104,6 +113,9 @@ async fn catch_up<F: Fs + 'static, R: ReplicationRpc + 'static>(
     leadership: &Leadership,
     ctx: &CancellationToken,
 ) -> Result<(), ShardError> {
+    for follower in &leadership.followers {
+        quorum.add_follower(follower, replica, ctx).await?;
+    }
     commit_log(replica, quorum, ctx).await?;
     let quorum_commit_offset = replica.log().quorum_commit_offset();
     replica.apply_up_to(applying, quorum_commit_offset).await?;

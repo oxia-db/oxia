@@ -19,24 +19,21 @@ use oxia_proto::io::oxia::proto::v1::Status;
 use oxia_proto::replication::TruncateResponse;
 use std::time::Duration;
 
-use crate::controller::statemachine::tests::write_entry;
-use crate::controller::term::{NewFollower, Role};
-use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use oxia_db::tests::{get_value, put, puts};
+use crate::rpc::tests::FakeReplicationRpc;
+use crate::{NewFollower, Role, Shard};
+use oxia_db::tests::{get_value, put, puts, write_entry};
 
 use super::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
 use super::requests::{
     add_follower, add_observer, become_leader_request, become_leader_with, follower_head, get,
     head, new_term, new_term_with_features, read_all, write,
 };
-use crate::controller::lead::leader_controller::leader_controller::NO_OP_VALUE;
-use crate::error::LeaderError;
-use crate::error::QuorumAckError;
-use oxia_db::INVALID_TERM;
+use crate::error::ShardError;
+use crate::leader::quorum::NO_OP_VALUE;
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::replication::{EntryId, Feature};
-use oxia_wal::INVALID_OFFSET;
 use std::rc::Rc;
 
 #[test]
@@ -50,8 +47,8 @@ fn test_leader_controller_become_leader_rf2() {
         )
         .await
         .unwrap();
-        assert_eq!(lc.term(), 1);
-        assert_eq!(lc.role(), Role::Leader);
+        assert_eq!(lc.term().await, 1);
+        assert_eq!(lc.role().await, Role::Leader);
 
         let response = write(&lc, "a").await.unwrap();
         assert_eq!(response.puts.len(), 1);
@@ -65,13 +62,12 @@ fn test_leader_controller_become_leader_rf2() {
 
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 0));
-        assert_eq!(lc.term(), 2);
-        assert_eq!(lc.role(), Role::Fenced);
-        assert!(lc.state.borrow().followers.is_empty());
+        assert_eq!(lc.term().await, 2);
+        assert_eq!(lc.role().await, Role::Fenced);
         let err = write(&lc, "a").await.unwrap_err();
-        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
-        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await.unwrap();
     });
 }
@@ -97,7 +93,7 @@ fn test_leader_controller_add_follower() {
         let err = add_follower(&lc, 5, "f3", (INVALID_TERM, INVALID_OFFSET), None)
             .await
             .unwrap_err();
-        assert!(matches!(err, LeaderError::AllFollowersAttached), "{err}");
+        assert!(matches!(err, ShardError::AllFollowersAttached), "{err}");
         assert_eq!(err.to_string(), "all followers are already attached");
         lc.close().await.unwrap();
     });
@@ -121,7 +117,14 @@ fn test_leader_controller_add_follower_repeated() {
         add_follower(&lc, 5, "f1", (INVALID_TERM, INVALID_OFFSET), None)
             .await
             .unwrap();
-        assert_eq!(lc.state.borrow().followers.len(), 1);
+        assert_eq!(lc.quorum().await.members().await, ["f1"]);
+        // Even once the replication factor has no room for another
+        for follower in ["f2", "f1"] {
+            add_follower(&lc, 5, follower, (INVALID_TERM, INVALID_OFFSET), None)
+                .await
+                .unwrap();
+        }
+        assert_eq!(lc.quorum().await.members().await, ["f1", "f2"]);
         lc.close().await.unwrap();
     });
 }
@@ -177,7 +180,7 @@ fn test_leader_controller_add_follower_check_term() {
             let err = add_follower(&lc, term, "f2", (INVALID_TERM, INVALID_OFFSET), None)
                 .await
                 .unwrap_err();
-            assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
+            assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
         }
         lc.close().await.unwrap();
     });
@@ -198,7 +201,7 @@ fn test_leader_controller_add_follower_rejects_unsupported_features() {
             .await
             .unwrap_err();
         assert!(
-            matches!(err, LeaderError::FollowerMissingFeatures { .. }),
+            matches!(err, ShardError::FollowerMissingFeatures { .. }),
             "{err}"
         );
         assert_eq!(
@@ -236,10 +239,7 @@ fn test_leader_controller_become_leader_with_follower_seeded_from_snapshot() {
             )
             .await
             .unwrap();
-            let _ = env
-                .runtime
-                .timeout(Duration::from_millis(100), write(&lc, "other-key"))
-                .await;
+            let _ = oxia_rt::timeout(Duration::from_millis(100), write(&lc, "other-key")).await;
 
             assert!(
                 env.rpc.truncates.borrow().is_empty(),
@@ -265,7 +265,7 @@ fn test_leader_controller_become_leader_with_empty_wal_and_follower_with_entries
             .await;
             if follower_offset == 12 {
                 let err = result.unwrap_err();
-                assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
+                assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
             } else {
                 result.unwrap();
                 assert!(
@@ -372,10 +372,10 @@ fn test_leader_controller_refuses_a_follower_with_committed_entries_it_doesnt_ha
                 let mut request = become_leader_request(3, 3, &[("f1", 2, 12)]);
                 request.followers[0].commit_offset = Some(12);
                 let err = become_leader_with(&lc, &request).await.unwrap_err();
-                assert_eq!(lc.role(), Role::Fenced);
+                assert_eq!(lc.role().await, Role::Fenced);
                 err
             };
-            assert!(matches!(err, LeaderError::FollowerAhead { .. }), "{err}");
+            assert!(matches!(err, ShardError::FollowerAhead { .. }), "{err}");
             assert_eq!(
                 err.to_string(),
                 "the follower has committed entries the leader doesn't have. follower-commit-offset: 12 - \
@@ -402,7 +402,7 @@ fn test_leader_controller_become_leader_rejects_a_follower_of_a_higher_term() {
         let err = become_leader_with(&lc, &become_leader_request(1, 2, &[("f1", 0, 0)]))
             .await
             .unwrap_err();
-        assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
+        assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
         lc.close().await.unwrap();
     });
 }
@@ -426,17 +426,18 @@ fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_i
                 .await
             }
         });
-        env.eventually(|| !env.rpc.entries("f1").is_empty()).await;
+        env.eventually(async || !env.rpc.entries("f1").is_empty())
+            .await;
         assert_eq!(env.rpc.entries("f1")[0].term, 1);
         env.rpc.ack("f1", 0);
 
-        env.eventually(|| env.rpc.entries("f1").len() == 2).await;
+        env.eventually(async || env.rpc.entries("f1").len() == 2)
+            .await;
         let entry = env.rpc.entries("f1")[1].clone();
         assert_eq!((entry.term, entry.offset), (2, 1));
         assert_eq!(entry.value, NO_OP_VALUE);
         assert!(
-            env.runtime
-                .timeout(Duration::from_millis(100), &mut leading)
+            oxia_rt::timeout(Duration::from_millis(100), &mut leading)
                 .await
                 .is_err(),
             "BecomeLeader returned before the entry of its term is committed"
@@ -444,8 +445,11 @@ fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_i
 
         env.rpc.ack("f1", 1);
         leading.await.unwrap();
-        assert_eq!(lc.role(), Role::Leader);
-        assert_eq!(get(&lc.db().unwrap(), "key-0").await.status, Status::OK);
+        assert_eq!(lc.role().await, Role::Leader);
+        assert_eq!(
+            get(&lc.db().await.unwrap(), "key-0").await.status,
+            Status::OK
+        );
         lc.close().await.unwrap();
     });
 }
@@ -462,15 +466,8 @@ fn test_leader_controller_become_leader_rejects_more_followers_than_the_replicat
             &[("f1", invalid.0, invalid.1), ("f2", invalid.0, invalid.1)],
         );
         let err = become_leader_with(&lc, &request).await.unwrap_err();
-        assert!(
-            matches!(
-                err,
-                LeaderError::Tracker(QuorumAckError::TooManyCursors { .. })
-            ),
-            "{err}"
-        );
-        assert_eq!(lc.role(), Role::Fenced);
-        assert!(lc.state.borrow().followers.is_empty());
+        assert!(matches!(err, ShardError::TooManyFollowers { .. }), "{err}");
+        assert_eq!(lc.role().await, Role::Fenced);
         lc.close().await.unwrap();
     });
 }
@@ -483,7 +480,7 @@ fn test_leader_controller_add_follower_rejects_when_not_leader() {
         let err = add_follower(&lc, 1, "f1", (INVALID_TERM, INVALID_OFFSET), None)
             .await
             .unwrap_err();
-        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await.unwrap();
     });
 }
@@ -513,7 +510,7 @@ fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
             }
             .unwrap_err();
             assert!(
-                matches!(&err, LeaderError::Rpc(status) if status.message() == "injected"),
+                matches!(&err, ShardError::Rpc(status) if status.message() == "injected"),
                 "{err}"
             );
             assert_eq!(GrpcStatus::from(err).message(), "injected");
@@ -557,9 +554,9 @@ async fn add_follower_with_features(
     follower: &str,
     (head_term, head_offset): (i64, i64),
     features: Option<&[Feature]>,
-) -> Result<(), LeaderError> {
-    lc.add_follower(&NewFollower {
-        term: lc.term(),
+) -> Result<(), ShardError> {
+    lc.add_follower(NewFollower {
+        term: lc.term().await,
         head: follower_head(follower, (head_term, head_offset), None),
         features_supported: features.map(|features| features.iter().map(|f| (*f).into()).collect()),
         ..NewFollower::default()
@@ -603,7 +600,7 @@ async fn leader_with_followers(env: &Env) -> Rc<Lc> {
 /// The followers whose streams a new leader opens, in the order it opens them.
 async fn streams_opened(env: Env) -> Vec<String> {
     let lc = leader_with_followers(&env).await;
-    env.eventually(|| env.rpc.open.get() == 8).await;
+    env.eventually(async || env.rpc.open.get() == 8).await;
     lc.close().await.unwrap();
     let streams = env.rpc.streams.borrow();
     streams
@@ -616,7 +613,7 @@ async fn streams_opened(env: Env) -> Vec<String> {
 /// end.
 async fn streams_ended(env: Env) -> Vec<String> {
     let lc = leader_with_followers(&env).await;
-    env.eventually(|| env.rpc.open.get() == 8).await;
+    env.eventually(async || env.rpc.open.get() == 8).await;
     env.rpc.ended.borrow_mut().clear();
     lc.close().await.unwrap();
     env.rpc.ended.take()

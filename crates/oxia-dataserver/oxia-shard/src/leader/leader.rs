@@ -16,8 +16,10 @@
 
 use std::rc::Rc;
 
+use buffa::EnumValue;
 use oxia_async::{CancellationToken, Promise};
-use oxia_db::INVALID_TERM;
+use oxia_db::{DatabaseReader, INVALID_TERM, feature};
+use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use crate::error::ShardError;
@@ -28,7 +30,7 @@ use crate::log::Log;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
-use crate::{FencedHead, Leadership, NewTermConfig, Role};
+use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Role};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their
 /// writes to its quorum, which its replica answers once it applied them, and reads from the
@@ -41,6 +43,71 @@ pub(crate) struct Leader<F: Fs, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
+    pub(crate) fn quorum(&self) -> &Rc<Quorum<F, R>> {
+        &self.quorum
+    }
+
+    /// Attaches a follower, or an observer, to the shard that leads its term, and waits for it as
+    /// long as `ctx` lasts.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::FollowerMissingFeatures`]: the follower doesn't support the features
+    ///   that the shard requires.
+    /// - [`ShardError::AllFollowersAttached`]: the replication factor has no room for
+    ///   another follower.
+    /// - Those of [`Quorum::add_follower`].
+    pub(crate) async fn add_follower(
+        &self,
+        new_follower: &NewFollower,
+        ctx: &CancellationToken,
+    ) -> Result<(), ShardError> {
+        let (quorum, head) = (&self.quorum, &new_follower.head);
+        if let Some(supported) = &new_follower.features_supported {
+            self.check_features(&head.name, supported)?;
+        }
+        if let Some(observer) = &new_follower.observer {
+            return quorum
+                .add_observer(observer, head, &self.replica, ctx)
+                .await;
+        }
+        if !quorum.has_room_for(&head.name).await? {
+            return Err(ShardError::AllFollowersAttached);
+        }
+        quorum.add_follower(head, &self.replica, ctx).await
+    }
+
+    /// Checks that `follower`, which supports the features `supported`, supports those that
+    /// the shard requires: those that its term pins, and those that its database enabled.
+    fn check_features(
+        &self,
+        follower: &str,
+        supported: &[EnumValue<Feature>],
+    ) -> Result<(), ShardError> {
+        let (env, term) = (self.replica.env(), self.replica.term());
+        let mut required = term.config.features.clone();
+        let enabled = self.replica.reader().features();
+        required.extend(enabled.iter().map(EnumValue::from));
+        required.sort_by_key(EnumValue::to_i32);
+        required.dedup();
+        let missing = feature::missing(required, supported);
+        if missing.is_empty() {
+            return Ok(());
+        }
+        tracing::warn!(
+            namespace = env.namespace,
+            shard = env.shard,
+            follower,
+            term = term.number,
+            ?missing,
+            "Rejecting follower: it does not support features required by the shard"
+        );
+        Err(ShardError::FollowerMissingFeatures {
+            follower: follower.to_owned(),
+            features: missing,
+        })
+    }
+
     /// Ends the parts of the leader, and gives back the files. The clients that come from now on
     /// hear that the shard doesn't lead. The proposals not applied yet fail, and are left to the
     /// next leader.
@@ -78,6 +145,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
         let mut files = self.close().await;
         files.log.forget_heard();
         files
+    }
+
+    fn leader(&self) -> Result<&Leader<F, R>, ShardError> {
+        Ok(self)
     }
 
     async fn new_term(

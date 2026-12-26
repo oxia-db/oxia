@@ -22,8 +22,9 @@ use roble::Fs;
 
 use super::{Changed, ShardRole, ShardState};
 use crate::error::ShardError;
+use crate::leader::Leader;
 use crate::rpc::{ReplicationRpc, Stream};
-use crate::{FencedHead, Leadership, NewTermConfig};
+use crate::{FencedHead, Leadership, NewFollower, NewTermConfig};
 
 /// What a call finds in a shard, which it doesn't change.
 type Look<F, R> = Box<dyn FnOnce(Option<&ShardState<F, R>>)>;
@@ -115,6 +116,16 @@ pub(super) enum Change {
         stream: Stream,
         answer: Answer<()>,
     },
+    AddFollower {
+        new_follower: NewFollower,
+        answer: Answer<()>,
+    },
+    RemoveObserver {
+        term: i64,
+        follower: String,
+        target_shard: i64,
+        answer: Answer<()>,
+    },
     Delete {
         namespace: String,
         term: i64,
@@ -141,25 +152,26 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Ended<F, R> {
 
 impl Change {
     /// The namespace, and the key sorting if any, that a shard whose files aren't open opens them
-    /// with first.
-    pub(super) fn opens_with(&self) -> (&str, Option<Encoder>) {
+    /// with first. None for a change that only a leader takes.
+    pub(super) fn opens_with(&self) -> Option<(&str, Option<Encoder>)> {
         match self {
             Change::Open {
                 namespace,
                 key_sorting,
                 ..
-            } => (namespace, *key_sorting),
+            } => Some((namespace, *key_sorting)),
             Change::NewTerm {
                 namespace, config, ..
             } => {
                 let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
-                (namespace, key_sorting)
+                Some((namespace, key_sorting))
             }
             Change::BecomeLeader { namespace, .. }
             | Change::Truncate { namespace, .. }
             | Change::Replicate { namespace, .. }
             | Change::InstallSnapshot { namespace, .. }
-            | Change::Delete { namespace, .. } => (namespace, None),
+            | Change::Delete { namespace, .. } => Some((namespace, None)),
+            Change::AddFollower { .. } | Change::RemoveObserver { .. } => None,
         }
     }
 
@@ -173,6 +185,8 @@ impl Change {
             }
             Change::BecomeLeader { answer, .. }
             | Change::InstallSnapshot { answer, .. }
+            | Change::AddFollower { answer, .. }
+            | Change::RemoveObserver { answer, .. }
             | Change::Delete { answer, .. } => answer.resolve(Err(error)),
         }
     }
@@ -239,6 +253,31 @@ impl Change {
                 let installed = Box::pin(state.install_snapshot(term, stream, ctx)).await;
                 Ended::new(installed, answer)
             }
+            Change::AddFollower {
+                new_follower,
+                answer,
+            } => {
+                let added = match leader_in(&state, new_follower.term) {
+                    Ok(leader) => leader.add_follower(&new_follower, ctx).await,
+                    Err(error) => Err(error),
+                };
+                Ended::new((Some(state), added), answer)
+            }
+            Change::RemoveObserver {
+                term,
+                follower,
+                target_shard,
+                answer,
+            } => {
+                let removed = match leader_in(&state, term) {
+                    Ok(leader) => {
+                        let quorum = leader.quorum();
+                        quorum.remove_observer(&follower, target_shard).await
+                    }
+                    Err(error) => Err(error),
+                };
+                Ended::new((Some(state), removed), answer)
+            }
             Change::Delete {
                 namespace,
                 term,
@@ -246,6 +285,21 @@ impl Change {
             } => Ended::new(Box::pin(delete(state, &namespace, term)).await, answer),
         }
     }
+}
+
+/// The leader of the shard, which is in `state`, in `term`, for a call of the coordinator. A call
+/// of an earlier term is told so whatever the role of the shard: it isn't to be tried again.
+fn leader_in<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    state: &ShardState<F, R>,
+    term: i64,
+) -> Result<&Leader<F, R>, ShardError> {
+    let replica = state.replica();
+    if term < replica.term().number {
+        replica.check_term(term)?;
+    }
+    let leader = state.leader()?;
+    replica.check_term(term)?;
+    Ok(leader)
 }
 
 /// Deletes the files of the shard, which is in `state`, unless `term` is before its own. The

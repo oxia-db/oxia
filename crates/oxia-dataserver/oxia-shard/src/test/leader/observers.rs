@@ -14,8 +14,8 @@
 
 //! The tests of the observers.
 
-use crate::controller::term::{NewFollower, Observer};
-use oxia_dsapi::headers::{
+use crate::{NewFollower, Observer, Role, Shard};
+use oxia_rpc::headers::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
 };
@@ -25,10 +25,8 @@ use super::requests::{
     add_follower, add_observer, become_leader_request, become_leader_with, follower_head, new_term,
     remove_observer, write,
 };
-use crate::controller::term::Role;
-use crate::error::LeaderError;
-use oxia_db::INVALID_TERM;
-use oxia_wal::INVALID_OFFSET;
+use crate::error::ShardError;
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 
 #[test]
 fn test_leader_controller_add_observer_follower() {
@@ -42,7 +40,7 @@ fn test_leader_controller_add_observer_follower() {
         add_follower(&lc, 5, "f2", invalid, None).await.unwrap();
         // The replication factor has no room for another regular follower
         let err = add_follower(&lc, 5, "f3", invalid, None).await.unwrap_err();
-        assert!(matches!(err, LeaderError::AllFollowersAttached), "{err}");
+        assert!(matches!(err, ShardError::AllFollowersAttached), "{err}");
 
         // But it has for an observer, once
         add_observer(&lc, 5, "observer-1", invalid, None)
@@ -54,7 +52,8 @@ fn test_leader_controller_add_observer_follower() {
         add_observer(&lc, 5, "observer-2", invalid, None)
             .await
             .unwrap();
-        assert_eq!(lc.state.borrow().observers.len(), 2);
+        let members = lc.quorum().await.members().await;
+        assert_eq!(members, ["f1", "f2", "observer-1:1", "observer-2:1"]);
 
         lc.close().await.unwrap();
     });
@@ -82,10 +81,10 @@ fn test_leader_controller_add_observer_follower_of_a_split_child() {
             }),
             ..NewFollower::default()
         };
-        lc.add_follower(&new_follower).await.unwrap();
-        assert!(lc.state.borrow().observers.contains_key("child-1:10"));
+        lc.add_follower(new_follower).await.unwrap();
+        assert_eq!(lc.quorum().await.members().await, ["child-1:10"]);
 
-        env.eventually(|| !env.rpc.snapshots.borrow().is_empty())
+        env.eventually(async || !env.rpc.snapshots.borrow().is_empty())
             .await;
         let call = env.rpc.snapshots.borrow()[0].clone();
         assert_eq!((call.follower.as_str(), call.shard), ("child-1", 10));
@@ -113,9 +112,8 @@ fn test_leader_controller_observer_closed_on_new_term() {
             .unwrap();
 
         new_term(&lc, 6).await.unwrap();
-        assert_eq!(lc.term(), 6);
-        assert_eq!(lc.role(), Role::Fenced);
-        assert!(lc.state.borrow().observers.is_empty());
+        assert_eq!(lc.term().await, 6);
+        assert_eq!(lc.role().await, Role::Fenced);
 
         lc.close().await.unwrap();
     });
@@ -130,12 +128,12 @@ fn test_leader_controller_remove_observer() {
         add_observer(&lc, 5, "observer-1", invalid, Some(target_shard))
             .await
             .unwrap();
-        assert!(lc.state.borrow().observers.contains_key("observer-1:10"));
+        assert_eq!(lc.quorum().await.members().await, ["observer-1:10"]);
 
         remove_observer(&lc, 5, "observer-1", target_shard)
             .await
             .unwrap();
-        assert!(lc.state.borrow().observers.is_empty());
+        assert!(lc.quorum().await.members().await.is_empty());
         // Idempotent
         remove_observer(&lc, 5, "observer-1", target_shard)
             .await
@@ -144,7 +142,7 @@ fn test_leader_controller_remove_observer() {
         let err = remove_observer(&lc, 4, "observer-1", target_shard)
             .await
             .unwrap_err();
-        assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
+        assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
 
         lc.close().await.unwrap();
     });
