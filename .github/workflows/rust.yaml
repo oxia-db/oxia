@@ -92,11 +92,11 @@ jobs:
           # keeps for the repository, so that others are deleted for it.
           save-if: ${{ github.event_name == 'push' }}
       - run: just rust-fmt-check
-      # lib.rs and mod.rs hold declarations only (CLAUDE.md, "Module files");
+      # lib.rs and mod.rs hold declarations only (the rust-code skill, "Module files");
       # rust-lint runs it too, this step names the failure
       - run: just rust-module-files
       # The size of the Rust files, and where their tests and test data are
-      # (CLAUDE.md, "Files and tests"); rust-lint runs it too, this step names
+      # (the rust-code skill, "Files and tests"); rust-lint runs it too, this step names
       # the failure
       - run: just rust-source-files
       # The shards name no message of the coordinator

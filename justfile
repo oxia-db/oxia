@@ -227,8 +227,8 @@ rust-fmt-check:
     cargo fmt --all --check
 
 # lib.rs and mod.rs hold declarations only, and a module with submodules is
-# foo/mod.rs (CLAUDE.md, "Module files"), and the unit tests are in the
-# src/test/ mirror of their module, each declared with its #[path] (CLAUDE.md,
+# foo/mod.rs (the rust-code skill, "Module files"), and the unit tests are in the
+# src/test/ mirror of their module, each declared with its #[path] (the rust-code skill,
 # "Files and tests"): no build needed. It tests the check first, on scratch
 # repositories.
 
@@ -240,7 +240,7 @@ rust-module-files:
 alias module-files := rust-module-files
 
 # A code file has at most 500 lines and a test file at most 800, the tests are
-# in test files, and crates/*/src holds .rs files only (CLAUDE.md, "Files and
+# in test files, and crates/*/src holds .rs files only (the rust-code skill, "Files and
 # tests"): no build needed. --update lowers the numbers of the files that
 # predate the limits, in .github/scripts/rust/file-size-allowlist.txt.
 
@@ -282,7 +282,7 @@ rust-doc:
 rust-test:
     cargo test --workspace --locked
 
-# The unit tests are under each crate's src/test/ (CLAUDE.md, "Files and
+# The unit tests are under each crate's src/test/ (the rust-code skill, "Files and
 # tests"): test code, which isn't counted. llvm-cov names a test file by the
 # #[path] that declares it, unnormalized, e.g. src/a/../test/a/bar.rs, so the
 # pattern allows any directories between src/ and test/, and a crate may be in a

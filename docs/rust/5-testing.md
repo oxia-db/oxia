@@ -347,7 +347,7 @@ reports, as Go's coordinator negotiates them.
 
 - **Coverage.** The unit tests cover the Rust code 100%, in lines, regions and functions
   (D49), as Go's build fails on a statement that no test runs. A branch that the public
-  behaviour doesn't reach is reached, in this order, as CLAUDE.md says: by making the
+  behaviour doesn't reach is reached, in this order, as the `go-tests` skill says: by making the
   state impossible and removing the branch; by a scenario of `oxia-integration` that
   fails the call through the simulated disk or network (§4); and only for process
   termination (`main`, exit, signals) and what CI can't provide, by marking it
