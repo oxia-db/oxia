@@ -99,11 +99,6 @@ pub trait ShardDirector {
     /// Forgets the shard `id`, once it is [deleted](Shard::delete).
     fn remove(&self, id: i64);
 
-    /// How many times a shard was [removed](Self::remove). If it changed while a task waited
-    /// to learn that a shard is on this slot, the shard may have left since.
-    #[must_use]
-    fn removed(&self) -> u64;
-
     /// Closes the shards, one at a time, in the order of their ids, as Go's `Close`, then the
     /// calls to the followers. Every shard refuses its calls from the start. One that fails to
     /// close is logged, and is closed all the same. They stay here, for the late calls to hear

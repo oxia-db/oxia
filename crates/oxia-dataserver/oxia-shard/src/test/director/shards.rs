@@ -78,9 +78,7 @@ fn test_shard_director_remove_forgets_a_deleted_shard() {
         let err = deleted.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
 
-        assert_eq!(director.removed(), 0);
         director.remove(1);
-        assert_eq!(director.removed(), 1);
         director.get(1).unwrap_err();
 
         let new = director.create(1).unwrap();

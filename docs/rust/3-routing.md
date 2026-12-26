@@ -187,9 +187,9 @@ by shard id behind a read-write lock.
    slot gives it to another slot. A call that waited for the shard while it was deleted
    is refused, and the coordinator's retry opens the shard again.
 2. **An answer that is old.** After every answer, the slot looks again: another call may
-   have made the shard, and if any shard left the slot since it asked, which its
-   director counts, it asks again. Nothing waits between that look and the making of the
-   shard.
+   have made the shard, and if any shard left its slot since it asked, it asks again. It
+   counts them: its own as its director forgets them, and those that the ctl slot tells it
+   of. Nothing waits between that look and the making of the shard.
 
 A slot that gets a call for a shard that it no longer has asks like any other, and
 grpc-compio passes the call on, a few times at most before the call fails with

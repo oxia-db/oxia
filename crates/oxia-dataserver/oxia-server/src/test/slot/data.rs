@@ -95,6 +95,22 @@ fn test_data_slot_find_slot_races() {
         assert_eq!(late.await, there);
         assert!(director.get(1).is_err());
 
+        // It was, and the ctl slot, which has answered the call, doesn't know it yet: the call
+        // doesn't make the shard from that answer
+        let held = hold_ctl(slot_ctx).await;
+        let mut late = pin!(open(slot_ctx, 2));
+        assert!(poll_now(late.as_mut()).is_pending());
+        drop(held);
+        let held = hold_ctl(slot_ctx).await;
+        let deleted = director.get(2).unwrap();
+        deleted.delete(NAMESPACE, -1).await.unwrap();
+        TestData::release_shard(slot_ctx, 2).await;
+        assert!(poll_now(late.as_mut()).is_pending());
+        assert!(director.get(2).is_err());
+        drop(held);
+        assert_eq!(late.await, here);
+        assert!(!Rc::ptr_eq(&director.get(2).unwrap(), &deleted));
+
         // Another shard was, and the call opens its own all the same
         let held = hold_ctl(slot_ctx).await;
         let mut late = pin!(open(slot_ctx, 3));
@@ -204,7 +220,6 @@ fn test_data_slot_release_shard() {
         drop(held);
         release.await;
         assert!(director.get(1).is_err());
-        assert_eq!(director.removed(), 1);
         let instance_id = Some(INSTANCE.to_owned());
         assert_eq!(ask(slot_ctx, 1, false).await, Found::None { instance_id });
     };

@@ -14,7 +14,7 @@
 
 //! The director of the shards of a data slot, from `shards_director.go`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -33,7 +33,6 @@ use crate::{DirectorConfig, Role, Shard, ShardDirector};
 #[derive(Debug)]
 pub struct Director<F: Fs + 'static, R: ReplicationRpc + 'static> {
     shards: RefCell<BTreeMap<i64, Rc<Shard<F, R>>>>,
-    removed: Cell<u64>,
     /// The context of the shards, cancelled as the server closes.
     ctx: CancellationToken,
     config: Rc<DirectorConfig<F, R>>,
@@ -46,7 +45,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Director<F, R> {
     pub fn new(config: DirectorConfig<F, R>) -> Self {
         Director {
             shards: RefCell::default(),
-            removed: Cell::new(0),
             ctx: CancellationToken::new(),
             config: Rc::new(config),
             metrics: Rc::new(DirectorMetrics::new()),
@@ -91,11 +89,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector for Director<F,
 
     fn remove(&self, id: i64) {
         self.shards.borrow_mut().remove(&id);
-        self.removed.set(self.removed.get() + 1);
-    }
-
-    fn removed(&self) -> u64 {
-        self.removed.get()
     }
 
     async fn close(&self) {

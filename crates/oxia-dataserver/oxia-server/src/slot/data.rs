@@ -76,8 +76,9 @@ pub(crate) struct DataSlot<D: ShardDirector> {
     /// The slots of the shards that the ctl slot said to be on others, which
     /// saves the calls for them a question.
     others: RefCell<BTreeMap<i64, SlotId>>,
-    /// How many shards the ctl slot said to have left their slots: an answer
-    /// that waited meanwhile may be old, and isn't kept.
+    /// How many times the slot heard that a shard left its slot: as it forgets one of its own,
+    /// and from the ctl slot, whichever slot had it. An answer of the ctl slot that waited
+    /// meanwhile may be old.
     left: Cell<u64>,
 }
 
@@ -157,21 +158,21 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
         let state = slot_ctx.local();
         let director = &state.director;
         loop {
-            let (removed, left) = (director.removed(), state.left.get());
+            let left = state.left.get();
             let owner = Self::locate(slot_ctx, shard, may_open, instance_id.clone()).await?;
+            // The answer waited for this task to run: the shard may have left its slot since
+            let is_old = state.left.get() != left;
             if owner != slot_ctx.id() {
-                if state.left.get() == left {
+                if !is_old {
                     state.others.borrow_mut().insert(shard, owner);
                 }
                 return Some(owner);
             }
-            // The answer waited for this task to run: look here again. From
-            // here on, nothing waits
+            // Look here again. From here on, nothing waits
             if director.get(shard).is_ok() {
                 return Some(owner);
             }
-            if director.removed() != removed {
-                // The shard may have left since the ctl slot answered
+            if is_old {
                 continue;
             }
             if may_open {
@@ -254,7 +255,16 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
         let ctl = slot_ctx.bridge().mailbox(CTL_SLOT);
         // Fails only once the ctl slot has stopped, and so the server
         let _ = ctl.mail(ToCtl::Left { shard }).await;
-        slot_ctx.local().director.remove(shard);
+        let state = slot_ctx.local();
+        state.director.remove(shard);
+        // Not only once the ctl slot says so: until then, a call that waits with the answer that
+        // the shard is here would make it again
+        state.count_left();
+    }
+
+    /// Notes that a shard left its slot.
+    fn count_left(&self) {
+        self.left.set(self.left.get() + 1);
     }
 
     /// Keeps the instance of the server, which never changes once it has one.
@@ -275,7 +285,7 @@ impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
     async fn on_message(&self, _: &SlotContext<Self>, message: ToData) {
         match message {
             ToData::Left { shard } => {
-                self.left.set(self.left.get() + 1);
+                self.count_left();
                 self.others.borrow_mut().remove(&shard);
             }
             ToData::Lead {
