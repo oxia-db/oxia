@@ -81,13 +81,13 @@ pub(crate) struct Cmd {
 
 impl Cmd {
     /// Runs the standalone server until SIGINT or SIGTERM, once it has printed
-    /// its banner to the output that `out` opens, if any.
-    pub(crate) async fn exec<W: Write>(&self, out: Option<impl FnOnce() -> W>) -> io::Result<()> {
+    /// its banner to `out`, if any.
+    pub(crate) async fn exec(&self, out: Option<&mut impl Write>) -> io::Result<()> {
         let (config, shards) = (self.config(), self.shards());
         if let Some(out) = out {
             let banner = banner(&config);
             // As in Go, a banner that can't be written doesn't stop the server
-            let _ = write!(out(), "{banner}");
+            let _ = write!(out, "{banner}");
         }
         let signalled = notify_context()?;
         version::register_metric(&Info::current());

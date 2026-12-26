@@ -360,7 +360,7 @@ async fn exec_with_a_bug(dir: &Path, bug: &'static str) -> io::Result<()> {
         std::future::pending().await
     };
     tokio::select! {
-        ended = cmd.exec(None::<fn() -> Vec<u8>>) => ended,
+        ended = cmd.exec(None::<&mut Vec<u8>>) => ended,
         () = change => unreachable!("it waits for ever"),
     }
 }

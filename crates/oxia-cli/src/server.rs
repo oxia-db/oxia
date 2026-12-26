@@ -151,8 +151,8 @@ pub(crate) struct Cmd {
 
 impl Cmd {
     /// Runs the data server until SIGINT or SIGTERM, once it has printed its
-    /// banner to the output that `out` opens, if any.
-    pub(crate) async fn exec<W: Write>(&self, out: Option<impl FnOnce() -> W>) -> io::Result<()> {
+    /// banner to `out`, if any.
+    pub(crate) async fn exec(&self, out: Option<&mut impl Write>) -> io::Result<()> {
         // Before the configuration, for the changes that come once it is read
         let content = self.sconfig.as_ref().and_then(|path| fs::read(path).ok());
         // Checked before the banner, as Go does
@@ -163,10 +163,9 @@ impl Cmd {
         };
         let config = config.map_err(io::Error::other)?;
         if let Some(out) = out {
-            // Before the output is opened: a lock of stdout is not held across an await
             let banner = banner(&config).await;
             // As in Go, a banner that can't be written doesn't stop the server
-            let _ = write!(out(), "{banner}");
+            let _ = write!(out, "{banner}");
         }
         let (publish, config_watch) = watch::channel(config.clone());
         let signalled = notify_context()?;

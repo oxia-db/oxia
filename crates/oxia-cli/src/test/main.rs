@@ -22,7 +22,7 @@ fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
 
 async fn run_args(args: &[&str]) -> String {
     let mut out = Vec::new();
-    run(parse(args).unwrap(), || &mut out).await.unwrap();
+    run(parse(args).unwrap(), &mut out).await.unwrap();
     String::from_utf8(out).unwrap()
 }
 
@@ -109,6 +109,6 @@ async fn test_root_runs_the_commands() {
 #[compio::test]
 async fn test_root_runs_the_server_without_the_output() {
     let cli = parse(&["server", "--sconfig", "/nonexistent/oxia-rs.yaml"]).unwrap();
-    let error = run(cli, Vec::new).await.unwrap_err();
+    let error = run(cli, &mut Vec::new()).await.unwrap_err();
     assert!(error.to_string().contains("oxia-rs.yaml"), "{error}");
 }
