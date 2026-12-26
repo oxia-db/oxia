@@ -21,14 +21,14 @@ use grpc_compio::routing::SlotId;
 use roble::Fs;
 use tokio::sync::oneshot;
 
+use super::route_table::RouteTable;
 use crate::Assignments;
 use crate::error::CtlError;
 use crate::manifest::Manifest;
 use crate::messages::{Found, StandaloneShards, ToCtl, ToData};
-use crate::route_table::RouteTable;
 
 #[cfg(test)]
-#[path = "test/ctl.rs"]
+#[path = "../test/ctl/ctl.rs"]
 mod tests;
 
 /// What the ctl slot has: which data slot has each shard, the instance that the server is bound

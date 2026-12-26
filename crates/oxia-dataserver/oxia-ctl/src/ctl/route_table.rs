@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use grpc_compio::routing::SlotId;
 
 #[cfg(test)]
-#[path = "test/route_table.rs"]
+#[path = "../test/ctl/route_table.rs"]
 mod tests;
 
 /// Which data slot has each shard. The ctl slot owns it.
@@ -27,7 +27,7 @@ mod tests;
 /// A shard keeps its slot until it is deleted, or the process ends: nothing
 /// is written to the disk.
 #[derive(Debug)]
-pub(crate) struct RouteTable {
+pub(super) struct RouteTable {
     routes: HashMap<i64, SlotId>,
     /// How many shards each data slot has: a slot without any has no route.
     shards: Vec<usize>,
@@ -35,7 +35,7 @@ pub(crate) struct RouteTable {
 
 impl RouteTable {
     /// A table with no shards, for `data_slots`.
-    pub(crate) fn new(data_slots: usize) -> Self {
+    pub(super) fn new(data_slots: usize) -> Self {
         RouteTable {
             routes: HashMap::new(),
             shards: vec![0; data_slots],
@@ -43,18 +43,18 @@ impl RouteTable {
     }
 
     /// The data slots.
-    pub(crate) fn slots(&self) -> impl Iterator<Item = SlotId> + use<> {
+    pub(super) fn slots(&self) -> impl Iterator<Item = SlotId> + use<> {
         (0..).map(SlotId::new).take(self.shards.len())
     }
 
     /// The slot that has `shard`.
-    pub(crate) fn get(&self, shard: i64) -> Option<SlotId> {
+    pub(super) fn get(&self, shard: i64) -> Option<SlotId> {
         self.routes.get(&shard).copied()
     }
 
     /// The slot that has `shard`, which is the one with the fewest shards,
     /// the first one of them, if none had it.
-    pub(crate) fn assign(&mut self, shard: i64) -> SlotId {
+    pub(super) fn assign(&mut self, shard: i64) -> SlotId {
         if let Some(slot) = self.get(shard) {
             return slot;
         }
@@ -66,7 +66,7 @@ impl RouteTable {
     }
 
     /// Forgets `shard`, which was deleted.
-    pub(crate) fn remove(&mut self, shard: i64) {
+    pub(super) fn remove(&mut self, shard: i64) {
         if let Some(slot) = self.routes.remove(&shard) {
             self.shards[slot.index()] -= 1;
         }

@@ -26,7 +26,6 @@ mod ctl;
 pub mod error;
 pub mod manifest;
 mod messages;
-mod route_table;
 
 pub use self::assignments::Assignments;
 pub use self::ctl::Ctl;

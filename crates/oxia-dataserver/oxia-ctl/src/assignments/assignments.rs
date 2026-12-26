@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The shard assignments, as the coordinator sends them: the namespaces, their shards and the
-//! leader of each.
+//! A version of the assignments, with what the requests look up in it, and those of a
+//! standalone server.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -195,5 +195,5 @@ fn generate_shards(base_id: i64, num_shards: u32) -> Vec<Shard> {
 }
 
 #[cfg(test)]
-#[path = "test/assignments.rs"]
+#[path = "../test/assignments/assignments.rs"]
 mod tests;
