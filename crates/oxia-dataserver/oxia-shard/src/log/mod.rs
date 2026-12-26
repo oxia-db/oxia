@@ -16,10 +16,11 @@
 //! anyone can read it:
 //!
 //! - who has the [`Log`] appends the entries to it, moves its quorum commit offset, and drops what the
-//!   leader of a new term doesn't have;
-//! - everyone else has a [`LogReader`]: who applies the entries to the database, and who sends them to
-//!   the other members. Each follows the log with a cursor of its own, so a slow one only falls behind
-//!   by itself.
+//!   leader of a new term doesn't have. It goes from one role of the shard to the next, with the
+//!   [files](crate::files);
+//! - everyone else has a [`LogReader`]: the [replica](crate::replica), which applies the entries, and
+//!   who sends them to the other members. Each follows the log with a cursor of its own, so a slow one
+//!   only falls behind by itself.
 //!
 //! Three offsets tell how far it is. The first goes back only as the leader of a new term truncates
 //! the log, and the others never do:
@@ -28,8 +29,8 @@
 //!   cursor waits there for the next one;
 //! - `quorum_commit_offset`: a majority holds the entries up to it, and this member too. The log
 //!   never drops them;
-//! - `applied_offset`: the entries up to it are in the database. Who applies them moves it, and the
-//!   log trims up to it by itself, once it had the database flushed (`hooks`).
+//! - `applied_offset`: the entries up to it are in the database. The replica moves it, and the log
+//!   trims up to it by itself, once it had the database flushed (`hooks`).
 //!
 //! Behind both is a [`fanwal::Log`], in the format of the Go WAL ([`fanwal::Format::V1`]), so that
 //! the files stay byte for byte those of Go, and every shard can go back to the Go server.

@@ -34,6 +34,7 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::DEFAULT_SEGMENT_SIZE;
+use crate::files::Files;
 
 /// The size of the segments of the logs of the tests: the smallest.
 pub const SEGMENT_SIZE: u64 = 64 * 1024;
@@ -91,7 +92,6 @@ pub fn log_config_with(dir: &Path, segment_size: u64) -> LogConfig {
 
 /// The databases in `data_dir` of `fs`, with a cache of their own, which is empty.
 pub fn databases<F: Fs>(fs: F, runtime: Runtime, data_dir: impl Into<PathBuf>) -> Rc<Factory<F>> {
-    #[allow(clippy::needless_update, reason = "the databases get more settings")]
     let config = FactoryConfig {
         data_dir: data_dir.into(),
         cache_size_mb: 1,
@@ -584,11 +584,11 @@ fn test_remove_log_removes_its_files() {
 /// The files of a log go with it, also those of one that can't delete itself any more.
 #[test]
 fn test_delete_log_removes_its_files() {
-    run("delete", async |_, dir| {
-        let config = log_config_with(&dir, SEGMENT_SIZE);
+    use crate::files::tests::open_in;
+
+    run("delete", async |runtime: Runtime, dir| {
         for (shard, closed) in [(0, false), (1, true)] {
-            let opened = open_log(&config, NAMESPACE, shard, INVALID_OFFSET).await;
-            let log = opened.unwrap();
+            let Files { log, .. } = open_in(runtime.clone(), &dir, shard).await;
             append_all(log.wal(), (0..3).map(|o| entry(1, o, 10))).await;
             if closed {
                 log.wal().clone().close().await.unwrap();

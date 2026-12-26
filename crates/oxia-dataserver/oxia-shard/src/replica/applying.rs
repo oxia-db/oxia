@@ -1,0 +1,161 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The apply of the committed entries to the database, and the trims of its notifications between
+//! two of them.
+
+use std::pin::pin;
+use std::rc::Rc;
+use std::time::{Instant, SystemTime};
+
+use buffa::MessageView;
+use fanwal::Cursor;
+use oxia_async::CancellationToken;
+use oxia_backoff::backoff::new_back_off;
+use oxia_db::{Database, DatabaseReader, Db};
+use oxia_proto::replication::LogEntryView;
+use roble::Fs;
+
+use super::Replica;
+use crate::error::ShardError;
+use crate::log::{LogReader, WatchedOffset, to_offset};
+use crate::shard::ShardEnv;
+
+/// Applies the committed entries of the log of a [`Replica`] to its database, one at a time and
+/// in the order of their offsets, in the task of the replica. Each role makes its own.
+pub(crate) struct Applying<F: Fs, R> {
+    env: Rc<ShardEnv<F, R>>,
+    term: i64,
+    log: LogReader,
+    applied: WatchedOffset,
+    /// At the next entry, once it read one.
+    cursor: Option<Cursor>,
+}
+
+impl<F: Fs + 'static, R: 'static> Applying<F, R> {
+    /// Applies the log of `replica` to its database, after the last entry that it applied.
+    pub(crate) fn new(replica: &Replica<F, R>) -> Self {
+        Applying {
+            env: Rc::clone(replica.env()),
+            term: replica.term().number,
+            log: replica.log().clone(),
+            applied: replica.applied().clone(),
+            cursor: None,
+        }
+    }
+
+    /// Applies the entries to `db` as they are committed, and trims its old notifications as that
+    /// is due, until `ctx` is cancelled: it then ends after the entry that it applies, or after the
+    /// trim, as neither is ever cut, and gives `db` back.
+    pub(super) async fn run(mut self, mut db: Db<F>, ctx: CancellationToken) -> Db<F> {
+        let mut commit = self.log.subscribe_quorum_commit();
+        let mut cancelled = pin!(ctx.cancelled());
+        // One timer from a trim to the next: the entries between the two only look at it
+        let mut next_trim = pin!(oxia_rt::sleep_until(db.next_trim()));
+        // From the first failure of an entry until it applies
+        let (mut back_off, mut retry_at) = (None, None);
+        loop {
+            let next = next_offset(&db);
+            let next_entry = async {
+                if let Some(retry_at) = retry_at {
+                    oxia_rt::sleep_until(retry_at).await;
+                }
+                commit.wait(next).await;
+            };
+            // Between two entries: here it can end
+            tokio::select! {
+                biased;
+                () = &mut cancelled => break,
+                // Ahead of the entries, which may come without a gap
+                () = &mut next_trim => {
+                    self.trim_notifications(&mut db).await;
+                    next_trim.set(oxia_rt::sleep_until(db.next_trim()));
+                    continue;
+                }
+                () = next_entry => {}
+            }
+            let Err(error) = self.apply_next(&mut db).await else {
+                (back_off, retry_at) = (None, None);
+                continue;
+            };
+            // Moving on would apply the next entries without this one: it stays on
+            // it, until the database takes it or the role ends
+            let waits = back_off.get_or_insert_with(new_back_off);
+            let retry_after = waits.next().unwrap_or_default();
+            tracing::error!(
+                namespace = self.env.namespace,
+                shard = self.env.shard,
+                term = self.term,
+                offset = next_offset(&db),
+                %error,
+                ?retry_after,
+                "Failed to apply a committed entry, retrying"
+            );
+            retry_at = Some(Instant::now() + retry_after);
+        }
+        db
+    }
+
+    /// Trims the old notifications of `db`. The next trim does what one that fails didn't.
+    async fn trim_notifications(&self, db: &mut Db<F>) {
+        if let Err(error) = db.trim_notifications(SystemTime::now()).await {
+            tracing::warn!(
+                namespace = self.env.namespace,
+                shard = self.env.shard,
+                %error,
+                "Failed to trim notifications"
+            );
+        }
+    }
+
+    /// Applies the next entry to `db`: it is committed, and this member holds it.
+    async fn apply_next(&mut self, db: &mut Db<F>) -> Result<(), ShardError> {
+        let offset = next_offset(db);
+        if let Err(error) = self.read_and_apply(db, offset).await {
+            // Another cursor, which reads the entry again
+            self.cursor = None;
+            return Err(error);
+        }
+        self.applied.set(offset);
+        Ok(())
+    }
+
+    /// Reads the entry at `offset`, and applies it to `db`.
+    async fn read_and_apply(&mut self, db: &mut Db<F>, offset: i64) -> Result<(), ShardError> {
+        tracing::debug!(
+            namespace = self.env.namespace,
+            shard = self.env.shard,
+            offset,
+            "Applying a committed entry"
+        );
+        let cursor = match &mut self.cursor {
+            Some(cursor) if to_offset(cursor.offset()) == offset => cursor,
+            cursor => cursor.insert(self.log.cursor(offset)?),
+        };
+        let read = cursor.next().await?.ok_or(fanwal::Error::Closed)?;
+        let entry = LogEntryView::decode_view(&read);
+        let entry = entry.map_err(|source| ShardError::InvalidEntry { offset, source })?;
+        db.apply(&entry, None).await?;
+        Ok(())
+    }
+}
+
+/// The offset of the next entry to apply to `db`.
+fn next_offset<F: Fs>(db: &Db<F>) -> i64 {
+    db.reader().applied_offset() + 1
+}
+
+#[cfg(test)]
+#[path = "../test/replica/applying.rs"]
+mod tests;
