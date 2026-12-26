@@ -12,9 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! This member's copy of a shard, whatever its role: the [`Replica`], which has its [`Storage`],
-//! and whose task applies the committed entries of the log to the database, as [`Applying`]
-//! does.
+//! This member's copy of a shard, whatever its role, the [`Replica`]:
+//!
+//! - it has the log and the database, its [`Storage`], which outlive it: the next role makes another
+//!   replica of them;
+//! - its task applies the committed entries of the log to the database, one at a time and in their
+//!   order, as [`Applying`] does;
+//! - on a leader, it answers each proposal with what its entry did.
 
 mod applying;
 mod replica;

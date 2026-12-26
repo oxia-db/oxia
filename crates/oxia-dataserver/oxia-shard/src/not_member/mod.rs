@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A shard without a term: a member that the coordinator hasn't called yet, or that lost its
-//! files.
+//! A shard without a term, [`NotMember`]: a leader called this member before the coordinator did, or
+//! the member lost its files. It takes a new term, which fences it, or the snapshot of a leader,
+//! which it then follows, and refuses the other calls.
 
 mod not_member;
 

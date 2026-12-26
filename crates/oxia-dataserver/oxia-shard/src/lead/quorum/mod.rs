@@ -12,10 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The quorums of an ensemble: how many of its members make a [`majority`], which
-//! entries of the log a majority holds, by their [`Votes`], and the [`Quorum`] of the
-//! term that this member leads, which takes its [`Proposal`]s, and has a
-//! [`Downstream`](downstream::Downstream) send their entries to each other member.
+//! The [`Quorum`] of the term that this member leads, the only writer of its log:
+//!
+//! - it takes the [`Proposal`]s, and appends the entry of each at the next offset. What
+//!   [`propose`](Quorum::propose) returns tells what the entry did, once it is applied;
+//! - it commits an entry once a [`majority`] of the members holds it, by their [`Votes`];
+//! - it has a [`Downstream`](downstream::Downstream) send the entries to each other member: to the
+//!   followers, which vote, and to the observers, which don't (`members`), from the last entry that
+//!   the two logs have in common on (`agree`);
+//! - it [freezes](Quorum::freeze) the writes, for a split.
 
 mod agree;
 mod downstream;

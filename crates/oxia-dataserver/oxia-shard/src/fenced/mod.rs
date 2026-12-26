@@ -12,8 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A shard between two leaders. A new term fences it, whatever it did in the one before, and it
-//! stays so until it leads the term, or follows its leader.
+//! A shard between two leaders, [`Fenced`]. A new term [fences](fence) it, whatever it did in the
+//! one before, and it stays so until it leads the term, or follows its leader:
+//!
+//! - it takes no entry, and tells the coordinator where its log ends, its [`FencedHead`];
+//! - it still applies the entries that it knows are committed;
+//! - it [drops](truncate_log) those that the leader of the term doesn't have, when the leader asks.
 
 mod fenced;
 

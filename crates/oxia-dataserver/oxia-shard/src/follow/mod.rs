@@ -12,9 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A shard that follows the leader of its term, from `oxiad/dataserver/controller/follow`:
-//! the entries that it takes from the leader, and the snapshot of the leader that it goes on
-//! from, when the leader no longer has the entries that it misses.
+//! A shard that follows the leader of its term, the [`Follower`], from
+//! `oxiad/dataserver/controller/follow`:
+//!
+//! - it takes the entries of the leader into its log, from one [`Stream`] at a time, acknowledges
+//!   them once they are durable, and learns from it which are committed (`upstream`);
+//! - it applies those that are, as every role does;
+//! - when the leader no longer has the entries that it misses, it goes on from a [`snapshot`] of the
+//!   leader, which takes the place of its log and of its database.
 
 mod follower;
 pub(crate) mod snapshot;
