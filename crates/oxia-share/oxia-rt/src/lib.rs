@@ -13,9 +13,9 @@
 // limitations under the License.
 
 //! Each core's clock, random numbers and tasks, behind one handle, [`Runtime`], so
-//! that tests can replace them. No code built on it reads the clock, sleeps, spawns
-//! a task or draws a random number except through its core's runtime, and none
-//! keeps a core's state in thread-locals.
+//! that tests can replace them. No code built on it spawns a task or draws a random
+//! number except through its core's runtime, and none keeps a core's state in
+//! thread-locals.
 //!
 //! - **In production**, [`Runtime::block_on_compio`] runs a thread with compio, and
 //!   the runtime that it gives serves the thread: it reads the monotonic clock,
@@ -26,6 +26,11 @@
 //!   machines, disks and networks. The runtime reads its virtual clock and its
 //!   seeded random numbers. The scenarios of oxia-integration run there
 //!   (docs/rust/5-testing.md).
+//!
+//! Code that starts no task needs no runtime: it reads the clocks of std, waits with
+//! [`sleep`], [`sleep_until`] and [`timeout`], and gives way with [`yield_now`],
+//! wherever it runs. compio-sim replaces those clocks and timers too, so a simulation
+//! replays it all the same.
 //!
 //! A task that panics ends the run of its thread, as a goroutine's panic ends Go's
 //! process: [`Runtime::block_on_compio`] panics with it, whether its handle is
@@ -41,11 +46,12 @@ mod runtime;
 mod test_global_allocator;
 mod time;
 
+pub use compio::time::{sleep, sleep_until};
 pub use error::Elapsed;
-pub use runtime::{JoinHandle, Runtime, panic_message};
-pub use time::Instant;
+pub use runtime::{JoinHandle, Runtime, panic_message, yield_now};
 #[cfg(compio_sim)]
 pub use time::start_date;
+pub use time::{Instant, timeout};
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 crate::test_global_allocator!();
