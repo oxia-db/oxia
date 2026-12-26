@@ -14,11 +14,12 @@
 
 use std::time::Duration;
 
-use oxia_error::Code;
+use oxia_error::{Code, ProtocolError};
 
 use super::fixtures::{
     AUTHORITY, CREATE_SESSION, GET_INFO, GET_SHARD_ASSIGNMENTS, GET_STATUS, HANDSHAKE,
-    HEALTH_CHECK, ID, NEW_TERM, Port, REPLICATE, Start, invoke, with_server,
+    HEALTH_CHECK, ID, NEW_TERM, Port, REPLICATE, SEND_SNAPSHOT, Start, TRUNCATE, invoke,
+    with_server,
 };
 
 /// The shard that such a call would open has no slot after it.
@@ -63,6 +64,34 @@ fn test_internal_calls_are_refused_before_a_handshake() {
             assert_eq!(answered.unwrap(), "slot 0 runs []", "{path}");
         }
     });
+}
+
+/// A server closes once its ctl slot stops. A shard that no call opened before is refused, rather
+/// than said to have no member here: its leader would send it a snapshot.
+#[test]
+fn test_internal_calls_that_open_a_shard_are_refused_as_the_server_closes() {
+    let shard = ("shard-id", "1");
+    for (path, fields) in [
+        (NEW_TERM, &[ID][..]),
+        (TRUNCATE, &[ID]),
+        (REPLICATE, &[ID, shard]),
+        (SEND_SNAPSHOT, &[ID, shard]),
+    ] {
+        with_server(Start::Bound, async |server| {
+            // The slot learns the instance of the server from the ctl slot
+            server.call(0, GET_INFO, &[ID], b"").await.unwrap();
+            server.stop_ctl_slot().await;
+            let client = server.client(0, Port::Internal, AUTHORITY);
+            // The slot knows that the server closes when the second one comes
+            for _ in 0..2 {
+                let refused = invoke(&client, path, fields, b"\x10\x01").await;
+                let refused = ProtocolError::from_status(&refused.unwrap_err());
+                assert_eq!(refused, Some(ProtocolError::ResourceUnavailable), "{path}");
+            }
+            // It still answers what no shard has a part in
+            server.call(0, GET_INFO, &[ID], b"").await.unwrap();
+        });
+    }
 }
 
 /// The calls to the public port are refused until the assignments come, and

@@ -132,7 +132,7 @@ fn check_authority(
 }
 
 /// Checks that a call to the internal port names the instance that the server
-/// is bound to.
+/// is bound to, and that one for a shard doesn't come as the server closes.
 #[derive(Debug)]
 pub(crate) struct InstanceCheck<D: ShardDirector + 'static> {
     /// The data slot of the port, which knows the instance.
@@ -143,10 +143,15 @@ impl<D: ShardDirector + 'static> Layer for InstanceCheck<D> {
     async fn call(&self, call: Call, next: Next<'_>) -> Status {
         let bound = DataSlot::fetch_instance_id(&self.slot_ctx).await;
         let (service, method) = split_path(call.path());
-        match check_instance_id(service, method, bound, call.headers()) {
-            Ok(()) => next.run(call).await,
-            Err(status) => status,
+        if let Err(status) = check_instance_id(service, method, bound, call.headers()) {
+            return status;
         }
+        // Nothing opens a shard any more. One that no call opened before must not look like one
+        // that lost its files, which its leader would send all of them again
+        if self.slot_ctx.local().is_closing() && find_method(call.path()).is_some() {
+            return ProtocolError::ResourceUnavailable.into();
+        }
+        next.run(call).await
     }
 }
 

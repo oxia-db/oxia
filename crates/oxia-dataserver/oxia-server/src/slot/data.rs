@@ -131,6 +131,11 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
         self.status.get()
     }
 
+    /// Whether the server closes, as far as the slot knows.
+    pub(crate) fn is_closing(&self) -> bool {
+        self.status() == SlotStatus::Closing
+    }
+
     /// The other slot that has `shard`, if the slot has asked for it already.
     pub(crate) fn recall_slot(&self, shard: i64) -> Option<SlotId> {
         self.others.borrow().get(&shard).copied()
