@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use fanwal::Buffer;
-use oxia_db::kvstore;
+use oxia_db::Factory;
 use oxia_rt::Runtime;
 use roble::Fs;
 
@@ -30,7 +30,7 @@ pub struct DirectorConfig<F: Fs, R> {
     /// Runs the tasks of the shards, on the thread of their slot.
     pub runtime: Runtime,
     /// Opens the databases of the shards.
-    pub kv_factory: Rc<kvstore::Factory<F>>,
+    pub databases: Rc<Factory<F>>,
     /// Where the logs of the shards are, and the size of their segments.
     pub log_options: LogOptions,
     /// The cache of the entries of the logs, one for the slot.

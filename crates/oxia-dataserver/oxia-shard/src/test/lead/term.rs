@@ -19,10 +19,11 @@ use crate::{Role, TermConfig};
 use oxia_proto::io::oxia::proto::v1::Status;
 use std::future::ready;
 
-use crate::sm::tests::{control_entry, write_entry};
-use oxia_db::tests::{feature_enable, get_value, put, put_raw, puts};
+use oxia_db::tests::{
+    commit_offset, control_entry, feature_enable, get_value, put, put_raw, puts, write_entry,
+};
 
-use crate::lead::session_manager::tests::{close_session, create_session};
+use crate::lead::session::tests::{close_session, create_session};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 
@@ -34,7 +35,7 @@ use super::requests::{
 use crate::error::ShardError;
 use crate::lead::quorum::NO_OP_VALUE;
 use buffa::{EnumValue, MessageView};
-use oxia_db::{DbError, INVALID_OFFSET, INVALID_TERM};
+use oxia_db::{Database, DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{Feature, LogEntryView};
 
 #[test]
@@ -231,11 +232,11 @@ fn test_leader_controller_new_term_records_its_options() {
             ..TermConfig::default()
         };
         lc.new_term(NAMESPACE, 1, Some(&config)).await.unwrap();
-        let (term, options) = lc.db().unwrap().read_term().await.unwrap();
-        assert_eq!(term, 1);
-        assert!(!options.notifications_enabled);
+        let term = lc.db().unwrap().term().await.unwrap();
+        assert_eq!(term.number, 1);
+        assert!(!term.options.notifications_enabled);
         assert_eq!(
-            options.features,
+            term.options.features,
             [EnumValue::from(Feature::FEATURE_DB_CHECKSUM)]
         );
         lc.close().await.unwrap();
@@ -290,7 +291,7 @@ fn test_leader_controller_become_leader_commits_earlier_terms_without_followers(
         let entry = LogEntryView::decode_view(&read).unwrap();
         assert_eq!((entry.term, entry.offset, entry.value), (2, 3, NO_OP_VALUE));
 
-        assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 3);
+        assert_eq!(commit_offset(&lc.db().unwrap()).await, 3);
         assert_eq!(lc.applied_offset(), 3);
         assert_eq!(lc.storage().unwrap().next_offset(), 4);
         for key in ["key-0", "key-1", "key-2"] {
@@ -323,7 +324,7 @@ fn test_leader_controller_become_leader_applies_after_the_database_commit_offset
         assert_eq!(response.commit_offset, 1);
 
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 4);
+        assert_eq!(commit_offset(&lc.db().unwrap()).await, 4);
         for (offset, key) in ["key-0", "key-1", "key-2", "key-3"].into_iter().enumerate() {
             let found = get(&lc.db().unwrap(), key).await;
             let version = found.version.as_option().unwrap();
@@ -368,7 +369,7 @@ fn test_leader_controller_become_leader_with_empty_wal_after_snapshot() {
         assert_eq!(lc.storage().unwrap().last_offset(), INVALID_OFFSET);
         assert_eq!(lc.storage().unwrap().next_offset(), 10);
         assert_eq!(create_session(&lc, 5_000).await.unwrap(), 10);
-        assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 10);
+        assert_eq!(commit_offset(&lc.db().unwrap()).await, 10);
 
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 10));
@@ -387,7 +388,10 @@ fn test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_appli
         new_term(&lc, 2).await.unwrap();
 
         let err = become_leader(&lc, 2, 1, &[]).await.unwrap_err();
-        assert!(matches!(err, ShardError::InvalidEntry { .. }), "{err}");
+        assert!(
+            matches!(err, ShardError::Db(DbError::InvalidEntry { offset: 0, .. })),
+            "{err}"
+        );
         assert_eq!(lc.role(), Role::Fenced);
         lc.close().await.unwrap();
     });

@@ -16,12 +16,10 @@
 
 use std::rc::Rc;
 
-use buffa::{Message, MessageView};
 use fanwal::Log;
-use oxia_db::kvstore::GetBuf;
-use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_db::{Database, Db, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, GetRequestView, GetResponse, GetSequenceUpdatesRequestView, ListRequestView,
+    GetRequest, GetResponse, GetSequenceUpdatesRequestView, ListRequestView,
     NotificationsRequestView, RangeScanRequestView, ReadRequestView, Status, WriteRequest,
     WriteResponse,
 };
@@ -32,11 +30,10 @@ use roble::Fs;
 use crate::Role;
 use crate::error::ShardError;
 use crate::lead::quorum::Quorum;
-use crate::lead::session_manager::Sessions;
+use crate::lead::session::Sessions;
 use crate::replica::Storage;
 use crate::rpc::ReplicationRpc;
 use crate::shard::{Shard, ShardRole, ShardState};
-use crate::sm::StateMachine;
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
@@ -85,11 +82,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         mut on_next: impl AsyncFnMut(&[u8]) -> Result<(), ShardError>,
     ) -> Result<(), ShardError> {
         let reader = self.reader().await?;
-        let mut waiter = reader.sequence_updates(request.key).await?;
+        let mut last_keys = reader.sequence_updates(request.key).await?;
         let updates = async {
-            let mut key = Vec::new();
-            while waiter.receive(&mut key).await {
-                on_next(&key).await?;
+            while let Some(key) = last_keys.next().await {
+                on_next(key).await?;
             }
             Ok(())
         };
@@ -147,8 +143,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     }
 
     /// The database, which the shard then waits for as it closes it.
-    pub(crate) fn db(&self) -> Option<StateMachine<F>> {
-        self.storage().map(|storage| storage.sm)
+    pub(crate) fn db(&self) -> Option<Db<F>> {
+        self.storage().map(|storage| storage.db)
     }
 
     pub(crate) fn wal(&self) -> Log {
@@ -195,12 +191,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
             include_value: true,
             ..GetRequest::default()
         };
-        let bytes = request.encode_to_vec();
-        let view = GetRequestView::decode_view(&bytes).unwrap();
-        let mut response = GetResponse::default();
-        let db = self.db().unwrap();
-        let got = db.get(&view, &mut GetBuf::new(), &mut response).await;
-        got.unwrap();
+        let response = oxia_db::tests::get(&self.db().unwrap(), &request).await;
+        let response = response.unwrap();
         (response.status == Status::OK).then(|| response.value.unwrap_or_default())
     }
 }

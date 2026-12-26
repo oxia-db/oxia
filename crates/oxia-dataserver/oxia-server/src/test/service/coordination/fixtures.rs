@@ -18,8 +18,8 @@ use std::rc::Rc;
 
 use buffa::Message;
 use bytes::Bytes;
-use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
 use oxia_db::tests::{Logs, poll_now};
+use oxia_db::{Factory, FactoryConfig};
 use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
 use oxia_rt::Runtime;
@@ -184,19 +184,15 @@ impl<R: ReplicationRpc + 'static> Env<R> {
     /// `rpc` reaches.
     fn new(runtime: Runtime, rpc: Rc<R>) -> Self {
         let fs = SimFs::new();
-        let kv = Rc::new(kvstore::Factory::new(
-            StoreEnv::new(fs.clone(), runtime.clone()),
-            FactoryOptions {
-                data_dir: "data".into(),
-                cache_size_mb: 1,
-                use_wal: false,
-                sync_data: false,
-            },
-        ));
+        let databases = FactoryConfig {
+            data_dir: "data".into(),
+            cache_size_mb: 1,
+            ..FactoryConfig::default()
+        };
         let wal_dir = TempDir::new("handler");
         let director = Director::new(DirectorConfig {
             runtime: runtime.clone(),
-            kv_factory: kv,
+            databases: Rc::new(Factory::new(fs.clone(), runtime.clone(), databases)),
             log_options: log_options(&wal_dir.0),
             log_buffer: log_buffer(),
             rpc,

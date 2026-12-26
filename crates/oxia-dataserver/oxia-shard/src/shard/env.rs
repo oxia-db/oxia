@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What never changes for a shard on this server.
+//! What the parts of a shard on this server share.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -26,8 +27,8 @@ use roble::Fs;
 
 use crate::DirectorConfig;
 
-/// What never changes for a shard on this server, which its parts share: its name, what it
-/// runs with, its context and its metrics.
+/// What the parts of a shard on this server share, whatever its role: its name, what it runs
+/// with, its contexts and its metrics.
 pub(crate) struct ShardEnv<F: Fs, R> {
     pub(crate) namespace: String,
     pub(crate) shard: i64,
@@ -36,6 +37,11 @@ pub(crate) struct ShardEnv<F: Fs, R> {
     /// The context of the shard: the parent of those of its roles, cancelled as it
     /// closes.
     pub(crate) ctx: CancellationToken,
+    /// The context of the streams of the clients, as the one of Go's leader controller, in that
+    /// of the shard: the streams go on across the terms that this member leads. Once the shard
+    /// follows another leader, or its database closes, [`end_streams`](Self::end_streams) has
+    /// another take its place, for the streams of the next time that it leads.
+    streams: RefCell<Rc<CancellationToken>>,
     pub(crate) metrics: ShardMetrics,
 }
 
@@ -47,13 +53,28 @@ impl<F: Fs, R> ShardEnv<F, R> {
         config: Rc<DirectorConfig<F, R>>,
         ctx: CancellationToken,
     ) -> Self {
+        let streams = RefCell::new(Rc::new(ctx.child_token()));
         ShardEnv {
             namespace: namespace.to_owned(),
             shard,
             config,
             ctx,
+            streams,
             metrics: ShardMetrics::new(namespace, shard),
         }
+    }
+
+    /// The context of the streams that the clients open from now on. Each read takes it, so it is
+    /// in an `Rc`: a token takes a lock to be cloned.
+    pub(crate) fn streams(&self) -> Rc<CancellationToken> {
+        Rc::clone(&self.streams.borrow())
+    }
+
+    /// Ends the streams that the clients opened. Those of the database hold it open: they end
+    /// before it closes.
+    pub(crate) fn end_streams(&self) {
+        let next = Rc::new(self.ctx.child_token());
+        self.streams.replace(next).cancel();
     }
 
     pub(crate) fn now_millis(&self) -> u64 {

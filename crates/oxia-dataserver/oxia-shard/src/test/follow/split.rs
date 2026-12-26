@@ -12,21 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_proto::io::oxia::proto::v1::{NotificationEntry, PutRequest};
-use oxia_proto::replication::Append;
+use std::path::Path;
 
-use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::HashRange;
-use oxia_proto::replication::Feature;
+use buffa::Message;
+use oxia_db::tests::{
+    batch_key, get, get_value, notification_keys, put, put_raw, puts, read_notifications,
+    write_entry,
+};
+use oxia_db::{Database, INVALID_OFFSET, TermOptions};
+use oxia_proto::io::oxia::proto::v1::{
+    HashRange, NotificationBatch, NotificationEntry, PutRequest,
+};
+use oxia_proto::replication::{Append, Feature};
+use roble::sim::SimFs;
 
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::lead::tests::become_leader;
-use crate::sm::tests::write_entry;
 use crate::{Role, SplitRange};
-use oxia_db::kvstore::{Comparison, GetBuf, IteratorOpts};
-use oxia_db::tests::{batch_key, put, puts};
-use oxia_db::{Db, DeferredSplitFilter, INVALID_OFFSET, TermOptions};
 
 #[test]
 fn test_follower_split_hash_range_filtering() {
@@ -171,7 +174,17 @@ fn test_follower_split_hash_range_ends_at_new_term() {
             .collect();
         let all: Vec<_> = all.iter().map(|(k, v)| (*k, v.as_str())).collect();
         assert_split_test_keys(&fc, &all).await;
-        assert_eq!(fc.db().unwrap().split_filter(), None);
+
+        // Nor does it filter the entries of the parent's term any more
+        let stream = env.append_entries(&fc, 2);
+        let entry = Append {
+            term: 2,
+            ..add_request(1, 6, &[("d", "term-1")], 6)
+        };
+        stream.add_request(entry).await;
+        env.eventually(|| fc.applied_offset() == 6).await;
+        assert_eq!(read_value(&fc, "d").await.as_deref(), Some("term-1"));
+        stream.end().await.unwrap();
         fc.close().await.unwrap();
     });
 }
@@ -216,36 +229,37 @@ fn test_follower_controller_install_snapshot_fails_when_split_filter_fails() {
 /// with no limit on them. Not in the Go tests.
 #[test]
 fn test_follower_split_snapshot_filters_batches_of_any_size() {
-    simulate(async |env| {
-        // More notifications, of an empty key, than buffa decodes by default,
-        // then one of "d", which the child doesn't keep
-        let notifications =
-            buffa::DEFAULT_ELEMENT_MEMORY_LIMIT / size_of::<NotificationEntry>() + 1;
-        let kept = [0x22, 0x00].repeat(notifications);
-        let dropped = [0x22, 0x03, 0x0a, 0x01, b'd'];
-        let key = batch_key(SPLIT_TEST_KEYS.len() as i64);
-        let sorting = Some(Encoder::Hierarchical);
-        let parent = Db::open(&env.leader_kv, NAMESPACE, SHARD, sorting)
-            .await
-            .unwrap();
-        let mut batch = parent.raw_kv().write_batch();
-        batch
-            .put(&key, &[&kept[..], &dropped[..]].concat())
-            .unwrap();
-        batch.commit().await.unwrap();
-        parent.close().await.unwrap();
-
+    let offset = SPLIT_TEST_KEYS.len() as i64;
+    let batch = NotificationBatch {
+        offset,
+        ..NotificationBatch::default()
+    };
+    // More notifications, of an empty key, than buffa decodes by default,
+    // then one of "d", which the child doesn't keep
+    let notifications = buffa::DEFAULT_ELEMENT_MEMORY_LIMIT / size_of::<NotificationEntry>() + 1;
+    let kept = [batch.encode_to_vec(), [0x22, 0x00].repeat(notifications)].concat();
+    let batch = [&kept[..], &[0x22, 0x03, 0x0a, 0x01, b'd']].concat();
+    let chunks = run_on(SimFs::new(), Path::new(""), async |env| {
+        let db = env.open_leader_db().await;
+        put_raw(&db, &batch_key(offset), &batch).await;
+        db.close().await.unwrap();
+        let options = TermOptions {
+            notifications_enabled: true,
+            ..TermOptions::default()
+        };
+        env.split_test_snapshot_chunks(1, &options).await
+    });
+    simulate(async move |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
-        env.install_split_test_snapshot(&fc, split_test_range(), 1, &TermOptions::default())
-            .await;
+        let installed = env.install_snapshot_of(&fc, split_test_range(), &chunks);
+        installed.await.unwrap();
 
-        let (db, mut buf) = (fc.db().unwrap(), GetBuf::new());
-        let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
-        let found = db.raw_kv().get(&key, Comparison::Equal, opts, &mut buf);
-        assert!(found.await.unwrap());
-        assert!(buf.value() == kept, "the child kept other notifications");
-        drop(db);
+        let mut reader = fc.db().unwrap().notifications(offset - 1);
+        let batches = reader.next().await.unwrap();
+        let (first, batch) = batches.iter().next().unwrap();
+        assert_eq!(first, offset);
+        assert!(batch == kept, "the child kept other notifications");
         fc.close().await.unwrap();
     });
 }
@@ -262,19 +276,7 @@ fn test_follower_split_deferred_filter() {
         env.install_split_test_snapshot(&fc, split_test_range(), 1, &options)
             .await;
 
-        let range = split_test_hash_range();
-        let expected_filter = DeferredSplitFilter {
-            min_hash: range.min,
-            max_hash: range.max,
-            parent_term: 1,
-            cursor: Vec::new(),
-        };
-        let db = fc.db().unwrap();
-        assert_eq!(
-            db.deferred_split_filter().as_deref(),
-            Some(&expected_filter)
-        );
-        assert_eq!(db.split_filter(), None);
+        assert!(fc.db().unwrap().is_split_pending());
         let snapshot = [
             ("a", "snapshot-a"),
             ("b", "snapshot-b"),
@@ -282,26 +284,15 @@ fn test_follower_split_deferred_filter() {
             ("e", "snapshot-e"),
         ];
         assert_split_test_keys(&fc, &snapshot).await;
-        for key in ["d", "f"] {
-            let mut buf = GetBuf::new();
-            let found = db
-                .raw_kv()
-                .get(
-                    key.as_bytes(),
-                    Comparison::Equal,
-                    IteratorOpts::NO_INTERNAL_KEYS,
-                    &mut buf,
-                )
-                .await
-                .unwrap();
-            assert!(found, "{key}");
-        }
 
+        // The member still holds the other records, for the entries of the parent that depend on
+        // them: these two puts apply, and take a version each, before the one of "a"
         let stream = env.append_entries_of(&fc, 1, split_test_range());
-        let request = puts(vec![PutRequest {
-            expected_version_id: Some(3),
-            ..put("d", "wal-d")
-        }]);
+        let put_at = |key, version| PutRequest {
+            expected_version_id: Some(version),
+            ..put(key, format!("wal-{key}"))
+        };
+        let request = puts(vec![put_at("d", 3), put_at("f", 5)]);
         let mut entry = write_entry(6, request);
         entry.term = 1;
         stream
@@ -316,11 +307,8 @@ fn test_follower_split_deferred_filter() {
             .add_request(add_request(1, 7, &[("a", "wal-a")], 7))
             .await;
         env.eventually(|| fc.applied_offset() == 7).await;
-        let db = fc.db().unwrap();
-        let response = oxia_db::tests::get(&db, &oxia_db::tests::get_value("a"))
-            .await
-            .unwrap();
-        assert_eq!(response.version.version_id, 7);
+        let record = get(&fc.db().unwrap(), &get_value("a")).await.unwrap();
+        assert_eq!(record.version.version_id, 8);
         assert_split_test_keys(
             &fc,
             &[
@@ -332,11 +320,10 @@ fn test_follower_split_deferred_filter() {
         )
         .await;
 
-        drop((stream, db));
+        drop(stream);
         let crashed = env.crash(fc);
         let fc = crashed.open().await;
-        let filter = fc.db().unwrap().deferred_split_filter();
-        assert_eq!(filter.as_deref(), Some(&expected_filter));
+        assert!(fc.db().unwrap().is_split_pending());
         assert_split_test_keys(&fc, &snapshot).await;
         fc.close().await.unwrap();
     });
@@ -374,18 +361,10 @@ fn test_follower_split_deferred_filter_notifications() {
             env.install_split_test_snapshot(&fc, split, 1, &options)
                 .await;
 
-            let db = fc.db().unwrap();
-            let mut reader = db.notifications_reader(0);
-            let batches = oxia_db::tests::read_notifications(&db, &mut reader)
-                .await
-                .unwrap()
-                .unwrap();
-            let notified: Vec<String> = batches
-                .iter()
-                .flat_map(oxia_db::tests::notification_keys)
-                .collect();
+            let mut reader = fc.db().unwrap().notifications(INVALID_OFFSET);
+            let batches = read_notifications(&mut reader).await.unwrap().unwrap();
+            let notified: Vec<String> = batches.iter().flat_map(notification_keys).collect();
             assert_eq!(notified, keys, "{parent_range:?}");
-            drop(db);
             fc.close().await.unwrap();
         });
     }

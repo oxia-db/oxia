@@ -19,7 +19,6 @@ use std::rc::Rc;
 
 use oxia_async::Promise;
 use oxia_db::INVALID_TERM;
-use oxia_proto::io::oxia::proto::v1::HashRange;
 use roble::Fs;
 
 use super::snapshot;
@@ -29,19 +28,7 @@ use crate::fenced::{Fenced, check_new_term, fence, truncate_log};
 use crate::replica::{Applying, Replica, Storage};
 use crate::rpc::ReplicationRpc;
 use crate::shard::{Change, ShardRole};
-use crate::{FencedHead, Leadership, Role, ShardStatus, TermConfig};
-
-/// The hash range of a split child, whose member observes the parent for it, as the
-/// streams of the parent say: the member keeps only its records of the parent's
-/// snapshot and entries.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SplitRange {
-    /// The hash range of the child.
-    pub hash_range: HashRange,
-    /// The hash range of the parent, if the stream says it, which tells the child the
-    /// notifications that it delivers.
-    pub parent_hash_range: Option<HashRange>,
-}
+use crate::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 
 /// A shard that takes the entries of the leader of its term, and applies those that the
 /// leader committed.
@@ -61,7 +48,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
     /// range of `split`, if any, of what it applies.
     pub(crate) fn new(storage: Storage<F, R>, split: Option<SplitRange>) -> Self {
         // Another member leads: the streams that the clients opened here end
-        storage.sm.end_streams();
+        storage.env.end_streams();
         let ctx = storage.env.ctx.child_token();
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
         let applying = Applying::new(storage).filter(hash_range);

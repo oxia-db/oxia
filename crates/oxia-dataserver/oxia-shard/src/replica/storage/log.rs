@@ -15,14 +15,12 @@
 //! The log of a shard: where it is, how it opens, what the shard does when things happen to
 //! it, and how it goes.
 
-use std::future::Future;
 use std::io;
 use std::path::PathBuf;
-use std::pin::Pin;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use fanwal::{Buffer, Format, Hooks, Log, Recovery};
+use oxia_db::{Database, WeakDb};
 use oxia_key::validation::validate_namespace;
 use oxia_metrics::{labels_for_shard, meter_provider};
 use roble::Fs;
@@ -82,13 +80,13 @@ fn shard_dir(options: &LogOptions, namespace: &str, shard: i64) -> Result<PathBu
 /// # Errors
 ///
 /// [`ShardError::InvalidNamespace`], and the failures of the log.
-pub(crate) async fn open(
+pub(crate) async fn open<F: Fs>(
     options: &LogOptions,
     buffer: &Buffer,
-    hooks: ShardHooks,
+    hooks: ShardHooks<F>,
     offsets: &Offsets,
 ) -> Result<Log, ShardError> {
-    let (namespace, shard) = (hooks.namespace().to_owned(), hooks.shard());
+    let (namespace, shard) = (hooks.namespace.clone(), hooks.shard);
     let next_offset = u64::try_from(offsets.applied_offset() + 1).unwrap_or(0);
     let log = Log::builder(shard_dir(options, &namespace, shard)?)
         .format(LOG_FORMAT)
@@ -129,45 +127,37 @@ pub(crate) async fn delete_log<F: Fs, R>(env: &ShardEnv<F, R>, log: Log) -> Resu
     Ok(fanwal::remove(dir).await?)
 }
 
-/// Makes durable what the database applied, before the log trims the entries:
-/// the database keeps no log of its own (`use_wal: false`), and a crash loses
-/// what its memtables hold, which it applies again from the log.
-pub(crate) type FlushDatabase = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = io::Result<()>>>>>;
-
 /// The hooks of the log of a shard: they flush the database before a trim,
 /// and log what happens to the log.
-#[derive(Clone)]
-pub(crate) struct ShardHooks {
+pub(crate) struct ShardHooks<F: Fs> {
     namespace: String,
     shard: i64,
-    flush: FlushDatabase,
+    /// The log holds no handle that keeps it open: it closes before the database.
+    db: WeakDb<F>,
 }
 
-impl ShardHooks {
-    /// The hooks of the log of `shard` of `namespace`, which flush the
-    /// database with `flush` before a trim.
-    pub(crate) fn new(namespace: &str, shard: i64, flush: FlushDatabase) -> Self {
+impl<F: Fs> ShardHooks<F> {
+    /// The hooks of the log of `shard` of `namespace`, whose entries `db` applies.
+    pub(crate) fn new(namespace: &str, shard: i64, db: WeakDb<F>) -> Self {
         ShardHooks {
             namespace: namespace.to_owned(),
             shard,
-            flush,
+            db,
         }
-    }
-
-    pub(crate) fn namespace(&self) -> &str {
-        &self.namespace
-    }
-
-    pub(crate) fn shard(&self) -> i64 {
-        self.shard
     }
 }
 
-impl Hooks for ShardHooks {
-    /// A trim waits for the flush, and a failed flush skips it: fanwal tries
-    /// again on the next seal or move of the applied offset.
+impl<F: Fs> Hooks for ShardHooks<F> {
+    /// Makes durable what the database applied, before the log trims the entries: the database
+    /// keeps no log of its own, and a crash loses what its memtables hold, which it applies again
+    /// from this one. A trim waits for the flush, and a failed flush skips it: fanwal tries again
+    /// on the next seal or move of the applied offset.
     async fn before_trim(&self, offset: u64) -> io::Result<()> {
-        (self.flush)().await.inspect_err(|error| {
+        let Some(db) = self.db.upgrade() else {
+            return Ok(());
+        };
+        let flushed = db.flush().await.map_err(io::Error::other);
+        flushed.inspect_err(|error| {
             tracing::warn!(
                 namespace = self.namespace,
                 shard = self.shard,

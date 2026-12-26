@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use buffa::EnumValue;
 use oxia_async::Promise;
-use oxia_db::{INVALID_OFFSET, INVALID_TERM, feature};
+use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM, feature};
 use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
@@ -79,7 +79,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Fenced<F, R> {
             commit_offset,
             "Shard successfully initialized in new term"
         );
-        let features = storage.sm.features();
+        let features = storage.db.features();
         Ok(FencedHead {
             head_entry_id,
             features_enabled: features.iter().map(EnumValue::from).collect(),
@@ -175,9 +175,9 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationRpc + 'static>(
     term: i64,
     config: Option<&TermConfig>,
 ) -> Change<F, R, FencedHead> {
-    let encoder = storage.sm.encoder();
+    let current = storage.db.key_sorting();
     let key_sorting = config.and_then(|config| config.key_sorting);
-    if let Some(key_sorting) = key_sorting.filter(|wanted| *wanted != encoder) {
+    if let Some(key_sorting) = key_sorting.filter(|wanted| *wanted != current) {
         // The files open again, and the member still knows what the leader told it
         let (env, heard) = (Rc::clone(&storage.env), storage.offsets.heard_offset());
         storage = match storage.convert(key_sorting).await {

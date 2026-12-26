@@ -22,8 +22,8 @@
 //! controllers: `NotMember` before its first term, `Fenced` between two leaders, a
 //! `Follower` of the leader of its term (`follow`), or its `Leader` (`lead`), which has the
 //! `Quorum`, and sends the entries to the other members with the calls of [`rpc`]. Every role
-//! has this member's copy of the shard (`replica`): its log, and the database that the log is
-//! applied to (`sm`), which stay open from one role to the next.
+//! has this member's copy of the shard (`replica`): its log, and the [database](oxia_db) that
+//! the log is applied to, which stay open from one role to the next.
 //!
 //! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data
 //! server (`oxia-server`) runs the calls of the clients, of the coordinator and of the leaders
@@ -40,7 +40,6 @@ mod not_member;
 mod replica;
 pub mod rpc;
 mod shard;
-mod sm;
 
 use std::rc::Rc;
 
@@ -49,18 +48,15 @@ use roble::Fs;
 pub use self::config::DirectorConfig;
 pub use self::director::Director;
 pub use self::fenced::FencedHead;
-pub use self::follow::SplitRange;
-pub use self::lead::{
-    FollowerHead, Gets, Keys, Leadership, NewFollower, Observer, Reader, Records, Subscription,
-};
+pub use self::lead::{FollowerHead, Leadership, NewFollower, Observer, Reader, Subscription};
 pub use self::replica::storage::{DEFAULT_SEGMENT_SIZE, LogOptions};
 pub use self::shard::{Role, Shard, ShardStatus};
 /// The features that the shards support, which the server announces to
 /// the coordinator.
 pub use oxia_db::feature;
-/// What the coordinator sets for a new term, beyond its number, the statistics of the database
-/// of a shard, and the offset of no entry.
-pub use oxia_db::{INVALID_OFFSET, Stats, TermConfig};
+/// What the coordinator sets for a new term, beyond its number, the range of a split child, the
+/// statistics of the database of a shard, and the offset of no entry.
+pub use oxia_db::{INVALID_OFFSET, SplitRange, Stats, TermConfig};
 
 use self::error::ShardError;
 use self::rpc::ReplicationRpc;
@@ -120,7 +116,7 @@ pub trait ShardDirector {
     async fn close(&self);
 }
 
-// The tests of the director, whose core the tests of the server run on too
+// The tests of the director, whose slot the tests of the server run on too
 #[cfg(any(test, feature = "test-util"))]
 pub use self::director::tests;
 

@@ -26,26 +26,22 @@ use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use buffa::{Message, MessageView};
+use buffa::Message;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_auth::{AuthOptions, PROVIDER_OIDC, TOKEN_PREFIX};
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_ctl::manifest::Manifest;
-use oxia_db::kvstore::{self, StoreEnv};
-use oxia_db::tests::{OnDisk, output, put, puts};
-use oxia_db::{Db, NoOpCallback};
+use oxia_db::tests::{OnDisk, follow, open, output, put, puts, write_entry};
+use oxia_db::{Database, Factory, FactoryConfig};
 use oxia_error::Status;
 use oxia_key::compare::Encoder;
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
-use oxia_proto::io::oxia::proto::v1::WriteResponse;
-use oxia_proto::replication::{LogEntryView, NewTermRequest};
+use oxia_proto::replication::NewTermRequest;
 use oxia_rpc::client::{Client, ClientStream, build_endpoint};
 use oxia_rt::Runtime;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
-use oxia_shard::tests::apply_log_entry;
-use oxia_shard::tests::write_entry;
 use roble::FileFs;
 
 use crate::option::Options;
@@ -113,7 +109,9 @@ pub(super) fn seed_shard(
     Runtime::block_on_compio(|runtime| async move {
         let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
         manifest.set_instance_id("cluster-a").await.unwrap();
-        let db = open_db(&runtime, dir, namespace, Encoder::Hierarchical).await;
+        let key_sorting = Some(Encoder::Hierarchical);
+        // The entries record notifications, as those of a term that has them
+        let db = open(&databases(&runtime, dir), namespace, 0, key_sorting).await;
         let wal = open_log(dir, namespace, *entries.start(), 1).await;
         for offset in 0..=entries.end().max(&applied).to_owned() {
             let entry = write_entry(offset, puts(vec![put(format!("key-{offset}"), "value")]));
@@ -125,11 +123,7 @@ pub(super) fn seed_shard(
                 assert_eq!(appended.offset, offset as u64);
             }
             if offset <= applied {
-                let bytes = entry.encode_to_vec();
-                let view = LogEntryView::decode_view(&bytes).unwrap();
-                apply_log_entry(&db, &view, &mut NoOpCallback, &mut WriteResponse::default())
-                    .await
-                    .unwrap();
+                follow(&db, &entry).await.unwrap();
             }
         }
         wal.close().await.unwrap();
@@ -138,26 +132,14 @@ pub(super) fn seed_shard(
     .unwrap();
 }
 
-/// Opens the database of the shard 0 of `namespace` of the server in `dir`, as
-/// the server does.
-pub(super) async fn open_db(
-    runtime: &Runtime,
-    dir: &DataDir,
-    namespace: &str,
-    encoder: Encoder,
-) -> Db<FileFs> {
-    let kv_factory = kvstore::Factory::new(
-        StoreEnv::new(FileFs, runtime.clone()),
-        kvstore::FactoryOptions {
-            data_dir: dir.0.clone(),
-            cache_size_mb: 1,
-            use_wal: false,
-            sync_data: false,
-        },
-    );
-    Db::open(&kv_factory, namespace, 0, Some(encoder))
-        .await
-        .unwrap()
+/// What opens the databases of the server in `dir`, as the server does.
+pub(super) fn databases(runtime: &Runtime, dir: &DataDir) -> Factory {
+    let config = FactoryConfig {
+        data_dir: dir.0.clone(),
+        cache_size_mb: 1,
+        ..FactoryConfig::default()
+    };
+    Factory::new(FileFs, runtime.clone(), config)
 }
 
 /// Opens the log of the shard 0 of `namespace` of the server in `dir`, in the

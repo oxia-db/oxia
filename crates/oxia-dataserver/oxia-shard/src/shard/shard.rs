@@ -163,7 +163,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         key_sorting: Option<Encoder>,
     ) -> Result<ShardState<F, R>, ShardError> {
         if !self.cleaned.get() {
-            let cleaned = self.config.kv_factory.cleanup_snapshots(self.id).await;
+            let cleaned = self.config.databases.remove_snapshots(self.id).await;
             cleaned.map_err(ShardError::Snapshots)?;
             self.cleaned.set(true);
         }

@@ -17,14 +17,12 @@
 use crate::replica::storage::tests::entry_at;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{
-    DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType, PutRequest,
-    ReadRequest, SecondaryIndex,
+    DeleteRequest, GetRequest, GetResponse, PutRequest, ReadRequest, SecondaryIndex,
 };
 use roble::Fs;
 use std::future::pending;
 
-use oxia_db::kvstore::GetBuf;
-use oxia_db::tests::{Logs, put, puts};
+use oxia_db::tests::{CapturedLogs, get_value, put, puts};
 
 use super::fixtures::{Lc, NAMESPACE, SHARD};
 use crate::error::ShardError;
@@ -98,46 +96,21 @@ pub(super) fn head(response: &FencedHead) -> (i64, i64) {
 }
 
 pub(crate) async fn get<F: Fs>(db: &Db<F>, key: &str) -> GetResponse {
-    let request = GetRequest {
-        key: key.into(),
-        include_value: true,
-        comparison_type: KeyComparisonType::EQUAL.into(),
-        ..GetRequest::default()
-    };
-    get_with(db, &request).await
+    oxia_db::tests::get(db, &get_value(key)).await.unwrap()
 }
 
-pub(super) async fn get_with<F: Fs>(db: &Db<F>, request: &GetRequest) -> GetResponse {
-    let bytes = request.encode_to_vec();
-    let view = GetRequestView::decode_view(&bytes).unwrap();
-    let mut response = GetResponse::default();
-    db.get(&view, &mut GetBuf::new(), &mut response)
-        .await
-        .unwrap();
-    response
-}
-
+/// The lines that `run` logs about the shard, and about the sessions of its database, without
+/// their time.
 pub(crate) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
     capture_logs_at(tracing::Level::INFO, run)
 }
 
-pub(super) fn capture_logs_at(level: tracing::Level, run: impl FnOnce()) -> Vec<String> {
-    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    let logs = Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_max_level(level)
-        .with_writer({
-            let logs = logs.clone();
-            move || logs.clone()
-        })
-        .finish();
-    tracing::subscriber::with_default(subscriber, run);
-    logs.text()
-        .lines()
-        .filter(|line| line.contains(" oxia_shard::"))
-        .map(|line| line.trim_start().to_owned())
-        .collect()
+pub(crate) fn capture_logs_at(level: tracing::Level, run: impl FnOnce()) -> Vec<String> {
+    let logs = CapturedLogs::new(level);
+    run();
+    let mut lines = logs.lines(" oxia_");
+    lines.retain(|line| line.contains(" oxia_shard::") || line.contains(" oxia_db::session::"));
+    lines
 }
 
 pub(crate) async fn write(lc: &Lc, key: &str) -> Result<WriteResponse, ShardError> {

@@ -15,6 +15,7 @@
 //! The tests of the records of the checksums, which Go has none of.
 
 use buffa::Message;
+use oxia_db::tests::commit_offset;
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use oxia_proto::proto::LogEntryValue;
 
@@ -129,7 +130,7 @@ fn test_leader_controller_propose_record_checksum() {
             request.value,
             Some(control_request::Value::RecordChecksum(_))
         ));
-        assert_eq!(db.read_commit_offset().await.unwrap(), last.offset);
+        assert_eq!(commit_offset(&db).await, last.offset);
         assert_eq!(db.checksum(), before);
         drop(db);
         lc.close().await.unwrap();

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use buffa::MessageView;
+use oxia_db::Rejection;
 use oxia_proto::replication::LogEntryView;
 
 use super::*;
@@ -90,7 +91,10 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
         (ShardError::InvalidMessage(undecoded), Code::Internal),
         (closed(), Code::Unknown),
         (ShardError::Db(DbError::Closed), Code::Unknown),
-        (ShardError::UnknownEntryType, Code::Unknown),
+        (
+            ShardError::WriteRejected(Rejection::InvalidSequentialKey("x")),
+            Code::Unknown,
+        ),
     ];
     for (error, code) in others {
         let message = error.to_string();

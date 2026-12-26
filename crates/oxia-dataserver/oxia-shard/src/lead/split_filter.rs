@@ -14,13 +14,15 @@
 
 //! What a split child seeded with all the data of its parent does once it leads, from
 //! `split_deferred_filter.go`: it deletes the records outside its hash range, through the
-//! log, in steps (see [`DeferredSplitFilter`](oxia_db::DeferredSplitFilter)). None of it
-//! runs on a shard that doesn't hold such records.
+//! log, in steps, until none is left (see
+//! [`is_split_pending`](oxia_db::Database::is_split_pending)). None of it runs on a shard that
+//! doesn't hold such records.
 
 use std::rc::Rc;
 use std::time::Duration;
 
 use oxia_backoff::backoff::new_back_off;
+use oxia_db::Database;
 use oxia_proto::proto::{ControlRequest, SplitFilterRequest};
 use oxia_proto::replication::Feature;
 use roble::Fs;
@@ -45,12 +47,12 @@ pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
     offset: i64,
 ) {
     let storage = quorum.storage();
-    if storage.sm.deferred_split_filter().is_none() {
+    if !storage.db.is_split_pending() {
         return;
     }
     let (env, term) = (&storage.env, storage.term);
     let feature = Feature::FEATURE_SPLIT_DEFERRED_FILTER;
-    if !storage.sm.features().contains(feature) {
+    if !storage.db.features().contains(feature) {
         // Only the members that support the feature can apply the steps: the child of a
         // split holds the records of its parent only when the term of the parent pins it
         tracing::error!(
@@ -94,7 +96,7 @@ pub(super) async fn delete_records<F: Fs + 'static, R: ReplicationRpc + 'static>
     );
     // From the first failure of a step until one applies
     let mut back_off = None;
-    while storage.sm.deferred_split_filter().is_some() {
+    while storage.db.is_split_pending() {
         let Err(error) = delete_next_records(quorum).await else {
             back_off = None;
             continue;
@@ -148,5 +150,5 @@ pub(super) async fn delete_next_records<F: Fs + 'static, R: ReplicationRpc + 'st
 }
 
 #[cfg(test)]
-#[path = "../test/lead/split_filter/mod.rs"]
-pub(crate) mod tests;
+#[path = "../test/lead/split_filter.rs"]
+mod tests;

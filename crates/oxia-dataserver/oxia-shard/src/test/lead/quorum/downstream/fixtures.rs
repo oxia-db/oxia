@@ -17,7 +17,6 @@ use crate::lead::quorum::votes::{Votes, tests::votes};
 use crate::replica::Storage;
 use crate::replica::storage::open_storage;
 use crate::replica::storage::tests::{TempDir, append_all, log_options_with};
-use crate::sm::StateMachine;
 use fanwal::Log;
 use oxia_async::CancellationToken;
 use oxia_metrics::{KeyValue, Unit, new_sync_gauge};
@@ -37,6 +36,7 @@ use roble::Fs;
 use roble::sim::SimFs;
 
 use crate::rpc::tests::{FakeReplicationRpc, SnapshotEvent};
+use oxia_db::Db;
 use oxia_db::kvstore::tests::metric;
 
 pub(super) use crate::replica::storage::tests::NAMESPACE;
@@ -48,7 +48,7 @@ pub(super) struct Env {
     /// What a leader of term 1 has, whose log and commit offset the test moves by hand.
     pub(super) storage: Storage<SimFs, FakeReplicationRpc>,
     pub(super) wal: Log,
-    pub(super) db: StateMachine<SimFs>,
+    pub(super) db: Db<SimFs>,
     pub(super) provider: Rc<FakeReplicationRpc>,
     pub(super) appended: usize,
 }
@@ -254,7 +254,7 @@ async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
     test(Env {
         fs,
         wal: storage.log.clone(),
-        db: storage.sm.clone(),
+        db: storage.db.clone(),
         storage: storage.clone(),
         provider,
         appended: 0,

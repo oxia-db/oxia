@@ -23,9 +23,8 @@ use oxia_key::compare::Encoder;
 use super::fixtures::*;
 use crate::Role;
 use crate::error::ShardError;
-use crate::sm::tests::write_entry;
-use oxia_db::tests::{delete_range, list, put, puts};
-use oxia_db::{Db, INVALID_OFFSET, INVALID_TERM};
+use oxia_db::tests::{delete_range, list, put, puts, write_entry};
+use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
 
 #[test]
 fn test_follower() {
@@ -221,10 +220,9 @@ fn test_follower_rejected_write() {
         },
     ] {
         simulate(async move |env| {
-            let db = Db::open(&env.kv, NAMESPACE, SHARD, Some(Encoder::Natural))
-                .await
-                .unwrap();
-            db.close().await.unwrap();
+            let natural = Some(Encoder::Natural);
+            let db = env.databases.open(NAMESPACE, SHARD, natural).await;
+            db.unwrap().close().await.unwrap();
             let fc = env.replicating_follower().await;
             let stream = env.append_entries(&fc, 1);
             let append = |offset, request, commit_offset| {

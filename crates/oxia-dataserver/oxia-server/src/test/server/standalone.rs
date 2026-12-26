@@ -14,14 +14,12 @@
 
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener};
-use std::path::Path;
 
-use buffa::{EnumValue, Message, MessageView};
+use buffa::{EnumValue, Message};
 use oxia_auth::METADATA_AUTHORIZATION_KEY;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
-use oxia_db::tests::{put, puts};
-use oxia_db::{Db, NoOpCallback, TermOptions};
+use oxia_db::tests::{apply, control_entry, feature_enable, put, puts, record_term};
+use oxia_db::{Database, Db, TermOptions};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CloseSessionResponse, CreateSessionRequest, CreateSessionResponse,
@@ -29,16 +27,15 @@ use oxia_proto::io::oxia::proto::v1::{
     RangeScanResponse, ReadRequest, ReadResponse, SecondaryIndex, SessionHeartbeat, Status,
     WriteRequest, WriteResponse,
 };
-use oxia_proto::proto::{ControlRequest, ControlRequestView, FeatureEnableRequest};
 use oxia_proto::replication::{Feature, KeySortingType};
 use oxia_rpc::client::Client;
 use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
-use roble::FileFs;
 
 use super::close::fail_ctl_slot;
 use super::fixtures::{
-    DataDir, READ, WRITE, are_free, assert_ready, authenticate, call, connect, options, ports, run,
+    DataDir, READ, WRITE, are_free, assert_ready, authenticate, call, connect, databases, options,
+    ports, run,
 };
 use crate::error::DataServerError;
 use crate::option::Options;
@@ -92,10 +89,10 @@ fn test_standalone_start_leads_the_shards() {
         }
         assert!(!dir.0.join("MANIFEST").exists());
         for shard in 0..4 {
-            with_db(&runtime, &dir.0, shard, async |db| {
-                let (term, options) = db.read_term().await.unwrap();
-                assert_eq!(term, 1);
-                assert!(!options.notifications_enabled);
+            with_db(&runtime, &dir, shard, async |db| {
+                let term = db.term().await.unwrap();
+                assert_eq!(term.number, 1);
+                assert!(!term.options.notifications_enabled);
             })
             .await;
         }
@@ -109,9 +106,9 @@ fn test_standalone_start_fails_when_a_shard_does_not_lead() {
     let _ports = ports();
     let dir = DataDir::new("slots-standalone-lead");
     run(async |runtime| {
-        with_db(&runtime, &dir.0, 1, async |db| {
+        with_db(&runtime, &dir, 1, async |db| {
             let options = TermOptions::default();
-            db.update_term(i64::MAX, &options, 0).await.unwrap();
+            record_term(db, i64::MAX, &options, 0).await.unwrap();
         })
         .await;
         let mut options = options(2, &dir);
@@ -257,21 +254,10 @@ fn test_new_standalone_fails_when_shard_has_unsupported_feature() {
     run(async |runtime| {
         let server = Server::bootstrap(ServerConfig::standalone(options(1, &dir), ONE_SHARD)).await;
         server.unwrap().close().await.unwrap();
-        with_db(&runtime, &dir.0, 0, async |db| {
-            let offset = db.read_commit_offset().await.unwrap();
-            let request = ControlRequest {
-                value: FeatureEnableRequest {
-                    features: vec![Feature::FEATURE_DB_CHECKSUM.into()],
-                    ..FeatureEnableRequest::default()
-                }
-                .into(),
-                ..ControlRequest::default()
-            }
-            .encode_to_vec();
-            let request = ControlRequestView::decode_view(&request).unwrap();
-            db.process_control_request(request, offset, 0, &mut NoOpCallback)
-                .await
-                .unwrap();
+        with_db(&runtime, &dir, 0, async |db| {
+            let request = feature_enable(&[Feature::FEATURE_DB_CHECKSUM]);
+            let entry = control_entry(db.applied_offset(), request);
+            apply(db, &entry, None).await.unwrap();
         })
         .await;
 
@@ -455,15 +441,9 @@ fn invalid_authentication(mut options: Options) -> Options {
 }
 
 /// Runs `with` on the database of `shard` in `dir`, which no server has open.
-async fn with_db(runtime: &Runtime, dir: &Path, shard: i64, with: impl AsyncFnOnce(&Db<FileFs>)) {
-    let options = FactoryOptions {
-        data_dir: dir.to_owned(),
-        cache_size_mb: 1,
-        use_wal: false,
-        sync_data: false,
-    };
-    let factory = Factory::new(StoreEnv::new(FileFs, runtime.clone()), options);
-    let db = Db::open(&factory, DEFAULT_NAMESPACE, shard, None).await;
+async fn with_db(runtime: &Runtime, dir: &DataDir, shard: i64, with: impl AsyncFnOnce(&Db)) {
+    let databases = databases(runtime, dir);
+    let db = databases.open(DEFAULT_NAMESPACE, shard, None).await;
     let db = db.unwrap();
     with(&db).await;
     db.close().await.unwrap();

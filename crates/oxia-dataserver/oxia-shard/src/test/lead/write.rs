@@ -15,16 +15,15 @@
 //! The tests of the writes.
 
 use crate::Role;
-use crate::lead::session_manager::MIN_SESSION_TIMEOUT;
+use crate::lead::session::MIN_SESSION_TIMEOUT;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, KeyComparisonType, Status};
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use std::time::Duration;
 
-use crate::lead::session_manager::tests::{close_session, create_session};
-use crate::sm::tests::write_entry;
-use oxia_db::Rejection;
-use oxia_db::tests::{get_value, put, puts};
+use crate::lead::session::tests::{close_session, create_session};
+use oxia_db::tests::{commit_offset, get_value, put, puts, write_entry};
+use oxia_db::{Database, Rejection};
 
 use super::fixtures::simulate;
 use super::requests::{
@@ -32,7 +31,6 @@ use super::requests::{
 };
 use crate::error::ShardError;
 use buffa::EnumValue;
-use oxia_db::DbError;
 use oxia_proto::proto::LogEntryValue;
 use oxia_proto::replication::Feature;
 use std::cell::{Cell, RefCell};
@@ -111,11 +109,11 @@ fn test_leader_controller_rejected_write() {
         assert!(
             matches!(
                 err,
-                ShardError::Db(DbError::WriteRejected(Rejection::InvalidSequentialKey(_)))
+                ShardError::WriteRejected(Rejection::InvalidSequentialKey(_))
             ),
             "{err}"
         );
-        assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 4);
+        assert_eq!(commit_offset(&lc.db().unwrap()).await, 4);
         assert_eq!(lc.applied_offset(), 4);
         write(&lc, "c").await.unwrap();
         lc.close().await.unwrap();

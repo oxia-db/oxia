@@ -17,11 +17,8 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use buffa::{Message, MessageView};
-use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, GetRequestView, GetResponse, KeyComparisonType, WriteResponse,
-};
-use oxia_proto::replication::{Ack, Append, LogEntry, LogEntryView, SnapshotChunk};
+use buffa::Message;
+use oxia_proto::replication::{Ack, Append, LogEntry, SnapshotChunk};
 use oxia_rt::JoinHandle;
 use roble::{Access, Disk, ReadBuf};
 
@@ -35,25 +32,20 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replica::storage::tests::{
-    TempDir as WalDir, append_all, log_buffer, log_options_with, open_watched,
+    TempDir as WalDir, append_all, databases, log_buffer, log_options_with, open_watched,
 };
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::rpc::{LocalClient, Replies, Requests};
 use crate::shard::ShardState;
-use crate::sm::apply_log_entry;
-use crate::sm::tests::write_entry;
 use crate::{
     Director, DirectorConfig, FencedHead, LogOptions, Shard, ShardDirector, ShardStatus,
     SplitRange, TermConfig,
 };
 use fanwal::Buffer;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
-use oxia_db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
-use oxia_db::tests::CapturedLogs;
 pub(super) use oxia_db::tests::logged_test;
-use oxia_db::tests::{put, puts};
-use oxia_db::{Db, INVALID_TERM, TermOptions};
-use oxia_db::{INVALID_OFFSET, NoOpCallback};
+use oxia_db::tests::{CapturedLogs, get, get_value, put, puts, record_term, write_entry};
+use oxia_db::{Database, Db, Factory, INVALID_OFFSET, INVALID_TERM, TermOptions};
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 0;
@@ -65,8 +57,9 @@ pub(super) type Fc<F = DirFs> = Shard<F, FakeReplicationRpc>;
 pub(super) const AHEAD: usize = 256;
 
 pub(super) struct Env<F: Fs = DirFs> {
-    pub(super) kv: Rc<Factory<F>>,
-    pub(super) leader_kv: Factory<F>,
+    pub(super) databases: Rc<Factory<F>>,
+    /// Those of the leader, which its snapshots are of.
+    leader_databases: Rc<Factory<F>>,
     pub(super) wal: LogOptions,
     pub(super) log_buffer: Buffer,
     /// The directory of the logs, on the disk: fanwal writes no other.
@@ -77,24 +70,11 @@ pub(super) struct Env<F: Fs = DirFs> {
 
 impl<F: Fs + 'static> Env<F> {
     pub(super) fn new(fs: F, runtime: Runtime, base_dir: &Path) -> Self {
-        let kv_options = |data_dir: &str| FactoryOptions {
-            data_dir: base_dir.join(data_dir),
-            cache_size_mb: 1,
-            use_wal: false,
-            sync_data: false,
-        };
-        let kv = Rc::new(Factory::new(
-            StoreEnv::new(fs.clone(), runtime.clone()),
-            kv_options("data"),
-        ));
-        let leader_kv = Factory::new(
-            StoreEnv::new(fs.clone(), runtime.clone()),
-            kv_options("leader"),
-        );
+        let databases_in = |dir| databases(fs.clone(), runtime.clone(), base_dir.join(dir));
         let wal_dir = Rc::new(WalDir::new("follower"));
         Env {
-            kv,
-            leader_kv,
+            databases: databases_in("data"),
+            leader_databases: databases_in("leader"),
             wal: log_options_with(&wal_dir.0, 128 * 1024),
             log_buffer: log_buffer(),
             wal_dir,
@@ -115,13 +95,16 @@ impl<F: Fs + 'static> Env<F> {
 
     /// The shard, which no call opened yet.
     pub(super) fn shard(&self) -> Rc<Fc<F>> {
-        shard(&self.runtime, &self.kv, &self.wal, &self.log_buffer)
+        shard(&self.runtime, &self.databases, &self.wal, &self.log_buffer)
     }
 
     pub(super) async fn open_db(&self) -> Db<F> {
-        Db::open(&self.kv, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
-            .await
-            .unwrap()
+        open_db(&self.databases).await
+    }
+
+    /// The database of the leader, which its snapshots are of.
+    pub(super) async fn open_leader_db(&self) -> Db<F> {
+        open_db(&self.leader_databases).await
     }
 
     pub(super) async fn write_db(&self, term: i64, offsets: std::ops::Range<i64>) {
@@ -129,7 +112,7 @@ impl<F: Fs + 'static> Env<F> {
         for offset in offsets {
             apply(&db, &entry(term, offset)).await;
         }
-        db.update_term(term, &TermOptions::default(), 0)
+        record_term(&db, term, &TermOptions::default(), 0)
             .await
             .unwrap();
         db.close().await.unwrap();
@@ -253,19 +236,12 @@ impl<F: Fs + 'static> Env<F> {
     }
 
     pub(super) async fn snapshot_chunks_up_to(&self, term: i64, last: i64) -> Vec<SnapshotChunk> {
-        let db = Db::open(
-            &self.leader_kv,
-            NAMESPACE,
-            SHARD,
-            Some(Encoder::Hierarchical),
-        )
-        .await
-        .unwrap();
+        let db = self.open_leader_db().await;
         for i in 0..=last {
             let entry = write_entry(i, puts(vec![put(format!("key-{i}"), format!("value-{i}"))]));
             apply(&db, &entry).await;
         }
-        db.update_term(term, &TermOptions::default(), 0)
+        record_term(&db, term, &TermOptions::default(), 0)
             .await
             .unwrap();
         db.close().await.unwrap();
@@ -273,7 +249,7 @@ impl<F: Fs + 'static> Env<F> {
     }
 
     pub(super) async fn leader_chunks(&self, term: i64) -> Vec<SnapshotChunk> {
-        let dir = self.leader_kv.database_dir(NAMESPACE, SHARD);
+        let dir = self.leader_databases.dir(NAMESPACE, SHARD);
         let mut chunks = Vec::new();
         for entry in self.fs.list(&dir).await.unwrap() {
             if entry.name == Path::new("LOCK") {
@@ -319,14 +295,7 @@ impl<F: Fs + 'static> Env<F> {
         term: i64,
         options: &TermOptions,
     ) -> Vec<SnapshotChunk> {
-        let db = Db::open(
-            &self.leader_kv,
-            NAMESPACE,
-            SHARD,
-            Some(Encoder::Hierarchical),
-        )
-        .await
-        .unwrap();
+        let db = self.open_leader_db().await;
         for (offset, key) in SPLIT_TEST_KEYS.iter().enumerate() {
             let value = format!("snapshot-{key}");
             apply(
@@ -335,7 +304,7 @@ impl<F: Fs + 'static> Env<F> {
             )
             .await;
         }
-        db.update_term(term, options, 0).await.unwrap();
+        record_term(&db, term, options, 0).await.unwrap();
         db.close().await.unwrap();
         self.leader_chunks(term).await
     }
@@ -442,12 +411,13 @@ pub(super) async fn append<F: Fs + 'static>(fc: &Fc<F>, term: i64, offsets: std:
     append_all(&fc.wal(), offsets.map(|offset| entry(term, offset))).await;
 }
 
+/// Applies `entry` to `db`, at any offset, as a snapshot can bring it.
 pub(super) async fn apply<F: Fs>(db: &Db<F>, entry: &LogEntry) {
-    let bytes = entry.encode_to_vec();
-    let view = LogEntryView::decode_view(&bytes).unwrap();
-    apply_log_entry(db, &view, &mut NoOpCallback, &mut WriteResponse::default())
-        .await
-        .unwrap();
+    oxia_db::tests::apply(db, entry, None).await.unwrap();
+}
+
+async fn open_db<F: Fs>(databases: &Factory<F>) -> Db<F> {
+    oxia_db::tests::open(databases, NAMESPACE, SHARD, Some(Encoder::Hierarchical)).await
 }
 
 pub(super) async fn new_term<F: Fs + 'static>(
@@ -513,22 +483,8 @@ pub(super) fn head(response: &FencedHead) -> (i64, i64) {
 }
 
 pub(super) async fn read_value<F: Fs + 'static>(fc: &Fc<F>, key: &str) -> Option<String> {
-    let request = GetRequest {
-        key: key.into(),
-        include_value: true,
-        comparison_type: KeyComparisonType::EQUAL.into(),
-        ..GetRequest::default()
-    };
-    let bytes = request.encode_to_vec();
-    let view = GetRequestView::decode_view(&bytes).unwrap();
-    let mut response = GetResponse::default();
-    let db = fc.db().unwrap();
-    db.get(&view, &mut GetBuf::new(), &mut response)
-        .await
-        .unwrap();
-    response
-        .value
-        .map(|value| String::from_utf8(value).unwrap())
+    let record = get(&fc.db().unwrap(), &get_value(key)).await.unwrap();
+    record.value.map(|value| String::from_utf8(value).unwrap())
 }
 
 pub(super) fn natural() -> TermConfig {
@@ -568,15 +524,7 @@ impl Env<DirFs> {
         self.fs.crash();
         std::mem::forget(fc);
         Crashed {
-            kv: Rc::new(Factory::new(
-                StoreEnv::new(self.fs.clone(), self.runtime.clone()),
-                FactoryOptions {
-                    data_dir: "data".into(),
-                    cache_size_mb: 1,
-                    use_wal: false,
-                    sync_data: false,
-                },
-            )),
+            databases: databases(self.fs.clone(), self.runtime.clone(), "data"),
             wal: log_options_with(&self.wal_dir.0, 128 * 1024),
             log_buffer: log_buffer(),
             _wal_dir: Rc::clone(&self.wal_dir),
@@ -586,7 +534,7 @@ impl Env<DirFs> {
 }
 
 pub(super) struct Crashed {
-    pub(super) kv: Rc<Factory<DirFs>>,
+    pub(super) databases: Rc<Factory<DirFs>>,
     pub(super) wal: LogOptions,
     pub(super) log_buffer: Buffer,
     pub(super) _wal_dir: Rc<WalDir>,
@@ -601,20 +549,20 @@ impl Crashed {
     }
 
     pub(super) fn shard(&self) -> Rc<Fc> {
-        shard(&self.runtime, &self.kv, &self.wal, &self.log_buffer)
+        shard(&self.runtime, &self.databases, &self.wal, &self.log_buffer)
     }
 }
 
 /// The shard on what is on disk, of a new director, which no call opened yet.
 fn shard<F: Fs + 'static>(
     runtime: &Runtime,
-    kv: &Rc<Factory<F>>,
+    databases: &Rc<Factory<F>>,
     wal: &LogOptions,
     log_buffer: &Buffer,
 ) -> Rc<Fc<F>> {
     let director = Director::new(DirectorConfig {
         runtime: runtime.clone(),
-        kv_factory: Rc::clone(kv),
+        databases: Rc::clone(databases),
         log_options: wal.clone(),
         log_buffer: log_buffer.clone(),
         rpc: Rc::default(),

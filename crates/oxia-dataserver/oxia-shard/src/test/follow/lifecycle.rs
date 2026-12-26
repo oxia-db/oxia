@@ -29,15 +29,14 @@ use oxia_error::{Code, Status};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
 use roble::Fs;
+use roble::sim::SimFs;
 
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::rpc::LocalClient;
-use crate::sm::tests::{control_entry, write_entry};
 use oxia_db::kvstore::tests::kv_metric;
-use oxia_db::read_checkpoint;
-use oxia_db::tests::{put, puts};
-use oxia_db::{DbError, INVALID_OFFSET, INVALID_TERM, TermOptions};
+use oxia_db::tests::{control_entry, put, put_raw, puts, record_term, write_entry};
+use oxia_db::{CheckpointState, Database, DbError, INVALID_OFFSET, INVALID_TERM, TermOptions};
 use tokio::sync::oneshot;
 
 #[test]
@@ -46,7 +45,9 @@ fn test_follower_restore_commit_offset() {
         let db = env.open_db().await;
         let entry = write_entry(9, puts(vec![put("xx", "")]));
         apply(&db, &entry).await;
-        db.update_term(6, &TermOptions::default(), 0).await.unwrap();
+        record_term(&db, 6, &TermOptions::default(), 0)
+            .await
+            .unwrap();
         db.close().await.unwrap();
 
         let fc = env.open().await;
@@ -210,7 +211,7 @@ fn test_follower_controller_new_follower_controller_opens_database_with_term_key
             };
             let fc = env.shard();
             new_term_with(&fc, 1, &config).await.unwrap();
-            assert_eq!(fc.db().unwrap().encoder(), encoder);
+            assert_eq!(fc.db().unwrap().key_sorting(), encoder);
             fc.close().await.unwrap();
         });
     }
@@ -219,18 +220,19 @@ fn test_follower_controller_new_follower_controller_opens_database_with_term_key
 #[test]
 fn test_follower_controller_new_follower_controller_fails_on_corrupt_state() {
     for key in [&b"__oxia/term"[..], b"__oxia/commit-offset"] {
-        simulate(async |env| {
-            let kv = env.kv.new_kv(NAMESPACE, SHARD, None).await.unwrap();
-            let mut batch = kv.write_batch();
-            batch.put(key, &[0xff, 0xff]).unwrap();
-            batch.commit().await.unwrap();
-            kv.close().await.unwrap();
+        run_on(SimFs::new(), Path::new(""), async |env| {
+            let db = env.open_db().await;
+            put_raw(&db, key, &[0xff, 0xff]).await;
+            db.close().await.unwrap();
 
-            let err = env.shard().open(NAMESPACE, None).await.unwrap_err();
-            assert!(matches!(err, ShardError::Db(_)), "{err}");
-
-            let kv = env.kv.new_kv(NAMESPACE, SHARD, None).await.unwrap();
-            kv.close().await.unwrap();
+            // Again too: a store that the first left open would be locked
+            for _ in 0..2 {
+                let err = env.shard().open(NAMESPACE, None).await.unwrap_err();
+                assert!(
+                    matches!(&err, ShardError::Db(DbError::CorruptedRecord { key: k, .. }) if k == key),
+                    "{err}"
+                );
+            }
         });
     }
 }
@@ -260,7 +262,7 @@ fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock()
             let fc = env.open().await;
             new_term(&fc, 1).await.unwrap();
             let (release, released) = oneshot::channel::<()>();
-            let generation = env.kv.database_generation(NAMESPACE, SHARD);
+            let generation = env.databases.generation(NAMESPACE, SHARD);
             let passing = {
                 let fc = Rc::clone(&fc);
                 env.runtime.spawn(async move {
@@ -361,21 +363,27 @@ fn test_follower_controller_checkpoint_reads_the_database() {
         let fc = env.open().await;
 
         let checkpoint = fc.checkpoint().await.unwrap();
-        let read = read_checkpoint(env.kv.env(), checkpoint.snapshot.base_path()).await;
-        assert_eq!(read.unwrap(), (INVALID_OFFSET, INVALID_TERM));
+        let files = checkpoint.snapshot.base_path();
+        let state = env.databases.read_checkpoint(files).await.unwrap();
+        let empty = CheckpointState {
+            applied_offset: INVALID_OFFSET,
+            term: INVALID_TERM,
+        };
+        assert_eq!(state, empty);
         checkpoint.snapshot.close().await.unwrap();
 
         new_term(&fc, 4).await.unwrap();
         let checkpoint = fc.checkpoint().await.unwrap();
-        let read = read_checkpoint(env.kv.env(), checkpoint.snapshot.base_path()).await;
-        assert_eq!(read.unwrap().1, 4, "the term is recorded in the database");
+        let files = checkpoint.snapshot.base_path();
+        let state = env.databases.read_checkpoint(files).await.unwrap();
+        assert_eq!(state.term, 4, "the term is recorded in the database");
         checkpoint.snapshot.close().await.unwrap();
 
         let dir = fc
             .with_database(checkpoint.generation, async |dir: &Path| dir.to_owned())
             .await
             .unwrap();
-        assert_eq!(dir, env.kv.database_dir(NAMESPACE, SHARD));
+        assert_eq!(dir, env.databases.dir(NAMESPACE, SHARD));
         let err = fc
             .with_database(checkpoint.generation + 1, async |_: &Path| {})
             .await
@@ -435,8 +443,8 @@ fn test_follower_controller_new_follower_controller_applies_new_term_options() {
         new_term_with(&fc, 2, &config).await.unwrap();
         assert_eq!(fc.term(), 2);
         assert_eq!(fc.role(), Role::Fenced);
-        let mut reader = fc.db().unwrap().notifications_reader(0);
-        let read = reader.wait().await;
+        let mut reader = fc.db().unwrap().notifications(INVALID_OFFSET);
+        let read = reader.next().await;
         assert!(
             matches!(read, Err(DbError::NotificationsDisabled)),
             "{read:?}"

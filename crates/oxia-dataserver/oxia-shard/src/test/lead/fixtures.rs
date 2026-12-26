@@ -14,34 +14,28 @@
 
 //! The shared fixtures of the leader's tests: the environment of a test, and its simulation.
 
-use buffa::Message;
-use oxia_proto::io::oxia::proto::v1::NotificationBatch;
-use roble::sim::SimFs;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
-use crate::rpc::tests::FakeReplicationRpc;
-use crate::sm::tests::write_entry;
-use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
-use oxia_db::tests::{put, puts};
-use oxia_db::{INVALID_OFFSET, NoOpCallback};
+use buffa::Message;
+use fanwal::{Buffer, Log};
+use oxia_db::tests::{follow, put, puts, record_term, write_entry};
+use oxia_db::{Database, Db, Factory, INVALID_OFFSET, TermOptions};
+use oxia_key::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::{NotificationBatch, NotificationsRequestView};
+use oxia_proto::replication::{Feature, LogEntry};
+use oxia_rt::{JoinHandle, Runtime};
+use roble::Fs;
+use roble::sim::SimFs;
 
 use super::requests::{become_leader, get, new_term, write};
 use crate::error::ShardError;
-use crate::lead::WrapperUpdateCallback;
 use crate::replica::storage::tests::{
-    TempDir, append, log_buffer, log_options, log_options_with, open_watched,
+    TempDir, append, databases, log_buffer, log_options, log_options_with, open_watched,
 };
-use crate::sm::apply_log_entry;
+use crate::rpc::tests::FakeReplicationRpc;
 use crate::{Director, DirectorConfig, LogOptions, Shard, ShardDirector};
-use buffa::MessageView;
-use fanwal::{Buffer, Log};
-use oxia_db::{Db, TermOptions};
-use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::{NotificationsRequestView, WriteResponse};
-use oxia_proto::replication::{Feature, LogEntry, LogEntryView};
-use oxia_rt::{JoinHandle, Runtime};
-use std::cell::RefCell;
-use std::rc::Rc;
 
 pub(crate) const NAMESPACE: &str = "default";
 
@@ -50,7 +44,7 @@ pub(crate) const SHARD: i64 = 1;
 pub(crate) type Lc<F = SimFs> = Shard<F, FakeReplicationRpc>;
 
 pub(crate) struct Env {
-    pub(crate) kv: Rc<Factory<SimFs>>,
+    pub(crate) databases: Rc<Factory<SimFs>>,
     pub(crate) fs: SimFs,
     pub(in crate::lead) wal: LogOptions,
     pub(in crate::lead) log_buffer: Buffer,
@@ -66,7 +60,7 @@ impl Env {
     pub(crate) fn shard(&self) -> Rc<Lc> {
         let director = Director::new(DirectorConfig {
             runtime: self.runtime.clone(),
-            kv_factory: Rc::clone(&self.kv),
+            databases: Rc::clone(&self.databases),
             log_options: self.wal.clone(),
             log_buffer: self.log_buffer.clone(),
             rpc: Rc::clone(&self.rpc),
@@ -114,28 +108,26 @@ impl Env {
         self.open_cold().await
     }
 
+    /// The database of `follower`, once it applied the entries that `lc` sent it.
     pub(super) async fn follower_db(&self, lc: &Lc, follower: &str) -> Db<SimFs> {
+        let key_sorting = Some(Encoder::Hierarchical);
+        let db = oxia_db::tests::open(&self.databases, follower, SHARD, key_sorting).await;
         let last = lc.storage().unwrap().last_offset();
+        self.apply_sent(follower, &db, last).await;
+        db
+    }
+
+    /// Applies to `db`, the one of `follower`, the entries that a leader sent it, up to `last`.
+    pub(in crate::lead) async fn apply_sent<F: Fs>(&self, follower: &str, db: &Db<F>, last: i64) {
         self.eventually(|| self.rpc.sent(follower).contains(&last))
             .await;
-        let db = Db::open(&self.kv, follower, SHARD, Some(Encoder::Hierarchical))
-            .await
-            .unwrap();
-        let mut callback = WrapperUpdateCallback::default();
-        let mut applied = INVALID_OFFSET;
         for entry in self.rpc.entries(follower) {
-            if entry.offset <= applied {
-                continue;
+            // A stream sends again what the one before it did
+            if entry.offset > db.applied_offset() {
+                follow(db, &entry).await.unwrap();
             }
-            assert_eq!(entry.offset, applied + 1);
-            let bytes = entry.encode_to_vec();
-            let view = LogEntryView::decode_view(&bytes).unwrap();
-            apply_log_entry(&db, &view, &mut callback, &mut WriteResponse::default())
-                .await
-                .unwrap();
-            applied = entry.offset;
         }
-        db
+        assert_eq!(db.applied_offset(), last);
     }
 
     pub(super) async fn assert_same_as(&self, lc: &Lc, follower: &Db<SimFs>) {
@@ -163,24 +155,8 @@ impl Env {
     }
 
     pub(crate) async fn open_db(&self) -> Db<SimFs> {
-        Db::open(&self.kv, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
-            .await
-            .unwrap()
-    }
-
-    pub(crate) async fn open_cold_db(&self) -> Db<SimFs> {
-        let kv = Factory::new(
-            StoreEnv::new(self.fs.clone(), self.runtime.clone()),
-            FactoryOptions {
-                data_dir: "data".into(),
-                cache_size_mb: 1,
-                use_wal: false,
-                sync_data: false,
-            },
-        );
-        Db::open(&kv, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
-            .await
-            .unwrap()
+        let key_sorting = Some(Encoder::Hierarchical);
+        oxia_db::tests::open(&self.databases, NAMESPACE, SHARD, key_sorting).await
     }
 
     pub(crate) async fn eventually(&self, condition: impl Fn() -> bool) {
@@ -195,19 +171,16 @@ impl Env {
 
     pub(super) async fn update_term(&self, term: i64) {
         let db = self.open_db().await;
-        db.update_term(term, &TermOptions::default(), 0)
+        record_term(&db, term, &TermOptions::default(), 0)
             .await
             .unwrap();
         db.close().await.unwrap();
     }
 
+    /// Applies `entry` to the database of the shard, at any offset, as a snapshot can bring it.
     pub(super) async fn apply(&self, entry: &LogEntry) {
         let db = self.open_db().await;
-        let bytes = entry.encode_to_vec();
-        let view = LogEntryView::decode_view(&bytes).unwrap();
-        apply_log_entry(&db, &view, &mut NoOpCallback, &mut WriteResponse::default())
-            .await
-            .unwrap();
+        oxia_db::tests::apply(&db, entry, None).await.unwrap();
         db.close().await.unwrap();
     }
 
@@ -246,18 +219,9 @@ pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
 impl Env {
     fn new(runtime: Runtime) -> Self {
         let fs = SimFs::new();
-        let kv = Factory::new(
-            StoreEnv::new(fs.clone(), runtime.clone()),
-            FactoryOptions {
-                data_dir: "data".into(),
-                cache_size_mb: 1,
-                use_wal: false,
-                sync_data: false,
-            },
-        );
         let wal_dir = Rc::new(TempDir::new("leader"));
         Env {
-            kv: Rc::new(kv),
+            databases: databases(fs.clone(), runtime.clone(), "data"),
             fs,
             wal: log_options(&wal_dir.0),
             log_buffer: log_buffer(),
@@ -413,17 +377,8 @@ impl Env {
     }
 
     pub(in crate::lead) fn cold(&self) -> Env {
-        let kv = Factory::new(
-            StoreEnv::new(self.fs.clone(), self.runtime.clone()),
-            FactoryOptions {
-                data_dir: "data".into(),
-                cache_size_mb: 1,
-                use_wal: false,
-                sync_data: false,
-            },
-        );
         Env {
-            kv: Rc::new(kv),
+            databases: databases(self.fs.clone(), self.runtime.clone(), "data"),
             fs: self.fs.clone(),
             wal: log_options(&self.wal_dir.0),
             log_buffer: self.log_buffer.clone(),

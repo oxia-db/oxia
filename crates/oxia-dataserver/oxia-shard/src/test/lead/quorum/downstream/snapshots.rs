@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_db::INVALID_OFFSET;
+use oxia_db::{Database, INVALID_OFFSET};
 use std::cell::Cell;
 
 use oxia_error::{Code, ProtocolError, Status};

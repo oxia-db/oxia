@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use buffa::{Message, MessageView};
 use fanwal::{Append, Log};
-use oxia_db::{Db, DbError, INVALID_OFFSET, INVALID_TERM, TermOptions};
+use oxia_db::{Change, Database, Db, INVALID_OFFSET, INVALID_TERM, Term, TermOptions};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::{EntryId, LogEntry, LogEntryView};
 use roble::Fs;
@@ -27,7 +27,6 @@ use super::log::{self, ShardHooks, delete_log};
 use super::offsets::{Offsets, to_offset};
 use crate::error::ShardError;
 use crate::shard::ShardEnv;
-use crate::sm::StateMachine;
 use crate::{Role, ShardStatus, TermConfig};
 
 /// The log and the database of a shard on this member, in its term. Each part of the
@@ -44,7 +43,8 @@ pub(crate) struct Storage<F: Fs, R> {
     /// stream of a follower.
     pub(crate) log: Log,
     pub(crate) offsets: Offsets,
-    pub(crate) sm: StateMachine<F>,
+    /// The task of the [`Replica`](crate::replica::Replica) applies the entries to it.
+    pub(crate) db: Db<F>,
 }
 
 impl<F: Fs, R> Clone for Storage<F, R> {
@@ -55,7 +55,7 @@ impl<F: Fs, R> Clone for Storage<F, R> {
             options: self.options.clone(),
             log: self.log.clone(),
             offsets: self.offsets.clone(),
-            sm: self.sm.clone(),
+            db: self.db.clone(),
         }
     }
 }
@@ -68,45 +68,29 @@ impl<F: Fs + 'static, R> Storage<F, R> {
         env: Rc<ShardEnv<F, R>>,
         key_sorting: Option<Encoder>,
     ) -> Result<Self, ShardError> {
-        let db = Db::open(
-            &env.config.kv_factory,
-            &env.namespace,
-            env.shard,
-            key_sorting,
-        )
-        .await?;
-        let read = async {
-            let (term, options) = db.read_term().await?;
-            db.enable_notifications(options.notifications_enabled);
-            Ok::<_, DbError>((term, options, db.read_commit_offset().await?))
+        let databases = &env.config.databases;
+        let db = databases
+            .open(&env.namespace, env.shard, key_sorting)
+            .await?;
+        let offsets = Offsets::at(db.applied_offset());
+        let opened = async {
+            let term = db.term().await?;
+            let hooks = ShardHooks::new(&env.namespace, env.shard, db.downgrade());
+            let (options, buffer) = (&env.config.log_options, &env.config.log_buffer);
+            let log = log::open(options, buffer, hooks, &offsets).await?;
+            Ok::<_, ShardError>((term, log))
         };
-        let (term, options, applied_offset) = match read.await {
-            Ok(read) => read,
-            Err(error) => {
-                let _ = db.close().await;
-                return Err(error.into());
-            }
-        };
-        let sm = StateMachine::new(db);
-        let flush = sm.flush_before_trim();
-        let offsets = Offsets::at(applied_offset);
-        let log = log::open(
-            &env.config.log_options,
-            &env.config.log_buffer,
-            ShardHooks::new(&env.namespace, env.shard, flush),
-            &offsets,
-        );
-        match log.await {
-            Ok(log) => Ok(Storage {
+        match opened.await {
+            Ok((Term { number, options }, log)) => Ok(Storage {
                 env,
-                term,
+                term: number,
                 options,
                 log,
                 offsets,
-                sm,
+                db,
             }),
             Err(error) => {
-                let _ = sm.close().await;
+                let _ = db.close().await;
                 Err(error)
             }
         }
@@ -146,9 +130,12 @@ impl<F: Fs + 'static, R> Storage<F, R> {
         config: Option<&TermConfig>,
     ) -> Result<(), ShardError> {
         let options = TermOptions::of_new_term(config);
-        let now = self.env.now_millis();
-        self.sm.update_term(term, &options, now).await?;
-        self.sm.enable_notifications(options.notifications_enabled);
+        let recorded = self.db.write(Change::Term {
+            term,
+            options: &options,
+            timestamp: self.env.now_millis(),
+        });
+        recorded.await?;
         self.term = term;
         self.options = options;
         Ok(())
@@ -177,18 +164,20 @@ impl<F: Fs + 'static, R> Storage<F, R> {
         }
     }
 
-    /// Closes the log, then the database, once every other handle on it is dropped.
-    /// Both close even when one fails to.
+    /// Closes the log, then the database, once the streams of the clients ended, and every other
+    /// handle on it is dropped. Both close even when one fails to.
     pub(crate) async fn close(self) -> Result<(), ShardError> {
         let log = self.log.close().await;
-        self.sm.close().await?;
+        self.env.end_streams();
+        self.db.close().await?;
         Ok(log?)
     }
 
     /// Closes the log and the database, and removes their files.
     pub(crate) async fn delete(self) -> Result<(), ShardError> {
         let log = delete_log(&self.env, self.log).await;
-        self.sm.delete().await?;
+        self.env.end_streams();
+        self.db.delete().await?;
         log
     }
 }

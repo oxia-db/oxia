@@ -15,8 +15,8 @@
 //! The tests of the metrics.
 
 use crate::replica::storage::tests::{append, entry_at};
-use crate::sm::tests::control_entry;
 use oxia_db::kvstore::tests::{kv_metric, metric};
+use oxia_db::tests::control_entry;
 
 use super::fixtures::simulate;
 use super::requests::{

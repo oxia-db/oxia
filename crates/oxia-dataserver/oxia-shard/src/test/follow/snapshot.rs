@@ -27,7 +27,9 @@ use crate::error::ShardError;
 use crate::replica::storage::tests::{assert_v1, copy_go_wal, shard_dir};
 use crate::rpc::LocalClient;
 use oxia_db::kvstore::tests::{DirFs, Op};
-use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_db::tests::{commit_offset, put_raw};
+use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
+use roble::sim::SimFs;
 
 #[test]
 fn test_follower_handle_snapshot() {
@@ -273,7 +275,7 @@ fn test_follower_controller_install_snapshot_recovers_from_failures() {
                     env.fs.stop_failing();
                     if result.is_err() {
                         // The database that it had, or the leader's
-                        let offset = fc.db().unwrap().read_commit_offset().await.unwrap();
+                        let offset = commit_offset(&fc.db().unwrap()).await;
                         let kept = (offset != INVALID_OFFSET).then(|| offset.to_string());
                         let (a, key) = match offset {
                             99 => (None, Some("value-7")),
@@ -395,15 +397,16 @@ fn test_follower_controller_install_snapshot_survives_a_crash() {
 
 #[test]
 fn test_follower_controller_install_snapshot_fails_to_recover_database() {
-    simulate(async |env| {
+    // A leader whose record of the term is damaged
+    let chunks = run_on(SimFs::new(), Path::new(""), async |env| {
+        let db = env.open_leader_db().await;
+        put_raw(&db, b"__oxia/term", &[0xff, 0xff]).await;
+        db.close().await.unwrap();
+        env.leader_chunks(1).await
+    });
+    simulate(async move |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
-        let kv = env.leader_kv.new_kv(NAMESPACE, SHARD, None).await.unwrap();
-        let mut batch = kv.write_batch();
-        batch.put(b"__oxia/term", &[0xff, 0xff]).unwrap();
-        batch.commit().await.unwrap();
-        kv.close().await.unwrap();
-        let chunks = env.leader_chunks(1).await;
 
         let err = env.install_snapshot(&fc, &chunks).await.unwrap_err();
         assert!(

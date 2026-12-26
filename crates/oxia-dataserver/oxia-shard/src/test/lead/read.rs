@@ -29,21 +29,20 @@ use oxia_db::tests::{get_value, poll_now, put, puts};
 use super::fixtures::{Env, Lc, SHARD, simulate};
 use super::requests::{
     become_leader, capture_logs_at, head, list, new_term, new_term_with_features, range_scan,
-    range_scan_with, read_all, read_one, scanned_keys, write,
+    read_all, read_one, scanned_keys, write,
 };
 use crate::error::ShardError;
 use buffa::MessageView;
-use oxia_db::kvstore::GetBuf;
-use oxia_db::{DbError, INVALID_OFFSET};
+use oxia_db::{Database, DbError, INVALID_OFFSET};
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
 use oxia_rt::JoinHandle;
 use std::cell::Cell;
 use std::rc::Rc;
 use tokio::sync::oneshot;
 
-/// A read allocates as many bytes as the same gets of the database into one
-/// working space and one response (D39), whose buffers the first get grows and
-/// the ones after it reuse. Not in the Go tests.
+/// A read allocates as many bytes as the same read of the database, however many
+/// gets it has (D39): the first two grow the buffers, which the ones after them
+/// reuse. Not in the Go tests.
 #[test]
 #[cfg(not(target_env = "msvc"))]
 fn test_leader_controller_read_allocations() {
@@ -56,33 +55,38 @@ fn test_leader_controller_read_allocations() {
             .unwrap();
         let gets = Vec::from(keys.map(get_value));
         assert_eq!(read_all(&lc, gets.clone()).await.unwrap().len(), 4);
-        let request = ReadRequest {
-            shard: Some(SHARD),
-            gets,
-            ..ReadRequest::default()
-        };
-        let bytes = request.encode_to_vec();
-        let view = ReadRequestView::decode_view(&bytes).unwrap();
 
-        let mut found = 0;
-        let (read_n, read) = allocated_bytes(|| {
-            poll_now(lc.read(&view, async |response: &GetResponse| {
-                assert_eq!(response.value.as_deref(), Some(value.as_bytes()));
-                found += 1;
-                Ok(())
-            }))
-        });
-        assert!(matches!(read, Poll::Ready(Ok(()))));
-        assert_eq!(found, 4);
         let db = lc.db().unwrap();
-        let (db_n, ()) = allocated_bytes(|| {
-            let (mut buf, mut response) = (GetBuf::new(), GetResponse::default());
-            for get in view.gets.iter() {
-                let got = poll_now(db.get(get, &mut buf, &mut response));
-                assert!(matches!(got, Poll::Ready(Ok(()))));
-            }
-        });
-        assert_eq!(read_n, db_n);
+        let read = |count: usize| {
+            let request = ReadRequest {
+                shard: Some(SHARD),
+                gets: gets[..count].to_vec(),
+                ..ReadRequest::default()
+            };
+            let bytes = request.encode_to_vec();
+            let view = ReadRequestView::decode_view(&bytes).unwrap();
+            let mut found = 0;
+            let (read_n, read) = allocated_bytes(|| {
+                poll_now(lc.read(&view, async |response: &GetResponse| {
+                    assert_eq!(response.value.as_deref(), Some(value.as_bytes()));
+                    found += 1;
+                    Ok(())
+                }))
+            });
+            assert!(matches!(read, Poll::Ready(Ok(()))));
+            assert_eq!(found, count);
+            let (db_n, read) = allocated_bytes(|| {
+                poll_now(async {
+                    let mut gets = db.read(&view);
+                    while gets.next().await?.is_some() {}
+                    Ok::<_, DbError>(())
+                })
+            });
+            assert!(matches!(read, Poll::Ready(Ok(()))));
+            assert_eq!(read_n, db_n);
+            read_n
+        };
+        assert_eq!(read(2), read(4));
         drop(db);
         lc.close().await.unwrap();
     });
@@ -122,50 +126,51 @@ fn test_leader_controller_range_scan() {
     });
 }
 
-/// A scan of the keys allocates as many bytes as the same scan of the database
-/// into one response (D39), whose buffers the first record grows and the ones
-/// after it reuse. Not in the Go tests.
+/// A scan of the keys allocates as many bytes as the same scan of the database,
+/// however many records it has (D39): the first two grow the buffers, which the
+/// ones after them reuse. Not in the Go tests.
 #[test]
 #[cfg(not(target_env = "msvc"))]
 fn test_leader_controller_range_scan_allocations() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let value = "v".repeat(1024);
-        let keys = ["/a", "/b", "/c", "/d"];
+        // A scan reads ahead: the last two keep it off the internal keys, which are longer
+        let keys = ["/a", "/b", "/c", "/d", "/e", "/f"];
         lc.write(puts(keys.map(|key| put(key, &value)).into()))
             .await
             .unwrap();
-        let request = RangeScanRequestView {
-            start_inclusive: b"/a",
-            end_exclusive: b"/e",
-            ..RangeScanRequestView::default()
-        };
-        assert_eq!(range_scan_with(&lc, &request).await.len(), 4);
+        assert_eq!(range_scan(&lc, "/a", "/g", false).await.len(), 6);
 
-        let mut scanned = 0;
-        let (scan_n, scan) = allocated_bytes(|| {
-            poll_now(lc.range_scan(&request, async |record: &GetResponse| {
-                assert_eq!(record.value.as_deref(), Some(value.as_bytes()));
-                scanned += 1;
-                Ok(())
-            }))
-        });
-        assert!(matches!(scan, Poll::Ready(Ok(()))));
-        assert_eq!(scanned, 4);
         let db = lc.db().unwrap();
-        let (db_n, scan) = allocated_bytes(|| {
-            poll_now(async {
-                let mut it = db.range_scan(&request).await?;
-                let mut record = GetResponse::default();
-                while it.is_valid() {
-                    it.record(&mut record)?;
-                    it.next().await?;
-                }
-                Ok::<_, DbError>(())
-            })
-        });
-        assert!(matches!(scan, Poll::Ready(Ok(()))));
-        assert_eq!(scan_n, db_n);
+        let scan = |end: &str, count: usize| {
+            let request = RangeScanRequestView {
+                start_inclusive: b"/a",
+                end_exclusive: end.as_bytes(),
+                ..RangeScanRequestView::default()
+            };
+            let mut scanned = 0;
+            let (scan_n, scan) = allocated_bytes(|| {
+                poll_now(lc.range_scan(&request, async |record: &GetResponse| {
+                    assert_eq!(record.value.as_deref(), Some(value.as_bytes()));
+                    scanned += 1;
+                    Ok(())
+                }))
+            });
+            assert!(matches!(scan, Poll::Ready(Ok(()))));
+            assert_eq!(scanned, count);
+            let (db_n, scan) = allocated_bytes(|| {
+                poll_now(async {
+                    let mut records = db.range_scan(&request).await?;
+                    while records.next().await?.is_some() {}
+                    Ok::<_, DbError>(())
+                })
+            });
+            assert!(matches!(scan, Poll::Ready(Ok(()))));
+            assert_eq!(scan_n, db_n);
+            scan_n
+        };
+        assert_eq!(scan("/c", 2), scan("/e", 4));
         drop(db);
         lc.close().await.unwrap();
     });

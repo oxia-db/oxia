@@ -336,10 +336,12 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         tracing::debug!(shard, "Get sequence update request");
         let served: Result<(), ShardError> = async {
             let reader = self.director.get_leader(shard)?.reader().await?;
-            let mut waiter = reader.sequence_updates(request.key).await?;
+            let mut last_keys = reader.sequence_updates(request.key).await?;
             let updates = async {
                 let mut response = GetSequenceUpdatesResponse::default();
-                while waiter.receive(&mut response.highest_sequence_key).await {
+                while let Some(key) = last_keys.next().await {
+                    response.highest_sequence_key.clear();
+                    response.highest_sequence_key.extend_from_slice(key);
                     replies.send(response.encode_to_vec()).await?;
                 }
                 Ok(())

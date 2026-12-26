@@ -17,16 +17,15 @@
 use std::future::ready;
 
 use crate::Role;
-use crate::lead::session_manager::tests::create_session;
+use crate::lead::session::tests::create_session;
 use crate::replica::storage::tests::append;
-use oxia_db::tests::{put, puts};
+use oxia_db::tests::{put, puts, write_entry};
 
 use super::fixtures::{Env, Lc, NAMESPACE, for_each_failing_op, simulate};
 use super::requests::{become_leader, become_leader_request, head, new_term, read_value, write};
 use crate::error::ShardError;
-use crate::sm::tests::write_entry;
 use buffa::Message;
-use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_db::{Database, DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 use oxia_proto::replication::LogEntry;
 
@@ -214,10 +213,10 @@ fn test_leader_controller_become_leader_fails_on_a_misplaced_entry() {
         assert!(
             matches!(
                 err,
-                ShardError::MisplacedEntry {
-                    expected: 7,
-                    actual: 0
-                }
+                ShardError::Db(DbError::OutOfOrder {
+                    expected: 0,
+                    actual: 7
+                })
             ),
             "{err}"
         );

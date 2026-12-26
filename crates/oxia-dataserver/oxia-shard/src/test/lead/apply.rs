@@ -21,8 +21,8 @@ use std::pin::Pin;
 use std::task::{Context, Waker};
 use std::time::Duration;
 
-use crate::lead::session_manager::tests::create_session;
-use oxia_db::tests::{put, puts};
+use crate::lead::session::tests::create_session;
+use oxia_db::tests::{commit_offset, put, puts};
 
 use super::fixtures::{Env, simulate};
 use super::requests::{
@@ -32,7 +32,7 @@ use super::requests::{
 use crate::error::ShardError;
 use crate::lead::quorum::{Proposal, Proposed, append_value};
 use buffa::EnumValue;
-use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::proto::LogEntryValue;
 use oxia_proto::replication::Feature;
 
@@ -136,7 +136,7 @@ fn test_leader_controller_failed_apply_until_new_term() {
         assert_eq!(read_value(&lc, "c").await, Some(b"c".to_vec()));
         assert_eq!(lc.applied_offset(), lc.storage().unwrap().last_offset());
         assert_eq!(
-            lc.db().unwrap().read_commit_offset().await.unwrap(),
+            commit_offset(&lc.db().unwrap()).await,
             lc.storage().unwrap().last_offset()
         );
         lc.close().await.unwrap();

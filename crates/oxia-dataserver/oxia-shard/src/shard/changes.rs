@@ -17,7 +17,7 @@
 
 use std::path::Path;
 
-use oxia_db::Checkpoint;
+use oxia_db::{Checkpoint, Database};
 use roble::Fs;
 
 use super::{Shard, ShardRole, ShardState};
@@ -289,11 +289,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     pub async fn checkpoint(&self) -> Result<Checkpoint<F>, ShardError> {
         let state = self.state.read().await;
         let storage = self.opened(state.as_ref())?.storage();
-        let snapshot = storage.sm.snapshot().await?;
-        let factory = &self.config.kv_factory;
+        let snapshot = storage.db.snapshot().await?;
+        let databases = &self.config.databases;
         Ok(Checkpoint {
             snapshot,
-            generation: factory.database_generation(&storage.env.namespace, self.id()),
+            generation: databases.generation(&storage.env.namespace, self.id()),
         })
     }
 
@@ -311,10 +311,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     ) -> Result<T, ShardError> {
         let state = self.state.read().await;
         let namespace = &self.opened(state.as_ref())?.storage().env.namespace;
-        let factory = &self.config.kv_factory;
-        if factory.database_generation(namespace, self.id()) != generation {
+        let databases = &self.config.databases;
+        if databases.generation(namespace, self.id()) != generation {
             return Err(ShardError::DatabaseReplaced);
         }
-        Ok(f(&factory.database_dir(namespace, self.id())).await)
+        Ok(f(&databases.dir(namespace, self.id())).await)
     }
 }

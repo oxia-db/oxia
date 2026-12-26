@@ -12,35 +12,31 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::Role;
-use crate::error::ShardError;
-use oxia_proto::replication::Feature;
-use roble::Fs;
-
 use std::cell::Cell;
-use std::rc::Rc;
-use std::time::Duration;
 
-use buffa::{Message, MessageView};
+use buffa::Message;
+use oxia_db::kvstore::tests::DirFs;
+use oxia_db::tests::{
+    control_entry, feature_enable, follow, index, index_key_of, key_exists, notification_batch,
+    read_notifications, record_term, session_of, shadow_of, text, write, write_entry,
+};
+use oxia_db::{Change, Db, TermOptions};
+use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, PutRequest, Status, WriteRequest, WriteRequestView, WriteResponse,
+    GetRequest, HashRange, Int32HashRange, PutRequest, Status, WriteRequest,
 };
+use oxia_proto::proto::SessionMetadata;
+use oxia_proto::replication::{LogEntry, SnapshotResponse};
 
-use super::fixtures::{
-    CHILD_SHARD, add_split_observer, apply_observer_entries, child_observer_request, in_child,
-    install_split_snapshot, new_split_child_db, new_split_child_db_without_feature,
-    observer_request, split_child_records, split_keys_with, stored,
-};
-use crate::lead::WrapperUpdateCallback;
+use super::*;
 use crate::lead::quorum::append_value;
-use crate::lead::split_filter::*;
 use crate::lead::tests::{
-    add_follower, become_leader, capture_logs, freeze, get as get_record, new_term,
-    new_term_with_features, read_all, simulate,
+    Env, NAMESPACE, add_follower, become_leader, capture_logs, follower_head, freeze,
+    get as get_record, new_term, new_term_with_features, read_all, simulate,
 };
-use oxia_db::tests::{index_key_of, session_of, shadow_of};
-use oxia_db::tests::{notification_batch, read_notifications, text};
-use oxia_db::{Db, DbError};
+use crate::replica::storage::tests::databases;
+use crate::rpc::tests::SnapshotEvent;
+use crate::{NewFollower, Observer, Role, SplitRange};
 
 #[test]
 fn test_leader_controller_deferred_split_filter() {
@@ -55,36 +51,37 @@ fn test_leader_controller_deferred_split_filter() {
                 ..PutRequest::default()
             });
         }
-        new_split_child_db(&env, &write)
-            .await
-            .close()
-            .await
-            .unwrap();
+        new_split_child_db(&env, &write).await;
 
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
             .await
             .unwrap();
-        env.eventually(|| lc.db().unwrap().deferred_split_filter().is_none())
+        env.eventually(|| !lc.db().unwrap().is_split_pending())
             .await;
 
         let db = lc.db().unwrap();
         for put in &write.puts[1..] {
             let kept = in_child(&put.key);
-            assert_eq!(stored(&db, &put.key).await, kept, "{}", text(&put.key));
+            assert_eq!(key_exists(&db, &put.key).await, kept, "{}", text(&put.key));
             if let Some(index) = put.secondary_indexes.first() {
                 let index_key = index_key_of(&put.key, "idx", &text(&index.secondary_key));
-                assert_eq!(stored(&db, &index_key).await, kept, "{}", text(&put.key));
+                assert_eq!(
+                    key_exists(&db, &index_key).await,
+                    kept,
+                    "{}",
+                    text(&put.key)
+                );
             }
             if let Some(session_id) = put.session_id {
                 let shadow = shadow_of(session_id, &put.key);
-                assert_eq!(stored(&db, &shadow).await, kept, "{}", text(&put.key));
+                assert_eq!(key_exists(&db, &shadow).await, kept, "{}", text(&put.key));
             }
         }
-        assert!(stored(&db, &session_of(5)).await);
+        assert!(key_exists(&db, &session_of(5)).await);
         drop(db);
-        add_split_observer(&lc, &observer_request()).await.unwrap();
+        lc.add_follower(&observer_request()).await.unwrap();
         lc.close().await.unwrap();
     });
 }
@@ -93,11 +90,7 @@ fn test_leader_controller_deferred_split_filter() {
 fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
     simulate(async |env| {
         let (left, right) = split_keys_with("key-{}", 5);
-        new_split_child_db(&env, &split_child_records(5, &left, &right))
-            .await
-            .close()
-            .await
-            .unwrap();
+        new_split_child_db(&env, &split_child_records(5, &left, &right)).await;
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 3, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
@@ -111,11 +104,9 @@ fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
             -1,
             "the leader proposed a step of the filter"
         );
-        assert!(lc.db().unwrap().deferred_split_filter().is_some());
+        assert!(lc.db().unwrap().is_split_pending());
 
-        let err = add_split_observer(&lc, &observer_request())
-            .await
-            .unwrap_err();
+        let err = lc.add_follower(&observer_request()).await.unwrap_err();
         assert!(matches!(err, ShardError::SplitFilterPending), "{err}");
 
         let gets = [&left[0], &right[0]]
@@ -135,11 +126,7 @@ fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
 fn test_leader_controller_start_deferred_split_filter_stops_when_term_changes() {
     simulate(async |env| {
         let (left, right) = split_keys_with("key-{}", 5);
-        new_split_child_db(&env, &split_child_records(5, &left, &right))
-            .await
-            .close()
-            .await
-            .unwrap();
+        new_split_child_db(&env, &split_child_records(5, &left, &right)).await;
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 3, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
@@ -151,7 +138,7 @@ fn test_leader_controller_start_deferred_split_filter_stops_when_term_changes() 
         oxia_rt::sleep(2 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL).await;
         assert_eq!(lc.role(), Role::Fenced);
         assert_eq!(lc.term(), 3);
-        assert!(lc.db().unwrap().deferred_split_filter().is_some());
+        assert!(lc.db().unwrap().is_split_pending());
         assert_eq!(
             lc.storage().unwrap().last_offset(),
             -1,
@@ -170,7 +157,7 @@ fn test_leader_controller_start_deferred_split_filter_without_feature() {
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         oxia_rt::sleep(Duration::from_millis(500)).await;
-        assert!(lc.db().unwrap().deferred_split_filter().is_some());
+        assert!(lc.db().unwrap().is_split_pending());
         assert_eq!(
             lc.storage().unwrap().last_offset(),
             -1,
@@ -209,7 +196,7 @@ fn test_leader_controller_apply_deferred_split_filter() {
             assert!(matches!(err, ShardError::NotApplied { .. }), "{err}");
 
             assert!(stopped.get());
-            assert!(lc.db().unwrap().deferred_split_filter().is_some());
+            assert!(lc.db().unwrap().is_split_pending());
             lc.close().await.unwrap();
         });
     });
@@ -225,11 +212,7 @@ fn test_leader_controller_apply_deferred_split_filter_frozen() {
     let logs = capture_logs(|| {
         simulate(async |env| {
             let (left, right) = split_keys_with("key-{}", 5);
-            new_split_child_db(&env, &split_child_records(5, &left, &right))
-                .await
-                .close()
-                .await
-                .unwrap();
+            new_split_child_db(&env, &split_child_records(5, &left, &right)).await;
             let lc = env.open().await;
             new_term(&lc, 2).await.unwrap();
             become_leader(&lc, 2, 3, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
@@ -260,7 +243,7 @@ fn test_leader_controller_apply_deferred_split_filter_frozen() {
                 last_offset,
                 "a step of the filter was proposed"
             );
-            assert!(lc.db().unwrap().deferred_split_filter().is_some());
+            assert!(lc.db().unwrap().is_split_pending());
             lc.close().await.unwrap();
         });
     });
@@ -276,10 +259,14 @@ fn test_leader_controller_apply_deferred_split_filter_frozen() {
 #[test]
 fn test_leader_controller_split_child_copies_parent() {
     simulate(async |env| {
-        let checksum = [Feature::FEATURE_DB_CHECKSUM];
+        // As the term pins the second, the child holds all the records of its parent
+        let features = [
+            Feature::FEATURE_DB_CHECKSUM,
+            Feature::FEATURE_SPLIT_DEFERRED_FILTER,
+        ];
         let lc = env.open().await;
-        new_term_with_features(&lc, 1, &checksum).await;
-        become_leader(&lc, 1, 1, &checksum).await.unwrap();
+        new_term_with_features(&lc, 1, &features).await;
+        become_leader(&lc, 1, 1, &features).await.unwrap();
         let (left, right) = split_keys_with("key-{}", 5);
         let put = |key: &str, expected_version_id: Option<i64>| PutRequest {
             key: key.as_bytes().to_vec(),
@@ -297,10 +284,9 @@ fn test_leader_controller_split_child_copies_parent() {
 
         let seeded = write(vec![put(&left[0], None), put(&right[0], None)]).await;
         *env.rpc.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
-        add_split_observer(&lc, &child_observer_request())
-            .await
-            .unwrap();
-        let (child, snapshot_offset) = install_split_snapshot(&env).await;
+        lc.add_follower(&child_observer_request()).await.unwrap();
+        let child = install_split_snapshot(&env).await;
+        let snapshot_offset = child.applied_offset();
 
         write(vec![put(&right[1], None), put(&left[1], None)]).await;
         write(vec![put(&right[2], None)]).await;
@@ -319,10 +305,7 @@ fn test_leader_controller_split_child_copies_parent() {
             ..WriteRequest::default()
         };
         let err = lc.write(request).await.unwrap_err();
-        assert!(
-            matches!(err, ShardError::Db(DbError::WriteRejected(_))),
-            "{err}"
-        );
+        assert!(matches!(err, ShardError::WriteRejected(_)), "{err}");
         let get = GetRequest {
             key: left[1].as_bytes().to_vec(),
             ..GetRequest::default()
@@ -339,7 +322,7 @@ fn test_leader_controller_split_child_copies_parent() {
         .await;
 
         let head = lc.get_status().await.unwrap().head_offset;
-        apply_observer_entries(&env, &child, snapshot_offset, head).await;
+        env.apply_sent(CHILD_LEADER, &child, head).await;
         let parent = lc.db().unwrap();
         for key in &left[..4] {
             assert_eq!(
@@ -365,9 +348,9 @@ fn test_leader_controller_split_child_copies_parent() {
         }
         assert!(recorded > 0);
 
-        let mut reader = child.notifications_reader(snapshot_offset + 1);
+        let mut reader = child.notifications(snapshot_offset);
         let mut delivered = 0;
-        while let Some(batches) = read_notifications(&child, &mut reader).await.unwrap() {
+        while let Some(batches) = read_notifications(&mut reader).await.unwrap() {
             for batch in batches {
                 let parent_batch = notification_batch(&parent, batch.offset).await.unwrap();
                 let expected: Vec<_> = parent_batch
@@ -402,14 +385,175 @@ fn test_leader_controller_split_child_copies_parent() {
     });
 }
 
-/// The version id of the record that `write`, applied at `offset`, puts.
-async fn put_version<F: Fs>(db: &Db<F>, write: &WriteRequest, offset: i64) -> i64 {
-    let bytes = write.encode_to_vec();
-    let view = WriteRequestView::decode_view(&bytes).unwrap();
-    let callback = &mut WrapperUpdateCallback::default();
-    let mut response = WriteResponse::default();
-    db.process_write(view, offset, 0, callback, &mut response)
-        .await
-        .unwrap();
+/// The shard of the split child that keeps [`child_range`].
+const CHILD_SHARD: i64 = 2;
+
+/// The member that leads the child, which observes the parent.
+const CHILD_LEADER: &str = "child-leader";
+
+/// The version id of the record that `request`, applied at `offset`, puts.
+async fn put_version<F: Fs>(db: &Db<F>, request: &WriteRequest, offset: i64) -> i64 {
+    let response = write(db, request, offset).await.unwrap();
     response.puts[0].version.version_id
+}
+
+/// The range that the child keeps of its parent's.
+fn child_range() -> HashRange {
+    HashRange {
+        min: 0,
+        max: u32::MAX / 2,
+        ..HashRange::default()
+    }
+}
+
+fn in_child(key: &[u8]) -> bool {
+    let range = child_range();
+    (range.min..=range.max).contains(&xxh332(key))
+}
+
+/// The first `count` keys of `format` that the child keeps, and the first `count` that it doesn't.
+fn split_keys_with(format: &str, count: usize) -> (Vec<String>, Vec<String>) {
+    let (mut kept, mut others) = (Vec::new(), Vec::new());
+    for i in 0.. {
+        if kept.len() == count && others.len() == count {
+            break;
+        }
+        let key = format.replace("{}", &i.to_string());
+        let keys = if in_child(key.as_bytes()) {
+            &mut kept
+        } else {
+            &mut others
+        };
+        if keys.len() < count {
+            keys.push(key);
+        }
+    }
+    (kept, others)
+}
+
+/// The write of the records at the keys `left` and `right`, each with an entry in an index, every
+/// other one of the session `session_id`, which it creates.
+fn split_child_records(session_id: i64, left: &[String], right: &[String]) -> WriteRequest {
+    let metadata = SessionMetadata {
+        timeout_ms: 10_000,
+        ..SessionMetadata::default()
+    };
+    let session = PutRequest {
+        key: session_of(session_id),
+        value: metadata.encode_to_vec(),
+        ..PutRequest::default()
+    };
+    let records = left.iter().chain(right).enumerate();
+    let records = records.map(|(i, key)| PutRequest {
+        key: key.as_bytes().to_vec(),
+        value: format!("value-{key}").into_bytes(),
+        secondary_indexes: vec![index("idx", &format!("sec-{:02}", i % 7))],
+        session_id: (i % 2 == 0).then_some(session_id),
+        ..PutRequest::default()
+    });
+    WriteRequest {
+        puts: [session].into_iter().chain(records).collect(),
+        ..WriteRequest::default()
+    }
+}
+
+/// Makes the database of the shard the one of the child, which holds the `records` of its parent,
+/// and whose leader can delete those that the child doesn't keep.
+async fn new_split_child_db(env: &Env, records: &WriteRequest) {
+    let enable = feature_enable(&[Feature::FEATURE_SPLIT_DEFERRED_FILTER]);
+    let entries = [control_entry(0, enable), write_entry(1, records.clone())];
+    split_child_db_of(env, &entries).await;
+}
+
+/// As [`new_split_child_db`], but no entry of the parent enabled the feature: the leader of the
+/// child can't delete the records.
+async fn new_split_child_db_without_feature(env: &Env) {
+    let (left, right) = split_keys_with("key-{}", 5);
+    let records = split_child_records(5, &left, &right);
+    split_child_db_of(env, &[write_entry(0, records)]).await;
+}
+
+/// Makes the database of the shard the one of the child, whose parent wrote `entries`.
+async fn split_child_db_of(env: &Env, entries: &[LogEntry]) {
+    let db = env.open_db().await;
+    for entry in entries {
+        follow(&db, entry).await.unwrap();
+    }
+    let options = TermOptions {
+        features: vec![Feature::FEATURE_SPLIT_DEFERRED_FILTER.into()],
+        ..TermOptions::default()
+    };
+    record_term(&db, 1, &options, 0).await.unwrap();
+    split(&db).await;
+    db.close().await.unwrap();
+}
+
+/// Makes `db`, of the parent, the one of the child, which still holds the other records: the term
+/// of the parent pins `FEATURE_SPLIT_DEFERRED_FILTER`.
+async fn split<F: Fs>(db: &Db<F>) {
+    let range = SplitRange {
+        hash_range: child_range(),
+        parent_hash_range: None,
+    };
+    let split = Change::Split {
+        range: &range,
+        timestamp: 0,
+    };
+    db.write(split).await.unwrap();
+    assert!(db.is_split_pending());
+}
+
+fn observer_request() -> NewFollower {
+    let range = HashRange {
+        max: 10,
+        ..HashRange::default()
+    };
+    observer("child", 2, 3, range)
+}
+
+fn child_observer_request() -> NewFollower {
+    observer(CHILD_LEADER, 1, CHILD_SHARD, child_range())
+}
+
+/// The member `name` of the split child `shard`, which holds nothing yet, and keeps `range`: it
+/// observes the parent in `term`.
+fn observer(name: &str, term: i64, shard: i64, range: HashRange) -> NewFollower {
+    NewFollower {
+        term,
+        head: follower_head(name, (-1, -1), None),
+        observer: Some(Observer {
+            target_shard: Some(shard),
+            split_hash_range: Some(Int32HashRange {
+                min_hash_inclusive: range.min,
+                max_hash_inclusive: range.max,
+                ..Int32HashRange::default()
+            }),
+            ..Observer::default()
+        }),
+        ..NewFollower::default()
+    }
+}
+
+/// Loads the snapshot that the leader sends as the database of the child, on a filesystem of its
+/// own, which renames directories.
+async fn install_split_snapshot(env: &Env) -> Db<DirFs> {
+    let databases = databases(DirFs::default(), env.runtime.clone(), "data");
+    let loader = databases.load_snapshot(NAMESPACE, CHILD_SHARD).await;
+    let mut loader = loader.unwrap();
+    while let SnapshotEvent::Chunk(chunk) = env.rpc.snapshot_event().await {
+        let name = std::str::from_utf8(&chunk.name).unwrap();
+        loader
+            .add_chunk(name, chunk.chunk_index, chunk.chunk_count, &chunk.content)
+            .await
+            .unwrap();
+    }
+    loader.complete().await.unwrap();
+    loader.close().await.unwrap();
+    let child = databases.open(NAMESPACE, CHILD_SHARD, None).await.unwrap();
+    split(&child).await;
+    env.rpc.respond_snapshot(Ok(SnapshotResponse {
+        ack_offset: child.applied_offset(),
+        ..SnapshotResponse::default()
+    }));
+    child
 }

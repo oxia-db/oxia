@@ -16,16 +16,15 @@ use std::rc::Rc;
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
-use buffa::{Message, MessageView};
+use buffa::Message;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_db::Db;
-use oxia_db::kvstore::{self, GetBuf, StoreEnv};
-use oxia_db::tests::put;
+use oxia_db::Database;
+use oxia_db::tests::{get, get_value, notification_keys, put, read_notifications};
 use oxia_key::compare::Encoder;
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, GetRequestView, GetResponse, Int32HashRange, ReadRequest, ReadResponse,
-    Status as GetStatus, WriteRequest, WriteResponse,
+    GetRequest, GetResponse, Int32HashRange, ReadRequest, ReadResponse, Status as GetStatus,
+    WriteRequest, WriteResponse,
 };
 use oxia_proto::replication::{
     AddFollowerRequest, AddFollowerResponse, BecomeLeaderRequest, BecomeLeaderResponse, EntryId,
@@ -39,8 +38,8 @@ use roble::FileFs;
 
 use super::fixtures::{
     BECOME_LEADER, DataDir, GET_STATUS, NEW_TERM, READ, WRITE, bind, bind_instance, call, connect,
-    coordinate, get_metrics, new_term_request, open_db, open_log, options, ports, run, seed_shard,
-    start, value,
+    coordinate, databases, get_metrics, new_term_request, open_log, options, ports, run,
+    seed_shard, start, value,
 };
 use crate::{DataServer, Server, ServerConfig};
 
@@ -114,33 +113,19 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
             }
 
             // The follower holds the records of the snapshot
-            let db = open_db(
-                &runtime,
-                &follower_dir,
-                DEFAULT_NAMESPACE,
-                Encoder::Hierarchical,
-            )
-            .await;
-            assert!(db.read_commit_offset().await.unwrap() >= APPLIED);
+            let key_sorting = Some(Encoder::Hierarchical);
+            let db = databases(&runtime, &follower_dir)
+                .open(DEFAULT_NAMESPACE, 0, key_sorting)
+                .await
+                .unwrap();
+            assert!(db.applied_offset() >= APPLIED);
             let wal = open_log(&follower_dir, DEFAULT_NAMESPACE, 0, 0).await;
             assert_eq!(wal.first_offset(), (APPLIED + 1) as u64);
             assert!(wal.head() > HEAD as u64);
             for offset in 0..=APPLIED {
-                let request = GetRequest {
-                    key: format!("key-{offset}").into(),
-                    include_value: true,
-                    ..GetRequest::default()
-                };
-                let bytes = request.encode_to_vec();
-                let mut response = GetResponse::default();
-                db.get(
-                    &GetRequestView::decode_view(&bytes).unwrap(),
-                    &mut GetBuf::new(),
-                    &mut response,
-                )
-                .await
-                .unwrap();
-                assert_eq!(response.value.as_deref(), Some(b"value".as_slice()));
+                let record = get(&db, &get_value(&format!("key-{offset}"))).await;
+                let value = record.unwrap().value;
+                assert_eq!(value.as_deref(), Some(b"value".as_slice()));
             }
             wal.close().await.unwrap();
             db.close().await.unwrap();
@@ -363,46 +348,24 @@ fn test_server_split_as_the_coordinator_drives_it() {
 
     for ((dir, child), (min, max)) in dirs[1..].iter().zip(CHILDREN).zip(ranges) {
         run(async |runtime| {
-            let kv_factory = kvstore::Factory::new(
-                StoreEnv::new(FileFs, runtime.clone()),
-                kvstore::FactoryOptions {
-                    data_dir: dir.0.clone(),
-                    cache_size_mb: 1,
-                    use_wal: false,
-                    sync_data: false,
-                },
-            );
-            let db = Db::open(&kv_factory, DEFAULT_NAMESPACE, child, None)
+            let db = databases(&runtime, dir)
+                .open(DEFAULT_NAMESPACE, child, None)
                 .await
                 .unwrap();
-            assert!(db.deferred_split_filter().is_none());
-            let mut buf = GetBuf::new();
-            let inherited = db
-                .raw_kv()
-                .get(
-                    b"__oxia/split-notifications",
-                    kvstore::Comparison::Equal,
-                    kvstore::IteratorOpts::NO_INTERNAL_KEYS,
-                    &mut buf,
-                )
-                .await
-                .unwrap();
-            assert!(inherited, "{child}");
+            // The reads leave out the records of the other child only while they are still here
+            assert!(!db.is_split_pending());
+            let in_range = |key: &str| (min..=max).contains(&xxh332(key.as_bytes()));
             for key in &records {
-                let in_range = (min..=max).contains(&xxh332(key.as_bytes()));
-                let mut buf = GetBuf::new();
-                let stored = db
-                    .raw_kv()
-                    .get(
-                        key.as_bytes(),
-                        kvstore::Comparison::Equal,
-                        kvstore::IteratorOpts::NO_INTERNAL_KEYS,
-                        &mut buf,
-                    )
-                    .await
-                    .unwrap();
-                assert_eq!(stored, in_range, "{child} {key}");
+                let record = get(&db, &get_value(key)).await.unwrap();
+                let stored = record.status == GetStatus::OK;
+                assert_eq!(stored, in_range(key), "{child} {key}");
             }
+            // It inherited the notifications of its parent, and gives those of its own records
+            let mut reader = db.notifications(INVALID_OFFSET);
+            let batches = read_notifications(&mut reader).await.unwrap().unwrap();
+            let notified: Vec<_> = batches.iter().flat_map(notification_keys).collect();
+            let own = records.iter().filter(|key| in_range(key));
+            assert_eq!(notified, own.cloned().collect::<Vec<_>>(), "{child}");
             db.close().await.unwrap();
         });
     }

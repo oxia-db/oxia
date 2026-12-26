@@ -21,8 +21,7 @@ use buffa::MessageView;
 use fanwal::Cursor;
 use oxia_async::{CancellationToken, Resolver};
 use oxia_backoff::backoff::new_back_off;
-use oxia_checksum::Checksum;
-use oxia_db::DbError;
+use oxia_db::{Change, Database, Written};
 use oxia_proto::io::oxia::proto::v1::{HashRange, WriteResponse};
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
@@ -30,10 +29,7 @@ use tokio::sync::mpsc;
 
 use super::Storage;
 use crate::error::ShardError;
-use crate::lead::WrapperUpdateCallback;
 use crate::shard::ShardEnv;
-use crate::sm::proposal::Proposal;
-use crate::sm::{apply_log_entry, apply_log_entry_with_split_filter};
 
 /// Who waits for the entry of a proposal to be applied.
 #[derive(Debug)]
@@ -71,27 +67,19 @@ pub(crate) struct Applying<F: Fs, R> {
     answers: Option<Answers>,
     /// The next answer, taken before its entry is applied.
     answer: Option<Answer>,
-    /// The next entry to apply.
-    next_offset: i64,
     /// At the next entry, once it read one.
     cursor: Option<Cursor>,
-    callback: WrapperUpdateCallback,
-    /// The room of the responses of the entries that nobody waits for.
-    response: WriteResponse,
 }
 
 impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     /// Applies the log of `storage` to its database, after the last entry that it applied.
     pub(crate) fn new(storage: Storage<F, R>) -> Self {
         Applying {
-            next_offset: storage.offsets.applied_offset() + 1,
             storage,
             split_hash_range: None,
             answers: None,
             answer: None,
             cursor: None,
-            callback: WrapperUpdateCallback::default(),
-            response: WriteResponse::default(),
         }
     }
 
@@ -110,7 +98,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     /// Applies the entries up to `offset`, which are committed, and fails on the
     /// first that doesn't apply.
     pub(crate) async fn apply_up_to(&mut self, offset: i64) -> Result<(), ShardError> {
-        while self.next_offset <= offset {
+        while self.next_offset() <= offset {
             self.apply_next().await?;
         }
         Ok(())
@@ -119,6 +107,11 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     /// The log and the database.
     pub(super) fn storage(&self) -> &Storage<F, R> {
         &self.storage
+    }
+
+    /// The offset of the next entry to apply.
+    fn next_offset(&self) -> i64 {
+        self.storage.db.applied_offset() + 1
     }
 
     /// Applies the entries as they are committed, until `ctx` is cancelled: it then ends after
@@ -130,7 +123,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         let mut back_off = None;
         loop {
             // Between two entries: here it can end
-            let next = u64::try_from(self.next_offset).unwrap_or(0);
+            let next = u64::try_from(self.next_offset()).unwrap_or(0);
             if ctx.run_until_cancelled(commit.wait(next)).await.is_none() {
                 break;
             }
@@ -146,7 +139,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
                 namespace = env.namespace,
                 shard = env.shard,
                 term = self.storage.term,
-                offset = self.next_offset,
+                offset = self.next_offset(),
                 %error,
                 ?retry_after,
                 "Failed to apply a committed entry, retrying"
@@ -161,30 +154,38 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
 
     /// Applies the next entry, which is committed, and which this member holds.
     async fn apply_next(&mut self) -> Result<(), ShardError> {
-        let offset = self.next_offset;
+        let offset = self.next_offset();
         if self.answer.is_none() {
             self.answer = self.answers.as_mut().and_then(|a| a.try_recv().ok());
         }
-        let response = match self.read_and_apply(offset).await {
-            Ok(response) => Ok(response),
-            // A rejected request changed nothing, and its entry is applied
-            Err(ShardError::Db(error @ DbError::WriteRejected(_))) => Err(error.into()),
+        let is_awaited = self.answer.as_ref().is_some_and(|a| a.offset == offset);
+        let mut response = is_awaited.then(WriteResponse::default);
+        let written = match self.read_and_apply(offset, response.as_mut()).await {
+            Ok(written) => written,
             Err(error) => {
                 // Another cursor, which reads the entry again
                 self.cursor = None;
                 return Err(error);
             }
         };
-        self.next_offset = offset + 1;
         self.storage.offsets.set_applied(offset);
         if let Some(answer) = self.answer.take_if(|answer| answer.offset == offset) {
-            answer.give(&self.storage.env, response);
+            let result = match written {
+                Written::Rejected(rejection) => Err(ShardError::WriteRejected(rejection)),
+                Written::Done | Written::Control(_) => Ok(response.unwrap_or_default()),
+            };
+            answer.give(&self.storage.env, result);
         }
         Ok(())
     }
 
-    /// Reads the entry at `offset`, and applies it.
-    async fn read_and_apply(&mut self, offset: i64) -> Result<WriteResponse, ShardError> {
+    /// Reads the entry at `offset`, and has the database apply it. The response of its write goes
+    /// to `response`, if someone waits for it.
+    async fn read_and_apply(
+        &mut self,
+        offset: i64,
+        response: Option<&mut WriteResponse>,
+    ) -> Result<Written, ShardError> {
         let position = u64::try_from(offset).unwrap_or(0);
         tracing::debug!(
             namespace = self.storage.env.namespace,
@@ -199,49 +200,18 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         let read = cursor.next().await?.ok_or(fanwal::Error::Closed)?;
         let entry = LogEntryView::decode_view(&read);
         let entry = entry.map_err(|source| ShardError::InvalidEntry { offset, source })?;
-        if entry.offset != offset {
-            // The log refuses such an append; one written before it did may be there
-            return Err(ShardError::MisplacedEntry {
-                expected: entry.offset,
-                actual: offset,
-            });
-        }
-        let (response, checksum) = if self.answer.as_ref().is_some_and(|a| a.offset == offset) {
-            // The caller gets the response, or the reason of the rejection
-            let proposal = Proposal::from_log_entry(&entry)?;
-            let applied = proposal.apply(&self.storage.sm, &mut self.callback);
-            let applied = applied.await?;
-            (applied.write_response, applied.checksum)
-        } else {
-            (
-                WriteResponse::default(),
-                self.apply_unanswered(&entry).await?,
-            )
+        let change = Change::Entry {
+            entry: &entry,
+            range: self.split_hash_range.as_ref(),
+            response,
         };
-        if let Some(checksum) = checksum {
+        let written = self.storage.db.write(change).await?;
+        if let Written::Control(checksum) = &written {
             let entry_crc = read.meta().checksum.unwrap_or_default();
             let metrics = &self.storage.env.metrics;
-            metrics.record_checksums(checksum, entry_crc);
+            metrics.record_checksums(*checksum, entry_crc);
         }
-        Ok(response)
-    }
-
-    /// Applies `entry`, that nobody waits for, and returns the checksum that a control
-    /// request returns.
-    async fn apply_unanswered(
-        &mut self,
-        entry: &LogEntryView<'_>,
-    ) -> Result<Option<Checksum>, ShardError> {
-        let (db, callback) = (&*self.storage.sm, &mut self.callback);
-        let response = &mut self.response;
-        // A split child that holds the records of its parent applies its entries whole
-        let split_hash_range = self.split_hash_range.as_ref();
-        match split_hash_range.filter(|_| db.deferred_split_filter().is_none()) {
-            Some(range) => {
-                apply_log_entry_with_split_filter(db, entry, callback, range, response).await
-            }
-            None => apply_log_entry(db, entry, callback, response).await,
-        }
+        Ok(written)
     }
 
     /// The role ended before the entries left were applied: the next leader decides.

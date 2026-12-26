@@ -18,9 +18,8 @@ use std::rc::Rc;
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
-use oxia_db::kvstore::SnapshotLoader;
-use oxia_db::{Db, DbError, DeferredSplitFilter, INVALID_TERM, SplitFilter, filter_db_for_split};
-use oxia_proto::replication::{Feature, SnapshotChunkView, SnapshotResponse};
+use oxia_db::{Database, DbError, INVALID_TERM, SnapshotLoader};
+use oxia_proto::replication::{SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
 
 use super::{Follower, Stream};
@@ -108,17 +107,15 @@ async fn replace<F: Fs + 'static, R>(
     first: &Bytes,
     requests: &mut Requests,
 ) -> Result<Storage<F, R>, ShardError> {
-    let Storage { env, log, sm, .. } = storage;
+    let Storage { env, log, db, .. } = storage;
     let deleted = delete_log(&env, log).await;
     // Closed in any case: what is on disk opens again
-    let closed = sm.close().await;
+    env.end_streams();
+    let closed = db.close().await;
     deleted.map_err(|error| error.unavailable("failed to delete WAL"))?;
     closed.map_err(failed("failed to close Database"))?;
-    let loader = env
-        .config
-        .kv_factory
-        .new_snapshot_loader(&env.namespace, env.shard)
-        .await;
+    let databases = &env.config.databases;
+    let loader = databases.load_snapshot(&env.namespace, env.shard).await;
     let mut loader = loader.map_err(failed("failed to create snapshot loader"))?;
     let loaded = async {
         let size = load_chunks(&env, &mut loader, first, requests).await?;
@@ -150,7 +147,12 @@ async fn take<F: Fs + 'static, R>(
     replies: &Replies,
 ) -> Result<(), ShardError> {
     if let Some(split) = split {
-        let filtered = filter_split_snapshot(storage, split).await;
+        let timestamp = storage.env.now_millis();
+        let filtered = storage.db.write(oxia_db::Change::Split {
+            range: split,
+            timestamp,
+        });
+        let filtered = filtered.await;
         filtered.map_err(failed("failed to filter snapshot for split"))?;
     }
     let response = SnapshotResponse {
@@ -193,36 +195,6 @@ async fn load_chunk<F: Fs, R>(
     let added = added.await;
     added.map_err(failed("failed to add snapshot chunk"))?;
     Ok(chunk.content.len())
-}
-
-async fn filter_split_snapshot<F: Fs, R>(
-    storage: &Storage<F, R>,
-    split: &SplitRange,
-) -> Result<(), DbError> {
-    let (db, now): (&Db<F>, _) = (&storage.sm, storage.env.now_millis());
-    let (hash_range, parent_term) = (&split.hash_range, storage.term);
-    let deferred = Some(Feature::FEATURE_SPLIT_DEFERRED_FILTER);
-    let features = &storage.options.features;
-    if features.iter().any(|f| f.as_known() == deferred) {
-        let filter = DeferredSplitFilter {
-            min_hash: hash_range.min,
-            max_hash: hash_range.max,
-            parent_term,
-            cursor: Vec::new(),
-        };
-        let parent_hash_range = split.parent_hash_range.as_ref();
-        return db
-            .set_deferred_split_filter(filter, parent_hash_range, now)
-            .await;
-    }
-    filter_db_for_split(db.raw_kv(), hash_range).await?;
-    db.reset_checksum();
-    let filter = SplitFilter {
-        min_hash: hash_range.min,
-        max_hash: hash_range.max,
-        parent_term,
-    };
-    db.set_split_filter(filter, now).await
 }
 
 /// The next chunk of a snapshot, or none once the leader has sent them all. The shard may

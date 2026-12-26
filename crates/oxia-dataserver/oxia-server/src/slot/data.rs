@@ -25,7 +25,7 @@ use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_ctl::Found;
 use oxia_ctl::error::CtlError;
-use oxia_db::kvstore::{self, StoreEnv};
+use oxia_db::{Factory, FactoryConfig};
 use oxia_metrics as metric;
 use oxia_rt::Runtime;
 use oxia_shard::rpc::ReplicationRpc;
@@ -327,22 +327,16 @@ fn director_config<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
 ) -> DirectorConfig<F, R> {
     let storage = &config.options.storage;
     let cache_size_mb = usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
-    let kv_factory = kvstore::Factory::new(
-        StoreEnv::new(config.fs.clone(), runtime.clone()),
-        kvstore::FactoryOptions {
-            data_dir: storage.database.dir.clone(),
-            cache_size_mb: (cache_size_mb / config.options.server.cores()).max(1),
-            // The log of the shard holds the writes
-            use_wal: false,
-            sync_data: false,
-        },
-    )
-    .notifications_retention(storage.notification.retention.to_duration())
-    .meter_provider(Arc::new(metric::meter_provider().clone()));
+    let databases = FactoryConfig {
+        data_dir: storage.database.dir.clone(),
+        cache_size_mb: (cache_size_mb / config.options.server.cores()).max(1),
+        notifications_retention: storage.notification.retention.to_duration(),
+        meter_provider: Some(Arc::new(metric::meter_provider().clone())),
+    };
     let checksum_interval = config.options.scheduler.checksum.interval.to_duration();
     DirectorConfig {
         runtime: runtime.clone(),
-        kv_factory: Rc::new(kv_factory),
+        databases: Rc::new(Factory::new(config.fs.clone(), runtime.clone(), databases)),
         log_options: LogOptions {
             base_dir: storage.wal.dir.clone(),
             ..LogOptions::default()

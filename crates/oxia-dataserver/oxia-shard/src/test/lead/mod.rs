@@ -19,7 +19,6 @@ mod apply;
 mod close;
 mod fixtures;
 mod followers;
-mod kv;
 mod metrics;
 mod notifications;
 mod observers;
@@ -33,9 +32,8 @@ mod term;
 mod write;
 
 pub(crate) use self::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
-pub(super) use self::kv::{Write, assert_writes, count_read_failures, keys, new_kv, put_records};
 pub(crate) use self::requests::{
-    add_follower, become_leader, capture_logs, follower_head, freeze, get, new_term,
-    new_term_with_features, read_all,
+    add_follower, become_leader, capture_logs, capture_logs_at, follower_head, freeze, get,
+    new_term, new_term_with_features, read_all,
 };
 pub(super) use self::requests::{entries, write};

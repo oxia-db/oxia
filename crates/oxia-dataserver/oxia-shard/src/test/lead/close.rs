@@ -18,13 +18,11 @@ use oxia_proto::io::oxia::proto::v1::Status;
 use roble::Disk;
 use std::path::Path;
 
-use oxia_db::read_checkpoint;
-
 use super::fixtures::{NAMESPACE, SHARD, for_each_failing_op, simulate};
 use super::requests::{become_leader, delete_shard, get, new_term, write};
 use crate::Role;
 use crate::error::ShardError;
-use oxia_db::{DbError, INVALID_OFFSET, INVALID_TERM};
+use oxia_db::{CheckpointState, DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
 use roble::Fs;
@@ -139,15 +137,20 @@ fn test_leader_controller_checkpoint_holds_the_commit_offset_and_term() {
         }
 
         let checkpoint = lc.checkpoint().await.unwrap();
-        let read = read_checkpoint(env.kv.env(), checkpoint.snapshot.base_path()).await;
-        assert_eq!(read.unwrap(), (2, 2));
+        let files = checkpoint.snapshot.base_path();
+        let state = env.databases.read_checkpoint(files).await.unwrap();
+        let expected = CheckpointState {
+            applied_offset: 2,
+            term: 2,
+        };
+        assert_eq!(state, expected);
         checkpoint.snapshot.close().await.unwrap();
 
         let dir = lc
             .with_database(checkpoint.generation, async |dir: &Path| dir.to_owned())
             .await
             .unwrap();
-        assert_eq!(dir, env.kv.database_dir(NAMESPACE, SHARD));
+        assert_eq!(dir, env.databases.dir(NAMESPACE, SHARD));
         let err = lc
             .with_database(checkpoint.generation + 1, async |_: &Path| {})
             .await

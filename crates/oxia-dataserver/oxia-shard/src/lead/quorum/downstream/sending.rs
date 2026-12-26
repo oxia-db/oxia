@@ -24,8 +24,7 @@ use buffa::Message;
 use fanwal::{Cursor, Entry};
 use oxia_async::CancellationToken;
 use oxia_backoff::backoff::new_back_off;
-use oxia_db::INVALID_OFFSET;
-use oxia_db::kvstore::Snapshot;
+use oxia_db::{Database, INVALID_OFFSET, Snapshot};
 use oxia_error::Code;
 use oxia_metrics::SyncGauge;
 use oxia_proto::replication::{Append, LogEntry, SnapshotChunk};
@@ -215,7 +214,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         );
         let opened = self.ctx.run_until_cancelled(opened).await;
         let stream = opened.ok_or(ShardError::StreamEnded)??;
-        let mut snapshot = self.storage.sm.snapshot().await?;
+        let mut snapshot = self.storage.db.snapshot().await?;
         let sent = self.send_snapshot_chunks(stream, &mut snapshot);
         let sent = self.ctx.run_until_cancelled(sent).await;
         // Its files go, whether it was sent or not
@@ -233,8 +232,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         let mut chunks_count = 0u64;
         let mut total_size = 0u64;
         let start = Instant::now();
-        while snapshot.valid() {
-            let chunk = snapshot.chunk().await?;
+        while let Some(chunk) = snapshot.next().await? {
             tracing::debug!(
                 namespace = env.namespace,
                 shard = self.shard,
@@ -257,7 +255,6 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             chunks_count += 1;
             total_size += size;
             self.metrics.bytes_sent.add(size);
-            snapshot.next();
         }
         tracing::debug!(
             namespace = env.namespace,

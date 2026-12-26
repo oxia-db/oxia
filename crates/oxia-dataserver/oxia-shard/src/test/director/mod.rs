@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the director, with the director of a core that the tests of other
+//! The tests of the director, with the director of a slot that the tests of other
 //! modules run on too.
 
 mod fixtures;
@@ -24,6 +24,5 @@ pub use self::fixtures::{
 };
 #[cfg(test)]
 pub(crate) use self::fixtures::{follow_with_entry, lead};
-// For the tests of the server, which write the entries of a leader, and the log of a shard
+// For the tests of the server, which write the log of a shard
 pub use crate::replica::storage::tests::{TempDir, append_all, log_buffer, log_options, open};
-pub use crate::sm::{apply_log_entry, tests::write_entry};

@@ -20,9 +20,8 @@ use oxia_proto::replication::TruncateResponse;
 use std::time::Duration;
 
 use crate::rpc::tests::FakeReplicationRpc;
-use crate::sm::tests::write_entry;
 use crate::{NewFollower, Role};
-use oxia_db::tests::{get_value, put, puts};
+use oxia_db::tests::{get_value, put, puts, write_entry};
 
 use super::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
 use super::requests::{

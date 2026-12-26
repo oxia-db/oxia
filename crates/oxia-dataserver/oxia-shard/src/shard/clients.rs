@@ -22,7 +22,7 @@ use roble::Fs;
 use super::{Shard, ShardRole};
 use crate::error::ShardError;
 use crate::lead::quorum::Quorum;
-use crate::lead::session_manager::Sessions;
+use crate::lead::session::Sessions;
 use crate::lead::{Leader, Reader};
 use crate::rpc::ReplicationRpc;
 
@@ -57,14 +57,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// Those of [`reader`](Self::reader), and [`ShardError::EntryTooLarge`]: the write
     /// doesn't fit in a segment of the log. Then, as the write waits:
     ///
-    /// - [`ShardError::Db`] with [`DbError::WriteRejected`]: the write was rejected, and
-    ///   applied with no effect.
+    /// - [`ShardError::WriteRejected`]: the write was rejected, and applied with no effect.
     /// - [`ShardError::NotApplied`]: the term ended before it was applied, as it or an
     ///   entry before it kept failing to apply: the next leader applies it.
     /// - [`ShardError::Rewound`]: an append before it failed, and the log dropped it.
     /// - Those of the log.
-    ///
-    /// [`DbError::WriteRejected`]: oxia_db::DbError::WriteRejected
     pub async fn propose_write(
         &self,
         request: WriteRequest,

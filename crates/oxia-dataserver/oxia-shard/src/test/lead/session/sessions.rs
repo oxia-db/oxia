@@ -12,28 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::Role;
-use crate::error::ShardError;
-use oxia_proto::replication::Feature;
 use std::cell::Cell;
-use std::rc::Rc;
-use std::time::{Duration, Instant};
 
-use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::{DeleteRequest, Status, WriteRequest};
-
-use crate::lead::session_manager::tests::*;
-use crate::lead::tests::{
-    NAMESPACE, become_leader, capture_logs as leader_capture_logs, new_term,
-    simulate as leader_simulate,
-};
 use oxia_db::kvstore::tests::kv_metric;
-use oxia_db::tests::{index, put, puts};
-use oxia_db::tests::{index_key_of, session_of, shadow_of};
+use oxia_db::tests::{
+    EPHEMERAL_KEYS_ABOVE_SLASH, EPHEMERAL_KEYS_BELOW_SLASH, index, index_key_of, put, puts,
+    session_of, shadow_of,
+};
+use oxia_key::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::Status;
+use oxia_proto::replication::Feature;
+
+use super::*;
+use crate::Role;
+use crate::lead::session::tests::*;
+use crate::lead::tests::{NAMESPACE, become_leader, capture_logs, new_term, simulate};
 
 #[test]
 fn test_session_manager_through_the_leader() {
-    leader_simulate(async |env| {
+    simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         for timeout_ms in [60 * 60 * 1000, 1000] {
             let err = create_session(&lc, timeout_ms).await.unwrap_err();
@@ -75,7 +72,7 @@ fn test_session_manager_through_the_leader() {
 
 #[test]
 fn test_multiple_sessions_expiry() {
-    leader_simulate(async |env| {
+    simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let first = create_session(&lc, 4000).await.unwrap();
         let second = create_session(&lc, 2000).await.unwrap();
@@ -94,11 +91,11 @@ fn test_multiple_sessions_expiry() {
     });
 }
 
-/// The manager counts the sessions created, closed and expired, and those
+/// The leader counts the sessions created, closed and expired, and those
 /// live, which the end of the term drops. Not in the Go tests.
 #[test]
 fn test_session_manager_records_the_sessions() {
-    leader_simulate(async |env| {
+    simulate(async |env| {
         let namespace = "session-metrics";
         let lc = env.open_in(namespace).await;
         new_term(&lc, 1).await.unwrap();
@@ -122,7 +119,7 @@ fn test_session_manager_records_the_sessions() {
 
 #[test]
 fn test_session_manager_mass_expiry() {
-    leader_simulate(async |env| {
+    simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let mut ids = Vec::new();
         for _ in 0..2 * 128 + 10 {
@@ -142,7 +139,7 @@ fn test_session_manager_mass_expiry() {
 
 #[test]
 fn test_session_manager_close_during_expiry() {
-    leader_simulate(async |env| {
+    simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         for _ in 0..100 {
             create_session(&lc, 2000).await.unwrap();
@@ -155,7 +152,7 @@ fn test_session_manager_close_during_expiry() {
 #[test]
 fn test_session_manager_stop_during_expiry_proposal() {
     for stop in ["new term", "close", "delete shard"] {
-        leader_simulate(async |env| {
+        simulate(async |env| {
             let lc = leader(&env, Encoder::Hierarchical, &[]).await;
             let id = create_session(&lc, 60_000).await.unwrap();
             let sessions = lc.leading_sessions();
@@ -181,7 +178,7 @@ fn test_session_manager_stop_during_expiry_proposal() {
 
 #[test]
 fn test_session_manager_stopped_manager_does_not_write() {
-    leader_simulate(async |env| {
+    simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let id = create_session(&lc, 60_000).await.unwrap();
         let stopped = lc.leading_sessions();
@@ -200,7 +197,7 @@ fn test_session_manager_stopped_manager_does_not_write() {
 
 #[test]
 fn test_session_manager_session_calls_during_new_terms() {
-    leader_simulate(async |env| {
+    simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let kept_alive = create_session(&lc, 60_000).await.unwrap();
         let runtime = env.runtime.clone();
@@ -283,7 +280,7 @@ fn check_session_call_error(err: ShardError) {
 
 #[test]
 fn test_session_manager_session_calls_on_node_not_leading() {
-    leader_simulate(async |env| {
+    simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let id = create_session(&lc, 60_000).await.unwrap();
         let (term_one, quorum) = (lc.leading_sessions(), lc.quorum());
@@ -311,7 +308,7 @@ fn test_session_manager_session_calls_on_node_not_leading() {
 
 #[test]
 fn test_session_manager_reopening() {
-    leader_simulate(async |env| {
+    simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         lc.write(puts(vec![
             put("/ledgers", "a"),
@@ -334,7 +331,7 @@ fn test_session_manager_reopening() {
 #[test]
 fn test_session_manager_reopening_key_sorting() {
     for key_sorting in [Encoder::Hierarchical, Encoder::Natural] {
-        leader_simulate(async |env| {
+        simulate(async |env| {
             let lc = leader(&env, key_sorting, &[]).await;
             let mut ids = Vec::new();
             for i in 0..2 {
@@ -347,8 +344,8 @@ fn test_session_manager_reopening_key_sorting() {
             let sessions = lc.leading_sessions();
             for &id in &ids {
                 lc.keep_alive(id).await.unwrap();
-                let manager = sessions.manager.borrow();
-                assert_eq!(manager.sessions[&id].timeout, Duration::from_secs(2));
+                let live = sessions.live.borrow();
+                assert_eq!(live.sessions[&id].timeout, Duration::from_secs(2));
             }
 
             oxia_rt::sleep(Duration::from_secs(3)).await;
@@ -364,7 +361,7 @@ fn test_session_manager_reopening_key_sorting() {
 
 #[test]
 fn test_session_manager_initialize_skips_malformed_sessions() {
-    leader_simulate(async |env| {
+    simulate(async |env| {
         let lc = leader(&env, Encoder::Natural, &[]).await;
         let id = create_session(&lc, 60_000).await.unwrap();
         let malformed_metadata = 7777;
@@ -384,7 +381,7 @@ fn test_session_manager_initialize_skips_malformed_sessions() {
         lc.keep_alive(id).await.unwrap();
         let err = lc.keep_alive(malformed_metadata).await.unwrap_err();
         assert!(matches!(err, ShardError::SessionNotFound), "{err}");
-        assert_eq!(lc.leading_sessions().manager.borrow().sessions.len(), 1);
+        assert_eq!(lc.leading_sessions().live.borrow().sessions.len(), 1);
         for key in malformed_keys.drain(..) {
             assert!(lc.value_of(&key).await.is_some(), "{}", key.escape_ascii());
         }
@@ -395,8 +392,8 @@ fn test_session_manager_initialize_skips_malformed_sessions() {
 #[test]
 fn test_session_manager_initialize_fails_when_reads_fail() {
     let mut failures = 0;
-    let logs = leader_capture_logs(|| {
-        failures = leader_simulate(async |env| {
+    let logs = capture_logs(|| {
+        failures = simulate(async |env| {
             let large = "x".repeat(20 * 1024);
             let lc = leader(&env, Encoder::Hierarchical, &[]).await;
             let id = lc.create_session(60_000, large.as_bytes()).await.unwrap();
@@ -444,7 +441,7 @@ fn test_session_manager_initialize_fails_when_reads_fail() {
 fn test_session_manager_close_deletes_ephemeral_records() {
     for key_sorting in [Encoder::Hierarchical, Encoder::Natural] {
         for feature_enabled in [false, true] {
-            leader_simulate(async |env| {
+            simulate(async |env| {
                 let features: &[Feature] = if feature_enabled {
                     &[Feature::FEATURE_EPHEMERAL_CLEANUP_NATURAL_SORTING]
                 } else {
@@ -491,7 +488,7 @@ fn test_session_manager_close_deletes_ephemeral_records() {
 
 #[test]
 fn test_session_manager_delete_ephemeral_record() {
-    leader_simulate(async |env| {
+    simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let id = create_session(&lc, 60_000).await.unwrap();
         let mut put = ephemeral("/a", id);
@@ -524,7 +521,7 @@ fn test_session_manager_delete_ephemeral_record() {
 
 #[test]
 fn test_session_manager_delete_orphaned_ephemeral_records() {
-    leader_simulate(async |env| {
+    simulate(async |env| {
         let lc = leader(&env, Encoder::Natural, &[]).await;
         let closed = create_session(&lc, 60_000).await.unwrap();
         let live = create_session(&lc, 60_000).await.unwrap();
@@ -580,21 +577,21 @@ fn test_session_manager_delete_orphaned_ephemeral_records() {
 
 #[test]
 fn test_session_manager_expire_sessions_skips_refreshed_batch() {
-    leader_simulate(async |env| {
+    simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let id = create_session(&lc, 10_000).await.unwrap();
         let sessions = lc.leading_sessions();
         expire_now(&sessions, id);
         let (due, _) = sessions
-            .manager
+            .live
             .borrow_mut()
             .collect_due_sessions(Instant::now());
         assert_eq!(due.len(), 1);
 
         lc.keep_alive(id).await.unwrap();
         sessions.expire_sessions(&lc.quorum(), &due).await;
-        assert!(sessions.manager.borrow().sessions.contains_key(&id));
-        assert_eq!(sessions.manager.borrow().queue.len(), 1);
+        assert!(sessions.live.borrow().sessions.contains_key(&id));
+        assert_eq!(sessions.live.borrow().queue.len(), 1);
         assert!(session_metadata(&lc, id).await.is_some());
         lc.close().await.unwrap();
     });
@@ -604,13 +601,13 @@ fn test_session_manager_expire_sessions_skips_refreshed_batch() {
 /// session.
 #[test]
 fn test_session_manager_expire_sessions_of_a_stopped_manager() {
-    leader_simulate(async |env| {
+    simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let id = create_session(&lc, 60_000).await.unwrap();
         let (sessions, quorum) = (lc.leading_sessions(), lc.quorum());
         expire_now(&sessions, id);
         let (due, _) = sessions
-            .manager
+            .live
             .borrow_mut()
             .collect_due_sessions(Instant::now());
         new_term(&lc, 2).await.unwrap();
@@ -630,20 +627,20 @@ fn test_session_manager_expire_sessions_of_a_stopped_manager() {
 #[test]
 fn test_session_manager_expire_sessions_logs_a_failed_delete() {
     let logs = capture_logs(|| {
-        leader_simulate(async |env| {
+        simulate(async |env| {
             let lc = leader(&env, Encoder::Hierarchical, &[]).await;
             let id = create_session(&lc, 60_000).await.unwrap();
             let sessions = lc.leading_sessions();
             expire_now(&sessions, id);
             let (due, _) = sessions
-                .manager
+                .live
                 .borrow_mut()
                 .collect_due_sessions(Instant::now());
 
             // The write of the deletion fails
             lc.close_log().await;
             sessions.expire_sessions(&lc.quorum(), &due).await;
-            assert!(!sessions.manager.borrow().sessions.contains_key(&id));
+            assert!(!sessions.live.borrow().sessions.contains_key(&id));
             let _ = lc.close().await;
         });
     });
@@ -656,7 +653,7 @@ fn test_session_manager_expire_sessions_logs_a_failed_delete() {
 
 #[test]
 fn test_leader_controller_duplicate_new_term_with_session() {
-    leader_simulate(async |env| {
+    simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let id = lc.create_session(5000, b"my-identity").await.unwrap();
         let key = b"/namespace/sn/system/0xe0000000_0xf0000000";
@@ -676,4 +673,17 @@ fn test_leader_controller_duplicate_new_term_with_session() {
         assert_eq!(lc.value_of(key).await, None);
         lc.close().await.unwrap();
     });
+}
+
+/// Makes the session `id` due right away, and wakes the expiry task.
+fn expire_now(sessions: &Sessions, id: i64) {
+    let now = Instant::now();
+    let mut live = sessions.live.borrow_mut();
+    let session = Rc::clone(&live.sessions[&id]);
+    live.unqueue(&session);
+    session.deadline.set(now);
+    session.queued_at.set(Some(now));
+    live.queue.insert((now, id));
+    drop(live);
+    sessions.wake.notify_one();
 }

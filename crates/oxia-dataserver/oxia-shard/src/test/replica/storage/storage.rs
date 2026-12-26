@@ -18,14 +18,13 @@
 use std::path::{Path, PathBuf};
 
 use oxia_async::CancellationToken;
-use oxia_db::kvstore::{self, StoreEnv};
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
 use crate::replica::storage::tests::{
-    NAMESPACE, SEGMENT_SIZE, append_all, copy_go_wal, entry, log_buffer, log_options_with, run,
-    shard_dir,
+    NAMESPACE, SEGMENT_SIZE, append_all, copy_go_wal, databases, entry, log_buffer,
+    log_options_with, run, shard_dir,
 };
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::{DirectorConfig, LogOptions};
@@ -39,18 +38,9 @@ pub(crate) async fn open_storage(
     rpc: Rc<FakeReplicationRpc>,
     shard: i64,
 ) -> Storage<SimFs, FakeReplicationRpc> {
-    let kv_factory = kvstore::Factory::new(
-        StoreEnv::new(fs, runtime.clone()),
-        kvstore::FactoryOptions {
-            data_dir: "data".into(),
-            cache_size_mb: 1,
-            use_wal: false,
-            sync_data: false,
-        },
-    );
     let config = DirectorConfig {
+        databases: databases(fs, runtime.clone(), "data"),
         runtime,
-        kv_factory: Rc::new(kv_factory),
         log_options,
         log_buffer: log_buffer(),
         rpc,

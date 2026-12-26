@@ -14,48 +14,44 @@
 
 //! The reads of the clients from a shard that leads.
 
-use std::marker::PhantomData;
 use std::mem;
-use std::slice;
+use std::rc::Rc;
 
 use buffa::Message;
-use oxia_db::kvstore::GetBuf;
+use oxia_async::CancellationToken;
 use oxia_db::{
-    INVALID_OFFSET, ListIter, NotificationBatches, NotificationsReader, RangeScanIter,
-    SequenceWaiter,
+    Database, Db, Gets, INVALID_OFFSET, Keys, NotificationBatches, NotificationsReader, Records,
+    SequenceUpdates,
 };
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequestView, GetResponse, ListRequestView, NotificationBatch, RangeScanRequestView,
-    ReadRequestView,
+    ListRequestView, NotificationBatch, RangeScanRequestView, ReadRequestView,
 };
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::secondary_indexes::{
-    IndexGetBuf, IndexListIter, IndexRangeScanIter, secondary_index_get, secondary_index_list,
-    secondary_index_range_scan,
-};
 use crate::error::ShardError;
 use crate::replica::Storage;
-use crate::sm::StateMachine;
 
 /// The database of a shard that leads, for the reads of a client. A change of the shard
 /// doesn't wait for them, but the close of the database does.
 #[derive(Debug)]
 pub struct Reader<F: Fs> {
     shard: i64,
-    sm: StateMachine<F>,
+    db: Db<F>,
+    /// The context of the streams that the clients opened when this one came.
+    streams: Rc<CancellationToken>,
     /// Whether the term has notifications.
     notifications_enabled: bool,
     /// The commit offset of the shard when the client came.
     commit_offset: i64,
 }
 
-impl<F: Fs + 'static> Reader<F> {
+impl<F: Fs> Reader<F> {
     pub(crate) fn new<R>(storage: &Storage<F, R>) -> Self {
         Reader {
             shard: storage.env.shard,
-            sm: storage.sm.clone(),
+            db: storage.db.clone(),
+            streams: storage.env.streams(),
             notifications_enabled: storage.options.notifications_enabled,
             commit_offset: storage.offsets.commit_offset(),
         }
@@ -64,20 +60,14 @@ impl<F: Fs + 'static> Reader<F> {
     /// Whether the database enabled `feature`.
     #[must_use]
     pub fn has_feature(&self, feature: Feature) -> bool {
-        self.sm.features().contains(feature)
+        self.db.features().contains(feature)
     }
 
     /// The records of the gets of `request`, as Go's `Read`.
     #[must_use]
     pub fn read<'a>(&'a self, request: &'a ReadRequestView<'a>) -> Gets<'a, F> {
         tracing::debug!(shard = self.shard, "Received read request");
-        Gets {
-            sm: &self.sm,
-            requests: request.gets.iter(),
-            buf: GetBuf::new(),
-            index_buf: IndexGetBuf::default(),
-            response: GetResponse::default(),
-        }
+        self.db.read(request)
     }
 
     /// The keys in the range of `request`, as Go's `List`, through the index that it names,
@@ -93,16 +83,7 @@ impl<F: Fs + 'static> Reader<F> {
             end_exclusive = %request.end_exclusive.escape_ascii(),
             "Received list request"
         );
-        let it = if request.secondary_index_name.is_some() {
-            KeyIter::Index(secondary_index_list(&self.sm, request).await?)
-        } else {
-            KeyIter::Records(self.sm.list(request).await?)
-        };
-        Ok(Keys {
-            it,
-            given: false,
-            reader: PhantomData,
-        })
+        Ok(self.db.list(request).await?)
     }
 
     /// The records in the range of `request`, as Go's `RangeScan`, through the index that it
@@ -121,17 +102,7 @@ impl<F: Fs + 'static> Reader<F> {
             end_exclusive = %request.end_exclusive.escape_ascii(),
             "Received range-scan request"
         );
-        let it = if request.secondary_index_name.is_some() {
-            RecordIter::Index(secondary_index_range_scan(&self.sm, request).await?)
-        } else {
-            let it = self.sm.range_scan(request).await?;
-            RecordIter::Records(it, GetResponse::default())
-        };
-        Ok(Records {
-            it,
-            given: false,
-            reader: PhantomData,
-        })
+        Ok(self.db.range_scan(request).await?)
     }
 
     /// The last key of the sequence `key`, as Go's `GetSequenceUpdates`: first the one that
@@ -141,13 +112,13 @@ impl<F: Fs + 'static> Reader<F> {
     /// # Errors
     ///
     /// Those of the read of the last key.
-    pub async fn sequence_updates(&self, key: &[u8]) -> Result<SequenceWaiter, ShardError> {
+    pub async fn sequence_updates(&self, key: &[u8]) -> Result<SequenceUpdates, ShardError> {
         tracing::debug!(
             shard = self.shard,
             key = %key.escape_ascii(),
             "Received get sequence updates request"
         );
-        Ok(self.sm.get_sequence_updates(key).await?)
+        Ok(self.db.sequence_updates(key).await?)
     }
 
     /// The notifications of the shard after the offset `after`, or after the batches that
@@ -162,7 +133,7 @@ impl<F: Fs + 'static> Reader<F> {
             return Err(ShardError::NotificationsNotEnabled);
         }
         let offset = match after {
-            Some(offset) => match self.sm.trimmed_notifications_offset() {
+            Some(offset) => match self.db.trimmed_notifications_offset() {
                 INVALID_OFFSET => offset,
                 trimmed => offset.max(trimmed),
             },
@@ -175,14 +146,13 @@ impl<F: Fs + 'static> Reader<F> {
             offset,
             ..NotificationBatch::default()
         };
-        let mut batches = NotificationBatches::default();
-        batches.push(offset, confirmation.encode_to_vec(), 0);
+        let mut first = NotificationBatches::default();
+        first.push(offset, confirmation.encode_to_vec(), 0);
         Ok(Subscription {
             shard,
-            sm: self.sm.clone(),
-            reader: self.sm.notifications_reader(offset.wrapping_add(1)),
-            batches,
+            first,
             confirmed: false,
+            reader: self.db.notifications(offset),
         })
     }
 
@@ -193,134 +163,8 @@ impl<F: Fs + 'static> Reader<F> {
     ///
     /// [`ShardError::Closed`]: the shard ended the stream.
     pub async fn until_ended<T>(&self, stream: impl Future<Output = T>) -> Result<T, ShardError> {
-        self.sm.until_ended(stream).await
-    }
-}
-
-/// The records of the gets of a read, in the order of the gets, each through its index if it
-/// names one.
-#[derive(Debug)]
-pub struct Gets<'a, F: Fs> {
-    sm: &'a StateMachine<F>,
-    requests: slice::Iter<'a, GetRequestView<'a>>,
-    buf: GetBuf,
-    index_buf: IndexGetBuf,
-    /// A get writes every field of it, in the buffers that the gets before it grew (D39).
-    response: GetResponse,
-}
-
-impl<F: Fs> Gets<'_, F> {
-    /// Reads the next record, or none after the last get.
-    ///
-    /// # Errors
-    ///
-    /// Those of the database.
-    pub async fn next(&mut self) -> Result<Option<&GetResponse>, ShardError> {
-        let Some(get) = self.requests.next() else {
-            return Ok(None);
-        };
-        if get.secondary_index_name.is_some() {
-            secondary_index_get(self.sm, get, &mut self.index_buf, &mut self.response).await?;
-        } else {
-            self.sm.get(get, &mut self.buf, &mut self.response).await?;
-        }
-        Ok(Some(&self.response))
-    }
-}
-
-/// The keys of a list, in their order.
-#[derive(Debug)]
-pub struct Keys<'a, F: Fs> {
-    it: KeyIter<F>,
-    /// Whether `next` gave the key that the iterator is on.
-    given: bool,
-    /// It keeps the database open.
-    reader: PhantomData<&'a Reader<F>>,
-}
-
-#[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a list has one, on its own frame: a box would take an allocation"
-)]
-enum KeyIter<F: Fs> {
-    Records(ListIter<F>),
-    Index(IndexListIter<F>),
-}
-
-impl<F: Fs> Keys<'_, F> {
-    /// The next key, or none after the last one.
-    ///
-    /// # Errors
-    ///
-    /// Those of the database.
-    pub async fn next(&mut self) -> Result<Option<&[u8]>, ShardError> {
-        let moves = mem::replace(&mut self.given, true);
-        match &mut self.it {
-            KeyIter::Records(it) => {
-                if moves {
-                    it.next().await?;
-                }
-                Ok(it.is_valid().then(|| it.key()))
-            }
-            KeyIter::Index(it) => {
-                if moves {
-                    it.next().await?;
-                }
-                Ok(it.is_valid().then(|| it.key()))
-            }
-        }
-    }
-}
-
-/// The records of a range scan, in their order.
-#[derive(Debug)]
-pub struct Records<'a, F: Fs> {
-    it: RecordIter<F>,
-    /// Whether `next` gave the record that the iterator is on.
-    given: bool,
-    /// It keeps the database open.
-    reader: PhantomData<&'a Reader<F>>,
-}
-
-#[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a scan has one, on its own frame: a box would take an allocation"
-)]
-enum RecordIter<F: Fs> {
-    /// With the record that it is on, which writes every field, in the buffers that the
-    /// records before it grew (D39).
-    Records(RangeScanIter<F>, GetResponse),
-    Index(IndexRangeScanIter<F>),
-}
-
-impl<F: Fs> Records<'_, F> {
-    /// The next record, or none after the last one.
-    ///
-    /// # Errors
-    ///
-    /// Those of the database.
-    pub async fn next(&mut self) -> Result<Option<&GetResponse>, ShardError> {
-        let moves = mem::replace(&mut self.given, true);
-        match &mut self.it {
-            RecordIter::Records(it, record) => {
-                if moves {
-                    it.next().await?;
-                }
-                if !it.is_valid() {
-                    return Ok(None);
-                }
-                it.record(record)?;
-                Ok(Some(record))
-            }
-            RecordIter::Index(it) => {
-                if moves {
-                    it.next().await?;
-                }
-                Ok(it.is_valid().then(|| it.record()))
-            }
-        }
+        let ended = self.streams.run_until_cancelled(stream).await;
+        ended.ok_or(ShardError::Closed)
     }
 }
 
@@ -328,11 +172,11 @@ impl<F: Fs> Records<'_, F> {
 #[derive(Debug)]
 pub struct Subscription<F: Fs> {
     shard: i64,
-    sm: StateMachine<F>,
-    reader: NotificationsReader,
-    batches: NotificationBatches,
-    /// Whether `next` gave the first batch, which tells the client where it starts.
+    /// The first batch, which is empty: it tells the client where the subscription starts.
+    first: NotificationBatches,
+    /// Whether `next` gave it.
     confirmed: bool,
+    reader: NotificationsReader<F>,
 }
 
 impl<F: Fs> Subscription<F> {
@@ -344,15 +188,9 @@ impl<F: Fs> Subscription<F> {
     /// Those of the database, as when a term disables the notifications.
     pub async fn next(&mut self) -> Result<&NotificationBatches, ShardError> {
         if !mem::replace(&mut self.confirmed, true) {
-            return Ok(&self.batches);
+            return Ok(&self.first);
         }
-        let (reader, batches) = (&mut self.reader, &mut self.batches);
-        loop {
-            reader.wait().await?;
-            if self.sm.read_next_notifications(reader, batches).await? {
-                break;
-            }
-        }
+        let batches = self.reader.next().await?;
         tracing::debug!(
             shard = self.shard,
             list_size = batches.len(),

@@ -14,6 +14,7 @@
 
 //! The tests of the shards that a director holds.
 
+use std::future::pending;
 use std::pin::pin;
 use std::rc::Rc;
 
@@ -124,16 +125,19 @@ fn test_shard_director_close_closes_the_shards() {
 }
 
 /// The shards close one at a time, and a client that reads from one holds it up. Those that wait
-/// for their turn refuse their calls: another member may lead them already.
+/// for their turn refuse their calls, and end the streams of their clients: another member may lead
+/// them already.
 #[test]
 fn test_shard_director_close_ends_the_calls_of_every_shard_at_once() {
     simulate(async |env| {
         let first = lead(&env, 1, 1, None).await;
         let second = lead(&env, 2, 1, None).await;
         let reading = first.reader().await.unwrap();
+        let streaming = second.reader().await.unwrap();
         let mut closing = pin!(env.director.close());
         assert!(poll_now(closing.as_mut()).is_pending());
         for err in [
+            streaming.until_ended(pending::<()>()).await.unwrap_err(),
             second.new_term(NAMESPACE, 2, None).await.unwrap_err(),
             second.reader().await.unwrap_err(),
             second.keep_alive(0).await.unwrap_err(),
@@ -141,7 +145,7 @@ fn test_shard_director_close_ends_the_calls_of_every_shard_at_once() {
         ] {
             assert!(matches!(err, ShardError::Closed), "{err}");
         }
-        drop(reading);
+        drop((reading, streaming));
         closing.await;
     });
 }

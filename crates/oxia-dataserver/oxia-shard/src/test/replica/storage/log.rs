@@ -15,7 +15,6 @@
 //! The tests of the log of a shard, on the format of the Go WAL, and the
 //! fixtures of the logs of the other tests.
 
-use std::cell::Cell;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,12 +24,14 @@ use std::time::Duration;
 
 use buffa::Message;
 use fanwal::{Buffer, Permits};
-use oxia_db::INVALID_OFFSET;
+use oxia_db::tests::{follow, put, puts, write_entry};
+use oxia_db::{Db, Factory, FactoryConfig, INVALID_OFFSET};
 use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
 use oxia_proto::proto::__buffa::oneof::log_entry_value;
 use oxia_proto::proto::{LogEntryValue, WriteRequests};
 use oxia_proto::replication::LogEntry;
 use oxia_rt::Runtime;
+use roble::sim::SimFs;
 
 use super::*;
 
@@ -88,20 +89,28 @@ pub fn log_options_with(dir: &Path, segment_size: u64) -> LogOptions {
     }
 }
 
-/// A flush of the database that succeeds, and how many times it ran.
-pub fn count_flush() -> (FlushDatabase, Rc<Cell<u32>>) {
-    let count = Rc::new(Cell::new(0));
-    let counted = Rc::clone(&count);
-    let flush: FlushDatabase = Rc::new(move || {
-        counted.set(counted.get() + 1);
-        Box::pin(async { Ok(()) })
-    });
-    (flush, count)
+/// The databases in `data_dir` of `fs`, with a cache of their own, which is empty.
+pub fn databases<F: Fs>(fs: F, runtime: Runtime, data_dir: impl Into<PathBuf>) -> Rc<Factory<F>> {
+    let config = FactoryConfig {
+        data_dir: data_dir.into(),
+        cache_size_mb: 1,
+        ..FactoryConfig::default()
+    };
+    Rc::new(Factory::new(fs, runtime, config))
 }
 
-/// A flush of the database that fails.
-pub fn fail_flush() -> FlushDatabase {
-    Rc::new(|| Box::pin(async { Err(io::Error::other("the store failed")) }))
+/// The database of the shard 0 in `fs`, which the hooks of a log flush.
+pub async fn open_db(runtime: &Runtime, fs: &SimFs) -> Db<SimFs> {
+    let databases = databases(fs.clone(), runtime.clone(), "data");
+    databases.open(NAMESPACE, 0, None).await.unwrap()
+}
+
+/// A handle on a database that is closed: there is nothing to flush.
+async fn closed_db() -> WeakDb<SimFs> {
+    let db = open_db(&Runtime::compio(), &SimFs::new()).await;
+    let closed = db.downgrade();
+    db.close().await.unwrap();
+    closed
 }
 
 /// A cache of the entries of the logs of a test.
@@ -162,7 +171,7 @@ pub(crate) async fn open_watched(
     applied_offset: i64,
 ) -> Result<(Log, Offsets), ShardError> {
     let offsets = Offsets::at(applied_offset);
-    let hooks = ShardHooks::new(namespace, shard, count_flush().0);
+    let hooks = ShardHooks::new(namespace, shard, closed_db().await);
     let log = super::open(options, &log_buffer(), hooks, &offsets).await?;
     Ok((log, offsets))
 }
@@ -367,20 +376,27 @@ fn test_shard_log_truncate_keeps_the_committed_entries() {
 }
 
 /// The log removes the segments that the database applied, once it flushed
-/// the database, and none while the flush fails.
+/// the database, which has their entries after a crash, and none while the flush fails.
 #[test]
 fn test_shard_log_trims_the_applied_segments_after_a_flush() {
     for fails in [false, true] {
-        run("trim", async |_, dir| {
+        run("trim", async |runtime, dir| {
             let options = log_options_with(&dir, SEGMENT_SIZE);
-            let (flush, flushes) = count_flush();
-            let flush = if fails { fail_flush() } else { flush };
+            let fs = SimFs::new();
+            let db = open_db(&runtime, &fs).await;
             let (buffer, offsets) = (log_buffer(), Offsets::at(INVALID_OFFSET));
-            let hooks = ShardHooks::new(NAMESPACE, 0, flush);
+            let hooks = ShardHooks::new(NAMESPACE, 0, db.downgrade());
             let opened = super::open(&options, &buffer, hooks, &offsets);
             let wal = opened.await.unwrap();
-            append_all(&wal, (0..40).map(|o| entry(1, o, 8 * 1024))).await;
+            for offset in 0..40 {
+                let entry = write_entry(offset, puts(vec![put("k", "v".repeat(8 * 1024))]));
+                append_all(&wal, [entry.clone()]).await;
+                follow(&db, &entry).await.unwrap();
+            }
             assert_eq!(wal.first_offset(), 0);
+            if fails {
+                fs.fail_at(1);
+            }
             offsets.set_applied(39);
             for _ in 0..100 {
                 if wal.first_offset() > 0 {
@@ -392,7 +408,9 @@ fn test_shard_log_trims_the_applied_segments_after_a_flush() {
                 assert_eq!(wal.first_offset(), 0);
             } else {
                 assert!(wal.first_offset() > 0, "{wal:?}");
-                assert!(flushes.get() > 0);
+                fs.crash();
+                drop(db);
+                assert_eq!(open_db(&runtime, &fs).await.applied_offset(), 39);
             }
             wal.close().await.unwrap();
         });
@@ -483,10 +501,15 @@ fn test_shard_hooks_log_what_happens_to_the_log() {
     use fanwal::Hooks;
 
     let logs = oxia_db::tests::CapturedLogs::new(tracing::Level::INFO);
-    run("hooks", async |_, _| {
-        let hooks = ShardHooks::new(NAMESPACE, 0, fail_flush());
+    run("hooks", async |runtime, _| {
+        let fs = SimFs::new();
+        let db = open_db(&runtime, &fs).await;
+        let entry = write_entry(0, puts(vec![put("k", "v")]));
+        follow(&db, &entry).await.unwrap();
+        fs.fail_at(1);
+        let hooks = ShardHooks::new(NAMESPACE, 0, db.downgrade());
         let flushed = hooks.before_trim(0).await.unwrap_err();
-        assert_eq!(flushed.to_string(), "the store failed");
+        assert!(flushed.to_string().contains("simulated failure"));
         hooks.on_disk_full().await;
         let cause = std::sync::Arc::new(io::Error::other("the disk failed"));
         hooks.on_write_error(std::sync::Arc::clone(&cause)).await;
@@ -500,4 +523,18 @@ fn test_shard_hooks_log_what_happens_to_the_log() {
     ] {
         assert_eq!(logs.lines(expected).len(), 1, "{expected}");
     }
+}
+
+/// The hooks don't keep the database open. Once it closed, it has nothing left to flush: a trim
+/// goes on.
+#[test]
+fn test_shard_hooks_flush_nothing_once_the_database_closed() {
+    use fanwal::Hooks;
+
+    run("closed", async |runtime, _| {
+        let db = open_db(&runtime, &SimFs::new()).await;
+        let hooks = ShardHooks::new(NAMESPACE, 0, db.downgrade());
+        db.close().await.unwrap();
+        hooks.before_trim(0).await.unwrap();
+    });
 }

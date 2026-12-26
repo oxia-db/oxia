@@ -18,12 +18,12 @@ use std::rc::Rc;
 
 use buffa::EnumValue;
 use oxia_async::{Promise, Tasks};
-use oxia_db::{INVALID_TERM, feature};
+use oxia_db::{Database, INVALID_TERM, feature};
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::session_manager::Sessions;
+use super::session::Sessions;
 use crate::error::ShardError;
 use crate::fenced::{Fenced, check_new_term, fence};
 use crate::follow::Stream;
@@ -76,8 +76,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
             self.check_features(&new_follower.head.name, supported)?;
         }
         if let Some(observer) = &new_follower.observer {
-            let filter = self.storage().sm.deferred_split_filter();
-            if observer.split_hash_range.is_some() && filter.is_some() {
+            if observer.split_hash_range.is_some() && self.storage().db.is_split_pending() {
                 return Err(ShardError::SplitFilterPending);
             }
             return self.quorum.add_observer(observer, &new_follower.head).await;
@@ -97,7 +96,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
     ) -> Result<(), ShardError> {
         let storage = self.storage();
         let mut required = storage.options.features.clone();
-        let enabled = storage.sm.features();
+        let enabled = storage.db.features();
         required.extend(enabled.iter().map(EnumValue::from));
         required.sort_by_key(EnumValue::to_i32);
         required.dedup();
@@ -192,7 +191,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
             role: Role::Leader,
             head_offset: self.quorum.head_offset(),
             commit_offset: storage.offsets.commit_offset(),
-            stats: Some(storage.sm.stats().await),
+            stats: Some(storage.db.stats().await),
             term_features: Some(storage.options.features.clone()),
         }
     }

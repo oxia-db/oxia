@@ -21,13 +21,12 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use std::time::Duration;
 
-use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use oxia_db::tests::{put, puts};
 
 use super::fixtures::{Env, NAMESPACE, SHARD, simulate};
 use super::requests::{become_leader, new_term, read_all, write};
 use crate::error::ShardError;
-use oxia_db::{DbError, INVALID_OFFSET};
+use oxia_db::{Database, DbError, Factory, FactoryConfig, INVALID_OFFSET};
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::NotificationsRequestView;
@@ -174,18 +173,14 @@ fn test_leader_controller_notifications_after_the_last_offset_wrap() {
 #[test]
 fn test_leader_controller_notifications_resume_after_trimmed() {
     simulate(async |env| {
-        let kv = Factory::new(
-            StoreEnv::new(env.fs.clone(), env.runtime.clone()),
-            FactoryOptions {
-                data_dir: "data".into(),
-                cache_size_mb: 1,
-                use_wal: false,
-                sync_data: false,
-            },
-        )
-        .notifications_retention(Duration::from_millis(300));
+        let config = FactoryConfig {
+            cache_size_mb: 1,
+            notifications_retention: Duration::from_millis(300),
+            ..FactoryConfig::default()
+        };
+        let databases = Factory::new(env.fs.clone(), env.runtime.clone(), config);
         let env = Env {
-            kv: Rc::new(kv),
+            databases: Rc::new(databases),
             ..env
         };
         let lc = env.leader(1).await;

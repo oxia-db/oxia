@@ -24,7 +24,7 @@ use super::fixtures::*;
 use crate::error::ShardError;
 use crate::lead::tests::become_leader;
 use oxia_db::kvstore::tests::Op;
-use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
 use roble::Fs;
 
 #[test]
@@ -176,11 +176,11 @@ fn test_follower_controller_new_term_converts_database_to_term_key_sorting() {
     on_disk("follower-converts", async |env| {
         let fc = env.open().await;
         assert_eq!(fc.role(), Role::NotMember);
-        assert_eq!(fc.db().unwrap().encoder(), Encoder::Hierarchical);
+        assert_eq!(fc.db().unwrap().key_sorting(), Encoder::Hierarchical);
 
         new_term_with(&fc, 1, &natural()).await.unwrap();
         assert_eq!(fc.role(), Role::Fenced);
-        assert_eq!(fc.db().unwrap().encoder(), Encoder::Natural);
+        assert_eq!(fc.db().unwrap().key_sorting(), Encoder::Natural);
 
         env.fs.fail_when(|op, _| op == Op::Lock);
         new_term(&fc, 2).await.unwrap();
@@ -190,7 +190,7 @@ fn test_follower_controller_new_term_converts_database_to_term_key_sorting() {
 
         let fc = env.open().await;
         assert_eq!(fc.term(), 3);
-        assert_eq!(fc.db().unwrap().encoder(), Encoder::Natural);
+        assert_eq!(fc.db().unwrap().key_sorting(), Encoder::Natural);
         fc.close().await.unwrap();
     });
 }
@@ -201,7 +201,7 @@ fn test_follower_controller_new_term_converts_database_with_records() {
         let fc = env.follower_with_records().await;
 
         new_term_with(&fc, 2, &natural()).await.unwrap();
-        assert_eq!(fc.db().unwrap().encoder(), Encoder::Natural);
+        assert_eq!(fc.db().unwrap().key_sorting(), Encoder::Natural);
         assert_eq!(fc.applied_offset(), 1);
         assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
 
@@ -215,7 +215,7 @@ fn test_follower_controller_new_term_converts_database_with_records() {
 fn test_follower_controller_new_term_recovers_from_failed_conversion() {
     for case in ["flush", "open"] {
         on_disk("follower-failed-conversion", async |env| {
-            let dir = env.kv.database_dir(NAMESPACE, SHARD);
+            let dir = env.databases.dir(NAMESPACE, SHARD);
             let fc = env.open().await;
             if case == "flush" {
                 apply(&fc.db().unwrap(), &entry(1, 0)).await;
@@ -237,11 +237,11 @@ fn test_follower_controller_new_term_recovers_from_failed_conversion() {
                 "{case}: {err}"
             );
             assert_eq!(fc.role(), Role::NotMember, "{case}");
-            assert_eq!(fc.db().unwrap().encoder(), Encoder::Hierarchical);
+            assert_eq!(fc.db().unwrap().key_sorting(), Encoder::Hierarchical);
 
             env.fs.heal();
             new_term_with(&fc, 2, &natural()).await.unwrap();
-            assert_eq!(fc.db().unwrap().encoder(), Encoder::Natural);
+            assert_eq!(fc.db().unwrap().key_sorting(), Encoder::Natural);
             fc.close().await.unwrap();
         });
     }
@@ -273,20 +273,20 @@ fn test_follower_controller_new_term_fails_to_recover_database() {
 fn test_follower_controller_new_term_converts_after_interrupted_conversion() {
     on_disk("follower-interrupted-conversion", async |env| {
         let fc = env.follower_with_records().await;
-        let mut tmp = env.kv.database_dir(NAMESPACE, SHARD).into_os_string();
+        let mut tmp = env.databases.dir(NAMESPACE, SHARD).into_os_string();
         tmp.push("-tmp-natural");
         env.fs
             .fail_when(move |op, path| op == Op::Rename && path == tmp);
 
         new_term_with(&fc, 2, &natural()).await.unwrap_err();
         env.fs.heal();
-        assert_eq!(fc.db().unwrap().encoder(), Encoder::Hierarchical);
+        assert_eq!(fc.db().unwrap().key_sorting(), Encoder::Hierarchical);
         assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
         fc.close().await.unwrap();
 
         let fc = env.open().await;
         new_term_with(&fc, 2, &natural()).await.unwrap();
-        assert_eq!(fc.db().unwrap().encoder(), Encoder::Natural);
+        assert_eq!(fc.db().unwrap().key_sorting(), Encoder::Natural);
         assert_eq!(fc.applied_offset(), 1);
         assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
         fc.close().await.unwrap();
@@ -448,7 +448,7 @@ fn test_follower_knows_the_commit_offset_that_its_leader_told_it() {
             assert_eq!((head(&res), res.commit_offset), ((1, 0), 5));
         }
 
-        let dir = env.kv.database_dir(NAMESPACE, SHARD);
+        let dir = env.databases.dir(NAMESPACE, SHARD);
         env.fs
             .fail_when(move |op, path| op == Op::Lock && path.parent() != Some(&dir));
         let err = new_term_with(&fc, 4, &natural()).await.unwrap_err();

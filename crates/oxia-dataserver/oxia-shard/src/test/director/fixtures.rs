@@ -12,25 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The director of a core that the tests run on, and what fills its shards.
+//! The director of a slot that the tests run on, and what fills its shards.
 
-use oxia_db::INVALID_OFFSET;
 use std::future::pending;
 use std::path::Path;
 use std::rc::Rc;
 
 use buffa::Message;
-use oxia_db::kvstore;
-use oxia_db::kvstore::{FactoryOptions, StoreEnv};
-use oxia_db::tests::{put, puts};
+use oxia_db::INVALID_OFFSET;
+use oxia_db::tests::{put, puts, write_entry};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Append;
 use oxia_rt::Runtime;
 use roble::Fs;
 use roble::sim::SimFs;
 
+use crate::replica::storage::tests::{TempDir, databases, log_buffer, log_options};
 use crate::rpc::{LocalClient, ReplicationRpc, ReplicationRpcProvider};
-use crate::sm::tests::write_entry;
 use crate::{Director, DirectorConfig, Leadership, Shard, ShardDirector, TermConfig};
 
 pub const NAMESPACE: &str = "default";
@@ -89,27 +87,25 @@ pub type Sd = Shard<SimFs, ReplicationRpcProvider>;
 pub struct Env {
     pub fs: SimFs,
     /// The directory of the logs, on the disk.
-    pub wal_dir: crate::replica::storage::tests::TempDir,
+    pub wal_dir: TempDir,
     pub director: Rc<Director<SimFs, ReplicationRpcProvider>>,
 }
 
 impl Env {
-    /// The shard `id` of the core: a new one each time, as after the last one was deleted.
+    /// The shard `id` of the slot: a new one each time, as after the last one was deleted.
     pub fn shard(&self, id: i64) -> Rc<Sd> {
         self.director.remove(id);
         self.director.create(id).unwrap()
     }
 }
 
-/// Runs `test` on compio, on the director
-/// of a core.
+/// Runs `test` on compio, on the director of a slot.
 pub fn simulate(test: impl AsyncFn(Env) + Sync) {
     let test = &test;
     oxia_db::tests::logged_test(|runtime| async move { test(Env::new(runtime)).await });
 }
 
-/// Runs `test` once on compio, for a test
-/// that keeps what it finds across runs.
+/// Runs `test` once on compio, for a test that keeps what it finds across runs.
 pub fn simulate_once(test: impl AsyncFnOnce(Env)) {
     oxia_db::tests::logged(|| {
         oxia_rt::Runtime::block_on_compio(async move |runtime| test(Env::new(runtime)).await)
@@ -118,10 +114,10 @@ pub fn simulate_once(test: impl AsyncFnOnce(Env)) {
 }
 
 impl Env {
-    /// The director of a core, on a new simulated filesystem.
+    /// The director of a slot, on a new simulated filesystem.
     pub fn new(runtime: Runtime) -> Self {
         let fs = SimFs::new();
-        let wal_dir = crate::replica::storage::tests::TempDir::new("director");
+        let wal_dir = TempDir::new("director");
         let director = new_director(fs.clone(), runtime, Path::new(""), &wal_dir.0);
         Env {
             fs,
@@ -131,31 +127,20 @@ impl Env {
     }
 }
 
-/// The director of a core, whose stores are in `dir` of `fs`, and logs in
+/// The director of a slot, whose databases are in `dir` of `fs`, and logs in
 /// `wal_dir` on the disk.
-pub fn new_director<F: Fs + Clone + 'static>(
+pub fn new_director<F: Fs>(
     fs: F,
     runtime: Runtime,
     dir: &Path,
     wal_dir: &Path,
 ) -> Rc<Director<F, ReplicationRpcProvider>> {
-    let kv = Rc::new(kvstore::Factory::new(
-        StoreEnv::new(fs.clone(), runtime.clone()),
-        FactoryOptions {
-            data_dir: dir.join("data"),
-            cache_size_mb: 1,
-            use_wal: false,
-            sync_data: false,
-        },
-    ));
-    let wal = crate::replica::storage::tests::log_options(wal_dir);
-    let rpc = ReplicationRpcProvider::new(None, String::new);
     Rc::new(Director::new(DirectorConfig {
+        databases: databases(fs, runtime.clone(), dir.join("data")),
         runtime,
-        kv_factory: kv,
-        log_options: wal,
-        log_buffer: crate::replica::storage::tests::log_buffer(),
-        rpc,
+        log_options: log_options(wal_dir),
+        log_buffer: log_buffer(),
+        rpc: ReplicationRpcProvider::new(None, String::new),
         checksum_interval: None,
     }))
 }

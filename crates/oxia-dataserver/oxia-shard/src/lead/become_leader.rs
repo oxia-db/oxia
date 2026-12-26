@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use buffa::EnumValue;
 use oxia_async::Tasks;
-use oxia_db::feature;
+use oxia_db::{Database, StoredSessions, feature};
 use oxia_metrics::labels_for_shard;
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, WriteRequest};
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
@@ -26,7 +26,7 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::leader::Leader;
-use super::session_manager::{Sessions, StoredSessions, read_sessions};
+use super::session::Sessions;
 use super::{checksums, split_filter};
 use crate::error::ShardError;
 use crate::lead::quorum::{FollowerHead, Proposal, Quorum};
@@ -124,7 +124,7 @@ async fn catch_up<F: Fs + 'static, R: ReplicationRpc + 'static>(
     applying
         .apply_up_to(storage.offsets.commit_offset())
         .await?;
-    let sessions = read_sessions(&storage.sm).await;
+    let sessions = storage.db.sessions().await;
     let sessions = sessions.inspect_err(|error| {
         tracing::error!(
             namespace = storage.env.namespace,
@@ -168,7 +168,7 @@ fn check_features<F: Fs + 'static, R>(
     storage: &Storage<F, R>,
     supported: &[EnumValue<Feature>],
 ) -> Result<(), ShardError> {
-    let enabled = storage.sm.features();
+    let enabled = storage.db.features();
     let features = feature::missing(enabled.iter().map(EnumValue::from), supported);
     if features.is_empty() {
         return Ok(());
@@ -209,7 +209,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
     /// Enables the features that the ensemble supports, ahead of every write of the term:
     /// its entries are applied with the same ones throughout.
     async fn enable_features(&self, supported: &[EnumValue<Feature>]) -> Result<(), ShardError> {
-        let enabled = self.replica.storage().sm.features();
+        let enabled = self.replica.storage().db.features();
         let disabled =
             |f: &EnumValue<_>| feature::supported(*f).is_some_and(|f| !enabled.contains(f));
         let features: Vec<_> = supported.iter().copied().filter(disabled).collect();

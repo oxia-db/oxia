@@ -16,8 +16,8 @@
 
 use oxia_proto::io::oxia::proto::v1::{GetRequest, GetResponse, KeyComparisonType, PutRequest};
 
-use crate::lead::secondary_indexes::tests::{found, get_request, got};
-use crate::lead::session_manager::tests::create_session;
+use crate::lead::session::tests::create_session;
+use oxia_db::tests::sec_indexes::{found, get_request, got};
 use oxia_db::tests::{index, put, puts};
 
 use super::fixtures::simulate;

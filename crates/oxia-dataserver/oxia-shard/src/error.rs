@@ -16,7 +16,7 @@
 
 use buffa::{DecodeError, EnumValue};
 use bytes::Bytes;
-use oxia_db::DbError;
+use oxia_db::{DbError, Rejection};
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_key::error::KeyError;
 use oxia_proto::replication::Feature;
@@ -240,7 +240,7 @@ pub enum ShardError {
     },
     /// The snapshots that a previous run left of the shard couldn't be removed.
     #[error("failed to delete the database snapshots: {0}")]
-    Snapshots(roble::Error),
+    Snapshots(#[source] DbError),
     /// The log failed: [`fanwal::Error::WriteFailed`] and [`fanwal::Error::DiskFull`] fail
     /// the appends until the disk recovers, and [`fanwal::Error::Failed`] every call, until
     /// the server restarts.
@@ -249,7 +249,7 @@ pub enum ShardError {
     /// The namespace can't name the directory of a log.
     #[error("{0}")]
     InvalidNamespace(#[from] KeyError),
-    /// An entry of the log, or its value, doesn't decode.
+    /// An entry of the log doesn't decode.
     #[error("the entry at offset {offset} of the log doesn't decode: {source}")]
     InvalidEntry {
         /// The offset of the entry.
@@ -258,24 +258,9 @@ pub enum ShardError {
         #[source]
         source: DecodeError,
     },
-    /// The log holds an entry at another offset than the entry's own. An append checks it,
-    /// so only a version of the server that didn't can have written it.
-    #[error("the entry of offset {expected} was appended at offset {actual}")]
-    MisplacedEntry {
-        /// The offset that the entry holds.
-        expected: i64,
-        /// The offset that the log has it at.
-        actual: i64,
-    },
-    /// The value of an entry holds no request that this version knows.
-    // Go's message
-    #[error("unknown proposal type")]
-    UnknownEntryType,
-    /// The entry of a leader holds other than one write request, as a leader appends one
-    /// per entry.
-    // Go's message
-    #[error("expected a single write request in the log entry, found {0}")]
-    WriteRequestCount(usize),
+    /// Every member rejects the write alike: its entry is applied, with no effect.
+    #[error("{0}")]
+    WriteRejected(Rejection),
     /// The database failed.
     #[error("{0}")]
     Db(#[from] DbError),
@@ -341,9 +326,7 @@ impl ShardError {
             | ShardError::Log(_)
             | ShardError::InvalidNamespace(_)
             | ShardError::InvalidEntry { .. }
-            | ShardError::MisplacedEntry { .. }
-            | ShardError::UnknownEntryType
-            | ShardError::WriteRequestCount(_)
+            | ShardError::WriteRejected(_)
             | ShardError::Db(_) => return Status::new(Code::Unknown, self.to_string()),
         };
         protocol.status(self.to_string(), None)

@@ -886,39 +886,39 @@ TestSessionUpdateOperationCallbackOnPutFailsWhenBatchFails = { not_applicable = 
 TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsWhenBatchFails = { ported = "oxia_db::session::write::tests::test_session_update_operation_callback_on_delete_with_entry_fails_when_batch_fails" }
 TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsOnMalformedShadowKey = { ported = "oxia_db::session::write::tests::test_session_update_operation_callback_on_delete_with_entry_fails_on_malformed_shadow_key" }
 TestShadowKeysRange = { ported = "oxia_db::session::keys::tests::test_shadow_keys_range" }
-TestSessionManager = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_through_the_leader" }
+TestSessionManager = { ported = "oxia_shard::lead::session::sessions::tests::test_session_manager_through_the_leader" }
 TestSessionManagerCreateSessionFailsWhenRegistrationIsRejected = { not_applicable = "Go replaces the callback of the writes to reject the put of the key of the session. The Rust callback can't be replaced, and rejects no put without a session: the check of the status is kept, as Go's." }
 TestSessionManagerCreateSessionFailsWhenMetadataFailsToMarshal = { not_applicable = "Go fails the encoding of the metadata through a hook of the manager. Encoding a message can't fail in Rust." }
-TestMultipleSessionsExpiry = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_multiple_sessions_expiry" }
-TestSessionManager_MassExpiry = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_mass_expiry" }
-TestSessionManager_CloseDuringExpiry = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_close_during_expiry" }
-TestSessionManager_StopDuringExpiryProposal = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_stop_during_expiry_proposal" }
-TestSessionManager_StoppedManagerDoesNotWrite = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_stopped_manager_does_not_write" }
-TestSessionManager_SessionCallsDuringNewTerms = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_session_calls_during_new_terms" }
-TestSessionManagerReopening = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_reopening" }
-TestSessionManager_CloseDeletesEphemeralRecords = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_close_deletes_ephemeral_records" }
-TestSessionManager_DeleteEphemeralRecord = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_delete_ephemeral_record" }
+TestMultipleSessionsExpiry = { ported = "oxia_shard::lead::session::sessions::tests::test_multiple_sessions_expiry" }
+TestSessionManager_MassExpiry = { ported = "oxia_shard::lead::session::sessions::tests::test_session_manager_mass_expiry" }
+TestSessionManager_CloseDuringExpiry = { ported = "oxia_shard::lead::session::sessions::tests::test_session_manager_close_during_expiry" }
+TestSessionManager_StopDuringExpiryProposal = { ported = "oxia_shard::lead::session::sessions::tests::test_session_manager_stop_during_expiry_proposal" }
+TestSessionManager_StoppedManagerDoesNotWrite = { ported = "oxia_shard::lead::session::sessions::tests::test_session_manager_stopped_manager_does_not_write" }
+TestSessionManager_SessionCallsDuringNewTerms = { ported = "oxia_shard::lead::session::sessions::tests::test_session_manager_session_calls_during_new_terms" }
+TestSessionManagerReopening = { ported = "oxia_shard::lead::session::sessions::tests::test_session_manager_reopening" }
+TestSessionManager_CloseDeletesEphemeralRecords = { ported = "oxia_shard::lead::session::sessions::tests::test_session_manager_close_deletes_ephemeral_records" }
+TestSessionManager_DeleteEphemeralRecord = { ported = "oxia_shard::lead::session::sessions::tests::test_session_manager_delete_ephemeral_record" }
 TestSession_PutWithExpiredSession = { ported = "oxia_db::session::write::tests::test_session_update_operation_callback_on_put" }
 TestSplitChild_SessionCreatedDuringCatchUp = { ported = "oxia_db::session::write::tests::test_split_child_session_created_during_catch_up" }
 TestSplitChild_RecordInternalKeysFollowPartitionKey = { ported = "oxia_db::session::write::tests::test_split_child_record_internal_keys_follow_partition_key" }
 TestSessionManager_CloseWithInFlightExpiry = { not_applicable = "Go's Close waits for the expiry scheduler, which takes the lock of the manager to end. The Rust manager has no lock, and the leader doesn't wait for the expiry task: the task ends on its own once it sees the manager stopped, as test_session_manager_stop_during_expiry_proposal checks." }
-TestSessionManager_SessionCallsOnNodeNotLeading = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_session_calls_on_node_not_leading" }
-TestSessionManagerReopening_KeySorting = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_reopening_key_sorting" }
-TestSessionManagerInitializeSkipsMalformedSessions = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_initialize_skips_malformed_sessions" }
-TestSessionManagerInitializeFailsWhenReadsFail = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_initialize_fails_when_reads_fail" }
-TestSessionManager_DeleteOrphanedEphemeralRecords = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_delete_orphaned_ephemeral_records" }
+TestSessionManager_SessionCallsOnNodeNotLeading = { ported = "oxia_shard::lead::session::sessions::tests::test_session_manager_session_calls_on_node_not_leading" }
+TestSessionManagerReopening_KeySorting = { ported = "oxia_shard::lead::session::sessions::tests::test_session_manager_reopening_key_sorting" }
+TestSessionManagerInitializeSkipsMalformedSessions = { ported = "oxia_shard::lead::session::sessions::tests::test_session_manager_initialize_skips_malformed_sessions" }
+TestSessionManagerInitializeFailsWhenReadsFail = { ported = "oxia_shard::lead::session::sessions::tests::test_session_manager_initialize_fails_when_reads_fail" }
+TestSessionManager_DeleteOrphanedEphemeralRecords = { ported = "oxia_shard::lead::session::sessions::tests::test_session_manager_delete_orphaned_ephemeral_records" }
 TestIsSessionKey = { ported = "oxia_db::session::keys::tests::test_is_session_key" }
-TestSessionManager_ActiveSessionsMetric = { ported = "oxia_shard::lead::session_manager::manager::tests::test_session_manager_active_sessions_metric" }
+TestSessionManager_ActiveSessionsMetric = { ported = "oxia_shard::lead::session::live::tests::test_session_manager_active_sessions_metric" }
 TestSessionShadowSkipSameSessionChecksum = { ported = "oxia_db::session::write::tests::test_session_shadow_skip_same_session_checksum" }
-TestSession_HeartbeatExtendsDeadline = { ported = "oxia_shard::lead::session::tests::test_session_heartbeat_extends_deadline" }
-TestSession_KeepAliveAfterRemove = { ported = "oxia_shard::lead::session::tests::test_session_keep_alive_after_remove" }
-TestSession_StartNudgesSchedulerOnEarlierDeadline = { ported = "oxia_shard::lead::session::tests::test_session_start_nudges_scheduler_on_earlier_deadline" }
-TestSessionManager_CollectDueSessions = { ported = "oxia_shard::lead::session::tests::test_session_manager_collect_due_sessions" }
-TestSessionManager_RequeueRefreshed = { ported = "oxia_shard::lead::session::tests::test_session_manager_requeue_refreshed" }
-TestSessionManagerExpireSessionsSkipsRefreshedBatch = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_session_manager_expire_sessions_skips_refreshed_batch" }
-TestSessionHeap_Ordering = { ported = "oxia_shard::lead::session::tests::test_session_queue_ordering" }
+TestSession_HeartbeatExtendsDeadline = { ported = "oxia_shard::lead::session::live::tests::test_session_heartbeat_extends_deadline" }
+TestSession_KeepAliveAfterRemove = { ported = "oxia_shard::lead::session::live::tests::test_session_keep_alive_after_remove" }
+TestSession_StartNudgesSchedulerOnEarlierDeadline = { ported = "oxia_shard::lead::session::live::tests::test_session_start_nudges_scheduler_on_earlier_deadline" }
+TestSessionManager_CollectDueSessions = { ported = "oxia_shard::lead::session::live::tests::test_session_manager_collect_due_sessions" }
+TestSessionManager_RequeueRefreshed = { ported = "oxia_shard::lead::session::live::tests::test_session_manager_requeue_refreshed" }
+TestSessionManagerExpireSessionsSkipsRefreshedBatch = { ported = "oxia_shard::lead::session::sessions::tests::test_session_manager_expire_sessions_skips_refreshed_batch" }
+TestSessionHeap_Ordering = { ported = "oxia_shard::lead::session::live::tests::test_session_queue_ordering" }
 TestSession_ConcurrentKeepAliveAndRemove = { not_applicable = "Go's keep-alives, removals and passes of the expiry race on the lock of the manager, for the race detector. The Rust manager is owned by the leader, on the core of the shard, whose tasks run one at a time: its calls can't race." }
-TestLeaderController_DuplicateNewTerm_WithSession = { ported = "oxia_shard::lead::session_manager::sessions::tests::test_leader_controller_duplicate_new_term_with_session" }
+TestLeaderController_DuplicateNewTerm_WithSession = { ported = "oxia_shard::lead::session::sessions::tests::test_leader_controller_duplicate_new_term_with_session" }
 TestLeaderControllerBecomeLeaderKeepsTheOrphanedEphemeralsWhenTheirDeleteFails = { not_applicable = "It injects faults into the files of the log, which the old oxia-wal kept on the simulated filesystem of the unit tests. The log is fanwal on the disk: the scenarios of oxia-integration reach its faults on the disk of compio-sim, and fanwal's own tests the faults of the log." }
 TestLeaderController_NotInitialized = { ported = "oxia_shard::lead::tests::term::test_leader_controller_not_initialized" }
 TestLeaderController_BecomeLeader_NoFencing = { ported = "oxia_shard::lead::tests::term::test_leader_controller_become_leader_no_fencing" }
@@ -958,8 +958,8 @@ TestLeaderController_RetriesFailedApplyFromWal = { ported = "oxia_shard::lead::t
 TestLeaderController_RetriesFailedApplyPastWalRetention = { ported = "oxia-test/oxia-integration tests/fault_wal_io.rs::test_leader_retries_the_apply_whose_wal_read_fails_past_retention" }
 TestLeaderControllerRetriesFailedApplyWhenTheWalCantBeRead = { ported = "oxia-test/oxia-integration tests/fault_wal_io.rs::test_leader_retries_the_apply_whose_wal_read_fails_past_retention" }
 # TestLeaderControllerRetriesFailedApplyWhenTheWalCantBeRead: its "read" case fails the read at reader.readNext. Its "open" case doesn't apply: opening a Rust reader does no I/O, and fails only past the trimming, which keeps the entries not applied. Its "missing" and "invalid" cases end in an error of the same read, or of decoding its entry, which the retry handles as it does the failed read.
-TestLeaderController_DeferredSplitFilter = { ported = "oxia_shard::lead::split_filter::tests::leader::test_leader_controller_deferred_split_filter" }
-TestLeaderController_DeferredSplitFilterWaitsForQuorum = { ported = "oxia_shard::lead::split_filter::tests::leader::test_leader_controller_deferred_split_filter_waits_for_quorum" }
+TestLeaderController_DeferredSplitFilter = { ported = "oxia_shard::lead::split_filter::tests::test_leader_controller_deferred_split_filter" }
+TestLeaderController_DeferredSplitFilterWaitsForQuorum = { ported = "oxia_shard::lead::split_filter::tests::test_leader_controller_deferred_split_filter_waits_for_quorum" }
 TestSecondaryIndexes_DeferredSplitFilter = { ported = "oxia_db::split::deferred_filter::tests::sec_indexes::test_secondary_indexes_deferred_split_filter" }
 TestSessionDelete_DeferredSplitFilterNotifications = { ported = "oxia_db::split::deferred_filter::tests::sessions::test_session_delete_deferred_split_filter_notifications" }
 TestSecondaryIndexes_DeferredSplitFilterRacingLastStep = { ported = "oxia_db::split::deferred_filter::tests::sec_indexes::test_secondary_indexes_deferred_split_filter_racing_last_step" }
@@ -968,10 +968,10 @@ TestSecondaryIndexes_DeferredSplitFilterReplacedRecord = { ported = "oxia_db::sp
 TestSecondaryIndexesDeferredSplitFilterRacingWrites = { ported = "oxia_db::split::deferred_filter::tests::sec_indexes::test_secondary_indexes_deferred_split_filter_racing_writes" }
 # TestSecondaryIndexesDeferredSplitFilterRacingWrites: its get is checked by oxia_db::split::deferred_filter::tests::sec_indexes::test_secondary_indexes_deferred_split_filter_racing_writes_get.
 TestSecondaryIndexes_DeferredSplitFilterQueryEnd = { ported = "oxia_db::split::deferred_filter::tests::sec_indexes::test_secondary_indexes_deferred_split_filter_query_end" }
-TestLeaderControllerStartDeferredSplitFilterWithoutFeature = { ported = "oxia_shard::lead::split_filter::tests::leader::test_leader_controller_start_deferred_split_filter_without_feature" }
-TestLeaderControllerStartDeferredSplitFilterStopsWhenTermChanges = { ported = "oxia_shard::lead::split_filter::tests::leader::test_leader_controller_start_deferred_split_filter_stops_when_term_changes" }
-TestLeaderControllerApplyDeferredSplitFilter = { ported = "oxia_shard::lead::split_filter::tests::leader::test_leader_controller_apply_deferred_split_filter" }
-# TestLeaderControllerApplyDeferredSplitFilter: the steps that a frozen shard rejects, retried until the term ends, are checked by oxia_shard::lead::split_filter::tests::leader::test_leader_controller_apply_deferred_split_filter_frozen.
+TestLeaderControllerStartDeferredSplitFilterWithoutFeature = { ported = "oxia_shard::lead::split_filter::tests::test_leader_controller_start_deferred_split_filter_without_feature" }
+TestLeaderControllerStartDeferredSplitFilterStopsWhenTermChanges = { ported = "oxia_shard::lead::split_filter::tests::test_leader_controller_start_deferred_split_filter_stops_when_term_changes" }
+TestLeaderControllerApplyDeferredSplitFilter = { ported = "oxia_shard::lead::split_filter::tests::test_leader_controller_apply_deferred_split_filter" }
+# TestLeaderControllerApplyDeferredSplitFilter: the steps that a frozen shard rejects, retried until the term ends, are checked by oxia_shard::lead::split_filter::tests::test_leader_controller_apply_deferred_split_filter_frozen.
 TestKeptIndexEntriesIteratorFailsWhenEntryCheckFails = { ported = "oxia_db::split::deferred_filter::tests::sec_indexes::test_kept_index_entries_iterator_fails_when_entry_check_fails" }
 TestLeaderController_BecomeLeader_RF2 = { ported = "oxia_shard::lead::tests::followers::test_leader_controller_become_leader_rf2" }
 TestLeaderController_AddFollower = { ported = "oxia_shard::lead::tests::followers::test_leader_controller_add_follower" }
@@ -1000,7 +1000,7 @@ TestLeaderController_FreezeCoversAcceptedWrites = { ported = "oxia_shard::lead::
 TestLeaderControllerFreezeFailsWhenClosed = { ported = "oxia_shard::lead::tests::status::test_leader_controller_freeze_fails_when_closed" }
 TestLeaderControllerFreezeFailsWhenTheWalSyncFails = { not_applicable = "It injects faults into the files of the log, which the old oxia-wal kept on the simulated filesystem of the unit tests. The log is fanwal on the disk: the scenarios of oxia-integration reach its faults on the disk of compio-sim, and fanwal's own tests the faults of the log." }
 TestLeaderControllerAddFollowerFailsWhenTheWalCantBeRead = { not_applicable = "It injects faults into the files of the log, which the old oxia-wal kept on the simulated filesystem of the unit tests. The log is fanwal on the disk: the scenarios of oxia-integration reach its faults on the disk of compio-sim, and fanwal's own tests the faults of the log." }
-TestLeaderController_SplitChildCopiesParent = { ported = "oxia_shard::lead::split_filter::tests::leader::test_leader_controller_split_child_copies_parent" }
+TestLeaderController_SplitChildCopiesParent = { ported = "oxia_shard::lead::split_filter::tests::test_leader_controller_split_child_copies_parent" }
 TestLeaderControllerReportsOffsetGaugesWhileLeading = { ported = "oxia_shard::lead::tests::metrics::test_leader_controller_reports_offset_gauges_while_leading" }
 TestLeaderControllerReportsTheObserverAckOffsetGauge = { ported = "oxia_shard::lead::tests::metrics::test_leader_controller_reports_the_observer_ack_offset_gauge" }
 TestLeaderController_ReadDoesNotWaitForStalledAppend = { ported = "oxia_shard::lead::tests::read::test_leader_controller_read_does_not_wait_for_stalled_append" }

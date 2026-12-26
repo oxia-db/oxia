@@ -18,6 +18,7 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use oxia_db::Database;
 use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
 use oxia_proto::replication::Feature;
 use roble::Fs;
@@ -33,7 +34,7 @@ pub(super) async fn run<F: Fs + 'static, R: 'static>(quorum: Rc<Quorum<F, R>>, i
         if quorum.ctx().run_until_cancelled(sleep).await.is_none() {
             return;
         }
-        let features = quorum.storage().sm.features();
+        let features = quorum.storage().db.features();
         if features.contains(Feature::FEATURE_DB_CHECKSUM) {
             record(&quorum).await;
         }

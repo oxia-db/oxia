@@ -15,7 +15,7 @@
 //! What a leader proposes to its quorum.
 
 use buffa::Message;
-use oxia_db::session_keys::session_key;
+use oxia_db::session_key;
 use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
 use oxia_proto::proto::{ControlRequest, LogEntryValue, SessionMetadata, WriteRequests};
 

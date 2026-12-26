@@ -12,9 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-mod fixtures;
-mod leader;
-mod secondary_indexes;
-mod sessions;
+//! The fixtures of the tests of the sessions, which the tests of the leader use as well.
 
-pub(crate) use self::fixtures::{index, index_get, new_split_child_db, split_keys_with};
+mod fixtures;
+
+pub(crate) use self::fixtures::*;

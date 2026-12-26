@@ -12,32 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A shard that leads its term, from `oxiad/dataserver/controller/lead`: how it becomes the
-//! leader, what it does with the calls of the clients and of the coordinator, and what a split
-//! child does once it leads. The [`quorum`] of the term has what a majority of its members
-//! holds.
+//! A shard that leads its term, from `oxiad/dataserver/controller/lead`: the [`Leader`], and how a
+//! fenced shard [becomes it](become_leader()).
 //!
-//! Its clients read from its database with a [`Reader`], through the secondary indexes too, and
-//! have the sessions of its term, [`session_manager::SessionManager`]. The callback of the
-//! writes, [`WrapperUpdateCallback`], keeps the shadow keys of the sessions and the entries of
-//! the indexes in step with the records. The followers apply the writes with it too.
+//! It serves the clients: it proposes their writes to the [`quorum`] of the term, which has what a
+//! majority of its members holds, keeps their sessions ([`session`]), and gives them a [`Reader`]
+//! of its database. For the coordinator, it attaches the followers and the observers, and freezes
+//! the writes. On its own, it has the members record the [checksums] of their databases, and
+//! deletes the records that a split child holds of the other one ([`split_filter`]).
 
 mod become_leader;
 mod checksums;
 mod leader;
 pub(crate) mod quorum;
 mod reader;
-mod secondary_indexes;
-mod session;
-pub(crate) mod session_manager;
+pub(crate) mod session;
 mod split_filter;
 
 pub use self::become_leader::Leadership;
 pub(crate) use self::become_leader::become_leader;
 pub(crate) use self::leader::Leader;
 pub use self::quorum::{FollowerHead, NewFollower, Observer};
-pub use self::reader::{Gets, Keys, Reader, Records, Subscription};
-pub(crate) use self::secondary_indexes::WrapperUpdateCallback;
+pub use self::reader::{Reader, Subscription};
 
 #[cfg(test)]
 #[path = "../test/lead/mod.rs"]
