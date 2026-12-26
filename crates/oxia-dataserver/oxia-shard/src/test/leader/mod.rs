@@ -26,5 +26,7 @@ mod status;
 mod term;
 mod write;
 
+pub(crate) use self::requests::{capture_logs, capture_logs_at};
+
 pub(crate) use self::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
 pub(crate) use self::requests::{become_leader, new_term, read_all, write};
