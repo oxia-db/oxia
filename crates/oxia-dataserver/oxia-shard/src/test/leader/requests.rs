@@ -229,7 +229,7 @@ pub(super) fn delete(key: &str) -> WriteRequest {
 
 pub(in crate::leader) async fn entries(lc: &Lc) -> Vec<LogEntry> {
     let mut entries = Vec::new();
-    let wal = lc.wal();
+    let wal = lc.wal().await;
     for offset in wal.first_offset()..wal.head() {
         let read = entry_at(&wal, offset as i64).await;
         entries.push(LogEntry::decode_from_slice(&read).unwrap());

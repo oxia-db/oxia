@@ -38,7 +38,7 @@ use std::time::Duration;
 fn test_leader_controller_close_waits_for_the_reads() {
     simulate(async |env| {
         let lc = env.open().await;
-        let db = lc.db().unwrap();
+        let db = lc.db().await.unwrap();
         let closed = oxia_rt::timeout(Duration::from_millis(50), lc.close());
         assert!(closed.await.is_err(), "closed under a read");
         drop(db);
@@ -67,12 +67,13 @@ fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         add_observer(&lc, 1, "observer-1", invalid, Some(7))
             .await
             .unwrap();
-        env.eventually(|| env.rpc.snapshot_sends.get() == 1).await;
+        env.eventually(async || env.rpc.snapshot_sends.get() == 1)
+            .await;
         // The replica, its apply, the records of the checksum, and the two members
-        let db = lc.peek(|state| format!("{:?}", state.replica().db()));
+        let db = lc.ask(|state| format!("{:?}", state.replica().db())).await;
         assert_eq!(db.as_deref(), Some("Db { handles: 5, .. }"));
 
-        let quorum = lc.quorum();
+        let quorum = lc.quorum().await;
         let replica = lc.stop_role().await;
         assert_eq!(format!("{:?}", replica.db()), "Db { handles: 1, .. }");
         assert_eq!(env.rpc.open.get(), 0);
@@ -90,7 +91,7 @@ fn test_leader_controller_new_term_and_become_leader_fail_when_closed() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         lc.close().await.unwrap();
-        assert_eq!(lc.role(), Role::NotMember);
+        assert_eq!(lc.role().await, Role::NotMember);
         let err = new_term(&lc, 2).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         assert_eq!(err.to_string(), "oxia: resource unavailable");
@@ -109,15 +110,15 @@ fn test_leader_controller_delete_shard() {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
         delete_shard(&lc, 1).await.unwrap();
-        assert_eq!(lc.role(), Role::NotMember);
+        assert_eq!(lc.role().await, Role::NotMember);
         let err = delete_shard(&lc, 1).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
 
         let lc = env.open().await;
-        assert_eq!(lc.term(), INVALID_TERM);
-        assert_eq!(lc.log().last_offset(), INVALID_OFFSET);
+        assert_eq!(lc.term().await, INVALID_TERM);
+        assert_eq!(lc.log().await.last_offset(), INVALID_OFFSET);
         assert_eq!(
-            get(&lc.db().unwrap(), "a").await.status,
+            get(&lc.db().await.unwrap(), "a").await.status,
             Status::KEY_NOT_FOUND
         );
         lc.close().await.unwrap();
@@ -141,9 +142,9 @@ fn test_leader_controller_delete_shard_of_an_earlier_term() {
             ),
             "{err}"
         );
-        assert_eq!(lc.role(), Role::Leader);
-        assert_eq!(lc.term(), 2);
-        assert_eq!(get(&lc.db().unwrap(), "a").await.status, Status::OK);
+        assert_eq!(lc.role().await, Role::Leader);
+        assert_eq!(lc.term().await, 2);
+        assert_eq!(get(&lc.db().await.unwrap(), "a").await.status, Status::OK);
         write(&lc, "b").await.unwrap();
         lc.close().await.unwrap();
     });
@@ -236,8 +237,8 @@ fn test_leader_controller_checkpoint_returns_snapshot_error() {
 fn test_leader_controller_closed() {
     simulate(async |env| {
         let lc = env.open().await;
-        assert_eq!(lc.term(), INVALID_TERM);
-        assert_eq!(lc.role(), Role::NotMember);
+        assert_eq!(lc.term().await, INVALID_TERM);
+        assert_eq!(lc.role().await, Role::NotMember);
         lc.close().await.unwrap();
 
         let err = new_term(&lc, 2).await.unwrap_err();
@@ -269,7 +270,7 @@ fn test_new_leader_controller_fails_when_the_database_or_the_log_fail() {
             }
             // As after a restart: a store whose MANIFEST failed records no more
             let lc = env.cold().open().await;
-            assert_eq!(lc.term(), 1);
+            assert_eq!(lc.term().await, 1);
             lc.close().await.unwrap();
             failed
         })
@@ -283,9 +284,9 @@ fn test_leader_controller_is_feature_enabled_after_close() {
         let lc = env
             .leader_with(Encoder::Hierarchical, &[Feature::FEATURE_DB_CHECKSUM])
             .await;
-        env.eventually(|| lc.has_feature(Feature::FEATURE_DB_CHECKSUM))
+        env.eventually(async || lc.has_feature(Feature::FEATURE_DB_CHECKSUM).await)
             .await;
         lc.close().await.unwrap();
-        assert!(!lc.has_feature(Feature::FEATURE_DB_CHECKSUM));
+        assert!(!lc.has_feature(Feature::FEATURE_DB_CHECKSUM).await);
     });
 }

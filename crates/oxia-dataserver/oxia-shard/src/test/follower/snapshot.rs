@@ -41,13 +41,13 @@ fn test_follower_handle_snapshot() {
             .add_request(add_request(1, 0, &[("a", "0"), ("b", "1")], 0))
             .await;
         assert_eq!(stream.get_response().await, 0);
-        assert_eq!(fc.role(), Role::Follower);
+        assert_eq!(fc.role().await, Role::Follower);
         stream.end().await.unwrap();
 
         let chunks = env.snapshot_chunks(1).await;
         env.install_snapshot(&fc, &chunks).await.unwrap();
 
-        let status = get_status(&fc).unwrap();
+        let status = get_status(&fc).await.unwrap();
         assert_eq!(status.role, Role::Follower);
         assert_eq!(status.term, 1);
         assert_eq!(status.head_offset, 99);
@@ -59,11 +59,11 @@ fn test_follower_handle_snapshot() {
             let value = read_value(&fc, &format!("key-{i}")).await;
             assert_eq!(value, Some(format!("value-{i}")));
         }
-        assert_eq!(fc.log().last_offset(), INVALID_OFFSET);
+        assert_eq!(fc.log().await.last_offset(), INVALID_OFFSET);
         fc.close().await.unwrap();
 
         let fc = env.open().await;
-        let status = get_status(&fc).unwrap();
+        let status = get_status(&fc).await.unwrap();
         assert_eq!(status.role, Role::Fenced);
         assert_eq!(status.term, 1);
         assert_eq!(status.head_offset, 99);
@@ -81,13 +81,13 @@ fn test_follower_recreates_its_log_in_the_go_format_after_a_snapshot() {
         let dir = shard_dir(&env.wal_dir.0, SHARD);
         copy_go_wal(SHARD, &dir);
         let fc = env.open().await;
-        assert_eq!(fc.log().last_offset(), 19);
+        assert_eq!(fc.log().await.last_offset(), 19);
         new_term(&fc, 1).await.unwrap();
         let chunks = env.snapshot_chunks(1).await;
         env.install_snapshot(&fc, &chunks).await.unwrap();
         // Empty, at the entry after the snapshot
-        assert_eq!(fc.log().next_offset(), 100);
-        assert_eq!(fc.log().last_offset(), INVALID_OFFSET);
+        assert_eq!(fc.log().await.next_offset(), 100);
+        assert_eq!(fc.log().await.last_offset(), INVALID_OFFSET);
 
         let stream = env.append_entries(&fc, 1);
         stream
@@ -106,14 +106,14 @@ fn test_follower_recreates_its_log_in_the_go_format_after_a_snapshot() {
 fn test_follower_snapshot_recovery_from_not_member() {
     simulate(async |env| {
         let fc = env.open().await;
-        assert_eq!(fc.role(), Role::NotMember);
-        assert_eq!(fc.term(), INVALID_TERM);
+        assert_eq!(fc.role().await, Role::NotMember);
+        assert_eq!(fc.term().await, INVALID_TERM);
 
         let chunks = env.snapshot_chunks(5).await;
         env.install_snapshot(&fc, &chunks).await.unwrap();
-        assert_eq!(fc.role(), Role::Follower);
-        assert_eq!(fc.term(), 5);
-        assert_eq!(fc.applied_offset(), 99);
+        assert_eq!(fc.role().await, Role::Follower);
+        assert_eq!(fc.term().await, 5);
+        assert_eq!(fc.applied_offset().await, 99);
         for i in 0..100 {
             assert!(read_value(&fc, &format!("key-{i}")).await.is_some());
         }
@@ -144,7 +144,7 @@ fn test_follower_failed_snapshot_install() {
         new_term(&fc, 1).await.unwrap();
         let chunks = env.snapshot_chunks(1).await;
         env.install_snapshot(&fc, &chunks).await.unwrap();
-        let status = get_status(&fc).unwrap();
+        let status = get_status(&fc).await.unwrap();
         assert_eq!((status.head_offset, status.commit_offset), (99, 99));
 
         let (caller, requests, replies) = LocalClient::open(AHEAD);
@@ -154,13 +154,13 @@ fn test_follower_failed_snapshot_install() {
                 .spawn(async move { install(&fc, None, requests, replies).await })
         };
         caller.send(chunks[0].encode_to_vec()).await;
-        env.eventually(|| !fc.is_open()).await;
+        env.eventually(async || !fc.is_open()).await;
         oxia_rt::sleep(Duration::from_millis(50)).await;
         drop(caller);
         let err = install.await.unwrap_err();
         assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
 
-        let status = get_status(&fc).unwrap();
+        let status = get_status(&fc).await.unwrap();
         assert_eq!((status.head_offset, status.commit_offset), (99, 99));
         let res = new_term(&fc, 2).await.unwrap();
         assert_eq!(head(&res), (INVALID_TERM, 99));
@@ -171,7 +171,8 @@ fn test_follower_failed_snapshot_install() {
         append.cumulative_acks_supported = true;
         stream.add_request(append).await;
         assert_eq!(stream.get_response().await, 100);
-        env.eventually(|| fc.applied_offset() == 100).await;
+        env.eventually(async || fc.applied_offset().await == 100)
+            .await;
         assert_eq!(read_value(&fc, "a").await.as_deref(), Some("100"));
         stream.end().await.unwrap();
         fc.close().await.unwrap();
@@ -188,7 +189,7 @@ fn test_follower_handle_snapshot_with_wrong_term() {
             .add_request(add_request(1, 0, &[("a", "0"), ("b", "1")], 0))
             .await;
         assert_eq!(stream.get_response().await, 0);
-        assert_eq!(fc.role(), Role::Follower);
+        assert_eq!(fc.role().await, Role::Follower);
         stream.end().await.unwrap();
 
         let chunks = env.snapshot_chunks(2).await;
@@ -212,8 +213,8 @@ fn test_follower_handle_snapshot_with_wrong_term() {
             ..NewTermConfig::default()
         };
         new_term_with(&fc, 5, &config).await.unwrap();
-        assert_eq!(fc.role(), Role::Fenced);
-        assert_eq!(fc.term(), 5);
+        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.term().await, 5);
         fc.close().await.unwrap();
     });
 }
@@ -225,8 +226,8 @@ fn test_follower_controller_install_snapshot_ends_on_empty_stream() {
         new_term(&fc, 1).await.unwrap();
         let result = env.install_snapshot(&fc, &[]).await;
         result.unwrap();
-        assert_eq!(fc.role(), Role::Fenced);
-        assert_eq!(fc.term(), 1);
+        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.term().await, 1);
         fc.close().await.unwrap();
     });
 }
@@ -247,7 +248,7 @@ fn test_follower_controller_install_snapshot_rejects_an_invalid_chunk() {
         assert!(matches!(err, ShardError::InvalidMessage(_)), "{err}");
         assert_eq!(err.status().code(), Code::Internal);
         assert!(caller.next().await.is_none());
-        assert_eq!(fc.role(), Role::Fenced);
+        assert_eq!(fc.role().await, Role::Fenced);
         fc.close().await.unwrap();
     });
 }
@@ -262,7 +263,7 @@ fn test_follower_controller_install_snapshot_recovers_from_failures() {
                     let env = Env::sim(runtime.clone());
                     let fc = if with_records {
                         let fc = env.follower_with_records().await;
-                        apply(&fc.db().unwrap(), &entry(1, 2)).await;
+                        apply(&fc.db().await.unwrap(), &entry(1, 2)).await;
                         fc
                     } else {
                         let fc = env.open().await;
@@ -275,7 +276,7 @@ fn test_follower_controller_install_snapshot_recovers_from_failures() {
                     env.fs.stop_failing();
                     if result.is_err() {
                         // The database that it had, or the leader's
-                        let offset = commit_offset(&fc.db().unwrap()).await;
+                        let offset = commit_offset(&fc.db().await.unwrap()).await;
                         let kept = (offset != INVALID_OFFSET).then(|| offset.to_string());
                         let (a, key) = match offset {
                             99 => (None, Some("value-7")),
@@ -286,8 +287,8 @@ fn test_follower_controller_install_snapshot_recovers_from_failures() {
                         assert!(offset >= 1 || !with_records, "{n}: {offset}");
 
                         env.install_snapshot(&fc, &chunks).await.unwrap();
-                        assert_eq!(fc.role(), Role::Follower);
-                        assert_eq!(fc.applied_offset(), 99);
+                        assert_eq!(fc.role().await, Role::Follower);
+                        assert_eq!(fc.applied_offset().await, 99);
                         assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
                         assert_eq!(read_value(&fc, "a").await, None);
                     }
@@ -330,7 +331,7 @@ fn test_follower_controller_install_snapshot_keeps_the_database_on_disk() {
             });
             env.install_snapshot(&fc, &chunks).await.unwrap_err();
             env.fs.heal();
-            assert_eq!(fc.applied_offset(), 1, "{failing:?}");
+            assert_eq!(fc.applied_offset().await, 1, "{failing:?}");
             let a = read_value(&fc, "a").await;
             assert_eq!(a.as_deref(), Some("1"), "{failing:?}");
         }
@@ -368,8 +369,8 @@ fn test_follower_controller_install_snapshot_survives_a_crash() {
 
         let new = run_on(fs, base_dir, async |env| {
             let fc = env.open().await;
-            assert_eq!((fc.role(), fc.term()), (Role::Fenced, 1), "{n}");
-            let status = get_status(&fc).unwrap();
+            assert_eq!((fc.role().await, fc.term().await), (Role::Fenced, 1), "{n}");
+            let status = get_status(&fc).await.unwrap();
             let new = status.commit_offset == 99;
             let (offset, a, key) = match new {
                 true => (99, None, Some("value-7")),
@@ -437,7 +438,7 @@ fn test_follower_controller_install_snapshot_fails_when_first_chunk_fails() {
             ),
             "{err}"
         );
-        assert_eq!(fc.role(), Role::Fenced);
+        assert_eq!(fc.role().await, Role::Fenced);
         fc.close().await.unwrap();
     });
 }

@@ -37,7 +37,8 @@ fn test_leader_controller_reports_offset_gauges_while_leading() {
                 kv_metric("oxia_server_leader_commit_offset", namespace),
             )
         };
-        let wal_last_offset = || Some(lc.log().last_offset() as f64);
+        let log = lc.log().await;
+        let wal_last_offset = || Some(log.last_offset() as f64);
 
         new_term(&lc, 1).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();
@@ -116,7 +117,7 @@ fn test_leader_controller_reports_its_checksums_and_write_latency() {
         become_leader(&lc, 1, 1, &checksum).await.unwrap();
         write(&lc, "a").await.unwrap();
 
-        let entry_crc = entry_at(&lc.wal(), 0).await.meta().checksum.unwrap();
+        let entry_crc = entry_at(&lc.wal().await, 0).await.meta().checksum.unwrap();
         assert_eq!(
             kv_metric("oxia_dataserver_wal_checksum_count", namespace),
             Some(f64::from(entry_crc))

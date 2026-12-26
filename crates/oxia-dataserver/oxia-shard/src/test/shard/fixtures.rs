@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the tests look at behind the lock of a shard, and the reads and the writes of a client.
+//! What the tests ask a shard, and the reads and the writes of a client.
 
 use std::rc::Rc;
 
@@ -24,7 +24,6 @@ use oxia_proto::io::oxia::proto::v1::{
     WriteResponse,
 };
 use oxia_proto::replication::Feature;
-use oxia_rt::Runtime;
 use roble::Fs;
 
 use crate::Role;
@@ -114,68 +113,65 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     }
 }
 
-/// What is behind the lock. None of these waits for it: a shard that changes, or that no call
-/// opened, looks like one that is no member.
+/// What the tests ask a shard, which it answers between two changes. One that no call opened, or
+/// that is closed, looks like one that is no member.
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
-    pub(crate) fn peek<T>(&self, look: impl FnOnce(&ShardState<F, R>) -> T) -> Option<T> {
-        let state = self.state.try_read().ok()?;
-        state.as_ref().map(look)
+    pub(crate) async fn ask<T>(&self, look: impl FnOnce(&ShardState<F, R>) -> T) -> Option<T> {
+        self.state.read().await.as_ref().map(look)
     }
 
-    pub fn runtime(&self) -> &Runtime {
-        &self.config.runtime
+    pub async fn role(&self) -> Role {
+        self.ask(ShardRole::role).await.unwrap_or(Role::NotMember)
     }
 
-    pub fn role(&self) -> Role {
-        self.peek(ShardRole::role).unwrap_or(Role::NotMember)
-    }
-
+    /// Whether its files are open, and no change is under way.
     pub fn is_open(&self) -> bool {
-        self.peek(|_| ()).is_some()
+        self.state.try_read().is_ok_and(|state| state.is_some())
     }
 
-    pub fn term(&self) -> i64 {
-        let term = self.peek(|state| state.replica().term().number);
-        term.unwrap_or(INVALID_TERM)
+    pub async fn term(&self) -> i64 {
+        let term = self.ask(|state| state.replica().term().number);
+        term.await.unwrap_or(INVALID_TERM)
     }
 
     /// The database, which the shard then waits for as it closes it.
-    pub(crate) fn db(&self) -> Option<Db<F>> {
-        self.peek(|state| state.replica().db().clone())
+    pub(crate) async fn db(&self) -> Option<Db<F>> {
+        self.ask(|state| state.replica().db().clone()).await
     }
 
-    pub(crate) fn log(&self) -> ShardLog {
-        let log = self.peek(|state| state.replica().log().clone());
-        log.expect("the shard is open")
+    pub(crate) async fn log(&self) -> ShardLog {
+        let log = self.ask(|state| state.replica().log().clone());
+        log.await.expect("the shard is open")
     }
 
     /// fanwal's own handle on the log.
-    pub(crate) fn wal(&self) -> Log {
-        self.log().wal().clone()
+    pub(crate) async fn wal(&self) -> Log {
+        self.log().await.wal().clone()
     }
 
     /// The offset of the last entry applied.
-    pub fn applied_offset(&self) -> i64 {
-        let applied = self.peek(|state| state.replica().log().offsets().applied_offset());
-        applied.unwrap_or(INVALID_OFFSET)
+    pub async fn applied_offset(&self) -> i64 {
+        let applied = self.ask(|state| state.replica().log().offsets().applied_offset());
+        applied.await.unwrap_or(INVALID_OFFSET)
     }
 
-    pub fn has_feature(&self, feature: Feature) -> bool {
-        self.db().is_some_and(|db| db.features().contains(feature))
+    pub async fn has_feature(&self, feature: Feature) -> bool {
+        let db = self.db().await;
+        db.is_some_and(|db| db.features().contains(feature))
     }
 
     /// The quorum of the term that the shard leads.
-    pub(crate) fn quorum(&self) -> Rc<Quorum<F, R>> {
-        let quorum = self.peek(|state| state.leader().map(|leader| Rc::clone(leader.quorum())));
-        quorum.expect("the shard is open").expect("the shard leads")
+    pub(crate) async fn quorum(&self) -> Rc<Quorum<F, R>> {
+        let quorum = self.ask(|state| state.leader().map(|leader| Rc::clone(leader.quorum())));
+        let quorum = quorum.await.expect("the shard is open");
+        quorum.expect("the shard leads")
     }
 
     /// The sessions of the term that the shard leads.
-    pub(crate) fn leading_sessions(&self) -> Rc<Sessions> {
-        let sessions = self.peek(|state| state.leader().map(|leader| Rc::clone(leader.sessions())));
-        sessions
-            .expect("the shard is open")
-            .expect("the shard leads")
+    pub(crate) async fn leading_sessions(&self) -> Rc<Sessions> {
+        let sessions = self.ask(|state| state.leader().map(|leader| Rc::clone(leader.sessions())));
+        let sessions = sessions.await.expect("the shard is open");
+        sessions.expect("the shard leads")
     }
 
     /// Ends the role of the shard, as a change of it does, and takes its replica, which is then
@@ -186,12 +182,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     }
 
     pub(crate) async fn flush_db(&self) {
-        self.db().unwrap().flush().await.unwrap();
+        self.db().await.unwrap().flush().await.unwrap();
     }
 
     /// Closes the log under the shard: its writes then fail, and its close.
     pub async fn close_log(&self) {
-        self.wal().close().await.unwrap();
+        self.wal().await.close().await.unwrap();
     }
 
     /// The value of the record at `key`, or `None` if there is none.
@@ -201,8 +197,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
             include_value: true,
             ..GetRequest::default()
         };
-        let response = oxia_db::tests::get(&self.db().unwrap(), &request).await;
-        let response = response.unwrap();
+        let db = self.db().await.unwrap();
+        let response = oxia_db::tests::get(&db, &request).await.unwrap();
         (response.status == Status::OK).then(|| response.value.unwrap_or_default())
     }
 }

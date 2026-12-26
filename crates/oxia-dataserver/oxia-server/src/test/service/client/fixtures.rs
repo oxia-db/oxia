@@ -70,7 +70,7 @@ pub(super) async fn lead_cold(env: Env) -> (Env, Rc<Sd>) {
         led.write(request).await.unwrap();
     }
     led.close().await.unwrap();
-    let (runtime, dir) = (led.runtime().clone(), Path::new(""));
+    let (runtime, dir) = (env.director.runtime().clone(), Path::new(""));
     let director = new_director(env.fs.clone(), runtime, dir, &env.wal_dir.0);
     let env = Env { director, ..env };
     let led = lead(&env, &[]).await;
@@ -291,7 +291,7 @@ impl Calls {
     ) -> (CallerEnd, oxia_rt::JoinHandle<()>) {
         let (caller, end) = self.open(led, method, request);
         let led = Rc::clone(led);
-        let runtime = led.runtime().clone();
+        let runtime = self.0.director.runtime();
         let served = runtime.spawn(async move { serve(&led, end).await });
         (caller, served)
     }

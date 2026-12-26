@@ -108,7 +108,7 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
     ) -> Changed<F, R, ()>;
 }
 
-// The tests of a shard, and what those of the other modules look at behind its lock
+// The tests of a shard, and what those of the other modules ask one
 #[cfg(any(test, feature = "test-util"))]
 #[allow(
     missing_docs,

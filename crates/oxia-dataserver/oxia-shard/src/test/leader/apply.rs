@@ -57,7 +57,7 @@ fn test_leader_controller_failed_apply_until_new_term() {
             let lc = env.open().await;
             new_term(&lc, 1).await.unwrap();
             become_leader(&lc, 1, 1, &[]).await.unwrap();
-            let quorum = lc.quorum();
+            let quorum = lc.quorum().await;
             let mut failure = append_value(&quorum, value.clone());
             let next = Proposal::Write(puts(vec![put("a", "0")]));
             let mut next_failure = quorum.propose(next).unwrap();
@@ -66,7 +66,7 @@ fn test_leader_controller_failed_apply_until_new_term() {
             oxia_rt::sleep(Duration::from_secs(1)).await;
             assert!(!is_answered(&mut failure));
             assert!(!is_answered(&mut next_failure));
-            assert_eq!(lc.applied_offset(), INVALID_OFFSET);
+            assert_eq!(lc.applied_offset().await, INVALID_OFFSET);
 
             new_term(&lc, 2).await.unwrap();
             let err = failure.await.unwrap_err();
@@ -77,7 +77,7 @@ fn test_leader_controller_failed_apply_until_new_term() {
                 err.to_string(),
                 "oxia: the term ended before applying the entry 1: oxia: resource unavailable"
             );
-            assert_eq!(lc.applied_offset(), INVALID_OFFSET);
+            assert_eq!(lc.applied_offset().await, INVALID_OFFSET);
             lc.close().await.unwrap();
         });
     }
@@ -85,7 +85,7 @@ fn test_leader_controller_failed_apply_until_new_term() {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();
-        let quorum = lc.quorum();
+        let quorum = lc.quorum().await;
         let failure = append_value(&quorum, vec![0xff]);
         quorum.settled().await;
         oxia_rt::sleep(Duration::from_secs(1)).await;
@@ -106,10 +106,10 @@ fn test_leader_controller_failed_apply_until_new_term() {
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        let quorum = lc.quorum();
+        let quorum = lc.quorum().await;
         // The log is not on the simulated filesystem: its first operation from
         // now on is the apply's read of the cold key
-        let (ops, applied_offset) = (env.fs.ops(), lc.applied_offset());
+        let (ops, applied_offset) = (env.fs.ops(), lc.applied_offset().await);
         env.fs.fail_at(1);
         let b = Proposal::Write(puts(vec![put("k100", "b")]));
         let mut b_failure = quorum.propose(b).unwrap();
@@ -121,7 +121,7 @@ fn test_leader_controller_failed_apply_until_new_term() {
         assert!(env.fs.ops() > ops);
         assert!(!is_answered(&mut b_failure));
         assert!(!is_answered(&mut c_failure));
-        assert_eq!(lc.applied_offset(), applied_offset);
+        assert_eq!(lc.applied_offset().await, applied_offset);
 
         new_term(&lc, 3).await.unwrap();
         let err = b_failure.await.unwrap_err();
@@ -131,10 +131,10 @@ fn test_leader_controller_failed_apply_until_new_term() {
         become_leader(&lc, 3, 1, &[]).await.unwrap();
         assert_eq!(read_value(&lc, "k100").await, Some(b"b".to_vec()));
         assert_eq!(read_value(&lc, "c").await, Some(b"c".to_vec()));
-        assert_eq!(lc.applied_offset(), lc.log().last_offset());
+        assert_eq!(lc.applied_offset().await, lc.log().await.last_offset());
         assert_eq!(
-            commit_offset(&lc.db().unwrap()).await,
-            lc.log().last_offset()
+            commit_offset(&lc.db().await.unwrap()).await,
+            lc.log().await.last_offset()
         );
         lc.close().await.unwrap();
     });
@@ -147,7 +147,7 @@ fn test_leader_controller_logs_a_failed_apply() {
             let lc = env.open().await;
             new_term(&lc, 1).await.unwrap();
             become_leader(&lc, 1, 1, &[]).await.unwrap();
-            let quorum = lc.quorum();
+            let quorum = lc.quorum().await;
             let failure = append_value(&quorum, LogEntryValue::default().encode_to_vec());
             quorum.settled().await;
             oxia_rt::sleep(Duration::from_secs(1)).await;

@@ -58,7 +58,8 @@ fn test_follower_split_hash_range_filtering() {
             .add_request(add_request(1, 7, &[("f", "wal-f"), ("c", "wal-c")], 7))
             .await;
         assert_eq!(stream.get_response().await, 7);
-        env.eventually(|| fc.applied_offset() == 7).await;
+        env.eventually(async || fc.applied_offset().await == 7)
+            .await;
         assert_split_test_keys(
             &fc,
             &[
@@ -84,7 +85,7 @@ fn test_follower_split_snapshot_filter_survives_crash() {
 
         let crashed = env.crash(fc);
         let fc = crashed.open().await;
-        assert_eq!(fc.applied_offset(), 5);
+        assert_eq!(fc.applied_offset().await, 5);
         assert_split_test_keys(
             &fc,
             &[
@@ -113,7 +114,8 @@ fn test_follower_split_replay_after_crash_keeps_filter() {
         stream
             .add_request(add_request(1, 7, &[("f", "wal-f"), ("c", "wal-c")], 7))
             .await;
-        env.eventually(|| fc.applied_offset() == 7).await;
+        env.eventually(async || fc.applied_offset().await == 7)
+            .await;
         let expected = [
             ("a", "wal-a"),
             ("b", "snapshot-b"),
@@ -152,7 +154,8 @@ fn test_follower_split_hash_range_ends_at_new_term() {
         stream
             .add_request(add_request(2, 6, &[("a", "child-a"), ("d", "child-d")], 6))
             .await;
-        env.eventually(|| fc.applied_offset() == 6).await;
+        env.eventually(async || fc.applied_offset().await == 6)
+            .await;
         assert_split_test_keys(
             &fc,
             &[
@@ -182,7 +185,8 @@ fn test_follower_split_hash_range_ends_at_new_term() {
             ..add_request(1, 6, &[("d", "term-1")], 6)
         };
         stream.add_request(entry).await;
-        env.eventually(|| fc.applied_offset() == 6).await;
+        env.eventually(async || fc.applied_offset().await == 6)
+            .await;
         assert_eq!(read_value(&fc, "d").await.as_deref(), Some("term-1"));
         stream.end().await.unwrap();
         fc.close().await.unwrap();
@@ -206,7 +210,7 @@ fn test_follower_controller_install_snapshot_fails_when_split_filter_fails() {
                     .install_snapshot_of(&fc, split_test_range(), &chunks)
                     .await;
                 env.fs.stop_failing();
-                let status = fc.role();
+                let status = fc.role().await;
                 let _ = fc.close().await;
                 (result, status)
             };
@@ -255,7 +259,7 @@ fn test_follower_split_snapshot_filters_batches_of_any_size() {
         let installed = env.install_snapshot_of(&fc, split_test_range(), &chunks);
         installed.await.unwrap();
 
-        let mut reader = fc.db().unwrap().notifications(offset - 1);
+        let mut reader = fc.db().await.unwrap().notifications(offset - 1);
         let batches = reader.next().await.unwrap();
         let (first, batch) = batches.iter().next().unwrap();
         assert_eq!(first, offset);
@@ -276,7 +280,7 @@ fn test_follower_split_deferred_filter() {
         env.install_split_test_snapshot(&fc, split_test_range(), 1, &config)
             .await;
 
-        assert!(fc.db().unwrap().is_split_pending());
+        assert!(fc.db().await.unwrap().is_split_pending());
         let snapshot = [
             ("a", "snapshot-a"),
             ("b", "snapshot-b"),
@@ -306,8 +310,9 @@ fn test_follower_split_deferred_filter() {
         stream
             .add_request(add_request(1, 7, &[("a", "wal-a")], 7))
             .await;
-        env.eventually(|| fc.applied_offset() == 7).await;
-        let record = get(&fc.db().unwrap(), &get_value("a")).await.unwrap();
+        env.eventually(async || fc.applied_offset().await == 7)
+            .await;
+        let record = get(&fc.db().await.unwrap(), &get_value("a")).await.unwrap();
         assert_eq!(record.version.version_id, 8);
         assert_split_test_keys(
             &fc,
@@ -323,7 +328,7 @@ fn test_follower_split_deferred_filter() {
         drop(stream);
         let crashed = env.crash(fc);
         let fc = crashed.open().await;
-        assert!(fc.db().unwrap().is_split_pending());
+        assert!(fc.db().await.unwrap().is_split_pending());
         assert_split_test_keys(&fc, &snapshot).await;
         fc.close().await.unwrap();
     });
@@ -361,7 +366,7 @@ fn test_follower_split_deferred_filter_notifications() {
             env.install_split_test_snapshot(&fc, split, 1, &config)
                 .await;
 
-            let mut reader = fc.db().unwrap().notifications(INVALID_OFFSET);
+            let mut reader = fc.db().await.unwrap().notifications(INVALID_OFFSET);
             let batches = read_notifications(&mut reader).await.unwrap().unwrap();
             let notified: Vec<String> = batches.iter().flat_map(notification_keys).collect();
             assert_eq!(notified, keys, "{parent_range:?}");
@@ -383,8 +388,9 @@ fn test_follower_split_hash_range_starts_with_the_stream() {
         let entry = add_request(1, 0, &[("a", "wal-a"), ("d", "wal-d")], 0);
         stream.add_request(entry).await;
         assert_eq!(stream.get_response().await, 0);
-        env.eventually(|| fc.applied_offset() == 0).await;
-        assert_eq!(fc.role(), Role::Follower);
+        env.eventually(async || fc.applied_offset().await == 0)
+            .await;
+        assert_eq!(fc.role().await, Role::Follower);
         assert_split_test_keys(&fc, &[("a", "wal-a")]).await;
         stream.end().await.unwrap();
         fc.close().await.unwrap();

@@ -58,10 +58,10 @@ fn test_leader_controller_deferred_split_filter() {
         become_leader(&lc, 2, 1, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
             .await
             .unwrap();
-        env.eventually(|| !lc.db().unwrap().is_split_pending())
+        env.eventually(async || !lc.db().await.unwrap().is_split_pending())
             .await;
 
-        let db = lc.db().unwrap();
+        let db = lc.db().await.unwrap();
         for put in &write.puts[1..] {
             let kept = in_child(&put.key);
             assert_eq!(key_exists(&db, &put.key).await, kept, "{}", text(&put.key));
@@ -100,11 +100,11 @@ fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
 
         oxia_rt::sleep(10 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL).await;
         assert_eq!(
-            lc.log().last_offset(),
+            lc.log().await.last_offset(),
             -1,
             "the leader proposed a step of the filter"
         );
-        assert!(lc.db().unwrap().is_split_pending());
+        assert!(lc.db().await.unwrap().is_split_pending());
 
         let err = lc.add_follower(&observer_request()).await.unwrap_err();
         assert!(matches!(err, ShardError::SplitFilterPending), "{err}");
@@ -136,11 +136,11 @@ fn test_leader_controller_start_deferred_split_filter_stops_when_term_changes() 
 
         new_term(&lc, 3).await.unwrap();
         oxia_rt::sleep(2 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL).await;
-        assert_eq!(lc.role(), Role::Fenced);
-        assert_eq!(lc.term(), 3);
-        assert!(lc.db().unwrap().is_split_pending());
+        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.term().await, 3);
+        assert!(lc.db().await.unwrap().is_split_pending());
         assert_eq!(
-            lc.log().last_offset(),
+            lc.log().await.last_offset(),
             -1,
             "the leader proposed a step of the filter"
         );
@@ -157,9 +157,9 @@ fn test_leader_controller_start_deferred_split_filter_without_feature() {
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         oxia_rt::sleep(Duration::from_millis(500)).await;
-        assert!(lc.db().unwrap().is_split_pending());
+        assert!(lc.db().await.unwrap().is_split_pending());
         assert_eq!(
-            lc.log().last_offset(),
+            lc.log().await.last_offset(),
             -1,
             "the leader proposed a step of the filter"
         );
@@ -176,7 +176,7 @@ fn test_leader_controller_apply_deferred_split_filter() {
             new_term(&lc, 2).await.unwrap();
             become_leader(&lc, 2, 1, &[]).await.unwrap();
 
-            let (quorum, db) = (lc.quorum(), lc.db().unwrap());
+            let (quorum, db) = (lc.quorum().await, lc.db().await.unwrap());
             let failure = append_value(&quorum, vec![0xff]);
             quorum.settled().await;
 
@@ -196,7 +196,7 @@ fn test_leader_controller_apply_deferred_split_filter() {
             assert!(matches!(err, ShardError::NotApplied { .. }), "{err}");
 
             assert!(stopped.get());
-            assert!(lc.db().unwrap().is_split_pending());
+            assert!(lc.db().await.unwrap().is_split_pending());
             lc.close().await.unwrap();
         });
     });
@@ -218,10 +218,10 @@ fn test_leader_controller_apply_deferred_split_filter_frozen() {
             become_leader(&lc, 2, 3, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
                 .await
                 .unwrap();
-            let last_offset = lc.log().last_offset();
+            let last_offset = lc.log().await.last_offset();
 
             freeze(&lc, 2, true).await.unwrap();
-            let (quorum, db) = (lc.quorum(), lc.db().unwrap());
+            let (quorum, db) = (lc.quorum().await, lc.db().await.unwrap());
             let err = delete_next_records(&quorum).await.unwrap_err();
             assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
             let stopped = Rc::new(Cell::new(false));
@@ -239,11 +239,11 @@ fn test_leader_controller_apply_deferred_split_filter_frozen() {
 
             assert!(stopped.get());
             assert_eq!(
-                lc.log().last_offset(),
+                lc.log().await.last_offset(),
                 last_offset,
                 "a step of the filter was proposed"
             );
-            assert!(lc.db().unwrap().is_split_pending());
+            assert!(lc.db().await.unwrap().is_split_pending());
             lc.close().await.unwrap();
         });
     });
@@ -323,7 +323,7 @@ fn test_leader_controller_split_child_copies_parent() {
 
         let head = lc.get_status().await.unwrap().head_offset;
         env.apply_sent(CHILD_LEADER, &child, head).await;
-        let parent = lc.db().unwrap();
+        let parent = lc.db().await.unwrap();
         for key in &left[..4] {
             assert_eq!(
                 get_record(&parent, key).await,

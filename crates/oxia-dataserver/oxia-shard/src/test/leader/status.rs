@@ -33,14 +33,14 @@ use oxia_proto::replication::Feature;
 fn test_leader_controller_is_feature_enabled() {
     simulate(async |env| {
         let lc = env.open().await;
-        assert!(!lc.has_feature(Feature::FEATURE_DB_CHECKSUM));
+        assert!(!lc.has_feature(Feature::FEATURE_DB_CHECKSUM).await);
         new_term(&lc, 1).await.unwrap();
         become_leader(&lc, 1, 1, &[Feature::FEATURE_DB_CHECKSUM])
             .await
             .unwrap();
-        env.eventually(|| lc.has_feature(Feature::FEATURE_DB_CHECKSUM))
+        env.eventually(async || lc.has_feature(Feature::FEATURE_DB_CHECKSUM).await)
             .await;
-        assert!(!lc.has_feature(Feature::FEATURE_UNKNOWN));
+        assert!(!lc.has_feature(Feature::FEATURE_UNKNOWN).await);
         lc.close().await.unwrap();
     });
 }
@@ -50,7 +50,7 @@ fn test_leader_controller_is_feature_enabled_no_features() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
-        assert!(!lc.has_feature(Feature::FEATURE_DB_CHECKSUM));
+        assert!(!lc.has_feature(Feature::FEATURE_DB_CHECKSUM).await);
         lc.close().await.unwrap();
     });
 }
@@ -120,7 +120,7 @@ fn test_leader_controller_get_status_reports_term_features() {
 fn test_leader_controller_error_messages() {
     simulate(async |env| {
         let lc = env.open().await;
-        let error = ShardError::from(lc.wal().truncate(6).await.unwrap_err());
+        let error = ShardError::from(lc.wal().await.truncate(6).await.unwrap_err());
         assert_eq!(error.to_string(), "the offset is past the head 0");
         let err = ShardError::from(DbError::Closed);
         assert_eq!(err.to_string(), "the database is closed");
@@ -198,8 +198,8 @@ fn test_leader_controller_freeze() {
 
         let head_offset = freeze(&lc, 1, true).await.unwrap();
         assert_eq!(head_offset, 0);
-        assert_eq!(lc.role(), Role::Leader);
-        assert_eq!(lc.term(), 1);
+        assert_eq!(lc.role().await, Role::Leader);
+        assert_eq!(lc.term().await, 1);
 
         // The writes are refused while frozen, and the head doesn't advance
         let err = write(&lc, "b").await.unwrap_err();

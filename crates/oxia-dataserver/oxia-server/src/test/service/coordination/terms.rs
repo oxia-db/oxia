@@ -145,7 +145,7 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
         let status = served.await.unwrap_err();
         assert_eq!(status.code(), Code::Cancelled, "{status}");
 
-        assert_eq!(shard.role(), oxia_shard::Role::Fenced);
+        assert_eq!(shard.role().await, oxia_shard::Role::Fenced);
         assert_eq!(fake.open.get(), 0);
         shard.close().await.unwrap();
     });
@@ -176,7 +176,7 @@ fn test_internal_new_term_while_the_shard_becomes_a_follower() {
             .call_during_a_new_term(&shard, 2, NEW_TERM, &new_term(1, 3))
             .await;
         assert_eq!(status.code(), Code::Ok, "{status}");
-        assert_eq!(shard.term(), 3);
+        assert_eq!(shard.term().await, 3);
         shard.close().await.unwrap();
     });
 }

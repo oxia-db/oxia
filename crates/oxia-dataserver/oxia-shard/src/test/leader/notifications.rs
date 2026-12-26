@@ -38,13 +38,13 @@ fn test_leader_controller_notifications() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
-        env.eventually(|| batches.borrow().len() == 1).await;
+        env.eventually(async || batches.borrow().len() == 1).await;
         let confirmation = batches.borrow()[0].clone();
         assert_eq!(confirmation.offset, INVALID_OFFSET);
         assert!(confirmation.notifications.is_empty());
 
         write(&lc, "a").await.unwrap();
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         let batch = batches.borrow()[1].clone();
         assert_eq!(batch.offset, 0);
         assert_eq!(batch.notifications.len(), 1);
@@ -69,13 +69,13 @@ fn test_leader_controller_notifies_two_puts_of_a_new_key_once() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
-        env.eventually(|| batches.borrow().len() == 1).await;
+        env.eventually(async || batches.borrow().len() == 1).await;
 
         let response = lc
             .write(puts(vec![put("k", "0"), put("k", "1")]))
             .await
             .unwrap();
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         let batch = batches.borrow()[1].clone();
         assert_eq!(batch.offset, 0);
         assert_eq!(batch.notifications.len(), 1);
@@ -97,7 +97,7 @@ fn test_leader_controller_read_ends_while_a_subscription_goes_on() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
-        env.eventually(|| batches.borrow().len() == 1).await;
+        env.eventually(async || batches.borrow().len() == 1).await;
 
         let get = GetRequest {
             key: "a".into(),
@@ -105,7 +105,7 @@ fn test_leader_controller_read_ends_while_a_subscription_goes_on() {
         };
         assert_eq!(read_all(&lc, vec![get]).await.unwrap().len(), 1);
         write(&lc, "a").await.unwrap();
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         assert_eq!(batches.borrow()[1].offset, 0);
 
         drop(subscription);
@@ -121,7 +121,7 @@ fn test_leader_controller_notifications_resume_echoes_requested_offset() {
             write(&lc, key).await.unwrap();
         }
         let (_subscription, batches) = env.subscribe(&lc, Some(1));
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         let batches = batches.borrow().clone();
         assert_eq!(batches[0].offset, 1);
         assert!(batches[0].notifications.is_empty());
@@ -137,14 +137,14 @@ fn test_leader_controller_notifications_resume_before_the_first_batch() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(-5));
-        env.eventually(|| batches.borrow().len() == 1).await;
+        env.eventually(async || batches.borrow().len() == 1).await;
         assert_eq!(batches.borrow()[0].offset, -5);
         assert!(batches.borrow()[0].notifications.is_empty());
         oxia_rt::sleep(Duration::from_secs(1)).await;
         assert_eq!(batches.borrow().len(), 1);
 
         write(&lc, "a").await.unwrap();
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         let batches = batches.borrow().clone();
         assert_eq!(batches[1].offset, 0);
         assert_eq!(batches[1].notifications[0].key.as_deref(), Some(&b"a"[..]));
@@ -161,7 +161,7 @@ fn test_leader_controller_notifications_after_the_last_offset_wrap() {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
         let (subscription, batches) = env.subscribe(&lc, Some(i64::MAX));
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         let batches = batches.borrow().clone();
         assert_eq!(batches[0].offset, i64::MAX);
         assert_eq!(batches[1].offset, 0);
@@ -187,17 +187,17 @@ fn test_leader_controller_notifications_resume_after_trimmed() {
         for key in ["a", "b", "c"] {
             write(&lc, key).await.unwrap();
         }
-        env.eventually(|| lc.db().unwrap().trimmed_notifications_offset() == 2)
+        env.eventually(async || lc.db().await.unwrap().trimmed_notifications_offset() == 2)
             .await;
 
         let (subscription, batches) = env.subscribe(&lc, Some(0));
-        env.eventually(|| batches.borrow().len() == 1).await;
+        env.eventually(async || batches.borrow().len() == 1).await;
         assert_eq!(batches.borrow()[0].offset, 2);
         assert!(batches.borrow()[0].notifications.is_empty());
 
         // Dispatch then resumes after the deleted batches
         write(&lc, "d").await.unwrap();
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         let batches = batches.borrow().clone();
         assert_eq!(batches[1].offset, 3);
         assert_eq!(batches[1].notifications[0].key.as_deref(), Some(&b"d"[..]));
@@ -230,14 +230,14 @@ fn test_leader_controller_notifications_new_term() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
-        env.eventually(|| batches.borrow().len() == 1).await;
+        env.eventually(async || batches.borrow().len() == 1).await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         oxia_rt::sleep(Duration::from_secs(1)).await;
         assert!(!subscription.is_finished());
 
         write(&lc, "a").await.unwrap();
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         assert_eq!(
             batches.borrow()[1].notifications[0].key.as_deref(),
             Some(&b"a"[..])
@@ -287,10 +287,10 @@ fn test_leader_controller_get_notifications_starts_at_the_commit_offset() {
             write(&lc, key).await.unwrap();
         }
         let (_subscription, batches) = env.subscribe(&lc, None);
-        env.eventually(|| !batches.borrow().is_empty()).await;
+        env.eventually(async || !batches.borrow().is_empty()).await;
         assert_eq!(batches.borrow()[0].offset, 1);
         write(&lc, "c").await.unwrap();
-        env.eventually(|| batches.borrow().len() == 2).await;
+        env.eventually(async || batches.borrow().len() == 2).await;
         assert_eq!(batches.borrow()[1].offset, 2);
         lc.close().await.unwrap();
     });

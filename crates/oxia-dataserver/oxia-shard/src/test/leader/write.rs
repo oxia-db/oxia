@@ -59,11 +59,11 @@ fn test_leader_controller_write() {
             assert_eq!(found[0].status, Status::OK, "{key}");
             assert_eq!(found[0].value.as_deref(), Some(key.as_bytes()));
         }
-        assert_eq!(lc.applied_offset(), 1);
+        assert_eq!(lc.applied_offset().await, 1);
 
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 1));
-        assert_eq!(lc.role(), Role::Fenced);
+        assert_eq!(lc.role().await, Role::Fenced);
         let err = write(&lc, "c").await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await.unwrap();
@@ -113,8 +113,8 @@ fn test_leader_controller_rejected_write() {
             ),
             "{err}"
         );
-        assert_eq!(commit_offset(&lc.db().unwrap()).await, 4);
-        assert_eq!(lc.applied_offset(), 4);
+        assert_eq!(commit_offset(&lc.db().await.unwrap()).await, 4);
+        assert_eq!(lc.applied_offset().await, 4);
         write(&lc, "c").await.unwrap();
         lc.close().await.unwrap();
     });
@@ -176,7 +176,7 @@ fn test_leader_controller_feature_enable_is_first_entry_of_term() {
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[checksum]).await.unwrap();
         write(&lc, "k2").await.unwrap();
-        assert!(lc.db().unwrap().features().contains(checksum));
+        assert!(lc.db().await.unwrap().features().contains(checksum));
 
         let response = new_term(&lc, 3).await.unwrap();
         assert_eq!(response.features_enabled, [EnumValue::from(checksum)]);
@@ -234,7 +234,7 @@ fn test_leader_controller_concurrent_write() {
         }
         versions.sort_unstable();
         assert_eq!(versions, (0..10).collect::<Vec<_>>());
-        assert_eq!(lc.applied_offset(), 9);
+        assert_eq!(lc.applied_offset().await, 9);
         lc.close().await.unwrap();
     });
 }
@@ -248,7 +248,7 @@ fn test_leader_controller_applies_a_write_whose_caller_left() {
         let lc = env.leader(1).await;
         drop(lc.propose_write(puts(vec![put("a", "a")])).await.unwrap());
         oxia_rt::sleep(Duration::from_secs(1)).await;
-        assert_eq!(lc.applied_offset(), 0);
+        assert_eq!(lc.applied_offset().await, 0);
         assert_eq!(lc.value_of(b"a").await.as_deref(), Some(&b"a"[..]));
         lc.close().await.unwrap();
     });

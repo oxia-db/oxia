@@ -13,8 +13,6 @@
 // limitations under the License.
 
 use std::path::Path;
-use std::pin::pin;
-use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use buffa::Message;
@@ -205,7 +203,7 @@ impl<F: Fs + 'static> Env<F> {
         drop(sender);
         while let Some(message) = caller.next().await {
             let response = SnapshotResponse::decode_from_slice(&message).unwrap();
-            assert_eq!(response.ack_offset, fc.applied_offset());
+            assert_eq!(response.ack_offset, fc.applied_offset().await);
         }
         result
     }
@@ -309,9 +307,9 @@ impl<F: Fs + 'static> Env<F> {
         self.leader_chunks(term).await
     }
 
-    pub(super) async fn eventually(&self, condition: impl Fn() -> bool) {
+    pub(super) async fn eventually(&self, condition: impl AsyncFn() -> bool) {
         for _ in 0..1000 {
-            if condition() {
+            if condition().await {
                 return;
             }
             oxia_rt::sleep(Duration::from_millis(10)).await;
@@ -408,7 +406,7 @@ pub(super) fn advertisement(commit_offset: i64) -> Append {
 }
 
 pub(super) async fn append<F: Fs + 'static>(fc: &Fc<F>, term: i64, offsets: std::ops::Range<i64>) {
-    append_all(&fc.wal(), offsets.map(|offset| entry(term, offset))).await;
+    append_all(&fc.wal().await, offsets.map(|offset| entry(term, offset))).await;
 }
 
 /// Applies `entry` to `db`, at any offset, as a snapshot can bring it.
@@ -443,24 +441,14 @@ pub(super) async fn truncate<F: Fs + 'static>(
     fc.truncate(NAMESPACE, term, head_offset).await
 }
 
-pub(super) fn get_status<F: Fs + 'static>(fc: &Fc<F>) -> Result<ShardStatus, ShardError> {
-    // Nothing changes the shard, and it doesn't lead: there is nothing to wait for
-    poll_now(fc.get_status()).expect("the shard changes")
-}
-
-/// What `future` returns, if it doesn't wait for anything.
-pub(super) fn poll_now<T>(future: impl Future<Output = T>) -> Option<T> {
-    let mut cx = Context::from_waker(Waker::noop());
-    match pin!(future).poll(&mut cx) {
-        Poll::Ready(value) => Some(value),
-        Poll::Pending => None,
-    }
+pub(super) async fn get_status<F: Fs + 'static>(fc: &Fc<F>) -> Result<ShardStatus, ShardError> {
+    fc.get_status().await
 }
 
 /// Whether a stream of the leader is open.
-pub(super) fn is_streaming<F: Fs + 'static>(fc: &Fc<F>) -> bool {
-    let streaming = fc.peek(|state| matches!(state, ShardState::Follower(f) if f.is_streaming()));
-    streaming.unwrap_or(false)
+pub(super) async fn is_streaming<F: Fs + 'static>(fc: &Fc<F>) -> bool {
+    let streaming = fc.ask(|state| matches!(state, ShardState::Follower(f) if f.is_streaming()));
+    streaming.await.unwrap_or(false)
 }
 
 /// Installs the snapshot of `requests`, of a leader that doesn't say its term.
@@ -483,7 +471,7 @@ pub(super) fn head(response: &FencedHead) -> (i64, i64) {
 }
 
 pub(super) async fn read_value<F: Fs + 'static>(fc: &Fc<F>, key: &str) -> Option<String> {
-    let record = get(&fc.db().unwrap(), &get_value(key)).await.unwrap();
+    let record = get(&fc.db().await.unwrap(), &get_value(key)).await.unwrap();
     record.value.map(|value| String::from_utf8(value).unwrap())
 }
 

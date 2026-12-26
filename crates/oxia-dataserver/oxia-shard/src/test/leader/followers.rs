@@ -47,8 +47,8 @@ fn test_leader_controller_become_leader_rf2() {
         )
         .await
         .unwrap();
-        assert_eq!(lc.term(), 1);
-        assert_eq!(lc.role(), Role::Leader);
+        assert_eq!(lc.term().await, 1);
+        assert_eq!(lc.role().await, Role::Leader);
 
         let response = write(&lc, "a").await.unwrap();
         assert_eq!(response.puts.len(), 1);
@@ -62,8 +62,8 @@ fn test_leader_controller_become_leader_rf2() {
 
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 0));
-        assert_eq!(lc.term(), 2);
-        assert_eq!(lc.role(), Role::Fenced);
+        assert_eq!(lc.term().await, 2);
+        assert_eq!(lc.role().await, Role::Fenced);
         let err = write(&lc, "a").await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
@@ -117,7 +117,7 @@ fn test_leader_controller_add_follower_repeated() {
         add_follower(&lc, 5, "f1", (INVALID_TERM, INVALID_OFFSET), None)
             .await
             .unwrap();
-        assert_eq!(lc.quorum().members(), ["f1"]);
+        assert_eq!(lc.quorum().await.members(), ["f1"]);
         lc.close().await.unwrap();
     });
 }
@@ -365,7 +365,7 @@ fn test_leader_controller_refuses_a_follower_with_committed_entries_it_doesnt_ha
                 let mut request = become_leader_request(3, 3, &[("f1", 2, 12)]);
                 request.followers[0].commit_offset = Some(12);
                 let err = become_leader_with(&lc, &request).await.unwrap_err();
-                assert_eq!(lc.role(), Role::Fenced);
+                assert_eq!(lc.role().await, Role::Fenced);
                 err
             };
             assert!(matches!(err, ShardError::FollowerAhead { .. }), "{err}");
@@ -419,11 +419,13 @@ fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_i
                 .await
             }
         });
-        env.eventually(|| !env.rpc.entries("f1").is_empty()).await;
+        env.eventually(async || !env.rpc.entries("f1").is_empty())
+            .await;
         assert_eq!(env.rpc.entries("f1")[0].term, 1);
         env.rpc.ack("f1", 0);
 
-        env.eventually(|| env.rpc.entries("f1").len() == 2).await;
+        env.eventually(async || env.rpc.entries("f1").len() == 2)
+            .await;
         let entry = env.rpc.entries("f1")[1].clone();
         assert_eq!((entry.term, entry.offset), (2, 1));
         assert_eq!(entry.value, NO_OP_VALUE);
@@ -436,8 +438,11 @@ fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_i
 
         env.rpc.ack("f1", 1);
         leading.await.unwrap();
-        assert_eq!(lc.role(), Role::Leader);
-        assert_eq!(get(&lc.db().unwrap(), "key-0").await.status, Status::OK);
+        assert_eq!(lc.role().await, Role::Leader);
+        assert_eq!(
+            get(&lc.db().await.unwrap(), "key-0").await.status,
+            Status::OK
+        );
         lc.close().await.unwrap();
     });
 }
@@ -455,7 +460,7 @@ fn test_leader_controller_become_leader_rejects_more_followers_than_the_replicat
         );
         let err = become_leader_with(&lc, &request).await.unwrap_err();
         assert!(matches!(err, ShardError::TooManyFollowers { .. }), "{err}");
-        assert_eq!(lc.role(), Role::Fenced);
+        assert_eq!(lc.role().await, Role::Fenced);
         lc.close().await.unwrap();
     });
 }
@@ -544,7 +549,7 @@ async fn add_follower_with_features(
     features: Option<&[Feature]>,
 ) -> Result<(), ShardError> {
     lc.add_follower(&NewFollower {
-        term: lc.term(),
+        term: lc.term().await,
         head: follower_head(follower, (head_term, head_offset), None),
         features_supported: features.map(|features| features.iter().map(|f| (*f).into()).collect()),
         ..NewFollower::default()
@@ -588,7 +593,7 @@ async fn leader_with_followers(env: &Env) -> Rc<Lc> {
 /// The followers whose streams a new leader opens, in the order it opens them.
 async fn streams_opened(env: Env) -> Vec<String> {
     let lc = leader_with_followers(&env).await;
-    env.eventually(|| env.rpc.open.get() == 8).await;
+    env.eventually(async || env.rpc.open.get() == 8).await;
     lc.close().await.unwrap();
     let streams = env.rpc.streams.borrow();
     streams
@@ -601,7 +606,7 @@ async fn streams_opened(env: Env) -> Vec<String> {
 /// end.
 async fn streams_ended(env: Env) -> Vec<String> {
     let lc = leader_with_followers(&env).await;
-    env.eventually(|| env.rpc.open.get() == 8).await;
+    env.eventually(async || env.rpc.open.get() == 8).await;
     env.rpc.ended.borrow_mut().clear();
     lc.close().await.unwrap();
     env.rpc.ended.take()

@@ -155,7 +155,7 @@ fn test_session_manager_stop_during_expiry_proposal() {
         simulate(async |env| {
             let lc = leader(&env, Encoder::Hierarchical, &[]).await;
             let id = create_session(&lc, 60_000).await.unwrap();
-            let sessions = lc.leading_sessions();
+            let sessions = lc.leading_sessions().await;
             expire_now(&sessions, id);
             match stop {
                 "new term" => {
@@ -181,7 +181,7 @@ fn test_session_manager_stopped_manager_does_not_write() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let id = create_session(&lc, 60_000).await.unwrap();
-        let stopped = lc.leading_sessions();
+        let stopped = lc.leading_sessions().await;
         expire_now(&stopped, id);
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
@@ -283,7 +283,7 @@ fn test_session_manager_session_calls_on_node_not_leading() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let id = create_session(&lc, 60_000).await.unwrap();
-        let (term_one, quorum) = (lc.leading_sessions(), lc.quorum());
+        let (term_one, quorum) = (lc.leading_sessions().await, lc.quorum().await);
 
         new_term(&lc, 2).await.unwrap();
         assert_not_leader(&lc, id).await;
@@ -340,7 +340,7 @@ fn test_session_manager_reopening_key_sorting() {
             }
 
             let lc = reopen(&env, lc, key_sorting).await;
-            let sessions = lc.leading_sessions();
+            let sessions = lc.leading_sessions().await;
             for &id in &ids {
                 lc.keep_alive(id).await.unwrap();
                 let live = sessions.live.borrow();
@@ -380,7 +380,7 @@ fn test_session_manager_initialize_skips_malformed_sessions() {
         lc.keep_alive(id).await.unwrap();
         let err = lc.keep_alive(malformed_metadata).await.unwrap_err();
         assert!(matches!(err, ShardError::SessionNotFound), "{err}");
-        assert_eq!(lc.leading_sessions().live.borrow().sessions.len(), 1);
+        assert_eq!(lc.leading_sessions().await.live.borrow().sessions.len(), 1);
         for key in malformed_keys.drain(..) {
             assert!(lc.value_of(&key).await.is_some(), "{}", key.escape_ascii());
         }
@@ -416,7 +416,7 @@ fn test_session_manager_initialize_fails_when_reads_fail() {
                     Ok(()) => lc.keep_alive(id).await.unwrap(),
                     Err(err) => {
                         assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
-                        assert_eq!(lc.role(), Role::Fenced, "{n}");
+                        assert_eq!(lc.role().await, Role::Fenced, "{n}");
                         failures += 1;
                     }
                 }
@@ -450,7 +450,8 @@ fn test_session_manager_close_deletes_ephemeral_records() {
                 let closed = create_session(&lc, 60_000).await.unwrap();
                 let other = create_session(&lc, 60_000).await.unwrap();
                 assert_eq!(
-                    lc.has_feature(Feature::FEATURE_EPHEMERAL_CLEANUP_NATURAL_SORTING),
+                    lc.has_feature(Feature::FEATURE_EPHEMERAL_CLEANUP_NATURAL_SORTING)
+                        .await,
                     feature_enabled
                 );
                 let mut request = puts(vec![ephemeral("other", other), put("regular", "regular")]);
@@ -579,7 +580,7 @@ fn test_session_manager_expire_sessions_skips_refreshed_batch() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let id = create_session(&lc, 10_000).await.unwrap();
-        let sessions = lc.leading_sessions();
+        let (sessions, quorum) = (lc.leading_sessions().await, lc.quorum().await);
         expire_now(&sessions, id);
         let (due, _) = sessions
             .live
@@ -588,7 +589,7 @@ fn test_session_manager_expire_sessions_skips_refreshed_batch() {
         assert_eq!(due.len(), 1);
 
         lc.keep_alive(id).await.unwrap();
-        sessions.expire_sessions(&lc.quorum(), &due).await;
+        sessions.expire_sessions(&quorum, &due).await;
         assert!(sessions.live.borrow().sessions.contains_key(&id));
         assert_eq!(sessions.live.borrow().queue.len(), 1);
         assert!(session_metadata(&lc, id).await.is_some());
@@ -603,7 +604,7 @@ fn test_session_manager_expire_sessions_of_a_stopped_manager() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let id = create_session(&lc, 60_000).await.unwrap();
-        let (sessions, quorum) = (lc.leading_sessions(), lc.quorum());
+        let (sessions, quorum) = (lc.leading_sessions().await, lc.quorum().await);
         expire_now(&sessions, id);
         let (due, _) = sessions
             .live
@@ -628,7 +629,7 @@ fn test_session_manager_expire_sessions_logs_a_failed_delete() {
         simulate(async |env| {
             let lc = leader(&env, Encoder::Hierarchical, &[]).await;
             let id = create_session(&lc, 60_000).await.unwrap();
-            let sessions = lc.leading_sessions();
+            let (sessions, quorum) = (lc.leading_sessions().await, lc.quorum().await);
             expire_now(&sessions, id);
             let (due, _) = sessions
                 .live
@@ -637,7 +638,7 @@ fn test_session_manager_expire_sessions_logs_a_failed_delete() {
 
             // The write of the deletion fails
             lc.close_log().await;
-            sessions.expire_sessions(&lc.quorum(), &due).await;
+            sessions.expire_sessions(&quorum, &due).await;
             assert!(!sessions.live.borrow().sessions.contains_key(&id));
             let _ = lc.close().await;
         });

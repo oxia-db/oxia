@@ -250,7 +250,7 @@ fn test_write_stream_slow_client_does_not_block_write_callbacks() {
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         // The last ones still wait for the shard
         let written = i64::try_from(sent - AHEAD).unwrap();
-        assert_eq!(leader.applied_offset(), written);
+        assert_eq!(leader.applied_offset().await, written);
 
         let mut versions = Vec::new();
         for i in 0..total {
@@ -302,7 +302,7 @@ fn test_write_stream_sends_no_response_after_a_failed_write() {
             served.await;
             let (_, status) = calls.call(&led, "Write", &puts(vec![put("b", "v")])).await;
             assert_eq!(status.code(), Code::Ok, "{n}: {}", status.message());
-            if led.applied_offset() == 2 {
+            if led.applied_offset().await == 2 {
                 both_written += 1;
             }
             led.close().await.unwrap();

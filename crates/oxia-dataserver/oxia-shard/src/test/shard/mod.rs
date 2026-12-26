@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of a shard, one file per behavior, and what the tests of the other modules look at
-//! behind its lock.
+//! The tests of a shard, one file per behavior, and what the tests of the other modules ask a shard.
 
 #[cfg(test)]
 mod close;

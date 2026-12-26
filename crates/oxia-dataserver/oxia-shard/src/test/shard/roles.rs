@@ -42,7 +42,7 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_shard() {
         }
         assert_eq!(led.commit_offset().await.unwrap(), 1);
         let checkpoint = led.checkpoint().await.unwrap();
-        let databases = &led.config.databases;
+        let databases = env.director.databases();
         let files = checkpoint.snapshot.base_path();
         let state = databases.read_checkpoint(files).await.unwrap();
         assert_eq!(state.applied_offset, 1);
@@ -92,17 +92,17 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_shard() {
 fn test_shards_director_get_or_create_follower() {
     simulate(async |env| {
         let sd = lead(&env, 1, 2, None).await;
-        assert_eq!((sd.role(), sd.term()), (Role::Leader, 2));
+        assert_eq!((sd.role().await, sd.term().await), (Role::Leader, 2));
         sd.write(puts(vec![put("a", "v")])).await.unwrap();
 
         // Should fail if the term is wrong
         let err = sd.truncate(NAMESPACE, 1, 0).await.unwrap_err();
         assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
-        assert_eq!(sd.role(), Role::Leader);
+        assert_eq!(sd.role().await, Role::Leader);
 
         // Will step down if the term is correct
         assert_eq!(sd.truncate(NAMESPACE, 2, 0).await.unwrap(), 0);
-        assert_eq!((sd.role(), sd.term()), (Role::Follower, 2));
+        assert_eq!((sd.role().await, sd.term().await), (Role::Follower, 2));
         let err = sd.write(puts(vec![put("b", "v")])).await.unwrap_err();
         let role = Role::Follower;
         assert!(
@@ -112,7 +112,7 @@ fn test_shards_director_get_or_create_follower() {
 
         // And leads again
         lead_again(&sd, 2).await.unwrap();
-        assert_eq!(sd.role(), Role::Leader);
+        assert_eq!(sd.role().await, Role::Leader);
         sd.write(puts(vec![put("b", "v")])).await.unwrap();
         assert_eq!(sd.value_of(b"a").await.as_deref(), Some(&b"v"[..]));
         sd.close().await.unwrap();
@@ -150,14 +150,14 @@ fn test_shards_director_get_or_create_follower_for_a_stream() {
             matches!(err, ShardError::InvalidStatus { role: r } if r == role),
             "{err}"
         );
-        assert_eq!(sd.role(), Role::Leader);
+        assert_eq!(sd.role().await, Role::Leader);
 
         for term in [2, INVALID_TERM] {
             replicate(term).await.unwrap();
-            assert_eq!((sd.role(), sd.term()), (Role::Fenced, 2));
+            assert_eq!((sd.role().await, sd.term().await), (Role::Fenced, 2));
             lead_again(&sd, 2).await.unwrap();
             install(term).await.unwrap();
-            assert_eq!((sd.role(), sd.term()), (Role::Fenced, 2));
+            assert_eq!((sd.role().await, sd.term().await), (Role::Fenced, 2));
             lead_again(&sd, 2).await.unwrap();
         }
         assert_eq!(sd.value_of(b"a").await.as_deref(), Some(&b"v"[..]));

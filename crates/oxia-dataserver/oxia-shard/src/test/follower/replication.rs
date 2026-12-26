@@ -107,8 +107,8 @@ fn test_follower_controller_reject_entries_with_different_term() {
         db.close().await.unwrap();
 
         let fc = env.open().await;
-        assert_eq!(fc.role(), Role::Fenced);
-        assert_eq!(fc.term(), 5);
+        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.term().await, 5);
 
         let stream = env.append_entries(&fc, INVALID_TERM);
         stream
@@ -125,15 +125,15 @@ fn test_follower_controller_reject_entries_with_different_term() {
             ),
             "{err}"
         );
-        assert_eq!(fc.role(), Role::Fenced);
-        assert_eq!(fc.term(), 5);
+        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.term().await, 5);
 
         let stream = env.append_entries(&fc, INVALID_TERM);
         stream
             .add_request(add_request(5, 0, &[("a", "2"), ("b", "2")], INVALID_OFFSET))
             .await;
         assert_eq!(stream.get_response().await, 0);
-        assert_eq!(fc.role(), Role::Follower);
+        assert_eq!(fc.role().await, Role::Follower);
         fc.close().await.unwrap();
         assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
 
@@ -153,8 +153,8 @@ fn test_follower_controller_reject_entries_with_different_term() {
             ),
             "{err}"
         );
-        assert_eq!(fc.role(), Role::Fenced);
-        assert_eq!(fc.term(), 5);
+        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.term().await, 5);
         fc.close().await.unwrap();
     });
 }
@@ -165,13 +165,13 @@ fn test_follower_disconnect_leader() {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
         let stream = env.append_entries(&fc, 1);
-        env.eventually(|| is_streaming(&fc)).await;
+        env.eventually(async || is_streaming(&fc).await).await;
 
         new_term(&fc, 2).await.unwrap();
         assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
 
         let stream = env.append_entries(&fc, 2);
-        env.eventually(|| is_streaming(&fc)).await;
+        env.eventually(async || is_streaming(&fc).await).await;
         fc.close().await.unwrap();
         assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
     });
@@ -205,7 +205,7 @@ fn test_follower_controller_append_entries_replaces_stale_stream() {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
         let stale = env.append_entries(&fc, 1);
-        env.eventually(|| is_streaming(&fc)).await;
+        env.eventually(async || is_streaming(&fc).await).await;
 
         let reconnected = env.append_entries(&fc, 1);
         assert!(matches!(stale.join().await, Err(ShardError::StreamEnded)));
@@ -228,7 +228,7 @@ fn test_follower_controller_append_entries_keeps_stream_of_current_term() {
             let fc = env.open().await;
             new_term(&fc, 2).await.unwrap();
             let current = env.append_entries(&fc, 2);
-            env.eventually(|| is_streaming(&fc)).await;
+            env.eventually(async || is_streaming(&fc).await).await;
 
             let stale = env.append_entries(&fc, stream_term);
             let err = stale.join().await.unwrap_err();
@@ -334,7 +334,7 @@ fn test_follower_controller_rejects_truncate_and_snapshot_while_replicating() {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
         let stream = env.append_entries(&fc, 1);
-        env.eventually(|| is_streaming(&fc)).await;
+        env.eventually(async || is_streaming(&fc).await).await;
 
         let err = truncate(&fc, 1, 0).await.unwrap_err();
         assert!(matches!(err, ShardError::Replicating), "{err}");

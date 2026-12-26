@@ -48,10 +48,11 @@ fn test_leader_controller_crash_after_a_trim_past_rejected_writes() {
             };
             lc.write(puts(vec![rejected])).await.unwrap();
         }
-        env.eventually(|| lc.wal().first_offset() > 0).await;
+        env.eventually(async || lc.wal().await.first_offset() > 0)
+            .await;
 
         // The log is on the disk, which the crash of the store doesn't reach
-        lc.wal().clone().close().await.unwrap();
+        lc.wal().await.clone().close().await.unwrap();
         env.fs.crash();
         std::mem::forget(lc);
         let env = env.cold();
@@ -79,16 +80,17 @@ fn test_leader_controller_crash_after_wal_trim() {
                 .await
                 .unwrap();
         }
-        env.eventually(|| lc.wal().first_offset() > 0).await;
+        env.eventually(async || lc.wal().await.first_offset() > 0)
+            .await;
 
         // The log is on the disk, which the crash of the store doesn't reach
-        lc.wal().clone().close().await.unwrap();
+        lc.wal().await.clone().close().await.unwrap();
         env.fs.crash();
         std::mem::forget(lc);
         let env = env.cold();
         let env = env.with_segment_size(1 << 20);
         let lc = env.open().await;
-        assert!(lc.wal().first_offset() > 0);
+        assert!(lc.wal().await.first_offset() > 0);
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         for i in 0..count {
@@ -118,7 +120,7 @@ fn test_leader_controller_wal_recovery_with_corrupted_entry() {
             value: b"value".to_vec(),
             ..LogEntry::default()
         };
-        append(&lc.wal(), &entry).await.unwrap();
+        append(&lc.wal().await, &entry).await.unwrap();
         lc.close().await.unwrap();
 
         env.corrupt_wal_entry(3).await;
@@ -158,12 +160,12 @@ fn test_leader_controller_become_leader_fails_when_the_database_cant_be_read() {
                 .failing_at(n, async || become_leader(&lc, 2, 1, &[]).await)
                 .await;
             match led {
-                Ok(()) => assert_eq!(lc.role(), Role::Leader),
+                Ok(()) => assert_eq!(lc.role().await, Role::Leader),
                 Err(ShardError::Db(_)) => db_errors += 1,
                 Err(err) => panic!("{err}"),
             }
-            if lc.role() != Role::Leader {
-                assert_released(&env, &lc);
+            if lc.role().await != Role::Leader {
+                assert_released(&env, &lc).await;
             }
             let _ = lc.close().await;
             failed
@@ -185,14 +187,14 @@ fn test_leader_controller_become_leader_releases_the_term_it_fails_to_lead() {
             .await
             .unwrap_err();
         assert!(matches!(err, ShardError::Cancelled), "{err}");
-        assert_released(&env, &lc);
+        assert_released(&env, &lc).await;
         lc.close().await.unwrap();
     });
 }
 
 /// A member that fails to become the leader ends its parts, and stays fenced.
-fn assert_released(env: &Env, lc: &Lc) {
-    assert_eq!(lc.role(), Role::Fenced);
+async fn assert_released(env: &Env, lc: &Lc) {
+    assert_eq!(lc.role().await, Role::Fenced);
     assert_eq!(env.rpc.open.get(), 0);
 }
 
@@ -220,7 +222,7 @@ fn test_leader_controller_become_leader_fails_on_a_misplaced_entry() {
             ),
             "{err}"
         );
-        assert_eq!(lc.applied_offset(), INVALID_OFFSET);
+        assert_eq!(lc.applied_offset().await, INVALID_OFFSET);
         lc.close().await.unwrap();
     });
 }

@@ -34,7 +34,7 @@ pub(crate) fn append_value<F: Fs + 'static, R: 'static>(
 fn check_new_proposal(request: impl Fn() -> Proposal + Sync) {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        let quorum = lc.quorum();
+        let quorum = lc.quorum().await;
         for _ in 0..2 {
             let offset = quorum.log.next_offset();
             let proposed = quorum.propose(request()).unwrap();
@@ -72,7 +72,7 @@ fn test_new_control_proposal() {
 fn the_entries_after_one_that_fails_are_rewound() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        let quorum = lc.quorum();
+        let quorum = lc.quorum().await;
         let fail = |offset| {
             // The log refuses any entry but the next one
             let append = quorum.log.wal().append(1000, b"entry");

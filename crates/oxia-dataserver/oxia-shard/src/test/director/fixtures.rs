@@ -19,8 +19,8 @@ use std::path::Path;
 use std::rc::Rc;
 
 use buffa::Message;
-use oxia_db::INVALID_OFFSET;
 use oxia_db::tests::{put, puts, write_entry};
+use oxia_db::{Factory, INVALID_OFFSET};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Append;
 use oxia_rt::Runtime;
@@ -36,14 +36,13 @@ pub const NAMESPACE: &str = "default";
 pub const INVALID_NAMESPACE: &str = "../invalid";
 
 /// Has `sd` follow the leader of term 1, with an entry in its log.
-pub(crate) async fn follow_with_entry(sd: &Rc<Sd>) {
+pub(crate) async fn follow_with_entry(env: &Env, sd: &Rc<Sd>) {
     sd.new_term(NAMESPACE, 1, None).await.unwrap();
     sd.truncate(NAMESPACE, 1, INVALID_OFFSET).await.unwrap();
     let (client, requests, replies) = LocalClient::open(1);
     let replicating = {
         let sd = Rc::clone(sd);
-        let runtime = sd.runtime().clone();
-        runtime.spawn(async move {
+        env.director.runtime().spawn(async move {
             let ended = sd.append_entries(NAMESPACE, 1, None, requests, replies);
             ended.await
         })
@@ -146,6 +145,14 @@ pub fn new_director<F: Fs>(
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Director<F, R> {
+    pub fn runtime(&self) -> &Runtime {
+        &self.config.runtime
+    }
+
+    pub fn databases(&self) -> &Factory<F> {
+        &self.config.databases
+    }
+
     /// What the leaders call their followers through.
     pub fn rpc(&self) -> &R {
         &self.config.rpc

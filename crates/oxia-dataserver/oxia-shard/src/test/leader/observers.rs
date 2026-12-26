@@ -52,7 +52,7 @@ fn test_leader_controller_add_observer_follower() {
         add_observer(&lc, 5, "observer-2", invalid, None)
             .await
             .unwrap();
-        let members = lc.quorum().members();
+        let members = lc.quorum().await.members();
         assert_eq!(members, ["f1", "f2", "observer-1:1", "observer-2:1"]);
 
         lc.close().await.unwrap();
@@ -82,9 +82,9 @@ fn test_leader_controller_add_observer_follower_of_a_split_child() {
             ..NewFollower::default()
         };
         lc.add_follower(&new_follower).await.unwrap();
-        assert_eq!(lc.quorum().members(), ["child-1:10"]);
+        assert_eq!(lc.quorum().await.members(), ["child-1:10"]);
 
-        env.eventually(|| !env.rpc.snapshots.borrow().is_empty())
+        env.eventually(async || !env.rpc.snapshots.borrow().is_empty())
             .await;
         let call = env.rpc.snapshots.borrow()[0].clone();
         assert_eq!((call.follower.as_str(), call.shard), ("child-1", 10));
@@ -112,8 +112,8 @@ fn test_leader_controller_observer_closed_on_new_term() {
             .unwrap();
 
         new_term(&lc, 6).await.unwrap();
-        assert_eq!(lc.term(), 6);
-        assert_eq!(lc.role(), Role::Fenced);
+        assert_eq!(lc.term().await, 6);
+        assert_eq!(lc.role().await, Role::Fenced);
 
         lc.close().await.unwrap();
     });
@@ -128,12 +128,12 @@ fn test_leader_controller_remove_observer() {
         add_observer(&lc, 5, "observer-1", invalid, Some(target_shard))
             .await
             .unwrap();
-        assert_eq!(lc.quorum().members(), ["observer-1:10"]);
+        assert_eq!(lc.quorum().await.members(), ["observer-1:10"]);
 
         remove_observer(&lc, 5, "observer-1", target_shard)
             .await
             .unwrap();
-        assert!(lc.quorum().members().is_empty());
+        assert!(lc.quorum().await.members().is_empty());
         // Idempotent
         remove_observer(&lc, 5, "observer-1", target_shard)
             .await

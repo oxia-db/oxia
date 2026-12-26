@@ -87,7 +87,8 @@ fn test_leader_records_its_checksum_until_the_term_ends() {
         let env = env.with_checksum_interval(INTERVAL);
         let lc = lead(&env, "ends", &[Feature::FEATURE_DB_CHECKSUM]).await;
         let start = head(&lc).await;
-        env.eventually(|| lc.applied_offset() > start).await;
+        env.eventually(async || lc.applied_offset().await > start)
+            .await;
 
         let fenced = oxia_rt::timeout(Duration::from_secs(10), new_term(&lc, 2)).await;
         let fenced = fenced.expect("the records didn't end").unwrap();
@@ -99,7 +100,8 @@ fn test_leader_records_its_checksum_until_the_term_ends() {
             .await
             .unwrap();
         let start = head(&lc).await;
-        env.eventually(|| lc.applied_offset() > start).await;
+        env.eventually(async || lc.applied_offset().await > start)
+            .await;
         let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
         closed.expect("the records didn't end").unwrap();
     });
@@ -115,11 +117,12 @@ fn test_leader_controller_propose_record_checksum() {
         new_term_with_features(&lc, 1, &checksum).await;
         become_leader(&lc, 1, 1, &checksum).await.unwrap();
         write(&lc, "a").await.unwrap();
-        let db = lc.db().unwrap();
+        let db = lc.db().await.unwrap();
         let before = db.checksum();
         assert!(!before.is_zero());
 
-        record(&lc.quorum()).await;
+        let quorum = lc.quorum().await;
+        record(&quorum).await;
         let entries = entries(&lc).await;
         let last = entries.last().unwrap();
         let value = LogEntryValue::decode_from_slice(&last.value).unwrap();
@@ -146,7 +149,8 @@ fn test_leader_controller_propose_record_checksum_logs_a_failure() {
             let lc = lead(&env, "refused", &checksum).await;
             write(&lc, "a").await.unwrap();
             freeze(&lc, 1, true).await.unwrap();
-            record(&lc.quorum()).await;
+            let quorum = lc.quorum().await;
+            record(&quorum).await;
             lc.close().await.unwrap();
         });
     });

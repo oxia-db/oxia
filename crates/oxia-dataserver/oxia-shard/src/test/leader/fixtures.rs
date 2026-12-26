@@ -112,14 +112,14 @@ impl Env {
     pub(super) async fn follower_db(&self, lc: &Lc, follower: &str) -> Db<SimFs> {
         let key_sorting = Some(Encoder::Hierarchical);
         let db = oxia_db::tests::open(&self.databases, follower, SHARD, key_sorting).await;
-        let last = lc.log().last_offset();
+        let last = lc.log().await.last_offset();
         self.apply_sent(follower, &db, last).await;
         db
     }
 
     /// Applies to `db`, the one of `follower`, the entries that a leader sent it, up to `last`.
     pub(in crate::leader) async fn apply_sent<F: Fs>(&self, follower: &str, db: &Db<F>, last: i64) {
-        self.eventually(|| self.rpc.sent(follower).contains(&last))
+        self.eventually(async || self.rpc.sent(follower).contains(&last))
             .await;
         for entry in self.rpc.entries(follower) {
             // A stream sends again what the one before it did
@@ -131,7 +131,7 @@ impl Env {
     }
 
     pub(super) async fn assert_same_as(&self, lc: &Lc, follower: &Db<SimFs>) {
-        let db = lc.db().unwrap();
+        let db = lc.db().await.unwrap();
         for key in ["k000", "k100", "k101", "k199"] {
             assert_eq!(get(&db, key).await, get(follower, key).await, "{key}");
         }
@@ -159,9 +159,9 @@ impl Env {
         oxia_db::tests::open(&self.databases, NAMESPACE, SHARD, key_sorting).await
     }
 
-    pub(crate) async fn eventually(&self, condition: impl Fn() -> bool) {
+    pub(crate) async fn eventually(&self, condition: impl AsyncFn() -> bool) {
         for _ in 0..1000 {
-            if condition() {
+            if condition().await {
                 return;
             }
             oxia_rt::sleep(Duration::from_millis(10)).await;
@@ -296,7 +296,7 @@ impl Env {
             );
             return;
         }
-        self.eventually(|| !self.rpc.entries(follower).is_empty())
+        self.eventually(async || !self.rpc.entries(follower).is_empty())
             .await;
         assert_eq!(self.rpc.entries(follower)[0].offset, first_append);
     }
@@ -315,7 +315,7 @@ impl Subscription {
     }
 
     pub(super) async fn join(self, env: &Env) -> Result<(), ShardError> {
-        env.eventually(|| self.is_finished()).await;
+        env.eventually(async || self.is_finished()).await;
         self.ended.borrow_mut().take().unwrap()
     }
 }

@@ -116,7 +116,7 @@ fn test_shards_director_close_logs_the_shard_that_fails_to_close() {
     tracing::subscriber::with_default(subscriber, || {
         simulate_once(async |env| {
             let sd = env.shard(1);
-            follow_with_entry(&sd).await;
+            follow_with_entry(&env, &sd).await;
             sd.close_log().await;
 
             sd.close().await.unwrap_err();

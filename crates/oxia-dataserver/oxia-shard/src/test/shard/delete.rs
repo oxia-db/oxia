@@ -50,7 +50,7 @@ fn test_shards_director_delete_shard_leader_error() {
         assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
 
         // The shard still leads
-        assert_eq!(sd.role(), Role::Leader);
+        assert_eq!(sd.role().await, Role::Leader);
         sd.write(puts(vec![put("k1", "hello")])).await.unwrap();
         sd.close().await.unwrap();
     });
@@ -67,7 +67,7 @@ fn test_shards_director_delete_shard_that_no_call_opened() {
         let sd = env.shard(1);
         let err = sd.delete(NAMESPACE, 1).await.unwrap_err();
         assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
-        assert_eq!((sd.role(), sd.term()), (Role::Fenced, 2));
+        assert_eq!((sd.role().await, sd.term().await), (Role::Fenced, 2));
 
         sd.delete(NAMESPACE, 2).await.unwrap();
         let sd = env.shard(1);
@@ -116,7 +116,7 @@ fn test_shards_director_delete_shard_follower_error() {
         assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
 
         // The shard stays in place
-        assert_eq!((sd.role(), sd.term()), (Role::Fenced, 2));
+        assert_eq!((sd.role().await, sd.term().await), (Role::Fenced, 2));
 
         // Of the right term
         sd.delete(NAMESPACE, 2).await.unwrap();

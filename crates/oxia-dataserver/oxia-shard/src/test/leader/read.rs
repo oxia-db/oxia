@@ -56,7 +56,7 @@ fn test_leader_controller_read_allocations() {
         let gets = Vec::from(keys.map(get_value));
         assert_eq!(read_all(&lc, gets.clone()).await.unwrap().len(), 4);
 
-        let db = lc.db().unwrap();
+        let db = lc.db().await.unwrap();
         let read = |count: usize| {
             let request = ReadRequest {
                 shard: Some(SHARD),
@@ -142,7 +142,7 @@ fn test_leader_controller_range_scan_allocations() {
             .unwrap();
         assert_eq!(range_scan(&lc, "/a", "/g", false).await.len(), 6);
 
-        let db = lc.db().unwrap();
+        let db = lc.db().await.unwrap();
         let scan = |end: &str, count: usize| {
             let request = RangeScanRequestView {
                 start_inclusive: b"/a",
@@ -221,7 +221,7 @@ fn test_leader_controller_read_does_not_wait_for_stalled_append() {
         lc.write(puts(vec![put("a", "value-a")])).await.unwrap();
 
         let appended = lc.propose_write(puts(vec![put("b", "value-b")])).await;
-        assert_eq!(lc.log().last_offset(), 0);
+        assert_eq!(lc.log().await.last_offset(), 0);
         let response = read_one(&lc, get_value("a")).await;
         assert_eq!(response.value, Some(b"value-a".to_vec()));
 
@@ -432,7 +432,7 @@ fn test_leader_controller_logs_requests_at_debug_level() {
             become_leader(&lc, 1, 1, &[]).await.unwrap();
             let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
             write(&lc, "a").await.unwrap();
-            env.eventually(|| batches.borrow().len() > 1).await;
+            env.eventually(async || batches.borrow().len() > 1).await;
             read_all(&lc, vec![get_value("a")]).await.unwrap();
             list(&lc, "", "z", false).await;
             range_scan(&lc, "", "z", false).await;

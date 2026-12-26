@@ -52,10 +52,10 @@ fn test_follower_restore_commit_offset() {
         db.close().await.unwrap();
 
         let fc = env.open().await;
-        assert_eq!(fc.role(), Role::Fenced);
-        assert_eq!(fc.term(), 6);
-        assert_eq!(fc.applied_offset(), 9);
-        assert_eq!(get_status(&fc).unwrap().head_offset, 9);
+        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.term().await, 6);
+        assert_eq!(fc.applied_offset().await, 9);
+        assert_eq!(get_status(&fc).await.unwrap().head_offset, 9);
         let res = new_term(&fc, 7).await.unwrap();
         assert_eq!(head(&res), (INVALID_TERM, 9));
         assert_eq!(res.commit_offset, 9);
@@ -74,8 +74,8 @@ fn test_follower_stop_drops_its_handles_on_the_database() {
             .add_request(add_request(1, 0, &[("a", "0")], 0))
             .await;
         assert_eq!(stream.get_response().await, 0);
-        assert!(is_streaming(&fc));
-        let db = fc.peek(|state| format!("{:?}", state.replica().db()));
+        assert!(is_streaming(&fc).await);
+        let db = fc.ask(|state| format!("{:?}", state.replica().db())).await;
         assert_eq!(db.as_deref(), Some("Db { handles: 2, .. }"));
 
         let replica = fc.stop_role().await;
@@ -102,8 +102,8 @@ fn test_follower_controller_delete_shard() {
         fc.close().await.unwrap();
 
         let fc = env.open().await;
-        assert_eq!(fc.role(), Role::NotMember);
-        assert_eq!(fc.log().last_offset(), INVALID_OFFSET);
+        assert_eq!(fc.role().await, Role::NotMember);
+        assert_eq!(fc.log().await.last_offset(), INVALID_OFFSET);
         fc.close().await.unwrap();
     });
 }
@@ -132,8 +132,8 @@ fn test_follower_controller_delete_shard_wrong_term() {
 fn test_follower_controller_closed() {
     simulate(async |env| {
         let fc = env.open().await;
-        assert_eq!(fc.term(), INVALID_TERM);
-        assert_eq!(fc.role(), Role::NotMember);
+        assert_eq!(fc.term().await, INVALID_TERM);
+        assert_eq!(fc.role().await, Role::NotMember);
         fc.close().await.unwrap();
 
         let err = new_term(&fc, 2).await.unwrap_err();
@@ -163,9 +163,9 @@ fn test_follower_get_status() {
         for offset in 0..3 {
             assert_eq!(stream.get_response().await, offset);
         }
-        env.eventually(|| get_status(&fc).unwrap().commit_offset == 1)
+        env.eventually(async || get_status(&fc).await.unwrap().commit_offset == 1)
             .await;
-        let res = get_status(&fc).unwrap();
+        let res = get_status(&fc).await.unwrap();
         assert_eq!(
             res,
             ShardStatus {
@@ -235,7 +235,7 @@ fn test_follower_controller_new_follower_controller_opens_database_with_term_key
             };
             let fc = env.shard();
             new_term_with(&fc, 1, &config).await.unwrap();
-            assert_eq!(fc.db().unwrap().key_sorting(), encoder);
+            assert_eq!(fc.db().await.unwrap().key_sorting(), encoder);
             fc.close().await.unwrap();
         });
     }
@@ -274,7 +274,7 @@ fn test_follower_controller_rejects_requests_once_closed() {
         let err = err.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err:?}");
         assert_eq!(err.status().code(), Code::Unavailable);
-        assert!(matches!(get_status(&fc), Err(ShardError::Closed)));
+        assert!(matches!(get_status(&fc).await, Err(ShardError::Closed)));
         assert!(matches!(delete(&fc, 1).await, Err(ShardError::Closed)));
     });
 }
@@ -349,13 +349,14 @@ fn test_follower_reports_its_checksums() {
         stream.add_request(append).await;
         assert_eq!(stream.get_response().await, 1);
         stream.add_request(advertisement(1)).await;
-        env.eventually(|| fc.applied_offset() == 1).await;
+        env.eventually(async || fc.applied_offset().await == 1)
+            .await;
 
-        let read = entry_at(&fc.wal(), 1).await;
+        let read = entry_at(&fc.wal().await, 1).await;
         let entry_crc = read.meta().checksum.unwrap();
         assert_eq!(
             kv_metric("oxia_dataserver_db_checksum_count", namespace),
-            Some(f64::from(fc.db().unwrap().checksum().0))
+            Some(f64::from(fc.db().await.unwrap().checksum().0))
         );
         assert_eq!(
             kv_metric("oxia_dataserver_wal_checksum_count", namespace),
@@ -375,8 +376,8 @@ fn test_follower_reports_its_checksums() {
 fn test_follower_controller_reports_the_features_and_the_checksum_of_the_database() {
     simulate(async |env| {
         let fc = env.open().await;
-        assert!(!fc.has_feature(Feature::FEATURE_DB_CHECKSUM));
-        assert_eq!(fc.db().unwrap().checksum(), Checksum(0));
+        assert!(!fc.has_feature(Feature::FEATURE_DB_CHECKSUM).await);
+        assert_eq!(fc.db().await.unwrap().checksum(), Checksum(0));
         fc.close().await.unwrap();
     });
 }
@@ -465,9 +466,9 @@ fn test_follower_controller_new_follower_controller_applies_new_term_options() {
         };
         let fc = env.shard();
         new_term_with(&fc, 2, &config).await.unwrap();
-        assert_eq!(fc.term(), 2);
-        assert_eq!(fc.role(), Role::Fenced);
-        let mut reader = fc.db().unwrap().notifications(INVALID_OFFSET);
+        assert_eq!(fc.term().await, 2);
+        assert_eq!(fc.role().await, Role::Fenced);
+        let mut reader = fc.db().await.unwrap().notifications(INVALID_OFFSET);
         let read = reader.next().await;
         assert!(
             matches!(read, Err(DbError::NotificationsDisabled)),
