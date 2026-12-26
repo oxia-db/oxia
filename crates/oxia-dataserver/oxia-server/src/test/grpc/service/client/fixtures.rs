@@ -41,8 +41,8 @@ use roble::Fs;
 use roble::sim::SimFs;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::service::client::{ClientService, Handlers};
-use crate::service::stream::ReplyStream;
+use crate::grpc::service::client::{ClientService, Handlers};
+use crate::grpc::service::stream::ReplyStream;
 
 pub(super) const SHARD: i64 = 1;
 
@@ -402,7 +402,7 @@ pub(super) async fn capture_logs(body: impl Future<Output = ()>) -> Vec<String> 
     body.await;
     logs.text()
         .lines()
-        .filter(|line| line.contains(" oxia_server::service::client::handlers: "))
+        .filter(|line| line.contains(" oxia_server::grpc::service::client::handlers: "))
         .map(str::to_owned)
         .collect()
 }

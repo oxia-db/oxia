@@ -14,7 +14,7 @@
 
 //! `OxiaCoordination`, the service of the coordinator, on the internal port, from
 //! `internal_rpc_server.go`: the calls that move a shard between terms and roles, and those
-//! for the whole server ([routing](../../../../../docs/rust/3-routing.md) §9).
+//! for the whole server ([routing](../../../../../../docs/rust/3-routing.md) §9).
 //!
 //! The data slot that accepts a call for the whole server serves it. `Handshake` and
 //! `PushShardAssignments` change the whole server: the slot mails the change to the ctl slot,
@@ -475,5 +475,5 @@ fn hash_range(view: &Int32HashRangeView<'_>) -> Int32HashRange {
 }
 
 #[cfg(test)]
-#[path = "../test/service/coordination/mod.rs"]
+#[path = "../../test/grpc/service/coordination/mod.rs"]
 mod tests;

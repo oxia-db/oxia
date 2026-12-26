@@ -98,10 +98,10 @@ oxia-server       DataServer: what it starts from, how it starts, and how it clo
                   DataServerError
   slot              the data slots and the ctl slot, their messages, the assignments of
                     a data slot, and which slot has a shard
-  service           a file per service of the protocol
-    stream          how a handler runs, and what it streams
-  grpc              the gRPC server of a port, its services, where a call to each method
-                    has its shard, and the checks of the ports
+  grpc              the gRPC server of a port, which services it has, where a call to each
+                    method has its shard, and the checks of the ports
+    service         a file per service of the protocol
+      stream        how a handler runs, and what it streams
   config            the configuration, its defaults and its checks, and how the server
                     follows its file
 

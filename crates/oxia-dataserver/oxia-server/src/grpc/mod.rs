@@ -15,10 +15,13 @@
 //! The gRPC servers of the ports, grpc-compio's, with the settings of Oxia's, and the way of a
 //! call to its service (`docs/rust/3-routing.md` §3).
 //!
-//! `public_router` and `internal_router` are the servers of the two ports on a data slot, with
-//! their services. grpc-compio takes a call to the slot of its shard first: `route_call` finds
-//! the shard, and the `slot` module its slot. There, the layer of the port, `AuthorityCheck` or
-//! `InstanceCheck`, checks the call before its service gets it.
+//! A call comes through the files in this order:
+//! - `server`: the server of the port, with its TLS, which checks the token of the call;
+//! - `router`: which services are on the port, and what it has checked of their calls;
+//! - `method`: where the call has its shard, if its method is for one. The `slot` module says which
+//!   data slot has that shard, and grpc-compio takes the call there;
+//! - `checks`: what the port checks of the call there, its authority or its instance;
+//! - `service`: the service of the call, which runs it on the shard.
 //!
 //! The Go server leaves gRPC to grpc-go 1.85, and grpc-compio does what
 //! grpc-go does where a client can tell: it checks the head of a request in
@@ -31,6 +34,7 @@ mod checks;
 mod method;
 mod router;
 mod server;
+mod service;
 
 pub(crate) use self::checks::{CalledAuthority, refuse_authority};
 pub(crate) use self::router::{internal_router, public_router};

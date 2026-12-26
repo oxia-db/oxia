@@ -35,7 +35,7 @@ use oxia_shard::{Promise, Role, Shard, ShardDirector, ShardReader, ShardWriter};
 use tokio::sync::mpsc;
 
 use crate::grpc::CalledAuthority;
-use crate::service::stream::{Batches, TaskReplies};
+use crate::grpc::service::stream::{Batches, TaskReplies};
 use crate::slot::ShardAssignmentsDispatcher;
 
 /// The writes of a stream that wait for the client to take their responses.

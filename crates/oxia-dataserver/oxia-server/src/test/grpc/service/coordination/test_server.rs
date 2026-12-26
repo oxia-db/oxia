@@ -40,9 +40,8 @@ use roble::sim::SimFs;
 use tokio::sync::mpsc;
 use tracing::subscriber::{DefaultGuard, NoSubscriber};
 
-use crate::service::CoordinationService;
-use crate::service::tests::fixtures::leading;
-use crate::slot::tests::fixtures::{TestCtl, TestData, new_data_slot};
+use crate::grpc::service::CoordinationService;
+use crate::slot::tests::fixtures::{TestCtl, TestData, leading, new_data_slot};
 
 /// Runs `test` with a server that no handshake has bound yet.
 pub(super) async fn run<F: Future<Output = ()>>(test: impl FnOnce(TestServer) -> F) {

@@ -29,9 +29,9 @@ use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest}
 
 use super::fixtures::{next_reply, view};
 use crate::grpc::CalledAuthority;
-use crate::service::client::get_shard_assignments;
-use crate::service::stream::{ReplyStream, stream_replies};
-use crate::service::tests::fixtures::{assignments, leading};
+use crate::grpc::service::client::get_shard_assignments;
+use crate::grpc::service::stream::{ReplyStream, stream_replies};
+use crate::slot::tests::fixtures::{assignments, leading};
 
 /// A client on `a:1` that asks for the assignments, and its call. The transport takes a reply once
 /// the client took the one before.

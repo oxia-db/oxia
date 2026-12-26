@@ -29,5 +29,5 @@ pub(crate) use self::health::HealthService;
 pub(crate) use self::replication::ReplicationService;
 
 #[cfg(test)]
-#[path = "../test/service/mod.rs"]
-pub(crate) mod tests;
+#[path = "../../test/grpc/service/mod.rs"]
+mod tests;

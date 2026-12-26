@@ -36,8 +36,8 @@ use oxia_shard::tests::{new_director, simulate};
 use oxia_shard::{Director, Leadership, NewTermConfig, Role, Shard, ShardDirector, ShardHandle};
 
 use super::fixtures::{SHARD, handlers, lead, many_keys, message, next_reply, stream_of};
-use crate::service::client::{Handlers, MAX_TOTAL_READ_VALUE_SIZE};
-use crate::service::stream::ReplyStream;
+use crate::grpc::service::client::{Handlers, MAX_TOTAL_READ_VALUE_SIZE};
+use crate::grpc::service::stream::ReplyStream;
 use crate::slot::ShardAssignmentsDispatcher;
 
 type DiskDirector = Director<FaultFs, ReplicationRpcProvider>;

@@ -26,7 +26,7 @@ use oxia_shard::tests::{TempDir, log_buffer, log_config};
 use oxia_shard::{Director, DirectorConfig, Leadership, Shard, ShardDirector, ShardHandle};
 use roble::sim::SimFs;
 
-use crate::service::coordination;
+use crate::grpc::service::coordination;
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
@@ -78,7 +78,7 @@ pub(super) async fn capture_logs(body: impl Future<Output = ()>) -> Vec<String> 
     body.await;
     logs.text()
         .lines()
-        .filter(|line| line.contains(" oxia_server::service::coordination"))
+        .filter(|line| line.contains(" oxia_server::grpc::service::coordination"))
         .map(str::to_owned)
         .collect()
 }

@@ -32,10 +32,9 @@ use tokio::sync::oneshot;
 use super::*;
 use crate::config::StandaloneShards;
 use crate::error::DataServerError;
-use crate::service::tests::fixtures::leading;
 use crate::slot::SlotStatus;
 use crate::slot::tests::fixtures::{
-    INSTANCE, Start, TestCtl, TestData, new_ctl_slot, no_routes, on_data_slots, stop,
+    INSTANCE, Start, TestCtl, TestData, leading, new_ctl_slot, no_routes, on_data_slots, stop,
 };
 
 /// The answer of the ctl slot, which runs, to a message that a data slot sends.

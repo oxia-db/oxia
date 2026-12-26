@@ -14,6 +14,5 @@
 
 //! The services of the two ports, on a server with real slots.
 
-pub(crate) mod fixtures;
 mod internal;
 mod public;

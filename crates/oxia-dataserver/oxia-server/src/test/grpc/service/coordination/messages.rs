@@ -21,7 +21,7 @@ use oxia_proto::replication::{
     NewTermOptions,
 };
 
-use crate::service::coordination::*;
+use crate::grpc::service::coordination::*;
 
 fn entry(term: i64, offset: i64) -> EntryId {
     EntryId {

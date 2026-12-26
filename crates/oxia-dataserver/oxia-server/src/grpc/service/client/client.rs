@@ -34,7 +34,7 @@ use oxia_shard::ShardDirector;
 
 use super::handlers::{Handlers, get_shard_assignments};
 use crate::grpc::refuse_authority;
-use crate::service::stream::{ReplyStream, TaskReplies, stream_apart, stream_replies};
+use crate::grpc::service::stream::{ReplyStream, TaskReplies, stream_apart, stream_replies};
 use crate::slot::DataSlot;
 
 /// The writes of a stream that wait for the shard, besides those that it has appended.

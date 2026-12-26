@@ -38,8 +38,8 @@ use super::fixtures::{
     Calls, SHARD, ToCaller, capture_logs, finish, handlers, lead, message, serve, stream_of, view,
     within, write_on,
 };
-use crate::service::client::complain;
-use crate::service::tests::fixtures::assignments;
+use crate::grpc::service::client::complain;
+use crate::slot::tests::fixtures::assignments;
 
 /// The methods that stream their replies to a client that reads.
 const STREAMS: [&str; 5] = [

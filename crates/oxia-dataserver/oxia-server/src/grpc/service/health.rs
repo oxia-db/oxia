@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! `Health`, the health service of gRPC, on both ports, as Go's `ClosableHealthServer`
-//! ([routing](../../../../../docs/rust/3-routing.md) §9): the coordinator
+//! ([routing](../../../../../../docs/rust/3-routing.md) §9): the coordinator
 //! watches it, and the probes of Kubernetes check it.
 //!
 //! It knows two services: the whole server, whose name is empty, and its
@@ -42,7 +42,7 @@ use crate::slot::ShardAssignmentsDispatcher;
 const READINESS: &str = "oxia-readiness";
 
 #[cfg(test)]
-#[path = "../test/service/health.rs"]
+#[path = "../../test/grpc/service/health.rs"]
 mod tests;
 
 /// The health service of a data slot, told from its assignments.

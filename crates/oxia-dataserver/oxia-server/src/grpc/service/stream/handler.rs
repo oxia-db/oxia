@@ -32,7 +32,7 @@ use oxia_shard::rpc::{Replies, Requests};
 use tokio::sync::{mpsc, oneshot};
 
 #[cfg(test)]
-#[path = "../../test/service/stream/handler.rs"]
+#[path = "../../../test/grpc/service/stream/handler.rs"]
 mod tests;
 
 /// The replies of a handler on a task of its own that wait for the call to

@@ -37,7 +37,6 @@ pub mod config;
 mod dataserver;
 pub mod error;
 pub mod grpc;
-mod service;
 mod slot;
 
 pub use self::config::{DataServerConfig, StandaloneShards};

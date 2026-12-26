@@ -36,7 +36,7 @@ use oxia_proto::services::RequestView;
 use oxia_proto::services::health::health_server::Health;
 
 use super::{HealthService, READINESS};
-use crate::service::stream::ReplyStream;
+use crate::grpc::service::stream::ReplyStream;
 
 #[test]
 fn test_shard_assignment_dispatcher_readiness_probe() {

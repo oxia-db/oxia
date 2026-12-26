@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The data slots and the ctl slot of the tests, on the simulated filesystem, and what holds the
-//! ctl slot in the middle of a message.
+//! The data slots and the ctl slot of the tests, on the simulated filesystem, what holds the ctl
+//! slot in the middle of a message, and the assignments that the tests give.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -29,6 +29,9 @@ use grpc_compio::server::{
 use oxia_async::{CancellationToken, Publisher, Watch, watch};
 use oxia_ctl::manifest::Manifest;
 use oxia_ctl::{Assignments, Found};
+use oxia_proto::io::oxia::proto::v1::{
+    NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
+};
 use oxia_shard::Director;
 use oxia_shard::rpc::ReplicationRpcProvider;
 use oxia_shard::tests::TempDir;
@@ -198,5 +201,31 @@ impl Wake for Gate {
         // It gets a message to fail, and none if the other end is dropped
         let fails = self.released.lock().unwrap().recv().is_ok();
         assert!(!fails, "the ctl slot fails");
+    }
+}
+
+/// The assignments of the namespace `default`, whose only shard, 1, `leader`
+/// leads.
+pub(crate) fn leading(leader: &str) -> ShardAssignments {
+    assignments(&[("default", &[(1, leader)])])
+}
+
+/// The assignments of `namespaces`, each with the leaders of its shards.
+pub(crate) fn assignments(namespaces: &[(&str, &[(i64, &str)])]) -> ShardAssignments {
+    let namespaces = namespaces.iter().map(|&(name, shards)| {
+        let assignments = shards.iter().map(|&(shard, leader)| ShardAssignment {
+            shard,
+            leader: leader.as_bytes().to_vec(),
+            ..Default::default()
+        });
+        let namespace = NamespaceShardsAssignment {
+            assignments: assignments.collect(),
+            ..Default::default()
+        };
+        (name.to_owned(), namespace)
+    });
+    ShardAssignments {
+        namespaces: namespaces.collect(),
+        ..Default::default()
     }
 }

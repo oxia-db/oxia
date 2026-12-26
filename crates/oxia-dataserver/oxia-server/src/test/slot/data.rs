@@ -38,9 +38,8 @@ use super::*;
 use crate::config::Config;
 use crate::config::StandaloneShards;
 use crate::error::DataServerError;
-use crate::service::tests::fixtures::leading;
 use crate::slot::tests::fixtures::{
-    HeldCtl, INSTANCE, Start, TestCtl, TestData, new_data_slot, on_data_slots, stop,
+    HeldCtl, INSTANCE, Start, TestCtl, TestData, leading, new_data_slot, on_data_slots, stop,
 };
 
 /// A slot serves once it has heard from the ctl slot, which names an

@@ -32,7 +32,7 @@ use oxia_shard::ShardDirector;
 use super::GrpcServer;
 use super::checks::{AuthorityCheck, InstanceCheck};
 use super::method::{opens_shard, route_call};
-use crate::service::{ClientService, CoordinationService, HealthService, ReplicationService};
+use super::service::{ClientService, CoordinationService, HealthService, ReplicationService};
 use crate::slot::{DataSlot, ShardPlacement};
 
 /// The server of the public port on a data slot. In a standalone server, it
