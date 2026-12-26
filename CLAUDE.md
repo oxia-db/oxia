@@ -139,6 +139,16 @@ it. A module without submodules stays `foo.rs`, with no `foo/` beside it: the te
 a module file sees its API at a glance, and a change of the implementation never touches the files that define the
 API. `just rust-module-files` checks it, and `just rust-lint` and CI run it.
 
+The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
+- **Root**: `lib.rs`, with the trait of the crate if it has one, and `error.rs`, with its only error type. Everything
+  else is in a directory.
+- **Ownership**: a directory is inside the one of its owner, e.g. the quorum in `lead/`, as only a leader has one. What
+  several own is in the nearest directory that they share.
+- **Traits**: a trait is for what several types implement, e.g. the states of a shard, or for what another crate calls:
+  then the trait has the full name and the type a short one, e.g. `DataServer` and `Server`. Without a trait, the docs
+  of the `mod.rs` say what its main type does.
+- **Configuration**: it is in a file of its own, e.g. `config.rs`, apart from what is made of it.
+
 ### Names of the API
 
 - **Getters**: `foo(&self) -> &T`, or `-> T` if `T: Copy`; `foo_mut(&mut self) -> &mut T`; `is_foo()` or
