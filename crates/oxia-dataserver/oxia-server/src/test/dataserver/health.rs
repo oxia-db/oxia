@@ -14,6 +14,7 @@
 
 //! The health of a server, on both of its ports, which the ctl slot tells.
 
+use std::net::{Ipv4Addr, TcpStream};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -23,8 +24,8 @@ use oxia_proto::replication::{KeySortingType, NewTermResponse};
 use oxia_rpc::client::Client;
 
 use super::fixtures::{
-    DataDir, HEALTH_CHECK, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, are_free, bind, boot,
-    config, connect, coordinate, health, new_server, new_term_request, ports, standalone, start,
+    DataDir, HEALTH_CHECK, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, bind, boot, config,
+    connect, coordinate, health, new_server, new_term_request, ports, standalone, start,
 };
 use oxia_config::InitialShards;
 
@@ -85,7 +86,8 @@ async fn test_server_with_initial_shards_is_ready_once_its_port_opens() {
         let client = connect(port);
         let mut server = standalone(config, shards);
         let first = async {
-            while are_free([port, port]) {
+            // Not by a bind, which could take the port from the server
+            while TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err() {
                 oxia_rt::sleep(Duration::from_micros(100)).await;
             }
             check(&client).await
