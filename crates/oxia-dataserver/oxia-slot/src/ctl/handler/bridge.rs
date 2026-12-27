@@ -21,7 +21,7 @@ use oxia_shard::ShardDirector;
 
 use crate::ToData;
 use crate::ctl::{CtlSlot, FindOrAssign, Found, Lead, Left, ToCtl};
-use crate::initial_shards::lead_initial_shards;
+use crate::initial::lead_initial_shards;
 
 #[cfg(test)]
 #[path = "../../test/ctl/handler/bridge.rs"]

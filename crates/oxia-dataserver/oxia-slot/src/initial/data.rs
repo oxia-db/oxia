@@ -23,7 +23,7 @@ use oxia_shard::{Leadership, NewTermConfig, ShardControl, ShardDirector};
 use crate::error::SlotError;
 
 #[cfg(test)]
-#[path = "../test/initial_shards/data.rs"]
+#[path = "../test/initial/data.rs"]
 mod tests;
 
 /// The features that the server enables on these shards, as Go's standalone server: those

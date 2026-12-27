@@ -25,7 +25,7 @@ use crate::ctl::CtlSlot;
 use crate::error::SlotError;
 
 #[cfg(test)]
-#[path = "../test/initial_shards/ctl.rs"]
+#[path = "../test/initial/ctl.rs"]
 mod tests;
 
 /// Places the `shards` on the data slots of the server of `slot`, evenly, has each lead its part of
