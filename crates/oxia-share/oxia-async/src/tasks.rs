@@ -14,9 +14,11 @@
 
 //! The tasks of a component.
 
-use std::future::Future;
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
 
 use oxia_rt::spawn;
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -58,6 +60,25 @@ impl Tasks {
     /// Starts `task`.
     pub fn spawn(&self, task: impl Future<Output = ()> + 'static) {
         spawn(self.tracker.track_future(task)).detach();
+    }
+
+    /// Starts `task` now, whether or not anything polls what this returns: its output, or `None` if it
+    /// panicked.
+    ///
+    /// Dropping what this returns doesn't cut the task, and neither does the context, as with
+    /// [`spawn`](Self::spawn): it is for what has to go on to its end once whoever waits for it is
+    /// gone.
+    pub fn run<T, F>(&self, task: F) -> impl Future<Output = Option<T>> + Unpin + use<T, F>
+    where
+        T: 'static,
+        F: Future<Output = T> + 'static,
+    {
+        let (reply, mut output) = oneshot::channel();
+        self.spawn(async move {
+            // Whoever waits may be gone
+            let _ = reply.send(task.await);
+        });
+        poll_fn(move |cx| Pin::new(&mut output).poll(cx).map(Result::ok))
     }
 
     /// Cancels the context, and waits until every task has ended.

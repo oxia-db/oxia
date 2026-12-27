@@ -37,7 +37,6 @@ use tracing::field::display;
 use super::CtlSlot;
 use super::manifest::Binding;
 use crate::error::SlotError;
-use crate::run::run_to_end;
 
 #[cfg(test)]
 #[path = "../test/ctl/service/mod.rs"]
@@ -78,10 +77,10 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CtlService<D> {
             .map_err(|_| Status::invalid_argument("instance id must be UTF-8"))?;
         let slot_ctx = self.slot_ctx.clone();
         // Even if the coordinator goes away: the write of the MANIFEST isn't cut halfway
-        let bound = run_to_end(self.slot_ctx.local().tasks(), async move {
-            Ok(slot_ctx.local().bind(&instance_id).await)
-        });
-        let status = match bound.await? {
+        let tasks = self.slot_ctx.local().tasks();
+        let bound = tasks.run(async move { slot_ctx.local().bind(&instance_id).await });
+        let panicked = || Status::internal("the shard ended the call without a status");
+        let status = match bound.await.ok_or_else(panicked)? {
             Ok(Binding::Bound) => HandshakeStatus::HANDSHAKE_STATUS_BOUND,
             Ok(Binding::AlreadyBound) => HandshakeStatus::HANDSHAKE_STATUS_ALREADY_BOUND,
             Err(SlotError::InstanceIdMismatch { .. }) => HandshakeStatus::HANDSHAKE_STATUS_MISMATCH,

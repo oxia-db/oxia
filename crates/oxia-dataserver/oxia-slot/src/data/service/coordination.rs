@@ -42,7 +42,6 @@ use oxia_shard::{
 };
 
 use crate::DataSlot;
-use crate::run::run_to_end;
 
 /// The answer to a call: the encoding of its response, or the status that it ends with.
 type Answer = Result<Response<Bytes>, Status>;
@@ -100,13 +99,14 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
     async fn delete_shard(&self, request: Request<RequestView<DeleteShardRequest>>) -> Answer {
         let (slot_ctx, request) = (self.slot_ctx.clone(), request.into_inner());
         let tasks = Rc::clone(slot_ctx.local().tasks());
-        let deleted = run_to_end(&tasks, async move {
+        let deleted = tasks.run(async move {
             // Both steps, so that no client that goes away leaves a deleted shard
             // in its slot
             let leave = async |shard| DataSlot::release_shard(&slot_ctx, shard).await;
             delete_shard(&**slot_ctx.local().director(), &request, leave).await
         });
-        deleted.await.map(Response::new)
+        let panicked = || Status::internal("the shard ended the call without a status");
+        deleted.await.ok_or_else(panicked)?.map(Response::new)
     }
 
     async fn get_status(&self, request: Request<RequestView<GetStatusRequest>>) -> Answer {

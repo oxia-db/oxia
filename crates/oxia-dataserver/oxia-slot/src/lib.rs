@@ -23,8 +23,8 @@
 //! internal port of the data slots to the ctl slot, which serves them.
 //!
 //! Each slot has the services that it serves, and how a call comes to them. `route` says which slot
-//! runs a call; both slots check its instance (`instance`), run what has to end on a task (`run`),
-//! and stream their replies (`stream`).
+//! runs a call; both slots check its instance (`instance`). `stream` says how a handler runs,
+//! and streams its replies.
 
 mod assignments;
 mod ctl;
@@ -32,7 +32,6 @@ mod data;
 pub mod error;
 mod instance;
 mod route;
-mod run;
 mod stream;
 
 use grpc_compio::server::SlotBridge;

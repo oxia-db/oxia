@@ -60,3 +60,46 @@ async fn dropped_tasks_are_cancelled() {
     drop(tasks);
     assert!(ctx.is_cancelled());
 }
+
+/// The task goes on once its caller is gone, and the close waits for it, and doesn't cut it.
+#[compio::test]
+async fn a_task_that_runs_outlives_its_caller() {
+    let tasks = Tasks::new(CancellationToken::new());
+    let done = Rc::new(Cell::new(false));
+    let running = tasks.run({
+        let done = Rc::clone(&done);
+        async move {
+            oxia_rt::sleep(Duration::from_millis(20)).await;
+            done.set(true);
+        }
+    });
+    let ended = oxia_rt::timeout(Duration::from_millis(1), running).await;
+    assert!(ended.is_err() && !done.get());
+    tasks.close().await;
+    assert!(done.get());
+}
+
+/// It starts without a poll of what gives its output, which comes whenever it is waited for.
+#[compio::test]
+async fn a_task_that_runs_starts_at_once() {
+    let tasks = Tasks::new(CancellationToken::new());
+    let started = Rc::new(Cell::new(false));
+    let running = tasks.run({
+        let started = Rc::clone(&started);
+        async move {
+            started.set(true);
+            5
+        }
+    });
+    oxia_rt::sleep(Duration::from_millis(1)).await;
+    assert!(started.get());
+    assert_eq!(running.await, Some(5));
+}
+
+#[compio::test]
+async fn a_task_that_panics_as_it_runs_gives_nothing() {
+    let tasks = Tasks::new(CancellationToken::new());
+    let running = tasks.run(async { panic!("the task panics") });
+    assert_eq!(running.await, None::<()>);
+    tasks.close().await;
+}

@@ -18,7 +18,7 @@
 //! away: one that reads ([`stream_replies`]), and one that has a shard change,
 //! which goes on without it. One that has something left to do once the shard
 //! answers runs on a task of its own, to its end: its answer comes back to the
-//! call ([`run_to_end`](crate::run::run_to_end)), or, for a stream, two
+//! call ([`Tasks::run`](oxia_async::Tasks::run)), or, for a stream, two
 //! channels join it to the call ([`stream_apart`]).
 //!
 //! A read sends what it finds in [`Batches`].

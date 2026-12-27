@@ -29,8 +29,6 @@ use oxia_error::Status;
 use oxia_shard::{Replies, Requests};
 use tokio::sync::mpsc;
 
-use crate::run::{answer_of, run_apart};
-
 #[cfg(test)]
 #[path = "../test/stream/handler.rs"]
 mod tests;
@@ -74,6 +72,9 @@ impl TaskReplies {
 /// The replies of the handler that `handler` starts, on a task of its own, of
 /// the `tasks` of the slot, to the `requests` of the client, of which at most `ahead` wait for it. One that
 /// doesn't decode ends the call at once, without those that still wait.
+///
+/// The handler can outlive its call, and has no context, which would cut it: it ends once its shard
+/// closes, and its call has ended.
 pub(crate) fn stream_apart<T: 'static, F>(
     tasks: &Tasks,
     mut requests: Streaming<T>,
@@ -85,7 +86,7 @@ where
 {
     let (replies, received) = mpsc::channel(REPLIES);
     let (passed, taken) = mpsc::channel(ahead);
-    let mut answer = run_apart(tasks, handler(Requests::new(taken), Replies::new(replies)));
+    let mut answer = tasks.run(handler(Requests::new(taken), Replies::new(replies)));
     // The transport passes the requests on the task of the call only
     let mut pass = Box::pin(async move {
         while let Ok(room) = passed.reserve().await {
@@ -102,7 +103,8 @@ where
     });
     let running = poll_fn(move |cx| {
         if let Poll::Ready(answer) = Pin::new(&mut answer).poll(cx) {
-            return Poll::Ready(answer_of(answer));
+            let panicked = || Status::internal("the shard ended the call without a status");
+            return Poll::Ready(answer.ok_or_else(panicked)?);
         }
         pass.as_mut().poll(cx)
     });

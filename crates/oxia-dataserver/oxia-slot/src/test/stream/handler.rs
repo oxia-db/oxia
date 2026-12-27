@@ -139,6 +139,7 @@ impl Service for Apart {
                     Ok(Some(request)) if request == "refuse" => {
                         return Err(Status::aborted("refused"));
                     }
+                    Ok(Some(request)) if request == "panic" => panic!("the handler panics"),
                     Ok(Some(request)) => replies.send(request).await?,
                     Ok(None) => break ends.borrow_mut().push("half-closed"),
                     Err(error) => {
@@ -160,7 +161,7 @@ impl Service for Apart {
 }
 
 /// The requests reach a handler on a task of its own, and its replies the
-/// client; it hears that the client has sent them all, or is gone.
+/// client; it hears that the client has sent them all, or is gone. If it panics, its call ends.
 #[compio::test]
 async fn test_stream_apart() {
     let ends = Rc::new(RefCell::new(Vec::new()));
@@ -199,4 +200,13 @@ async fn test_stream_apart() {
     let call = open().await.unwrap();
     call.send_message(Bytes::from("refuse")).await.unwrap();
     assert_eq!(call.message().await.unwrap_err().code(), Code::Aborted);
+
+    let call = open().await.unwrap();
+    call.send_message(Bytes::from("panic")).await.unwrap();
+    let panicked = call.message().await.unwrap_err();
+    assert_eq!(panicked.code(), Code::Internal);
+    assert_eq!(
+        panicked.message(),
+        "the shard ended the call without a status"
+    );
 }
