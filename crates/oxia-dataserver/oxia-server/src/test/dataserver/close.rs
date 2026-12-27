@@ -225,8 +225,8 @@ async fn test_server_panics_when_a_slot_does() {
     }
 }
 
-/// So does one of whose ports, either of them, breaks: here its sockets no longer listen. The test has a process to itself,
-/// whose sockets it looks through.
+/// So does one with a port that breaks, public or internal: here its sockets no longer listen. The test
+/// has a process to itself, whose sockets it looks through.
 #[cfg(target_os = "linux")]
 #[compio::test]
 async fn test_server_panics_when_a_port_breaks() {
