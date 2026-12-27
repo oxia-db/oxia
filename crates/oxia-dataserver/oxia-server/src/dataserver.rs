@@ -32,14 +32,13 @@ use oxia_shard::Director;
 use oxia_shard::replication::{
     GrpcReplicationProvider, ReplicationProvider, ReplicationProviderFactory,
 };
-use oxia_slot::Manifest;
+use oxia_slot::{
+    Bridge, CtlSlot, CtlSlots, DataSlot, DataSlotConfig, DataSlots, GrpcServer, Manifest, ToCtl,
+};
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
 
 use crate::error::{DataServerError, SlotError};
-use oxia_slot::{
-    Bridge, CtlSlot, CtlSlots, DataSlot, DataSlotConfig, DataSlots, GrpcServer, ToCtl,
-};
 
 #[cfg(test)]
 #[path = "test/dataserver/mod.rs"]
