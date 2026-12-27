@@ -23,6 +23,7 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::rc::Rc;
 
+use grpc_compio::BoxError;
 use grpc_compio::server::{
     Listener, Routes, Server, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
 };
@@ -42,8 +43,11 @@ use tokio::sync::oneshot;
 
 use crate::config::{DataServerConfig, StandaloneShards};
 use crate::error::DataServerError;
-use crate::grpc::{GrpcServer, internal_router, public_router};
-use crate::slot::{CtlSlot, DataSlot, DataSlotConfig, ToCtl};
+use crate::grpc::{
+    AuthorityCheck, GrpcServer, InstanceCheck, internal_routes, opens_shard, public_routes,
+    route_call,
+};
+use crate::slot::{CtlSlot, DataSlot, DataSlotConfig, ShardPlacement, ToCtl};
 
 #[cfg(test)]
 #[path = "test/dataserver/mod.rs"]
@@ -230,6 +234,7 @@ where
             return Ok(self);
         }
         let (ctx, standalone) = (&self.ctx, self.standalone);
+        let is_standalone = standalone.is_some();
         let (mut config, fs) = (self.config.config().clone(), self.fs.clone());
         if ctx.is_cancelled() {
             return Err(DataServerError::Cancelled);
@@ -249,7 +254,7 @@ where
         // The look-up of the host of an address may take long
         let opening = async {
             // Go configures and binds the internal port first
-            let (manifest, internal) = if standalone.is_some() {
+            let (manifest, internal) = if is_standalone {
                 (None, None)
             } else {
                 let manifest = Manifest::open(fs.clone(), &config.storage.database.dir).await?;
@@ -283,12 +288,43 @@ where
                     .add_routes(Routes::default())
             })
             // They close in this order, as Go's
-            .add_server(move |slot_ctx| {
+            .add_server(move |slot_ctx: SlotContext<DataSlot<Director<F, R>>>| {
                 let server = public.clone();
-                public_router(slot_ctx, server, validate_authority, standalone.is_some())
+                async move {
+                    let assignments = Rc::clone(slot_ctx.local().assignments());
+                    // They come once the shards of a standalone server lead: its clients find it ready
+                    while is_standalone && !assignments.initialized() {
+                        assignments.changed().await;
+                    }
+                    let server = server.build().await?;
+                    let check = AuthorityCheck {
+                        assignments,
+                        validate: validate_authority,
+                    };
+                    let placement = ShardPlacement::new(slot_ctx.clone(), opens_shard);
+                    Ok::<_, BoxError>(
+                        server
+                            .route_by(placement, route_call)
+                            .layer(check)
+                            .add_routes(public_routes(&slot_ctx)),
+                    )
+                }
             });
         if let Some(internal) = internal {
-            data = data.add_server(move |slot_ctx| internal_router(slot_ctx, internal.clone()));
+            data = data.add_server(move |slot_ctx: SlotContext<DataSlot<Director<F, R>>>| {
+                let server = internal.clone();
+                async move {
+                    let server = server.build().await?;
+                    let routes = internal_routes(&slot_ctx);
+                    let placement = ShardPlacement::new(slot_ctx.clone(), opens_shard);
+                    Ok::<_, BoxError>(
+                        server
+                            .route_by(placement, route_call)
+                            .layer(InstanceCheck { slot_ctx })
+                            .add_routes(routes),
+                    )
+                }
+            });
         }
         let data = data.serve();
         let ctl = Slot::new("ctl")

@@ -12,12 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The routers of the two ports: the services of each, and what it checks of their calls.
+//! The routes of the two ports: the services of each.
 
 use std::rc::Rc;
 
-use grpc_compio::BoxError;
-use grpc_compio::server::{Router, Routes, SlotContext};
+use grpc_compio::server::{Routes, SlotContext};
 use oxia_metrics::grpc::register;
 use oxia_proto::services::compat::oxia_client_server as compat;
 use oxia_proto::services::health::health_server::{self, HealthServer};
@@ -29,53 +28,8 @@ use oxia_proto::services::v1::oxia_client_server as v1;
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_shard::ShardDirector;
 
-use super::GrpcServer;
-use super::admission::{AuthorityCheck, InstanceCheck};
-use super::method::{opens_shard, route_call};
 use super::service::{ClientService, CoordinationService, HealthService, ReplicationService};
-use crate::slot::{DataSlot, ShardPlacement};
-
-/// The server of the public port on a data slot. In a standalone server, it
-/// waits for the assignments, which come once the shards lead.
-pub(crate) async fn public_router<D: ShardDirector + 'static>(
-    slot_ctx: SlotContext<DataSlot<D>>,
-    server: GrpcServer,
-    validate: bool,
-    is_standalone: bool,
-) -> Result<Router, BoxError> {
-    let assignments = Rc::clone(slot_ctx.local().assignments());
-    while is_standalone && !assignments.initialized() {
-        assignments.changed().await;
-    }
-    let server = server.build().await?;
-    let check = AuthorityCheck {
-        assignments,
-        validate,
-    };
-    Ok(server
-        .route_by(
-            ShardPlacement::new(slot_ctx.clone(), opens_shard),
-            route_call,
-        )
-        .layer(check)
-        .add_routes(public_routes(&slot_ctx)))
-}
-
-/// The server of the internal port on a data slot.
-pub(crate) async fn internal_router<D: ShardDirector + 'static>(
-    slot_ctx: SlotContext<DataSlot<D>>,
-    server: GrpcServer,
-) -> Result<Router, BoxError> {
-    let server = server.build().await?;
-    let routes = internal_routes(&slot_ctx);
-    Ok(server
-        .route_by(
-            ShardPlacement::new(slot_ctx.clone(), opens_shard),
-            route_call,
-        )
-        .layer(InstanceCheck { slot_ctx })
-        .add_routes(routes))
-}
+use crate::slot::DataSlot;
 
 /// `OxiaClient`, under both of its names, and the health.
 pub(crate) fn public_routes<D: ShardDirector + 'static>(

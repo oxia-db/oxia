@@ -15,12 +15,13 @@
 //! The gRPC servers of the ports, grpc-compio's, with the settings of Oxia's, and the way of a
 //! call to its service (`docs/rust/3-routing.md` §3).
 //!
-//! A call comes through the files in this order:
+//! The start of the data server puts them together, for each data slot. A call comes through the
+//! files in this order:
 //! - `server`: the server of the port, with its TLS, which checks the token of the call;
-//! - `router`: which services are on the port, and what it has checked of their calls;
 //! - `method`: where the call has its shard, if its method is for one. The `slot` module says which
 //!   data slot has that shard, and grpc-compio takes the call there;
 //! - `admission`: whether the port admits the call there, by its authority or its instance;
+//! - `routes`: which services the port has;
 //! - `service`: the service of the call, which runs it on the shard.
 //!
 //! The Go server leaves gRPC to grpc-go 1.85, and grpc-compio does what
@@ -32,20 +33,17 @@
 
 mod admission;
 mod method;
-mod router;
+mod routes;
 mod server;
 mod service;
 
-pub(crate) use self::admission::CalledAuthority;
-pub(crate) use self::router::{internal_router, public_router};
+pub(crate) use self::admission::{AuthorityCheck, CalledAuthority, InstanceCheck};
+#[cfg(test)]
+pub(crate) use self::method::find_method;
+pub(crate) use self::method::{opens_shard, route_call};
+pub(crate) use self::routes::{internal_routes, public_routes};
 pub(crate) use self::server::GrpcServer;
 pub use self::server::build_server;
-#[cfg(test)]
-pub(crate) use self::{
-    admission::{AuthorityCheck, InstanceCheck},
-    method::{find_method, opens_shard, route_call},
-    router::{internal_routes, public_routes},
-};
 
 #[cfg(test)]
 #[path = "../test/grpc/mod.rs"]
