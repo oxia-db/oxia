@@ -25,7 +25,7 @@ use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use buffa::Message;
 use http::HeaderMap;
@@ -256,6 +256,10 @@ fn test_clients_call_a_shard_that_is_deleted_and_made_again() {
     assert!(led > 0 && deleted > 0, "{led} led, {deleted} deleted");
 }
 
+/// How long the coordinator tries a call again that lost a race, in simulated time: far longer than it
+/// takes.
+const RETRIES: Duration = Duration::from_secs(60);
+
 /// Has `shard` lead, and deletes it, some times.
 async fn lead_and_delete(cluster: &Cluster, shard: i64, stage: &Cell<Stage>) -> Vec<String> {
     let mut failures = Vec::new();
@@ -266,6 +270,7 @@ async fn lead_and_delete(cluster: &Cluster, shard: i64, stage: &Cell<Stage>) -> 
     let mut term = 0;
     for _ in 0..6 {
         // The disk may still have the files of the last one, for a moment ([`Race::of`])
+        let until = Instant::now() + RETRIES;
         loop {
             term += 1;
             let led = async {
@@ -281,7 +286,9 @@ async fn lead_and_delete(cluster: &Cluster, shard: i64, stage: &Cell<Stage>) -> 
             };
             match led.await {
                 Ok(()) => break,
-                Err(error) if Race::of(&error) == Race::Lost => pause().await,
+                Err(error) if Race::of(&error) == Race::Lost && Instant::now() < until => {
+                    pause().await;
+                }
                 Err(error) => {
                     failures.push(format!("shard {shard} can't lead {term}: {error}"));
                     return failures;
@@ -302,6 +309,7 @@ async fn lead_and_delete(cluster: &Cluster, shard: i64, stage: &Cell<Stage>) -> 
         }
 
         stage.set(Stage::Moving);
+        let until = Instant::now() + RETRIES;
         loop {
             let request = DeleteShardRequest {
                 namespace: NAMESPACE.into(),
@@ -311,7 +319,9 @@ async fn lead_and_delete(cluster: &Cluster, shard: i64, stage: &Cell<Stage>) -> 
             };
             match call(cluster, "DeleteShard", &request).await {
                 Ok(_) => break,
-                Err(error) if Race::of(&error) == Race::Lost => pause().await,
+                Err(error) if Race::of(&error) == Race::Lost && Instant::now() < until => {
+                    pause().await;
+                }
                 Err(error) => {
                     failures.push(format!("shard {shard} can't be deleted: {error}"));
                     return failures;
@@ -325,7 +335,7 @@ async fn lead_and_delete(cluster: &Cluster, shard: i64, stage: &Cell<Stage>) -> 
     failures
 }
 
-/// Writes to `shard`, and reads what it wrote, until the test `is_over`.
+/// Writes to `shard`, and reads what it wrote, until the test `is_over`, or a check fails.
 async fn call_as_a_client(
     cluster: &Cluster,
     shard: i64,
@@ -335,7 +345,7 @@ async fn call_as_a_client(
     let mut failures = Vec::new();
     // The last key that was written whole in a term, with that term
     let mut written: Option<(String, i64)> = None;
-    while !is_over.get() {
+    while !is_over.get() && failures.is_empty() {
         let key = format!("k{}", compio_sim::rand::below(u64::MAX));
         let before = stage.get();
         let put = put(cluster, shard, &key).await;
@@ -493,12 +503,11 @@ impl Race {
     fn of(error: &Status) -> Self {
         // `ErrNodeIsNotMember`, `ErrNodeIsNotLeader`, `ErrInvalidTerm`,
         // `ErrInvalidStatus`, `ErrResourceUnavailable`
-        let raced = [
-            Code::Aborted,
-            Code::FailedPrecondition,
-            Code::Unavailable,
-            Code::NotFound,
-        ];
+        let raced = [Code::Aborted, Code::FailedPrecondition, Code::NotFound];
+        // The one `Unavailable` that the server gives itself. grpc-compio's, which has no details, is of a
+        // call that went from slot to slot, or whose slot is gone
+        let is_closing =
+            ProtocolError::from_status(error) == Some(ProtocolError::ResourceUnavailable);
         // roble frees the lock of a database a little after its close returns
         // (see the allowlist of the simulation): the open or the delete that
         // comes then fails, and can leave a store without its marker, or a
@@ -512,7 +521,7 @@ impl Race {
         ]
         .iter()
         .any(|known| error.message().contains(known));
-        if raced.contains(&error.code()) || closing {
+        if raced.contains(&error.code()) || is_closing || closing {
             Race::Lost
         } else {
             Race::Unexpected
