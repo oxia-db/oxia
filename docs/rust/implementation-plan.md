@@ -133,6 +133,8 @@ oxia-shard        ShardDirector, and a trait for each of the callers of a shard:
                   Director; and the shard: the Shard, with its event loop, what it shows (view),
                   and the changes that it makes
   config            the configuration of the Director, and that of the logs
+  log               the Log, for the one who writes it, its LogReaders, and its offsets
+  storage           how the files of the shard open and close together
   handler           what the Shard does with each call, in a file for each trait of its
                     callers, where the slots have one for each gRPC service: writer, reader,
                     session, control, replication
@@ -146,8 +148,6 @@ oxia-shard        ShardDirector, and a trait for each of the callers of a shard:
                     which commit; and the worker that waits for the disk
         downstream  what the leader sends another member
       session       the Sessions of the clients: the live ones, their records, and their expiry
-  storage           how the files of the shard open and close together
-    log             the Log, for the one who writes it, its LogReaders, and its offsets
   replication       how a shard reaches its other members: what its leader calls them with
 
 oxia-db           Database, DatabaseReader, DbError

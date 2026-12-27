@@ -26,8 +26,8 @@ use oxia_rt::spawn;
 use roble::Fs;
 use roble::sim::SimFs;
 
+use crate::log::tests::{TempDir, databases, log_buffer, log_config};
 use crate::replication::{GrpcReplicationProvider, ReplicationProvider};
-use crate::storage::log::tests::{TempDir, databases, log_buffer, log_config};
 use crate::{
     Director, DirectorConfig, LeaderCount, Leadership, NewTermConfig, Shard, ShardControl,
     ShardDirector, ShardReplication,

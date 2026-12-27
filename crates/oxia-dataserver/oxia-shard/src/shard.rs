@@ -32,11 +32,11 @@ use crate::change::{
     ControlChange, Event, ReplicationChange, ShardChange, UnderWay, Waiting, ended,
 };
 use crate::error::ShardError;
+#[cfg(any(test, feature = "test-util"))]
+use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
 use crate::state::{EndedChange, ShardState};
 use crate::storage;
-#[cfg(any(test, feature = "test-util"))]
-use crate::storage::log::LogReader;
 use crate::view::{Opened, View};
 use crate::{DirectorConfig, LeaderCount, Role};
 

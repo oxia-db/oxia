@@ -28,11 +28,11 @@ use oxia_proto::replication::SnapshotResponse;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::replication::tests::FakeReplicationProvider;
-use crate::storage;
-use crate::storage::log::tests::{
+use crate::log::tests::{
     TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
 };
+use crate::replication::tests::FakeReplicationProvider;
+use crate::storage;
 use crate::tests::new_shard;
 use crate::{
     DirectorConfig, FencedHead, LogConfig, NewTermConfig, Shard, ShardControl, ShardReplication,

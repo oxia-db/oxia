@@ -22,8 +22,8 @@ use roble::Fs;
 
 use super::session::Sessions;
 use super::{Leader, LeaderReader};
+use crate::log::{LogReader, WatchedOffset};
 use crate::state::leader::quorum::Quorum;
-use crate::storage::log::{LogReader, WatchedOffset};
 use crate::{Role, ShardStatus};
 
 /// What a leader serves its clients with, which it [shows](crate::view::View) while it

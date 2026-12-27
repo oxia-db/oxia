@@ -18,7 +18,7 @@ use std::pin::pin;
 
 use oxia_db::tests::poll_now;
 
-use super::*;
+use crate::log::*;
 
 #[test]
 fn test_watched_offset_never_goes_back() {

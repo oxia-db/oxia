@@ -31,9 +31,9 @@ use oxia_proto::proto::__buffa::oneof::log_entry_value;
 use oxia_proto::proto::{LogEntryValue, WriteRequests};
 use oxia_proto::replication::EntryId;
 
-use super::*;
 use crate::DEFAULT_SEGMENT_SIZE;
-use crate::storage::log::Log;
+use crate::log::Log;
+use crate::log::*;
 
 /// The size of the segments of the logs of the tests: the smallest.
 pub const SEGMENT_SIZE: u64 = 64 * 1024;
@@ -519,10 +519,10 @@ async fn test_wal_open_discards_a_damaged_tail_past_the_commit_offset() {
 fn test_shard_dir_rejects_an_invalid_namespace() {
     let dir = TempDir::new("namespace");
     let config = log_config(&dir.0);
-    let error = super::shard_dir(&config, "../escape", 0).unwrap_err();
+    let error = crate::log::shard_dir(&config, "../escape", 0).unwrap_err();
     assert!(matches!(error, ShardError::NamespaceInvalid(_)), "{error}");
     assert_eq!(
-        super::shard_dir(&config, NAMESPACE, 3).unwrap(),
+        crate::log::shard_dir(&config, NAMESPACE, 3).unwrap(),
         dir.0.join("default/shard-3")
     );
 }

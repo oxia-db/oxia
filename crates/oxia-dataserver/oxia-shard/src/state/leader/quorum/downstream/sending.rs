@@ -35,9 +35,9 @@ use super::downstream::Target;
 use super::snapshot_metrics::SnapshotMetrics;
 use crate::Shard;
 use crate::error::ShardError;
+use crate::log::{LogReader, WatchedOffset, to_offset};
 use crate::replication::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
 use crate::state::leader::quorum::Voter;
-use crate::storage::log::{LogReader, WatchedOffset, to_offset};
 
 /// What a [`Downstream`](super::Downstream) has: who gets the entries of the leader's log, and how far
 /// they are.

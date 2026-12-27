@@ -24,11 +24,11 @@ use oxia_db::{Factory, Term, TermConfig};
 use roble::sim::SimFs;
 
 use super::*;
-use crate::replication::tests::FakeReplicationProvider;
-use crate::state::apply_committed::Applying;
-use crate::storage::log::tests::{
+use crate::log::tests::{
     NAMESPACE, SEGMENT_SIZE, append_all, databases, log_buffer, log_config_with, run,
 };
+use crate::replication::tests::FakeReplicationProvider;
+use crate::state::apply_committed::Applying;
 use crate::tests::new_shard;
 use crate::{DirectorConfig, LogConfig};
 

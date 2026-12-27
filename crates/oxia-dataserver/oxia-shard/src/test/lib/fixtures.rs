@@ -30,10 +30,10 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use crate::error::ShardError;
+use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::Quorum;
 use crate::state::leader::session::Sessions;
-use crate::storage::log::LogReader;
 use crate::{DirectorConfig, LeaderCount, Shard};
 use crate::{Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardWriter};
 

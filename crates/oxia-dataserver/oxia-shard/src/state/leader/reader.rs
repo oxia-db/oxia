@@ -30,7 +30,7 @@ use roble::Fs;
 use super::Leader;
 use crate::ShardReader;
 use crate::error::ShardError;
-use crate::storage::log::WatchedOffset;
+use crate::log::WatchedOffset;
 
 /// What a leader serves the reads with: those of the clients, through their shard, and of the status
 /// of the shard. It keeps the database open, as each read of it does.

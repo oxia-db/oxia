@@ -29,8 +29,8 @@ use roble::Fs;
 use crate::Shard;
 use crate::director::CountedLeader;
 use crate::error::ShardError;
+use crate::log::LogReader;
 use crate::state::leader::Serving;
-use crate::storage::log::LogReader;
 
 /// The role of a shard on this server, as Go's serving status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

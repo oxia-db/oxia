@@ -34,13 +34,13 @@ use roble::sim::SimFs;
 
 use super::requests::{become_leader, become_leader_request, get, new_term, write};
 use crate::error::ShardError;
+use crate::log::tests::{
+    TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
+};
 use crate::replication::tests::FakeReplicationProvider;
 use crate::state::ShardState;
 use crate::state::leader::Leader;
 use crate::storage;
-use crate::storage::log::tests::{
-    TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
-};
 use crate::storage::tests::Files;
 use crate::tests::new_shard;
 use crate::{DirectorConfig, LogConfig, Shard};

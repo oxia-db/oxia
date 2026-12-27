@@ -14,7 +14,7 @@
 
 //! What is committed of the log of a shard.
 
-use crate::storage::log::WatchedOffset;
+use crate::log::WatchedOffset;
 
 /// What this member knows to be committed of its log. The state of the shard has it, and alone moves
 /// it: the quorum of a leader, as a majority holds the entries, and the worker of a follower's stream, as the

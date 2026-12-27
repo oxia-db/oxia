@@ -26,12 +26,12 @@ use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
 use crate::error::ShardError;
+use crate::log::Log;
 use crate::replication::ReplicationProvider;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::{CommitOffset, Outcome, ShardState};
 use crate::storage;
 use crate::storage::OpenFiles;
-use crate::storage::log::Log;
 use crate::{NewTermConfig, Shard};
 
 /// Where the log of a shard ends once it is fenced in a new term, which the

@@ -35,11 +35,11 @@ use super::settling::{InFlight, Settling};
 use super::votes::Votes;
 use super::{Proposal, ProposalWriter};
 use crate::error::ShardError;
+use crate::log::{Log, LogReader, WatchedOffset};
 use crate::replication::ReplicateStreamProvider;
 use crate::state::CommitOffset;
 use crate::state::apply_committed::PendingWrite;
 use crate::state::leader::quorum::Committed;
-use crate::storage::log::{Log, LogReader, WatchedOffset};
 use crate::storage::now_millis;
 
 use crate::{LogConfig, Promise, Role, Shard};

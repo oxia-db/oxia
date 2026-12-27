@@ -13,14 +13,14 @@
 // limitations under the License.
 
 use crate::Shard;
+use crate::log::tests::{TempDir, append_all, databases, log_config_with};
+use crate::log::{LogReader, WatchedOffset};
 use crate::state::leader::quorum::downstream::{
     Downstream, Sending, SnapshotMetrics, Target, split_metadata,
 };
 use crate::state::leader::quorum::quorum::State;
 use crate::state::leader::quorum::votes::{Voter, Votes};
 use crate::storage;
-use crate::storage::log::tests::{TempDir, append_all, databases, log_config_with};
-use crate::storage::log::{LogReader, WatchedOffset};
 use crate::storage::tests::open_files;
 use fanwal::Log as Wal;
 use oxia_async::CancellationToken;
@@ -47,7 +47,7 @@ use oxia_db::{Database, Db};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
 
-pub(super) use crate::storage::log::tests::NAMESPACE;
+pub(super) use crate::log::tests::NAMESPACE;
 
 pub(super) const SHARD: i64 = 2;
 

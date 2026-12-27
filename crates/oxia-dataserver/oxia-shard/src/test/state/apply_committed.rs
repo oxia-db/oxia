@@ -31,11 +31,11 @@ use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::log::Log;
+use crate::log::tests::{NAMESPACE, SEGMENT_SIZE, append_all, log_config_with, run};
 use crate::replication::tests::FakeReplicationProvider;
 use crate::state::CommitOffset;
 use crate::storage;
-use crate::storage::log::Log;
-use crate::storage::log::tests::{NAMESPACE, SEGMENT_SIZE, append_all, log_config_with, run};
 use crate::storage::tests::{Files, open_in, open_on};
 
 /// How long the databases keep their notifications: they are trimmed as often as they can be, every

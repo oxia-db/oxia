@@ -12,8 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! How the log and the database of a shard open and close together, for the roles and for the event
-//! loop.
+//! What a shard has on the disk of this member: its [`Log`], and its database, which the log is
+//! applied to. The two [open](open()) and [close](close()) together.
+//!
+//! They go from one role of the shard to the next. A role that writes to the log takes the two apart:
+//! the log goes to its quorum, or to the worker of a stream, which gives it back as the role ends. Both
+//! stay open meanwhile: only a snapshot, or another sorting of the keys, replaces them.
+//!
+//! The database opens first, and closes last. The log opens after the last entry that the database
+//! applied, and has it flushed before it trims.
+//!
+//! The two belong together, whenever the process dies: a snapshot that takes the place of the
+//! database makes the log void as it does, and the next open removes it.
 
 use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -24,8 +34,8 @@ use roble::Fs;
 
 use crate::Shard;
 use crate::error::ShardError;
+use crate::log::{Log, WatchedOffset};
 use crate::state::CommitOffset;
-use crate::storage::log::{Log, WatchedOffset};
 
 /// What a state of a shard has, and passes on to the next: its log, its database, and what is
 /// committed.
@@ -129,5 +139,5 @@ pub(crate) async fn close<F: Fs + 'static>(log: Log, db: Db<F>) -> Result<(), Sh
 }
 
 #[cfg(test)]
-#[path = "../test/storage/storage.rs"]
+#[path = "test/storage.rs"]
 pub(crate) mod tests;

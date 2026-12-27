@@ -14,10 +14,10 @@
 
 //! The tests of what a reader of a log says of it.
 
-use super::*;
-use crate::storage::log::tests::{
+use crate::log::tests::{
     NAMESPACE, SEGMENT_SIZE, copy_go_wal, entry_id, log_config_with, open_log, run, shard_dir,
 };
+use crate::log::*;
 
 #[compio::test]
 async fn test_shard_log_offsets_of_an_empty_log() {

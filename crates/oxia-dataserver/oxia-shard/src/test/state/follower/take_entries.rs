@@ -28,10 +28,10 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::Role;
+use crate::log::LogReader;
+use crate::log::WatchedOffset;
+use crate::log::tests::{TempDir, append_all, entry_at};
 use crate::replication::tests::FakeReplicationProvider;
-use crate::storage::log::LogReader;
-use crate::storage::log::WatchedOffset;
-use crate::storage::log::tests::{TempDir, append_all, entry_at};
 use crate::storage::tests::open_in;
 
 #[compio::test]
