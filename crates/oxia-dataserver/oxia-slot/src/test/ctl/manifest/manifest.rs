@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use roble::sim::{SimDisk, SimFs};
-use roble::{DirEntry, DiskUsage, FileFs};
+use roble::sim::SimFs;
+use roble::{Disk, FileFs, WriteBuf};
 
 use super::*;
 
@@ -26,13 +26,8 @@ const GO_MANIFESTS: &str = concat!(
     "/../../../oxiad/dataserver/manifest/testdata"
 );
 
-/// The operations of a write of the `MANIFEST`, as SimFs counts them from one.
-const MKDIR: u64 = 1;
-const CREATE: u64 = 2;
-const WRITE: u64 = 3;
-const SYNC: u64 = 4;
-const RENAME: u64 = 5;
-const SYNC_DIR: u64 = 6;
+/// How many operations a write of the `MANIFEST` has, as SimFs counts them from one.
+const WRITE_OPS: u64 = 6;
 
 /// The `MANIFEST` of a bound server.
 const BOUND: &[u8] = br#"{"instance_id":"instance-1"}"#;
@@ -85,7 +80,7 @@ async fn test_manifest_open_unreadable_file() {
 /// each operation of the write fails in turn.
 #[compio::test]
 async fn test_manifest_open_fails_to_create_file() {
-    for op in MKDIR..=SYNC_DIR {
+    for op in 1..=WRITE_OPS {
         simulate(async |fs| {
             // After the open of the file, which isn't there
             fs.fail_at(1 + op);
@@ -108,13 +103,13 @@ async fn test_manifest_set_instance_id() {
         let ops = fs.ops();
         let bound = manifest.set_instance_id("instance-1").await.unwrap();
         assert_eq!(bound, Binding::Bound);
-        assert_eq!(fs.ops() - ops, SYNC_DIR);
+        assert_eq!(fs.ops() - ops, WRITE_OPS);
         assert_eq!(manifest.instance_id(), Some("instance-1"));
 
         // Setting the same id again is a no-op
         let again = manifest.set_instance_id("instance-1").await.unwrap();
         assert_eq!(again, Binding::AlreadyBound);
-        assert_eq!(fs.ops() - ops, SYNC_DIR);
+        assert_eq!(fs.ops() - ops, WRITE_OPS);
 
         // The id survives a restart
         assert_eq!(open(&fs).await.instance_id(), Some("instance-1"));
@@ -158,7 +153,7 @@ async fn test_manifest_set_instance_id_mismatch() {
 /// and binds once the disk works again.
 #[compio::test]
 async fn test_manifest_set_instance_id_write_error() {
-    for op in MKDIR..=SYNC_DIR {
+    for op in 1..=WRITE_OPS {
         simulate(async |fs| {
             let (bound, manifest) = bind_failing_at(&fs, op).await;
             let error = bound.unwrap_err();
@@ -252,130 +247,21 @@ async fn test_read_json_from_file() {
     .await;
 }
 
-/// Go's TestWriteJSONToFileParentIsFile: the directory can't be created, and
-/// nothing is written.
+/// What a write that a crash cut left is found by its name, and the next write
+/// takes it away.
 #[compio::test]
-async fn test_write_fails_to_create_the_directory() {
+async fn test_manifest_replaces_what_a_cut_write_left() {
     simulate(async |fs| {
-        let (bound, _) = bind_failing_at(&fs, MKDIR).await;
-        assert!(bound.is_err());
-        assert_eq!(files(&fs).await, [(FILE_NAME.into(), b"{}".to_vec())]);
-    })
-    .await;
-}
-
-/// Go's TestWriteJSONToFileReadOnlyDirectory: the temporary file can't be
-/// created, and nothing is written.
-#[compio::test]
-async fn test_write_fails_to_create_the_temporary_file() {
-    simulate(async |fs| {
-        let (bound, _) = bind_failing_at(&fs, CREATE).await;
-        assert!(bound.is_err());
-        assert_eq!(files(&fs).await, [(FILE_NAME.into(), b"{}".to_vec())]);
-    })
-    .await;
-}
-
-/// Go's TestWriteJSONToFileTempFileFailures: the write, the sync or the close
-/// of the temporary file fails, which leaves the file as it was and removes the
-/// temporary file. SimFs can't fail a close, so a filesystem whose disks can
-/// fails it.
-#[compio::test]
-async fn test_write_fails_to_write_sync_or_close() {
-    for op in [WRITE, SYNC] {
-        simulate(async |fs| {
-            let (bound, _) = bind_failing_at(&fs, op).await;
-            assert!(bound.is_err(), "{op}");
-            assert_eq!(files(&fs).await, [(FILE_NAME.into(), b"{}".to_vec())]);
-        })
+        put(
+            &fs,
+            ".MANIFEST.tmp",
+            b"{\"instance_id\":\"a longer id than the next",
+        )
         .await;
-    }
-    simulate(async |fs| {
-        open(&fs).await;
-        // The read of the open succeeds: Go doesn't look at its close either
-        let failing = FailingCloseFs(fs.clone());
-        let manifest = Manifest::open(failing, Path::new(DIR)).await.unwrap();
-        let error = manifest.set_instance_id("instance-1").await.unwrap_err();
-        assert!(
-            matches!(&error, SlotError::ManifestWriteFailed { path, .. } if path.ends_with(FILE_NAME)),
-            "{error}"
-        );
-        assert_eq!(manifest.instance_id(), None);
+        assert_eq!(open(&fs).await.instance_id(), None);
         assert_eq!(files(&fs).await, [(FILE_NAME.into(), b"{}".to_vec())]);
     })
     .await;
-}
-
-/// Go's TestWriteJSONToFileTargetIsDirectory: the rename fails, which leaves
-/// the file as it was and removes the temporary file.
-#[compio::test]
-async fn test_write_fails_to_rename() {
-    simulate(async |fs| {
-        let (bound, _) = bind_failing_at(&fs, RENAME).await;
-        assert!(bound.is_err());
-        assert_eq!(files(&fs).await, [(FILE_NAME.into(), b"{}".to_vec())]);
-    })
-    .await;
-}
-
-/// Go's TestWriteJSONToFileUnreadableDirectory: the sync of the directory
-/// fails, after the new file took the old one's place.
-#[compio::test]
-async fn test_write_fails_to_sync_the_directory() {
-    simulate(async |fs| {
-        let (bound, manifest) = bind_failing_at(&fs, SYNC_DIR).await;
-        assert!(bound.is_err());
-        assert_eq!(manifest.instance_id(), None);
-        assert_eq!(files(&fs).await, [(FILE_NAME.into(), BOUND.to_vec())]);
-    })
-    .await;
-}
-
-/// A crash after any operation of a write leaves the `MANIFEST` that was there
-/// before, byte for byte, until the directory is synced, and the new one after.
-/// An empty file would read as unbound, so the bytes are what tell a lost write
-/// from the old file. Not in the Go tests.
-#[compio::test]
-async fn test_manifest_crash_at_each_operation() {
-    let path = Path::new(DIR).join(FILE_NAME);
-    // The open of a new manifest: the open of the file that isn't there, then
-    // the write of an unbound one
-    for op in 0..=1 + SYNC_DIR {
-        simulate(async |fs| {
-            fs.fail_at(op + 1);
-            let opened = Manifest::open(fs.clone(), Path::new(DIR)).await;
-            fs.stop_failing();
-            fs.crash();
-            if op == 1 + SYNC_DIR {
-                opened.unwrap();
-                assert_eq!(fs.durable(&path).as_deref(), Some(&b"{}"[..]));
-            } else {
-                assert!(opened.is_err(), "{op}");
-                assert_eq!(fs.durable(&path), None, "{op}");
-            }
-        })
-        .await;
-    }
-    // A bind
-    for op in 0..=SYNC_DIR {
-        simulate(async |fs| {
-            let manifest = open(&fs).await;
-            fs.fail_at(op + 1);
-            let bound = manifest.set_instance_id("instance-1").await;
-            fs.stop_failing();
-            fs.crash();
-            let (durable, instance_id): (&[u8], _) = if op == SYNC_DIR {
-                assert_eq!(bound.unwrap(), Binding::Bound);
-                (BOUND, Some("instance-1"))
-            } else {
-                assert!(bound.is_err(), "{op}");
-                (b"{}", None)
-            };
-            assert_eq!(fs.durable(&path).as_deref(), Some(durable), "{op}");
-            assert_eq!(open(&fs).await.instance_id(), instance_id, "{op}");
-        })
-        .await;
-    }
 }
 
 /// Runs `test` on a new simulated filesystem.
@@ -414,11 +300,8 @@ async fn files(fs: &SimFs) -> Vec<(PathBuf, Vec<u8>)> {
     let dir = Path::new(DIR);
     let mut files = vec![];
     for entry in fs.list(dir).await.unwrap() {
-        let disk = fs
-            .open(&dir.join(&entry.name), Access::ReadOnly)
-            .await
-            .unwrap();
-        files.push((entry.name, read_all(&disk).await.unwrap()));
+        let bytes = read_file(fs, &dir.join(&entry.name)).await.unwrap();
+        files.push((entry.name, bytes.unwrap()));
     }
     files
 }
@@ -438,97 +321,5 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// A [`SimFs`] whose disks fail to close, which SimFs can't make them do.
-#[derive(Clone, Debug)]
-struct FailingCloseFs(SimFs);
-
-impl Fs for FailingCloseFs {
-    type Disk = FailingCloseDisk;
-    type Lock = <SimFs as Fs>::Lock;
-
-    async fn create(&self, path: &Path) -> roble::Result<FailingCloseDisk> {
-        self.0.create(path).await.map(FailingCloseDisk)
-    }
-
-    async fn open(&self, path: &Path, access: Access) -> roble::Result<FailingCloseDisk> {
-        self.0.open(path, access).await.map(FailingCloseDisk)
-    }
-
-    async fn remove(&self, path: &Path) -> roble::Result<()> {
-        self.0.remove(path).await
-    }
-
-    async fn rename(&self, from: &Path, to: &Path) -> roble::Result<()> {
-        self.0.rename(from, to).await
-    }
-
-    async fn link(&self, from: &Path, to: &Path) -> roble::Result<()> {
-        self.0.link(from, to).await
-    }
-
-    async fn list(&self, dir: &Path) -> roble::Result<Vec<DirEntry>> {
-        self.0.list(dir).await
-    }
-
-    async fn mkdir_all(&self, dir: &Path) -> roble::Result<()> {
-        self.0.mkdir_all(dir).await
-    }
-
-    async fn sync_dir(&self, dir: &Path) -> roble::Result<()> {
-        self.0.sync_dir(dir).await
-    }
-
-    async fn disk_usage(&self, dir: &Path) -> roble::Result<DiskUsage> {
-        self.0.disk_usage(dir).await
-    }
-
-    async fn lock(&self, path: &Path) -> roble::Result<Self::Lock> {
-        self.0.lock(path).await
-    }
-}
-
-/// A disk of [`FailingCloseFs`].
-struct FailingCloseDisk(SimDisk);
-
-impl Disk for FailingCloseDisk {
-    type Class = <SimDisk as Disk>::Class;
-
-    async fn len(&self) -> roble::Result<u64> {
-        self.0.len().await
-    }
-
-    async fn read(
-        &self,
-        buf: ReadBuf,
-        offset: u64,
-        class: Self::Class,
-    ) -> (roble::Result<()>, ReadBuf) {
-        self.0.read(buf, offset, class).await
-    }
-
-    async fn write(
-        &self,
-        buf: WriteBuf,
-        offset: u64,
-        class: Self::Class,
-    ) -> (roble::Result<()>, WriteBuf) {
-        self.0.write(buf, offset, class).await
-    }
-
-    async fn sync(&self, class: Self::Class) -> roble::Result<()> {
-        self.0.sync(class).await
-    }
-
-    async fn set_len(&self, len: u64) -> roble::Result<()> {
-        self.0.set_len(len).await
-    }
-
-    async fn close(self) -> roble::Result<()> {
-        Err(roble::Error::Io(io::Error::other(
-            "simulated failure to close",
-        )))
     }
 }

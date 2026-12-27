@@ -110,13 +110,13 @@ TestReadConf_NilConfig = { not_applicable = "Go's TryReadAndInitConf takes a poi
 
 ["common/commonio"]
 TestReadJSONFromFile = { ported = "oxia_slot::ctl::manifest::manifest::tests::test_read_json_from_file" }
-TestWriteJSONAtomicallyCreatesParentDirectoryAndFile = { ported = "oxia_slot::ctl::manifest::manifest::tests::test_manifest_open_creates_directory_and_file" }
-TestWriteJSONToFileParentIsFile = { ported = "oxia_slot::ctl::manifest::manifest::tests::test_write_fails_to_create_the_directory" }
+TestWriteJSONAtomicallyCreatesParentDirectoryAndFile = { ported = "oxia_file::content::tests::test_replace_file_creates_directory_and_file" }
+TestWriteJSONToFileParentIsFile = { ported = "oxia_file::content::tests::test_replace_file_fails_to_create_the_directory" }
 TestWriteJSONToFileUnsupportedValue = { not_applicable = "Go's WriteJSONToFile takes any value, and json.Marshal refuses some. The JSON files of the Rust server are the MANIFESTs, whose only field is a string, which always encodes." }
-TestWriteJSONToFileReadOnlyDirectory = { ported = "oxia_slot::ctl::manifest::manifest::tests::test_write_fails_to_create_the_temporary_file" }
-TestWriteJSONToFileUnreadableDirectory = { ported = "oxia_slot::ctl::manifest::manifest::tests::test_write_fails_to_sync_the_directory" }
-TestWriteJSONToFileTargetIsDirectory = { ported = "oxia_slot::ctl::manifest::manifest::tests::test_write_fails_to_rename" }
-TestWriteJSONToFileTempFileFailures = { ported = "oxia_slot::ctl::manifest::manifest::tests::test_write_fails_to_write_sync_or_close" }
+TestWriteJSONToFileReadOnlyDirectory = { ported = "oxia_file::content::tests::test_replace_file_fails_to_create_the_temporary_file" }
+TestWriteJSONToFileUnreadableDirectory = { ported = "oxia_file::content::tests::test_replace_file_fails_to_sync_the_directory" }
+TestWriteJSONToFileTargetIsDirectory = { ported = "oxia_file::content::tests::test_replace_file_fails_to_rename" }
+TestWriteJSONToFileTempFileFailures = { ported = "oxia_file::content::tests::test_replace_file_fails_to_write_sync_or_close" }
 TestNopCloserClose = { not_applicable = "Go's NopCloser, an io.Closer that does nothing, which no Go code uses outside its test." }
 
 ["common/compare"]

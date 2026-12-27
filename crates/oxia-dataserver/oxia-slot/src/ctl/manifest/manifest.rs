@@ -12,24 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The file: its read, and its replacement.
+//! The file, and the instance that it binds the server to.
 
 use std::cell::OnceCell;
-use std::io;
 use std::path::{Path, PathBuf};
 
-use roble::{Access, Disk, Fs, ReadBuf, WriteBuf};
+use oxia_file::{read_file, replace_file};
+use roble::Fs;
 
 use super::json::{decode, encode};
 use crate::error::SlotError;
 
 /// The name of the file, in the database's directory.
 const FILE_NAME: &str = "MANIFEST";
-
-/// The file that a write goes through before it is renamed into place. Go's
-/// has a random suffix (`os.CreateTemp`): one name is enough for the one
-/// owner, and [`Fs::create`] truncates what a failed write left.
-const TEMP_FILE_NAME: &str = ".MANIFEST.tmp";
 
 /// What a call to bind the server to an instance found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,7 +43,7 @@ pub enum Binding {
 #[derive(Debug)]
 pub struct Manifest<F: Fs> {
     fs: F,
-    dir: PathBuf,
+    path: PathBuf,
     /// Empty before a cluster binds the server, where Go has "". It never
     /// changes afterwards.
     instance_id: OnceCell<String>,
@@ -64,16 +59,17 @@ impl<F: Fs> Manifest<F> {
     /// - [`SlotError::ManifestInvalid`]: it isn't the JSON of its document.
     /// - [`SlotError::ManifestWriteFailed`]: there is none, and it can't be created.
     pub async fn open(fs: F, dir: &Path) -> Result<Self, SlotError> {
-        let instance_id = match read(&fs, &dir.join(FILE_NAME)).await? {
+        let path = dir.join(FILE_NAME);
+        let instance_id = match read(&fs, &path).await? {
             Some(instance_id) => instance_id,
             None => {
-                write(&fs, dir, None).await?;
+                write(&fs, &path, None).await?;
                 None
             }
         };
         Ok(Manifest {
             fs,
-            dir: dir.to_path_buf(),
+            path,
             instance_id: instance_id.map(OnceCell::from).unwrap_or_default(),
         })
     }
@@ -103,7 +99,7 @@ impl<F: Fs> Manifest<F> {
         }
         match self.instance_id.get() {
             None => {
-                write(&self.fs, &self.dir, Some(id)).await?;
+                write(&self.fs, &self.path, Some(id)).await?;
                 let _ = self.instance_id.set(id.to_owned());
                 Ok(Binding::Bound)
             }
@@ -130,70 +126,27 @@ pub async fn read_instance_id<F: Fs>(fs: &F, dir: &Path) -> Result<Option<String
 
 /// The instance id in the `MANIFEST` at `path`, or `None` if there is no file.
 async fn read<F: Fs>(fs: &F, path: &Path) -> Result<Option<Option<String>>, SlotError> {
-    let read_error = |source| SlotError::ManifestReadFailed {
-        path: path.to_path_buf(),
-        source,
-    };
-    let disk = match fs.open(path, Access::ReadOnly).await {
-        Ok(disk) => disk,
-        Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(read_error(e)),
-    };
-    let json = read_all(&disk).await;
-    // Go's os.ReadFile doesn't look at the close of a file it read either
-    let _ = disk.close().await;
-    let instance_id =
-        decode(&json.map_err(read_error)?).map_err(|source| SlotError::ManifestInvalid {
+    let json = read_file(fs, path)
+        .await
+        .map_err(|source| SlotError::ManifestReadFailed {
             path: path.to_path_buf(),
             source,
         })?;
-    Ok(Some(instance_id))
+    let instance_id = json.map(|json| decode(&json)).transpose();
+    instance_id.map_err(|source| SlotError::ManifestInvalid {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
-async fn read_all<D: Disk>(disk: &D) -> roble::Result<Vec<u8>> {
-    let len = disk.len().await?;
-    let (read, buf) = disk
-        .read(ReadBuf::with_len(len as usize), 0, D::Class::default())
-        .await;
-    read?;
-    Ok(buf.into_vec())
-}
-
-/// Replaces the `MANIFEST` in `dir` with the one of `instance_id`.
-async fn write<F: Fs>(fs: &F, dir: &Path, instance_id: Option<&str>) -> Result<(), SlotError> {
-    let path = dir.join(FILE_NAME);
-    replace(fs, dir, &path, encode(instance_id))
+/// Replaces the `MANIFEST` at `path` with the one of `instance_id`.
+async fn write<F: Fs>(fs: &F, path: &Path, instance_id: Option<&str>) -> Result<(), SlotError> {
+    replace_file(fs, path, encode(instance_id))
         .await
-        .map_err(|source| SlotError::ManifestWriteFailed { path, source })
-}
-
-/// Replaces the file at `path`, in `dir`, with `bytes`, as Go's
-/// `WriteJSONToFile` does: it creates the directory, writes the bytes to a
-/// temporary file and syncs it, renames it into place, and syncs the directory.
-/// A failure before the rename leaves the file as it was, and removes the
-/// temporary file. It returns the first error, where Go joins those of the
-/// close and of the removal to it.
-async fn replace<F: Fs>(fs: &F, dir: &Path, path: &Path, bytes: Vec<u8>) -> roble::Result<()> {
-    fs.mkdir_all(dir).await?;
-    let temp = dir.join(TEMP_FILE_NAME);
-    let disk = fs.create(&temp).await?;
-    let (written, _) = disk
-        .write(WriteBuf::new(bytes), 0, Default::default())
-        .await;
-    let synced = match written {
-        Ok(()) => disk.sync(Default::default()).await,
-        Err(e) => Err(e),
-    };
-    let closed = disk.close().await;
-    let renamed = match synced.and(closed) {
-        Ok(()) => fs.rename(&temp, path).await,
-        Err(e) => Err(e),
-    };
-    if let Err(e) = renamed {
-        let _ = fs.remove(&temp).await;
-        return Err(e);
-    }
-    fs.sync_dir(dir).await
+        .map_err(|source| SlotError::ManifestWriteFailed {
+            path: path.to_path_buf(),
+            source,
+        })
 }
 
 #[cfg(test)]

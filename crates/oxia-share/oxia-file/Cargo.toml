@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-file"
-description = "The files of the Oxia servers: the watch of one that changes, and the comparison of directories"
+description = "The files of the Oxia servers: the watch of one that changes, the read and the atomic replacement of one, and the comparison of directories"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -27,11 +27,14 @@ publish.workspace = true
 notify.workspace = true
 oxia-async.workspace = true
 oxia-rt.workspace = true
+# The filesystem of the files that are read and replaced, which the tests simulate
+roble.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
+roble = { workspace = true, features = ["sim"] }
 tokio = { workspace = true, features = ["macros", "sync"] }
 
 # The macro of the tests. compio, or under `--cfg compio_sim` the same release with

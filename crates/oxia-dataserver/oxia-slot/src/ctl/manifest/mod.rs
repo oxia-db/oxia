@@ -17,9 +17,8 @@
 //! database's directory. `Handshake` binds the server, and the internal port
 //! refuses the calls that carry another id.
 //!
-//! The file is the JSON that Go writes, byte for byte (`json`), and it is replaced as
-//! Go's `common/commonio` replaces it: through a temporary file, synced, then
-//! renamed into place, and the directory synced.
+//! The file is the JSON that Go writes, byte for byte (`json`), and a write of it
+//! replaces it whole (`oxia_file::replace_file`).
 
 mod json;
 mod manifest;

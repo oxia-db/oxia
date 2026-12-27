@@ -2545,6 +2545,7 @@ dependencies = [
  "notify",
  "oxia-async",
  "oxia-rt",
+ "roble",
  "thiserror",
  "tokio",
  "tracing",
