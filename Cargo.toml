@@ -23,6 +23,7 @@ members = [
     "crates/oxia-dataserver/oxia-server",
     "crates/oxia-dataserver/oxia-server-config",
     "crates/oxia-dataserver/oxia-shard",
+    "crates/oxia-dataserver/oxia-slot",
     "crates/oxia-share/oxia-async",
     "crates/oxia-share/oxia-auth",
     "crates/oxia-share/oxia-backoff",
@@ -171,6 +172,7 @@ oxia-rt = { path = "crates/oxia-share/oxia-rt" }
 oxia-server = { path = "crates/oxia-dataserver/oxia-server" }
 oxia-server-config = { path = "crates/oxia-dataserver/oxia-server-config" }
 oxia-shard = { path = "crates/oxia-dataserver/oxia-shard" }
+oxia-slot = { path = "crates/oxia-dataserver/oxia-slot" }
 oxia-signal = { path = "crates/oxia-share/oxia-signal" }
 oxia-tls = { path = "crates/oxia-share/oxia-tls" }
 oxia-yaml = { path = "crates/oxia-share/oxia-yaml" }

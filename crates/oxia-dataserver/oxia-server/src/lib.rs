@@ -13,9 +13,9 @@
 // limitations under the License.
 
 //! The Oxia data server, as `oxiad/dataserver` is in Go: its life, from its configuration to its
-//! close, its slots, the routing of the calls and their services, and the gRPC servers of its
-//! ports. Its shards are in `oxia-shard`, what the coordinator changes in the whole server in
-//! `oxia-ctl`, and its configuration in `oxia-server-config`.
+//! close. Its slots, with the gRPC servers of its ports and their services, are in `oxia-slot`, its
+//! shards in `oxia-shard`, what the coordinator changes in the whole server in `oxia-ctl`, and its
+//! configuration in `oxia-server-config`.
 //!
 //! A [`DataServer`] is made in a context, from its configuration, and starts once it is told to. It is
 //! a member of a cluster, whose coordinator gives it its shards, unless it is given
@@ -35,14 +35,9 @@
 
 mod dataserver;
 pub mod error;
-mod slot;
 
 pub use self::dataserver::DataServer;
-pub use self::slot::build_server;
 /// The context of a server, as Go's `context.Context`.
 pub use oxia_async::CancellationToken;
 /// How a server starts and closes.
 pub use oxia_lifecycle::Lifecycle;
-
-// The allocator of the tests, whose counters `allocated_bytes` reads (D39)
-oxia_rt::test_global_allocator!();

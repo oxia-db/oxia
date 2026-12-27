@@ -19,7 +19,7 @@ use oxia_ctl::error::CtlError;
 use oxia_server_config::error::ConfigError;
 use oxia_tls::TlsError;
 
-pub use crate::slot::error::SlotError;
+pub use oxia_slot::error::SlotError;
 
 /// Why the data server doesn't start, or fails once it does.
 ///

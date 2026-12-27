@@ -15,7 +15,7 @@
 
 # Checks that the shards, oxia-shard and the crates of its storage, see no
 # message of the coordinator (docs/rust/2-architecture.md §1): the service of
-# OxiaCoordination, in oxia-server, decodes its calls and passes the shard
+# OxiaCoordination, in oxia-slot, decodes its calls and passes the shard
 # plain arguments. The messages share the protobuf package
 # `replication` with those of the replication, which the shards use, so
 # the check is on their names, in the code, the tests and the comments alike.
@@ -65,7 +65,7 @@ rc=0
 grep -nwE "$pattern" -- "${files[@]}" || rc=$?
 case "$rc" in
   0)
-    echo "the shards use the coordinator's messages above: oxia-server decodes them," \
+    echo "the shards use the coordinator's messages above: oxia-slot decodes them," \
       "and calls the shard with its own types" >&2
     exit 1
     ;;

@@ -12,30 +12,32 @@ described as it is in `main` at `a804a440`.
 
 | Component | What it does | Crate, module |
 |---|---|---|
-| Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | grpc-compio, with the settings and the checks of `oxia-server` (`slot::server`, `slot::data::port`), `oxia-auth` and `oxia-tls` |
-| Route | Finds the shard of a call and the core that runs it, and checks the call there ([routing](3-routing.md)). | `oxia-server`: `slot::route` for the shard and the core, `slot::data::port` and `slot::instance` for the checks |
-| Services | Decode a request, get its shard, run the request there, and encode the answer: a file per service of the protocol. | `oxia-server`, `slot::data::service`, and `slot::ctl` for the calls for the whole server |
-| Slots | The data slots, each with its shards and its reference to the latest assignments, and the ctl slot, which owns what belongs to the server and not to a shard (§2). | `oxia-server`, `slot` |
+| Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | grpc-compio, with the settings and the checks of `oxia-slot` (`server`, `data::port`), `oxia-auth` and `oxia-tls` |
+| Route | Finds the shard of a call and the core that runs it, and checks the call there ([routing](3-routing.md)). | `oxia-slot`: `route` for the shard and the core, `data::port` and `instance` for the checks |
+| Services | Decode a request, get its shard, run the request there, and encode the answer: a file per service of the protocol. | `oxia-slot`, `data::service`, and `ctl` for the calls for the whole server |
+| Slots | The data slots, each with its shards and its reference to the latest assignments, and the ctl slot, which owns what belongs to the server and not to a shard (§2). | `oxia-slot` |
 | Ctl | What the coordinator changes in the whole server: the `MANIFEST` that `Handshake` binds, the assignments that every data slot watches, and which slot has each shard. | `oxia-ctl` |
 | Shards | The shards of a data slot, which a director holds. Each leads or follows, with its log, its database, its sessions and its streams (§3). | `oxia-shard` |
 | Log | The shard's write-ahead log (§4). | fanwal, opened by `oxia-shard` |
 | Database | The shard's records, on roble (§5). | `oxia-db` |
 | Runtime | compio's tasks, clock and timers, which a task that has much to do gives way to. A panic ends the process of a binary (`oxia-panic`). | `oxia-rt`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |
 
-The data server is three crates (D51): `oxia-server` uses `oxia-ctl` and `oxia-shard`,
-which know neither each other nor it. It alone knows the ports and how many cores and
-threads there are, and starts the slots. Its configuration is a crate below it,
-`oxia-server-config`, which has no trait: the values of the file, and `ConfigError`, why
-they can't be read or are refused. The [implementation plan](implementation-plan.md) §2
-has all the crates, and what each directory of these holds.
+The data server is four crates (D51): `oxia-server` uses `oxia-slot`, which uses
+`oxia-ctl` and `oxia-shard`, and these know neither each other nor the slots. The slots
+know the threads and serve the ports; the server starts them, and closes them. Its
+configuration is a crate below them all, `oxia-server-config`, which has no trait: the
+values of the file, and `ConfigError`, why they can't be read or are refused. The
+[implementation plan](implementation-plan.md) §2 has all the crates, and what each
+directory of these holds.
 
-Each of the three has the traits that say what it does at its root, with its one error
+Each of the four has the traits that say what it does at its root, with its one error
 (D52), and so does `oxia-db`, below the shards. A method of a trait is a whole
 operation, so that a caller has no step to remember between two calls:
 
 | Crate | Trait | Type | Error |
 |---|---|---|---|
 | `oxia-server` | `Lifecycle`, of `oxia-lifecycle`: how a server starts and closes, the coordinator too (§6). | `DataServer` | `DataServerError`: why the server doesn't start, or stops by itself. |
+| `oxia-slot` | None: it has two sets of slots, which `oxia-server` starts. | `DataSlots` and `CtlSlots` | `SlotError`: why the slots don't start, or stop by themselves. |
 | `oxia-ctl` | `ServerCtl`, what changes the whole server. | `Ctl` | `CtlError` |
 | `oxia-shard` | `ShardDirector`, the shards of a data slot, and `Shard`, one of them, with a trait for each of its callers: `ShardWriter`, `ShardReader` and `ShardSession` for the clients, `ShardControl` for the coordinator, and `ShardReplication` for its leader on another server. A service imports those that it calls. | `Director` and `ShardHandle` | `ShardError` |
 | `oxia-db` | `Database`, the records of a shard, for the owner that changes them, and `DatabaseReader`, for whoever reads them (§5). | `Db` and `DbReader` | `DbError` |

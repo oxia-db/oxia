@@ -249,7 +249,7 @@ rust-source-files *args:
     .github/scripts/rust/source-files.sh {{ args }}
 
 # The shards, oxia-shard and the crates of its storage, see no message of the
-# coordinator (docs/rust/2-architecture.md §1): oxia-server decodes them. No build
+# coordinator (docs/rust/2-architecture.md §1): oxia-slot decodes them. No build
 # needed.
 
 # Check that the shards name no message of the coordinator

@@ -8,7 +8,7 @@ back. Everything here is a proposal except what D2, D6, D9, D10, D11, D44, D45, 
 D52 fix. What a hop costs was measured on two cores of a virtual machine, by a spike of
 phase 0 (§13).
 
-The code is in `oxia-server` ([implementation plan](implementation-plan.md) §2), in `slot`: the
+The code is in `oxia-slot` ([implementation plan](implementation-plan.md) §2): the
 shard of each call, and which slot runs it (`route`: §2, §3, §6); the gRPC servers of the ports
 and the admission of a call (`data::port` and `instance`: §2, §3, §7); the services, which run
 each call on its shard (`data::service`: §8) and serve the requests with no shard (§9), those
@@ -136,7 +136,7 @@ a copy, and the accepting core's time goes to connections only.
 
 Each slot has a mailbox, and a `SlotBridge` joins that of the ctl slot to those of the
 data slots. A mailbox takes its messages in the order they went in, whoever sent them.
-The messages are the server's (`slot/ctl/message.rs` and `slot/data/message.rs`, each
+The messages are the server's (`ctl/message.rs` and `data/message.rs`, each
 with the slot that receives it), as they are how its slots talk: `oxia-ctl` has only
 operations, which the ctl slot calls for the messages that it gets. What a coordinator asks
 of the whole server is no message: the call itself goes to the ctl slot (§9).
@@ -240,7 +240,7 @@ runs the shard.
 
 ## 8. Flow control and the end of a stream
 
-**How a handler runs** (`slot::stream`). It runs on the task of its call, and stops
+**How a handler runs** (`stream`). It runs on the task of its call, and stops
 with it. What it asked of the shard goes on without it: a change is a task of the shard
 ([architecture](2-architecture.md) §3.2), and a write, or the creation or the close of a
 session, is up to the loop that has it by then (§3.3 there). Only `BecomeLeader` stops, as
@@ -307,7 +307,7 @@ others of its connection.
 **The calls for the whole server cross to the ctl slot** (D54), whole and unread. The router
 of the internal port sends every call of `OxiaCoordination` that is for no shard, these
 three, over a `ServerBridge` of grpc-compio's to a server of the ctl slot that has no port,
-and whose service (`slot/ctl/service.rs`) calls the ctl. The accepting core has checked the
+and whose service (`ctl/service.rs`) calls the ctl. The accepting core has checked the
 token by then, and keeps the connection; the ctl slot checks the instance. The service of
 the data slots has the other methods of `OxiaCoordination`: each of the two answers
 `Unimplemented` to those of the other, which never come to it. A server without a

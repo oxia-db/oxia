@@ -16,8 +16,8 @@
 //! how it starts, and how it closes.
 //!
 //! It starts two sets of slots, threads of grpc-compio's, joined by a bridge: the data slots
-//! ([`DataSlot`](crate::slot::DataSlot)), which run the shards and serve the ports, and
-//! the ctl slot ([`CtlSlot`](crate::slot::CtlSlot)).
+//! ([`DataSlot`](oxia_slot::DataSlot)), which run the shards and serve the ports, and
+//! the ctl slot ([`CtlSlot`](oxia_slot::CtlSlot)).
 
 use std::fmt;
 use std::sync::Arc;
@@ -37,7 +37,7 @@ use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
 
 use crate::error::{DataServerError, SlotError};
-use crate::slot::{
+use oxia_slot::{
     Bridge, CtlSlot, CtlSlots, DataSlot, DataSlotConfig, DataSlots, GrpcServer, ToCtl,
 };
 

@@ -48,8 +48,8 @@ the [README](README.md) §2.
 One Cargo workspace at the root of the repository, beside `go.work` (D7, D35), with its
 crates in `crates`, where no Go directory is, laid out by role: `crates/oxia-cli`;
 `crates/oxia-dataserver/`, with the data server (`oxia-server`), its configuration
-(`oxia-server-config`), its shards (`oxia-shard`) with their storage (`oxia-db`,
-`oxia-key`, `oxia-crc`), and what changes the whole server (`oxia-ctl`);
+(`oxia-server-config`), its slots (`oxia-slot`), its shards (`oxia-shard`) with their
+storage (`oxia-db`, `oxia-key`, `oxia-crc`), and what changes the whole server (`oxia-ctl`);
 `crates/oxia-share/` for the libraries that the others share; and `crates/oxia-test/`
 for `oxia-integration`, `oxia-maelstrom` and `oxia-compat`. It is where the workspace
 ends up once the Go code is gone:
@@ -66,7 +66,8 @@ ends up once the Go code is gone:
 | `oxia-shard` | The shards of a slot, which their director holds: the states of a shard, the quorum of a leader and what it sends its followers, the live sessions, and this member's copy of the shard, its log and its database. It knows nothing of the slots and of the coordinator: no message of the coordinator, which `just rust-shard-boundary` checks. | Yes |
 | `oxia-ctl` | What changes the whole server, one operation at a time: the `MANIFEST`, the assignments of the shards, which the data slots watch, and the table of the shards ([routing](3-routing.md) §6). It knows nothing of the shards, and of what the slots tell each other. | Yes |
 | `oxia-server-config` | The configuration of the data server: the keys of its file, their defaults and their checks, and the shards that a server leads without a coordinator. A crate below those that start from it. | Yes |
-| `oxia-server` | The data server: its life, from its configuration to the close of the slots, the slots and their messages, the gRPC servers of the two ports, grpc-compio's with Oxia's settings, the routing and the checks of the calls ([routing](3-routing.md)), the services, which have their logic, and the shards that a server leads without a coordinator. A library that a host process embeds (D3). | Yes |
+| `oxia-slot` | The slots of the data server and their messages: the gRPC servers of the two ports, grpc-compio's with Oxia's settings, the routing and the checks of the calls ([routing](3-routing.md)), and the services, which have their logic. | Yes |
+| `oxia-server` | The data server: its life, from its configuration to the close of the slots, with the shards that it leads without a coordinator. A library that a host process embeds (D3). | Yes |
 | `oxia-coordinator` | The coordinator: the two documents and their providers, the controllers, the scheduler, the management server ([the coordinator and the rest](6-coordinator.md)). A library too, so that a host can embed a whole cluster. | Yes |
 | `oxia-cli` | The `oxia-rs` binary (D14), with the commands that have been converted. | Yes |
 | `oxia-maelstrom` | The node that Maelstrom runs, as `oxiad/maelstrom` is today. | No |
@@ -98,19 +99,20 @@ and where a trait has the full name, its type has the short one, as `ServerCtl` 
 ```
 oxia-server       DataServer: what it starts from, how it starts, and how it closes; and
                   DataServerError
-  slot              the slots, which send each other messages, with what both use: the check of
-                    the instance of a call, how a call runs to its end, and Oxia's gRPC server
-    stream          how a handler runs, and what it streams
-    route           which slot runs a call: where each method has its shard, and which slot
-                    has that shard
-    ctl             the ctl slot, how it starts, what it is told, the calls for the whole
-                    server and the health checks, which it serves, and how it watches the file
-                    of the configuration
-    data            the data slots, what they start from, how they start, what they are told,
-                    and which services a port has
-      port          how a call gets in: the gRPC server of a port, and the check of the
-                    authority
-      service       a file per service of the protocol
+
+oxia-slot         the slots, which send each other messages, with what both use: the check of
+                  the instance of a call, how a call runs to its end, and Oxia's gRPC server;
+                  and SlotError
+  stream          how a handler runs, and what it streams
+  route           which slot runs a call: where each method has its shard, and which slot has
+                  that shard
+  ctl             the ctl slot, how it starts, what it is told, the calls for the whole server
+                  and the health checks, which it serves, and how it watches the file of the
+                  configuration
+  data            the data slots, what they start from, how they start, what they are told, and
+                  which services a port has
+    port          how a call gets in: the gRPC server of a port, and the check of the authority
+    service       a file per service of the protocol
 
 oxia-server-config
                   Config, its defaults and its checks; DataServerConfig, with the file that
