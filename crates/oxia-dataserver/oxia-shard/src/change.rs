@@ -34,7 +34,7 @@ pub(crate) const FREEZE_SHARD: &str = "FreezeShard";
 pub(crate) const DELETE_SHARD: &str = "DeleteShard";
 
 /// What the coordinator, or a leader on another server, asks a shard to change. Its
-/// [event loop](crate::shard) makes one at a time, in the order in which they come. The reads, the
+/// [event loop](crate::event_loop) makes one at a time, in the order in which they come. The reads, the
 /// writes and the status change no state, and never go through the loop.
 pub(crate) enum ShardChange {
     /// Be fenced in `term`, for an election.

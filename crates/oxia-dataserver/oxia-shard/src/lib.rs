@@ -24,7 +24,7 @@
 //! calls of [`replication`]. The `Log` and the `Replica`, this member's copy of the shard with its
 //! [database](oxia_db), go from one role to the next, open (`storage`).
 //!
-//! One loop alone changes the state (`shard`), by the changes that the coordinator and the leaders
+//! One loop alone changes the state (`event_loop`), by the changes that the coordinator and the leaders
 //! of other servers ask for, one at a time. The clients, and the status, don't wait for it: they take
 //! what the shard publishes (`published`).
 //!
@@ -41,6 +41,7 @@ mod config;
 mod director;
 mod env;
 pub mod error;
+mod event_loop;
 mod handler;
 mod published;
 pub mod replication;
