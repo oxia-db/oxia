@@ -40,7 +40,7 @@ async fn test_data_slot_leads_its_initial_shards() {
             .await
             .unwrap();
         let error = lead(vec![1, 2, 3]).await.unwrap_err();
-        let DataServerError::LeadershipFailed { shard, source } = &error else {
+        let SlotError::LeadershipFailed { shard, source } = &error else {
             panic!("{error}")
         };
         assert_eq!(*shard, 2);

@@ -23,7 +23,7 @@ use oxia_server_config::InitialShards;
 use oxia_shard::error::ShardError;
 use oxia_shard::{Leadership, NewTermConfig, ShardControl, ShardDirector};
 
-use crate::error::DataServerError;
+use crate::slot::error::SlotError;
 
 #[cfg(test)]
 #[path = "../../test/slot/data/initial_shards.rs"]
@@ -51,7 +51,7 @@ pub(super) async fn lead_shards(
     director: &impl ShardDirector,
     shards: Vec<i64>,
     initial_shards: InitialShards,
-) -> Result<(), DataServerError> {
+) -> Result<(), SlotError> {
     let config = NewTermConfig {
         notifications_enabled: initial_shards.notifications_enabled,
         key_sorting: initial_shards.key_sorting.into(),
@@ -59,7 +59,7 @@ pub(super) async fn lead_shards(
     };
     for shard in shards {
         let led = lead_shard(director, shard, &config).await;
-        led.map_err(|error| DataServerError::LeadershipFailed {
+        led.map_err(|error| SlotError::LeadershipFailed {
             shard,
             source: error.into(),
         })?;

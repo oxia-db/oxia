@@ -39,7 +39,7 @@ use roble::FileFs;
 use tokio::sync::Barrier;
 
 use super::*;
-use crate::error::DataServerError;
+use crate::slot::error::SlotError;
 use crate::slot::tests::fixtures::{
     HeldCtl, INSTANCE, Start, TestCtl, TestData, leading, new_data_slot, on_data_slots, stop,
 };
@@ -310,7 +310,7 @@ async fn test_data_slot_shuts_down() {
         assert_eq!(ask(slot_ctx, 2, false).await, on_slot(0));
         assert_eq!(state.status(), SlotStatus::Closing);
         let error = lead(slot_ctx, 1).await.unwrap_err();
-        let DataServerError::LeadershipFailed { source, .. } = &error else {
+        let SlotError::LeadershipFailed { source, .. } = &error else {
             panic!("{error}")
         };
         assert_eq!(source.code(), Code::Unavailable);
@@ -398,7 +398,7 @@ fn on_slot(slot: u32) -> Found {
 }
 
 /// Has the slot lead `shard`, as the ctl slot asks for an initial one.
-async fn lead(slot_ctx: &SlotContext<TestData>, shard: i64) -> Result<(), DataServerError> {
+async fn lead(slot_ctx: &SlotContext<TestData>, shard: i64) -> Result<(), SlotError> {
     let (reply, led) = oneshot::channel();
     let initial_shards = InitialShards {
         count: 1,

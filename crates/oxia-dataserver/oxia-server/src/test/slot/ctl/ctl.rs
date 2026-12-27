@@ -32,8 +32,8 @@ use oxia_shard::{Leadership, Role, ShardControl, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::error::DataServerError;
 use crate::slot::SlotStatus;
+use crate::slot::error::SlotError;
 use crate::slot::tests::fixtures::{
     INSTANCE, Start, TestCtl, TestData, leading, new_ctl_slot, no_routes, on_data_slots, stop,
 };
@@ -262,7 +262,7 @@ fn shards(count: u32) -> InitialShards {
     }
 }
 
-async fn lead(slot_ctx: &SlotContext<TestData>, count: u32) -> Result<(), DataServerError> {
+async fn lead(slot_ctx: &SlotContext<TestData>, count: u32) -> Result<(), SlotError> {
     let shards = shards(count);
     let (reply, led) = oneshot::channel();
     let ctl = slot_ctx.bridge().mailbox(SlotId::new(0));
@@ -346,7 +346,7 @@ async fn test_ctl_slot_leads_one_initial_shard_at_least() {
             let message = ToCtl::Lead { shards, reply };
             ctl.mailbox().mail(message).await.unwrap();
             let error = led.await.unwrap().unwrap_err();
-            assert!(matches!(error, DataServerError::SlotStopped), "{error}");
+            assert!(matches!(error, SlotError::SlotStopped), "{error}");
             stop(ctl).await;
         },
     )

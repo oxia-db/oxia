@@ -37,7 +37,7 @@ use super::fixtures::{
     config, connect, databases, get_metrics, panic_on_logs, ports, run_alone, standalone, start,
     start_error,
 };
-use crate::error::DataServerError;
+use crate::error::{DataServerError, SlotError};
 
 const OK: EnumValue<Status> = EnumValue::Known(Status::OK);
 
@@ -108,7 +108,7 @@ async fn test_standalone_start_fails_when_a_shard_does_not_lead() {
     .await;
     let mut config = config(2, &dir);
     let error = start_error(standalone(config.clone(), SHARDS)).await;
-    let DataServerError::LeadershipFailed { shard, source } = error else {
+    let DataServerError::SlotFailed(SlotError::LeadershipFailed { shard, source }) = error else {
         panic!("{error}")
     };
     assert_eq!(shard, 1);
@@ -125,7 +125,13 @@ async fn test_standalone_start_fails_when_a_shard_does_not_lead() {
     config.server.public.bind_address = format!("127.0.0.1:{port}");
     let failing = invalid_authentication(config.clone());
     let error = start_error(standalone(failing, shards)).await;
-    assert!(matches!(error, DataServerError::SlotFailed(_)), "{error}");
+    assert!(
+        matches!(
+            error,
+            DataServerError::SlotFailed(SlotError::ThreadFailed(_))
+        ),
+        "{error}"
+    );
     assert!(are_free([port, port]));
     let server = boot(standalone(config, shards)).await;
     server.unwrap().close().await.unwrap();
@@ -414,7 +420,7 @@ async fn write(client: &Client, shard: i64, written: Vec<PutRequest>) -> WriteRe
 /// The status of the shard that fails the start of a server with `config`.
 async fn lead_error(config: Config) -> oxia_error::Status {
     let error = start_error(standalone(config, ONE_SHARD)).await;
-    let DataServerError::LeadershipFailed { shard, source } = error else {
+    let DataServerError::SlotFailed(SlotError::LeadershipFailed { shard, source }) = error else {
         panic!("not a shard");
     };
     assert_eq!(shard, 0);

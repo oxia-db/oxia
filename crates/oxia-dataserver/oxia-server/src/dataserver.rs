@@ -36,7 +36,7 @@ use oxia_shard::replication::{
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
 
-use crate::error::DataServerError;
+use crate::error::{DataServerError, SlotError};
 use crate::slot::{
     Bridge, CtlSlot, CtlSlots, DataSlot, DataSlotConfig, DataSlots, GrpcServer, ToCtl,
 };
@@ -134,7 +134,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataServer<F, R>
     /// coordinator is written in Rust, such a server embeds it.
     ///
     /// A shard that can't be opened or refuses to lead fails the start with
-    /// [`DataServerError::LeadershipFailed`], such as one whose log is corrupted, one that has
+    /// [`SlotError::LeadershipFailed`], such as one whose log is corrupted, one that has
     /// enabled a feature that isn't of such a server, or one at the last term.
     ///
     /// The rest of the configuration is used as that of any server, though two sections are of no
@@ -209,8 +209,7 @@ where
             let metrics = if metrics.is_enabled() {
                 let tls = metrics.tls.try_into_server_tls_conf()?;
                 let address = resolve_bind_address(&metrics.bind_address).await;
-                let address =
-                    address.map_err(DataServerError::bind("metrics", &metrics.bind_address))?;
+                let address = address.map_err(SlotError::bind("metrics", &metrics.bind_address))?;
                 Some((address, tls))
             } else {
                 None
@@ -263,7 +262,7 @@ where
                     let _ = ctl.mailbox().mail(ToCtl::Lead { shards, reply }).await;
                     match led.await {
                         // Of a slot that stopped, the wait for the slots says why
-                        Ok(Err(DataServerError::SlotStopped)) | Err(_) => {}
+                        Ok(Err(SlotError::SlotStopped)) | Err(_) => {}
                         Ok(led) => led?,
                     }
                 }

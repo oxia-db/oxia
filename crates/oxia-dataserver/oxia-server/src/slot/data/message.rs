@@ -17,7 +17,7 @@
 use oxia_server_config::InitialShards;
 use tokio::sync::oneshot;
 
-use crate::error::DataServerError;
+use crate::slot::error::SlotError;
 
 /// What a data slot is told by the ctl slot.
 #[derive(Debug)]
@@ -36,6 +36,6 @@ pub(crate) enum ToData {
         /// All the initial shards of the server, with what these start with.
         initial_shards: InitialShards,
         /// Gets the first failure, or that all of them lead.
-        reply: oneshot::Sender<Result<(), DataServerError>>,
+        reply: oneshot::Sender<Result<(), SlotError>>,
     },
 }

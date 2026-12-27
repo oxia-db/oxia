@@ -41,7 +41,7 @@ use super::fixtures::{
     boot, config, connect, coordinate, get_metrics, health, new_server, new_server_with,
     new_term_request, ports, run_alone, standalone, standalone_in, start, start_error, value,
 };
-use crate::error::DataServerError;
+use crate::error::{DataServerError, SlotError};
 use crate::{CancellationToken, DataServer, Lifecycle};
 
 /// The only shard of a server that has initial ones.
@@ -217,7 +217,10 @@ async fn test_server_start_fails_on_the_port_of_another_server() {
         for config in [public, internal] {
             let error = start_error(new_server(config)).await;
             assert!(
-                matches!(error, DataServerError::BindFailed { .. }),
+                matches!(
+                    error,
+                    DataServerError::SlotFailed(SlotError::BindFailed { .. })
+                ),
                 "{error}"
             );
         }
@@ -348,7 +351,10 @@ async fn test_server_start_fails_without_its_manifest() {
     config.storage.database.dir = file.join("db");
     let error = start_error(new_server(config)).await;
     assert!(
-        matches!(error, DataServerError::ControlFailed(_)),
+        matches!(
+            error,
+            DataServerError::SlotFailed(SlotError::ControlFailed(_))
+        ),
         "{error}"
     );
 }
@@ -384,7 +390,7 @@ async fn test_server_start_fails_without_files_to_open() {
         tokio::select! {
             ended = server.bootstrap() => {
                 let error = ended.unwrap_err();
-                failed_slots += usize::from(matches!(error, DataServerError::SlotFailed(_)));
+                failed_slots += usize::from(matches!(error, DataServerError::SlotFailed(SlotError::ThreadFailed(_))));
             }
             () = starts => break server,
         }
@@ -489,7 +495,13 @@ async fn test_server_close_after_a_failed_start() {
         panic!("no data slot")
     });
     let error = server.bootstrap().await.unwrap_err();
-    assert!(matches!(error, DataServerError::SlotFailed(_)), "{error}");
+    assert!(
+        matches!(
+            error,
+            DataServerError::SlotFailed(SlotError::ThreadFailed(_))
+        ),
+        "{error}"
+    );
     assert!(server.data.is_none());
     server.close().await.unwrap();
 
@@ -631,7 +643,13 @@ async fn test_server_start_fails_when_a_slot_that_would_lead_fails() {
         panic!("no data slot")
     });
     let error = start_error(server.initial_shards(ONE_SHARD)).await;
-    assert!(matches!(error, DataServerError::SlotFailed(_)), "{error}");
+    assert!(
+        matches!(
+            error,
+            DataServerError::SlotFailed(SlotError::ThreadFailed(_))
+        ),
+        "{error}"
+    );
     let message = error.to_string();
     assert!(message.contains("slot data-0 panicked"), "{message}");
     let logged = logs.lines("The data server stopped error=");

@@ -26,7 +26,7 @@ use oxia_auth::{AuthOptions, new_authentication_provider};
 use oxia_net::resolve_bind_address;
 use oxia_server_config::GrpcPortConfig;
 
-use crate::error::DataServerError;
+use crate::slot::error::SlotError;
 use crate::slot::server::build_server;
 
 /// How long the calls that are left on a port that stops may take to end. Every shard is closed by
@@ -46,12 +46,12 @@ pub(crate) struct GrpcServer {
 
 impl GrpcServer {
     /// The server of the port `name` of `config`, whose address no other server has.
-    pub(crate) async fn new(name: &str, config: &GrpcPortConfig) -> Result<Self, DataServerError> {
+    pub(crate) async fn new(name: &str, config: &GrpcPortConfig) -> Result<Self, SlotError> {
         let tls = config.tls.try_into_server_tls_conf()?;
         let bind_address = &config.bind_address;
         let address = resolve_bind_address(bind_address).await;
         Ok(GrpcServer {
-            address: address.map_err(DataServerError::bind(name, bind_address))?,
+            address: address.map_err(SlotError::bind(name, bind_address))?,
             tls,
             authentication: config.auth.clone(),
         })

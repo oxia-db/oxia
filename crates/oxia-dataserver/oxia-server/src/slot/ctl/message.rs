@@ -18,7 +18,7 @@ use oxia_ctl::Found;
 use oxia_server_config::InitialShards;
 use tokio::sync::oneshot;
 
-use crate::error::DataServerError;
+use crate::slot::error::SlotError;
 
 /// What the ctl slot is told, by a data slot or as the server starts. Its mailbox gives the changes of
 /// the table of shards one order. What a coordinator changes in the whole server comes as calls
@@ -51,6 +51,6 @@ pub(crate) enum ToCtl {
         /// All the initial shards of the server.
         shards: InitialShards,
         /// Told once they lead, and the data slots have their assignments.
-        reply: oneshot::Sender<Result<(), DataServerError>>,
+        reply: oneshot::Sender<Result<(), SlotError>>,
     },
 }

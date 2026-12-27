@@ -23,8 +23,8 @@ use oxia_ctl::{Found, ServerCtl, generate_assignments};
 use oxia_server_config::InitialShards;
 use tokio::sync::oneshot;
 
-use crate::error::DataServerError;
 use crate::slot::ToData;
+use crate::slot::error::SlotError;
 
 #[cfg(test)]
 #[path = "../../test/slot/ctl/initial_shards.rs"]
@@ -36,15 +36,15 @@ mod tests;
 ///
 /// # Errors
 ///
-/// - [`DataServerError::LeadershipFailed`]: a slot failed to lead one of its shards, the first that says so.
-/// - [`DataServerError::SlotStopped`]: a slot has stopped.
+/// - [`SlotError::LeadershipFailed`]: a slot failed to lead one of its shards, the first that says so.
+/// - [`SlotError::SlotStopped`]: a slot has stopped.
 /// - [`CtlError::Closing`]: the server closes.
 pub(super) async fn lead_initial_shards(
     ctl: &impl ServerCtl,
     data_slots: usize,
     shards: InitialShards,
     mail: impl AsyncFn(SlotId, ToData),
-) -> Result<(), DataServerError> {
+) -> Result<(), SlotError> {
     let count = shards.count.max(1);
     let mut placed = vec![Vec::new(); data_slots];
     for shard in 0..i64::from(count) {
@@ -65,7 +65,7 @@ pub(super) async fn lead_initial_shards(
         answers.push(answer);
     }
     for answer in answers {
-        answer.await.unwrap_or(Err(DataServerError::SlotStopped))?;
+        answer.await.unwrap_or(Err(SlotError::SlotStopped))?;
     }
     ctl.assign(generate_assignments(count, shards.key_sorting))?;
     Ok(())

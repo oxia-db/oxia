@@ -26,6 +26,7 @@
 
 mod ctl;
 mod data;
+pub mod error;
 mod instance;
 mod route;
 mod run;

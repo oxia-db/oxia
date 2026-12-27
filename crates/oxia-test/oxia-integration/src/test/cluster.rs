@@ -20,6 +20,8 @@ use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 
+use oxia_server::error::SlotError;
+
 use super::*;
 
 #[test]
@@ -76,7 +78,10 @@ fn test_cluster_start_fails_as_the_server() {
         cluster.disk(0).fail_at(1, libc::EIO, OpFilter::any());
         let error = cluster.start(0).await.unwrap_err();
         assert!(
-            matches!(error, DataServerError::ControlFailed(_)),
+            matches!(
+                error,
+                DataServerError::SlotFailed(SlotError::ControlFailed(_))
+            ),
             "{error}"
         );
         assert!(!cluster.is_running(0));
@@ -99,7 +104,10 @@ fn test_cluster_start_fails_as_the_server() {
         binding.await.unwrap();
         let error = cluster.start(1).await.unwrap_err();
         assert!(
-            matches!(error, DataServerError::BindFailed { .. }),
+            matches!(
+                error,
+                DataServerError::SlotFailed(SlotError::BindFailed { .. })
+            ),
             "{error}"
         );
     });
