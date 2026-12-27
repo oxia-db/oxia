@@ -608,7 +608,7 @@ async fn a_proposal_allocates_nothing_more_in_the_quorum() {
 async fn the_future_of_the_task_is_small() {
     simulate(async |env| {
         let (started, committing, replica) = parts(&env, 1).await;
-        let size = size_of_val(&committing.run());
+        let size = size_of_val(&committing.run_event_loop());
         assert!(size <= 1536, "{size}");
         drop(started);
         replica.into_db().await.close().await.unwrap();
@@ -623,7 +623,8 @@ async fn parts(env: &Env, replication_factor: u32) -> Parts {
     replica.set_term(1, None).await.unwrap();
     let head = log.reader().last_entry_id().await.unwrap();
     let ctx = CancellationToken::new();
-    let (started, committing) = Quorum::new(ctx, &replica, log, head, replication_factor);
+    let (started, committing) =
+        Quorum::with_loop_held_back(ctx, &replica, log, head, replication_factor);
     (started, committing, replica)
 }
 
@@ -652,7 +653,7 @@ impl Term {
         let (quorum, answers, log) = started;
         Term {
             quorum: Rc::new(quorum),
-            committing: Box::pin(committing.run()),
+            committing: Box::pin(committing.run_event_loop()),
             answers,
             log,
             reader: replica.log().clone(),

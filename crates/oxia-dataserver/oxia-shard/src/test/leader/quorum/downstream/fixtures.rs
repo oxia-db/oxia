@@ -216,7 +216,7 @@ impl Env {
         static MEMBERS: AtomicUsize = AtomicUsize::new(0);
         let id = MEMBERS.fetch_add(1, Ordering::Relaxed).to_string();
         let labels = [KeyValue::new("id", id.clone())];
-        let downstream = Downstream::start(
+        let downstream = Downstream::new(
             CancellationToken::new(),
             &self.replica,
             name.to_owned(),

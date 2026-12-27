@@ -97,7 +97,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     }
 
     /// Sends a stream after another, until it is cancelled.
-    pub(super) async fn run(self) {
+    pub(super) async fn run_event_loop(self) {
         let (env, term) = (&self.env, self.term);
         let mut back_off = new_back_off();
         let mut needs_snapshot = false;

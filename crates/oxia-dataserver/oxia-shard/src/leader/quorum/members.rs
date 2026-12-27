@@ -288,7 +288,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         };
         let ctx = self.tasks.ctx().child_token();
         let name = name.to_owned();
-        let downstream = Downstream::start(ctx, replica, name, target, ack_offset, gauge, voter);
+        let downstream = Downstream::new(ctx, replica, name, target, ack_offset, gauge, voter);
         place.insert(downstream);
         state.count();
         Ok(())

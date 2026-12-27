@@ -129,20 +129,22 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
     /// Leads the term of `replica`, which applies the entries that it writes to `log`, in an
     /// ensemble of `replication_factor` members, none of which gets its entries yet. `leader_head`
     /// is where the log ends.
-    pub(crate) fn start(
+    pub(crate) fn new(
         ctx: CancellationToken,
         replica: &Replica<F, R>,
         log: Log,
         leader_head: EntryId,
         replication_factor: u32,
     ) -> Started<F, R> {
-        let (started, committing) = Self::new(ctx, replica, log, leader_head, replication_factor);
-        started.0.tasks.spawn(committing.run());
+        let (started, committing) =
+            Self::with_loop_held_back(ctx, replica, log, leader_head, replication_factor);
+        started.0.tasks.spawn(committing.run_event_loop());
         started
     }
 
-    /// The quorum of [`start`](Self::start), and its task, which doesn't run yet.
-    pub(super) fn new(
+    /// The quorum of [`new`](Self::new), and what runs its loop, which hasn't started: a test runs it
+    /// step by step.
+    pub(super) fn with_loop_held_back(
         ctx: CancellationToken,
         replica: &Replica<F, R>,
         log: Log,

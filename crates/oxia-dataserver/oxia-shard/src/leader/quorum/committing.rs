@@ -68,7 +68,7 @@ pub(super) struct Committing<F: Fs, R> {
 impl<F: Fs + 'static, R: 'static> Committing<F, R> {
     /// Counts until the context is cancelled. The term then ends, and the log goes back once every
     /// entry in flight is durable, or dropped.
-    pub(super) async fn run(mut self) {
+    pub(super) async fn run_event_loop(mut self) {
         let ctx = self.ctx.clone();
         let mut cancelled = pin!(ctx.cancelled());
         let mut has_new_votes = false;

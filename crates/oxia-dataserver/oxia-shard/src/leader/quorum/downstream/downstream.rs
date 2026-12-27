@@ -75,7 +75,7 @@ impl Downstream {
     /// Sends the entries of the log of `replica`, the leader's, to `member`, which holds those up to
     /// `ack_offset`. Its acks are reported to `ack_offset_gauge`, and go to `voter`, unless there is
     /// none: those of an observer are no votes.
-    pub(in crate::leader::quorum) fn start<F, R>(
+    pub(in crate::leader::quorum) fn new<F, R>(
         ctx: CancellationToken,
         replica: &Replica<F, R>,
         member: String,
@@ -100,7 +100,7 @@ impl Downstream {
             ack_offset_gauge,
             voter,
         );
-        tasks.spawn(sending.run());
+        tasks.spawn(sending.run_event_loop());
         Downstream { tasks }
     }
 
