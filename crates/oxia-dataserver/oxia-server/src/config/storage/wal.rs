@@ -21,7 +21,7 @@ use oxia_yaml::{fill_unset, null_as_default};
 use serde::Deserialize;
 
 #[cfg(test)]
-#[path = "../test/config/wal.rs"]
+#[path = "../../test/config/storage/wal.rs"]
 mod tests;
 
 /// The default of [`WalConfig::cache_size_bytes`].

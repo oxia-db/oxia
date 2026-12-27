@@ -18,31 +18,23 @@
 //! As in Go, a value that isn't set is the zero value of its key, and its
 //! default replaces it: a key that is `0` or empty has its default too.
 
-mod checksum_scheduler;
 mod config;
-mod database;
 mod dataserver;
 mod feature_flags;
-mod grpc_port;
-mod notification;
 mod replication;
 mod scheduler;
 mod server;
 mod standalone_shards;
 mod storage;
-mod wal;
 
-pub use self::checksum_scheduler::ChecksumSchedulerConfig;
 pub use self::config::Config;
-pub use self::database::DatabaseConfig;
 pub(crate) use self::dataserver::ConfigFile;
 pub use self::dataserver::DataServerConfig;
 pub use self::feature_flags::FeatureFlagsConfig;
-pub use self::grpc_port::GrpcPortConfig;
-pub use self::notification::NotificationConfig;
 pub use self::replication::ReplicationConfig;
-pub use self::scheduler::SchedulerConfig;
-pub use self::server::ServerConfig;
+pub use self::scheduler::{ChecksumSchedulerConfig, SchedulerConfig};
+pub use self::server::{GrpcPortConfig, ServerConfig};
 pub use self::standalone_shards::StandaloneShards;
-pub use self::storage::StorageConfig;
-pub use self::wal::{DEFAULT_WAL_CACHE_SIZE_BYTES, WalConfig};
+pub use self::storage::{
+    DEFAULT_WAL_CACHE_SIZE_BYTES, DatabaseConfig, NotificationConfig, StorageConfig, WalConfig,
+};

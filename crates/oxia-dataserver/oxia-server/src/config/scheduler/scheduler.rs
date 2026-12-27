@@ -29,13 +29,13 @@ pub struct SchedulerConfig {
 }
 
 impl SchedulerConfig {
-    pub(super) fn merge(&mut self, other: Self) {
+    pub(in crate::config) fn merge(&mut self, other: Self) {
         let Self { checksum } = other;
         self.checksum.merge(checksum);
     }
 
     /// Gives the keys that aren't set their default, as Go's `WithDefault`.
-    pub(super) fn fill_defaults(&mut self) {
+    pub(in crate::config) fn fill_defaults(&mut self) {
         self.checksum.fill_defaults();
     }
 }
