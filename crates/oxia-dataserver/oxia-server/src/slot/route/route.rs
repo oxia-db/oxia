@@ -22,6 +22,9 @@ use oxia_rpc::headers::{METADATA_SHARD_ID, read_header_int64};
 
 use super::method::{COORDINATION, ShardIn, find_method};
 
+/// The service of the health checks.
+const HEALTH: &str = "grpc.health.v1.Health";
+
 /// The route of a call to the internal port: across the bridge of the port, to the ctl slot, for one
 /// to `OxiaCoordination` that is for no shard, and so for the whole server, and as [`find_route`] for
 /// any other. A method of that service that the table of the methods lacks comes to the ctl slot too,
@@ -34,9 +37,13 @@ pub(crate) fn find_internal_route(request: &RouteRequest<'_>) -> Route {
     find_route(request)
 }
 
-/// The route of a call to its shard, from its headers or from its message.
+/// The route of a call to its shard, from its headers or from its message, or of a health check to the
+/// ctl slot, across the bridge of the port.
 #[must_use]
 pub(crate) fn find_route(request: &RouteRequest<'_>) -> Route {
+    if request.service() == HEALTH {
+        return Route::Bridge;
+    }
     let Some(method) = find_method(request.path()) else {
         return Route::Here;
     };

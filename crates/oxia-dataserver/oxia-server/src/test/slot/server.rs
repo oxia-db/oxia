@@ -29,7 +29,6 @@ use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::replication::HandshakeRequest;
 use oxia_proto::services::compat::oxia_client_server as compat;
-use oxia_proto::services::health::health_server::HealthServer;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
 use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplicationServer;
 use oxia_proto::services::v1::oxia_client_server as v1;
@@ -41,16 +40,14 @@ use oxia_shard::{LeaderCount, ShardControl, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::fixtures::{self, HeldCtl, INSTANCE, TestCtl, TestData, new_ctl_slot, new_data_slot};
-use crate::slot::data::service::{
-    ClientService, CoordinationService, HealthService, ReplicationService,
-};
+use crate::slot::data::service::{ClientService, CoordinationService, ReplicationService};
 use crate::slot::data::{AuthorityCheck, CalledAuthority};
 use crate::slot::instance::InstanceCheck;
 use crate::slot::route::{
     ShardPlacement, find_internal_route, find_method, find_route, opens_shard,
 };
 use crate::slot::server::build_server;
-use crate::slot::{ToCtl, serve_calls};
+use crate::slot::{ToCtl, serve_calls, serve_health};
 
 pub(crate) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 pub(crate) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
@@ -129,7 +126,8 @@ impl TestServer {
         let ports = Arc::new(Mutex::new([[0; 2]; 2]));
         let mail = SlotBridge::<TestCtl, TestData>::new();
         let calls = ServerBridge::new();
-        let to_ctl = calls.clone();
+        let health = ServerBridge::new();
+        let (to_ctl, health_to_ctl) = (calls.clone(), health.clone());
         let (assignments, latest) = watch();
         let wal_dir = TempDir::new("routes");
         let dir = wal_dir.0.clone();
@@ -141,13 +139,13 @@ impl TestServer {
             })
             .bridge(&mail)
             .add_server(move |slot_ctx: SlotContext<TestData>| {
-                let ports = Arc::clone(&public);
+                let (ports, health) = (Arc::clone(&public), health_to_ctl.clone());
                 async move {
                     let check = AuthorityCheck {
                         assignments: Rc::clone(slot_ctx.local().assignments()),
                         validate,
                     };
-                    let mut router = serve(&slot_ctx, None, &ports).await?;
+                    let mut router = serve(&slot_ctx, Port::Public, &health, &ports).await?;
                     if start.has_services() {
                         router = add_public_services(router, &slot_ctx);
                     }
@@ -157,7 +155,7 @@ impl TestServer {
             .add_server(move |slot_ctx: SlotContext<TestData>| {
                 let (ports, calls) = (Arc::clone(&internal), to_ctl.clone());
                 async move {
-                    let mut router = serve(&slot_ctx, Some(&calls), &ports).await?;
+                    let mut router = serve(&slot_ctx, Port::Internal, &calls, &ports).await?;
                     if start.has_services() {
                         router = add_internal_services(router, &slot_ctx);
                     }
@@ -170,6 +168,7 @@ impl TestServer {
                 new_ctl_slot(start.of_ctl_slot(), Default::default(), assignments)
             })
             .bridge(&mail)
+            .add_server(move |slot_ctx| serve_health(&slot_ctx, &health))
             .add_server(move |slot_ctx| serve_calls(slot_ctx, &calls))
             .serve();
         data.ready().await.unwrap();
@@ -300,45 +299,39 @@ pub(crate) fn headers(fields: &[(&'static str, &str)]) -> HeaderMap {
 
 /// Adds the services of the public port to `router`, as the server does.
 fn add_public_services(router: Router, slot_ctx: &SlotContext<TestData>) -> Router {
-    let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
     router
         .add_service(v1::OxiaClientServer::new(ClientService::new(slot_ctx)))
         .add_service(compat::OxiaClientServer::new(ClientService::new(slot_ctx)))
-        .add_service(HealthServer::new(health))
 }
 
 /// The same, for the internal port.
 fn add_internal_services(router: Router, slot_ctx: &SlotContext<TestData>) -> Router {
     let coordination = CoordinationService::new(slot_ctx.clone());
-    let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
     router
         .add_service(OxiaCoordinationServer::new(coordination))
         .add_service(OxiaLogReplicationServer::new(ReplicationService::new(
             slot_ctx,
         )))
-        .add_service(HealthServer::new(health))
 }
 
-/// The server of a port on a data slot, whose number it adds to `ports`: the internal one, with the
-/// bridge `calls` to the ctl slot, or the public one.
+/// The server of `port` on a data slot, whose number it adds to `ports`, with the bridge `calls` to
+/// the ctl slot.
 async fn serve(
     slot_ctx: &SlotContext<TestData>,
-    calls: Option<&ServerBridge>,
+    port: Port,
+    calls: &ServerBridge,
     ports: &Mutex<[[u16; 2]; 2]>,
 ) -> Result<Router, BoxError> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let listener = Listener::bind(address, ListenerOptions::new()).await?;
-    let port = calls.map_or(Port::Public, |_| Port::Internal);
     ports.lock().unwrap()[slot_ctx.id().index()][port as usize] = listener.local_addr()?.port();
     let server = build_server(None, None).listener(listener);
     let placement = ShardPlacement::new(slot_ctx.clone(), opens_shard);
-    let mut server = match calls {
-        Some(calls) => server
-            .route_by(placement, find_internal_route)
-            .bridge(calls),
-        None => server.route_by(placement, find_route),
+    let server = match port {
+        Port::Public => server.route_by(placement, find_route),
+        Port::Internal => server.route_by(placement, find_internal_route),
     };
-    Ok(server.fallback(Whereabouts(slot_ctx.clone())))
+    Ok(server.bridge(calls).fallback(Whereabouts(slot_ctx.clone())))
 }
 
 /// Answers each call with its slot, the shards that the slot runs, and the

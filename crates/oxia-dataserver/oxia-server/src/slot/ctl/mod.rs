@@ -17,6 +17,7 @@
 
 mod config_watch;
 mod ctl;
+mod health;
 mod initial_shards;
 mod message;
 mod service;
@@ -26,4 +27,4 @@ pub(crate) use self::ctl::CtlSlot;
 pub(crate) use self::message::ToCtl;
 pub(crate) use self::slots::CtlSlots;
 #[cfg(test)]
-pub(crate) use self::slots::serve_calls;
+pub(crate) use self::slots::{serve_calls, serve_health};

@@ -100,16 +100,17 @@ oxia-server       DataServer: what it starts from, how it starts, and how it clo
                   DataServerError
   slot              the slots, which send each other messages, with what both use: the check of
                     the instance of a call, how a call runs to its end, and Oxia's gRPC server
+    stream          how a handler runs, and what it streams
     route           which slot runs a call: where each method has its shard, and which slot
                     has that shard
     ctl             the ctl slot, how it starts, what it is told, the calls for the whole
-                    server, which it serves, and how it watches the file of the configuration
+                    server and the health checks, which it serves, and how it watches the file
+                    of the configuration
     data            the data slots, what they start from, how they start, what they are told,
                     and which services a port has
       port          how a call gets in: the gRPC server of a port, and the check of the
                     authority
       service       a file per service of the protocol
-        stream      how a handler runs, and what it streams
 
 oxia-server-config
                   Config, its defaults and its checks; DataServerConfig, with the file that

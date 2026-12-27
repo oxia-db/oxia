@@ -221,8 +221,9 @@ where
             return Ok(());
         };
         let (member, public, metrics) = opened?;
-        // The calls for the whole server cross from the internal port to the ctl slot. Neither end is
-        // there if the server has initial shards
+        // The health checks cross from each port to the ctl slot, and the calls for the whole server from
+        // the internal one, which isn't there if the server has initial shards
+        let health = ServerBridge::new().label("public-to-ctl");
         let calls = ServerBridge::new().label("internal-to-ctl");
         let member =
             member.map(|(manifest, internal)| ((manifest, calls.clone()), (internal, calls)));
@@ -232,7 +233,13 @@ where
         let (assignments, latest) = oxia_async::watch();
         let slot_config = DataSlotConfig::new(config, fs, replication_provider_factory, latest);
         let leaders = Arc::clone(&slot_config.leaders);
-        let data = DataSlots::new(ctx.clone(), slot_config, &bridge, public, internal);
+        let data = DataSlots::new(
+            ctx.clone(),
+            slot_config,
+            &bridge,
+            (public, health.clone()),
+            internal,
+        );
         let followed = self.config.clone();
         let ctl = CtlSlots::new(
             ctx.clone(),
@@ -241,6 +248,7 @@ where
             assignments,
             &bridge,
             ctl_member,
+            health,
         );
         let (data, ctl) = (data.bootstrap(), ctl.bootstrap());
         let (data, ctl) = (self.data.insert(data), self.ctl.insert(ctl));

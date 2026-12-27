@@ -43,7 +43,7 @@ use roble::sim::SimFs;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::slot::data::service::client::{ClientService, Handlers};
-use crate::slot::data::service::stream::ReplyStream;
+use crate::slot::stream::ReplyStream;
 
 pub(super) const SHARD: i64 = 1;
 

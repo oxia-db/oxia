@@ -87,7 +87,7 @@ async fn test_calls_that_find_no_shard_stay() {
 }
 
 /// A call of the coordinator for no shard goes to the ctl slot, even to a method that there isn't, but
-/// not from the public port.
+/// not from the public port, whose calls cross only for the health.
 #[compio::test]
 async fn test_calls_for_the_whole_server_go_to_the_ctl_slot() {
     with_server(Start::Bound, async |server| {
@@ -98,6 +98,11 @@ async fn test_calls_for_the_whole_server_go_to_the_ctl_slot() {
             let refused = server.call(accepting, missing, &[ID], b"").await;
             assert_eq!(refused.unwrap_err(), Code::Unimplemented);
             let client = server.client(accepting, Port::Public, AUTHORITY);
+            for method in ["Handshake", "PushShardAssignments", "GetInfo"] {
+                let path = format!("/grpc.health.v1.Health/{method}");
+                let refused = invoke(&client, &path, &[ID], b"").await.unwrap_err();
+                assert_eq!(refused.code(), Code::Unimplemented, "{path}");
+            }
             for path in [HANDSHAKE, PUSH, GET_INFO, missing] {
                 let answered = invoke(&client, path, &[ID], b"").await;
                 let here = format!("slot {accepting} runs []");

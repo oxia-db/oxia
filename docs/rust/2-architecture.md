@@ -104,8 +104,8 @@ things, the latest assignments, and how many shards of each slot lead
   | The latest assignments, in one watch that the data slots subscribe to | The assignment dispatcher. |
   | The instance id and the `MANIFEST` | `manifest.Manifest`. |
 
-  It serves the coordinator's calls for the whole server, which the internal port of the
-  data slots hands over to it (D54, [routing](3-routing.md) §9).
+  It serves the coordinator's calls for the whole server, and the health checks, which the
+  ports of the data slots hand over to it (D54, [routing](3-routing.md) §9).
 
   The endpoint of the metrics, grpc-compio's `HttpServer`, has a slot of its own,
   `metrics`, so a scrape holds up no data slot ([compatibility](4-compatibility.md) §4).
@@ -145,9 +145,10 @@ things, the latest assignments, and how many shards of each slot lead
   Then each data slot binds a socket of its own for each: a slot that can't fails the
   start, which stops the others. The start waits until the server is ready, or until its
   context is cancelled: it then closes what has started, without waiting for the shards that
-  still open. The ctl slot refuses every change as the server closes. The close goes in
+  still open. As the server closes, the ctl slot refuses every change, and ends the health
+  checks and the coordinator's streams of assignments. The close goes in
   the Go server's order on each data slot: the dispatcher, which
-  ends the health checks and the coordinator's streams of assignments; the shards, which
+  ends the clients' streams of assignments; the shards, which
   end their calls, while new ones are refused; then, once every slot has done it, the
   public port, and the internal one. The ctl slot stops after the data slots, whose calls it
   still serves. A port cuts the calls that are left after 5 s, those

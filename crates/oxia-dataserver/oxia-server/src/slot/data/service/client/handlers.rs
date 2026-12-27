@@ -38,7 +38,7 @@ use oxia_shard::{Promise, Role, Shard, ShardDirector, ShardReader, ShardSession,
 use tokio::sync::mpsc;
 
 use crate::slot::data::port::CalledAuthority;
-use crate::slot::data::service::stream::{Batches, TaskReplies};
+use crate::slot::stream::{Batches, TaskReplies};
 
 /// The writes of a stream that wait for the client to take their responses.
 pub(super) const MAX_WRITE_STREAM_PENDING_WRITES: usize = 1024;

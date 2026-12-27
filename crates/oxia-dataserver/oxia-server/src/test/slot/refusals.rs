@@ -66,7 +66,7 @@ async fn test_internal_calls_are_refused_before_a_handshake() {
             assert_eq!(refused.unwrap_err(), Code::Unavailable, "{path}");
         }
         let probed = server.call(0, HEALTH_CHECK, &[], b"").await;
-        assert_eq!(probed.unwrap(), "slot 0 runs []");
+        assert_eq!(probed.unwrap(), "\x08\x01");
         // It comes to the ctl slot, which refuses that it names no instance
         let empty = server.call(0, HANDSHAKE, &[], b"").await;
         assert_eq!(empty.unwrap_err(), Code::InvalidArgument);
@@ -123,7 +123,7 @@ async fn test_public_calls_name_an_allowed_authority() {
             assert_eq!(refused.code(), Code::Unavailable, "{path}: {message}");
         }
         let probed = invoke(&allowed, HEALTH_CHECK, &[], b"").await;
-        assert_eq!(probed.unwrap(), "slot 0 runs []");
+        assert_eq!(probed.unwrap(), "\x08\x01");
 
         server.allow(AUTHORITY).await;
         // The slot may not have read them yet

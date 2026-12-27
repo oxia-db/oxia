@@ -21,8 +21,8 @@
 //! internal port of the data slots to the ctl slot, which serves them.
 //!
 //! Each slot has the services that it serves, and how a call comes to them. `route` says which slot
-//! runs a call; both slots check its instance (`instance`), run what has to end on a task (`run`), and
-//! make their gRPC servers of `server`.
+//! runs a call; both slots check its instance (`instance`), run what has to end on a task (`run`), stream
+//! their replies (`stream`), and make their gRPC servers of `server`.
 
 mod ctl;
 mod data;
@@ -30,12 +30,13 @@ mod instance;
 mod route;
 mod run;
 mod server;
+mod stream;
 
 use grpc_compio::server::SlotBridge;
 
-#[cfg(test)]
-pub(crate) use self::ctl::serve_calls;
 pub(crate) use self::ctl::{CtlSlot, CtlSlots, ToCtl};
+#[cfg(test)]
+pub(crate) use self::ctl::{serve_calls, serve_health};
 #[cfg(test)]
 pub(crate) use self::data::SlotStatus;
 pub(crate) use self::data::{DataSlot, DataSlotConfig, DataSlots, GrpcServer, ToData};

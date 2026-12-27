@@ -240,7 +240,7 @@ runs the shard.
 
 ## 8. Flow control and the end of a stream
 
-**How a handler runs** (`slot::data::service::stream`). It runs on the task of its call, and stops
+**How a handler runs** (`slot::stream`). It runs on the task of its call, and stops
 with it. What it asked of the shard goes on without it: a change is a task of the shard
 ([architecture](2-architecture.md) §3.2), and a write, or the creation or the close of a
 session, is up to the loop that has it by then (§3.3 there). Only `BecomeLeader` stops, as
@@ -302,7 +302,7 @@ others of its connection.
 | The authority check, and the leader hint | The core that serves the call (§3), from its own reference. |
 | `Handshake` | The ctl slot, the owner of the server's `MANIFEST`. |
 | `GetInfo` | The ctl slot. |
-| `grpc.health.v1` | The accepting core, from the same reference. |
+| `grpc.health.v1` | The ctl slot, from the latest assignments of its ctl. |
 
 **The calls for the whole server cross to the ctl slot** (D54), whole and unread. The router
 of the internal port sends every call of `OxiaCoordination` that is for no shard, these
@@ -362,11 +362,18 @@ which never ends it: with `OK`, as in the Go server.
 What health reports stays what the Go server reports
 ([compatibility](4-compatibility.md) §4): the default service serves from the start,
 `oxia-readiness` serves from the first assignments, and only a shutdown turns them off.
-Nothing keeps these statuses: a core tells them from whether the first assignments have
-come, and whether the server closes. Nothing in the Go server makes it unhealthy from
-inside. With one loop per shard, a loop that is stuck stops every shard it owns
-while the other cores go on answering health checks, so §13 asks whether the ctl
-slot should ping the cores.
+Nothing keeps these statuses: the ctl slot tells them from whether the first assignments
+have come, and whether the server closes. The health checks of both ports cross to it, those
+of the public port over a bridge of its own, to a server that has nothing else: no client
+gets at what is a coordinator's. They say `NOT_SERVING` as soon as the context of the server
+ends, before the data slots are told to close.
+
+Nothing in the Go server makes it unhealthy from inside. Here a check fails if the ctl slot
+is stuck, or the data slot that accepted it. Another data slot that is stuck stops every
+shard it owns while the checks go on, so §13 asks whether the ctl slot should ping the cores.
+Every channel of a client watches the health of its server ([compatibility](4-compatibility.md)
+§1): the ctl slot has a stream for each of them, which costs it nothing until the health
+changes.
 
 ## 10. Connections that a shard opens
 

@@ -14,6 +14,7 @@
 
 //! The ctl slot of the server.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use grpc_compio::routing::SlotId;
@@ -21,7 +22,7 @@ use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_async::{CancellationToken, DropGuard, Publisher, Tasks};
 use oxia_ctl::error::CtlError;
 use oxia_ctl::manifest::Manifest;
-use oxia_ctl::{Assignments, Binding, Ctl, ServerCtl};
+use oxia_ctl::{Assignments, Binding, Ctl, ServerCtl, SlotAssignments};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_server_config::DataServerConfig;
 use oxia_shard::{LeaderCount, ShardDirector, ShardReader};
@@ -43,8 +44,9 @@ pub(super) type FsOf<D> = <<D as ShardDirector>::Shard as ShardReader>::Fs;
 
 /// The slot that runs the [`Ctl`] of the server, and tells the data slots what they need to hear
 /// of its changes. It serves the calls for the whole server too
-/// ([`CtlService`](super::service::CtlService)). The data slots expect it to be the slot 0 of its set. It follows the file of the
-/// configuration too, whose changes are those of the whole server.
+/// ([`CtlService`](super::service::CtlService)), and the health checks
+/// ([`HealthService`](super::health::HealthService)). The data slots expect it to be the slot 0 of its
+/// set. It follows the file of the configuration too, whose changes are those of the whole server.
 pub(crate) struct CtlSlot<D: ShardDirector> {
     /// What the slot runs beside its messages, in a child of the context of the server.
     tasks: Tasks,
@@ -77,10 +79,17 @@ impl<D: ShardDirector> CtlSlot<D> {
         }
         let data_slots = leaders.len();
         let leaders = move |slot: SlotId| leaders[slot.index()].get();
+        let ctl = Ctl::new(data_slots, leaders, manifest, assignments);
+        let (ctx, latest) = (tasks.ctx().clone(), Rc::clone(ctl.assignments()));
+        // The health checks say so at once: the slot stops only after the data slots
+        tasks.spawn(async move {
+            ctx.cancelled().await;
+            latest.close();
+        });
         CtlSlot {
             tasks,
             _guard: server_ctx.drop_guard(),
-            ctl: Ctl::new(data_slots, leaders, manifest, assignments),
+            ctl,
             binding: Mutex::new(()),
             data_slots,
         }
@@ -89,6 +98,11 @@ impl<D: ShardDirector> CtlSlot<D> {
     /// What the slot runs beside its messages, whose context ends with that of the server.
     pub(super) fn tasks(&self) -> &Tasks {
         &self.tasks
+    }
+
+    /// The latest assignments, which close as the context of the server ends.
+    pub(super) fn assignments(&self) -> &Rc<SlotAssignments> {
+        self.ctl.assignments()
     }
 
     /// Binds the server to `instance_id`, as [`ServerCtl::bind`], one handshake at a time.

@@ -34,7 +34,7 @@ use tokio::sync::mpsc;
 use crate::slot::run::{answer_of, run_apart};
 
 #[cfg(test)]
-#[path = "../../../../test/slot/data/service/stream/handler.rs"]
+#[path = "../../test/slot/stream/handler.rs"]
 mod tests;
 
 /// The replies of a handler on a task of its own that wait for the call to

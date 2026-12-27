@@ -48,10 +48,7 @@ pub(crate) struct AuthorityCheck {
 
 impl Layer for AuthorityCheck {
     async fn call(&self, mut call: Call, next: Next<'_>) -> Status {
-        // A probe comes to the address of the server itself, before the
-        // assignments too
         if self.validate
-            && !call.path().starts_with("/grpc.health.v1.Health/")
             && let Err(refused) = check_authority(&self.assignments, call.authority())
         {
             return refused;

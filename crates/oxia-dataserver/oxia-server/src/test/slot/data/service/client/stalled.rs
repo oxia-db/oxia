@@ -41,7 +41,7 @@ use oxia_shard::{
 
 use super::fixtures::{SHARD, handlers, lead, many_keys, message, next_reply, stream_of};
 use crate::slot::data::service::client::{Handlers, MAX_TOTAL_READ_VALUE_SIZE};
-use crate::slot::data::service::stream::ReplyStream;
+use crate::slot::stream::ReplyStream;
 
 type DiskDirector = Director<FaultFs, GrpcReplicationProvider>;
 type DiskShard = ShardHandle<FaultFs, GrpcReplicationProvider>;

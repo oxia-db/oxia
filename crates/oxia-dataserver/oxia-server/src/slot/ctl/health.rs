@@ -13,13 +13,13 @@
 // limitations under the License.
 
 //! `Health`, the health service of gRPC, on both ports, as Go's `ClosableHealthServer`
-//! ([routing](../../../../../../../docs/rust/3-routing.md) §9): the coordinator
+//! ([routing](../../../../../../docs/rust/3-routing.md) §9): the coordinator
 //! watches it, and the probes of Kubernetes check it.
 //!
 //! It knows two services: the whole server, whose name is empty, and its
 //! readiness. Go keeps the status of each, which the first assignments and
-//! the close change. Here nothing keeps them: the slot that accepts the call
-//! tells them from its assignments, which both come to.
+//! the close change. Here nothing keeps them: the ctl slot, which the calls cross to
+//! from both ports, tells them from the assignments that the ctl has, which both come to.
 
 use std::rc::Rc;
 
@@ -35,26 +35,26 @@ use oxia_proto::grpc::health::v1::{
 use oxia_proto::services::RequestView;
 use oxia_proto::services::health::health_server::Health;
 
-use super::stream::{ReplyStream, stream_replies};
+use crate::slot::stream::{ReplyStream, stream_replies};
 
 /// The service whose status says whether the server is ready for the clients,
 /// as Go's `ReadinessProbeService`.
 const READINESS: &str = "oxia-readiness";
 
 #[cfg(test)]
-#[path = "../../../test/slot/data/service/health.rs"]
+#[path = "../../test/slot/ctl/health.rs"]
 mod tests;
 
-/// The health service of a data slot, told from its assignments.
+/// The health service of the server, told from the assignments of its ctl.
 #[derive(Debug)]
-pub(crate) struct HealthService {
+pub(super) struct HealthService {
     assignments: Rc<SlotAssignments>,
 }
 
 impl HealthService {
-    /// The health of the server whose slot has `assignments`.
+    /// The health of the server whose ctl has `assignments`.
     #[must_use]
-    pub(crate) fn new(assignments: Rc<SlotAssignments>) -> Self {
+    pub(super) fn new(assignments: Rc<SlotAssignments>) -> Self {
         HealthService { assignments }
     }
 }

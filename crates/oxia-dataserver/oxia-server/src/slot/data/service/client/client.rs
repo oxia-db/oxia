@@ -35,7 +35,7 @@ use oxia_shard::ShardDirector;
 
 use super::handlers::{Handlers, get_shard_assignments};
 use crate::slot::DataSlot;
-use crate::slot::data::service::stream::{ReplyStream, TaskReplies, stream_apart, stream_replies};
+use crate::slot::stream::{ReplyStream, TaskReplies, stream_apart, stream_replies};
 
 /// The writes of a stream that wait for the shard, besides those that it has appended.
 const WRITES_AHEAD: usize = 64;

@@ -23,7 +23,7 @@ use grpc_compio::server::{
 use oxia_async::CancellationToken;
 use oxia_metrics::grpc::register;
 use oxia_proto::services::compat::oxia_client_server as compat;
-use oxia_proto::services::health::health_server::{self, HealthServer};
+use oxia_proto::services::health::health_server;
 use oxia_proto::services::replication::oxia_coordination_server::{self, OxiaCoordinationServer};
 use oxia_proto::services::replication::oxia_log_replication_server::{
     self, OxiaLogReplicationServer,
@@ -35,7 +35,7 @@ use oxia_shard::replication::ReplicationProvider;
 use roble::Fs;
 
 use super::port::{AuthorityCheck, GrpcServer};
-use super::service::{ClientService, CoordinationService, HealthService, ReplicationService};
+use super::service::{ClientService, CoordinationService, ReplicationService};
 use super::{DataSlot, DataSlotConfig};
 use crate::slot::Bridge;
 use crate::slot::instance::InstanceCheck;
@@ -50,7 +50,7 @@ where
     ctx: CancellationToken,
     config: DataSlotConfig<F, R>,
     bridge: &'a Bridge<Director<F, R>>,
-    public: GrpcServer,
+    public: (GrpcServer, ServerBridge),
     /// None if the server has initial shards.
     internal: Option<(GrpcServer, ServerBridge)>,
 }
@@ -62,13 +62,14 @@ where
 {
     /// The data slots of a server in the context `ctx`, each of which starts from `config`, is joined
     /// to the ctl slot by `bridge`, and serves the `public` port and the `internal` one, with the
-    /// [`ServerBridge`] that takes the calls for the whole server to the ctl slot. Without an
+    /// [`ServerBridge`] of each, which takes the calls for the whole server and the health checks to the
+    /// ctl slot. Without an
     /// internal port, the server has initial shards: the public one serves once they lead.
     pub(crate) fn new(
         ctx: CancellationToken,
         config: DataSlotConfig<F, R>,
         bridge: &'a Bridge<Director<F, R>>,
-        public: GrpcServer,
+        public: (GrpcServer, ServerBridge),
         internal: Option<(GrpcServer, ServerBridge)>,
     ) -> Self {
         DataSlots {
@@ -110,7 +111,7 @@ where
             })
             // They close in this order, as Go's
             .add_server(move |slot_ctx: SlotContext<DataSlot<Director<F, R>>>| {
-                let server = public.clone();
+                let (server, calls) = public.clone();
                 async move {
                     let assignments = Rc::clone(slot_ctx.local().assignments());
                     // They come once the initial shards lead: the clients find the server ready
@@ -130,15 +131,15 @@ where
                     let former = compat::OxiaClientServer::new(ClientService::new(&slot_ctx))
                         .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
                     register(compat::SERVICE_NAME);
-                    let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
+                    // The ctl slot's
                     register(health_server::SERVICE_NAME);
                     Ok::<_, BoxError>(
                         server
                             .route_by(placement, find_route)
+                            .bridge(&calls)
                             .layer(check)
                             .add_service(client)
-                            .add_service(former)
-                            .add_service(HealthServer::new(health)),
+                            .add_service(former),
                     )
                 }
             });
@@ -155,7 +156,7 @@ where
                     let replication = OxiaLogReplicationServer::new(replication)
                         .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
                     register(oxia_log_replication_server::SERVICE_NAME);
-                    let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
+                    // The ctl slot's
                     register(health_server::SERVICE_NAME);
                     let placement = ShardPlacement::new(slot_ctx.clone(), opens_shard);
                     Ok::<_, BoxError>(
@@ -164,8 +165,7 @@ where
                             .bridge(&calls)
                             .layer(InstanceCheck(slot_ctx))
                             .add_service(coordination)
-                            .add_service(replication)
-                            .add_service(HealthServer::new(health)),
+                            .add_service(replication),
                     )
                 }
             });

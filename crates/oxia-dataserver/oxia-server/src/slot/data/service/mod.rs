@@ -12,20 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The services of the two ports, one per file, with their logic: [`ClientService`] on the
-//! public one, [`CoordinationService`] and [`ReplicationService`] on the internal one, and
-//! [`HealthService`] on both. A call comes to its service on the slot of its shard, once it
-//! is admitted ([`port`](super::port)). The calls for the whole server are the ctl slot's.
+//! The services of the two ports for the shards, one per file, with their logic: [`ClientService`]
+//! on the public one, [`CoordinationService`] and [`ReplicationService`] on the internal one. A call
+//! comes to its service on the slot of its shard, once it is admitted ([`port`](super::port)). The
+//! calls for the whole server, and the health checks, are the ctl slot's.
 
 mod client;
 mod coordination;
-mod health;
 mod replication;
-mod stream;
 
 pub(in crate::slot) use self::client::ClientService;
 pub(in crate::slot) use self::coordination::CoordinationService;
-pub(in crate::slot) use self::health::HealthService;
 pub(in crate::slot) use self::replication::ReplicationService;
 
 #[cfg(test)]

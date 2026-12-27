@@ -31,7 +31,7 @@ use oxia_proto::replication::KeySortingType;
 use super::fixtures::{next_reply, view};
 use crate::slot::data::port::CalledAuthority;
 use crate::slot::data::service::client::get_shard_assignments;
-use crate::slot::data::service::stream::{ReplyStream, stream_replies};
+use crate::slot::stream::{ReplyStream, stream_replies};
 use crate::slot::tests::fixtures::{assignments, leading};
 
 /// A client on `a:1` that asks for the assignments, and its call. The transport takes a reply once

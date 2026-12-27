@@ -659,7 +659,7 @@ TestNoOpReplicationRpcProvider = { not_applicable = "Go's standalone server give
 TestUninitializedAssignmentDispatcher = { ported = "oxia_ctl::assignments::slot_assignments::tests::test_uninitialized_assignment_dispatcher" }
 TestShardAssignmentDispatcher_StandaloneRegisterWithoutAuthority = { ported = "oxia_server::slot::data::service::client::tests::assignments::test_shard_assignment_dispatcher_standalone_register_without_authority" }
 TestShardAssignmentDispatcher_Initialized = { ported = "oxia_ctl::assignments::slot_assignments::tests::test_shard_assignment_dispatcher_initialized" }
-TestShardAssignmentDispatcher_ReadinessProbe = { ported = "oxia_server::slot::data::service::health::tests::test_shard_assignment_dispatcher_readiness_probe" }
+TestShardAssignmentDispatcher_ReadinessProbe = { ported = "oxia_server::slot::ctl::health::tests::test_shard_assignment_dispatcher_readiness_probe" }
 TestShardAssignmentDispatcher_AddClient = { ported = "oxia_server::slot::data::service::client::tests::assignments::test_get_shard_assignments_sends_each_version" }
 TestShardAssignmentDispatcher_MultipleNamespaces = { ported = "oxia_server::slot::data::service::client::tests::assignments::test_get_shard_assignments_of_a_namespace" }
 TestShardAssignmentDispatcher_GetLeader = { ported = "oxia_ctl::assignments::slot_assignments::tests::test_shard_assignment_dispatcher_get_leader" }

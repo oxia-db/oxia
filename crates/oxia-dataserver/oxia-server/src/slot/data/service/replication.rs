@@ -36,8 +36,8 @@ use oxia_shard::error::ShardError;
 use oxia_shard::replication::{Replies, Requests};
 use oxia_shard::{ShardDirector, ShardReplication, SplitRange};
 
-use super::stream::{ReplyStream, stream_apart};
 use crate::slot::DataSlot;
+use crate::slot::stream::{ReplyStream, stream_apart};
 
 /// The entries of a leader that wait for the log, besides the one that it
 /// appends.

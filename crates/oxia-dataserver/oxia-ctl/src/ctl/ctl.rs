@@ -16,6 +16,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use grpc_compio::routing::SlotId;
@@ -27,7 +28,7 @@ use super::route_table::RouteTable;
 use crate::assignments::Logged;
 use crate::error::CtlError;
 use crate::manifest::{Binding, Manifest};
-use crate::{Assignments, ServerCtl};
+use crate::{Assignments, ServerCtl, SlotAssignments};
 
 #[cfg(test)]
 #[path = "../test/ctl/ctl.rs"]
@@ -64,6 +65,8 @@ pub struct Ctl<F: Fs> {
     manifest: Option<Manifest<F>>,
     /// Gives the data slots the latest assignments, which they watch.
     assignments: Publisher<Arc<Assignments>>,
+    /// The latest of them, which the health of the server is told from.
+    latest: Rc<SlotAssignments>,
 }
 
 impl<F: Fs> Ctl<F> {
@@ -85,12 +88,19 @@ impl<F: Fs> Ctl<F> {
             leaders: Box::new(leaders),
             manifest,
             assignments,
+            latest: Rc::default(),
         }
     }
 
     /// The instance that the server is bound to, if it is.
     pub fn instance_id(&self) -> Option<&str> {
         self.manifest.as_ref().and_then(Manifest::instance_id)
+    }
+
+    /// The latest assignments, before any data slot has them. They close with the ctl, or before, by
+    /// whoever runs it.
+    pub fn assignments(&self) -> &Rc<SlotAssignments> {
+        &self.latest
     }
 
     fn check_open(&self) -> Result<(), CtlError> {
@@ -142,7 +152,9 @@ impl<F: Fs> ServerCtl for Ctl<F> {
             }
             Assignments::from(assignments)
         };
-        self.assignments.publish(Arc::new(assignments));
+        let assignments = Arc::new(assignments);
+        self.latest.update(Arc::clone(&assignments));
+        self.assignments.publish(assignments);
         Ok(())
     }
 
@@ -165,6 +177,7 @@ impl<F: Fs> ServerCtl for Ctl<F> {
 
     fn close(&self) {
         self.closing.set(true);
+        self.latest.close();
     }
 }
 
