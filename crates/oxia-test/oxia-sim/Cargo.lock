@@ -2489,6 +2489,8 @@ dependencies = [
 name = "oxia-config-old"
 version = "0.0.0-dev"
 dependencies = [
+ "oxia-logging",
+ "oxia-metrics",
  "oxia-tls",
  "oxia-yaml",
  "serde",
@@ -2650,7 +2652,6 @@ version = "0.0.0-dev"
 name = "oxia-logging"
 version = "0.0.0-dev"
 dependencies = [
- "oxia-config-old",
  "oxia-yaml",
  "serde",
  "thiserror",

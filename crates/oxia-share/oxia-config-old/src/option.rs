@@ -14,18 +14,13 @@
 
 use serde::Deserialize;
 
-use oxia_tls::TlsOptions;
+use oxia_logging::LogOptions;
+use oxia_metrics::MetricOptions;
 use oxia_yaml::null_as_default;
 
 #[cfg(test)]
 #[path = "test/option.rs"]
 mod tests;
-
-/// The port of the metrics by default.
-pub const DEFAULT_METRICS_PORT: u16 = 8080;
-
-/// The level of the logs by default.
-pub const DEFAULT_LOG_LEVEL: &str = "info";
 
 /// The metrics and the logs of a server, as Go's `ObservabilityOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -43,43 +38,7 @@ impl ObservabilityOptions {
     /// Gives the options that aren't set their default, as Go's
     /// `WithDefault`.
     pub fn fill_defaults(&mut self) {
-        if self.metric.bind_address.is_empty() {
-            self.metric.bind_address = format!("0.0.0.0:{DEFAULT_METRICS_PORT}");
-        }
-        if self.log.level.is_empty() {
-            DEFAULT_LOG_LEVEL.clone_into(&mut self.log.level);
-        }
+        self.metric.fill_defaults();
+        self.log.fill_defaults();
     }
-}
-
-/// The metrics of a server, as Go's `MetricOptions`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct MetricOptions {
-    /// Whether the server serves its metrics. When it isn't set, it does.
-    pub enabled: Option<bool>,
-    /// The address that the metrics are served on.
-    #[serde(deserialize_with = "null_as_default")]
-    pub bind_address: String,
-    /// The TLS of the metrics.
-    #[serde(deserialize_with = "null_as_default")]
-    pub tls: TlsOptions,
-}
-
-impl MetricOptions {
-    /// Whether the server serves its metrics, as Go's `IsEnabled`: unless
-    /// `enabled` is false.
-    #[must_use]
-    pub fn is_enabled(&self) -> bool {
-        self.enabled.unwrap_or(true)
-    }
-}
-
-/// The logs of a server, as Go's `LogOptions`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct LogOptions {
-    /// The least level of what is logged, such as `info`.
-    #[serde(deserialize_with = "null_as_default")]
-    pub level: String,
 }

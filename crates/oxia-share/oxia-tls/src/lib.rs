@@ -42,4 +42,4 @@ mod tls_options;
 pub use compio_tls::rustls;
 
 pub use self::error::TlsError;
-pub use self::tls_options::{ClientTlsConfig, TlsOptions, VERSION_TLS12, VERSION_TLS13};
+pub use self::tls_options::{ClientTlsConfig, TlsOptions};

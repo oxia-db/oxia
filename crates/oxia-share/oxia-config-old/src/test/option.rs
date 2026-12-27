@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use oxia_tls::TlsOptions;
+
 use super::*;
 
 #[test]
@@ -54,17 +56,4 @@ log:
         },
     };
     assert_eq!(options, expected);
-}
-
-/// The metrics are served unless `enabled` is false.
-#[test]
-fn test_metric_options_is_enabled() {
-    for (enabled, expected) in [(None, true), (Some(true), true), (Some(false), false)] {
-        let options = MetricOptions {
-            enabled,
-            ..MetricOptions::default()
-        };
-
-        assert_eq!(options.is_enabled(), expected, "{enabled:?}");
-    }
 }

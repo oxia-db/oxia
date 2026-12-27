@@ -21,8 +21,8 @@ mod error;
 mod option;
 
 pub use self::defaults::{DEFAULT_INTERNAL_PORT, DEFAULT_NAMESPACE, DEFAULT_PUBLIC_PORT};
-pub use self::option::{
-    DEFAULT_LOG_LEVEL, DEFAULT_METRICS_PORT, LogOptions, MetricOptions, ObservabilityOptions,
-};
+pub use self::option::ObservabilityOptions;
 pub use duration::Duration;
 pub use error::ParseDurationError;
+pub use oxia_logging::LogOptions;
+pub use oxia_metrics::MetricOptions;

@@ -88,9 +88,7 @@ enum Command {
 }
 
 fn parse_log_level(level: &str) -> Result<Level, String> {
-    logging::parse_log_level(level).ok_or_else(|| {
-        format!("unknown log level ({level}): use one of debug, info, warn or error")
-    })
+    logging::parse_log_level(level).map_err(|err| err.to_string())
 }
 
 /// 0 when the command succeeds, 1 when it fails, and 2 on a usage error, which
