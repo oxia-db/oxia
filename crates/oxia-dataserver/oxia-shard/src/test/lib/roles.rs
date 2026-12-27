@@ -156,8 +156,11 @@ async fn it_counts_the_shards_that_lead() {
             assert_eq!(director.leaders(), 1);
             lead_again(&sd, term).await.unwrap_err();
             assert_eq!(director.leaders(), 1);
+            // As a call that goes on after the term
+            let held = sd.leader().unwrap();
             sd.new_term(NAMESPACE, Some(term + 1), None).await.unwrap();
             assert_eq!(director.leaders(), 0);
+            drop(held);
         }
         lead_again(&sd, 4).await.unwrap();
         let deleted = lead(&env, 2, 1, None).await;

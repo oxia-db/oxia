@@ -112,7 +112,8 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         let (log, replica) = leader.close().await;
         return (Some(ShardState::new(log, replica)), Err(error));
     }
-    env.published.lead(Serving::new(&leader));
+    let counted = env.config.leaders.count_one();
+    env.published.lead(Serving::new(&leader), counted);
     tracing::info!(
         namespace = env.namespace,
         shard = env.shard,

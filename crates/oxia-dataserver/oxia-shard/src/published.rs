@@ -16,6 +16,7 @@
 //! what its leader serves the clients with.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use buffa::EnumValue;
 use oxia_db::Stats;
@@ -25,6 +26,7 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use crate::error::ShardError;
+use crate::metrics::CountedLeader;
 use crate::state::leader::Serving;
 use crate::storage::log::LogReader;
 
@@ -88,7 +90,12 @@ enum Seen<F: Fs, R> {
         log: LogReader,
     },
     /// The leader, which serves the clients.
-    Leader(Serving<F, R>),
+    Leader {
+        serving: Rc<Serving<F, R>>,
+        /// The shard counts as a leader for as long as it publishes this. It isn't in `serving`, which
+        /// a call can hold for longer.
+        _counted: CountedLeader,
+    },
 }
 
 impl<F: Fs, R> Default for Published<F, R> {
@@ -103,9 +110,13 @@ impl<F: Fs, R> Default for Published<F, R> {
 }
 
 impl<F: Fs, R> Published<F, R> {
-    /// The shard leads, and serves its clients with `serving` from now on.
-    pub(crate) fn lead(&self, serving: Serving<F, R>) {
-        self.seen.replace(Seen::Leader(serving));
+    /// The shard leads, and serves its clients with `serving` from now on. It is `counted` among the
+    /// leaders until it withdraws.
+    pub(crate) fn lead(&self, serving: Serving<F, R>, counted: CountedLeader) {
+        self.seen.replace(Seen::Leader {
+            serving: Rc::new(serving),
+            _counted: counted,
+        });
     }
 
     /// The shard has `role` in `term`, which isn't the leader's, with `log`.
@@ -123,8 +134,8 @@ impl<F: Fs, R> Published<F, R> {
     /// The leader refuses the writes of its clients from now on if `frozen`, for a split, or takes
     /// them again.
     pub(crate) fn freeze(&self, frozen: bool) {
-        if let Seen::Leader(serving) = &mut *self.seen.borrow_mut() {
-            serving.is_frozen = frozen;
+        if let Seen::Leader { serving, .. } = &*self.seen.borrow() {
+            serving.is_frozen.set(frozen);
         }
     }
 
@@ -137,39 +148,20 @@ impl<F: Fs, R> Published<F, R> {
         match *self.seen.borrow() {
             Seen::Closed => Role::NotMember,
             Seen::Member { role, .. } => role,
-            Seen::Leader(_) => Role::Leader,
+            Seen::Leader { .. } => Role::Leader,
         }
     }
 
-    /// What `take` takes of what the leader serves its clients with. The call goes on with it
-    /// while the shard changes.
+    /// What the leader serves its clients with.
     ///
     /// # Errors
     ///
     /// [`ShardError::NotLeader`], with the role of the shard, which tells the client where to go.
-    pub(crate) fn ask_leader<T>(
-        &self,
-        take: impl FnOnce(&Serving<F, R>) -> T,
-    ) -> Result<T, ShardError> {
-        if let Seen::Leader(serving) = &*self.seen.borrow() {
-            return Ok(take(serving));
+    pub(crate) fn leader(&self) -> Result<Rc<Serving<F, R>>, ShardError> {
+        match &*self.seen.borrow() {
+            Seen::Leader { serving, .. } => Ok(Rc::clone(serving)),
+            _ => Err(ShardError::NotLeader { role: self.role() }),
         }
-        Err(ShardError::NotLeader { role: self.role() })
-    }
-
-    /// As [`ask_leader`](Self::ask_leader), for a call that writes. A client whose writes are frozen
-    /// hears so at once: the answer of the quorum would come after those to its writes before it,
-    /// which may wait for a majority until the term ends.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`ask_leader`](Self::ask_leader), also while the writes are frozen.
-    pub(crate) fn ask_writer<T>(
-        &self,
-        take: impl FnOnce(&Serving<F, R>) -> T,
-    ) -> Result<T, ShardError> {
-        self.ask_leader(|serving| (!serving.is_frozen).then(|| take(serving)))?
-            .ok_or(ShardError::NotLeader { role: Role::Leader })
     }
 }
 
@@ -191,7 +183,7 @@ impl<F: Fs + 'static, R: 'static> Published<F, R> {
                 stats: None,
                 term_features: None,
             }),
-            Seen::Leader(serving) => Ok(serving.status()),
+            Seen::Leader { serving, .. } => Ok(serving.status()),
         }
     }
 }

@@ -14,6 +14,7 @@
 
 //! What a leader serves its clients with.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use oxia_db::Term;
@@ -21,27 +22,24 @@ use roble::Fs;
 
 use super::session::Sessions;
 use super::{Leader, ReplicaReader};
-use crate::metrics::CountedLeader;
 use crate::state::leader::quorum::Quorum;
 use crate::storage::log::LogReader;
 use crate::{Role, ShardStatus};
 
 /// What a leader serves its clients with, which it [publishes](crate::published::Published) while it
-/// leads. A call takes the handles that it needs, and goes on with them while the shard changes:
-/// the quorum and the sessions refuse it once the term ends, and the database stays open until the
-/// call drops it.
+/// leads. A call goes on with it, or with a part of it, while the shard changes: the quorum and the
+/// sessions refuse it once the term ends, and the database stays open until the call drops the
+/// replica.
 pub(crate) struct Serving<F: Fs, R> {
     /// For the writes.
     pub(crate) quorum: Rc<Quorum<F, R>>,
     pub(crate) sessions: Rc<Sessions>,
     /// For the reads.
-    pub(crate) replica: Rc<ReplicaReader<F>>,
+    pub(crate) replica: ReplicaReader<F>,
     pub(super) log: LogReader,
     pub(super) term: Term,
     /// Whether the writes are frozen, for a split.
-    pub(crate) is_frozen: bool,
-    /// The shard counts as a leader for as long as it publishes this.
-    _counted: CountedLeader,
+    pub(crate) is_frozen: Cell<bool>,
 }
 
 impl<F: Fs + 'static, R: 'static> Serving<F, R> {
@@ -51,11 +49,10 @@ impl<F: Fs + 'static, R: 'static> Serving<F, R> {
         Serving {
             quorum: Rc::clone(&leader.quorum),
             sessions: Rc::clone(&leader.sessions),
-            replica: Rc::new(ReplicaReader::new(replica)),
+            replica: ReplicaReader::new(replica),
             log: replica.log().clone(),
             term: replica.term().clone(),
-            is_frozen: false,
-            _counted: leader.quorum.env().config.leaders.count_one(),
+            is_frozen: Cell::new(false),
         }
     }
 

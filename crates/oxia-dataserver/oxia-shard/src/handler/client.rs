@@ -25,9 +25,8 @@ use tokio::sync::mpsc;
 
 use crate::error::ShardError;
 use crate::provider::ReplicationProvider;
+use crate::state::leader::Serving;
 use crate::state::leader::quorum::{Proposal, ProposalWriter};
-use crate::state::leader::session::Sessions;
-use crate::state::leader::{ReplicaReader, Serving};
 use crate::{
     Gets, Keys, LocalShard, Notifications, Promise, Records, Role, SequenceUpdates, ShardReader,
     ShardSession, ShardWriter,
@@ -37,50 +36,41 @@ use crate::{
 pub const MAX_WRITE_STREAM_PENDING_WRITES: usize = 1024;
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
-    /// What `take` takes of what the leader of the shard serves its clients with.
-    pub(crate) fn ask_leader<T>(
-        &self,
-        take: impl FnOnce(&Serving<F, R>) -> T,
-    ) -> Result<T, ShardError> {
+    /// What the leader of the shard serves its clients with. A read goes on with it while the shard
+    /// changes, and may hold it while it waits for the disk: the files close after the read. What
+    /// waits for anything else takes the part that it needs first, as the files would wait for it too.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::Closed`]: the shard is closed, or closes.
+    /// - [`ShardError::NotLeader`]: the shard doesn't lead.
+    pub(crate) fn leader(&self) -> Result<Rc<Serving<F, R>>, ShardError> {
         if self.tasks.is_closing() {
             return Err(ShardError::Closed);
         }
-        self.fields.published.ask_leader(take)
+        self.fields.published.leader()
     }
 
-    /// As [`ask_leader`](Self::ask_leader), for a call that writes: a leader whose writes are frozen
-    /// refuses it.
-    pub(crate) fn ask_writer<T>(
-        &self,
-        take: impl FnOnce(&Serving<F, R>) -> T,
-    ) -> Result<T, ShardError> {
-        if self.tasks.is_closing() {
-            return Err(ShardError::Closed);
+    /// The [leader](Self::leader), for a call that writes. A client whose writes are frozen hears so
+    /// at once: the answer of the quorum would come after those to its writes before it, which may
+    /// wait for a majority until the term ends.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`leader`](Self::leader), also while the writes are frozen.
+    fn writer(&self) -> Result<Rc<Serving<F, R>>, ShardError> {
+        let leader = self.leader()?;
+        if leader.is_frozen.get() {
+            return Err(ShardError::NotLeader { role: Role::Leader });
         }
-        self.fields.published.ask_writer(take)
-    }
-
-    /// The replica of the shard, which leads. A read goes on with it while the shard changes.
-    fn replica(&self) -> Result<Rc<ReplicaReader<F>>, ShardError> {
-        self.ask_leader(|leader| Rc::clone(&leader.replica))
-    }
-
-    /// The sessions of the term that the shard leads, as Go's `currentSessionManager`: they
-    /// refuse the calls once the term ends.
-    fn sessions(&self) -> Result<Rc<Sessions>, ShardError> {
-        self.ask_leader(|leader| Rc::clone(&leader.sessions))
-    }
-
-    /// The [sessions](Self::sessions), for a call that writes.
-    fn writable_sessions(&self) -> Result<Rc<Sessions>, ShardError> {
-        self.ask_writer(|leader| Rc::clone(&leader.sessions))
+        Ok(leader)
     }
 }
 
 /// The writes of the clients go to the quorum of the leader.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for LocalShard<F, R> {
     async fn write(&self, request: WriteRequest) -> Result<Promise<WriteResponse>, ShardError> {
-        let quorum = self.ask_writer(|leader| Rc::clone(&leader.quorum))?;
+        let quorum = Rc::clone(&self.writer()?.quorum);
         let written = quorum.write(Proposal::Write(request)).await?;
         Ok(written.response())
     }
@@ -90,7 +80,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for LocalSha
         next: impl AsyncFnMut() -> Result<Option<WriteRequest>, E>,
         answer: impl AsyncFnMut(WriteResponse) -> Result<(), E>,
     ) -> Result<(), E> {
-        let streams = self.ask_leader(|leader| Rc::clone(leader.replica.streams()))?;
+        let streams = Rc::clone(self.leader()?.replica.streams());
         let writing = write_stream(self, next, answer);
         let ended = streams.run_until_cancelled(writing).await;
         let role = Role::Leader;
@@ -106,42 +96,42 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for LocalSha
         &self,
         request: &'request ReadRequestView<'request>,
     ) -> Result<Gets<'request, F>, ShardError> {
-        self.replica()?.read(request).await
+        self.leader()?.replica.read(request).await
     }
 
     async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<F>, ShardError> {
-        self.replica()?.list(request).await
+        self.leader()?.replica.list(request).await
     }
 
     async fn range_scan(
         &self,
         request: &RangeScanRequestView<'_>,
     ) -> Result<Records<F>, ShardError> {
-        self.replica()?.range_scan(request).await
+        self.leader()?.replica.range_scan(request).await
     }
 
     async fn sequence_updates(&self, key: &[u8]) -> Result<SequenceUpdates, ShardError> {
-        self.replica()?.sequence_updates(key).await
+        self.leader()?.replica.sequence_updates(key).await
     }
 
     async fn notifications(&self, after: Option<i64>) -> Result<Notifications<F>, ShardError> {
-        self.replica()?.notifications(after).await
+        self.leader()?.replica.notifications(after).await
     }
 }
 
 /// The sessions of the clients are those of the term that the shard leads.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardSession for LocalShard<F, R> {
     async fn create_session(&self, timeout_ms: u32, identity: &[u8]) -> Result<i64, ShardError> {
-        let sessions = self.writable_sessions()?;
+        let sessions = Rc::clone(&self.writer()?.sessions);
         sessions.create_session(timeout_ms, identity).await
     }
 
     async fn keep_alive(&self, session_id: i64) -> Result<(), ShardError> {
-        self.sessions()?.keep_alive(session_id)
+        self.leader()?.sessions.keep_alive(session_id)
     }
 
     async fn close_session(&self, session_id: i64) -> Result<(), ShardError> {
-        let sessions = self.writable_sessions()?;
+        let sessions = Rc::clone(&self.writer()?.sessions);
         sessions.close_session(session_id).await
     }
 }

@@ -190,18 +190,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
     /// The quorum of the term that the shard leads.
     pub(crate) async fn quorum(&self) -> Rc<Quorum<F, R>> {
         self.settle().await;
-        let quorum = self
-            .fields
-            .published
-            .ask_leader(|leader| Rc::clone(&leader.quorum));
-        quorum.expect("the shard leads")
+        Rc::clone(&self.leader().expect("the shard leads").quorum)
     }
 
     /// The sessions of the term that the shard leads.
     pub(crate) async fn leading_sessions(&self) -> Rc<Sessions> {
         self.settle().await;
-        let sessions = (self.fields.published).ask_leader(|leader| Rc::clone(&leader.sessions));
-        sessions.expect("the shard leads")
+        Rc::clone(&self.leader().expect("the shard leads").sessions)
     }
 
     pub(crate) async fn flush_db(&self) {

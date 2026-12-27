@@ -29,7 +29,7 @@ fn a_shard_whose_files_are_closed_has_no_member() {
     assert_eq!(published.role(), Role::NotMember);
     let err = published.status().unwrap_err();
     assert!(matches!(err, ShardError::NotMember), "{err}");
-    let err = published.ask_leader(|_| ()).unwrap_err();
+    let err = published.leader().err().unwrap();
     let role = Role::NotMember;
     assert!(
         matches!(err, ShardError::NotLeader { role: r } if r == role),

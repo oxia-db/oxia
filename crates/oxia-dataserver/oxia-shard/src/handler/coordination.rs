@@ -14,8 +14,6 @@
 
 //! The calls of the coordinator to a shard.
 
-use std::rc::Rc;
-
 use oxia_db::INVALID_TERM;
 use roble::Fs;
 
@@ -104,12 +102,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for LocalSh
             return Err(ShardError::Closed);
         }
         let mut status = self.fields.published.status()?;
-        if let Ok(replica) = self
-            .fields
-            .published
-            .ask_leader(|leader| Rc::clone(&leader.replica))
-        {
-            status.stats = Some(replica.stats().await);
+        if let Ok(leader) = self.leader() {
+            status.stats = Some(leader.replica.stats().await);
         }
         Ok(status)
     }
