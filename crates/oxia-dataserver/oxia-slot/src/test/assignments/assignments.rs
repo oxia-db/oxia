@@ -28,4 +28,5 @@ fn test_assignments_standalone() {
     assert_eq!((assignments.leader(0), assignments.leader(1)), (None, None));
     assert!(assignments.has_namespace(DEFAULT_NAMESPACE));
     assert!(!assignments.has_namespace("other"));
+    assert!(assignments.answer("other", None).is_empty());
 }
