@@ -12,19 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What a [`LocalShard`](crate::LocalShard) serves, by who calls it:
+//! What a [`LocalShard`](crate::LocalShard) serves: the traits of its callers, a file for each.
 //!
-//! - a client (`client`), with [`ShardWriter`](crate::ShardWriter),
-//!   [`ShardReader`](crate::ShardReader) and [`ShardSession`](crate::ShardSession). These calls pass
-//!   by the event loop: they take what the leader [publishes](crate::published), and go on with it
-//!   while the shard changes;
-//! - the coordinator (`coordination`), with [`ShardControl`](crate::ShardControl). They are messages
-//!   to the event loop, but for the status, which is what the shard publishes too;
-//! - the leader of the shard, on another server (`replication`), with
-//!   [`ShardReplication`](crate::ShardReplication). They are messages to the event loop.
+//! | Trait | Who calls it | How |
+//! |---|---|---|
+//! | [`ShardWriter`](crate::ShardWriter) (`writer`) | a client | directly |
+//! | [`ShardReader`](crate::ShardReader) (`reader`) | a client | directly |
+//! | [`ShardSession`](crate::ShardSession) (`session`) | a client | directly |
+//! | [`ShardControl`](crate::ShardControl) (`control`) | the coordinator | through the event loop, but for the status |
+//! | [`ShardReplication`](crate::ShardReplication) (`replication`) | the leader of the shard, on another server | through the event loop |
+//!
+//! A call through the event loop is a message to it, and waits for its turn. A direct one never
+//! reaches the loop: it takes what the shard [publishes](crate::published), and goes on with that while
+//! the shard changes.
 
-mod client;
-mod coordination;
+mod control;
+mod reader;
 mod replication;
+mod session;
+mod writer;
 
-pub use self::client::MAX_WRITE_STREAM_PENDING_WRITES;
+pub use self::writer::MAX_WRITE_STREAM_PENDING_WRITES;

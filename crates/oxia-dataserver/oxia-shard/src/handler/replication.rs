@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The calls of the leaders of other servers to a shard.
+//! The calls of the leaders of other servers to a shard: its [`ShardReplication`].
 
 use roble::Fs;
 

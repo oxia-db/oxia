@@ -134,8 +134,9 @@ oxia-shard        ShardDirector, Shard, and a trait for each of its callers: Sha
                   ShardReader, ShardSession, ShardControl and ShardReplication; ShardError; the
                   Director with its configuration and its metrics; and the shard: the
                   LocalShard, its event loop, the messages that it takes, and what it publishes
-  handler           what the LocalShard does with each call, in a file for each kind of caller: a
-                    client, the coordinator, and the leader on another server
+  handler           what the LocalShard does with each call, in a file for each trait of its
+                    callers, where the slots have one for each gRPC service: writer, reader,
+                    session, control, replication
   state             the ShardState, and what each message does to it
     notmember       NotMember
     fenced          Fenced, and how a shard is fenced in a new term

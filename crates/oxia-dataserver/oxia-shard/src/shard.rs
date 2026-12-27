@@ -39,6 +39,7 @@ use crate::message::{Answer, ShardMessage};
 use crate::metrics::DirectorMetrics;
 use crate::provider::ReplicationProvider;
 use crate::published::Published;
+use crate::state::leader::Serving;
 use crate::state::{Ended, ShardRole, ShardState};
 use crate::storage;
 use crate::{DirectorConfig, Role, Shard};
@@ -138,6 +139,36 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
         // A loop that has ended, or that ends, drops the message, and its answer with it
         let _ = self.messages.send(Box::new(message(answer)));
         answered.await.unwrap_or(Err(ShardError::Closed))
+    }
+
+    /// What the leader of the shard serves its clients with. A read goes on with it while the shard
+    /// changes, and may hold it while it waits for the disk: the files close after the read. What
+    /// waits for anything else takes the part that it needs first, as the files would wait for it too.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::Closed`]: the shard is closed, or closes.
+    /// - [`ShardError::NotLeader`]: the shard doesn't lead.
+    pub(crate) fn leader(&self) -> Result<Rc<Serving<F, R>>, ShardError> {
+        if self.tasks.is_closing() {
+            return Err(ShardError::Closed);
+        }
+        self.fields.published.leader()
+    }
+
+    /// The [leader](Self::leader), for a call that writes. A client whose writes are frozen hears so
+    /// at once: the answer of the quorum would come after those to its writes before it, which may
+    /// wait for a majority until the term ends.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`leader`](Self::leader), also while the writes are frozen.
+    pub(crate) fn writer(&self) -> Result<Rc<Serving<F, R>>, ShardError> {
+        let leader = self.leader()?;
+        if leader.is_frozen.get() {
+            return Err(ShardError::NotLeader { role: Role::Leader });
+        }
+        Ok(leader)
     }
 }
 

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The calls of the coordinator to a shard.
+//! The calls of the coordinator to a shard: its [`ShardControl`].
 
 use oxia_db::INVALID_TERM;
 use roble::Fs;
