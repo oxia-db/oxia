@@ -16,7 +16,7 @@
 
 use crate::log::tests::entry_at;
 use crate::shard::{ShardRole, ShardState};
-use crate::{Leadership, NewTermConfig, Role, Shard, ShardWriter};
+use crate::{Leadership, NewTermConfig, Role, Shard, ShardControl, ShardWriter};
 use oxia_async::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::Status;
 

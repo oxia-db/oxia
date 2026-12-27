@@ -23,7 +23,10 @@ use oxia_db::tests::poll_now;
 
 use super::fixtures::{NAMESPACE, lead, simulate};
 use crate::error::ShardError;
-use crate::{INVALID_OFFSET, Leadership, Role, Shard, ShardDirector};
+use crate::{
+    INVALID_OFFSET, Leadership, Role, Shard, ShardControl, ShardDirector, ShardReplication,
+    ShardSession,
+};
 
 /// The slot runs a shard once: it stays as its calls left it.
 #[compio::test]

@@ -23,8 +23,8 @@ use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, DeleteRequest, PutRequest, Status as PbStatus, WriteRequest, WriteResponse,
 };
-use oxia_shard::Shard;
 use oxia_shard::tests::simulate;
+use oxia_shard::{Shard, ShardControl};
 
 use super::fixtures::{
     AHEAD, Calls, ToCaller, fence, finish, lead, lead_with, message, serve, settle, within,

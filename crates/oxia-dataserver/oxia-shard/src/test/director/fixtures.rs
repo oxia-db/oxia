@@ -29,8 +29,8 @@ use roble::sim::SimFs;
 use crate::log::tests::{TempDir, databases, log_buffer, log_config};
 use crate::replication::{GrpcReplicationProvider, LocalClient, ReplicationProvider};
 use crate::{
-    Director, DirectorConfig, LeaderCount, Leadership, NewTermConfig, Shard, ShardDirector,
-    ShardHandle,
+    Director, DirectorConfig, LeaderCount, Leadership, NewTermConfig, ShardControl, ShardDirector,
+    ShardHandle, ShardReplication,
 };
 
 pub const NAMESPACE: &str = "default";

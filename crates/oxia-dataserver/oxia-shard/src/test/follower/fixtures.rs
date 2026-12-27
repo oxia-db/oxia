@@ -38,7 +38,7 @@ use crate::replication::{LocalClient, Replies, Requests};
 use crate::shard::{ShardEnv, ShardState};
 use crate::{
     Director, DirectorConfig, FencedHead, LeaderCount, LogConfig, NewTermConfig, Shard,
-    ShardDirector, ShardHandle, ShardStatus, SplitRange,
+    ShardControl, ShardDirector, ShardHandle, ShardReplication, ShardStatus, SplitRange,
 };
 use fanwal::Buffer;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};

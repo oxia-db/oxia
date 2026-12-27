@@ -26,7 +26,7 @@ use oxia_rpc::headers::{
 };
 use oxia_shard::replication::LocalClient;
 use oxia_shard::tests::{Env, NAMESPACE, Sd, simulate};
-use oxia_shard::{Leadership, Shard, ShardDirector};
+use oxia_shard::{Leadership, Shard, ShardControl, ShardDirector};
 
 use super::{Head, replicate, send_snapshot, truncate};
 

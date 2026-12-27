@@ -28,7 +28,7 @@ use oxia_db::tests::poll_now;
 use oxia_proto::io::oxia::proto::v1::{KeySorting, ShardAssignments};
 use oxia_proto::replication::KeySortingType;
 use oxia_server_config::InitialShards;
-use oxia_shard::{Leadership, Role, Shard, ShardDirector};
+use oxia_shard::{Leadership, Role, ShardControl, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::*;

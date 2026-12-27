@@ -22,7 +22,7 @@ use oxia_proto::replication::Append;
 
 use std::rc::Rc;
 
-use crate::{NewTermConfig, Role, Shard, ShardStatus};
+use crate::{NewTermConfig, Role, Shard, ShardReplication, ShardStatus};
 use oxia_crc::Checksum;
 use oxia_error::Code;
 use oxia_key::compare::Encoder;

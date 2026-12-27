@@ -31,7 +31,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_shard::error::ShardError;
 use oxia_shard::replication::{Replies, Requests};
 use oxia_shard::tests::simulate;
-use oxia_shard::{Role, Shard, ShardDirector};
+use oxia_shard::{Role, Shard, ShardDirector, ShardSession};
 use tokio::sync::mpsc;
 
 use super::fixtures::{

@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The handle on a shard, and its calls.
+//! The handle on a shard. The calls of the clients, of the coordinator and of the other servers are
+//! in files of their own.
 
 use std::cell::Cell;
 use std::fmt;
@@ -29,11 +30,8 @@ use super::call::{Answer, Call, Change};
 use super::{Published, ShardState};
 use crate::error::ShardError;
 use crate::metrics::DirectorMetrics;
-use crate::replication::{ReplicationProvider, Replies, Requests, Stream};
-use crate::{
-    DirectorConfig, FencedHead, Leadership, NewFollower, NewTermConfig, Role, Shard, ShardStatus,
-    SplitRange,
-};
+use crate::replication::ReplicationProvider;
+use crate::{DirectorConfig, Role, Shard};
 
 /// The [`Shard`] of a [`Director`](crate::Director): a handle on its actor, the task that alone
 /// changes it. The shard closes as its last handle is dropped too.
@@ -93,7 +91,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
 
     /// Has the actor make the change that `change` makes with what gives its answer, which this
     /// returns. It is for `call`, as the server names it, of `term`.
-    async fn change<T>(
+    pub(super) async fn change<T>(
         &self,
         call: &'static str,
         term: i64,
@@ -169,166 +167,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
     }
 }
 
-/// Those that move the shard from one role to the next are messages to its actor. The others don't
-/// wait for it.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard for ShardHandle<F, R> {
     fn id(&self) -> i64 {
         self.id
-    }
-
-    async fn new_term(
-        &self,
-        namespace: &str,
-        term: i64,
-        config: Option<NewTermConfig>,
-    ) -> Result<FencedHead, ShardError> {
-        self.change("NewTerm", term, |answer| Change::NewTerm {
-            namespace: namespace.to_owned(),
-            term,
-            config,
-            answer,
-        })
-        .await
-    }
-
-    async fn become_leader(
-        &self,
-        namespace: &str,
-        leadership: Leadership,
-    ) -> Result<(), ShardError> {
-        self.change("BecomeLeader", leadership.term, |answer| {
-            Change::BecomeLeader {
-                namespace: namespace.to_owned(),
-                leadership,
-                answer,
-            }
-        })
-        .await
-    }
-
-    async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
-        self.change("AddFollower", new_follower.term, |answer| {
-            Change::AddFollower {
-                new_follower,
-                answer,
-            }
-        })
-        .await
-    }
-
-    async fn remove_observer(
-        &self,
-        term: i64,
-        follower: &str,
-        target_shard: i64,
-    ) -> Result<(), ShardError> {
-        self.change("RemoveObserver", term, |answer| Change::RemoveObserver {
-            term,
-            follower: follower.to_owned(),
-            target_shard,
-            answer,
-        })
-        .await
-    }
-
-    async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError> {
-        self.change("FreezeShard", term, |answer| Change::Freeze {
-            term,
-            frozen,
-            answer,
-        })
-        .await
-    }
-
-    /// As Go's follower, it doesn't wait for a change. A coordinator that takes over gives a member
-    /// 3 s to say that it is in its place, and elects a leader otherwise, for which the shard would
-    /// leave the install of a snapshot halfway.
-    async fn get_status(&self) -> Result<ShardStatus, ShardError> {
-        self.check_open()?;
-        let mut status = self.published.status()?;
-        if let Ok(replica) = self
-            .published
-            .ask_leader(|leader| Rc::clone(&leader.replica))
-        {
-            status.stats = Some(replica.stats().await);
-        }
-        Ok(status)
-    }
-
-    async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError> {
-        self.change("DeleteShard", term, |answer| Change::Delete {
-            namespace: namespace.to_owned(),
-            term,
-            answer,
-        })
-        .await
-    }
-
-    async fn truncate(
-        &self,
-        namespace: &str,
-        term: i64,
-        head_offset: i64,
-    ) -> Result<i64, ShardError> {
-        self.change("Truncate", term, |answer| Change::Truncate {
-            namespace: namespace.to_owned(),
-            term,
-            head_offset,
-            answer,
-        })
-        .await
-    }
-
-    async fn append_entries(
-        &self,
-        namespace: &str,
-        term: i64,
-        split: Option<SplitRange>,
-        requests: Requests,
-        replies: Replies,
-    ) -> Result<(), ShardError> {
-        let replicated = self.change("Replicate", term, |answer| Change::Replicate {
-            namespace: namespace.to_owned(),
-            term,
-            split,
-            stream: Stream { requests, replies },
-            answer,
-        });
-        // The follower serves it, while the shard takes other calls
-        let ended = replicated.await?;
-        ended.await.unwrap_or(Err(ShardError::StreamEnded))
-    }
-
-    async fn install_snapshot(
-        &self,
-        namespace: &str,
-        term: i64,
-        split: Option<SplitRange>,
-        requests: Requests,
-        replies: Replies,
-    ) -> Result<(), ShardError> {
-        self.change("SendSnapshot", term, |answer| Change::InstallSnapshot {
-            namespace: namespace.to_owned(),
-            term,
-            split,
-            stream: Stream { requests, replies },
-            answer,
-        })
-        .await
-    }
-
-    async fn create_session(&self, timeout_ms: u32, identity: &[u8]) -> Result<i64, ShardError> {
-        let sessions = self.writable_sessions()?;
-        sessions.create_session(timeout_ms, identity).await
-    }
-
-    async fn keep_alive(&self, session_id: i64) -> Result<(), ShardError> {
-        self.sessions()?.keep_alive(session_id)
-    }
-
-    async fn close_session(&self, session_id: i64) -> Result<(), ShardError> {
-        let sessions = self.writable_sessions()?;
-        sessions.close_session(session_id).await
     }
 
     async fn while_leading<T>(

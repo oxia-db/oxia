@@ -31,7 +31,8 @@ use roble::sim::SimFs;
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, Sd, lead, simulate};
 use crate::error::ShardError;
 use crate::{
-    EndOnClose, Keys, Leadership, ReadInProgress, Role, Shard, ShardDirector, ShardReader,
+    EndOnClose, Keys, Leadership, ReadInProgress, Role, Shard, ShardControl, ShardDirector,
+    ShardReader, ShardReplication,
 };
 
 /// A leader steps down for a call of another leader of its term, and of no other term. The

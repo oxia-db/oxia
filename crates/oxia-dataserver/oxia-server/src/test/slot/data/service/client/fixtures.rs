@@ -37,7 +37,7 @@ use oxia_proto::replication::Feature;
 use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use oxia_shard::replication::{GrpcReplicationProvider, Replies, Requests};
 use oxia_shard::tests::{Env, Sd, new_director};
-use oxia_shard::{Director, Leadership, Shard};
+use oxia_shard::{Director, Leadership, Shard, ShardControl};
 use roble::Fs;
 use roble::sim::SimFs;
 use tokio::sync::{mpsc, oneshot};

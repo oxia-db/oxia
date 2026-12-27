@@ -37,7 +37,7 @@ operation, so that a caller has no step to remember between two calls:
 |---|---|---|---|
 | `oxia-server` | `Lifecycle`, of `oxia-lifecycle`: how a server starts and closes, the coordinator too (§6). | `DataServer` | `DataServerError`: why the server doesn't start, or stops by itself. |
 | `oxia-ctl` | `ServerCtl`, what changes the whole server. | `Ctl` | `CtlError` |
-| `oxia-shard` | `ShardDirector`, the shards of a data slot, and `Shard`, one of them: a `ShardWriter` and a `ShardReader` for its clients, with the calls of the coordinator and of the other servers. | `Director` and `ShardHandle` | `ShardError` |
+| `oxia-shard` | `ShardDirector`, the shards of a data slot, and `Shard`, one of them, with a trait for each of its callers: `ShardWriter`, `ShardReader` and `ShardSession` for the clients, `ShardControl` for the coordinator, and `ShardReplication` for its leader on another server. A service imports those that it calls. | `Director` and `ShardHandle` | `ShardError` |
 | `oxia-db` | `Database`, the records of a shard, for the owner that changes them, and `DatabaseReader`, for whoever reads them (§5). | `Db` and `DbReader` | `DbError` |
 
 An error wraps those of the crates below. A call fails with a gRPC status: `CtlError`
@@ -255,7 +255,7 @@ wait hear that the shard is closed, the change under way ends, then the role, an
 close.
 
 What the director holds is a handle on the actor, the `ShardHandle`, which implements
-`Shard`, and has no state. A shard closes with its last handle too.
+`Shard`, with the trait of each caller, and has no state. A shard closes with its last handle too.
 
 **Who doesn't wait.** The clients and `GetStatus` don't go through the loop. Each role
 publishes itself as it starts: its term and a reader of its log, and a leader what its

@@ -17,7 +17,7 @@
 use std::pin::pin;
 use std::task::Poll;
 
-use crate::{NewTermConfig, Role, Shard, ShardWriter};
+use crate::{NewTermConfig, Role, Shard, ShardControl, ShardSession, ShardWriter};
 use oxia_proto::io::oxia::proto::v1::Status;
 
 use oxia_db::tests::{control_entry, feature_enable, poll_now, put, puts};

@@ -35,7 +35,7 @@ use crate::leader::tests::{
 };
 use crate::replication::tests::FakeReplicationProvider;
 use crate::shard::{ShardRole, ShardState};
-use crate::{Role, Shard};
+use crate::{Role, Shard, ShardSession};
 
 type State = ShardState<SimFs, FakeReplicationProvider>;
 

@@ -22,7 +22,7 @@ use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
 use oxia_shard::error::ShardError;
 use oxia_shard::replication::tests::FakeReplicationProvider;
 use oxia_shard::tests::{append_all, open};
-use oxia_shard::{INVALID_OFFSET, Shard};
+use oxia_shard::{INVALID_OFFSET, Shard, ShardControl};
 
 use super::fixtures::{
     BECOME_LEADER, NAMESPACE, NEW_TERM, become_leader, new_term, simulate, simulate_with,

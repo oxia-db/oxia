@@ -34,7 +34,7 @@ use oxia_rpc::authority;
 use oxia_rpc::error::AuthorityError;
 use oxia_shard::error::ShardError;
 use oxia_shard::replication::{Replies, Requests};
-use oxia_shard::{Promise, Role, Shard, ShardDirector, ShardReader, ShardWriter};
+use oxia_shard::{Promise, Role, Shard, ShardDirector, ShardReader, ShardSession, ShardWriter};
 use tokio::sync::mpsc;
 
 use crate::slot::data::port::CalledAuthority;

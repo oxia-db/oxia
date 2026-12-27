@@ -24,7 +24,7 @@ use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
 use oxia_shard::replication::{GrpcReplicationProvider, ReplicationProvider};
 use oxia_shard::tests::{TempDir, log_buffer, log_config};
 use oxia_shard::{
-    Director, DirectorConfig, LeaderCount, Leadership, Shard, ShardDirector, ShardHandle,
+    Director, DirectorConfig, LeaderCount, Leadership, ShardControl, ShardDirector, ShardHandle,
 };
 use roble::sim::SimFs;
 

@@ -35,7 +35,7 @@ use crate::leader::tests::become_leader;
 use crate::log::tests::TempDir;
 use crate::replication::Stream;
 use crate::shard::{ShardRole, ShardState};
-use crate::{Role, Shard, SplitRange};
+use crate::{Role, Shard, ShardControl, SplitRange};
 
 #[compio::test]
 async fn test_follower_split_hash_range_filtering() {

@@ -37,7 +37,7 @@ use oxia_proto::services::RequestView;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
 use oxia_shard::error::ShardError;
 use oxia_shard::{
-    FencedHead, FollowerHead, Leadership, NewFollower, NewTermConfig, Observer, Role, Shard,
+    FencedHead, FollowerHead, Leadership, NewFollower, NewTermConfig, Observer, Role, ShardControl,
     ShardDirector, ShardStatus, Stats,
 };
 

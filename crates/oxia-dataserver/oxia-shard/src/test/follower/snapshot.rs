@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{NewTermConfig, Role, Shard};
+use crate::{NewTermConfig, Role, Shard, ShardReplication};
 use buffa::Message;
 use bytes::Bytes;
 use oxia_rt::spawn;

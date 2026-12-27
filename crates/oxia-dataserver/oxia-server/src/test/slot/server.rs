@@ -37,7 +37,7 @@ use oxia_rpc::client::{Client, build_endpoint};
 use oxia_server_config::InitialShards;
 use oxia_shard::tests::NAMESPACE;
 use oxia_shard::tests::TempDir;
-use oxia_shard::{LeaderCount, Shard, ShardDirector};
+use oxia_shard::{LeaderCount, ShardControl, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::fixtures::{self, HeldCtl, INSTANCE, TestCtl, TestData, new_ctl_slot, new_data_slot};

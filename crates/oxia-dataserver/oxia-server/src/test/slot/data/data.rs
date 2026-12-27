@@ -29,7 +29,7 @@ use oxia_db::tests::poll_now;
 use oxia_error::Code;
 use oxia_proto::replication::KeySortingType;
 use oxia_server_config::{Config, InitialShards};
-use oxia_shard::Shard;
+use oxia_shard::ShardControl;
 use oxia_shard::error::ShardError;
 use oxia_shard::replication::{
     GrpcReplicationProvider, ReplicateStreamProvider, ReplicationProviderFactory,

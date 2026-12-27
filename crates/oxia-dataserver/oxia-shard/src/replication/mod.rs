@@ -16,7 +16,8 @@
 //! leader calls its followers through a [`ReplicationProvider`], which opens the streams of
 //! `Replicate` and `SendSnapshot`, and calls `Truncate`: the [`GrpcReplicationProvider`], outside
 //! of the tests. A follower serves the stream of its leader from the [`Requests`] and the
-//! [`Replies`] that the data server joins to the call.
+//! [`Replies`] that the data server joins to the call: what a follower takes from its leader is
+//! [`ShardReplication`](crate::ShardReplication), and not here.
 //!
 //! Go turns the errors of the calls into Oxia's with `FromGrpcError`. Here
 //! they stay statuses, which a caller reads with
@@ -87,7 +88,7 @@ pub trait ReplicateStreamProvider {
 
 /// The calls of a leader to its followers, as Go's `ReplicationRpcProvider`
 /// interface, which [`GrpcReplicationProvider`] implements: the leader is generic
-/// over it.
+/// over it. The followers take them with [`ShardReplication`](crate::ShardReplication).
 pub trait ReplicationProvider: ReplicateStreamProvider {
     /// Calls `Truncate` on `follower` with `request`, as Go's `Truncate`.
     ///

@@ -16,9 +16,9 @@
 
 use oxia_db::tests::{CapturedLogs, put, puts};
 
-use crate::Shard;
 use crate::director::tests::{NAMESPACE, follow_with_entry, lead, simulate};
 use crate::error::ShardError;
+use crate::{Shard, ShardControl, ShardReplication};
 
 #[compio::test]
 async fn test_shards_director_get_or_create_follower_after_close() {

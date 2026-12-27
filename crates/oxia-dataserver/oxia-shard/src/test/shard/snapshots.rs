@@ -24,7 +24,7 @@ use oxia_error::Status;
 use crate::director::tests::{NAMESPACE, new_director};
 use crate::error::ShardError;
 use crate::replication::GrpcReplicationProvider;
-use crate::{Director, Leadership, Shard, ShardDirector, ShardHandle};
+use crate::{Director, Leadership, Shard, ShardControl, ShardDirector, ShardHandle};
 
 /// A shard removes the snapshots that a previous run left of it, and of no
 /// other shard, before it first opens, and leaves those that it makes later as it

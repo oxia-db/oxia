@@ -34,7 +34,7 @@ use oxia_rpc::headers::{
 };
 use oxia_shard::error::ShardError;
 use oxia_shard::replication::{Replies, Requests};
-use oxia_shard::{Shard, ShardDirector, SplitRange};
+use oxia_shard::{ShardDirector, ShardReplication, SplitRange};
 
 use super::stream::{ReplyStream, stream_apart};
 use crate::slot::DataSlot;

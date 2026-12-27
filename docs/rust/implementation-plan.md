@@ -124,10 +124,11 @@ oxia-ctl          ServerCtl, CtlError
                     a data slot has of the latest, and its clients that follow them
   manifest          the MANIFEST, and its JSON
 
-oxia-shard        ShardDirector, Shard, ShardWriter, ShardReader, ShardError, and the
-                  Director with its configuration
-  shard             the ShardHandle, which implements Shard; its actor, with the calls
-                    that it takes and the state that it has; and what it publishes
+oxia-shard        ShardDirector, ShardError, and the Director with its configuration
+  shard             Shard, and a trait for each of its callers: ShardWriter, ShardReader,
+                    ShardSession, ShardControl and ShardReplication; the ShardHandle, which
+                    implements them; its actor, with the calls that it takes and the state
+                    that it has; and what it publishes
   notmember         NotMember
   fenced            Fenced, and how a shard is fenced in a new term
   follower          Follower, its Upstream, and the install of a snapshot

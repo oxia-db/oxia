@@ -34,7 +34,10 @@ use oxia_proto::replication::SnapshotChunk;
 use oxia_shard::error::ShardError;
 use oxia_shard::replication::{GrpcReplicationProvider, LocalClient};
 use oxia_shard::tests::{new_director, simulate};
-use oxia_shard::{Director, Leadership, NewTermConfig, Role, Shard, ShardDirector, ShardHandle};
+use oxia_shard::{
+    Director, Leadership, NewTermConfig, Role, Shard, ShardControl, ShardDirector, ShardHandle,
+    ShardReplication,
+};
 
 use super::fixtures::{SHARD, handlers, lead, many_keys, message, next_reply, stream_of};
 use crate::slot::data::service::client::{Handlers, MAX_TOTAL_READ_VALUE_SIZE};

@@ -17,9 +17,10 @@
 //! of them.
 //!
 //! - The [`ShardHandle`] is the handle on it, that its [director](crate::ShardDirector) holds:
-//!   every call to the shard is a method of it.
-//! - Those that move the shard from one role to the next are messages (`call`) to its main loop
-//!   (`actor`), which takes them one at a time, in the order in which they come, but for a later
+//!   every call to the shard is a method of it. The traits that have them are by who calls:
+//!   [`Shard`] is all of them.
+//! - Those that move the shard from one role to the next (`control` and `replication`) are
+//!   messages (`call`) to its main loop (`actor`), which takes them one at a time, in the order in which they come, but for a later
 //!   term, which goes ahead. A change runs in a task of its
 //!   own, with the state of the shard, and gives it back in its next role: the loop never waits for
 //!   anything but the next message.
@@ -32,21 +33,28 @@
 mod actor;
 mod call;
 mod clients;
+mod control;
 mod env;
 mod handle;
 mod promise;
 mod published;
+mod replication;
 mod state;
 mod status;
 
 use oxia_async::CancellationToken;
+use oxia_key::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use roble::Fs;
 
+pub use self::clients::{ShardReader, ShardSession, ShardWriter};
+pub use self::control::ShardControl;
 pub(crate) use self::env::ShardEnv;
 pub use self::handle::ShardHandle;
 pub(crate) use self::promise::Committed;
 pub use self::promise::Promise;
 pub(crate) use self::published::Published;
+pub use self::replication::ShardReplication;
 pub(crate) use self::state::ShardState;
 pub use self::status::{Role, ShardStatus};
 use crate::error::ShardError;
@@ -55,6 +63,65 @@ use crate::leader::Leader;
 use crate::replica::Replica;
 use crate::replication::{ReplicationProvider, Stream};
 use crate::{FencedHead, Leadership, NewTermConfig, SplitRange};
+
+/// A shard of a data slot on this member, as Go's leader and follower controllers, with all the calls
+/// that it takes. Each of its callers has a trait of its own: the clients [`ShardWriter`],
+/// [`ShardReader`] and [`ShardSession`], the coordinator [`ShardControl`], and the leaders of other
+/// servers [`ShardReplication`]. The methods here are for its slot.
+///
+/// The calls of the coordinator and of the leaders of other servers open it, and move it from one
+/// role to the next, one at a time, in the order in which they come. A call goes on to its end even
+/// if its caller goes away, but for [`become_leader`](ShardControl::become_leader). A later
+/// [term](ShardControl::new_term) goes ahead of the calls that wait. The one under way ends early
+/// for it, if it waits for another server, and so it does for the
+/// [deletion](ShardControl::delete) of the shard, and for the next
+/// [snapshot](ShardReplication::install_snapshot) of the same leader.
+///
+/// The calls of the clients don't wait for those: they go to the leader, or hear at once that
+/// there is none. Nor does [`get_status`](ShardControl::get_status).
+///
+/// Once it is [closed](Self::close), or [deleted](ShardControl::delete), or once the server closes,
+/// it refuses every call, with [`ShardError::Closed`].
+pub trait Shard:
+    ShardWriter<Request = WriteRequest, Response = WriteResponse>
+    + ShardReader
+    + ShardSession
+    + ShardControl
+    + ShardReplication
+{
+    /// The id of the shard.
+    #[must_use]
+    fn id(&self) -> i64;
+
+    /// Opens the shard, if no call did yet, with `key_sorting` if its database is new, and returns
+    /// its term, or -1 without one.
+    ///
+    /// # Errors
+    ///
+    /// Those of the database and of the log.
+    async fn open(&self, namespace: &str, key_sorting: Option<Encoder>) -> Result<i64, ShardError>;
+
+    /// Closes the shard, as the server shuts down. Closing it again does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Those of the log and of the database, which are logged too: both close even if one of them
+    /// fails to. [`ShardError::Closed`] if a task that had them panicked. It closes all the same.
+    async fn close(&self) -> Result<(), ShardError>;
+
+    /// Runs `stream`, of a client, while the shard leads, and returns what it ends with, or none if
+    /// the shard ends it first: as it follows another leader, which the client is to ask, or as it
+    /// closes. It goes on across the terms that the shard leads, as Go's calls that monitor the
+    /// context of the leader. The shard doesn't wait for it, but for the cursors that it has.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`]: the shard doesn't lead as the stream comes.
+    async fn while_leading<T>(
+        &self,
+        stream: impl Future<Output = T>,
+    ) -> Result<Option<T>, ShardError>;
+}
 
 /// What a change of a shard gives back: the shard in its next role, or as it was if it
 /// refused the change, or none if its files are closed; and the answer to the call.
