@@ -34,7 +34,7 @@ use oxia_error::Status;
 use oxia_proto::replication::HandshakeRequest;
 use oxia_proto::services::BytesCodec;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
-use oxia_rt::{JoinHandle, Runtime};
+use oxia_rt::{Runtime, TaskHandle as JoinHandle};
 use oxia_shard_old::tests::TempDir;
 use roble::sim::SimFs;
 use tokio::sync::mpsc;

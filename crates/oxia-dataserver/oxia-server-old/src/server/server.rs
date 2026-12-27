@@ -26,7 +26,7 @@ use oxia_async::CancellationToken;
 use oxia_config_old::MetricOptions;
 use oxia_ctl::manifest::Manifest;
 use oxia_metrics::PrometheusMetrics;
-use oxia_rt::{JoinHandle, Runtime};
+use oxia_rt::{Runtime, TaskHandle as JoinHandle};
 use oxia_shard_old::rpc::ReplicationRpc;
 use oxia_shard_old::{Director, ShardDirector};
 use roble::Fs;

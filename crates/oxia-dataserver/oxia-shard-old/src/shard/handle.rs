@@ -19,7 +19,7 @@ use std::fmt;
 use std::path::Path;
 use std::rc::Rc;
 
-use oxia_async::{CancellationToken, Promise, Tasks, promise};
+use oxia_async::{CancellationToken, Promise, promise};
 use oxia_db::{Checkpoint, DatabaseReader, DbReader, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use roble::Fs;
@@ -31,6 +31,7 @@ use super::{Published, ShardEnv, ShardRole, ShardState};
 use crate::error::ShardError;
 use crate::metrics::DirectorMetrics;
 use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
+use crate::tasks::Tasks;
 use crate::{
     DirectorConfig, FencedHead, Leadership, NewFollower, NewTermConfig, Role, Shard, ShardStatus,
     SplitRange,

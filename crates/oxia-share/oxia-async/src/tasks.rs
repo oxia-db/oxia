@@ -14,9 +14,11 @@
 
 //! The tasks of a component.
 
-use std::future::Future;
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
 
-use oxia_rt::Runtime;
+use oxia_rt::spawn;
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -34,18 +36,16 @@ mod tests;
 /// Dropping it cancels the tasks too, but nothing waits for them.
 #[derive(Debug)]
 pub struct Tasks {
-    runtime: Runtime,
     ctx: CancellationToken,
     tracker: TaskTracker,
 }
 
 impl Tasks {
-    /// The tasks of a component, on `runtime`, none yet. `ctx` is a child of the
+    /// The tasks of a component, on the thread that starts them, none yet. `ctx` is a child of the
     /// context of whoever starts the component, which cancels it too.
     #[must_use]
-    pub fn new(runtime: Runtime, ctx: CancellationToken) -> Self {
+    pub fn new(ctx: CancellationToken) -> Self {
         Tasks {
-            runtime,
             ctx,
             tracker: TaskTracker::new(),
         }
@@ -57,9 +57,35 @@ impl Tasks {
         &self.ctx
     }
 
+    /// Whether the context of the tasks has ended, so that they end: by [`close`](Self::close), or by
+    /// the context of whoever started the component.
+    #[must_use]
+    pub fn is_closing(&self) -> bool {
+        self.ctx.is_cancelled()
+    }
+
     /// Starts `task`.
     pub fn spawn(&self, task: impl Future<Output = ()> + 'static) {
-        self.runtime.spawn(self.tracker.track_future(task)).detach();
+        spawn(self.tracker.track_future(task)).detach();
+    }
+
+    /// Starts `task` now, whether or not anything polls what this returns: its output, or `None` if it
+    /// panicked.
+    ///
+    /// Dropping what this returns doesn't cut the task, and neither does the context, as with
+    /// [`spawn`](Self::spawn): it is for what has to go on to its end once whoever waits for it is
+    /// gone.
+    pub fn run<T, F>(&self, task: F) -> impl Future<Output = Option<T>> + Unpin + use<T, F>
+    where
+        T: 'static,
+        F: Future<Output = T> + 'static,
+    {
+        let (reply, mut output) = oneshot::channel();
+        self.spawn(async move {
+            // Whoever waits may be gone
+            let _ = reply.send(task.await);
+        });
+        poll_fn(move |cx| Pin::new(&mut output).poll(cx).map(Result::ok))
     }
 
     /// Cancels the context, and waits until every task has ended.

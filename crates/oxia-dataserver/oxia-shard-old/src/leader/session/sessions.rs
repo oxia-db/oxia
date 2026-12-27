@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Instant;
 
-use oxia_async::{CancellationToken, Tasks, promise};
+use oxia_async::{CancellationToken, promise};
 use oxia_db::StoredSession;
 use oxia_metrics::labels_for_shard;
 use roble::Fs;
@@ -30,6 +30,7 @@ use super::session::validate_session_timeout;
 use crate::error::ShardError;
 use crate::leader::quorum::Proposal;
 use crate::shard::{Committed, ShardEnv};
+use crate::tasks::Tasks;
 use crate::{Role, ShardWriter};
 
 /// The sessions of a term, as Go's `sessionManager` is to its leader: the handle on their

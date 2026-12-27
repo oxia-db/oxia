@@ -26,7 +26,7 @@ use oxia_db::{Database, DatabaseReader, Db, Factory, INVALID_OFFSET, TermConfig}
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{NotificationBatch, NotificationsRequestView};
 use oxia_proto::replication::{Feature, LogEntry};
-use oxia_rt::{JoinHandle, Runtime};
+use oxia_rt::{Runtime, TaskHandle as JoinHandle};
 use roble::Fs;
 use roble::sim::SimFs;
 

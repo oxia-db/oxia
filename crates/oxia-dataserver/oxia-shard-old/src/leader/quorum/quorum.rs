@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use buffa::Message;
-use oxia_async::{CancellationToken, Promise as Given, Resolver, Tasks, promise};
+use oxia_async::{CancellationToken, Promise as Given, Resolver, promise};
 use oxia_proto::replication::{EntryId, LogEntry};
 use roble::Fs;
 use tokio::sync::mpsc;
@@ -31,6 +31,7 @@ use crate::log::{Log, LogReader};
 use crate::replica::{Answers, Replica};
 use crate::rpc::ReplicateStreamProvider;
 use crate::shard::{Committed, ShardEnv};
+use crate::tasks::Tasks;
 use crate::{LogConfig, Promise, Role, ShardWriter};
 
 /// How many proposals wait for the loop at most. Whoever makes one more waits for room.

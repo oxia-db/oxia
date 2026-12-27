@@ -14,7 +14,7 @@
 
 //! A member that a leader sends the entries to.
 
-use oxia_async::{CancellationToken, Tasks};
+use oxia_async::CancellationToken;
 use oxia_metrics::SyncGauge;
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_rpc::headers::{
@@ -27,6 +27,7 @@ use super::sending::Sending;
 use crate::leader::quorum::Voter;
 use crate::replica::Replica;
 use crate::rpc::ReplicateStreamProvider;
+use crate::tasks::Tasks;
 
 /// What a leader sends the entries for.
 #[derive(Debug)]
