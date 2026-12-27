@@ -33,7 +33,8 @@ Every task has a context, an owner that tracks it, and a graceful end:
 - **Context**: a child of its owner's `CancellationToken`. The task looks at it wherever it waits for something that
   may never come, and nowhere else: it is never cut in the middle of a write.
 - **Tracker**: the `Tasks` of its owner starts it. No bare `spawn(..).detach()`: an owner that needs the
-  output of its task keeps the handle, and awaits it.
+  output of its task keeps the handle, and awaits it. `just rust-detached-tasks` checks it, and `just rust-lint` and
+  CI run it.
 - **Shutdown**: the owner cancels the context and waits for the tracker (`Tasks::close` does both), closes the
   resources that the tasks used, then returns.
 

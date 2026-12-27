@@ -256,6 +256,14 @@ rust-source-files *args:
 rust-shard-boundary:
     .github/scripts/rust/shard-boundary.sh
 
+# Every task is started by the oxia_async::Tasks of its owner, which waits for
+# it (the rust-code skill): a detach is only where the script allows it. No build
+# needed.
+
+# Check that no Rust code detaches a task
+rust-detached-tasks:
+    .github/scripts/rust/detached-tasks.sh
+
 # Each Go test of a package that has a table in the tests' ledger,
 # crates/oxia-compat/ledger.toml, has an entry there, or a comment that says
 # that it is owed (docs/rust/5-testing.md §2): no build needed. It reads the Go
@@ -270,7 +278,7 @@ rust-ledger:
 # keeps both from decaying one allow at a time.
 
 # Run clippy on the Rust workspace, failing on any warning
-rust-lint: rust-module-files rust-source-files rust-shard-boundary
+rust-lint: rust-module-files rust-source-files rust-shard-boundary rust-detached-tasks
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Build the docs of the Rust workspace, failing on any rustdoc warning, such
