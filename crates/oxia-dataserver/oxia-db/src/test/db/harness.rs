@@ -15,8 +15,11 @@
 //! What the tests of the crate share.
 
 use std::cell::Cell;
+use std::io::Read;
 use std::process::{Command, Output, Stdio};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use tracing::subscriber::DefaultGuard;
 
@@ -61,15 +64,22 @@ impl Drop for OnDisk {
     }
 }
 
-/// Runs `command`, started once no test has a store on disk, and waits for
-/// its output.
+/// How long a process of a test may run: far longer than any takes, so that one that hangs fails its
+/// test.
+const PROCESS_LIMIT: Duration = Duration::from_secs(120);
+
+/// Runs `command`, started once no test has a store on disk, and waits for its output.
+///
+/// # Panics
+///
+/// If it still runs after [`PROCESS_LIMIT`]: it is killed, and the panic has its output.
 pub fn output(command: &mut Command) -> Output {
     assert_eq!(
         HELD.get(),
         0,
         "a test with a store on disk starts a process"
     );
-    let child = {
+    let mut child = {
         let _spawn = SPAWN.write().unwrap_or_else(PoisonError::into_inner);
         command
             .stdin(Stdio::null())
@@ -78,7 +88,40 @@ pub fn output(command: &mut Command) -> Output {
             .spawn()
             .unwrap()
     };
-    child.wait_with_output().unwrap()
+    // Read as they come: a process whose pipe is full waits
+    let pipes: [Box<dyn Read + Send>; 2] = [
+        Box::new(child.stdout.take().unwrap()),
+        Box::new(child.stderr.take().unwrap()),
+    ];
+    let readers = pipes.map(|mut pipe| {
+        thread::spawn(move || {
+            let mut read = Vec::new();
+            pipe.read_to_end(&mut read).unwrap();
+            read
+        })
+    });
+    let started = Instant::now();
+    let mut ended = child.try_wait().unwrap();
+    while ended.is_none() && started.elapsed() < PROCESS_LIMIT {
+        thread::sleep(Duration::from_millis(10));
+        ended = child.try_wait().unwrap();
+    }
+    if ended.is_none() {
+        child.kill().unwrap();
+    }
+    let status = child.wait().unwrap();
+    let [stdout, stderr] = readers.map(|reader| reader.join().unwrap());
+    assert!(
+        ended.is_some(),
+        "the process still ran after {PROCESS_LIMIT:?}: {}{}",
+        String::from_utf8_lossy(&stdout),
+        String::from_utf8_lossy(&stderr)
+    );
+    Output {
+        status,
+        stdout,
+        stderr,
+    }
 }
 
 /// Writes the logs of this thread to nowhere, at the trace level, while the
