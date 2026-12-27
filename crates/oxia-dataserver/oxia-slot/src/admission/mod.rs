@@ -24,5 +24,5 @@
 mod authority;
 mod instance;
 
-pub(crate) use self::authority::{AuthorityControl, CalledAuthority};
+pub(crate) use self::authority::AuthorityControl;
 pub(crate) use self::instance::{InstanceControl, ServerInstance};

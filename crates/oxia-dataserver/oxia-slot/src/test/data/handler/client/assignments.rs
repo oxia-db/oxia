@@ -32,9 +32,9 @@ use oxia_sharding::generate_assignments;
 use oxia_stream::ReplyStream;
 
 use super::fixtures::{next_reply, service, view};
-use crate::admission::CalledAuthority;
 use crate::assignments::{Assignments, SlotAssignments};
 use crate::data::handler::client::ClientService;
+use crate::initial::CalledAuthority;
 use crate::tests::fixtures::{assignments, leading};
 
 /// A client on `a:1` that asks for the assignments, and its call. The transport takes a reply once

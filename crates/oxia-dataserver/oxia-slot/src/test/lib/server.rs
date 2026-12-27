@@ -47,9 +47,10 @@ use super::fixtures::{
     self, HeldCtl, INSTANCE, TestCtl, TestData, delete_shard, instance_id_of, new_data_slot,
     new_manifest,
 };
-use crate::admission::{AuthorityControl, CalledAuthority, InstanceControl};
+use crate::admission::{AuthorityControl, InstanceControl};
 use crate::ctl::FindOrAssign;
 use crate::data::handler::{ClientService, CoordinationService, ReplicationService};
+use crate::initial::{CalledAuthority, NoteAuthority};
 use crate::route::{ShardPlacement, find_internal_route, find_method, find_route};
 use crate::{CtlSlots, Lead, ToCtl};
 
@@ -173,7 +174,11 @@ impl TestServer {
                     if start.has_services() {
                         router = add_public_services(router, &slot_ctx);
                     }
-                    Ok::<_, BoxError>(router.layer(check))
+                    router = router.layer(check);
+                    if matches!(start, Start::InitialShards) {
+                        router = router.layer(NoteAuthority);
+                    }
+                    Ok::<_, BoxError>(router)
                 }
             })
             .add_server(move |slot_ctx: SlotContext<TestData>| {
@@ -430,8 +435,8 @@ impl AuthenticationProvider for CountingProvider {
     }
 }
 
-/// Answers each call with its slot, the shards that the slot runs, and the
-/// authority that the check of the public port found.
+/// Answers each call with its slot, the shards that the slot runs, and the authority that it was sent
+/// to, if a layer noted it.
 struct Whereabouts(SlotContext<TestData>);
 
 impl Service for Whereabouts {

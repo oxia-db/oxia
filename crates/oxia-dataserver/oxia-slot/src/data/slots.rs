@@ -59,6 +59,7 @@ use super::{DataSlot, DataSlotConfig, SharedState};
 use crate::Bridge;
 use crate::admission::{AuthorityControl, InstanceControl};
 use crate::error::SlotError;
+use crate::initial::NoteAuthority;
 use crate::route::{ShardPlacement, find_internal_route, find_route};
 
 #[cfg(test)]
@@ -249,24 +250,26 @@ where
                             .tls_config(ServerTlsConfig::from_rustls(tls))
                             .expect("a rustls configuration of its own is a valid one");
                     }
-                    Ok::<_, BoxError>(
-                        server
-                            .route_by(ShardPlacement::new(slot_ctx.clone()), find_route)
-                            .bridge(&calls)
-                            .layer(AuthorityControl {
-                                assignments,
-                                validate: validate_authority,
-                            })
-                            .add_service(
-                                v1::OxiaClientServer::new(ClientService::new(&slot_ctx))
-                                    .max_decoding_message_size(MAX_GRPC_FRAME_SIZE),
-                            )
-                            // For the clients that know the service by its former name
-                            .add_service(
-                                compat::OxiaClientServer::new(ClientService::new(&slot_ctx))
-                                    .max_decoding_message_size(MAX_GRPC_FRAME_SIZE),
-                            ),
-                    )
+                    let mut router = server
+                        .route_by(ShardPlacement::new(slot_ctx.clone()), find_route)
+                        .bridge(&calls)
+                        .layer(AuthorityControl {
+                            assignments,
+                            validate: validate_authority,
+                        })
+                        .add_service(
+                            v1::OxiaClientServer::new(ClientService::new(&slot_ctx))
+                                .max_decoding_message_size(MAX_GRPC_FRAME_SIZE),
+                        )
+                        // For the clients that know the service by its former name
+                        .add_service(
+                            compat::OxiaClientServer::new(ClientService::new(&slot_ctx))
+                                .max_decoding_message_size(MAX_GRPC_FRAME_SIZE),
+                        );
+                    if has_initial_shards {
+                        router = router.layer(NoteAuthority);
+                    }
+                    Ok::<_, BoxError>(router)
                 }
             });
         if let Some((internal, calls)) = internal {

@@ -28,14 +28,6 @@ use crate::assignments::SlotAssignments;
 #[path = "../test/admission/authority.rs"]
 mod tests;
 
-/// The authority that a call was sent to, if it names one, which the request of
-/// a `GetShardAssignments` carries: no other service needs it.
-#[derive(Debug, Clone)]
-pub(crate) struct CalledAuthority(pub(crate) Option<String>);
-
-/// The end of the path of the method, of the service under both of its names.
-const GET_SHARD_ASSIGNMENTS: &str = "/GetShardAssignments";
-
 /// Checks the authority that a call to the public port was sent to, when
 /// `validate` is on, as Go's `validateAuthority`: it must be one that the
 /// assignments allow, and every call is refused until they come.
@@ -52,7 +44,7 @@ pub(crate) struct AuthorityControl {
 }
 
 impl Layer for AuthorityControl {
-    async fn call(&self, mut call: Call, next: Next<'_>) -> Status {
+    async fn call(&self, call: Call, next: Next<'_>) -> Status {
         if self.validate {
             if !self.assignments.initialized() {
                 return ProtocolError::NotInitialized.into();
@@ -67,10 +59,6 @@ impl Layer for AuthorityControl {
                 let message = format!("oxia: unexpected authority {authority:?}");
                 return Status::permission_denied(message);
             }
-        }
-        if call.path().ends_with(GET_SHARD_ASSIGNMENTS) {
-            let authority = CalledAuthority(call.authority().map(str::to_owned));
-            call.extensions_mut().insert(authority);
         }
         next.run(call).await
     }

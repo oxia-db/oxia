@@ -25,8 +25,8 @@ use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CloseSessionResponse, CreateSessionRequest, CreateSessionResponse,
     GetRequest, KeepAliveResponse, ListRequest, ListResponse, PutRequest, RangeScanRequest,
-    RangeScanResponse, ReadRequest, ReadResponse, SecondaryIndex, SessionHeartbeat, Status,
-    WriteRequest, WriteResponse,
+    RangeScanResponse, ReadRequest, ReadResponse, SecondaryIndex, SessionHeartbeat,
+    ShardAssignments, Status, WriteRequest, WriteResponse,
 };
 use oxia_proto::replication::{Feature, KeySortingType};
 use oxia_rpc::client::Client;
@@ -67,6 +67,13 @@ async fn test_standalone_start_leads_the_shards() {
         assert!(metrics.starts_with("HTTP/1.1 200 OK\r\n"), "{metrics}");
         let client = connect(server.public_port());
         assert_ready(&client).await;
+        // The client called `a:1`, which it is told to go on with
+        let assigned = start(&client, GET_SHARD_ASSIGNMENTS, &[], &[b""]).await;
+        let assigned = assigned.next().await.unwrap();
+        let assigned = ShardAssignments::decode_from_slice(&assigned).unwrap();
+        let assigned = &assigned.namespaces[DEFAULT_NAMESPACE].assignments;
+        let leaders: Vec<_> = assigned.iter().map(|shard| &shard.leader[..]).collect();
+        assert_eq!(leaders, [b"a:1"; 4]);
         for shard in 0..4 {
             let key = format!("key-{shard}");
             let written = write(&client, shard, vec![put(&key, "value")]).await;

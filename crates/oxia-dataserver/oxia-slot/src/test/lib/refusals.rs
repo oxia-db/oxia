@@ -311,7 +311,7 @@ async fn test_public_calls_name_an_allowed_authority() {
         };
         assert_eq!(answered.unwrap(), "slot 0 runs []");
         let answered = invoke(&allowed, GET_SHARD_ASSIGNMENTS, &[], b"").await;
-        assert_eq!(answered.unwrap(), r#"slot 0 runs [] for Some("a:1")"#);
+        assert_eq!(answered.unwrap(), "slot 0 runs []");
         let refused = invoke(&other, CREATE_SESSION, &[], b"\x08\x01")
             .await
             .unwrap_err();
@@ -322,13 +322,17 @@ async fn test_public_calls_name_an_allowed_authority() {
     .await;
 }
 
-/// The service still gets the authority, for the call that needs it.
+/// A server of a cluster takes any authority if it checks none, and notes none for its services: the
+/// assignments name the leaders.
 #[compio::test]
 async fn test_public_calls_name_any_authority_when_it_is_not_checked() {
     with_server(Start::Bound, async |server| {
         let client = server.client(1, Port::Public, "b:1");
-        let answered = invoke(&client, GET_SHARD_ASSIGNMENTS, &[], b"").await;
-        assert_eq!(answered.unwrap(), r#"slot 1 runs [] for Some("b:1")"#);
+        let former = "/io.streamnative.oxia.proto.OxiaClient/GetShardAssignments";
+        for path in [GET_SHARD_ASSIGNMENTS, former] {
+            let answered = invoke(&client, path, &[], b"").await;
+            assert_eq!(answered.unwrap(), "slot 1 runs []", "{path}");
+        }
     })
     .await;
 }

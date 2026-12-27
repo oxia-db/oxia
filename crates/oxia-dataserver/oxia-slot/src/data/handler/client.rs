@@ -39,8 +39,6 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::services::RequestView;
 use oxia_proto::services::v1::oxia_client_server::OxiaClient;
-use oxia_rpc::authority;
-use oxia_rpc::error::AuthorityError;
 use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
 use oxia_shard::error::ShardError;
 use oxia_shard::{
@@ -49,8 +47,8 @@ use oxia_shard::{
 use oxia_stream::{Batches, ClientGone, ReplyStream, TaskReplies, stream_apart, stream_replies};
 
 use crate::DataSlot;
-use crate::admission::CalledAuthority;
 use crate::assignments::SlotAssignments;
+use crate::initial::leader_of_initial_shards;
 
 /// How many records, or how many bytes, fill a message of a read.
 const MAX_TOTAL_SCAN_BATCH_COUNT: usize = 1000;
@@ -140,12 +138,11 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
         let assignments = Rc::clone(&self.assignments);
         Ok(Response::new(stream_replies(|replies| async move {
             let peer = request.remote_addr().map(tracing::field::display);
-            let authority = request.extensions().get();
-            let authority = authority.and_then(|CalledAuthority(authority)| authority.as_deref());
             let namespace = request.get_ref().reborrow().namespace;
             tracing::debug!(peer, namespace = %namespace.escape_ascii(), "Shard assignments requests");
-            let updates =
-                assignments.register_for_updates(namespace, || leader_of_initial_shards(authority));
+            // Only for a server without a coordinator: in a cluster, the assignments name the leaders
+            let leader = || leader_of_initial_shards(request.extensions().get());
+            let updates = assignments.register_for_updates(namespace, leader);
             let mut updates = updates.inspect_err(|error| {
                 tracing::warn!(peer, %error, "Failed to add client for shards assignments notifications");
             })?;
@@ -405,21 +402,6 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
             CloseSessionResponse::default().encode_to_bytes(),
         ))
     }
-}
-
-/// The leader of the initial shards of the server, as a client gets it: the `authority` that it
-/// connected to.
-///
-/// # Errors
-///
-/// As in Go, `Internal` for a request without an authority, and `InvalidArgument` for one that
-/// isn't a `host:port` pair.
-fn leader_of_initial_shards(authority: Option<&str>) -> Result<Vec<u8>, Status> {
-    let leader = authority::from_header(authority).map_err(|error| match error {
-        AuthorityError::NotIdentified => Status::internal("oxia: authority not identified"),
-        error => Status::invalid_argument(format!("oxia: invalid authority address: {error}")),
-    })?;
-    Ok(leader.as_bytes().to_vec())
 }
 
 /// The shard of a call that must name it.
