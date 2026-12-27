@@ -19,12 +19,8 @@
 
 use grpc_compio::routing::SlotId;
 use oxia_config::InitialShards;
-use oxia_proto::DEFAULT_NAMESPACE;
-use oxia_proto::io::oxia::proto::v1::{
-    Int32HashRange, NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardKeyRouter,
-};
-use oxia_proto::replication::KeySortingType;
 use oxia_shard::ShardDirector;
+use oxia_sharding::generate_assignments;
 use tokio::sync::oneshot;
 
 use super::CtlSlot;
@@ -73,88 +69,4 @@ pub(super) async fn lead_initial_shards<D: ShardDirector>(
         answer.await.unwrap_or(Err(SlotError::SlotStopped))?;
     }
     slot.assign(generate_assignments(count, shards.key_sorting))
-}
-
-/// The assignments that a standalone server gives itself, as Go's
-/// `NewStandaloneShardAssignmentDispatcher`: the namespace `default`, with
-/// `num_shards` shards, whose keys follow `key_sorting`. They name no
-/// leader ([`Assignments::standalone`](crate::assignments::Assignments::standalone)).
-///
-/// # Panics
-///
-/// If `num_shards` is 0, as Go's.
-#[must_use]
-pub(crate) fn generate_assignments(
-    num_shards: u32,
-    key_sorting: KeySortingType,
-) -> ShardAssignments {
-    let assignments = generate_shards(0, num_shards)
-        .into_iter()
-        .map(|shard| ShardAssignment {
-            shard: shard.id,
-            shard_boundaries: Some(
-                Int32HashRange {
-                    min_hash_inclusive: shard.min,
-                    max_hash_inclusive: shard.max,
-                    ..Default::default()
-                }
-                .into(),
-            ),
-            ..Default::default()
-        })
-        .collect();
-    let namespace = NamespaceShardsAssignment {
-        assignments,
-        shard_key_router: ShardKeyRouter::XXHASH3.into(),
-        key_sorting: key_sorting.to_key_sorting().into(),
-        ..Default::default()
-    };
-    ShardAssignments {
-        namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
-            .into_iter()
-            .collect(),
-        ..Default::default()
-    }
-}
-
-/// A shard, and the range of the hashes of the keys that it holds, as Go's
-/// `Shard`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Shard {
-    /// The id of the shard.
-    id: i64,
-    /// The first hash of the range.
-    min: u32,
-    /// The last hash of the range, included.
-    max: u32,
-}
-
-/// The `num_shards` shards of a namespace, numbered from `base_id`, as Go's
-/// `GenerateShards` of `oxiad/common/sharding`: each holds a range of the same size, but the last one,
-/// which ends at the last hash.
-///
-/// The ranges are computed as Go's, with its `uint32` arithmetic, which
-/// wraps: with one shard, the size of a range wraps to 0, and the shard holds
-/// every hash all the same.
-///
-/// # Panics
-///
-/// If `num_shards` is 0, as Go's division by zero.
-fn generate_shards(base_id: i64, num_shards: u32) -> Vec<Shard> {
-    let size = (u32::MAX / num_shards).wrapping_add(1);
-    (0..num_shards)
-        .map(|i| {
-            let min = i.wrapping_mul(size);
-            let max = if i == num_shards - 1 {
-                u32::MAX
-            } else {
-                min.wrapping_add(size).wrapping_sub(1)
-            };
-            Shard {
-                id: base_id + i64::from(i),
-                min,
-                max,
-            }
-        })
-        .collect()
 }

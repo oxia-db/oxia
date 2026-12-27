@@ -42,6 +42,7 @@ oxia-rpc.workspace = true
 oxia-rt.workspace = true
 oxia-config.workspace = true
 oxia-shard.workspace = true
+oxia-sharding.workspace = true
 oxia-stream.workspace = true
 oxia-tls.workspace = true
 roble.workspace = true

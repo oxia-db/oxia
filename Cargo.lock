@@ -2930,6 +2930,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-sharding"
+version = "0.0.0-dev"
+dependencies = [
+ "oxia-proto",
+]
+
+[[package]]
 name = "oxia-signal"
 version = "0.0.0-dev"
 dependencies = [
@@ -2970,6 +2977,7 @@ dependencies = [
  "oxia-rpc",
  "oxia-rt",
  "oxia-shard",
+ "oxia-sharding",
  "oxia-stream",
  "oxia-tls",
  "oxia-yaml",

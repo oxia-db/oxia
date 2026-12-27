@@ -26,14 +26,14 @@ use oxia_db::tests::poll_now;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
 use oxia_proto::replication::KeySortingType;
+use oxia_sharding::generate_assignments;
+use oxia_stream::{ReplyStream, stream_replies};
 
 use super::fixtures::{next_reply, view};
 use crate::assignments::{Assignments, SlotAssignments};
-use crate::ctl::initial_shards::generate_assignments;
 use crate::data::port::CalledAuthority;
 use crate::data::service::client::get_shard_assignments;
 use crate::tests::fixtures::{assignments, leading};
-use oxia_stream::{ReplyStream, stream_replies};
 
 /// A client on `a:1` that asks for the assignments, and its call. The transport takes a reply once
 /// the client took the one before.

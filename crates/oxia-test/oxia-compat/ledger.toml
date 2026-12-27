@@ -538,7 +538,7 @@ TestLoadPublicKeysFromFile = { ported = "oxia_auth::oidc::oidc::tests::test_load
 TestSetupPerIssuerProvidersDefaultsUserNameClaim = { ported = "oxia_auth::oidc::oidc::tests::test_new_oidc_provider_new_configuration" }
 
 ["oxiad/common/sharding"]
-TestGenerateShards = { ported = "oxia_slot::ctl::initial_shards::tests::test_generate_shards" }
+TestGenerateShards = { ported = "oxia_sharding::shard::tests::test_generate_shards" }
 TestCandidatesLogValueGroupsByName = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the candidates are the heads that the coordinator's election collects from the data servers that it fences; the data server never uses Candidates." }
 TestCandidatesMoveMovesCandidate = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the candidates are the heads that the coordinator's election collects from the data servers that it fences; the data server never uses Candidates." }
 

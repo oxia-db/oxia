@@ -14,9 +14,9 @@
 
 use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::replication::KeySortingType;
+use oxia_sharding::generate_assignments;
 
 use super::*;
-use crate::ctl::initial_shards::generate_assignments;
 
 /// A standalone server leads its shards for any authority, and names none as their leader.
 #[test]

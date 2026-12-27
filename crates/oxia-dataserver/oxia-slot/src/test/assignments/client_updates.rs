@@ -21,6 +21,7 @@ use oxia_db::tests::{WakeCounter, poll_now};
 use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::replication::KeySortingType;
+use oxia_sharding::generate_assignments;
 
 use super::*;
 use crate::assignments::tests::fixtures::{
@@ -28,7 +29,6 @@ use crate::assignments::tests::fixtures::{
     standalone, update, with_unknown_field,
 };
 use crate::assignments::{Assignments, SlotAssignments};
-use crate::ctl::initial_shards::generate_assignments;
 
 /// A client that comes once the assignments are closed gets the assignments,
 /// then its stream ends, as in Go, which sends them before it waits: an

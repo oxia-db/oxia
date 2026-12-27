@@ -27,10 +27,10 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::replication::KeySortingType;
 use oxia_shard::tests::TempDir;
+use oxia_sharding::generate_assignments;
 
 use super::*;
 use crate::ctl::Found;
-use crate::ctl::initial_shards::generate_assignments;
 use crate::error::SlotError;
 use crate::tests::fixtures::{INSTANCE, Start, TestCtl, leading, new_ctl_slot, no_routes};
 
