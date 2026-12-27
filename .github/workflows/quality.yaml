@@ -65,7 +65,7 @@ jobs:
             runner: cncf-ubuntu-4-16-x86
             # A crate outside the workspace, whose one line re-exports another:
             # CodeQL would load all of its dependencies again for it
-            config: "paths-ignore: [sim/compio]"
+            config: "paths-ignore: [crates/oxia-test/oxia-sim]"
     steps:
       - uses: actions/checkout@v6
         with:
