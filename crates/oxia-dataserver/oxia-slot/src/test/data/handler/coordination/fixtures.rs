@@ -67,7 +67,7 @@ pub(super) fn become_leader(shard: i64, term: i64) -> BecomeLeaderRequest {
 }
 
 /// The request with `message`, as the codec decodes it.
-fn request<V: MessageView<'static>>(message: &[u8]) -> Request<OwnedView<V>> {
+pub(super) fn request<V: MessageView<'static>>(message: &[u8]) -> Request<OwnedView<V>> {
     Request::new(OwnedView::decode(Bytes::copy_from_slice(message)).unwrap())
 }
 

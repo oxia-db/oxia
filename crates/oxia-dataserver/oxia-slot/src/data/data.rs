@@ -34,7 +34,7 @@ use crate::ctl::CtlSlot;
 
 #[cfg(test)]
 #[path = "../test/data/data.rs"]
-mod tests;
+pub(super) mod tests;
 
 /// A data slot: the shards that run there, and what their calls need.
 pub struct DataSlot<D: ShardDirector> {

@@ -12,16 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::BTreeMap;
+//! What each field of the messages of the coordinator is for the shard, and of its answers for the
+//! coordinator.
 
-use buffa::{EnumValue, Message, MessageView};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use buffa::{EnumValue, Message};
+use bytes::Bytes;
+use grpc_compio::{Response, Status};
 use oxia_key::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::{
-    AddFollowerRequest, BecomeLeaderRequest, Feature, FollowerFeatures, KeySortingType,
-    NewTermOptions,
+    AddFollowerRequest, BecomeLeaderRequest, EntryId, Feature, FollowerFeatures, GetStatusResponse,
+    KeySortingType, NewTermOptions, NewTermRequest, NewTermResponse, ServingStatus,
+};
+use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
+use oxia_shard::{
+    FencedHead, FollowerHead, Leadership, NewFollower, NewTermConfig, Observer, Role, ShardStatus,
+    Stats,
 };
 
-use crate::data::handler::coordination::*;
+use super::fake::{FakeService, FakeShard, with_fake_shard};
+use super::fixtures::request;
 
 fn entry(term: i64, offset: i64) -> EntryId {
     EntryId {
@@ -40,8 +53,8 @@ fn range(min: u32, max: u32) -> Int32HashRange {
 }
 
 /// A key sorting that isn't set, or that this server doesn't know, leaves a database in its own.
-#[test]
-fn test_new_term_config_key_sorting() {
+#[compio::test]
+async fn test_new_term_config_key_sorting() {
     let cases = [
         (
             EnumValue::from(KeySortingType::NATURAL),
@@ -59,22 +72,20 @@ fn test_new_term_config_key_sorting() {
             key_sorting,
             ..NewTermOptions::default()
         };
-        let bytes = options.encode_to_vec();
-        let config = new_term_config(&NewTermOptionsView::decode_view(&bytes).unwrap());
+        let config = config_of(options).await;
         assert_eq!(config.key_sorting, expected, "{key_sorting:?}");
     }
 }
 
-#[test]
-fn test_new_term_config() {
+#[compio::test]
+async fn test_new_term_config() {
     let options = NewTermOptions {
         enable_notifications: true,
         key_sorting: KeySortingType::NATURAL.into(),
         features: [5, 1, 999].map(EnumValue::from).to_vec(),
         ..NewTermOptions::default()
     };
-    let bytes = options.encode_to_vec();
-    let config = new_term_config(&NewTermOptionsView::decode_view(&bytes).unwrap());
+    let config = config_of(options).await;
     assert_eq!(
         config,
         NewTermConfig {
@@ -84,19 +95,23 @@ fn test_new_term_config() {
         }
     );
 
-    let bytes = NewTermOptions::default().encode_to_vec();
-    let config = new_term_config(&NewTermOptionsView::decode_view(&bytes).unwrap());
+    let config = config_of(NewTermOptions::default()).await;
     assert_eq!(config, NewTermConfig::default());
 }
 
-#[test]
-fn test_new_term_response() {
-    let response = new_term_response(FencedHead {
+#[compio::test]
+async fn test_new_term_response() {
+    let head = FencedHead {
         term: 3,
         head_entry_id: entry(2, 9),
         features_enabled: vec![Feature::FEATURE_DB_CHECKSUM.into()],
         commit_offset: -1,
+    };
+    let response = answer_of(async move |service, shard| {
+        shard.head.replace(Some(head.clone()));
+        service.new_term(request(&[])).await
     });
+    let response = NewTermResponse::decode_from_slice(&response.await).unwrap();
     assert_eq!(
         response,
         NewTermResponse {
@@ -108,9 +123,9 @@ fn test_new_term_response() {
     );
 }
 
-#[test]
-fn test_leadership() {
-    let request = |follower: &str, head: EntryId, commit_offset: Option<i64>| BecomeLeaderRequest {
+#[compio::test]
+async fn test_leadership() {
+    let message = |follower: &str, head: EntryId, commit_offset: Option<i64>| BecomeLeaderRequest {
         term: 3,
         replication_factor: 3,
         follower_maps: BTreeMap::from([(follower.to_owned(), head)]),
@@ -120,10 +135,14 @@ fn test_leadership() {
         features_supported: vec![Feature::FEATURE_DB_CHECKSUM.into(), EnumValue::from(999)],
         ..BecomeLeaderRequest::default()
     };
-    let mut bytes = request("f1", entry(1, 4), Some(4)).encode_to_vec();
-    bytes.extend(request("f2", entry(1, 7), None).encode_to_vec());
-    bytes.extend(request("f1", entry(2, 9), Some(8)).encode_to_vec());
-    let leadership = leadership(&BecomeLeaderRequestView::decode_view(&bytes).unwrap());
+    let mut bytes = message("f1", entry(1, 4), Some(4)).encode_to_vec();
+    bytes.extend(message("f2", entry(1, 7), None).encode_to_vec());
+    bytes.extend(message("f1", entry(2, 9), Some(8)).encode_to_vec());
+    let given = given_by(async move |service, shard| {
+        service.become_leader(request(&bytes)).await.unwrap();
+        shard.leadership.take()
+    });
+    let leadership = given.await;
     assert_eq!(
         leadership,
         Leadership {
@@ -147,8 +166,8 @@ fn test_leadership() {
     );
 }
 
-#[test]
-fn test_new_follower() {
+#[compio::test]
+async fn test_new_follower() {
     let request = AddFollowerRequest {
         term: 4,
         follower_name: b"f1".to_vec(),
@@ -164,7 +183,7 @@ fn test_new_follower() {
         ..AddFollowerRequest::default()
     };
     let bytes = request.encode_to_vec();
-    let follower = new_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap());
+    let follower = follower_of(bytes).await;
     assert_eq!(
         follower,
         NewFollower {
@@ -190,7 +209,7 @@ fn test_new_follower() {
         ..AddFollowerRequest::default()
     };
     let bytes = request.encode_to_vec();
-    let follower = new_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap());
+    let follower = follower_of(bytes).await;
     assert_eq!(
         follower,
         NewFollower {
@@ -214,13 +233,13 @@ fn test_new_follower() {
         ..AddFollowerRequest::default()
     }
     .encode_to_vec();
-    let follower = new_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap());
+    let follower = follower_of(bytes).await;
     assert_eq!(follower.features_supported, None);
     assert_eq!(follower.observer, Some(Observer::default()));
 }
 
-#[test]
-fn test_get_status_response() {
+#[compio::test]
+async fn test_get_status_response() {
     let roles = [
         (Role::NotMember, ServingStatus::NOT_MEMBER),
         (Role::Fenced, ServingStatus::FENCED),
@@ -228,14 +247,15 @@ fn test_get_status_response() {
         (Role::Leader, ServingStatus::LEADER),
     ];
     for (role, status) in roles {
-        let response = get_status_response(ShardStatus {
+        let response = status_of(ShardStatus {
             term: 2,
             role,
             head_offset: 5,
             commit_offset: 4,
             stats: None,
             term_features: None,
-        });
+        })
+        .await;
         assert_eq!(
             response,
             GetStatusResponse {
@@ -249,7 +269,7 @@ fn test_get_status_response() {
         );
     }
 
-    let response = get_status_response(ShardStatus {
+    let response = status_of(ShardStatus {
         term: 2,
         role: Role::Leader,
         head_offset: 5,
@@ -261,7 +281,8 @@ fn test_get_status_response() {
             split_filter_pending: true,
         }),
         term_features: Some(Vec::new()),
-    });
+    })
+    .await;
     let stats = response.shard_stats.as_option().unwrap();
     assert_eq!(
         (
@@ -275,17 +296,77 @@ fn test_get_status_response() {
     assert!(response.term_features.as_option().is_some());
     assert!(response.term_features.features.is_empty());
 
-    let response = get_status_response(ShardStatus {
+    let response = status_of(ShardStatus {
         term: 2,
         role: Role::Leader,
         head_offset: 5,
         commit_offset: 4,
         stats: None,
         term_features: Some(vec![Feature::FEATURE_DB_CHECKSUM.into()]),
-    });
+    })
+    .await;
     assert!(response.shard_stats.as_option().is_none());
     assert_eq!(
         response.term_features.features,
         vec![EnumValue::from(Feature::FEATURE_DB_CHECKSUM)]
     );
+}
+
+/// What a call of `call` gives the shard.
+async fn given_by<T: Send + 'static>(
+    call: impl AsyncFn(&FakeService, &FakeShard) -> Option<T> + Send + Sync + 'static,
+) -> T {
+    let given = Arc::new(Mutex::new(None));
+    let kept = Arc::clone(&given);
+    with_fake_shard(async move |service, shard| {
+        let given = call(service, shard).await;
+        *kept.lock().unwrap() = given;
+    })
+    .await;
+    given.lock().unwrap().take().unwrap()
+}
+
+/// The response of `call`.
+async fn answer_of(
+    call: impl AsyncFn(&FakeService, &FakeShard) -> Result<Response<Bytes>, Status>
+    + Send
+    + Sync
+    + 'static,
+) -> Bytes {
+    given_by(async move |service, shard| call(service, shard).await.ok())
+        .await
+        .into_inner()
+}
+
+/// The configuration that a `NewTerm` with `options` gives the shard.
+async fn config_of(options: NewTermOptions) -> NewTermConfig {
+    let new_term = NewTermRequest {
+        options: options.into(),
+        ..NewTermRequest::default()
+    };
+    let bytes = new_term.encode_to_vec();
+    let given = given_by(async move |service, shard| {
+        // The shard has no head to answer with
+        service.new_term(request(&bytes)).await.unwrap_err();
+        shard.config.take()
+    });
+    given.await
+}
+
+/// The follower that an `AddFollower` with the message `bytes` gives the shard.
+async fn follower_of(bytes: Vec<u8>) -> NewFollower {
+    let given = given_by(async move |service, shard| {
+        service.add_follower(request(&bytes)).await.unwrap();
+        shard.follower.take()
+    });
+    given.await
+}
+
+/// The answer to `GetStatus` of a shard with `status`.
+async fn status_of(status: ShardStatus) -> GetStatusResponse {
+    let response = answer_of(async move |service, shard| {
+        shard.status.replace(Some(status.clone()));
+        service.get_status(request(&[])).await
+    });
+    GetStatusResponse::decode_from_slice(&response.await).unwrap()
 }

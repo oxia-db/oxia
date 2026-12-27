@@ -15,6 +15,7 @@
 //! The tests of the coordinator's calls to a shard, by behavior, on the shards of a slot.
 
 mod calls;
+mod fake;
 mod fixtures;
 mod followers;
 mod messages;

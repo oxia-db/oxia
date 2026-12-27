@@ -44,6 +44,16 @@ use crate::tests::fixtures::{
     on_data_slot, on_data_slots, stop,
 };
 
+/// A slot whose shards `director` has, which it doesn't make itself.
+pub(in crate::data) fn slot_of<D: ShardDirector>(director: D) -> DataSlot<D> {
+    DataSlot {
+        tasks: Rc::new(Tasks::new(CancellationToken::new())),
+        instance_id: Arc::default(),
+        director: Rc::new(director),
+        assignments: Rc::new(SlotAssignments::new()),
+    }
+}
+
 /// Every data slot has the instance of the server from its start, without the ctl slot, and none if
 /// no handshake has bound it.
 #[compio::test]
