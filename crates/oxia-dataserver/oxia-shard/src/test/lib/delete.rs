@@ -24,7 +24,7 @@ use oxia_db::tests::{put, puts};
 
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, follow_with_entry, lead, simulate};
 use crate::error::ShardError;
-use crate::{Role, Shard, ShardControl};
+use crate::{Role, Shard, ShardControl, ShardReplication};
 
 #[compio::test]
 async fn test_shards_director_delete_shard_leader() {
@@ -114,6 +114,69 @@ async fn test_shards_director_delete_shard_that_no_call_opened() {
         sd.delete(NAMESPACE, 2).await.unwrap();
         let sd = env.shard(1);
         sd.delete(NAMESPACE, 2).await.unwrap();
+    })
+    .await;
+}
+
+/// The calls that wait for a deletion, whatever they are, hear that the shard is closed, and don't
+/// open its files again. Its close, once it is deleted, has nothing left to close.
+#[compio::test]
+async fn the_calls_that_wait_for_a_deletion_are_refused() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        let reading = sd.db().await.unwrap();
+        let mut deleting = pin!(sd.delete(NAMESPACE, 1));
+        let mut fencing = pin!(sd.new_term(NAMESPACE, Some(2), None));
+        let mut truncating = pin!(sd.truncate(NAMESPACE, 1, 0));
+        poll_fn(|cx| {
+            assert!(deleting.as_mut().poll(cx).is_pending());
+            assert!(fencing.as_mut().poll(cx).is_pending());
+            assert!(truncating.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        drop(reading);
+        deleting.await.unwrap();
+        let err = sd.check_role(Role::Leader).unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        let err = fencing.await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        let err = truncating.await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        sd.close().await.unwrap();
+
+        let sd = env.shard(1);
+        assert_eq!(sd.open(NAMESPACE, None).await.unwrap(), -1);
+        sd.close().await.unwrap();
+    })
+    .await;
+}
+
+/// A close that comes while the shard is deleted waits for the deletion, which is answered.
+#[compio::test]
+async fn a_close_waits_for_the_deletion_that_is_under_way() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        let reading = sd.db().await.unwrap();
+        let mut deleting = pin!(sd.delete(NAMESPACE, 1));
+        let mut closing = pin!(sd.close());
+        tokio::select! {
+            biased;
+            deleted = &mut deleting => panic!("it doesn't wait for the reader: {deleted:?}"),
+            () = oxia_rt::sleep(Duration::from_millis(50)) => {}
+        }
+        tokio::select! {
+            biased;
+            closed = &mut closing => panic!("it doesn't wait for the deletion: {closed:?}"),
+            () = oxia_rt::sleep(Duration::from_millis(50)) => {}
+        }
+        drop(reading);
+        closing.await.unwrap();
+        deleting.await.unwrap();
+
+        let sd = env.shard(1);
+        assert_eq!(sd.open(NAMESPACE, None).await.unwrap(), -1);
+        sd.close().await.unwrap();
     })
     .await;
 }

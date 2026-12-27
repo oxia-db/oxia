@@ -257,10 +257,10 @@ flushes, syncs and RPCs, and the others would run in between. So each shard has 
 task of its own, which alone changes its state (§3.3). It waits for one thing at a time, and
 looks for them in this order:
 
-1. The end of its context, which the server cancels as it closes, and the shard once it
-   is deleted. It ends the loop.
+1. The end of its context, which the server cancels as it closes. It ends the loop.
 2. A message, of the coordinator or of the leader of another server.
-3. The end of the change that is under way.
+3. The end of the change that is under way. A deletion says with it that the files are gone:
+   the loop then cancels the context of the shard itself, answers, and ends as in 1.
 
 It handles each in a plain function, which waits for nothing. What takes time runs beside
 the loop: a change is a task of its own, which takes the state by value, and comes back

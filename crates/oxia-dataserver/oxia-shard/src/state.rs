@@ -246,7 +246,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 namespace,
                 term,
                 answer,
-            } => Ended::new(Box::pin(delete(state, &namespace, term)).await, answer),
+            } => {
+                let deleted = Box::pin(delete(state, &namespace, term)).await;
+                let is_deleted = deleted.1.is_ok();
+                Ended {
+                    is_deleted,
+                    ..Ended::new(deleted, answer)
+                }
+            }
         }
     }
 }
@@ -255,6 +262,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
 pub(crate) struct Ended<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// The shard in its next role, or none if its files are closed.
     pub(crate) state: Option<Box<ShardState<F, R>>>,
+    /// Whether the files of the shard are gone, so that the loop has to end it. Without them for
+    /// another reason, as after a deletion that failed, the next message opens them again.
+    pub(crate) is_deleted: bool,
     /// Gives the answer, once the loop has the shard back: whoever hears it finds the shard in
     /// its next role.
     pub(crate) answer: Box<dyn FnOnce()>,
@@ -264,7 +274,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Ended<F, R> {
     fn new<T: 'static>((state, result): Changed<F, R, T>, answer: Answer<T>) -> Self {
         let state = state.map(Box::new);
         let answer = Box::new(move || answer.resolve(result));
-        Ended { state, answer }
+        Ended {
+            state,
+            is_deleted: false,
+            answer,
+        }
     }
 }
 
@@ -284,7 +298,7 @@ fn leader_in<F: Fs + 'static, R: ReplicationProvider + 'static>(
 }
 
 /// Deletes the files of the shard, which is in `state`, unless `term` is before its own. The
-/// shard then closes.
+/// event loop then ends the shard.
 async fn delete<F: Fs + 'static, R: ReplicationProvider + 'static>(
     state: ShardState<F, R>,
     namespace: &str,
@@ -321,11 +335,10 @@ async fn delete<F: Fs + 'static, R: ReplicationProvider + 'static>(
         log
     };
     let deleted = deleted.await;
-    if deleted.is_ok() {
-        env.ctx.cancel();
-    }
-    let deleted = deleted.map_err(|error| error.unavailable("delete shard failed"));
-    (None, deleted)
+    (
+        None,
+        deleted.map_err(|error| error.unavailable("delete shard failed")),
+    )
 }
 
 macro_rules! in_role {

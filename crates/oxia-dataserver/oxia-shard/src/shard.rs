@@ -174,7 +174,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard for LocalShard<F, 
     }
 }
 
-/// Changes `shard` as the `messages` say, until its context is cancelled, then closes it.
+/// Changes `shard` as the `messages` say, until its context is cancelled, by its holder or as it is
+/// deleted, then closes it.
 async fn run_event_loop<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: Rc<Fields<F, R>>,
     mut messages: mpsc::UnboundedReceiver<Box<ShardMessage>>,
@@ -193,7 +194,9 @@ async fn run_event_loop<F: Fs + 'static, R: ReplicationProvider + 'static>(
                 shard.on_event(event, &mut waiting);
             }
         }
-        while under_way.is_none()
+        // A shard that was just deleted opens for none of those that wait
+        while !shard.ctx.is_cancelled()
+            && under_way.is_none()
             && let Some(message) = shard.next(&mut waiting)
         {
             under_way = shard.start(message, &mut waiting);
@@ -285,8 +288,16 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fields<F, R> {
                     message.refuse(error);
                 }
             }
-            Some(Event::Changed(Ended { state, answer })) => {
+            Some(Event::Changed(Ended {
+                state,
+                is_deleted,
+                answer,
+            })) => {
                 self.put(state);
+                // Whoever hears the answer finds the shard closed
+                if is_deleted {
+                    self.ctx.cancel();
+                }
                 answer();
             }
             None => self.put(None),
