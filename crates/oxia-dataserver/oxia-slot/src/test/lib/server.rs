@@ -20,12 +20,12 @@ use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::BoxError;
 use grpc_compio::server::{
-    Call, HandlerPanics, Listener, ListenerOptions, Router, Server, ServerBridge, Service, Slot,
+    Call, HandlerPanics, Listener, ListenerOptions, Router, Server, ServerBridge, Service,
     SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
 };
 use http::{HeaderMap, HeaderName, HeaderValue};
-use oxia_async::watch;
-use oxia_config::InitialShards;
+use oxia_async::{CancellationToken, watch};
+use oxia_config::{Config, InitialShards};
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::replication::HandshakeRequest;
@@ -39,12 +39,12 @@ use oxia_shard::tests::TempDir;
 use oxia_shard::{LeaderCount, ShardControl, ShardDirector};
 use tokio::sync::oneshot;
 
-use super::fixtures::{self, HeldCtl, INSTANCE, TestCtl, TestData, new_ctl_slot, new_data_slot};
+use super::fixtures::{self, HeldCtl, INSTANCE, TestCtl, TestData, new_data_slot, new_manifest};
 use crate::data::service::{ClientService, CoordinationService, ReplicationService};
 use crate::data::{AuthorityCheck, CalledAuthority};
 use crate::instance::InstanceCheck;
 use crate::route::{ShardPlacement, find_internal_route, find_method, find_route};
-use crate::{ToCtl, serve_calls, serve_health};
+use crate::{CtlSlots, ToCtl};
 
 pub(crate) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 pub(crate) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
@@ -115,7 +115,7 @@ pub(crate) struct TestServer {
     ctl: Option<SlotHandle<TestCtl>>,
     /// The public and the internal port of each slot.
     ports: [[u16; 2]; 2],
-    _wal_dir: TempDir,
+    _files: TempDir,
 }
 
 impl TestServer {
@@ -126,8 +126,8 @@ impl TestServer {
         let health = ServerBridge::new();
         let (to_ctl, health_to_ctl) = (calls.clone(), health.clone());
         let (assignments, latest) = watch();
-        let wal_dir = TempDir::new("routes");
-        let dir = wal_dir.0.clone();
+        let files = TempDir::new("routes");
+        let dir = files.0.clone();
         let (public, internal) = (Arc::clone(&ports), Arc::clone(&ports));
         let validate = matches!(start, Start::Unbound);
         let data = Slots::new("data", 2)
@@ -160,14 +160,17 @@ impl TestServer {
                 }
             })
             .serve();
-        let ctl = Slot::new("ctl")
-            .mailbox(move |_: SlotContext| {
-                new_ctl_slot(start.of_ctl_slot(), Default::default(), assignments)
-            })
-            .bridge(&mail)
-            .add_server(move |slot_ctx| serve_health(&slot_ctx, &health))
-            .add_server(move |slot_ctx| serve_calls(slot_ctx, &calls))
-            .serve();
+        let manifest = new_manifest(start.of_ctl_slot(), &files.0).await.unwrap();
+        let ctl = CtlSlots::new(
+            CancellationToken::new(),
+            Config::default().into(),
+            Arc::new(<[LeaderCount; 2]>::default()),
+            assignments,
+            &mail,
+            manifest.map(|manifest| (manifest, calls)),
+            health,
+        );
+        let ctl = ctl.bootstrap();
         data.ready().await.unwrap();
         ctl.ready().await.unwrap();
         let ports = *ports.lock().unwrap();
@@ -175,7 +178,7 @@ impl TestServer {
             data,
             ctl: Some(ctl),
             ports,
-            _wal_dir: wal_dir,
+            _files: files,
         }
     }
 

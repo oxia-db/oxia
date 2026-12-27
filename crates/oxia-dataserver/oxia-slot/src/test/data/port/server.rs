@@ -15,7 +15,6 @@
 //! The gRPC server of a port, on a slot of its own, with a service of the test.
 
 use std::net::Ipv4Addr;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -35,6 +34,7 @@ use socket2::{Domain, Socket, Type};
 use tracing::{Level, Span};
 
 use super::*;
+use crate::tests::fixtures::run_alone;
 
 const ECHO: &str = "/io.oxia.proto.v1.OxiaClient/KeepAlive";
 
@@ -82,7 +82,10 @@ async fn test_grpc_server_serves_calls_over_tls() {
 /// grpc-compio that opens it, which another release may rename. The logger is that of the process.
 #[compio::test]
 async fn test_grpc_server_opens_no_span_per_call_at_info() {
-    if run_alone("test_grpc_server_opens_no_span_per_call_at_info") {
+    if run_alone(
+        module_path!(),
+        "test_grpc_server_opens_no_span_per_call_at_info",
+    ) {
         return;
     }
     let spans = Spans::default();
@@ -101,7 +104,7 @@ async fn test_grpc_server_opens_no_span_per_call_at_info() {
 /// process.
 #[compio::test]
 async fn test_grpc_server_counts_the_calls() {
-    if run_alone("test_grpc_server_counts_the_calls") {
+    if run_alone(module_path!(), "test_grpc_server_counts_the_calls") {
         return;
     }
     const CLIENT: &str = "/io.oxia.proto.v1.OxiaClient";
@@ -236,25 +239,6 @@ async fn test_a_server_fails_when_its_socket_fails() {
     let listener = Listener::from_std(socket.into()).unwrap();
     let mut server = Server::builder().listener(listener);
     assert!(server.fallback(Echo).serve().await.is_err());
-}
-
-/// Runs the test `test` of this file again, in a process of its own, and returns whether it did: false
-/// in that process, which then runs the test.
-fn run_alone(test: &str) -> bool {
-    const CHILD: &str = "OXIA_TEST_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        return false;
-    }
-    let (_, module) = module_path!().split_once("::").unwrap();
-    let name = format!("{module}::{test}");
-    let mut child = Command::new(std::env::current_exe().unwrap());
-    let output = child.args([name.as_str(), "--exact"]).env(CHILD, "1");
-    let output = output.output().unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
-    true
 }
 
 /// The server of a port of 127.0.0.1, which the system picks.

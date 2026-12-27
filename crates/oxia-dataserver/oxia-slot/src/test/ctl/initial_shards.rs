@@ -15,6 +15,7 @@
 //! How the ctl slot has the initial shards lead, with data slots that only answer.
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::sync::Arc;
 use std::task::Poll;
 
@@ -31,7 +32,12 @@ use crate::tests::fixtures::{SHARDS, Start, TestCtl, new_ctl_slot};
 
 /// The ctl slot of two data slots, without its thread.
 async fn new_ctl(assignments: Publisher<Arc<Assignments>>) -> TestCtl {
-    let ctl = new_ctl_slot(Start::InitialShards, Default::default(), assignments);
+    let ctl = new_ctl_slot(
+        Start::InitialShards,
+        Path::new(""),
+        Default::default(),
+        assignments,
+    );
     ctl.await.unwrap()
 }
 

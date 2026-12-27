@@ -29,6 +29,7 @@ use oxia_proto::io::oxia::proto::v1::{
     KeySorting, NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
 use oxia_proto::replication::KeySortingType;
+use oxia_shard::tests::TempDir;
 use oxia_shard::{Leadership, Role, ShardControl, ShardDirector};
 use tokio::sync::oneshot;
 
@@ -206,8 +207,12 @@ async fn test_ctl_slot_assigns_a_shard_away_from_the_leaders() {
 #[compio::test]
 async fn test_ctl_slot_refuses_the_changes_once_the_server_closes() {
     let (assignments, mut latest) = watch();
+    let files = TempDir::new("ctl-slot");
+    let dir = files.0.clone();
     let ctl = Slot::new("ctl")
-        .mailbox(move |_: SlotContext| new_ctl_slot(Start::Bound, Default::default(), assignments))
+        .mailbox(move |_: SlotContext| async move {
+            new_ctl_slot(Start::Bound, &dir, Default::default(), assignments).await
+        })
         .add_server(|slot_ctx: SlotContext<TestCtl>| async move {
             let slot = slot_ctx.local();
             slot.assign(leading("server1")).unwrap();
@@ -359,15 +364,18 @@ async fn test_ctl_slot_leads_one_initial_shard_at_least() {
 struct Env {
     ctl: TestCtl,
     latest: Watch<Arc<Assignments>>,
+    _files: TempDir,
 }
 
 impl Env {
     async fn new(start: Start) -> Self {
         let (assignments, latest) = watch();
-        let ctl = new_ctl_slot(start, Default::default(), assignments).await;
+        let files = TempDir::new("ctl");
+        let ctl = new_ctl_slot(start, &files.0, Default::default(), assignments).await;
         Env {
             ctl: ctl.unwrap(),
             latest,
+            _files: files,
         }
     }
 

@@ -30,5 +30,3 @@ pub use self::ctl::CtlSlot;
 pub use self::manifest::{Manifest, read_instance_id};
 pub use self::message::{Found, ToCtl};
 pub use self::slots::CtlSlots;
-#[cfg(test)]
-pub(crate) use self::slots::{serve_calls, serve_health};

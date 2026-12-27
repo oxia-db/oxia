@@ -16,8 +16,9 @@
 //! slot in the middle of a message, and the assignments that the tests give.
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::Pin;
+use std::process::Command;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Wake, Waker};
@@ -35,39 +36,36 @@ use oxia_proto::replication::KeySortingType;
 use oxia_shard::provider::{GrpcReplicationProvider, ReplicationProviderFactory};
 use oxia_shard::tests::TempDir;
 use oxia_shard::{Director, LeaderCount};
-use roble::sim::SimFs;
+use roble::FileFs;
 use tokio::sync::{Barrier, oneshot};
 
 use crate::assignments::Assignments;
 use crate::ctl::Found;
 use crate::ctl::manifest::Manifest;
+use crate::error::SlotError;
 use crate::{CtlSlot, DataSlot, DataSlotConfig, ToCtl};
 
 /// The instance that the servers are bound to.
 pub(crate) const INSTANCE: &str = "cluster-a";
 
-pub(crate) type TestData = DataSlot<Director<SimFs, GrpcReplicationProvider>>;
+pub(crate) type TestData = DataSlot<Director<FileFs, GrpcReplicationProvider>>;
 
-pub(crate) type TestCtl = CtlSlot<Director<SimFs, GrpcReplicationProvider>>;
+pub(crate) type TestCtl = CtlSlot<Director<FileFs, GrpcReplicationProvider>>;
 
 /// A data slot, made on its own thread, which watches the `assignments`, and counts its
-/// shards that lead in `leaders`. Its logs are in `wal_dir`, on the disk.
+/// shards that lead in `leaders`. Its files are in `dir`.
 pub(crate) fn new_data_slot(
-    wal_dir: &Path,
+    dir: &Path,
     assignments: Watch<Arc<Assignments>>,
     leaders: LeaderCount,
 ) -> TestData {
     let mut config = Config::default();
-    config.storage.wal.dir = wal_dir.to_path_buf();
-    config.storage.database.dir = PathBuf::from("db");
+    config.storage.wal.dir = dir.join("wal");
+    config.storage.database.dir = dir.join("db");
     config.fill_defaults();
     let replication_provider_factory = ReplicationProviderFactory::default();
-    let slot_config = DataSlotConfig::new(
-        config,
-        SimFs::new(),
-        replication_provider_factory,
-        assignments,
-    );
+    let slot_config =
+        DataSlotConfig::new(config, FileFs, replication_provider_factory, assignments);
     DataSlot::new(CancellationToken::new(), &slot_config, leaders)
 }
 
@@ -89,29 +87,36 @@ pub(crate) enum Start {
     Bound,
 }
 
-/// The ctl slot of two data slots, which count their `leaders`, and watch the `assignments`.
+/// The ctl slot of two data slots, which count their `leaders`, and watch the `assignments`. Its
+/// `MANIFEST` is in `dir`.
 pub(crate) async fn new_ctl_slot(
     start: Start,
+    dir: &Path,
     leaders: [LeaderCount; 2],
     assignments: Publisher<Arc<Assignments>>,
 ) -> Result<TestCtl, BoxError> {
-    let config = Config::default().into();
-    let leaders = Arc::new(leaders);
+    Ok(TestCtl::new(
+        CancellationToken::new(),
+        &Config::default().into(),
+        Arc::new(leaders),
+        new_manifest(start, dir).await?,
+        assignments,
+    ))
+}
+
+/// The `MANIFEST` that a ctl slot starts with, in `dir`, if it has one.
+pub(crate) async fn new_manifest(
+    start: Start,
+    dir: &Path,
+) -> Result<Option<Manifest<FileFs>>, SlotError> {
     if matches!(start, Start::InitialShards) {
-        let ctx = CancellationToken::new();
-        return Ok(TestCtl::new(ctx, &config, leaders, None, assignments));
+        return Ok(None);
     }
-    let manifest = Manifest::open(SimFs::new(), Path::new("db")).await?;
+    let manifest = Manifest::open(FileFs, &dir.join("db")).await?;
     if matches!(start, Start::Bound) {
         manifest.set_instance_id(INSTANCE).await?;
     }
-    Ok(TestCtl::new(
-        CancellationToken::new(),
-        &config,
-        leaders,
-        Some(manifest),
-        assignments,
-    ))
+    Ok(Some(manifest))
 }
 
 /// Runs `check` on two data slots at once, with a barrier for their steps, and
@@ -123,8 +128,8 @@ pub(crate) async fn on_data_slots(
 ) {
     let check = Arc::new(check);
     let steps = Arc::new(Barrier::new(2));
-    let wal_dir = TempDir::new("data-slots");
-    let dir = wal_dir.0.clone();
+    let files = TempDir::new("data-slots");
+    let (dir, ctl_dir) = (files.0.clone(), files.0.clone());
     let bridge = SlotBridge::<TestCtl, TestData>::new();
     let (assignments, latest) = watch();
     let leaders = <[LeaderCount; 2]>::default();
@@ -144,7 +149,9 @@ pub(crate) async fn on_data_slots(
         })
         .serve();
     let ctl = Slot::new("ctl")
-        .mailbox(move |_: SlotContext| new_ctl_slot(start, leaders, assignments))
+        .mailbox(move |_: SlotContext| async move {
+            new_ctl_slot(start, &ctl_dir, leaders, assignments).await
+        })
         .bridge(&bridge)
         .serve();
     data.ready().await.unwrap();
@@ -256,4 +263,22 @@ pub(crate) fn assignments(namespaces: &[(&str, &[(i64, &str)])]) -> ShardAssignm
         namespaces: namespaces.collect(),
         ..Default::default()
     }
+}
+
+/// Runs the test `test` of the module `module` (its `module_path!()`) again, in a process of its own, and
+/// returns whether it did: false in that process, which then runs the test.
+pub(crate) fn run_alone(module: &str, test: &str) -> bool {
+    const CHILD: &str = "OXIA_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return false;
+    }
+    let (_, module) = module.split_once("::").unwrap();
+    let name = format!("{module}::{test}");
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    let output = oxia_db::tests::output(child.args([name.as_str(), "--exact"]).env(CHILD, "1"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+    true
 }

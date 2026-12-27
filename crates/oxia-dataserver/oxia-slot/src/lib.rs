@@ -38,8 +38,6 @@ use grpc_compio::server::SlotBridge;
 
 pub use self::ctl::{CtlSlot, CtlSlots, Manifest, ToCtl, read_instance_id};
 #[cfg(test)]
-pub(crate) use self::ctl::{serve_calls, serve_health};
-#[cfg(test)]
 pub(crate) use self::data::SlotStatus;
 pub(crate) use self::data::ToData;
 pub use self::data::{DataSlot, DataSlotConfig, DataSlots, GrpcServer};

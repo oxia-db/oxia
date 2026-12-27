@@ -15,9 +15,8 @@
 //! A data slot whose port sends every call to the ctl slot, with a client of the port.
 
 use std::cell::Cell;
-use std::future::pending;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use buffa::Message;
@@ -26,7 +25,7 @@ use futures_util::stream::poll_fn;
 use grpc_compio::client::{Channel, Endpoint, Grpc};
 use grpc_compio::routing::{Route, RouteRequest};
 use grpc_compio::server::{
-    Routes, ServerBridge, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
+    Routes, ServerBridge, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
 };
 use grpc_compio::{BoxError, Request};
 use oxia_async::{CancellationToken, Publisher, watch};
@@ -38,14 +37,13 @@ use oxia_proto::services::BytesCodec;
 use oxia_rt::{JoinHandle, spawn};
 use oxia_shard::LeaderCount;
 use oxia_shard::tests::TempDir;
-use roble::sim::SimFs;
+use roble::FileFs;
 use tokio::sync::mpsc;
-use tracing::subscriber::{DefaultGuard, NoSubscriber};
 
 use crate::assignments::Assignments;
 use crate::ctl::manifest::Manifest;
 use crate::tests::fixtures::{TestCtl, TestData, leading, new_data_slot};
-use crate::{GrpcServer, serve_calls};
+use crate::{CtlSlots, GrpcServer};
 
 /// Runs `test` with a server that no handshake has bound yet.
 pub(super) async fn run<F: Future<Output = ()>>(test: impl FnOnce(TestServer) -> F) {
@@ -66,8 +64,7 @@ pub(super) struct TestServer {
     /// The leader of the shard 1 in each version of the assignments that the
     /// data slot sees.
     leaders: mpsc::UnboundedReceiver<String>,
-    logs: Logs,
-    _wal_dir: TempDir,
+    files: TempDir,
 }
 
 impl TestServer {
@@ -77,8 +74,8 @@ impl TestServer {
         let (seen, leaders) = mpsc::unbounded_channel();
         let calls = ServerBridge::new();
         let to_ctl = calls.clone();
-        let wal_dir = TempDir::new("coordination");
-        let dir = wal_dir.0.clone();
+        let files = TempDir::new("coordination");
+        let dir = files.0.clone();
         let port = GrpcPortConfig {
             bind_address: "127.0.0.1:0".to_owned(),
             ..GrpcPortConfig::default()
@@ -111,42 +108,29 @@ impl TestServer {
             assignments: Cell::new(Some(assignments)),
             client: Grpc::new(endpoint.connect().await.unwrap()),
             leaders,
-            logs: Logs::default(),
-            _wal_dir: wal_dir,
+            files,
         }
     }
 
-    /// Starts the ctl slot, which has `start` prepare its disk once it has its `MANIFEST`.
-    pub(super) async fn start_ctl(
-        &self,
-        start: impl FnOnce(&SimFs) + Send + 'static,
-    ) -> SlotHandle<TestCtl> {
+    /// The directory of the `MANIFEST`.
+    pub(super) fn database_dir(&self) -> PathBuf {
+        self.files.0.join("db")
+    }
+
+    /// Starts the ctl slot.
+    pub(super) async fn start_ctl(&self) -> SlotHandle<TestCtl> {
         let assignments = self.assignments.take().expect("a server has one ctl slot");
-        let (ctx, calls, logs) = (self.ctx.clone(), self.calls.clone(), self.logs.clone());
-        let ctl = Slot::new("ctl")
-            .mailbox(move |_: SlotContext| async move {
-                let fs = SimFs::new();
-                let manifest = Manifest::open(fs.clone(), Path::new("db")).await?;
-                start(&fs);
-                Ok::<_, BoxError>(TestCtl::new(
-                    ctx,
-                    &Config::default().into(),
-                    Arc::new([LeaderCount::default()]),
-                    Some(manifest),
-                    assignments,
-                ))
-            })
-            .bridge(&self.bridge)
-            .add_server(move |slot_ctx| {
-                let logs = logs.clone();
-                let logged = async move {
-                    let _logged = capture_logs(&logs);
-                    pending::<()>().await;
-                };
-                spawn(logged).detach();
-                serve_calls(slot_ctx, &calls)
-            })
-            .serve();
+        let manifest = Manifest::open(FileFs, &self.database_dir()).await.unwrap();
+        let ctl = CtlSlots::new(
+            self.ctx.clone(),
+            Config::default().into(),
+            Arc::new([LeaderCount::default()]),
+            assignments,
+            &self.bridge,
+            Some((manifest, self.calls.clone())),
+            ServerBridge::new(),
+        );
+        let ctl = ctl.bootstrap();
         ctl.ready().await.unwrap();
         ctl
     }
@@ -196,21 +180,6 @@ impl TestServer {
             }
             before.push(seen);
         }
-    }
-
-    /// What the ctl slot has logged: the level and the message of each line,
-    /// without the span of its call, or the port of its client.
-    pub(super) fn logs(&self) -> Vec<String> {
-        let logs = self.logs.text();
-        let lines = logs.lines().filter_map(|line| {
-            let (level, _) = line.trim_start().split_once(' ').unwrap();
-            let (_, message) = line.split_once("}: ").unwrap();
-            // Not those of the ctl slot, which name no client
-            let (before, port) = message.split_once("peer=127.0.0.1:")?;
-            let after = port.trim_start_matches(|c: char| c.is_ascii_digit());
-            Some(format!("{level} {before}peer=127.0.0.1{after}"))
-        });
-        lines.collect()
     }
 
     /// Stops the data slot, once its calls have ended.
@@ -271,17 +240,37 @@ async fn watch_leaders(slot_ctx: SlotContext<TestData>, seen: mpsc::UnboundedSen
     }
 }
 
-/// Has the thread log to `logs`, until the guard is dropped.
-fn capture_logs(logs: &Logs) -> (tracing::Dispatch, DefaultGuard) {
-    // With a second subscriber, each log asks the subscriber of its thread
-    let other = tracing::Dispatch::new(NoSubscriber::default());
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
-        .with_target(false)
-        .without_time()
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    (other, tracing::subscriber::set_default(subscriber))
+/// The logs of the ctl slot, from a process that has no other test ([`run_alone`]): of every thread of it,
+/// as the slot has one of its own.
+pub(super) struct CtlLogs(Logs);
+
+impl CtlLogs {
+    /// Has the process log here.
+    pub(super) fn capture() -> Self {
+        let logs = Logs::default();
+        let writer = logs.clone();
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_target(false)
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .init();
+        CtlLogs(logs)
+    }
+
+    /// What the services of the ctl slot have logged: the level and the message of each line, without
+    /// the span of its call, or the port of its client.
+    pub(super) fn lines(&self) -> Vec<String> {
+        let logs = self.0.text();
+        let lines = logs.lines().filter_map(|line| {
+            let (level, _) = line.trim_start().split_once(' ')?;
+            let (_, message) = line.split_once("}: ")?;
+            // The other lines name no client
+            let (before, port) = message.split_once("peer=127.0.0.1:")?;
+            let after = port.trim_start_matches(|c: char| c.is_ascii_digit());
+            Some(format!("{level} {before}peer=127.0.0.1{after}"))
+        });
+        lines.collect()
+    }
 }
