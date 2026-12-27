@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The checksum of the log's records and of the database's batches.
+//! The checksum of the database's batches. The log, fanwal, has its own.
 
 mod crc;
 

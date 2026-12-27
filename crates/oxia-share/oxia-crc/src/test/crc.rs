@@ -76,8 +76,8 @@ fn test_checksum_large_data() {
 }
 
 /// The checksums that Go's `crc32.Update` gives with the Castagnoli table, as
-/// `oxiad/common/crc` computes them, from zero and from other values: the
-/// log's records chain their checksums from the previous record's.
+/// `oxiad/common/crc` computes them, from zero and from other values: a
+/// batch of the database continues the checksum of those before it.
 #[test]
 fn test_checksum_matches_go() {
     // The check value of CRC-32C

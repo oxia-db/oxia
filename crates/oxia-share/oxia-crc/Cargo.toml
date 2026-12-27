@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-crc"
-description = "The checksum of Oxia's log records and database batches"
+description = "The checksum of the batches of Oxia's databases"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
