@@ -15,4 +15,4 @@
 //! The state of a shard, in the role that it has in its term.
 
 mod follower;
-mod leader;
+pub(crate) mod leader;

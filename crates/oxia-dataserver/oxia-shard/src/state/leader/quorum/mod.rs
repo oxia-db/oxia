@@ -12,6 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The quorum of the term that a leader leads, the only writer of its log.
+//! What a leader proposes to the members of its shard, and when a majority of them holds it:
+//!
+//! - it takes the [`Proposal`]s, and appends the entry of each at the next offset. The
+//!   [`Promise`](crate::Promise) of each tells what the entry did, once it is applied;
+//! - it commits an entry once a [majority](majority()) of the members holds it.
 
-mod downstream;
+mod majority;
+mod promise;
+mod proposal;
+
+pub(crate) use self::promise::Committed;
+pub use self::promise::Promise;
