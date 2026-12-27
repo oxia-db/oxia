@@ -40,7 +40,8 @@ use crate::slot::tests::fixtures::{
 
 /// Opens `shard`, as a call of the server's instance does.
 async fn open(slot_ctx: &SlotContext<TestData>, shard: i64) -> Option<u32> {
-    let slot = TestData::find_slot(slot_ctx, shard, true, Some(INSTANCE.to_owned())).await;
+    let slot =
+        TestData::find_or_assign_slot(slot_ctx, shard, true, Some(INSTANCE.to_owned())).await;
     slot.map(|slot| slot.index() as u32)
 }
 
@@ -77,8 +78,13 @@ async fn test_ctl_slot_find_creates_nothing_for_other_calls() {
     on_data_slots(
         Start::Bound,
         async |slot_ctx, steps| {
-            let find = |may_open, instance_id: Option<&str>| {
-                TestData::find_slot(slot_ctx, 1, may_open, instance_id.map(str::to_owned))
+            let find = |may_assign, instance_id: Option<&str>| {
+                TestData::find_or_assign_slot(
+                    slot_ctx,
+                    1,
+                    may_assign,
+                    instance_id.map(str::to_owned),
+                )
             };
             // The question for no shard, which only fetches the instance
             let instance_id = TestData::fetch_instance_id(slot_ctx).await;
@@ -192,9 +198,9 @@ async fn test_ctl_slot_without_its_data_slots() {
         async |_, _| {},
         async |ctl_slot| {
             let ctl = ctl_slot.mailbox();
-            let find = |reply| ToCtl::Find {
+            let find = |reply| ToCtl::FindOrAssign {
                 shard: 1,
-                may_open: true,
+                may_assign: true,
                 instance_id: Some(INSTANCE.to_owned()),
                 reply,
             };
@@ -248,12 +254,15 @@ async fn test_ctl_slot_lead_initial_shards() {
             for shard in 0..3 {
                 let led = state.director().get(shard, Some(Role::Leader));
                 assert_eq!(led.is_ok(), shard % 2 == id);
-                let slot = TestData::find_slot(slot_ctx, shard, false, None).await;
+                let slot = TestData::find_or_assign_slot(slot_ctx, shard, false, None).await;
                 assert_eq!(slot, Some(SlotId::new(shard as u32 % 2)));
             }
             assert_eq!(state.status(), SlotStatus::Serving);
             assert_eq!(TestData::fetch_instance_id(slot_ctx).await, None);
-            assert_eq!(TestData::find_slot(slot_ctx, 3, false, None).await, None);
+            assert_eq!(
+                TestData::find_or_assign_slot(slot_ctx, 3, false, None).await,
+                None
+            );
 
             let updates = state.assignments();
             let updates = updates.register_for_updates(b"", || Ok(b"localhost:6648".to_vec()));

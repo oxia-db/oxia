@@ -143,7 +143,7 @@ impl<F: Fs> ServerCtl for Ctl<F> {
         self.found(|routes, _| routes.get(shard))
     }
 
-    fn place_shard(&self, shard: i64, instance_id: Option<&str>) -> Found {
+    fn find_or_assign_shard(&self, shard: i64, instance_id: Option<&str>) -> Found {
         self.found(|routes, bound| {
             if instance_id == bound && !self.closing.get() {
                 return Some(routes.assign(shard));

@@ -124,14 +124,14 @@ impl<D: ShardDirector + 'static> Mailbox for CtlSlot<D> {
         };
         // Whoever asked may be gone, and no longer wait for the reply
         match message {
-            ToCtl::Find {
+            ToCtl::FindOrAssign {
                 shard,
-                may_open,
+                may_assign,
                 instance_id,
                 reply,
             } => {
-                let found = if may_open {
-                    self.ctl.place_shard(shard, instance_id.as_deref())
+                let found = if may_assign {
+                    self.ctl.find_or_assign_shard(shard, instance_id.as_deref())
                 } else {
                     self.ctl.find_shard(shard)
                 };

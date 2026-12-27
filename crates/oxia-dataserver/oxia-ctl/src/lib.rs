@@ -73,14 +73,14 @@ pub trait ServerCtl {
     /// Where `shard` is.
     fn find_shard(&self, shard: i64) -> Found;
 
-    /// Where `shard` is, for a call that opens it: a shard that no data slot has goes to the one
-    /// with the fewest shards, the first one of them, and stays there until it is
+    /// Where `shard` is, for a call that opens it: a shard that no data slot has is assigned the
+    /// one with the fewest shards, the first one of them, and stays there until it is
     /// [removed](Self::remove_shard).
     ///
-    /// Only a call of the server's own instance places a shard, which `instance_id` names, or
+    /// Only a call of the server's own instance assigns a slot, which `instance_id` names, or
     /// None on a standalone server, and only until the server closes. For another, this is
     /// [`find_shard`](Self::find_shard).
-    fn place_shard(&self, shard: i64, instance_id: Option<&str>) -> Found;
+    fn find_or_assign_shard(&self, shard: i64, instance_id: Option<&str>) -> Found;
 
     /// Forgets the data slot of `shard`, which was deleted there.
     fn remove_shard(&self, shard: i64);

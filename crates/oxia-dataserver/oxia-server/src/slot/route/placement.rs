@@ -64,6 +64,8 @@ impl<D: ShardDirector + 'static> Placement for ShardPlacement<SlotContext<DataSl
         let instance_id = instance_id.flatten().and_then(|id| id.to_str().ok());
         let instance_id = instance_id.map(str::to_owned);
         let slot_ctx = self.slot_ctx.clone();
-        Box::pin(async move { DataSlot::find_slot(&slot_ctx, shard, opens, instance_id).await })
+        Box::pin(async move {
+            DataSlot::find_or_assign_slot(&slot_ctx, shard, opens, instance_id).await
+        })
     }
 }

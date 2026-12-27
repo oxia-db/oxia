@@ -142,7 +142,7 @@ of the whole server is no message: the call itself goes to the ctl slot (§9).
 
 | To the ctl slot | |
 |---|---|
-| `Find` | Where is this shard? With whether the call may open it, and the instance that the call names. The answer is the shard's slot, or none, and the instance that the server is bound to; or that no handshake has bound the server yet. |
+| `FindOrAssign` | Where is this shard? With whether it may be assigned a slot if it has none, as the call opens it, and the instance that the call names. The answer is the shard's slot, or none, and the instance that the server is bound to; or that no handshake has bound the server yet. |
 | `Left` | The shard was deleted on its slot. |
 | `Lead` | Have the data slots lead the initial shards of a server without a coordinator, until it embeds one. |
 

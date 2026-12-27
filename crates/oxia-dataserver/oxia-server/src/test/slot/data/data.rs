@@ -124,7 +124,7 @@ async fn test_data_slot_find_slot_races() {
 
         // The shard is placed here, and a call that opens nothing doesn't make it
         assert_eq!(ask(slot_ctx, 4, true).await, on_slot(0));
-        let found = TestData::find_slot(slot_ctx, 4, false, None);
+        let found = TestData::find_or_assign_slot(slot_ctx, 4, false, None);
         assert_eq!(found.await, here);
         assert!(director.get(4, None).is_err());
     };
@@ -172,7 +172,10 @@ async fn test_data_slot_find_slot_without_a_slot() {
         let state = slot_ctx.local();
         // A call of another instance opens nothing
         let other = Some("cluster-b".to_owned());
-        assert_eq!(TestData::find_slot(slot_ctx, 1, true, other).await, None);
+        assert_eq!(
+            TestData::find_or_assign_slot(slot_ctx, 1, true, other).await,
+            None
+        );
         assert_eq!(state.status(), SlotStatus::Serving);
         assert_eq!(state.instance_id(), Some(INSTANCE));
 
@@ -368,16 +371,16 @@ async fn hold_ctl(slot_ctx: &SlotContext<TestData>) -> HeldCtl {
 
 /// Opens `shard`, as a call of the server's instance does.
 async fn open(slot_ctx: &SlotContext<TestData>, shard: i64) -> Option<SlotId> {
-    TestData::find_slot(slot_ctx, shard, true, Some(INSTANCE.to_owned())).await
+    TestData::find_or_assign_slot(slot_ctx, shard, true, Some(INSTANCE.to_owned())).await
 }
 
 /// The answer of the ctl slot to a question of the server's instance about `shard`, which the
 /// data slot learns nothing of.
-async fn ask(slot_ctx: &SlotContext<TestData>, shard: i64, may_open: bool) -> Found {
+async fn ask(slot_ctx: &SlotContext<TestData>, shard: i64, may_assign: bool) -> Found {
     let (reply, found) = oneshot::channel();
-    let find = ToCtl::Find {
+    let find = ToCtl::FindOrAssign {
         shard,
-        may_open,
+        may_assign,
         instance_id: Some(INSTANCE.to_owned()),
         reply,
     };

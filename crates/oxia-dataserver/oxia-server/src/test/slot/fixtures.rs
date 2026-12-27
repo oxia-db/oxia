@@ -197,9 +197,9 @@ impl HeldCtl {
 
 /// A question that changes nothing.
 fn find(reply: oneshot::Sender<Found>) -> ToCtl {
-    ToCtl::Find {
+    ToCtl::FindOrAssign {
         shard: 0,
-        may_open: false,
+        may_assign: false,
         instance_id: None,
         reply,
     }

@@ -101,15 +101,18 @@ fn assignments(leader: &str) -> ShardAssignments {
 /// A new shard goes to the slot with the fewest, for a call of the server's own instance, and
 /// stays there: any call finds it.
 #[compio::test]
-async fn test_ctl_place_shard() {
+async fn test_ctl_find_or_assign_shard() {
     let Env { ctl, .. } = Env::bound(Some(INSTANCE)).await;
     for (shard, slot) in [(1, 0), (2, 1), (3, 0), (1, 0)] {
         assert_eq!(ctl.find_shard(4), nowhere());
-        assert_eq!(ctl.place_shard(shard, Some(INSTANCE)), on_slot(slot));
+        assert_eq!(
+            ctl.find_or_assign_shard(shard, Some(INSTANCE)),
+            on_slot(slot)
+        );
     }
     for instance_id in [None, Some("cluster-b")] {
-        assert_eq!(ctl.place_shard(4, instance_id), nowhere());
-        assert_eq!(ctl.place_shard(2, instance_id), on_slot(1));
+        assert_eq!(ctl.find_or_assign_shard(4, instance_id), nowhere());
+        assert_eq!(ctl.find_or_assign_shard(2, instance_id), on_slot(1));
     }
     assert_eq!(ctl.find_shard(2), on_slot(1));
     assert_eq!(ctl.find_shard(4), nowhere());
@@ -120,12 +123,15 @@ async fn test_ctl_place_shard() {
 async fn test_ctl_remove_shard() {
     let Env { ctl, .. } = Env::bound(Some(INSTANCE)).await;
     for (shard, slot) in [(1, 0), (2, 1), (3, 0)] {
-        assert_eq!(ctl.place_shard(shard, Some(INSTANCE)), on_slot(slot));
+        assert_eq!(
+            ctl.find_or_assign_shard(shard, Some(INSTANCE)),
+            on_slot(slot)
+        );
     }
     ctl.remove_shard(2);
     assert_eq!(ctl.find_shard(2), nowhere());
     for shard in [4, 5] {
-        assert_eq!(ctl.place_shard(shard, Some(INSTANCE)), on_slot(1));
+        assert_eq!(ctl.find_or_assign_shard(shard, Some(INSTANCE)), on_slot(1));
     }
 }
 
@@ -134,15 +140,18 @@ async fn test_ctl_remove_shard() {
 #[compio::test]
 async fn test_ctl_bind() {
     let Env { ctl, .. } = Env::bound(None).await;
-    assert_eq!(ctl.place_shard(1, Some(INSTANCE)), Found::NotInitialized);
-    assert_eq!(ctl.place_shard(1, None), Found::NotInitialized);
+    assert_eq!(
+        ctl.find_or_assign_shard(1, Some(INSTANCE)),
+        Found::NotInitialized
+    );
+    assert_eq!(ctl.find_or_assign_shard(1, None), Found::NotInitialized);
     assert_eq!(ctl.find_shard(1), Found::NotInitialized);
     assert_eq!(ctl.bind(INSTANCE).await.unwrap(), Binding::Bound);
     assert_eq!(ctl.find_shard(1), nowhere());
     assert_eq!(ctl.bind(INSTANCE).await.unwrap(), Binding::AlreadyBound);
     let refused = ctl.bind("cluster-b").await.unwrap_err();
     assert!(matches!(refused, CtlError::OtherInstanceId { .. }));
-    assert_eq!(ctl.place_shard(1, Some(INSTANCE)), on_slot(0));
+    assert_eq!(ctl.find_or_assign_shard(1, Some(INSTANCE)), on_slot(0));
 }
 
 /// The data slots get each version whole, with what the calls look up in it.
@@ -170,7 +179,7 @@ async fn test_ctl_of_a_standalone_server() {
         slot: SlotId::new(0),
         instance_id: None,
     };
-    assert_eq!(env.ctl.place_shard(0, None), found);
+    assert_eq!(env.ctl.find_or_assign_shard(0, None), found);
     assert_eq!(env.ctl.find_shard(0), found);
 
     let assignments = generate_assignments(1, KeySortingType::NATURAL);
@@ -184,10 +193,10 @@ async fn test_ctl_of_a_standalone_server() {
 #[compio::test]
 async fn test_ctl_close() {
     let mut env = Env::bound(Some(INSTANCE)).await;
-    assert_eq!(env.ctl.place_shard(1, Some(INSTANCE)), on_slot(0));
+    assert_eq!(env.ctl.find_or_assign_shard(1, Some(INSTANCE)), on_slot(0));
     env.ctl.close();
-    assert_eq!(env.ctl.place_shard(1, Some(INSTANCE)), on_slot(0));
-    assert_eq!(env.ctl.place_shard(2, Some(INSTANCE)), nowhere());
+    assert_eq!(env.ctl.find_or_assign_shard(1, Some(INSTANCE)), on_slot(0));
+    assert_eq!(env.ctl.find_or_assign_shard(2, Some(INSTANCE)), nowhere());
     let refused = env.ctl.assign(assignments("server1")).unwrap_err();
     assert!(matches!(refused, CtlError::Closing), "{refused}");
     assert!(env.given().is_none());
@@ -202,7 +211,7 @@ async fn test_ctl_close() {
     // A data slot must not take this server for a standalone one
     let env = Env::bound(None).await;
     env.ctl.close();
-    assert_eq!(env.ctl.place_shard(1, None), Found::NotInitialized);
+    assert_eq!(env.ctl.find_or_assign_shard(1, None), Found::NotInitialized);
 }
 
 /// As Go, which logs the assignments only at the debug level, and never those of a standalone

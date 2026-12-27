@@ -25,15 +25,16 @@ use crate::error::DataServerError;
 /// ([`CtlService`](super::service::CtlService)).
 #[derive(Debug)]
 pub(crate) enum ToCtl {
-    /// Where is `shard`?
-    Find {
+    /// Where is `shard`? One that no slot has may be assigned one.
+    FindOrAssign {
         /// The shard of a call.
         shard: i64,
         /// Whether the call opens the shard: if no slot has it, the ctl
-        /// slot places it on one.
-        may_open: bool,
+        /// slot assigns it one. A read opens none: its client may have come to the
+        /// wrong server.
+        may_assign: bool,
         /// The instance that a call of the internal port names, which must be
-        /// the server's for the shard to be placed.
+        /// the server's for the shard to be assigned a slot.
         instance_id: Option<String>,
         /// Gets the answer.
         reply: oneshot::Sender<Found>,

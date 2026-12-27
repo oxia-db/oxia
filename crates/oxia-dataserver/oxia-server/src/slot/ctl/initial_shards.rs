@@ -48,7 +48,7 @@ pub(super) async fn lead_initial_shards(
     let count = shards.count.max(1);
     let mut placed = vec![Vec::new(); data_slots];
     for shard in 0..i64::from(count) {
-        let Found::Slot { slot, .. } = ctl.place_shard(shard, None) else {
+        let Found::Slot { slot, .. } = ctl.find_or_assign_shard(shard, None) else {
             return Err(CtlError::Closing.into());
         };
         placed[slot.index()].push(shard);
