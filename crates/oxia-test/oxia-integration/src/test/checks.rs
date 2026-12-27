@@ -29,7 +29,7 @@ const CATCH_UP: Duration = Duration::from_secs(5);
 fn test_wait_caught_up_reports_that_no_leader_is_elected() {
     crate::test(
         "test_wait_caught_up_reports_that_no_leader_is_elected",
-        |_| async {
+        || async {
             let cluster = Cluster::new(1, NonZeroUsize::MIN);
             let coordinator = Coordinator::new(&cluster);
             let failures = wait_caught_up(&cluster, &coordinator, CATCH_UP).await;
@@ -42,7 +42,7 @@ fn test_wait_caught_up_reports_that_no_leader_is_elected() {
 fn test_wait_caught_up_reports_a_leader_of_another_term() {
     crate::test(
         "test_wait_caught_up_reports_a_leader_of_another_term",
-        |_| async {
+        || async {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let leader = coordinator.elect().await.unwrap();
@@ -62,7 +62,7 @@ fn test_wait_caught_up_reports_a_leader_of_another_term() {
 fn test_wait_caught_up_reports_a_leader_that_does_not_answer() {
     crate::test(
         "test_wait_caught_up_reports_a_leader_that_does_not_answer",
-        |_| async {
+        || async {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let leader = coordinator.elect().await.unwrap();
@@ -81,7 +81,7 @@ fn test_wait_caught_up_reports_a_leader_that_does_not_answer() {
 fn test_wait_caught_up_reports_a_follower_past_the_head_of_the_leader() {
     crate::test(
         "test_wait_caught_up_reports_a_follower_past_the_head_of_the_leader",
-        |_| async move {
+        || async move {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -122,7 +122,7 @@ fn test_wait_caught_up_reports_a_follower_past_the_head_of_the_leader() {
 fn test_wait_caught_up_reports_a_follower_that_does_not_answer() {
     crate::test(
         "test_wait_caught_up_reports_a_follower_that_does_not_answer",
-        |_| async {
+        || async {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let leader = coordinator.elect().await.unwrap();
@@ -144,7 +144,7 @@ fn test_wait_caught_up_reports_a_follower_that_does_not_answer() {
 fn test_wait_caught_up_reports_a_follower_that_stays_behind() {
     crate::test(
         "test_wait_caught_up_reports_a_follower_that_stays_behind",
-        |_| async {
+        || async {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -167,7 +167,7 @@ fn test_wait_caught_up_reports_a_follower_that_stays_behind() {
 fn test_check_history_reports_the_reads_that_fail_or_that_the_puts_do_not_allow() {
     crate::test(
         "test_check_history_reports_the_reads_that_fail_or_that_the_puts_do_not_allow",
-        |_| async {
+        || async {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -196,7 +196,7 @@ fn test_check_history_reports_the_reads_that_fail_or_that_the_puts_do_not_allow(
 fn test_check_history_reports_that_no_put_was_acknowledged() {
     crate::test(
         "test_check_history_reports_that_no_put_was_acknowledged",
-        |_| async {
+        || async {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -215,7 +215,7 @@ fn test_check_history_reports_that_no_put_was_acknowledged() {
 fn test_wait_until_ends_once_it_is_done_or_its_limit_passes() {
     crate::test(
         "test_wait_until_ends_once_it_is_done_or_its_limit_passes",
-        |_| async {
+        || async {
             let asked = Cell::new(0);
             let done = async || {
                 asked.set(asked.get() + 1);
@@ -232,7 +232,7 @@ fn test_wait_until_ends_once_it_is_done_or_its_limit_passes() {
 fn test_add_followers_reports_each_server_that_does_not_follow() {
     crate::test(
         "test_add_followers_reports_each_server_that_does_not_follow",
-        |_| async {
+        || async {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let failures = add_followers(&cluster, &coordinator, CATCH_UP).await;
@@ -254,7 +254,7 @@ fn test_add_followers_reports_each_server_that_does_not_follow() {
 fn test_check_members_reports_the_member_whose_records_differ() {
     crate::test(
         "test_check_members_reports_the_member_whose_records_differ",
-        |_| async {
+        || async {
             // As many entries, of the same terms, but not the same ones
             let clusters = [started_cluster().await, started_cluster().await];
             let coordinators = clusters.each_ref().map(Coordinator::new);
@@ -284,7 +284,7 @@ fn test_check_members_reports_the_member_whose_records_differ() {
 fn test_check_members_reports_the_member_that_does_not_run() {
     crate::test(
         "test_check_members_reports_the_member_that_does_not_run",
-        |_| async {
+        || async {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             coordinator.elect_and_add_followers().await;
@@ -305,7 +305,7 @@ fn test_check_members_reports_the_member_that_does_not_run() {
 fn test_check_members_reports_the_member_that_stays_behind() {
     crate::test(
         "test_check_members_reports_the_member_that_stays_behind",
-        |_| async {
+        || async {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -334,7 +334,7 @@ fn test_check_members_reports_the_member_that_stays_behind() {
 fn test_check_members_reports_the_member_that_cannot_be_read() {
     crate::test(
         "test_check_members_reports_the_member_that_cannot_be_read",
-        |_| async {
+        || async {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let leader = coordinator.elect_and_add_followers().await;

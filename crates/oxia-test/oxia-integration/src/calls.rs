@@ -22,8 +22,8 @@ use buffa::{EnumValue, Message};
 use bytes::Bytes;
 use http::HeaderMap;
 use oxia_backoff::backoff::new_back_off;
-use oxia_config_old::DEFAULT_NAMESPACE;
 use oxia_error::{Code, Status};
+use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };

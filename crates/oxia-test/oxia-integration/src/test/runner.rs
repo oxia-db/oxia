@@ -20,7 +20,7 @@ use super::*;
 #[test]
 fn test_scenario_runs_its_body_in_a_simulation() {
     let ran = AtomicBool::new(false);
-    scenario("test_scenario_runs_its_body_in_a_simulation", |_| {
+    scenario("test_scenario_runs_its_body_in_a_simulation", || {
         let ran = &ran;
         async move {
             // An hour passes at once in virtual time
@@ -37,7 +37,7 @@ fn test_scenario_runs_its_body_in_a_simulation() {
 fn test_scenario_fails_with_the_failures_of_its_body() {
     scenario(
         "test_scenario_fails_with_the_failures_of_its_body",
-        |_| async {
+        || async {
             vec![
                 "\"k\": the put is lost".to_owned(),
                 "follower 1 is behind".to_owned(),

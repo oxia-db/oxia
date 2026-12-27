@@ -26,9 +26,9 @@ mod tests;
 /// disk of compio-sim.
 ///
 /// Under `--cfg compio_sim`, `compio::fs` is the simulated disk of the
-/// calling machine, and roble builds on that compio (`crates/oxia-test/oxia-sim`), so the
-/// calls of [`FileFs`] that go through compio run on the simulated disk as
-/// they are: creating, opening, removing, renaming and linking a file,
+/// calling machine, and roble builds on that compio through a workaround
+/// (`crates/oxia-test/oxia-sim`), so the calls of [`FileFs`] that go through
+/// compio run on the simulated disk as they are: creating, opening, removing, renaming and linking a file,
 /// syncing a directory, and every call of a [`FileDisk`]. Those that go
 /// around compio, through `std::fs` or libc, would be escapes, which fail the
 /// run: listing a directory, its disk usage, creating directories, and the
@@ -36,6 +36,7 @@ mod tests;
 /// lock is compio's lock of an open file, which compio-sim keeps as `flock`
 /// does: a second open of a server's directory fails as on a real disk, and
 /// the lock goes with the process that holds it.
+// TODO: remove it with the F of DataServer: https://github.com/mattisonchao/compio-sim/issues/343
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SimFileFs;
 
