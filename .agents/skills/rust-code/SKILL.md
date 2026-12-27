@@ -21,26 +21,50 @@ On top of the guide, the module files and the names of the API follow the conven
 (its `style/api.md`), the gRPC library that the Rust servers use.
 
 Read the clock with std (`Instant::now()`, `SystemTime::now()`) and wait with `oxia_rt::{sleep, sleep_until, timeout}`:
-the simulation replaces both. Only what starts tasks takes a `Runtime`: the slot owns it, hears of the panics of its
-tasks, and hands it down.
+the simulation replaces both. Start a task with the `oxia_async::Tasks` of its owner, as below, over `oxia_rt::spawn`,
+which is compio's: it runs on the thread that calls it, and no function takes a runtime. A panic ends the process of a
+binary, whose `main` starts with `oxia_panic::exit_on_panic()`; a library never sets a hook. A binary has an async main
+(`#[compio::main]`), and a library never starts a runtime but for the slots. A test that needs one is
+`#[compio::test] async fn`, and its helpers are async: only a run that isn't the test's own, such as that of a thread,
+starts a `compio::runtime::Runtime`. The panic of a task goes to its handle only, so a test awaits the handle of a task
+whose panic is to fail it.
+
+Every task has a context, an owner that tracks it, and a graceful end:
+- **Context**: a child of its owner's `CancellationToken`. The task looks at it wherever it waits for something that
+  may never come, and nowhere else: it is never cut in the middle of a write.
+- **Tracker**: the `Tasks` of its owner starts it. No bare `spawn(..).detach()`: an owner that needs the
+  output of its task keeps the handle, and awaits it. `just rust-detached-tasks` checks it, and `just rust-lint` and
+  CI run it.
+- **Shutdown**: the owner cancels the context and waits for the tracker (`Tasks::close` does both), closes the
+  resources that the tasks used, then returns.
+
+A component that runs ends in two ways only: its parent closes it, or it panics. It never ends by itself, and never
+cancels its parent: what can fail as it starts is an error of its start, and what it can't go on after is a panic.
+Except what only helps the server, and which it can serve its data without, as `/metrics` and `watch_file`: that may
+fail with a warning, and the server goes on ([docs/rust/2-architecture.md](../../../docs/rust/2-architecture.md) §2).
 
 ## Crates
 
 The crates are small and named after their function; there is no `common` or `utils` crate. They form layers,
 each using only the ones above it ([docs/rust/implementation-plan.md](../../../docs/rust/implementation-plan.md) §2):
-- foundation: `oxia-rt`, `oxia-async`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-crc`, `oxia-backoff`, `oxia-yaml`;
-- infrastructure: `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`;
+- foundation: `oxia-rt`, `oxia-async`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-crc`, `oxia-backoff`, `oxia-yaml`,
+  `oxia-sharding`;
+- infrastructure: `oxia-lifecycle`, `oxia-net`, `oxia-panic`, `oxia-signal`, `oxia-file`, `oxia-tls`,
+  `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`, `oxia-stream`, `oxia-banner`;
 - storage: `oxia-db`; the log is fanwal (crates.io), which `oxia-shard` opens;
-- the server: `oxia-shard`, the shards of a slot; `oxia-ctl`, what changes the whole server, which knows no shard; and
-  `oxia-server`, which joins them: its life, the slots, the routing of the calls and their services, on the ports; the
-  binaries: `oxia-cli`, `oxia-maelstrom`;
-- tests: `oxia-compat` (the ledger of the Go tests) and `oxia-integration` (the simulation).
+- the server: `oxia-config`, its configuration; `oxia-shard`, the shards of a slot; `oxia-slot`, the slots,
+  with the routing of the calls and their services, on the ports, and what changes the whole server; and `oxia-server`,
+  the life of the server; the binaries: `oxia-cli`, `oxia-maelstrom`;
+- tests: `oxia-compat` (the ledger of the Go tests) and `oxia-integration` (the simulation). `oxia-sim`, outside the
+  workspace, is a workaround for roble's file system in the simulated builds: its package is named `compio`, which it
+  stands in for ([its README](../../../crates/oxia-test/oxia-sim/README.md)).
 
 The crates are grouped by component, and a grouping directory holds only crates or other groups:
-`crates/oxia-cli`; `crates/oxia-dataserver/` for the data server (`oxia-server`), its shards (`oxia-shard`) with their
-storage (`oxia-db`, `oxia-key`, `oxia-crc`), and what changes the whole server (`oxia-ctl`); `crates/oxia-share/`
-for the libraries that the others share; and `crates/oxia-test/` for `oxia-integration`, `oxia-maelstrom` and
-`oxia-compat`. A grouping directory never has the name of a crate.
+`crates/oxia-cli`; `crates/oxia-dataserver/` for the data server (`oxia-server`), its configuration
+(`oxia-config`), its slots (`oxia-slot`), and its shards (`oxia-shard`) with their storage (`oxia-db`,
+`oxia-key`); `crates/oxia-share/` for the libraries that the others share; and
+`crates/oxia-test/` for `oxia-integration`, `oxia-maelstrom`, `oxia-compat` and `oxia-sim`. A grouping directory never
+has the name of a crate.
 
 New code goes to the crate of its function, or to a new crate. Test fixtures that other crates' tests use compile
 under the crate's `test-util` feature, which only dev-dependencies turn on.
@@ -61,17 +85,20 @@ a module file sees its API at a glance, and a change of the implementation never
 API. `just rust-module-files` checks it, and `just rust-lint` and CI run it.
 
 The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
-- **Root**: `lib.rs`, with the trait of the crate if it has one, and `error.rs`, with its only error type. The type that
-  the crate is about can be there too, if it takes a few files, e.g. `director.rs` of `oxia-shard`, with its `config.rs`
-  and its `metrics.rs`. Everything else is in a directory.
+- **Root**: `lib.rs`, with the traits of the crate that others use, one after the other, so that it shows the whole API;
+  `error.rs`, with its only error type; and what the crate is about, with a file for each thing that is worth a name,
+  e.g. `shard.rs`, `status.rs` and `log.rs` of `oxia-shard`. A directory never repeats the name of its crate, and
+  what is a line or two, or has one user, is with that user. A part that has files of its own is a directory, e.g.
+  `state/`.
 - **Ownership**: a directory is inside the one of its owner, e.g. the quorum in `leader/`, as only a leader has one.
   What several own is in the nearest directory that they share.
-- **Names**: the directory of a type is its name in lower case, without a `_`, e.g. `leader/` and `notmember/`.
-- **Traits**: a trait is for what several types implement, e.g. the states of a shard, or for what another crate calls:
-  then the trait has the full name and the type a short one, e.g. `DataServer` and `Server`. Without a trait, the docs
-  of the `mod.rs` say what its main type does.
+- **Names**: the directory of a type is its name in lower case, without a `_`, e.g. `leader/` and `follower/`.
+- **Traits**: a trait is for what several types implement, or for what another crate calls:
+  then the trait has the full name and the type a short one, e.g. `Database` and `Db`. Without a trait, the docs
+  of the `mod.rs` say what its main type does. The `impl`s are in the files of the types, and a trait that is private
+  to the crate is with its module.
 - **Configuration**: it is in a file of its own, e.g. `config.rs`, apart from what is made of it. Its type is a
-  `Config`, e.g. `SlotConfig`, never `Options`.
+  `Config`, e.g. `DataSlotConfig`, never `Options`.
 
 ## Names of the API
 
@@ -87,9 +114,21 @@ The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
   `From`/`TryFrom`/`FromStr` instead of look-alike methods.
 - **Fields**: private fields with accessors by default; public fields only on passive records, such as options,
   configurations and results.
+- **Context**: a `CancellationToken` is named `ctx`, and is the first parameter after `self`, as Go's
+  `context.Context`. A type that lives in a context takes it in its constructor, first, and not in a later call:
+  `Server::new(ctx, config)`, then `bootstrap()`.
 - **Exceptions**: names that must match Go or the wire format keep their form: the generated protobuf types, the
   methods named after an RPC (`get_status`, `get_notifications`), configuration keys, metric names, and the
   tests named after the Go test that they port.
+
+## State and loops
+
+- **Only the shard is a state machine**: only the calls of the coordinator and of the leaders on other servers
+  change its state (`handler/` of `oxia-shard`), one at a time. The data path calls directly, and everything else is
+  called by its methods. What has to wait for the disk, the network or the clock is a worker: a coroutine that waits,
+  then calls a method. It is named for what it does (`expire_sessions`, not `run_loop`), and gets no commands by a
+  channel
+  ([docs/rust/2-architecture.md](../../../docs/rust/2-architecture.md) §3.2).
 
 ## Files and tests
 
