@@ -29,7 +29,7 @@ mod data;
 
 #[cfg(test)]
 pub(crate) use self::authority::CalledAuthority;
-pub(crate) use self::authority::leader_of_initial_shards;
+pub(crate) use self::authority::{NoteAuthority, leader_of_initial_shards};
 pub(crate) use self::ctl::lead_initial_shards;
 pub use self::data::LeadShards;
 pub(crate) use self::data::handle_lead_shards;
