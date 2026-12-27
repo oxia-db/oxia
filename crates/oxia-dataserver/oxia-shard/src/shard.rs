@@ -80,7 +80,8 @@ pub(crate) struct ShardInner<F: Fs, R> {
     ///
     /// Only [`turn`](Shard::turn) and [`close`](Shard::close) lock it, and no part of the shard waits for
     /// either: they wait for the parts.
-    state: Arc<Mutex<Option<Box<ShardState<F, R>>>>>,
+    /// An `Arc`, for a guard that a task holds.
+    state: Arc<Mutex<StatePlace<F, R>>>,
     /// What the calls wait for another server in, which may be gone: an election and a new follower for the
     /// other members, and a snapshot for its leader. A call that the shard needs more
     /// [ends](Shard::end_waits) it as it comes, and those that come from then on wait in the next one.
@@ -119,6 +120,9 @@ pub(crate) struct ShardInner<F: Fs, R> {
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) files: RefCell<Option<(WeakDbReader<F>, LogReader)>>,
 }
+
+/// The place of the state of a shard, which is empty if its files aren't open.
+pub(crate) type StatePlace<F, R> = Option<Box<ShardState<F, R>>>;
 
 /// What a shard shows to those who don't wait for its changes: the clients, and who asks for its
 /// status.
@@ -197,10 +201,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             ),
             tasks,
             leaders,
-            #[expect(
-                clippy::arc_with_non_send_sync,
-                reason = "an owned guard of tokio's needs it, though the shard stays on its thread"
-            )]
             state: Arc::default(),
             installs: RefCell::new(waits.child_token()),
             waits: RefCell::new(waits),
@@ -254,9 +254,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// # Errors
     ///
     /// [`ShardError::Closed`]: the shard closes, or is deleted.
-    pub(crate) async fn turn(
-        &self,
-    ) -> Result<OwnedMutexGuard<Option<Box<ShardState<F, R>>>>, ShardError> {
+    pub(crate) async fn turn(&self) -> Result<OwnedMutexGuard<StatePlace<F, R>>, ShardError> {
         let ctx = self.inner.tasks.ctx();
         let turn = ctx.run_until_cancelled(Arc::clone(&self.inner.state).lock_owned());
         // The lock can be got though the context is cancelled already: the call would open the files of a shard
@@ -273,7 +271,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// left the files closed, for the next call to open.
     pub(crate) async fn with_state<T: 'static>(
         &self,
-        turn: OwnedMutexGuard<Option<Box<ShardState<F, R>>>>,
+        turn: OwnedMutexGuard<StatePlace<F, R>>,
         name: &'static str,
         term: i64,
         make: impl AsyncFnOnce(ShardState<F, R>, &Shard<F, R>) -> Outcome<F, R, T> + 'static,
@@ -298,7 +296,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// Those of `make`, and of [`ShardState::leader_in`], and [`ShardError::Closed`]: `make` panicked.
     pub(crate) async fn with_leader<T: 'static>(
         &self,
-        turn: OwnedMutexGuard<Option<Box<ShardState<F, R>>>>,
+        turn: OwnedMutexGuard<StatePlace<F, R>>,
         name: &'static str,
         term: i64,
         make: impl AsyncFnOnce(&Leader<F, R>) -> Result<T, ShardError> + 'static,
@@ -317,11 +315,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// its failure is then logged, with `name` and `term`, as nobody else hears of it.
     pub(crate) async fn run<T: 'static>(
         &self,
-        mut turn: OwnedMutexGuard<Option<Box<ShardState<F, R>>>>,
+        mut turn: OwnedMutexGuard<StatePlace<F, R>>,
         name: &'static str,
         term: i64,
-        make: impl AsyncFnOnce(&Self, &mut Option<Box<ShardState<F, R>>>) -> Result<T, ShardError>
-        + 'static,
+        make: impl AsyncFnOnce(&Self, &mut StatePlace<F, R>) -> Result<T, ShardError> + 'static,
     ) -> Result<T, ShardError> {
         let (shard, (answer, answered)) = (self.clone(), promise());
         self.inner.tasks.spawn(async move {

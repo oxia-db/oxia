@@ -23,8 +23,9 @@ use tokio::sync::OwnedMutexGuard;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
+use crate::shard::StatePlace;
+use crate::state::Stream;
 use crate::state::follower::snapshot::SnapshotStream;
-use crate::state::{ShardState, Stream};
 use crate::{Shard, ShardReplication, SplitRange};
 
 /// They change the shard, in their turn.
@@ -96,13 +97,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     async fn leader_turn(
         &self,
         term: i64,
-    ) -> Result<
-        (
-            CancellationToken,
-            OwnedMutexGuard<Option<Box<ShardState<F, R>>>>,
-        ),
-        ShardError,
-    > {
+    ) -> Result<(CancellationToken, OwnedMutexGuard<StatePlace<F, R>>), ShardError> {
         self.ensure_open(None).await?;
         let (says_term, (term_before, led)) = (term != INVALID_TERM, self.shown());
         if says_term && Some(term) >= term_before {
