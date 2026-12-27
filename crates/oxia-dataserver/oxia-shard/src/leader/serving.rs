@@ -23,6 +23,7 @@ use super::session::Sessions;
 use super::{Leader, ReplicaReader};
 use crate::leader::quorum::Quorum;
 use crate::log::LogReader;
+use crate::metrics::CountedLeader;
 use crate::{Role, ShardStatus};
 
 /// What a leader serves its clients with, which it [publishes](crate::shard::Published) while it
@@ -39,6 +40,8 @@ pub(crate) struct Serving<F: Fs, R> {
     pub(super) term: Term,
     /// Whether the writes are frozen, for a split.
     pub(crate) is_frozen: bool,
+    /// The shard counts as a leader for as long as it publishes this.
+    _counted: CountedLeader,
 }
 
 impl<F: Fs + 'static, R: 'static> Serving<F, R> {
@@ -52,6 +55,7 @@ impl<F: Fs + 'static, R: 'static> Serving<F, R> {
             log: replica.log().clone(),
             term: replica.term().clone(),
             is_frozen: false,
+            _counted: leader.quorum.env().config.leaders.count_one(),
         }
     }
 

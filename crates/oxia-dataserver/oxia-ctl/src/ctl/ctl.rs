@@ -58,6 +58,8 @@ pub struct Ctl<F: Fs> {
     /// Whether the server closes: nothing changes any more.
     closing: Cell<bool>,
     routes: RefCell<RouteTable>,
+    /// How many shards of a data slot lead.
+    leaders: Box<dyn Fn(SlotId) -> usize>,
     /// The instance that the server is bound to. None in a standalone server.
     manifest: Option<Manifest<F>>,
     /// Gives the data slots the latest assignments, which they watch.
@@ -68,14 +70,19 @@ impl<F: Fs> Ctl<F> {
     /// The ctl of a server of `data_slots`, with its `manifest`, if
     /// it isn't standalone, which gives them the `assignments`. The instance that the
     /// `MANIFEST` has counts as the handshake: a server that starts again serves at once.
+    ///
+    /// `leaders` says how many shards of a data slot lead, which the ctl doesn't know: it asks as it
+    /// assigns a slot.
     pub fn new(
         data_slots: usize,
+        leaders: impl Fn(SlotId) -> usize + 'static,
         manifest: Option<Manifest<F>>,
         assignments: Publisher<Arc<Assignments>>,
     ) -> Self {
         Ctl {
             closing: Cell::new(false),
             routes: RefCell::new(RouteTable::new(data_slots)),
+            leaders: Box::new(leaders),
             manifest,
             assignments,
         }
@@ -146,7 +153,7 @@ impl<F: Fs> ServerCtl for Ctl<F> {
     fn find_or_assign_shard(&self, shard: i64, instance_id: Option<&str>) -> Found {
         self.found(|routes, bound| {
             if instance_id == bound && !self.closing.get() {
-                return Some(routes.assign(shard));
+                return Some(routes.assign(shard, &self.leaders));
             }
             routes.get(shard)
         })

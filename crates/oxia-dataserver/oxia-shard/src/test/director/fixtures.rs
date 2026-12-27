@@ -29,7 +29,8 @@ use roble::sim::SimFs;
 use crate::log::tests::{TempDir, databases, log_buffer, log_config};
 use crate::replication::{GrpcReplicationProvider, LocalClient, ReplicationProvider};
 use crate::{
-    Director, DirectorConfig, Leadership, NewTermConfig, Shard, ShardDirector, ShardHandle,
+    Director, DirectorConfig, LeaderCount, Leadership, NewTermConfig, Shard, ShardDirector,
+    ShardHandle,
 };
 
 pub const NAMESPACE: &str = "default";
@@ -131,10 +132,16 @@ pub fn new_director<F: Fs>(
         log_buffer: log_buffer(),
         replication_provider: GrpcReplicationProvider::new(None, String::new),
         checksum_interval: None,
+        leaders: LeaderCount::default(),
     }))
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
+    /// How many shards the slot says to lead.
+    pub(crate) fn leaders(&self) -> usize {
+        self.config.leaders.get()
+    }
+
     pub fn databases(&self) -> &Factory<F> {
         &self.config.databases
     }

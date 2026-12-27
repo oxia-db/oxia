@@ -80,9 +80,9 @@ and `ShardError` give theirs, as Go's `IntoGrpcStatusError` does.
 ## 2. Threads
 
 A data server runs one compio runtime per core, a data slot of grpc-compio's `Slots`,
-and one more, the ctl slot. State is `!Send` and owned by one slot. The slots share one
-thing, the latest assignments. For the rest, they send each other the messages of
-[routing](3-routing.md) §5.
+and one more, the ctl slot. State is `!Send` and owned by one slot. The slots share two
+things, the latest assignments, and how many shards of each slot lead
+([routing](3-routing.md) §6). For the rest, they send each other the messages of its §5.
 
 - **Cores.** Each accepts connections and runs the shards placed on it. A core runs
   many shards: a data server holds hundreds, and each belongs to exactly one core (D2)

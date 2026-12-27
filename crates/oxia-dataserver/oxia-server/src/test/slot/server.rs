@@ -36,7 +36,7 @@ use oxia_proto::services::v1::oxia_client_server as v1;
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_shard::tests::NAMESPACE;
 use oxia_shard::tests::TempDir;
-use oxia_shard::{Shard, ShardDirector};
+use oxia_shard::{LeaderCount, Shard, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::fixtures::{self, HeldCtl, INSTANCE, TestCtl, TestData, new_ctl_slot, new_data_slot};
@@ -136,7 +136,9 @@ impl TestServer {
         let (public, internal) = (Arc::clone(&ports), Arc::clone(&ports));
         let validate = matches!(start, Start::Unbound);
         let data = Slots::new("data", 2)
-            .mailbox(move |_: SlotContext| new_data_slot(&dir, latest.clone()))
+            .mailbox(move |_: SlotContext| {
+                new_data_slot(&dir, latest.clone(), LeaderCount::default())
+            })
             .bridge(&mail)
             .add_server(move |slot_ctx: SlotContext<TestData>| {
                 let ports = Arc::clone(&public);
@@ -164,7 +166,9 @@ impl TestServer {
             })
             .serve();
         let ctl = Slot::new("ctl")
-            .mailbox(move |_: SlotContext| new_ctl_slot(start.of_ctl_slot(), assignments))
+            .mailbox(move |_: SlotContext| {
+                new_ctl_slot(start.of_ctl_slot(), Default::default(), assignments)
+            })
             .bridge(&mail)
             .add_server(move |slot_ctx| serve_calls(slot_ctx, &calls))
             .serve();

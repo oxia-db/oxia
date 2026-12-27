@@ -23,7 +23,9 @@ use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
 use oxia_shard::replication::{GrpcReplicationProvider, ReplicationProvider};
 use oxia_shard::tests::{TempDir, log_buffer, log_config};
-use oxia_shard::{Director, DirectorConfig, Leadership, Shard, ShardDirector, ShardHandle};
+use oxia_shard::{
+    Director, DirectorConfig, LeaderCount, Leadership, Shard, ShardDirector, ShardHandle,
+};
 use roble::sim::SimFs;
 
 use crate::slot::data::service::coordination;
@@ -170,6 +172,7 @@ impl<R: ReplicationProvider + 'static> Env<R> {
             log_buffer: log_buffer(),
             replication_provider,
             checksum_interval: None,
+            leaders: LeaderCount::default(),
         });
         Env {
             fs,

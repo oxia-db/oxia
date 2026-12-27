@@ -23,7 +23,7 @@ use roble::sim::SimFs;
 use super::*;
 use crate::log::tests::{NAMESPACE, SEGMENT_SIZE, databases, log_buffer, log_config_with};
 use crate::replication::tests::FakeReplicationProvider;
-use crate::{DirectorConfig, LogConfig};
+use crate::{DirectorConfig, LeaderCount, LogConfig};
 
 /// The files of `shard` in term 1, which no role has yet: a log in `log_config`, and a new database
 /// on `fs`. The member calls the others through `replication_provider`.
@@ -50,6 +50,7 @@ pub(crate) async fn open_on(
         log_buffer: log_buffer(),
         replication_provider,
         checksum_interval: None,
+        leaders: LeaderCount::default(),
     };
     let ctx = CancellationToken::new();
     let env = ShardEnv::new(ctx, NAMESPACE, shard, Rc::new(config), Rc::default());

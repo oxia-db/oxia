@@ -33,9 +33,9 @@ use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
 use oxia_proto::replication::KeySortingType;
-use oxia_shard::Director;
 use oxia_shard::replication::{GrpcReplicationProvider, ReplicationProviderFactory};
 use oxia_shard::tests::TempDir;
+use oxia_shard::{Director, LeaderCount};
 use roble::sim::SimFs;
 use tokio::sync::{Barrier, oneshot};
 
@@ -49,9 +49,13 @@ pub(crate) type TestData = DataSlot<Director<SimFs, GrpcReplicationProvider>>;
 
 pub(crate) type TestCtl = CtlSlot<Director<SimFs, GrpcReplicationProvider>>;
 
-/// A data slot, made on its own thread, which watches the `assignments`. Its logs are in
-/// `wal_dir`, on the disk.
-pub(crate) fn new_data_slot(wal_dir: &Path, assignments: Watch<Arc<Assignments>>) -> TestData {
+/// A data slot, made on its own thread, which watches the `assignments`, and counts its
+/// shards that lead in `leaders`. Its logs are in `wal_dir`, on the disk.
+pub(crate) fn new_data_slot(
+    wal_dir: &Path,
+    assignments: Watch<Arc<Assignments>>,
+    leaders: LeaderCount,
+) -> TestData {
     let mut config = Config::default();
     config.storage.wal.dir = wal_dir.to_path_buf();
     config.storage.database.dir = PathBuf::from("db");
@@ -63,7 +67,7 @@ pub(crate) fn new_data_slot(wal_dir: &Path, assignments: Watch<Arc<Assignments>>
         replication_provider_factory,
         assignments,
     );
-    DataSlot::new(CancellationToken::new(), &slot_config)
+    DataSlot::new(CancellationToken::new(), &slot_config, leaders)
 }
 
 /// The initial shards of a server.
@@ -84,15 +88,17 @@ pub(crate) enum Start {
     Bound,
 }
 
-/// The ctl slot of two data slots, which watch the `assignments`.
+/// The ctl slot of two data slots, which count their `leaders`, and watch the `assignments`.
 pub(crate) async fn new_ctl_slot(
     start: Start,
+    leaders: [LeaderCount; 2],
     assignments: Publisher<Arc<Assignments>>,
 ) -> Result<TestCtl, BoxError> {
     let config = Config::default().into();
+    let leaders = Arc::new(leaders);
     if matches!(start, Start::InitialShards) {
         let ctx = CancellationToken::new();
-        return Ok(TestCtl::new(ctx, &config, 2, None, assignments));
+        return Ok(TestCtl::new(ctx, &config, leaders, None, assignments));
     }
     let manifest = Manifest::open(SimFs::new(), Path::new("db")).await?;
     if matches!(start, Start::Bound) {
@@ -101,7 +107,7 @@ pub(crate) async fn new_ctl_slot(
     Ok(TestCtl::new(
         CancellationToken::new(),
         &config,
-        2,
+        leaders,
         Some(manifest),
         assignments,
     ))
@@ -120,8 +126,13 @@ pub(in crate::slot) async fn on_data_slots(
     let dir = wal_dir.0.clone();
     let bridge = SlotBridge::<TestCtl, TestData>::new();
     let (assignments, latest) = watch();
+    let leaders = <[LeaderCount; 2]>::default();
+    let counted = leaders.clone();
     let data = Slots::new("data", 2)
-        .mailbox(move |_: SlotContext| new_data_slot(&dir, latest.clone()))
+        .mailbox(move |slot_ctx: SlotContext| {
+            let leaders = counted[slot_ctx.id().index()].clone();
+            new_data_slot(&dir, latest.clone(), leaders)
+        })
         .bridge(&bridge)
         .add_server(move |slot_ctx: SlotContext<TestData>| {
             let (check, steps) = (Arc::clone(&check), Arc::clone(&steps));
@@ -132,7 +143,7 @@ pub(in crate::slot) async fn on_data_slots(
         })
         .serve();
     let ctl = Slot::new("ctl")
-        .mailbox(move |_: SlotContext| new_ctl_slot(start, assignments))
+        .mailbox(move |_: SlotContext| new_ctl_slot(start, leaders, assignments))
         .bridge(&bridge)
         .serve();
     data.ready().await.unwrap();

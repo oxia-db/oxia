@@ -14,6 +14,7 @@
 
 //! What the data slots of a server start from.
 
+use std::iter;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,6 +22,7 @@ use std::time::Duration;
 use fanwal::Permits;
 use oxia_async::Watch;
 use oxia_ctl::Assignments;
+use oxia_shard::LeaderCount;
 use oxia_shard::replication::ReplicationProviderFactory;
 
 use crate::config::{Config, StorageConfig};
@@ -50,6 +52,8 @@ pub(crate) struct DataSlotConfig<F, R> {
     pub(crate) log_buffer_permits: Permits,
     /// The assignments that the ctl slot gives, which each data slot follows.
     pub(crate) assignments: Watch<Arc<Assignments>>,
+    /// How many shards of each data slot lead, which the slot counts, for the ctl slot.
+    pub(crate) leaders: Arc<[LeaderCount]>,
 }
 
 impl<F, R> DataSlotConfig<F, R> {
@@ -69,8 +73,10 @@ impl<F, R> DataSlotConfig<F, R> {
             ..
         } = config;
         let checksum_interval = scheduler.checksum.interval.to_duration();
+        let data_slots = server.cores();
+        let leaders = iter::repeat_with(LeaderCount::default).take(data_slots.get());
         DataSlotConfig {
-            data_slots: server.cores(),
+            data_slots,
             checksum_interval: (!checksum_interval.is_zero()).then_some(checksum_interval),
             validate_authority: feature_flags.is_authority_validation_enabled(),
             fs,
@@ -78,6 +84,7 @@ impl<F, R> DataSlotConfig<F, R> {
             log_buffer_permits: Permits::new(storage.wal.cache_size_bytes),
             storage,
             assignments,
+            leaders: leaders.collect(),
         }
     }
 }

@@ -37,6 +37,7 @@ use oxia_error::Status;
 use oxia_proto::replication::HandshakeRequest;
 use oxia_proto::services::BytesCodec;
 use oxia_rt::{JoinHandle, spawn};
+use oxia_shard::LeaderCount;
 use oxia_shard::tests::TempDir;
 use roble::sim::SimFs;
 use tokio::sync::mpsc;
@@ -80,7 +81,9 @@ impl TestServer {
         let wal_dir = TempDir::new("coordination");
         let dir = wal_dir.0.clone();
         let data = Slots::new("data", 1)
-            .mailbox(move |_: SlotContext| new_data_slot(&dir, latest.clone()))
+            .mailbox(move |_: SlotContext| {
+                new_data_slot(&dir, latest.clone(), LeaderCount::default())
+            })
             .bridge(&bridge)
             .add_server(move |slot_ctx: SlotContext<TestData>| {
                 let watch = watch_leaders(slot_ctx.clone(), seen.clone());
@@ -121,7 +124,7 @@ impl TestServer {
                 Ok::<_, BoxError>(TestCtl::new(
                     ctx,
                     &Config::default().into(),
-                    1,
+                    Arc::new([LeaderCount::default()]),
                     Some(manifest),
                     assignments,
                 ))

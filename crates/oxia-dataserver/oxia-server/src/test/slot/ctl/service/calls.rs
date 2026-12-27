@@ -17,6 +17,7 @@
 
 use std::path::Path;
 use std::pin::pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use buffa::Message;
@@ -31,6 +32,7 @@ use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::services::FromWire;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
+use oxia_shard::LeaderCount;
 use roble::sim::SimFs;
 
 use super::super::CtlService;
@@ -335,7 +337,8 @@ async fn test_handshake_binds_the_server_once_its_coordinator_is_gone() {
             let manifest = Manifest::open(fs.clone(), Path::new("db")).await?;
             fs.pause_at(1);
             let (ctx, config) = (CancellationToken::new(), Config::default().into());
-            let slot = TestCtl::new(ctx, &config, 1, Some(manifest), assignments);
+            let leaders = Arc::new([LeaderCount::default()]);
+            let slot = TestCtl::new(ctx, &config, leaders, Some(manifest), assignments);
             Ok::<_, BoxError>(slot)
         })
         .add_server(|slot_ctx: SlotContext<TestCtl>| async move {

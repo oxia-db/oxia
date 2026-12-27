@@ -65,6 +65,7 @@ pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::Director;
 pub use self::fenced::FencedHead;
 pub use self::leader::{FollowerHead, Leadership, NewFollower, Notifications, Observer};
+pub use self::metrics::LeaderCount;
 pub use self::shard::{Promise, Role, ShardHandle, ShardStatus};
 /// The features that the shards support, which the server announces to the coordinator.
 pub use oxia_db::feature;
@@ -98,8 +99,7 @@ pub trait ShardWriter {
     async fn write(&self, request: Self::Request) -> Result<Promise<Self::Response>, ShardError>;
 }
 
-/// What the clients of a shard read it with: the replica of its leader, and the shard itself, which
-/// passes their reads on to it.
+/// What the clients read a shard with: its leader's replica, and the shard, which passes reads to it.
 ///
 /// A read is a cursor, which reads on as its results are taken. It borrows nothing of the shard,
 /// and goes on while that changes its role. Dropping it ends the read, wherever it is. Until then

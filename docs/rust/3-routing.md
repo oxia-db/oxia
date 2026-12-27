@@ -67,7 +67,8 @@ runtime of its own, which accepts connections, with `SO_REUSEPORT`, and runs sha
 more slot, the *ctl slot*, places the shards (§6) and makes the changes of the whole
 server, whose calls it serves (§9). It listens on no port: these calls come from the internal port
 of the data slots. Slots share nothing but the latest assignments, which the data slots
-watch (§9): for the rest, they send messages and hand calls over.
+watch (§9), and how many shards of each data slot lead, which the ctl slot reads (§6):
+for the rest, they send messages and hand calls over.
 
 ## 3. Finding the shard
 
@@ -169,10 +170,21 @@ by shard id behind a read-write lock.
   meanwhile. A slot that hasn't read the message yet costs a call a detour, not an error.
 - **Placement.** A shard gets its slot on the first RPC that opens it (the last column of
   §3), not at startup: a data server doesn't scan its disk. The ctl slot picks the
-  slot with the fewest shards, the first one of them, and calls that race for a new shard
-  all get the one answer. The shard keeps its slot until it is deleted or the process
-  stops (D11), through every change of role. The ctl slot spreads the initial shards of a
-  server without a coordinator evenly as it starts.
+  slot with the least load, and calls that race for a new shard all get the one answer.
+  The shard keeps its slot until it is deleted or the process stops (D11), through every
+  change of role. The ctl slot spreads the initial shards of a server without a
+  coordinator evenly as it starts.
+- **The load of a slot.** A shard counts one, and one more while it leads: a leader does
+  the work of a follower, and serves the clients and the followers besides. Among equal
+  loads, the slot with the fewest shards gets the new one, then the first slot. The ctl
+  slot has the number of shards from its table. Each data slot counts its leaders in an
+  atomic, which the ctl slot reads as it assigns: a shard counts for as long as it
+  publishes what it serves its clients with, so nothing is counted on the path of a call,
+  and the count is right however the shard stops leading.
+- **Its limit.** A shard is assigned as its `NewTerm` comes, before anyone knows whether
+  it will lead here, and it never moves. When a server starts and all its shards come at
+  once, none leads yet, and the number of shards decides alone: the leaders can still
+  gather on one slot. The load counts for the shards that come later.
 - **Only a call of the server's own instance opens a shard**: the ctl slot checks it
   before it assigns anything, and the token of the call is checked before that.
 - **Making.** The ctl slot tells no slot that a shard is its own. The slot that the call
@@ -482,9 +494,10 @@ the connection, which changes nothing on the wire at all.
    and at the highest rate its core was 75% busy while the shards' core was 16–17%. So
    every core accepts, as §2 has it. Still open: a hot shard, whose core the alternative
    would spare TLS and HTTP/2.
-4. **Placing by count.** The core with the fewest shards is not the core with the least
-   load. With no moves (D11), a bad placement lasts until a restart. Is the size of a
-   shard on disk, known at startup, worth using?
+4. **Placing by count.** The load of §6 counts the shards and their leaders, not what
+   each one does: a busy leader counts as much as an idle one, and the shards of a start
+   are placed before any of them leads. With no moves (D11), a bad placement lasts until a
+   restart. Is the size of a shard on disk, known at startup, worth using?
 5. **A core that is stuck.** Should the ctl slot ping every core through the
    queues, and report the server as not serving when one stops answering? The Go
    server has no such check, so it is a change of behaviour, and the coordinator would

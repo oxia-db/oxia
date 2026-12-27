@@ -93,7 +93,10 @@ where
         let has_initial_shards = internal.is_none();
         let validate_authority = config.validate_authority;
         let mut slots = Slots::new("data", config.data_slots.get())
-            .mailbox(move |_: SlotContext| DataSlot::new(ctx.clone(), &config))
+            .mailbox(move |slot_ctx: SlotContext| {
+                let leaders = config.leaders[slot_ctx.id().index()].clone();
+                DataSlot::new(ctx.clone(), &config, leaders)
+            })
             .bridge(bridge)
             // A server without a port, ahead of the others: grpc-compio gives a slot as long to close its
             // shards as the calls of its first server get to end: for ever for this one, and not the 5 s of

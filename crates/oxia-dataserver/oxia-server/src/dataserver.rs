@@ -20,6 +20,7 @@
 //! the ctl slot ([`CtlSlot`](crate::slot::CtlSlot)).
 
 use std::fmt;
+use std::sync::Arc;
 
 use grpc_compio::server::{ServerBridge, SlotHandle, SlotsHandle};
 use oxia_async::CancellationToken;
@@ -226,17 +227,17 @@ where
         let member =
             member.map(|(manifest, internal)| ((manifest, calls.clone()), (internal, calls)));
         let (ctl_member, internal) = member.unzip();
-        let data_slots = config.server.cores().get();
 
         let bridge = Bridge::new();
         let (assignments, latest) = oxia_async::watch();
         let slot_config = DataSlotConfig::new(config, fs, replication_provider_factory, latest);
+        let leaders = Arc::clone(&slot_config.leaders);
         let data = DataSlots::new(ctx.clone(), slot_config, &bridge, public, internal);
         let followed = self.config.clone();
         let ctl = CtlSlots::new(
             ctx.clone(),
             followed,
-            data_slots,
+            leaders,
             assignments,
             &bridge,
             ctl_member,

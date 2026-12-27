@@ -23,7 +23,7 @@ use oxia_ctl::error::CtlError;
 use oxia_ctl::manifest::Manifest;
 use oxia_ctl::{Assignments, Binding, Ctl, ServerCtl};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
-use oxia_shard::{ShardDirector, ShardReader};
+use oxia_shard::{LeaderCount, ShardDirector, ShardReader};
 use tokio::sync::Mutex;
 
 use super::ToCtl;
@@ -59,13 +59,14 @@ pub(crate) struct CtlSlot<D: ShardDirector> {
 }
 
 impl<D: ShardDirector> CtlSlot<D> {
-    /// The ctl slot of a server of `data_slots` in the context `server_ctx`, with its `manifest`, if
-    /// it has no initial shards. It gives them the `assignments`, and follows the file of `config` from
-    /// now on, if it comes from one.
+    /// The ctl slot of a server in the context `server_ctx`, with its `manifest`, if it has no initial
+    /// shards. The server has a data slot for each count of `leaders`, that of its shards that lead,
+    /// which the ctl slot reads as it assigns a slot. It gives them the `assignments`, and follows the
+    /// file of `config` from now on, if it comes from one.
     pub(crate) fn new(
         server_ctx: CancellationToken,
         config: &DataServerConfig,
-        data_slots: usize,
+        leaders: Arc<[LeaderCount]>,
         manifest: Option<Manifest<FsOf<D>>>,
         assignments: Publisher<Arc<Assignments>>,
     ) -> Self {
@@ -74,10 +75,12 @@ impl<D: ShardDirector> CtlSlot<D> {
             let ctx = tasks.ctx().clone();
             tasks.spawn(watch_config(ctx, file.clone(), config.config().clone()));
         }
+        let data_slots = leaders.len();
+        let leaders = move |slot: SlotId| leaders[slot.index()].get();
         CtlSlot {
             tasks,
             _guard: server_ctx.drop_guard(),
-            ctl: Ctl::new(data_slots, manifest, assignments),
+            ctl: Ctl::new(data_slots, leaders, manifest, assignments),
             binding: Mutex::new(()),
             data_slots,
         }

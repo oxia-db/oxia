@@ -14,6 +14,9 @@
 
 //! What the director of a data slot counts.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 
 use crate::Role;
@@ -48,5 +51,36 @@ impl DirectorMetrics {
             Role::Leader => &self.leaders,
             Role::NotMember | Role::Fenced | Role::Follower => &self.followers,
         }
+    }
+}
+
+/// How many shards of a data slot lead now. The clones share the count, which any thread can read:
+/// the metrics only go out.
+#[derive(Debug, Clone, Default)]
+pub struct LeaderCount(Arc<AtomicUsize>);
+
+impl LeaderCount {
+    /// The number of shards that lead.
+    #[must_use]
+    pub fn get(&self) -> usize {
+        // Relaxed: it guards no other data
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// Counts one more shard, until what this returns is dropped.
+    pub(crate) fn count_one(&self) -> CountedLeader {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        CountedLeader(self.clone())
+    }
+}
+
+/// Has a shard count among the leaders of its slot until it is dropped, so that the count is right
+/// however the shard stops leading.
+pub(crate) struct CountedLeader(LeaderCount);
+
+impl Drop for CountedLeader {
+    fn drop(&mut self) {
+        let LeaderCount(count) = &self.0;
+        count.fetch_sub(1, Ordering::Relaxed);
     }
 }

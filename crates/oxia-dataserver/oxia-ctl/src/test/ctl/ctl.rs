@@ -15,6 +15,7 @@
 //! The changes of a server, and the assignments that its data slots then watch.
 
 use std::path::Path;
+use std::rc::Rc;
 use std::task::Poll;
 
 use oxia_async::{Watch, watch};
@@ -51,7 +52,7 @@ impl Env {
     fn new(manifest: Option<Manifest<SimFs>>) -> Self {
         let (assignments, latest) = watch();
         Env {
-            ctl: Ctl::new(2, manifest, assignments),
+            ctl: Ctl::new(2, |_| 0, manifest, assignments),
             latest,
         }
     }
@@ -98,7 +99,7 @@ fn assignments(leader: &str) -> ShardAssignments {
     }
 }
 
-/// A new shard goes to the slot with the fewest, for a call of the server's own instance, and
+/// A new shard goes to the slot with the least load, for a call of the server's own instance, and
 /// stays there: any call finds it.
 #[compio::test]
 async fn test_ctl_find_or_assign_shard() {
@@ -116,6 +117,28 @@ async fn test_ctl_find_or_assign_shard() {
     }
     assert_eq!(ctl.find_shard(2), on_slot(1));
     assert_eq!(ctl.find_shard(4), nowhere());
+}
+
+/// The ctl asks how many shards lead each time that it assigns a slot.
+#[compio::test]
+async fn test_ctl_find_or_assign_shard_by_the_leaders() {
+    let leaders = Rc::new(Cell::new([0, 0]));
+    let counted = Rc::clone(&leaders);
+    let leaders_of = move |slot: SlotId| counted.get()[slot.index()];
+    let ctl = Ctl::<SimFs>::new(2, leaders_of, None, watch().0);
+    for (now, shard, slot) in [
+        ([0, 0], 1, 0),
+        ([1, 0], 2, 1),
+        ([1, 0], 3, 1),
+        ([0, 2], 4, 0),
+    ] {
+        leaders.set(now);
+        let found = Found::Slot {
+            slot: SlotId::new(slot),
+            instance_id: None,
+        };
+        assert_eq!(ctl.find_or_assign_shard(shard, None), found);
+    }
 }
 
 /// A shard leaves its slot once it is removed, which then has fewer than the others.

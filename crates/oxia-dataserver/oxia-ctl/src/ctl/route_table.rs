@@ -50,15 +50,20 @@ impl RouteTable {
         self.routes.get(&shard).copied()
     }
 
-    /// The slot that has `shard`, which is the one with the fewest shards,
-    /// the first one of them, if none had it.
-    pub(super) fn assign(&mut self, shard: i64) -> SlotId {
+    /// The slot that has `shard`. If none had it, it is the one with the least load, where `leaders`
+    /// says how many shards of a slot lead. A shard counts one, and one more if it leads: a leader
+    /// does the work of a follower, and serves the clients and the followers besides. Among equal
+    /// loads, it is the one with the fewest shards, then the first.
+    pub(super) fn assign(&mut self, shard: i64, leaders: impl Fn(SlotId) -> usize) -> SlotId {
         if let Some(slot) = self.get(shard) {
             return slot;
         }
         let slots = (0..).map(SlotId::new).take(self.shards.len());
-        let fewest = slots.min_by_key(|slot| self.shards[slot.index()]);
-        let slot = fewest.expect("a server has a data slot");
+        let least_loaded = slots.min_by_key(|&slot| {
+            let shards = self.shards[slot.index()];
+            (shards + leaders(slot), shards)
+        });
+        let slot = least_loaded.expect("a server has a data slot");
         self.shards[slot.index()] += 1;
         self.routes.insert(shard, slot);
         slot

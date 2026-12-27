@@ -27,7 +27,7 @@ use oxia_ctl::error::CtlError;
 use oxia_db::tests::poll_now;
 use oxia_proto::io::oxia::proto::v1::{KeySorting, ShardAssignments};
 use oxia_proto::replication::KeySortingType;
-use oxia_shard::{Role, Shard, ShardDirector};
+use oxia_shard::{Leadership, Role, Shard, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::*;
@@ -165,13 +165,47 @@ async fn test_ctl_slot_left_places_the_shard_again() {
     .await;
 }
 
+/// A slot whose shards lead has more load than another one with as many, until they stop: the next
+/// shard goes to the other one.
+#[compio::test]
+async fn test_ctl_slot_assigns_a_shard_away_from_the_leaders() {
+    on_data_slots(
+        Start::Bound,
+        async |slot_ctx, _| {
+            if slot_ctx.id() != SlotId::new(0) {
+                return;
+            }
+            assert_eq!(open(slot_ctx, 1).await, Some(0));
+            assert_eq!(open(slot_ctx, 2).await, Some(1));
+            let led = slot_ctx.local().director().get(1, None).unwrap();
+            led.new_term("default", 1, None).await.unwrap();
+            let leadership = Leadership {
+                term: 1,
+                replication_factor: 1,
+                ..Leadership::default()
+            };
+            led.become_leader("default", leadership).await.unwrap();
+            assert_eq!(open(slot_ctx, 3).await, Some(1));
+            // As much load, and fewer shards
+            assert_eq!(open(slot_ctx, 4).await, Some(0));
+            assert_eq!(open(slot_ctx, 5).await, Some(1));
+            // Three shards and no leader there, two shards and no leader here
+            led.new_term("default", 2, None).await.unwrap();
+            assert_eq!(open(slot_ctx, 6).await, Some(0));
+            assert_eq!(open(slot_ctx, 7).await, Some(0));
+        },
+        stop,
+    )
+    .await;
+}
+
 /// The ctl slot refuses what a coordinator still changes as the server closes: the data slots keep
 /// the assignments that they have.
 #[compio::test]
 async fn test_ctl_slot_refuses_the_changes_once_the_server_closes() {
     let (assignments, mut latest) = watch();
     let ctl = Slot::new("ctl")
-        .mailbox(move |_: SlotContext| new_ctl_slot(Start::Bound, assignments))
+        .mailbox(move |_: SlotContext| new_ctl_slot(Start::Bound, Default::default(), assignments))
         .add_server(|slot_ctx: SlotContext<TestCtl>| async move {
             let slot = slot_ctx.local();
             slot.assign(leading("server1")).unwrap();

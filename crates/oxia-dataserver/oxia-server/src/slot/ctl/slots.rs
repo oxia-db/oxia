@@ -22,7 +22,7 @@ use oxia_ctl::Assignments;
 use oxia_ctl::manifest::Manifest;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
-use oxia_shard::ShardDirector;
+use oxia_shard::{LeaderCount, ShardDirector};
 
 use super::CtlSlot;
 use super::ctl::FsOf;
@@ -36,7 +36,8 @@ use crate::slot::server::build_server;
 pub(crate) struct CtlSlots<'a, D: ShardDirector + 'static> {
     ctx: CancellationToken,
     config: DataServerConfig,
-    data_slots: usize,
+    /// One count for each data slot.
+    leaders: Arc<[LeaderCount]>,
     assignments: Publisher<Arc<Assignments>>,
     bridge: &'a Bridge<D>,
     /// None if the server has initial shards.
@@ -44,15 +45,15 @@ pub(crate) struct CtlSlots<'a, D: ShardDirector + 'static> {
 }
 
 impl<'a, D: ShardDirector + 'static> CtlSlots<'a, D> {
-    /// The ctl slot of a server in the context `ctx`, which is joined to its `data_slots` by
-    /// `bridge`, gives them the `assignments`, and follows the file of `config`. For a `member` of a
-    /// cluster, the `MANIFEST` binds the server to its instance, and the calls for the whole server
-    /// come from the internal port over the [`ServerBridge`]: a server that has initial shards has
-    /// neither.
+    /// The ctl slot of a server in the context `ctx`, which is joined to its data slots by
+    /// `bridge`, reads how many `leaders` each has, gives them the `assignments`, and follows the file
+    /// of `config`. For a `member` of a cluster, the `MANIFEST` binds the server to its instance, and
+    /// the calls for the whole server come from the internal port over the [`ServerBridge`]: a server
+    /// that has initial shards has neither.
     pub(crate) fn new(
         ctx: CancellationToken,
         config: DataServerConfig,
-        data_slots: usize,
+        leaders: Arc<[LeaderCount]>,
         assignments: Publisher<Arc<Assignments>>,
         bridge: &'a Bridge<D>,
         member: Option<(Manifest<FsOf<D>>, ServerBridge)>,
@@ -60,7 +61,7 @@ impl<'a, D: ShardDirector + 'static> CtlSlots<'a, D> {
         CtlSlots {
             ctx,
             config,
-            data_slots,
+            leaders,
             assignments,
             bridge,
             member,
@@ -77,7 +78,7 @@ where
         let CtlSlots {
             ctx,
             config,
-            data_slots,
+            leaders,
             assignments,
             bridge,
             member,
@@ -85,7 +86,7 @@ where
         let (manifest, calls) = member.unzip();
         let mut slot = Slot::new("ctl")
             .mailbox(move |_: SlotContext| {
-                CtlSlot::new(ctx, &config, data_slots, manifest, assignments)
+                CtlSlot::new(ctx, &config, leaders, manifest, assignments)
             })
             .bridge(bridge);
         if let Some(calls) = calls {

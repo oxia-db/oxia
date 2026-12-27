@@ -35,7 +35,7 @@ use crate::slot::tests::fixtures::SHARDS;
 async fn test_ctl_lead_initial_shards() {
     for failing in [None, Some(1)] {
         let (assignments, mut latest) = watch();
-        let ctl = Ctl::<SimFs>::new(2, None, assignments);
+        let ctl = Ctl::<SimFs>::new(2, |_| 0, None, assignments);
         let asked = RefCell::new(Vec::new());
         let mail = async |slot: SlotId, message| {
             let ToData::Lead { shards, reply, .. } = message else {
@@ -83,7 +83,7 @@ async fn test_ctl_lead_initial_shards() {
 /// drops what it is asked, or once the ctl places no shard any more.
 #[compio::test]
 async fn test_ctl_lead_initial_shards_as_the_server_stops() {
-    let ctl = || Ctl::<SimFs>::new(2, None, watch().0);
+    let ctl = || Ctl::<SimFs>::new(2, |_| 0, None, watch().0);
     let stopped = lead_initial_shards(&ctl(), 2, SHARDS, async |_, _| {}).await;
     let stopped = stopped.unwrap_err();
     assert!(matches!(stopped, DataServerError::SlotStopped), "{stopped}");

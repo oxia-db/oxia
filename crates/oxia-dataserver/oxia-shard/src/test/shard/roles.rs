@@ -32,7 +32,9 @@ use roble::sim::SimFs;
 
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, Sd, lead, simulate};
 use crate::error::ShardError;
-use crate::{EndOnClose, Keys, Leadership, ReadInProgress, Role, Shard, ShardReader};
+use crate::{
+    EndOnClose, Keys, Leadership, ReadInProgress, Role, Shard, ShardDirector, ShardReader,
+};
 
 /// A shard has its checkpoint and its commit offset in every role.
 #[compio::test]
@@ -170,6 +172,57 @@ async fn test_shards_director_get_or_create_follower_for_a_stream() {
         }
         assert_eq!(sd.value_of(b"a").await.as_deref(), Some(&b"v"[..]));
         sd.close().await.unwrap();
+    })
+    .await;
+}
+
+/// The slot counts a shard while it leads, once, whatever ends it: a new term, another leader, a
+/// deletion, a close, or the drop of a shard that nothing closes, as when its slot fails.
+#[compio::test]
+async fn it_counts_the_shards_that_lead() {
+    simulate(async |env| {
+        let director = Rc::clone(&env.director);
+        let sd = env.shard(1);
+        sd.new_term(NAMESPACE, 1, None).await.unwrap();
+        assert_eq!(director.leaders(), 0);
+        for term in 1..=3 {
+            lead_again(&sd, term).await.unwrap();
+            assert_eq!(director.leaders(), 1);
+            lead_again(&sd, term).await.unwrap_err();
+            assert_eq!(director.leaders(), 1);
+            sd.new_term(NAMESPACE, term + 1, None).await.unwrap();
+            assert_eq!(director.leaders(), 0);
+        }
+        lead_again(&sd, 4).await.unwrap();
+        let deleted = lead(&env, 2, 1, None).await;
+        let dropped = lead(&env, 3, 1, None).await;
+        assert_eq!(director.leaders(), 3);
+
+        sd.truncate(NAMESPACE, 4, INVALID_OFFSET).await.unwrap();
+        assert_eq!(director.leaders(), 2);
+        lead_again(&sd, 4).await.unwrap();
+        assert_eq!(director.leaders(), 3);
+
+        deleted.delete(NAMESPACE, 0).await.unwrap_err();
+        assert_eq!(director.leaders(), 3);
+        deleted.delete(NAMESPACE, 1).await.unwrap();
+        assert_eq!(director.leaders(), 2);
+        director.remove(2);
+        drop(deleted);
+        assert_eq!(director.leaders(), 2);
+
+        director.remove(3);
+        drop(dropped);
+        assert_eq!(director.leaders(), 1);
+
+        // One that steps down before it closes, and one that closes as it leads
+        let stepped_down = lead(&env, 4, 1, None).await;
+        stepped_down.new_term(NAMESPACE, 2, None).await.unwrap();
+        for shard in [stepped_down, sd] {
+            shard.close().await.unwrap();
+            shard.close().await.unwrap();
+        }
+        assert_eq!(director.leaders(), 0);
     })
     .await;
 }

@@ -15,8 +15,8 @@
 //! The slots of the server, threads of grpc-compio's: the data slots, which run the shards and
 //! serve the ports ([`DataSlot`]), and the ctl slot, which places the shards and changes the whole
 //! server ([`CtlSlot`]), with a directory for each. The data slots start from one
-//! [`DataSlotConfig`], and watch the assignments that the ctl slot gives. The slots share nothing
-//! else. A bridge of grpc-compio passes their messages ([`ToCtl`], [`ToData`]), each in the
+//! [`DataSlotConfig`], and watch the assignments that the ctl slot gives. Each counts its
+//! shards that lead, for the ctl slot to read as it assigns a slot. The slots share nothing else. A bridge of grpc-compio passes their messages ([`ToCtl`], [`ToData`]), each in the
 //! directory of the slot that receives it. Another takes the calls for the whole server from the
 //! internal port of the data slots to the ctl slot, which serves them.
 //!

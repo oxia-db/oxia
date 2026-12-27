@@ -50,13 +50,13 @@ use crate::slot::tests::fixtures::{
 #[compio::test]
 async fn test_data_slot_learn_keeps_the_first_instance() {
     let wal_dir = TempDir::new("data-slot");
-    let without_instance = new_data_slot(&wal_dir.0, watch().1);
+    let without_instance = new_data_slot(&wal_dir.0, watch().1, LeaderCount::default());
     assert_eq!(without_instance.status(), SlotStatus::Pending);
     without_instance.learn_instance_id(None);
     assert_eq!(without_instance.status(), SlotStatus::Serving);
     assert_eq!(without_instance.instance_id(), None);
 
-    let bound = new_data_slot(&wal_dir.0, watch().1);
+    let bound = new_data_slot(&wal_dir.0, watch().1, LeaderCount::default());
     bound.learn_instance_id(Some("cluster-a".to_owned()));
     bound.learn_instance_id(Some("cluster-b".to_owned()));
     assert_eq!(bound.instance_id(), Some("cluster-a"));
@@ -240,7 +240,7 @@ async fn test_data_slot_takes_the_assignments() {
     for leader in ["server1", "server2"] {
         publish(leader);
     }
-    let slot = new_data_slot(&wal_dir.0, latest);
+    let slot = new_data_slot(&wal_dir.0, latest, LeaderCount::default());
     let assignments = slot.assignments();
     assert!(!assignments.initialized());
     assignments.changed().await;
@@ -330,7 +330,8 @@ fn test_director_config_takes_the_interval_of_the_checksums() {
         let slot_config =
             DataSlotConfig::new(config, FileFs, replication_provider_factory, watch().1);
         let replication_provider = GrpcReplicationProvider::new(None, String::new);
-        let director_config = director_config(&slot_config, replication_provider);
+        let director_config =
+            director_config(&slot_config, replication_provider, LeaderCount::default());
         assert_eq!(director_config.checksum_interval, expected);
     }
 }
