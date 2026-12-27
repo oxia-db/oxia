@@ -27,6 +27,12 @@ fn test_data_slot_config_sizes_the_cache_of_the_logs() {
     let mut config = Config::default();
     config.storage.wal.cache_size_bytes = 3 << 20;
     let replication_provider_factory = ReplicationProviderFactory::default();
-    let slot_config = DataSlotConfig::new(config, FileFs, replication_provider_factory, watch().1);
+    let slot_config = DataSlotConfig::new(
+        config,
+        FileFs,
+        replication_provider_factory,
+        watch().1,
+        Arc::default(),
+    );
     assert_eq!(slot_config.log_buffer_permits.memory_limit(), 3 << 20);
 }

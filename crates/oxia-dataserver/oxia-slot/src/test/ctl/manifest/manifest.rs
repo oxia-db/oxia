@@ -100,8 +100,10 @@ async fn test_manifest_open_fails_to_create_file() {
 async fn test_manifest_set_instance_id() {
     simulate(async |fs| {
         let manifest = open(&fs).await;
+        let shared = manifest.shared_instance_id();
         let ops = fs.ops();
         let bound = manifest.set_instance_id("instance-1").await.unwrap();
+        assert_eq!(shared.get().unwrap(), "instance-1");
         assert_eq!(bound, Binding::Bound);
         assert_eq!(fs.ops() - ops, WRITE_OPS);
         assert_eq!(manifest.instance_id(), Some("instance-1"));
@@ -162,6 +164,7 @@ async fn test_manifest_set_instance_id_write_error() {
                 "{op}: {error}"
             );
             assert_eq!(manifest.instance_id(), None, "{op}");
+            assert_eq!(manifest.shared_instance_id().get(), None, "{op}");
 
             let bound = manifest.set_instance_id("instance-1").await.unwrap();
             assert_eq!(bound, Binding::Bound);

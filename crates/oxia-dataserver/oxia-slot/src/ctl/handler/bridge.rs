@@ -20,7 +20,7 @@ use grpc_compio::server::SlotContext;
 use oxia_shard::ShardDirector;
 
 use crate::ToData;
-use crate::ctl::{CtlSlot, FindOrAssign, Found, Lead, Left, ToCtl};
+use crate::ctl::{CtlSlot, FindOrAssign, Lead, Left, ToCtl};
 use crate::data;
 use crate::initial::lead_initial_shards;
 
@@ -64,32 +64,22 @@ impl<D: ShardDirector + 'static> CtlSlot<D> {
         }
     }
 
-    /// Where `shard` is. If no data slot has it, it is assigned one, but only for a call of the server's
-    /// own instance: `instance_id` is the one that a call names which may have the shard assigned, and
-    /// None for a call that may only find it.
+    /// The slot of `shard`, or None. If no data slot has it, it is assigned one, but only for a call of
+    /// the server's own instance: `instance_id` is the one that a call names which may have the shard
+    /// assigned, and None for a call that may only find it.
     ///
     /// Even once the server closes: the data slot refuses the call then, as it does for any shard.
     pub(in crate::ctl) fn find_or_assign_shard(
         &self,
         shard: i64,
         instance_id: Option<&str>,
-    ) -> Found {
-        let bound = self.instance_id();
-        // Until a handshake binds the server, nothing looks at the table
-        if bound.is_none() && self.manifest.is_some() {
-            return Found::NotInitialized;
-        }
+    ) -> Option<SlotId> {
         let mut routes = self.routes.borrow_mut();
-        // A server that has initial shards is bound to none, as a call that names none
-        let slot = if instance_id.is_some() && instance_id == bound {
+        // The server may be bound to none, as a call that names none
+        if instance_id.is_some() && instance_id == self.instance_id() {
             Some(routes.assign(shard))
         } else {
             routes.get(shard)
-        };
-        let instance_id = bound.map(str::to_owned);
-        match slot {
-            Some(slot) => Found::Slot { slot, instance_id },
-            None => Found::None { instance_id },
         }
     }
 }

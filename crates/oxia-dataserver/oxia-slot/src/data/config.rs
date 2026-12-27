@@ -17,7 +17,7 @@
 use std::fmt;
 use std::iter;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use fanwal::Permits;
@@ -53,18 +53,23 @@ pub struct DataSlotConfig<F, R> {
     pub(crate) log_buffer_permits: Permits,
     /// The assignments that the ctl slot gives, which each data slot follows.
     pub(crate) assignments: Watch<Arc<Assignments>>,
+    /// The instance that the server is bound to, which the `MANIFEST` sets once, and never changes: unset
+    /// before a handshake, and for good if the server has initial shards.
+    pub(crate) instance_id: Arc<OnceLock<String>>,
     /// How many shards of each data slot lead, which the slot counts, for the ctl slot.
     pub leaders: Arc<[LeaderCount]>,
 }
 
 impl<F, R> DataSlotConfig<F, R> {
     /// What the data slots of a server with `config` start from: its logs have the memory of
-    /// `storage.wal.cacheSizeBytes`.
+    /// `storage.wal.cacheSizeBytes`. They read the `instance_id` of the server from the value that the
+    /// [`Manifest`](crate::Manifest) sets, or, without one, from one that nothing does.
     pub fn new(
         config: Config,
         fs: F,
         replication_provider_factory: ReplicationProviderFactory<R>,
         assignments: Watch<Arc<Assignments>>,
+        instance_id: Arc<OnceLock<String>>,
     ) -> Self {
         let Config {
             server,
@@ -85,6 +90,7 @@ impl<F, R> DataSlotConfig<F, R> {
             log_buffer_permits: Permits::new(storage.wal.cache_size_bytes),
             storage,
             assignments,
+            instance_id,
             leaders: leaders.collect(),
         }
     }

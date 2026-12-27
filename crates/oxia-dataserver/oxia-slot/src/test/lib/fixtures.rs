@@ -20,10 +20,11 @@ use std::path::Path;
 use std::pin::Pin;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Wake, Waker};
 
 use grpc_compio::BoxError;
+use grpc_compio::routing::SlotId;
 use grpc_compio::server::{
     MailboxRef, Router, Routes, Server, Slot, SlotBridge, SlotContext, SlotHandle, Slots,
 };
@@ -40,8 +41,8 @@ use roble::FileFs;
 use tokio::sync::{Barrier, oneshot};
 
 use crate::assignments::Assignments;
+use crate::ctl::FindOrAssign;
 use crate::ctl::manifest::Manifest;
-use crate::ctl::{FindOrAssign, Found};
 use crate::error::SlotError;
 use crate::{CtlSlot, DataSlot, DataSlotConfig, ToCtl};
 
@@ -53,10 +54,11 @@ pub(crate) type TestData = DataSlot<Director<FileFs, GrpcReplicationProvider>>;
 pub(crate) type TestCtl = CtlSlot<Director<FileFs, GrpcReplicationProvider>>;
 
 /// A data slot, made on its own thread, which watches the `assignments`, and counts its
-/// shards that lead in `leaders`. Its files are in `dir`.
+/// shards that lead in `leaders`. The server is bound to `instance_id`. Its files are in `dir`.
 pub(crate) fn new_data_slot(
     dir: &Path,
     assignments: Watch<Arc<Assignments>>,
+    instance_id: Arc<OnceLock<String>>,
     leaders: LeaderCount,
 ) -> TestData {
     let mut config = Config::default();
@@ -64,8 +66,13 @@ pub(crate) fn new_data_slot(
     config.storage.database.dir = dir.join("db");
     config.fill_defaults();
     let replication_provider_factory = ReplicationProviderFactory::default();
-    let slot_config =
-        DataSlotConfig::new(config, FileFs, replication_provider_factory, assignments);
+    let slot_config = DataSlotConfig::new(
+        config,
+        FileFs,
+        replication_provider_factory,
+        assignments,
+        instance_id,
+    );
     DataSlot::new(CancellationToken::new(), &slot_config, leaders)
 }
 
@@ -83,25 +90,23 @@ pub(crate) enum Start {
     InitialShards,
     /// No handshake has bound the server yet.
     Unbound,
-    /// The `MANIFEST` has [`INSTANCE`].
+    /// The `MANIFEST` has [`INSTANCE`] as the server starts.
     Bound,
 }
 
-/// The ctl slot of two data slots, which count their `leaders`, and watch the `assignments`. Its
-/// `MANIFEST` is in `dir`.
-pub(crate) async fn new_ctl_slot(
-    start: Start,
-    dir: &Path,
+/// The ctl slot of two data slots, which count their `leaders`, and watch the `assignments`.
+pub(crate) fn new_ctl_slot(
+    manifest: Option<Manifest<FileFs>>,
     leaders: [LeaderCount; 2],
     assignments: Publisher<Arc<Assignments>>,
-) -> Result<TestCtl, BoxError> {
-    Ok(TestCtl::new(
+) -> TestCtl {
+    TestCtl::new(
         CancellationToken::new(),
         &Config::default().into(),
         Arc::new(leaders),
-        new_manifest(start, dir).await?,
+        manifest,
         assignments,
-    ))
+    )
 }
 
 /// The `MANIFEST` that a ctl slot starts with, in `dir`, if it has one.
@@ -112,11 +117,20 @@ pub(crate) async fn new_manifest(
     if matches!(start, Start::InitialShards) {
         return Ok(None);
     }
-    let manifest = Manifest::open(FileFs, &dir.join("db")).await?;
+    let dir = dir.join("db");
+    let mut manifest = Manifest::open(FileFs, &dir).await?;
     if matches!(start, Start::Bound) {
         manifest.set_instance_id(INSTANCE).await?;
+        manifest = Manifest::open(FileFs, &dir).await?;
     }
     Ok(Some(manifest))
+}
+
+/// The value that has the instance of the server of `manifest`, if it has one.
+pub(crate) fn instance_id_of(manifest: Option<&Manifest<FileFs>>) -> Arc<OnceLock<String>> {
+    manifest
+        .map(Manifest::shared_instance_id)
+        .unwrap_or_default()
 }
 
 /// Runs `check` on two data slots at once, with a barrier for their steps, and
@@ -129,7 +143,9 @@ pub(crate) async fn on_data_slots(
     let check = Arc::new(check);
     let steps = Arc::new(Barrier::new(2));
     let files = TempDir::new("data-slots");
-    let (dir, ctl_dir) = (files.0.clone(), files.0.clone());
+    let dir = files.0.clone();
+    let manifest = new_manifest(start, &dir).await.unwrap();
+    let instance_id = instance_id_of(manifest.as_ref());
     let bridge = SlotBridge::<TestCtl, TestData>::new();
     let (assignments, latest) = watch();
     let leaders = <[LeaderCount; 2]>::default();
@@ -137,7 +153,7 @@ pub(crate) async fn on_data_slots(
     let data = Slots::new("data", 2)
         .mailbox(move |slot_ctx: SlotContext| {
             let leaders = counted[slot_ctx.id().index()].clone();
-            new_data_slot(&dir, latest.clone(), leaders)
+            new_data_slot(&dir, latest.clone(), Arc::clone(&instance_id), leaders)
         })
         .bridge(&bridge)
         .add_server(move |slot_ctx: SlotContext<TestData>| {
@@ -149,9 +165,7 @@ pub(crate) async fn on_data_slots(
         })
         .serve();
     let ctl = Slot::new("ctl")
-        .mailbox(move |_: SlotContext| async move {
-            new_ctl_slot(start, &ctl_dir, leaders, assignments).await
-        })
+        .mailbox(move |_: SlotContext| new_ctl_slot(manifest, leaders, assignments))
         .bridge(&bridge)
         .serve();
     data.ready().await.unwrap();
@@ -177,7 +191,7 @@ pub(crate) fn no_routes() -> Result<Router, BoxError> {
 pub(crate) struct HeldCtl {
     ctl: MailboxRef<ToCtl>,
     /// Whose waker holds the thread of the ctl slot.
-    _answer: oneshot::Receiver<Found>,
+    _answer: oneshot::Receiver<Option<SlotId>>,
     release: Sender<()>,
 }
 
@@ -215,7 +229,7 @@ impl HeldCtl {
 }
 
 /// A question that changes nothing.
-fn find(reply: oneshot::Sender<Found>) -> ToCtl {
+fn find(reply: oneshot::Sender<Option<SlotId>>) -> ToCtl {
     ToCtl::FindOrAssign(FindOrAssign {
         shard: 0,
         instance_id: None,

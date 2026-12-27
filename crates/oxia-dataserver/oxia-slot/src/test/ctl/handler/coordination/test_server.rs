@@ -78,7 +78,8 @@ impl TestServer {
         let dir = files.0.clone();
         let data = Slots::new("data", 1)
             .mailbox(move |_: SlotContext| {
-                new_data_slot(&dir, latest.clone(), LeaderCount::default())
+                // Every call crosses to the ctl slot: none reads the instance here
+                new_data_slot(&dir, latest.clone(), Arc::default(), LeaderCount::default())
             })
             .bridge(&bridge)
             .add_server(move |slot_ctx: SlotContext<TestData>| {

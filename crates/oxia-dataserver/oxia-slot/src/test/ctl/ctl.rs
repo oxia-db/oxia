@@ -30,9 +30,10 @@ use oxia_shard::tests::TempDir;
 use oxia_sharding::generate_assignments;
 
 use super::*;
-use crate::ctl::Found;
 use crate::error::SlotError;
-use crate::tests::fixtures::{INSTANCE, Start, TestCtl, leading, new_ctl_slot, no_routes};
+use crate::tests::fixtures::{
+    INSTANCE, Start, TestCtl, leading, new_ctl_slot, new_manifest, no_routes,
+};
 
 /// The ctl slot refuses what a coordinator still changes as the server closes: the data slots keep
 /// the assignments that they have.
@@ -40,11 +41,9 @@ use crate::tests::fixtures::{INSTANCE, Start, TestCtl, leading, new_ctl_slot, no
 async fn test_ctl_slot_refuses_the_changes_once_the_server_closes() {
     let (assignments, mut latest) = watch();
     let files = TempDir::new("ctl-slot");
-    let dir = files.0.clone();
+    let manifest = new_manifest(Start::Bound, &files.0).await.unwrap();
     let ctl = Slot::new("ctl")
-        .mailbox(move |_: SlotContext| async move {
-            new_ctl_slot(Start::Bound, &dir, Default::default(), assignments).await
-        })
+        .mailbox(move |_: SlotContext| new_ctl_slot(manifest, Default::default(), assignments))
         .add_server(|slot_ctx: SlotContext<TestCtl>| async move {
             let slot = slot_ctx.local();
             slot.assign(leading("server1")).unwrap();
@@ -74,9 +73,9 @@ impl Env {
     pub(in crate::ctl) async fn new(start: Start) -> Self {
         let (assignments, latest) = watch();
         let files = TempDir::new("ctl");
-        let ctl = new_ctl_slot(start, &files.0, Default::default(), assignments).await;
+        let manifest = new_manifest(start, &files.0).await.unwrap();
         Env {
-            ctl: ctl.unwrap(),
+            ctl: new_ctl_slot(manifest, Default::default(), assignments),
             latest,
             _files: files,
         }
@@ -91,19 +90,9 @@ impl Env {
     }
 }
 
-/// What a server of [`INSTANCE`] answers for a shard on `slot`.
-pub(in crate::ctl) fn on_slot(slot: u32) -> Found {
-    Found::Slot {
-        slot: SlotId::new(slot),
-        instance_id: Some(INSTANCE.to_owned()),
-    }
-}
-
-/// What a server of [`INSTANCE`] answers for a shard on no slot.
-pub(in crate::ctl) fn nowhere() -> Found {
-    Found::None {
-        instance_id: Some(INSTANCE.to_owned()),
-    }
+/// The answer for a shard on `slot`.
+pub(in crate::ctl) fn on_slot(slot: u32) -> Option<SlotId> {
+    Some(SlotId::new(slot))
 }
 
 /// The assignments in which `leader` leads the shard 1, and which allow one authority.
@@ -125,17 +114,15 @@ fn assignments(leader: &str) -> ShardAssignments {
 }
 
 /// A handshake binds the server once. Nothing is placed before, not even for a call that names no
-/// instance: a data slot must not take the server for a standalone one.
+/// instance.
 #[compio::test]
 async fn test_ctl_bind() {
     let Env { ctl, .. } = Env::new(Start::Unbound).await;
-    assert_eq!(
-        ctl.find_or_assign_shard(1, Some(INSTANCE)),
-        Found::NotInitialized
-    );
-    assert_eq!(ctl.find_or_assign_shard(1, None), Found::NotInitialized);
+    for instance_id in [None, Some(INSTANCE)] {
+        assert_eq!(ctl.find_or_assign_shard(1, instance_id), None);
+    }
     assert_eq!(ctl.bind(INSTANCE).await.unwrap(), Binding::Bound);
-    assert_eq!(ctl.find_or_assign_shard(1, None), nowhere());
+    assert_eq!(ctl.find_or_assign_shard(1, None), None);
     assert_eq!(ctl.bind(INSTANCE).await.unwrap(), Binding::AlreadyBound);
     let refused = ctl.bind("cluster-b").await.unwrap_err();
     assert!(matches!(refused, SlotError::InstanceIdMismatch { .. }));
@@ -162,21 +149,11 @@ async fn test_ctl_assign() {
 #[compio::test]
 async fn test_ctl_of_a_standalone_server() {
     let mut env = Env::new(Start::InitialShards).await;
-    assert_eq!(
-        env.ctl.find_or_assign_shard(0, None),
-        Found::None { instance_id: None }
-    );
-    let found = Found::Slot {
-        slot: SlotId::new(0),
-        instance_id: None,
-    };
-    let other = Some(INSTANCE);
-    assert_eq!(
-        env.ctl.find_or_assign_shard(0, other),
-        Found::None { instance_id: None }
-    );
+    for instance_id in [None, Some(INSTANCE)] {
+        assert_eq!(env.ctl.find_or_assign_shard(0, instance_id), None);
+    }
     assert_eq!(env.ctl.routes.borrow_mut().assign(0), SlotId::new(0));
-    assert_eq!(env.ctl.find_or_assign_shard(0, None), found);
+    assert_eq!(env.ctl.find_or_assign_shard(0, None), on_slot(0));
 
     let assignments = generate_assignments(1, KeySortingType::NATURAL);
     env.ctl.assign(assignments).unwrap();
@@ -208,7 +185,7 @@ async fn test_ctl_close() {
     // A data slot must not take this server for a standalone one
     let env = Env::new(Start::Unbound).await;
     env.ctl.tasks().ctx().cancel();
-    assert_eq!(env.ctl.find_or_assign_shard(1, None), Found::NotInitialized);
+    assert_eq!(env.ctl.find_or_assign_shard(1, None), None);
 }
 
 /// As Go, which logs the assignments only at the debug level, and never those of a standalone

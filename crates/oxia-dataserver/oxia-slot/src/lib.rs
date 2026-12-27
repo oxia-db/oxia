@@ -17,8 +17,9 @@
 //! server ([`CtlSlot`]), with a directory for each. `oxia-server` starts them, and closes them.
 //!
 //! The data slots start from one [`DataSlotConfig`], and watch the `assignments` that the ctl slot
-//! gives. Each counts its shards that lead, for the ctl slot to read as it assigns a slot. The slots
-//! share nothing else. A bridge of grpc-compio passes their messages ([`ToCtl`], `ToData`), each in
+//! gives. Each counts its shards that lead, for the ctl slot to read as it assigns a slot, and reads
+//! the instance that the server is bound to, which the [`Manifest`] sets once. The slots share nothing
+//! else. A bridge of grpc-compio passes their messages ([`ToCtl`], `ToData`), each in
 //! the directory of the slot that receives it. Another takes the calls for the whole server from the
 //! internal port of the data slots to the ctl slot, which serves them.
 //!
@@ -37,8 +38,6 @@ mod route;
 use grpc_compio::server::SlotBridge;
 
 pub use self::ctl::{CtlSlot, CtlSlots, Lead, Manifest, ToCtl, read_instance_id};
-#[cfg(test)]
-pub(crate) use self::data::SlotStatus;
 pub(crate) use self::data::ToData;
 pub use self::data::{DataSlot, DataSlotConfig, DataSlots, GrpcServer};
 

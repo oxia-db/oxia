@@ -15,7 +15,6 @@
 //! How the ctl slot has the initial shards lead, with data slots that only answer.
 
 use std::cell::RefCell;
-use std::path::Path;
 use std::sync::Arc;
 use std::task::Poll;
 
@@ -28,17 +27,11 @@ use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 
 use super::*;
 use crate::assignments::{Assignments, SlotAssignments};
-use crate::tests::fixtures::{SHARDS, Start, TestCtl, new_ctl_slot};
+use crate::tests::fixtures::{SHARDS, TestCtl, new_ctl_slot};
 
 /// The ctl slot of two data slots, without its thread.
-async fn new_ctl(assignments: Publisher<Arc<Assignments>>) -> TestCtl {
-    let ctl = new_ctl_slot(
-        Start::InitialShards,
-        Path::new(""),
-        Default::default(),
-        assignments,
-    );
-    ctl.await.unwrap()
+fn new_ctl(assignments: Publisher<Arc<Assignments>>) -> TestCtl {
+    new_ctl_slot(None, Default::default(), assignments)
 }
 
 /// Each data slot leads its part of the initial shards, and only then do they
@@ -47,7 +40,7 @@ async fn new_ctl(assignments: Publisher<Arc<Assignments>>) -> TestCtl {
 async fn test_ctl_lead_initial_shards() {
     for failing in [None, Some(1)] {
         let (assignments, mut latest) = watch();
-        let ctl = new_ctl(assignments).await;
+        let ctl = new_ctl(assignments);
         let asked = RefCell::new(Vec::new());
         let mail = async |slot: SlotId, message| {
             let ToData::Lead(data::Lead { shards, reply, .. }) = message else {
@@ -95,7 +88,7 @@ async fn test_ctl_lead_initial_shards() {
 /// drops what it is asked, or once the server closes.
 #[compio::test]
 async fn test_ctl_lead_initial_shards_as_the_server_stops() {
-    let ctl = new_ctl(watch().0).await;
+    let ctl = new_ctl(watch().0);
     let stopped = lead_initial_shards(&ctl, SHARDS, async |_, _| {}).await;
     let stopped = stopped.unwrap_err();
     assert!(matches!(stopped, SlotError::SlotStopped), "{stopped}");

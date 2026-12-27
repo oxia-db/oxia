@@ -14,11 +14,11 @@
 
 //! A data slot: its state, made from its configuration, and its mailbox.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use fanwal::{Buffer, Permits};
 use grpc_compio::routing::SlotId;
@@ -34,43 +34,26 @@ use tokio::sync::oneshot;
 use super::{DataSlotConfig, ToData};
 use crate::admission::ServerInstance;
 use crate::assignments::SlotAssignments;
-use crate::ctl::{FindOrAssign, Found, Left};
+use crate::ctl::{FindOrAssign, Left};
 use crate::{CtlSlot, ToCtl};
 
 #[cfg(test)]
 #[path = "../test/data/data.rs"]
 mod tests;
 
-/// What a data slot does with the calls that it gets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SlotStatus {
-    /// It knows no instance that the server is bound to: it asks the ctl slot,
-    /// which waits for a handshake.
-    Pending,
-    /// It serves every call.
-    Serving,
-    /// The server closes: it refuses the calls.
-    Closing,
-}
-
-/// A shard that no server has.
-const NO_SHARD: i64 = i64::MIN;
-
 /// The ctl slot, the only one of its set.
 const CTL_SLOT: SlotId = SlotId::new(0);
-
-/// The id of the instance that the server is bound to, as a data slot knows
-/// it, once it does.
-type InstanceId = Rc<OnceCell<String>>;
 
 /// A data slot: the shards that run there, and what their calls need.
 pub struct DataSlot<D: ShardDirector> {
     /// What the slot runs beside its calls, in a child of the context of the server.
     tasks: Rc<Tasks>,
-    status: Cell<SlotStatus>,
-    /// The instance that the ctl slot named with its answers: a slot can't
-    /// have a shard before it has asked.
-    instance_id: InstanceId,
+    /// Whether the slot refuses its calls, as the server closes.
+    is_closing: Cell<bool>,
+    /// The instance that the server is bound to, once it is. The slots share it, and so only the calls
+    /// of the internal port read it, one atomic load each (D39), and the streams to the followers, as
+    /// they open. No call clones the `Arc`: a clone writes a count that all the threads share.
+    instance_id: Arc<OnceLock<String>>,
     /// The shards that the slot runs.
     director: Rc<D>,
     /// The slots of the shards that the ctl slot said to be on others, which
@@ -94,9 +77,8 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
         leaders: LeaderCount,
     ) -> Self {
         let tasks = Rc::new(Tasks::new(server_ctx.child_token()));
-        let instance_id = InstanceId::default();
-        let known = Rc::clone(&instance_id);
-        let instance = Box::new(move || known.get().cloned().unwrap_or_default());
+        let instance_id = Arc::clone(&config.instance_id);
+        let instance = Box::new(move || instance_id.get().cloned().unwrap_or_default());
         let replication_provider = config.replication_provider_factory.make(instance);
         let director = Rc::new(Director::new(director_config(
             config,
@@ -109,8 +91,8 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
         tasks.spawn(async move { followed.follow(ctx, latest).await });
         DataSlot {
             tasks,
-            status: Cell::new(SlotStatus::Pending),
-            instance_id,
+            is_closing: Cell::new(false),
+            instance_id: Arc::clone(&config.instance_id),
             director,
             others: RefCell::default(),
             left: Cell::new(0),
@@ -125,12 +107,12 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
         &self.tasks
     }
 
-    /// What the slot does with its calls.
-    pub(crate) fn status(&self) -> SlotStatus {
-        self.status.get()
+    /// Whether the slot refuses its calls, as the server closes.
+    pub(crate) fn is_closing(&self) -> bool {
+        self.is_closing.get()
     }
 
-    /// The instance that the server is bound to, if the slot knows it.
+    /// The instance that the server is bound to, if it is.
     pub(crate) fn instance_id(&self) -> Option<&str> {
         self.instance_id.get().map(String::as_str)
     }
@@ -194,20 +176,8 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
         }
     }
 
-    /// The instance that the server is bound to, if it is: asked of the ctl slot
-    /// by the first call that needs it.
-    pub(crate) async fn fetch_instance_id(slot_ctx: &SlotContext<Self>) -> Option<&str> {
-        let state = slot_ctx.local();
-        if state.status() == SlotStatus::Pending {
-            // The answer comes with it, whatever the shard
-            Self::locate(slot_ctx, NO_SHARD, None).await;
-        }
-        state.instance_id()
-    }
-
     /// The slot that the ctl slot says to have `shard`, as
-    /// [`find_or_assign_slot`](Self::find_or_assign_slot) asks. The slot learns the
-    /// instance of the server from the answer.
+    /// [`find_or_assign_slot`](Self::find_or_assign_slot) asks.
     async fn locate(
         slot_ctx: &SlotContext<Self>,
         shard: i64,
@@ -221,21 +191,11 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
         });
         // Fails, as the answer then does, if the ctl slot has stopped
         let _ = slot_ctx.bridge().mailbox(CTL_SLOT).mail(find).await;
-        let found = found.await;
-        let state = slot_ctx.local();
-        match found {
-            Ok(Found::Slot { slot, instance_id }) => {
-                state.learn_instance_id(instance_id);
-                Some(slot)
-            }
-            Ok(Found::None { instance_id }) => {
-                state.learn_instance_id(instance_id);
-                None
-            }
-            Ok(Found::NotInitialized) => None,
+        match found.await {
+            Ok(slot) => slot,
             // The ctl slot has stopped, and so the server stops
             Err(_) => {
-                state.status.set(SlotStatus::Closing);
+                slot_ctx.local().is_closing.set(true);
                 None
             }
         }
@@ -264,17 +224,6 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
     pub(super) fn count_left(&self) {
         self.left.set(self.left.get() + 1);
     }
-
-    /// Keeps the instance of the server, which never changes once it has one.
-    /// One that has initial shards has none.
-    fn learn_instance_id(&self, instance_id: Option<String>) {
-        if let Some(instance_id) = instance_id {
-            let _ = self.instance_id.set(instance_id);
-        }
-        if self.status.get() == SlotStatus::Pending {
-            self.status.set(SlotStatus::Serving);
-        }
-    }
 }
 
 impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
@@ -288,7 +237,7 @@ impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
     /// the watches of the health, and closes the shards, which ends their
     /// calls: the ports then give the few calls left a moment to end.
     async fn on_shutdown(&self, _: &SlotContext<Self>) {
-        self.status.set(SlotStatus::Closing);
+        self.is_closing.set(true);
         self.assignments.close();
         self.director.close().await;
     }
@@ -302,12 +251,12 @@ impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
 }
 
 impl<D: ShardDirector + 'static> ServerInstance for SlotContext<DataSlot<D>> {
-    async fn instance_id(&self) -> Option<&str> {
-        DataSlot::fetch_instance_id(self).await
+    fn instance_id(&self) -> Option<&str> {
+        self.local().instance_id()
     }
 
     fn is_closing(&self) -> bool {
-        self.local().status() == SlotStatus::Closing
+        self.local().is_closing()
     }
 }
 
@@ -318,7 +267,7 @@ impl<D: ShardDirector + 'static> Bridged for DataSlot<D> {
 impl<D: ShardDirector + 'static> fmt::Debug for DataSlot<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DataSlot")
-            .field("status", &self.status.get())
+            .field("closing", &self.is_closing())
             .finish_non_exhaustive()
     }
 }

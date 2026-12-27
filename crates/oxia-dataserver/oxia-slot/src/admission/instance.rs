@@ -27,7 +27,7 @@ use crate::route::find_method;
 /// What a slot knows of its server, for the check of the calls that come from the cluster.
 pub(crate) trait ServerInstance: 'static {
     /// The instance that the server is bound to, if it is.
-    async fn instance_id(&self) -> Option<&str>;
+    fn instance_id(&self) -> Option<&str>;
 
     /// Whether the server closes: no call opens a shard any more.
     fn is_closing(&self) -> bool;
@@ -40,7 +40,7 @@ pub(crate) struct InstanceControl<S>(pub(crate) S);
 
 impl<S: ServerInstance> Layer for InstanceControl<S> {
     async fn call(&self, call: Call, next: Next<'_>) -> Status {
-        let bound = self.0.instance_id().await;
+        let bound = self.0.instance_id();
         if let Err(status) = check_instance_id(call.path(), bound, call.headers()) {
             return status;
         }

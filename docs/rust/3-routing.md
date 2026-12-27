@@ -145,7 +145,7 @@ of the whole server is no message: the call itself goes to the ctl slot (§9).
 
 | To the ctl slot | |
 |---|---|
-| `FindOrAssign` | Where is this shard? With the instance that the call names, if it may have the shard assigned to a slot when none has it, or none. The answer is the shard's slot, or none, and the instance that the server is bound to; or that no handshake has bound the server yet. |
+| `FindOrAssign` | Where is this shard? With the instance that the call names, if it may have the shard assigned to a slot when none has it, or none. The answer is the shard's slot, or none. |
 | `Left` | The shard was deleted on its slot. |
 | `Lead` | Have the data slots lead the initial shards of a server without a coordinator, until it embeds one. |
 
@@ -156,9 +156,8 @@ of the whole server is no message: the call itself goes to the ctl slot (§9).
 
 An answer comes back on a channel of its own, which a call awaits, never the handling of
 a message. No message brings the assignments to a data slot, which watches them (§9).
-And none says that the server starts, is bound or closes: each side has a status of its
-own (pending, serving, closing), a data slot hears of the instance with its first
-answer, and grpc-compio tells each slot of the shutdown.
+And none says that the server starts, is bound or closes: every slot reads the instance
+from one value that they share (§9), and grpc-compio tells each slot of the shutdown.
 
 ## 6. The table of shards
 
@@ -363,11 +362,13 @@ before, then the new one.
 
 **A handshake is answered once the `MANIFEST` has the id.** Two coordinators can call at once,
 and the write waits for the disk: a lock of the ctl slot has one handshake bind the server at
-a time, and the other finds it bound. The write goes on if the coordinator leaves. The data
-slots hear of the instance with
-the answer to their first question (§5): a slot can't have a shard before it has asked, and
-until then it asks for every call that names an instance. The id that the `MANIFEST` has
-when the server starts counts as a handshake.
+a time, and the other finds it bound. The write goes on if the coordinator leaves. The id is one value
+that all the slots share, an `OnceLock` that the `MANIFEST` sets once it is written, before
+the handshake is answered: from the answer on, every data slot takes the calls of that
+instance. Nothing changes it afterwards. The id that the `MANIFEST` has when the server
+starts counts as a handshake. A server that has initial shards has none, for good. Only the
+calls of the internal port read it, one atomic load each, and the streams to the followers,
+as they open.
 
 **The close of the server ends the streams** of the clients, and that of the coordinator,
 which never ends it: with `OK`, as in the Go server.

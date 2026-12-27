@@ -14,8 +14,8 @@
 
 //! The file, and the instance that it binds the server to.
 
-use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use oxia_file::{read_file, replace_file};
 use roble::Fs;
@@ -45,8 +45,8 @@ pub struct Manifest<F: Fs> {
     fs: F,
     path: PathBuf,
     /// Empty before a cluster binds the server, where Go has "". It never
-    /// changes afterwards.
-    instance_id: OnceCell<String>,
+    /// changes afterwards. The data slots read it too.
+    instance_id: Arc<OnceLock<String>>,
 }
 
 impl<F: Fs> Manifest<F> {
@@ -70,7 +70,7 @@ impl<F: Fs> Manifest<F> {
         Ok(Manifest {
             fs,
             path,
-            instance_id: instance_id.map(OnceCell::from).unwrap_or_default(),
+            instance_id: Arc::new(instance_id.map(OnceLock::from).unwrap_or_default()),
         })
     }
 
@@ -78,6 +78,12 @@ impl<F: Fs> Manifest<F> {
     /// cluster binds it.
     pub fn instance_id(&self) -> Option<&str> {
         self.instance_id.get().map(String::as_str)
+    }
+
+    /// The value that has the id once the server is bound, for the data slots, which start from it.
+    #[must_use]
+    pub fn shared_instance_id(&self) -> Arc<OnceLock<String>> {
+        Arc::clone(&self.instance_id)
     }
 
     /// Binds the server to the instance `id`, for good: binding it to its own id

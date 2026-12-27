@@ -26,8 +26,7 @@ use oxia_shard::{Leadership, Role, ShardControl, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::SlotStatus;
-use crate::ctl::ctl::tests::{Env, nowhere, on_slot};
+use crate::ctl::ctl::tests::{Env, on_slot};
 use crate::error::SlotError;
 use crate::tests::fixtures::{INSTANCE, Start, TestData, on_data_slots, stop};
 
@@ -37,18 +36,18 @@ use crate::tests::fixtures::{INSTANCE, Start, TestData, on_data_slots, stop};
 async fn test_ctl_find_or_assign_shard() {
     let Env { ctl, .. } = Env::new(Start::Bound).await;
     for (shard, slot) in [(1, 0), (2, 1), (3, 0), (1, 0)] {
-        assert_eq!(ctl.find_or_assign_shard(4, None), nowhere());
+        assert_eq!(ctl.find_or_assign_shard(4, None), None);
         assert_eq!(
             ctl.find_or_assign_shard(shard, Some(INSTANCE)),
             on_slot(slot)
         );
     }
     for instance_id in [None, Some("cluster-b")] {
-        assert_eq!(ctl.find_or_assign_shard(4, instance_id), nowhere());
+        assert_eq!(ctl.find_or_assign_shard(4, instance_id), None);
         assert_eq!(ctl.find_or_assign_shard(2, instance_id), on_slot(1));
     }
     assert_eq!(ctl.find_or_assign_shard(2, None), on_slot(1));
-    assert_eq!(ctl.find_or_assign_shard(4, None), nowhere());
+    assert_eq!(ctl.find_or_assign_shard(4, None), None);
 }
 
 /// A shard leaves its slot once it is removed, which then has fewer than the others.
@@ -62,7 +61,7 @@ async fn test_ctl_remove_shard() {
         );
     }
     ctl.routes.borrow_mut().remove(2);
-    assert_eq!(ctl.find_or_assign_shard(2, None), nowhere());
+    assert_eq!(ctl.find_or_assign_shard(2, None), None);
     for shard in [4, 5] {
         assert_eq!(ctl.find_or_assign_shard(shard, Some(INSTANCE)), on_slot(1));
     }
@@ -110,9 +109,6 @@ async fn test_ctl_slot_find_creates_nothing_for_other_calls() {
             let find = |instance_id: Option<&str>| {
                 TestData::find_or_assign_slot(slot_ctx, 1, instance_id.map(str::to_owned))
             };
-            // The question for no shard, which only fetches the instance
-            let instance_id = TestData::fetch_instance_id(slot_ctx).await;
-            assert_eq!(instance_id, Some(INSTANCE));
             assert_eq!(find(None).await, None);
             assert_eq!(find(Some("cluster-b")).await, None);
             assert!(slot_ctx.local().director().get(1, None).is_err());
@@ -242,11 +238,7 @@ async fn test_ctl_slot_without_its_data_slots() {
             ctl.mail(ToCtl::Left(Left { shard: 1 })).await.unwrap();
             let (reply, found) = oneshot::channel();
             ctl.mail(find(reply)).await.unwrap();
-            let expected = Found::Slot {
-                slot: SlotId::new(0),
-                instance_id: Some(INSTANCE.to_owned()),
-            };
-            assert_eq!(found.await.unwrap(), expected);
+            assert_eq!(found.await.unwrap(), on_slot(0));
             stop(ctl_slot).await;
         },
     )
@@ -290,8 +282,7 @@ async fn test_ctl_slot_lead_initial_shards() {
                 let slot = TestData::find_or_assign_slot(slot_ctx, shard, None).await;
                 assert_eq!(slot, Some(SlotId::new(shard as u32 % 2)));
             }
-            assert_eq!(state.status(), SlotStatus::Serving);
-            assert_eq!(TestData::fetch_instance_id(slot_ctx).await, None);
+            assert_eq!(state.instance_id(), None);
             assert_eq!(TestData::find_or_assign_slot(slot_ctx, 3, None).await, None);
 
             let updates = state.assignments();

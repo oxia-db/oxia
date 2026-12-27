@@ -44,9 +44,10 @@ use oxia_shard::tests::TempDir;
 use oxia_shard::{LeaderCount, ShardControl, ShardDirector};
 use tokio::sync::oneshot;
 
-use super::fixtures::{self, HeldCtl, INSTANCE, TestCtl, TestData, new_data_slot, new_manifest};
-use crate::admission::InstanceControl;
-use crate::admission::{AuthorityControl, CalledAuthority};
+use super::fixtures::{
+    self, HeldCtl, INSTANCE, TestCtl, TestData, instance_id_of, new_data_slot, new_manifest,
+};
+use crate::admission::{AuthorityControl, CalledAuthority, InstanceControl};
 use crate::ctl::FindOrAssign;
 use crate::data::handler::{ClientService, CoordinationService, ReplicationService};
 use crate::route::{ShardPlacement, find_internal_route, find_method, find_route};
@@ -128,7 +129,7 @@ pub(crate) struct TestServer {
     ports: [[u16; 2]; 2],
     /// How many tokens the ports have checked.
     checks: Arc<AtomicUsize>,
-    _files: TempDir,
+    files: TempDir,
 }
 
 impl TestServer {
@@ -146,9 +147,12 @@ impl TestServer {
         let checks = Arc::new(AtomicUsize::new(0));
         let checked = matches!(start, Start::Checking).then(|| Arc::clone(&checks));
         let checked_too = checked.clone();
+        let manifest = new_manifest(start.of_ctl_slot(), &files.0).await.unwrap();
+        let instance_id = instance_id_of(manifest.as_ref());
         let data = Slots::new("data", 2)
             .mailbox(move |_: SlotContext| {
-                new_data_slot(&dir, latest.clone(), LeaderCount::default())
+                let instance_id = Arc::clone(&instance_id);
+                new_data_slot(&dir, latest.clone(), instance_id, LeaderCount::default())
             })
             .bridge(&mail)
             .add_server(move |slot_ctx: SlotContext<TestData>| {
@@ -180,7 +184,6 @@ impl TestServer {
                 }
             })
             .serve();
-        let manifest = new_manifest(start.of_ctl_slot(), &files.0).await.unwrap();
         let ctl = CtlSlots::new(
             CancellationToken::new(),
             Config::default().into(),
@@ -199,7 +202,7 @@ impl TestServer {
             ctl: Some(ctl),
             ports,
             checks,
-            _files: files,
+            files,
         }
     }
 
@@ -266,6 +269,13 @@ impl TestServer {
             .call(0, HANDSHAKE, &[], &handshake.encode_to_vec())
             .await;
         shook.unwrap();
+    }
+
+    /// Has the next write of the `MANIFEST` fail: a file is in the place of its directory.
+    pub(crate) fn break_manifest(&self) {
+        let dir = self.files.0.join("db");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(dir, b"").unwrap();
     }
 
     /// Has the data slots lead `shards`, the initial ones, whose assignments they may not have read

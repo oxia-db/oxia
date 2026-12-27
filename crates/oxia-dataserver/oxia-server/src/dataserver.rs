@@ -236,7 +236,17 @@ where
 
         let bridge = Bridge::new();
         let (assignments, latest) = oxia_async::watch();
-        let slot_config = DataSlotConfig::new(config, fs, replication_provider_factory, latest);
+        // Without a `MANIFEST`, nothing sets it
+        let instance_id = ctl_member
+            .as_ref()
+            .map(|(manifest, _)| manifest.shared_instance_id());
+        let slot_config = DataSlotConfig::new(
+            config,
+            fs,
+            replication_provider_factory,
+            latest,
+            instance_id.unwrap_or_default(),
+        );
         let leaders = Arc::clone(&slot_config.leaders);
         let data = DataSlots::new(
             ctx.clone(),

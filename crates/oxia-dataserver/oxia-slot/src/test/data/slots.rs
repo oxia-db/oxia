@@ -376,7 +376,8 @@ impl TestServer {
         let (assignments, latest) = watch();
         let factory = ReplicationProviderFactory::default();
         let manifest = new_manifest(Start::Bound, &files.0).await.unwrap().unwrap();
-        let slot_config = DataSlotConfig::new(config.clone(), FileFs, factory, latest);
+        let instance_id = manifest.shared_instance_id();
+        let slot_config = DataSlotConfig::new(config.clone(), FileFs, factory, latest, instance_id);
         let (ctx, bridge) = (CancellationToken::new(), Bridge::new());
         let ctl = CtlSlots::new(
             ctx.clone(),

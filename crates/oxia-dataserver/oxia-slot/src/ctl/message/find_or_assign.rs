@@ -27,26 +27,6 @@ pub struct FindOrAssign {
     /// may only find the shard, as a client's, who may have come to the
     /// wrong server.
     pub(crate) instance_id: Option<String>,
-    /// Gets the answer.
-    pub(crate) reply: oneshot::Sender<Found>,
-}
-
-/// Where a shard is, and the instance that the server is bound to, which the
-/// data slot that asks keeps.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Found {
-    /// On `slot`.
-    Slot {
-        /// The slot of the shard.
-        slot: SlotId,
-        /// None if the server has initial shards.
-        instance_id: Option<String>,
-    },
-    /// On no slot.
-    None {
-        /// None if the server has initial shards.
-        instance_id: Option<String>,
-    },
-    /// Unknown: no handshake has bound the server yet.
-    NotInitialized,
+    /// Gets the slot of the shard, or None if no slot has it.
+    pub(crate) reply: oneshot::Sender<Option<SlotId>>,
 }

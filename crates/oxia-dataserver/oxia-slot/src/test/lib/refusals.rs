@@ -14,12 +14,15 @@
 
 use std::time::Duration;
 
+use buffa::Message;
+use http::HeaderMap;
 use oxia_error::{Code, ProtocolError};
+use oxia_proto::replication::{HandshakeRequest, HandshakeResponse, HandshakeStatus};
 
 use super::server::{
     AUTHORITY, CREATE_SESSION, GET_INFO, GET_SHARD_ASSIGNMENTS, GET_STATUS, HANDSHAKE,
     HEALTH_CHECK, ID, NEW_TERM, PUSH, Port, REPLICATE, SEND_SNAPSHOT, Start, TOKEN, TRUNCATE,
-    invoke, with_server,
+    TestServer, invoke, with_server,
 };
 
 /// The shard that such a call would open has no slot after it.
@@ -129,22 +132,90 @@ async fn test_calls_without_an_instance_make_no_shard() {
 #[compio::test]
 async fn test_internal_calls_are_refused_before_a_handshake() {
     with_server(Start::Unbound, async |server| {
-        for path in [NEW_TERM, PUSH, GET_INFO, "/unknown"] {
-            let refused = server.call(0, path, &[ID], b"\x10\x01").await;
-            assert_eq!(refused.unwrap_err(), Code::Unavailable, "{path}");
-        }
+        assert_uninitialized(server).await;
         let probed = server.call(0, HEALTH_CHECK, &[], b"").await;
         assert_eq!(probed.unwrap(), "\x08\x01");
         // It comes to the ctl slot, which refuses that it names no instance
         let empty = server.call(0, HANDSHAKE, &[], b"").await;
         assert_eq!(empty.unwrap_err(), Code::InvalidArgument);
-        server.open(0, 1).await.unwrap_err();
+        assert_uninitialized(server).await;
 
+        // The slot 0 accepts the handshake, and the slot 1 the first call after it
         server.bind().await;
-        for accepting in [0, 1] {
+        for accepting in [1, 0] {
             let opened = server.open(accepting, 1).await;
             assert_eq!(opened.unwrap(), "slot 0 runs [1]");
         }
+    })
+    .await;
+}
+
+/// Checks that each slot refuses the calls of the cluster as those of a server that nothing has bound.
+async fn assert_uninitialized(server: &TestServer) {
+    for accepting in [0, 1] {
+        let client = server.client(accepting, Port::Internal, AUTHORITY);
+        for path in [NEW_TERM, PUSH, GET_INFO, "/unknown"] {
+            let refused = invoke(&client, path, &[ID], b"\x10\x01").await;
+            let refused = ProtocolError::from_status(&refused.unwrap_err());
+            assert_eq!(refused, Some(ProtocolError::NotInitialized), "{path}");
+        }
+    }
+}
+
+/// Checks that each slot takes the calls of the instance of [`ID`] alone, while the ctl slot, which is
+/// held, answers nothing.
+async fn assert_bound(server: &TestServer) {
+    let _held = server.hold_ctl_slot().await;
+    let other = ("instance-id", "cluster-b");
+    for accepting in [0, 1] {
+        let call = async |field| {
+            let fields = [field];
+            let answered = server.call(accepting, "/unknown", &fields, b"");
+            let answered = oxia_rt::timeout(Duration::from_secs(10), answered).await;
+            answered.expect("it asks no slot")
+        };
+        call(ID).await.unwrap();
+        assert_eq!(call(other).await.unwrap_err(), Code::PermissionDenied);
+    }
+}
+
+/// Once the handshake is answered, or from the start if the `MANIFEST` has the id.
+#[compio::test]
+async fn test_every_slot_has_the_instance_of_the_server() {
+    with_server(Start::Bound, async |server| assert_bound(server).await).await;
+    with_server(Start::Unbound, async |server| {
+        server.bind().await;
+        assert_bound(server).await;
+        // A coordinator of another cluster doesn't change it
+        let other = HandshakeRequest {
+            instance_id: b"cluster-b".to_vec(),
+            ..Default::default()
+        };
+        let client = server.client(1, Port::Internal, AUTHORITY);
+        let message = other.encode_to_bytes();
+        let answered = client
+            .invoke(HANDSHAKE, message, HeaderMap::new(), None)
+            .await;
+        let answered = HandshakeResponse::decode_from_slice(&answered.unwrap()).unwrap();
+        let refused = HandshakeStatus::HANDSHAKE_STATUS_MISMATCH;
+        assert_eq!(answered.status, refused);
+        assert_bound(server).await;
+    })
+    .await;
+}
+
+/// A handshake that can't write the `MANIFEST` fails, and binds the server on no slot.
+#[compio::test]
+async fn test_a_failed_handshake_binds_no_slot() {
+    with_server(Start::Unbound, async |server| {
+        server.break_manifest();
+        let request = HandshakeRequest {
+            instance_id: ID.1.into(),
+            ..Default::default()
+        };
+        let message = request.encode_to_vec();
+        server.call(0, HANDSHAKE, &[], &message).await.unwrap_err();
+        assert_uninitialized(server).await;
     })
     .await;
 }
@@ -161,8 +232,6 @@ async fn test_internal_calls_that_open_a_shard_are_refused_as_the_server_closes(
         (SEND_SNAPSHOT, &[ID, shard]),
     ] {
         with_server(Start::Bound, async |server| {
-            // The slot learns the instance of the server from the ctl slot
-            server.call(0, "/unknown", &[ID], b"").await.unwrap();
             server.stop_ctl_slot().await;
             let client = server.client(0, Port::Internal, AUTHORITY);
             // The slot knows that the server closes when the second one comes

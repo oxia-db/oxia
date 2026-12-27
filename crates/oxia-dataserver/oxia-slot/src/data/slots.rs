@@ -57,8 +57,7 @@ use roble::Fs;
 use super::handler::{ClientService, CoordinationService, ReplicationService};
 use super::{DataSlot, DataSlotConfig};
 use crate::Bridge;
-use crate::admission::AuthorityControl;
-use crate::admission::InstanceControl;
+use crate::admission::{AuthorityControl, InstanceControl};
 use crate::error::SlotError;
 use crate::route::{ShardPlacement, find_internal_route, find_route};
 

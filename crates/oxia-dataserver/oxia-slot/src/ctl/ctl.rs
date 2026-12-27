@@ -187,7 +187,7 @@ impl<D: ShardDirector + 'static> Mailbox for CtlSlot<D> {
 }
 
 impl<D: ShardDirector + 'static> ServerInstance for SlotContext<CtlSlot<D>> {
-    async fn instance_id(&self) -> Option<&str> {
+    fn instance_id(&self) -> Option<&str> {
         self.local().instance_id()
     }
 
