@@ -13,17 +13,25 @@
 // limitations under the License.
 
 //! The [`CtlSlot`], how it starts ([`CtlSlots`]), what it is told ([`ToCtl`]), and how it follows the
-//! file of the configuration.
+//! file of the configuration. What it changes in the whole server is in `control`, with the table of
+//! the shards and the [`MANIFEST`](Manifest), which a `Handshake` binds to an instance.
 
 mod config_watch;
+pub(crate) mod control;
 mod ctl;
+pub(crate) mod error;
 mod health;
 mod initial_shards;
+pub(crate) mod manifest;
 mod message;
+mod route_table;
 mod service;
 mod slots;
 
+pub use self::control::Found;
 pub use self::ctl::CtlSlot;
+pub use self::error::CtlError;
+pub use self::manifest::{Manifest, read_instance_id};
 pub use self::message::ToCtl;
 pub use self::slots::CtlSlots;
 #[cfg(test)]

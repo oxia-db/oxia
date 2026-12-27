@@ -24,7 +24,6 @@ use fanwal::{Buffer, Permits};
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_async::{CancellationToken, DropGuard, Tasks};
-use oxia_ctl::{Found, SlotAssignments};
 use oxia_db::{Factory, FactoryConfig};
 use oxia_metrics as metric;
 use oxia_shard::replication::ReplicationProvider;
@@ -34,6 +33,8 @@ use tokio::sync::oneshot;
 
 use super::initial_shards::lead_shards;
 use super::{DataSlotConfig, ToData};
+use crate::assignments::SlotAssignments;
+use crate::ctl::Found;
 use crate::instance::ServerInstance;
 use crate::{CtlSlot, ToCtl};
 

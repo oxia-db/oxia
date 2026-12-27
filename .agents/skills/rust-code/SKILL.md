@@ -45,15 +45,15 @@ each using only the ones above it ([docs/rust/implementation-plan.md](../../../d
 - infrastructure: `oxia-lifecycle`, `oxia-net`, `oxia-panic`, `oxia-signal`, `oxia-file`, `oxia-tls`, `oxia-config`,
   `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`, `oxia-banner`;
 - storage: `oxia-db`; the log is fanwal (crates.io), which `oxia-shard` opens;
-- the server: `oxia-server-config`, its configuration; `oxia-shard`, the shards of a slot; `oxia-ctl`, what changes the
-  whole server, which knows no shard; `oxia-slot`, the slots, which join them: the routing of the calls and their
-  services, on the ports; and `oxia-server`, the life of the server; the binaries: `oxia-cli`, `oxia-maelstrom`;
+- the server: `oxia-server-config`, its configuration; `oxia-shard`, the shards of a slot; `oxia-slot`, the slots,
+  with the routing of the calls and their services, on the ports, and what changes the whole server; and `oxia-server`,
+  the life of the server; the binaries: `oxia-cli`, `oxia-maelstrom`;
 - tests: `oxia-compat` (the ledger of the Go tests) and `oxia-integration` (the simulation).
 
 The crates are grouped by component, and a grouping directory holds only crates or other groups:
 `crates/oxia-cli`; `crates/oxia-dataserver/` for the data server (`oxia-server`), its configuration
-(`oxia-server-config`), its slots (`oxia-slot`), its shards (`oxia-shard`) with their storage (`oxia-db`, `oxia-key`,
-`oxia-crc`), and what changes the whole server (`oxia-ctl`); `crates/oxia-share/` for the libraries that the others share; and
+(`oxia-server-config`), its slots (`oxia-slot`), and its shards (`oxia-shard`) with their storage (`oxia-db`,
+`oxia-key`, `oxia-crc`); `crates/oxia-share/` for the libraries that the others share; and
 `crates/oxia-test/` for `oxia-integration`, `oxia-maelstrom` and `oxia-compat`. A grouping directory never has the name
 of a crate.
 

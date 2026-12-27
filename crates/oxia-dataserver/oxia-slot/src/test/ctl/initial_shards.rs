@@ -20,13 +20,14 @@ use std::task::Poll;
 use buffa::Message;
 use oxia_async::watch;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_ctl::{Ctl, SlotAssignments};
 use oxia_db::tests::poll_now;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::assignments::SlotAssignments;
+use crate::ctl::control::Ctl;
 use crate::tests::fixtures::SHARDS;
 
 /// Each data slot leads its part of the initial shards, and only then do they

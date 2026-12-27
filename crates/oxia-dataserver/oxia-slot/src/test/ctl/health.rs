@@ -23,7 +23,6 @@ use buffa::{Message, MessageView};
 use bytes::Bytes;
 use futures_util::Stream;
 use grpc_compio::{Code, Request, Response, Status};
-use oxia_ctl::SlotAssignments;
 use oxia_db::tests::poll_now;
 use oxia_error::ProtocolError;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
@@ -36,6 +35,7 @@ use oxia_proto::services::RequestView;
 use oxia_proto::services::health::health_server::Health;
 
 use super::{HealthService, READINESS};
+use crate::assignments::SlotAssignments;
 use crate::stream::ReplyStream;
 
 #[test]

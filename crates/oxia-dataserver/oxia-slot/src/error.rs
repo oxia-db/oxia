@@ -17,9 +17,10 @@
 use std::io;
 
 use grpc_compio::transport;
-use oxia_ctl::error::CtlError;
 use oxia_error::Status;
 use oxia_tls::TlsError;
+
+use crate::ctl::error::CtlError;
 
 /// Why the slots of a server don't start, or fail once they do. A call fails with a [`Status`].
 ///

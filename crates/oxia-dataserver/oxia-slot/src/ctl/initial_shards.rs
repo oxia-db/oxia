@@ -18,12 +18,14 @@
 //! [`ToData::Lead`].
 
 use grpc_compio::routing::SlotId;
-use oxia_ctl::error::CtlError;
-use oxia_ctl::{Found, ServerCtl, generate_assignments};
 use oxia_server_config::InitialShards;
 use tokio::sync::oneshot;
 
 use crate::ToData;
+use crate::assignments::generate_assignments;
+use crate::ctl::Found;
+use crate::ctl::control::ServerCtl;
+use crate::ctl::error::CtlError;
 use crate::error::SlotError;
 
 #[cfg(test)]

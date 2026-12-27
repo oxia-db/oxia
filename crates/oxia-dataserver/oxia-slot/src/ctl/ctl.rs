@@ -21,9 +21,6 @@ use std::sync::Arc;
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_async::{CancellationToken, DropGuard, Publisher, Tasks};
-use oxia_ctl::error::CtlError;
-use oxia_ctl::manifest::Manifest;
-use oxia_ctl::{Assignments, Binding, Ctl, ServerCtl, SlotAssignments};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_server_config::DataServerConfig;
 use oxia_shard::{LeaderCount, ShardDirector, ShardReader};
@@ -32,6 +29,11 @@ use tokio::sync::Mutex;
 use super::ToCtl;
 use super::config_watch::watch_config;
 use super::initial_shards::lead_initial_shards;
+use crate::assignments::{Assignments, SlotAssignments};
+use crate::ctl::control::{Ctl, ServerCtl};
+use crate::ctl::error::CtlError;
+use crate::ctl::manifest::Binding;
+use crate::ctl::manifest::Manifest;
 use crate::instance::ServerInstance;
 use crate::{DataSlot, ToData};
 
@@ -43,7 +45,7 @@ mod tests;
 /// on too.
 pub(super) type FsOf<D> = <<D as ShardDirector>::Shard as ShardReader>::Fs;
 
-/// The slot that runs the [`Ctl`] of the server, and tells the data slots what they need to hear
+/// The slot that runs the `Ctl` of the server, and tells the data slots what they need to hear
 /// of its changes. It serves the calls for the whole server too (`CtlService`), and the health checks
 /// (`HealthService`). The data slots expect it to be the slot 0 of its set. It follows the file of
 /// the configuration too, whose changes are those of the whole server.

@@ -72,7 +72,7 @@ impl Assignments {
     /// The assignments of a standalone server, which [`generate_assignments`] makes: each client
     /// gets as the leader of every shard the authority that it connected to.
     #[must_use]
-    pub fn standalone(message: ShardAssignments) -> Self {
+    pub(crate) fn standalone(message: ShardAssignments) -> Self {
         let assignments = Assignments::without_answers(&message);
         Assignments {
             answers: Answers::Standalone(message),
@@ -97,7 +97,7 @@ impl Assignments {
     /// The leader of `shard`: None for a shard that they don't have, or that they name no
     /// leader for.
     #[must_use]
-    pub fn leader(&self, shard: i64) -> Option<&[u8]> {
+    pub(crate) fn leader(&self, shard: i64) -> Option<&[u8]> {
         let leader = self.leaders.get(&shard)?;
         (!leader.is_empty()).then_some(leader)
     }
@@ -105,20 +105,20 @@ impl Assignments {
     /// Whether a request may name `authority`: any in a standalone server, else one that they
     /// allow.
     #[must_use]
-    pub fn allows(&self, authority: &str) -> bool {
+    pub(crate) fn allows(&self, authority: &str) -> bool {
         self.is_standalone() || self.allowed_authorities.contains(authority.as_bytes())
     }
 
     /// Whether the server runs standalone: the leader of every shard is then the authority that
     /// each client connected to.
     #[must_use]
-    pub fn is_standalone(&self) -> bool {
+    pub(crate) fn is_standalone(&self) -> bool {
         matches!(self.answers, Answers::Standalone(_))
     }
 
     /// Whether they have the namespace `name`.
     #[must_use]
-    pub fn has_namespace(&self, name: &str) -> bool {
+    pub(crate) fn has_namespace(&self, name: &str) -> bool {
         match &self.answers {
             Answers::Encoded(answers) => answers.contains_key(name),
             Answers::Standalone(message) => message.namespaces.contains_key(name),
@@ -182,7 +182,10 @@ impl fmt::Debug for Logged<'_> {
 ///
 /// If `num_shards` is 0, as Go's.
 #[must_use]
-pub fn generate_assignments(num_shards: u32, key_sorting: KeySortingType) -> ShardAssignments {
+pub(crate) fn generate_assignments(
+    num_shards: u32,
+    key_sorting: KeySortingType,
+) -> ShardAssignments {
     let assignments = generate_shards(0, num_shards)
         .into_iter()
         .map(|shard| ShardAssignment {

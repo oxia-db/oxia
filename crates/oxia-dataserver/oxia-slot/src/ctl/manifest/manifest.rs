@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use roble::{Access, Disk, Fs, ReadBuf, WriteBuf};
 
 use super::json::{decode, encode};
-use crate::error::CtlError;
+use crate::ctl::error::CtlError;
 
 /// The name of the file, in the database's directory.
 const FILE_NAME: &str = "MANIFEST";
@@ -197,5 +197,5 @@ async fn replace<F: Fs>(fs: &F, dir: &Path, path: &Path, bytes: Vec<u8>) -> robl
 }
 
 #[cfg(test)]
-#[path = "../test/manifest/manifest.rs"]
+#[path = "../../test/ctl/manifest/manifest.rs"]
 mod tests;

@@ -22,7 +22,6 @@ use std::time::Duration;
 use buffa::Message;
 use bytes::Bytes;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_ctl::SlotAssignments;
 use oxia_db::kvstore::tests::{FaultFs, TempDir};
 use oxia_db::tests::{get_value, poll_now, put, puts};
 use oxia_error::ProtocolError;
@@ -40,6 +39,7 @@ use oxia_shard::{
 };
 
 use super::fixtures::{SHARD, handlers, lead, many_keys, message, next_reply, stream_of};
+use crate::assignments::SlotAssignments;
 use crate::data::service::client::{Handlers, MAX_TOTAL_READ_VALUE_SIZE};
 use crate::stream::ReplyStream;
 

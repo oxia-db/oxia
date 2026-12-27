@@ -25,7 +25,7 @@ use oxia_proto::replication::KeySortingType;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::generate_assignments;
+use crate::assignments::generate_assignments;
 
 const INSTANCE: &str = "cluster-a";
 

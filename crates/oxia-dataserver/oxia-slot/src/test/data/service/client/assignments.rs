@@ -22,13 +22,13 @@ use std::task::Poll;
 use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::Request;
-use oxia_ctl::{Assignments, SlotAssignments, generate_assignments};
 use oxia_db::tests::poll_now;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
 use oxia_proto::replication::KeySortingType;
 
 use super::fixtures::{next_reply, view};
+use crate::assignments::{Assignments, SlotAssignments, generate_assignments};
 use crate::data::port::CalledAuthority;
 use crate::data::service::client::get_shard_assignments;
 use crate::stream::{ReplyStream, stream_replies};

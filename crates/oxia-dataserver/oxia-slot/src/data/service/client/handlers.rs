@@ -21,7 +21,6 @@ use buffa::Message;
 use buffa::types::bytes_encoded_len;
 use bytes::Bytes;
 use grpc_compio::{Request, Status};
-use oxia_ctl::SlotAssignments;
 use oxia_error::{Code, LeaderHint, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CloseSessionResponse, CreateSessionRequest, CreateSessionResponse,
@@ -37,6 +36,7 @@ use oxia_shard::replication::{Replies, Requests};
 use oxia_shard::{Promise, Role, Shard, ShardDirector, ShardReader, ShardSession, ShardWriter};
 use tokio::sync::mpsc;
 
+use crate::assignments::SlotAssignments;
 use crate::data::port::CalledAuthority;
 use crate::stream::{Batches, TaskReplies};
 

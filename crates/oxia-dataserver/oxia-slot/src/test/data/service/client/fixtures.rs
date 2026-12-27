@@ -21,8 +21,9 @@ use std::task::Poll;
 use std::time::Duration;
 
 use oxia_async::{CancellationToken, Tasks};
-use oxia_ctl::SlotAssignments;
 use oxia_rt::spawn;
+
+use crate::assignments::SlotAssignments;
 
 use buffa::view::OwnedView;
 use buffa::{Message, MessageView};

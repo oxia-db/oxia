@@ -2568,7 +2568,6 @@ dependencies = [
  "http",
  "oxia-banner",
  "oxia-config",
- "oxia-ctl",
  "oxia-error",
  "oxia-logging",
  "oxia-metrics",
@@ -2578,6 +2577,7 @@ dependencies = [
  "oxia-server",
  "oxia-server-config",
  "oxia-signal",
+ "oxia-slot",
  "oxia-tls",
  "rcgen",
  "roble",
@@ -2616,31 +2616,6 @@ version = "0.0.0-dev"
 dependencies = [
  "crc-fast",
  "oxia-rt",
-]
-
-[[package]]
-name = "oxia-ctl"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "bytes",
- "compio",
- "compio-dst",
- "grpc-compio",
- "oxia-async",
- "oxia-config",
- "oxia-db",
- "oxia-error",
- "oxia-metrics",
- "oxia-proto",
- "oxia-rt",
- "roble",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -2761,7 +2736,6 @@ dependencies = [
  "grpc-compio",
  "http",
  "oxia-config",
- "oxia-ctl",
  "oxia-error",
  "oxia-panic",
  "oxia-proto",
@@ -2770,6 +2744,7 @@ dependencies = [
  "oxia-server",
  "oxia-server-config",
  "oxia-shard",
+ "oxia-slot",
  "protox",
  "roble",
  "serde",
@@ -2892,7 +2867,6 @@ dependencies = [
  "oxia-async",
  "oxia-auth",
  "oxia-config",
- "oxia-ctl",
  "oxia-db",
  "oxia-error",
  "oxia-key",
@@ -2992,7 +2966,6 @@ dependencies = [
  "oxia-async",
  "oxia-auth",
  "oxia-config",
- "oxia-ctl",
  "oxia-db",
  "oxia-error",
  "oxia-file",
@@ -3008,6 +2981,8 @@ dependencies = [
  "oxia-tls",
  "protox",
  "roble",
+ "serde",
+ "serde_json",
  "socket2",
  "thiserror",
  "tokio",

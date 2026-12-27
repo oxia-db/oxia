@@ -22,8 +22,6 @@ use buffa::Message;
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::Slot;
 use oxia_async::watch;
-use oxia_ctl::Found;
-use oxia_ctl::error::CtlError;
 use oxia_db::tests::poll_now;
 use oxia_proto::io::oxia::proto::v1::{KeySorting, ShardAssignments};
 use oxia_proto::replication::KeySortingType;
@@ -33,6 +31,8 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::SlotStatus;
+use crate::ctl::Found;
+use crate::ctl::error::CtlError;
 use crate::error::SlotError;
 use crate::tests::fixtures::{
     INSTANCE, Start, TestCtl, TestData, leading, new_ctl_slot, no_routes, on_data_slots, stop,

@@ -24,7 +24,6 @@ use std::time::Duration;
 use buffa::Message;
 use grpc_compio::server::SlotHandle;
 use oxia_async::watch;
-use oxia_ctl::Assignments;
 use oxia_db::tests::poll_now;
 use oxia_error::Code;
 use oxia_proto::replication::KeySortingType;
@@ -39,6 +38,7 @@ use roble::FileFs;
 use tokio::sync::Barrier;
 
 use super::*;
+use crate::assignments::Assignments;
 use crate::error::SlotError;
 use crate::tests::fixtures::{
     HeldCtl, INSTANCE, Start, TestCtl, TestData, leading, new_data_slot, on_data_slots, stop,

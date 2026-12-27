@@ -35,7 +35,7 @@ mod tests;
 ///
 /// Dropping it removes it from the clients.
 #[derive(Debug)]
-pub struct ClientUpdates {
+pub(crate) struct ClientUpdates {
     shared: Rc<Shared>,
     /// The task of the stream, while it waits.
     slot: Rc<RefCell<Option<Waker>>>,
@@ -71,7 +71,7 @@ impl ClientUpdates {
     /// The first are the latest, at once, even once they are closed,
     /// as Go sends them before it waits. The next ones wait for a new version,
     /// or for the close, and are then `None`: the stream ends.
-    pub async fn next(&mut self) -> Option<Bytes> {
+    pub(crate) async fn next(&mut self) -> Option<Bytes> {
         poll_fn(|cx| {
             let shared = &*self.shared;
             if self.sent > 0 && shared.closed.get() {

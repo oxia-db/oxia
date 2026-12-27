@@ -26,7 +26,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::replication::KeySortingType;
 
-use crate::{Assignments, ClientUpdates, SlotAssignments, generate_assignments};
+use crate::assignments::{Assignments, ClientUpdates, SlotAssignments, generate_assignments};
 
 /// The leader of the clients of a server that isn't standalone, which nothing asks for.
 pub(crate) fn no_leader() -> Result<Vec<u8>, Status> {

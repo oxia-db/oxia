@@ -19,9 +19,10 @@ use std::rc::Rc;
 
 use grpc_compio::server::Call;
 use grpc_compio::service::{Layer, Next};
-use oxia_ctl::SlotAssignments;
 use oxia_error::{ProtocolError, Status};
 use oxia_rpc::authority::from_header;
+
+use crate::assignments::SlotAssignments;
 
 #[cfg(test)]
 #[path = "../../test/data/port/authority.rs"]

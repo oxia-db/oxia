@@ -24,14 +24,13 @@ use oxia_async::Publisher;
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use roble::Fs;
 
+use super::error::CtlError;
+use super::manifest::{Binding, Manifest};
 use super::route_table::RouteTable;
-use crate::assignments::Logged;
-use crate::error::CtlError;
-use crate::manifest::{Binding, Manifest};
-use crate::{Assignments, ServerCtl, SlotAssignments};
+use crate::assignments::{Assignments, Logged, SlotAssignments};
 
 #[cfg(test)]
-#[path = "../test/ctl/ctl.rs"]
+#[path = "../test/ctl/control.rs"]
 mod tests;
 
 /// Where a shard is, and the instance that the server is bound to, which the
@@ -54,8 +53,61 @@ pub enum Found {
     NotInitialized,
 }
 
+/// What changes a whole data server: the instance that it is bound to, the assignments, and the
+/// data slot of each shard.
+///
+/// Its owner makes one change at a time: two coordinators may call at once, as one takes over
+/// from the other.
+pub(crate) trait ServerCtl {
+    /// Binds the server to the instance `instance_id`, for good: once this returns, the
+    /// `MANIFEST` has it.
+    ///
+    /// # Errors
+    ///
+    /// The server stays as it was:
+    /// - [`CtlError::Closing`]: it closes.
+    /// - [`CtlError::EmptyInstanceId`]: the id is empty.
+    /// - [`CtlError::OtherInstanceId`]: it is bound to another instance.
+    /// - [`CtlError::WriteManifest`]: the `MANIFEST` can't be written.
+    ///
+    /// # Panics
+    ///
+    /// On a standalone server, which no coordinator calls.
+    #[allow(
+        async_fn_in_trait,
+        reason = "the ctl runs on the thread of its slot: its futures are not sent"
+    )]
+    async fn bind(&self, instance_id: &str) -> Result<Binding, CtlError>;
+
+    /// Gives the data slots, which watch them, a new version of the `assignments`, with what the
+    /// calls look up in it.
+    ///
+    /// # Errors
+    ///
+    /// [`CtlError::Closing`]: the server closes, and the data slots keep the version before.
+    fn assign(&self, assignments: ShardAssignments) -> Result<(), CtlError>;
+
+    /// Where `shard` is.
+    fn find_shard(&self, shard: i64) -> Found;
+
+    /// Where `shard` is, for a call that opens it: a shard that no data slot has is assigned the
+    /// one with the least load, of its shards and of those that lead, and stays there until it is
+    /// [removed](Self::remove_shard).
+    ///
+    /// Only a call of the server's own instance assigns a slot, which `instance_id` names, or
+    /// None on a standalone server, and only until the server closes. For another, this is
+    /// [`find_shard`](Self::find_shard).
+    fn find_or_assign_shard(&self, shard: i64, instance_id: Option<&str>) -> Found;
+
+    /// Forgets the data slot of `shard`, which was deleted there.
+    fn remove_shard(&self, shard: i64);
+
+    /// Changes nothing from now on: the server closes.
+    fn close(&self);
+}
+
 /// The [`ServerCtl`] of a server.
-pub struct Ctl<F: Fs> {
+pub(super) struct Ctl<F: Fs> {
     /// Whether the server closes: nothing changes any more.
     closing: Cell<bool>,
     routes: RefCell<RouteTable>,
@@ -76,7 +128,7 @@ impl<F: Fs> Ctl<F> {
     ///
     /// `leaders` says how many shards of a data slot lead, which the ctl doesn't know: it asks as it
     /// assigns a slot.
-    pub fn new(
+    pub(super) fn new(
         data_slots: usize,
         leaders: impl Fn(SlotId) -> usize + 'static,
         manifest: Option<Manifest<F>>,
@@ -93,13 +145,13 @@ impl<F: Fs> Ctl<F> {
     }
 
     /// The instance that the server is bound to, if it is.
-    pub fn instance_id(&self) -> Option<&str> {
+    pub(super) fn instance_id(&self) -> Option<&str> {
         self.manifest.as_ref().and_then(Manifest::instance_id)
     }
 
     /// The latest assignments, before any data slot has them. They close with the ctl, or before, by
     /// whoever runs it.
-    pub fn assignments(&self) -> &Rc<SlotAssignments> {
+    pub(super) fn assignments(&self) -> &Rc<SlotAssignments> {
         &self.latest
     }
 

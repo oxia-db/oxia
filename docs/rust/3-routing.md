@@ -13,8 +13,8 @@ shard of each call, and which slot runs it (`route`: §2, §3, §6); the gRPC se
 and the admission of a call (`data::port` and `instance`: §2, §3, §7); the services, which run
 each call on its shard (`data::service`: §8) and serve the requests with no shard (§9), those
 for the whole server on the ctl slot (`ctl`); and the messages that the slots send each other
-(§5). The table of the shards (§6) and the latest assignments (§9) are in `oxia-ctl`, which the
-ctl slot runs.
+(§5). The table of the shards (§6) is the ctl slot's too, and the latest assignments (§9), which
+both kinds of slots use, are in `assignments`.
 
 ## 1. The problem
 
@@ -136,9 +136,8 @@ a copy, and the accepting core's time goes to connections only.
 
 Each slot has a mailbox, and a `SlotBridge` joins that of the ctl slot to those of the
 data slots. A mailbox takes its messages in the order they went in, whoever sent them.
-The messages are the server's (`ctl/message.rs` and `data/message.rs`, each
-with the slot that receives it), as they are how its slots talk: `oxia-ctl` has only
-operations, which the ctl slot calls for the messages that it gets. What a coordinator asks
+The messages are in `ctl/message.rs` and `data/message.rs`, each with the slot that
+receives it. What a coordinator asks
 of the whole server is no message: the call itself goes to the ctl slot (§9).
 
 | To the ctl slot | |

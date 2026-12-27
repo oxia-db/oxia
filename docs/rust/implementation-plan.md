@@ -48,8 +48,8 @@ the [README](README.md) §2.
 One Cargo workspace at the root of the repository, beside `go.work` (D7, D35), with its
 crates in `crates`, where no Go directory is, laid out by role: `crates/oxia-cli`;
 `crates/oxia-dataserver/`, with the data server (`oxia-server`), its configuration
-(`oxia-server-config`), its slots (`oxia-slot`), its shards (`oxia-shard`) with their
-storage (`oxia-db`, `oxia-key`, `oxia-crc`), and what changes the whole server (`oxia-ctl`);
+(`oxia-server-config`), its slots (`oxia-slot`), and its shards (`oxia-shard`) with
+their storage (`oxia-db`, `oxia-key`, `oxia-crc`);
 `crates/oxia-share/` for the libraries that the others share; and `crates/oxia-test/`
 for `oxia-integration`, `oxia-maelstrom` and `oxia-compat`. It is where the workspace
 ends up once the Go code is gone:
@@ -64,9 +64,8 @@ ends up once the Go code is gone:
 | fanwal | A shard's log ([architecture](2-architecture.md) §4), from crates.io. `oxia-shard` opens it. | Yes |
 | `oxia-db` | A shard's database on roble ([architecture](2-architecture.md) §5): how the entries of the log change it, the reads, with the secondary indexes, the sessions and the notifications that it stores, and the features that the shards negotiate. | Yes |
 | `oxia-shard` | The shards of a slot, which their director holds: the states of a shard, the quorum of a leader and what it sends its followers, the live sessions, and this member's copy of the shard, its log and its database. It knows nothing of the slots and of the coordinator: no message of the coordinator, which `just rust-shard-boundary` checks. | Yes |
-| `oxia-ctl` | What changes the whole server, one operation at a time: the `MANIFEST`, the assignments of the shards, which the data slots watch, and the table of the shards ([routing](3-routing.md) §6). It knows nothing of the shards, and of what the slots tell each other. | Yes |
 | `oxia-server-config` | The configuration of the data server: the keys of its file, their defaults and their checks, and the shards that a server leads without a coordinator. A crate below those that start from it. | Yes |
-| `oxia-slot` | The slots of the data server and their messages: the gRPC servers of the two ports, grpc-compio's with Oxia's settings, the routing and the checks of the calls ([routing](3-routing.md)), and the services, which have their logic. | Yes |
+| `oxia-slot` | The slots of the data server and their messages: the gRPC servers of the two ports, grpc-compio's with Oxia's settings, the routing and the checks of the calls ([routing](3-routing.md)), the services, which have their logic, and what changes the whole server, on the ctl slot: the `MANIFEST`, the assignments of the shards, which the data slots watch, and the table of the shards ([routing](3-routing.md) §6). | Yes |
 | `oxia-server` | The data server: its life, from its configuration to the close of the slots, with the shards that it leads without a coordinator. A library that a host process embeds (D3). | Yes |
 | `oxia-coordinator` | The coordinator: the two documents and their providers, the controllers, the scheduler, the management server ([the coordinator and the rest](6-coordinator.md)). A library too, so that a host can embed a whole cluster. | Yes |
 | `oxia-cli` | The `oxia-rs` binary (D14), with the commands that have been converted. | Yes |
@@ -93,8 +92,8 @@ which every state has in its turn. So the path of a file says what it is a part 
 change of one state of a shard stays in one directory. At the root of a crate are its docs
 and its trait, in `lib.rs`, and its one error, in `error.rs`. The `mod.rs` of a directory
 says what it holds. A configuration is a `Config`, in a file apart from what is made of it,
-and where a trait has the full name, its type has the short one, as `ServerCtl` and
-`Ctl`. What is at the root of each crate, and in each directory:
+and where a trait has the full name, its type has the short one, as `Database` and
+`Db`. What is at the root of each crate, and in each directory:
 
 ```
 oxia-server       DataServer: what it starts from, how it starts, and how it closes; and
@@ -106,9 +105,13 @@ oxia-slot         the slots, which send each other messages, with what both use:
   stream          how a handler runs, and what it streams
   route           which slot runs a call: where each method has its shard, and which slot has
                   that shard
+  assignments     a version of the assignments, with what the calls look up in it; what a slot
+                  has of the latest, and its clients that follow them
   ctl             the ctl slot, how it starts, what it is told, the calls for the whole server
                   and the health checks, which it serves, and how it watches the file of the
-                  configuration
+                  configuration; what it changes in the whole server, with the table of the
+                  shards
+    manifest      the MANIFEST, and its JSON
   data            the data slots, what they start from, how they start, what they are told, and
                   which services a port has
     port          how a call gets in: the gRPC server of a port, and the check of the authority
@@ -120,12 +123,6 @@ oxia-server-config
   server            the ports, and the cores that serve them
   storage           the logs, the databases and the notifications
   scheduler         the periodic tasks
-
-oxia-ctl          ServerCtl, CtlError
-  ctl               the Ctl, and the table of the shards
-  assignments       a version of the assignments, with what the calls look up in it; what
-                    a data slot has of the latest, and its clients that follow them
-  manifest          the MANIFEST, and its JSON
 
 oxia-shard        ShardDirector, ShardError, and the Director with its configuration
   shard             Shard, and a trait for each of its callers: ShardWriter, ShardReader,

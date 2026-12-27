@@ -26,6 +26,7 @@
 //! runs a call; both slots check its instance (`instance`), run what has to end on a task (`run`), stream
 //! their replies (`stream`), and make their gRPC servers of `server`.
 
+mod assignments;
 mod ctl;
 mod data;
 pub mod error;
@@ -37,7 +38,7 @@ mod stream;
 
 use grpc_compio::server::SlotBridge;
 
-pub use self::ctl::{CtlSlot, CtlSlots, ToCtl};
+pub use self::ctl::{CtlError, CtlSlot, CtlSlots, Manifest, ToCtl, read_instance_id};
 #[cfg(test)]
 pub(crate) use self::ctl::{serve_calls, serve_health};
 #[cfg(test)]

@@ -25,8 +25,6 @@ use bytes::Bytes;
 use grpc_compio::server::{Slot, SlotContext};
 use grpc_compio::{BoxError, Request};
 use oxia_async::{CancellationToken, watch};
-use oxia_ctl::error::CtlError;
-use oxia_ctl::manifest::Manifest;
 use oxia_db::tests::poll_now;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
@@ -38,6 +36,8 @@ use roble::sim::SimFs;
 
 use super::super::CtlService;
 use super::test_server::run;
+use crate::ctl::error::CtlError;
+use crate::ctl::manifest::Manifest;
 use crate::tests::fixtures::{TestCtl, leading, no_routes};
 
 /// The features that the server announces, as their encoding lists them.

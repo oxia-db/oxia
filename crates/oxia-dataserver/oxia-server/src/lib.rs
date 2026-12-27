@@ -14,8 +14,7 @@
 
 //! The Oxia data server, as `oxiad/dataserver` is in Go: its life, from its configuration to its
 //! close. Its slots, with the gRPC servers of its ports and their services, are in `oxia-slot`, its
-//! shards in `oxia-shard`, what the coordinator changes in the whole server in `oxia-ctl`, and its
-//! configuration in `oxia-server-config`.
+//! shards in `oxia-shard`, and its configuration in `oxia-server-config`.
 //!
 //! A [`DataServer`] is made in a context, from its configuration, and starts once it is told to. It is
 //! a member of a cluster, whose coordinator gives it its shards, unless it is given

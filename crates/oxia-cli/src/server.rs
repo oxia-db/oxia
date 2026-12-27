@@ -18,10 +18,10 @@ use std::path::PathBuf;
 use clap::{ArgAction, Args};
 use oxia_banner::Banner;
 use oxia_config::Duration as DurationFlag;
-use oxia_ctl::manifest::read_instance_id;
 use oxia_server::{DataServer, Lifecycle};
 use oxia_server_config::{Config, DEFAULT_WAL_CACHE_SIZE_BYTES, DataServerConfig};
 use oxia_signal::notify_context;
+use oxia_slot::read_instance_id;
 use oxia_tls::TlsOptions;
 use roble::FileFs;
 

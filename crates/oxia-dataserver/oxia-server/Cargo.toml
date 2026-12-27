@@ -25,7 +25,6 @@ publish.workspace = true
 [dependencies]
 grpc-compio.workspace = true
 oxia-async.workspace = true
-oxia-ctl.workspace = true
 oxia-lifecycle.workspace = true
 oxia-metrics.workspace = true
 oxia-net.workspace = true

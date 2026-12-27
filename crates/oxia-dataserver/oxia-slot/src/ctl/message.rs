@@ -14,10 +14,10 @@
 
 //! What the ctl slot is told.
 
-use oxia_ctl::Found;
 use oxia_server_config::InitialShards;
 use tokio::sync::oneshot;
 
+use crate::ctl::Found;
 use crate::error::SlotError;
 
 /// What the ctl slot is told, by a data slot or as the server starts. Its mailbox gives the changes of

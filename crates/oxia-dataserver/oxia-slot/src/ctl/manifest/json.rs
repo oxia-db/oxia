@@ -140,5 +140,5 @@ fn escape(s: &str, json: &mut Vec<u8>) {
 }
 
 #[cfg(test)]
-#[path = "../test/manifest/json.rs"]
+#[path = "../../test/ctl/manifest/json.rs"]
 mod tests;

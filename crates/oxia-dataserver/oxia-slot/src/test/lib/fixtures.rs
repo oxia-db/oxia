@@ -27,8 +27,6 @@ use grpc_compio::server::{
     MailboxRef, Router, Routes, Server, Slot, SlotBridge, SlotContext, SlotHandle, Slots,
 };
 use oxia_async::{CancellationToken, Publisher, Watch, watch};
-use oxia_ctl::manifest::Manifest;
-use oxia_ctl::{Assignments, Found};
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
@@ -40,6 +38,9 @@ use oxia_shard::{Director, LeaderCount};
 use roble::sim::SimFs;
 use tokio::sync::{Barrier, oneshot};
 
+use crate::assignments::Assignments;
+use crate::ctl::Found;
+use crate::ctl::manifest::Manifest;
 use crate::{CtlSlot, DataSlot, DataSlotConfig, ToCtl};
 
 /// The instance that the servers are bound to.

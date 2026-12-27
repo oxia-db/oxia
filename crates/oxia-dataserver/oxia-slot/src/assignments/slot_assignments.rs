@@ -40,7 +40,7 @@ use super::{Assignments, ClientUpdates};
 /// [`ClientUpdates`]. The tasks of a slot run one at a time, and none of them
 /// holds a borrow across a wait.
 #[derive(Debug, Default)]
-pub struct SlotAssignments {
+pub(crate) struct SlotAssignments {
     shared: Rc<Shared>,
 }
 
@@ -102,13 +102,13 @@ impl SlotAssignments {
     /// `NewShardAssignmentDispatcher`: it refuses the clients until the first
     /// arrive.
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// Applies a new version of the assignments, and wakes the streams of the
     /// clients to send it, as Go's `updateShardAssignment`.
-    pub fn update(&self, assignments: Arc<Assignments>) {
+    pub(crate) fn update(&self, assignments: Arc<Assignments>) {
         let mut current = self.shared.current.borrow_mut();
         current.version += 1;
         current.assignments = assignments;
@@ -118,7 +118,7 @@ impl SlotAssignments {
     }
 
     /// Applies each version of the assignments that the ctl gives, for as long as the slot runs.
-    pub async fn follow(&self, mut latest: Watch<Arc<Assignments>>) {
+    pub(crate) async fn follow(&self, mut latest: Watch<Arc<Assignments>>) {
         loop {
             self.update(latest.next().await);
         }
@@ -127,7 +127,7 @@ impl SlotAssignments {
     /// Whether the assignments arrived, as Go's `Initialized`: a standalone
     /// server has them from the start.
     #[must_use]
-    pub fn initialized(&self) -> bool {
+    pub(crate) fn initialized(&self) -> bool {
         self.shared.current.borrow().version > 0
     }
 
@@ -135,7 +135,7 @@ impl SlotAssignments {
     /// `None` for a shard that they don't have, or that they name no leader
     /// for, where Go's is empty, which its leader hint leaves out.
     #[must_use]
-    pub fn leader(&self, shard: i64) -> Option<Vec<u8>> {
+    pub(crate) fn leader(&self, shard: i64) -> Option<Vec<u8>> {
         let current = self.shared.current.borrow();
         current.assignments.leader(shard).map(<[u8]>::to_vec)
     }
@@ -143,7 +143,7 @@ impl SlotAssignments {
     /// Whether a request may name `authority`, as Go's `HasAuthority`: any in
     /// a standalone server, else one that the assignments allow.
     #[must_use]
-    pub fn has_authority(&self, authority: &str) -> bool {
+    pub(crate) fn has_authority(&self, authority: &str) -> bool {
         self.shared.current.borrow().assignments.allows(authority)
     }
 
@@ -158,7 +158,7 @@ impl SlotAssignments {
     /// - [`ProtocolError::NotInitialized`]: the assignments haven't arrived yet.
     /// - [`ProtocolError::NamespaceNotFound`]: they have no such namespace.
     /// - The one of `leader`.
-    pub fn register_for_updates(
+    pub(crate) fn register_for_updates(
         &self,
         namespace: &[u8],
         leader: impl FnOnce() -> Result<Vec<u8>, Status>,
@@ -185,18 +185,18 @@ impl SlotAssignments {
     /// Waits for the next version of the assignments, or for the close. The
     /// tasks of a slot run one at a time, so a caller that reads what there is,
     /// then waits, misses nothing in between.
-    pub async fn changed(&self) {
+    pub(crate) async fn changed(&self) {
         self.shared.changed.notified().await;
     }
 
     /// Whether they are closed.
     #[must_use]
-    pub fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         self.shared.closed.get()
     }
 
     /// Closes them, as Go's `Close`: the streams of the clients end.
-    pub fn close(&self) {
+    pub(crate) fn close(&self) {
         self.shared.closed.set(true);
         self.shared.changed.notify_waiters();
         self.shared.wake_clients();

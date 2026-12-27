@@ -27,7 +27,7 @@ use crate::assignments::tests::fixtures::{
     assignments, namespace, next, no_leader, shard_assignment, single_shard_assignments,
     standalone, update, with_unknown_field,
 };
-use crate::{Assignments, SlotAssignments, generate_assignments};
+use crate::assignments::{Assignments, SlotAssignments, generate_assignments};
 
 /// A client that comes once the assignments are closed gets the assignments,
 /// then its stream ends, as in Go, which sends them before it waits: an

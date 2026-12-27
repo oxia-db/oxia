@@ -20,7 +20,6 @@ use std::time::Duration;
 use buffa::Message;
 use bytes::Bytes;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_ctl::SlotAssignments;
 use oxia_db::tests::{poll_now, put, puts, session_of};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::google::rpc::{ErrorInfo, Status as RpcStatus};
@@ -38,6 +37,7 @@ use super::fixtures::{
     Calls, SHARD, ToCaller, capture_logs, finish, handlers, lead, message, serve, stream_of, view,
     within, write_on,
 };
+use crate::assignments::SlotAssignments;
 use crate::data::service::client::complain;
 use crate::tests::fixtures::assignments;
 

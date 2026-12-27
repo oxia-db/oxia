@@ -74,5 +74,5 @@ impl From<CtlError> for Status {
 }
 
 #[cfg(test)]
-#[path = "test/error.rs"]
+#[path = "../test/ctl/error.rs"]
 mod tests;

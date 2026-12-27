@@ -24,8 +24,6 @@ use bytes::Bytes;
 use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
-use oxia_ctl::Binding;
-use oxia_ctl::error::CtlError;
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::replication::{
     CoordinationShardAssignmentsResponse, Feature, GetInfoRequest, GetInfoResponse,
@@ -37,6 +35,8 @@ use oxia_shard::{ShardDirector, feature};
 use tracing::field::display;
 
 use super::CtlSlot;
+use crate::ctl::error::CtlError;
+use crate::ctl::manifest::Binding;
 use crate::run::run_to_end;
 
 #[cfg(test)]

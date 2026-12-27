@@ -26,7 +26,6 @@ use std::rc::Rc;
 use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::{Request, Response};
-use oxia_ctl::SlotAssignments;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{
@@ -35,6 +34,7 @@ use oxia_proto::grpc::health::v1::{
 use oxia_proto::services::RequestView;
 use oxia_proto::services::health::health_server::Health;
 
+use crate::assignments::SlotAssignments;
 use crate::stream::{ReplyStream, stream_replies};
 
 /// The service whose status says whether the server is ready for the clients,

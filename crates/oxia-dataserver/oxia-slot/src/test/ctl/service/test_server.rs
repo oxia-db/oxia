@@ -30,8 +30,6 @@ use grpc_compio::server::{
 };
 use grpc_compio::{BoxError, Request};
 use oxia_async::{CancellationToken, Publisher, watch};
-use oxia_ctl::Assignments;
-use oxia_ctl::manifest::Manifest;
 use oxia_db::tests::Logs;
 use oxia_error::Status;
 use oxia_proto::replication::HandshakeRequest;
@@ -44,6 +42,8 @@ use roble::sim::SimFs;
 use tokio::sync::mpsc;
 use tracing::subscriber::{DefaultGuard, NoSubscriber};
 
+use crate::assignments::Assignments;
+use crate::ctl::manifest::Manifest;
 use crate::serve_calls;
 use crate::server::build_server;
 use crate::tests::fixtures::{TestCtl, TestData, leading, new_data_slot};

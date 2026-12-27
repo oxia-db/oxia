@@ -15,8 +15,8 @@
 //! The error of the data server.
 
 use grpc_compio::transport;
-use oxia_ctl::error::CtlError;
 use oxia_server_config::error::ConfigError;
+use oxia_slot::CtlError;
 use oxia_tls::TlsError;
 
 pub use oxia_slot::error::SlotError;

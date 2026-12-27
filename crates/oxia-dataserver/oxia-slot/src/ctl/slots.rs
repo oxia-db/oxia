@@ -20,8 +20,6 @@ use std::sync::Arc;
 
 use grpc_compio::server::{Router, ServerBridge, Slot, SlotContext, SlotHandle};
 use oxia_async::{CancellationToken, Publisher};
-use oxia_ctl::Assignments;
-use oxia_ctl::manifest::Manifest;
 use oxia_proto::services::health::health_server::HealthServer;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
@@ -33,6 +31,8 @@ use super::ctl::FsOf;
 use super::health::HealthService;
 use super::service::CtlService;
 use crate::Bridge;
+use crate::assignments::Assignments;
+use crate::ctl::manifest::Manifest;
 use crate::instance::InstanceCheck;
 use crate::server::build_server;
 

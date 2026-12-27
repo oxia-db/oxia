@@ -24,7 +24,6 @@ use std::sync::Arc;
 
 use grpc_compio::server::{ServerBridge, SlotHandle, SlotsHandle};
 use oxia_async::CancellationToken;
-use oxia_ctl::manifest::Manifest;
 use oxia_lifecycle::Lifecycle;
 use oxia_metrics::PrometheusMetrics;
 use oxia_net::resolve_bind_address;
@@ -33,6 +32,7 @@ use oxia_shard::Director;
 use oxia_shard::replication::{
     GrpcReplicationProvider, ReplicationProvider, ReplicationProviderFactory,
 };
+use oxia_slot::Manifest;
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
 
@@ -61,7 +61,7 @@ where
     // libc, around compio, so compio-sim's disk doesn't see those calls.
     // TODO: remove F and the argument `fs` once those calls run on the simulated disk by themselves
     // (https://github.com/mattisonchao/compio-sim/issues/343), or once roble makes them through
-    // compio. Only here: oxia-shard, oxia-db and oxia-ctl keep their parameter for good, for the
+    // compio. Only here: oxia-slot, oxia-shard and oxia-db keep their parameter for good, for the
     // tests on disks that fail.
     F: Fs + Clone + 'static,
     R: ReplicationProvider + 'static,
