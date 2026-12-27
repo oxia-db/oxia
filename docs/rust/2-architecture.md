@@ -311,6 +311,11 @@ state, so that no transition is unexpected, and for nothing else. The limit is t
 the state can change at each of them. So what is looked at before one is looked at again after
 it, or it belongs to a change in the loop, and no `RefCell` is borrowed across one.
 
+**Only the shard is a state machine, with an event loop.** Everything else is called by its
+methods. What has to wait for the disk, the network or the clock is a worker: a coroutine that
+waits, then calls a method. It is named for what it does, as `take_entries` or
+`expire_sessions`, and gets no commands by a channel.
+
 **What ends a change early.** A change can wait for another server: an election for its
 followers, a leader for one that joins, the install of a snapshot for its next chunk. That
 server may be gone, and its connection can seem alive for two hours
@@ -372,7 +377,7 @@ Director          the shards of a data slot, by their id
 └─ Shard          a shard, whose event loop changes its state, one of:
    ├─ NotMember   the Log and the database
    ├─ Fenced      the Log, and the worker
-   ├─ Follower    Upstream, which has the Log, and the worker
+   ├─ Follower    the Log, or the EntriesWorker, which has it for a stream, and the worker
    └─ Leader      the worker, Quorum, which has the Log and a Downstream for each other
                   member, Sessions
 
@@ -380,7 +385,7 @@ worker            ApplyWorker, which applies the Log to the database, and has th
 ```
 
 **One log, and one owner that writes it.** On a leader, that is the quorum, and on a
-follower, the upstream. Nobody appends to it in the other states. Everyone else reads it
+follower, the worker of a stream. Nobody appends to it in the other states. Everyone else reads it
 (§4), and who does follows it with a cursor of its own: a `Downstream` sends its member what is
 on this server's disk, and the worker that applies does so with what a majority holds. So a slow one only falls behind by itself.
 
@@ -396,7 +401,7 @@ the database back to the state, and the step to the next one records the term in
 is a new one. Everyone else gets a reader.
 
 Who appends to the log has nothing of the database: neither the quorum, nor the loop of
-the upstream. A leader gives a reader of it to those of its parts that need one: each
+the worker of a stream. A leader gives a reader of it to those of its parts that need one: each
 downstream, for the snapshot of a member behind the log, and two of its own tasks (below),
 the record of the checksums and the deferred filter of a split child.
 
@@ -404,7 +409,7 @@ What a state has beside its worker:
 
 | Part | Of | What it does |
 |---|---|---|
-| `Upstream` | A follower | Has the files for as long as the shard follows. It appends the entries of the leader's streams at the offsets that the leader gave them, acknowledges those that are durable, and moves the quorum commit offset to what the leader committed. |
+| `EntriesWorker` | A follower | Has the log for as long as a stream of the leader lasts. It appends the entries at the offsets that the leader gave them, acknowledges those that are durable, and moves the quorum commit offset to what the leader committed. |
 | `Quorum` | A leader | Appends the proposals to the log, which it has until the term ends, counts the members that hold each entry, and moves the quorum commit offset once a majority does. |
 | `Downstream` | The quorum of a leader, one for each other member | Sends the member the durable entries after its last ack, and a snapshot first to one behind the log. The acks of a follower are votes of the quorum; those of an observer, such as the member of a split child, are not. |
 | `Sessions` | A leader | Creates the sessions of the clients during its term, keeps them alive, closes them, and expires those that are due. The sessions themselves are records of the database (§5), from which the next leader restores them. |
@@ -464,16 +469,16 @@ until the entries in flight are durable, or dropped, and counts once more. The l
 log from the quorum once the worker has ended. The one that applies ends too:
 whoever waits for an entry that it didn't apply hears so, with its offset.
 
-**The upstream has a loop** (D53). One task alone has the log, the entries in flight,
-and the stream of the leader, as plain fields. Its loop waits for the end of its context,
-the next stream, the oldest entry in flight, or the next message of the leader. The leader
-opens one stream after another, as its connections break. The next one ends the one before
-at once, and is served once no entry of that one is in flight: the log can still drop them,
-and the next stream starts from where the log then ends. An ack that the leader doesn't take
-holds up nothing. What is left to acknowledge is a range of offsets, however many they are,
+**Each stream of the leader has a worker** (D53). It alone has the log, the entries in flight,
+and the stream, as plain fields, and waits for the end of its context, the oldest entry in
+flight, or the next message of the leader. The leader opens one stream after another, as its
+connections break. The next one ends the one before at once, and is taken once that worker has
+given back the log, which is when no entry of its stream is in flight: the log can still drop
+them, and the next stream starts from where the log then ends. An ack that the leader doesn't
+take holds up nothing. What is left to acknowledge is a range of offsets, however many they are,
 and the follower goes on with the entries.
 
-**The sessions have a loop for their expiry alone.** The calls of the clients, and the expiry,
+**The sessions have a worker for their expiry alone.** The calls of the clients, and the expiry,
 change the live ones directly: they are on the thread of the shard, and none has them borrowed across an
 `await`. A keep-alive finds its session, and moves its deadline. A close takes its session
 out of the live ones first, so that whoever closes it again, or keeps it alive, hears at
@@ -510,7 +515,7 @@ The Go server closes the controller of the old role and builds the other, which 
 and reopens the log and the database: the store is flushed and the log is recovered.
 Here the shard stays on its core (D11), and its log and its database stay open. The
 change consumes the old state, whose parts end, and builds the next one on its log
-and its database, all that is passed on. Its quorum or its upstream gives back the log, which
+and its database, all that is passed on. Its quorum or its worker of a stream gives back the log, which
 then ends where the member says it does, with the highest commit offset that the member
 heard of. Its worker gives back the database, as it has stopped too: the
 next state starts its own, with its own place in the log. So no task of the old role, and
@@ -567,7 +572,7 @@ trim.
 - **`Log`**, for the owner (§3.3). It appends an entry, truncates the
   log or starts it over, closes it, and deletes it. Each takes the log by
   `&mut self`, or by value, and there is only one, which goes from one state of the shard
-  to the next. So nothing else writes to it, and a quorum or an upstream that ended, and
+  to the next. So nothing else writes to it, and a quorum or a stream that ended, and
   gave it back, can't any more.
 - **`LogReader`**, for everyone else: the cursors, the ids of the entries, and the offsets.
   A clone of a reader is another one. It doesn't keep the log open.
@@ -577,7 +582,7 @@ trim.
 | Offset | The entry is | Who moves it | Who waits for it |
 |---|---|---|---|
 | `durable_offset` | On this server's disk. | The log. | The downstreams, and the quorum: it is this server's vote. |
-| The commit offset, `CommitOffset` | On the disks of a majority, and on this one. The log never drops it, by a truncation or a recovery. | The state of the shard, which has it beside the log: the quorum counts the members, and an upstream hears it from the leader. | The worker that applies. A downstream passes it on to its member. |
+| The commit offset, `CommitOffset` | On the disks of a majority, and on this one. The log never drops it, by a truncation or a recovery. | The state of the shard, which has it beside the log: the quorum counts the members, and a worker of a stream hears it from the leader. | The worker that applies. A downstream passes it on to its member. |
 | `applied_offset` | In the database. | The worker that applies. | The log, which trims up to it. |
 
 The one that a follower hears from its leader can be past what the follower holds.

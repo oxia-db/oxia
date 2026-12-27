@@ -66,7 +66,7 @@ pub(in crate::state::leader::quorum) struct Sending<F: Fs, R> {
 
 impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     /// Sends a stream after another, until it is cancelled.
-    pub(super) async fn run_event_loop(self) {
+    pub(super) async fn send_to_member(self) {
         let (shard_ctx, term) = (&self.shard_ctx, self.term);
         let mut back_off = new_back_off();
         let mut needs_snapshot = false;

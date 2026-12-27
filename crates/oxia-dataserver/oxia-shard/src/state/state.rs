@@ -230,7 +230,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 "Replacing the replication stream of the leader"
             );
         }
-        let mut follower = match self {
+        let follower = match self {
             // One that names no range keeps the one before. `follow` ends the stream that is open
             ShardState::Follower(follower) if split.is_none() || split == follower.split => {
                 follower
@@ -246,7 +246,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 follower
             }
         };
-        let ended = follower.follow(stream);
+        let (follower, ended) = follower.follow(shard_ctx, stream).await;
         (Some(ShardState::Follower(follower)), Ok(ended))
     }
 

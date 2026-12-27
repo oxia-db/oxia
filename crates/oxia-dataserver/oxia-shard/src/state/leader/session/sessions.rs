@@ -73,7 +73,7 @@ impl Sessions {
             started: Notify::new(),
         });
         let tasks = Tasks::new(ctx);
-        tasks.spawn(expiry::run_event_loop(
+        tasks.spawn(expiry::expire_sessions(
             tasks.ctx().clone(),
             Rc::clone(&state),
         ));

@@ -68,7 +68,7 @@ impl Downstream {
     {
         sending.ack_offset_gauge.record(sending.ack_offset.get());
         let tasks = Tasks::new(sending.ctx.clone());
-        tasks.spawn(sending.run_event_loop());
+        tasks.spawn(sending.send_to_member());
         Downstream { tasks }
     }
 

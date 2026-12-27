@@ -16,7 +16,6 @@
 
 use std::cell::RefCell;
 use std::pin::Pin;
-use std::task::Poll;
 use std::time::Duration;
 
 use oxia_db::Database;
@@ -25,6 +24,7 @@ use oxia_proto::replication::Append;
 use oxia_rt::{spawn, yield_now};
 use oxia_stream::LocalClient;
 use roble::sim::SimFs;
+use tokio::sync::mpsc;
 
 use super::*;
 use crate::Role;
@@ -35,10 +35,10 @@ use crate::storage::log::tests::{TempDir, append_all, entry_at};
 use crate::storage::tests::open_in;
 
 #[compio::test]
-async fn test_upstream_duplicate_ack_only_synced() {
+async fn test_take_entries_duplicate_ack_only_synced() {
     simulate(async |env| {
         env.append_and_sync(0..3).await;
-        let upstream = env.upstream().await;
+        let serving = env.serve().await;
 
         env.add_request(cumulative(1)).await;
         assert_eq!(env.get_response().await, 2);
@@ -50,7 +50,7 @@ async fn test_upstream_duplicate_ack_only_synced() {
         env.add_request(cumulative(4)).await;
         assert_eq!(env.get_response().await, 4);
         assert_eq!(env.reader.last_offset(), 4);
-        upstream.close().await;
+        serving.close().await;
     })
     .await;
 }
@@ -58,15 +58,15 @@ async fn test_upstream_duplicate_ack_only_synced() {
 /// An entry that the leader sends again while it is on its way to the disk gets its ack once it is
 /// there, and only one.
 #[compio::test]
-async fn test_upstream_acks_an_entry_in_flight_once_it_is_durable() {
+async fn test_take_entries_acks_an_entry_in_flight_once_it_is_durable() {
     simulate(async |env| {
         for _ in 0..2 {
             env.add_request(append(0)).await;
         }
-        let upstream = env.upstream().await;
+        let serving = env.serve().await;
         assert_eq!(env.get_response().await, 0);
         assert_eq!(env.reader.durable_offset(), 0);
-        upstream.close().await;
+        serving.close().await;
         assert!(env.responses().await.is_empty());
     })
     .await;
@@ -75,11 +75,11 @@ async fn test_upstream_acks_an_entry_in_flight_once_it_is_durable() {
 /// The acks that the call has no room for wait for it, and the close of the stream ends
 /// them.
 #[compio::test]
-async fn test_upstream_close_ends_the_acks_that_wait_for_room() {
+async fn test_take_entries_close_ends_the_acks_that_wait_for_room() {
     simulate(async |env| {
         let count = 100;
         env.append_and_sync(0..count).await;
-        let upstream = env.upstream().await;
+        let serving = env.serve().await;
         let sending = {
             let caller = Rc::clone(&env.caller);
             spawn(async move {
@@ -90,7 +90,7 @@ async fn test_upstream_close_ends_the_acks_that_wait_for_room() {
         };
         oxia_rt::sleep(Duration::from_millis(100)).await;
 
-        upstream.close().await;
+        serving.close().await;
         let acks = env.responses().await;
         assert!(!acks.is_empty());
         assert!(acks.len() < count as usize, "{}", acks.len());
@@ -100,11 +100,11 @@ async fn test_upstream_close_ends_the_acks_that_wait_for_room() {
 }
 
 #[compio::test]
-async fn test_upstream_reject_gap_on_empty_wal() {
+async fn test_take_entries_reject_gap_on_empty_wal() {
     simulate(async |env| {
-        let mut upstream = env.upstream().await;
+        let mut serving = env.serve().await;
         env.add_request(cumulative(5)).await;
-        let err = upstream.ended().await.unwrap_err();
+        let err = serving.ended().await.unwrap_err();
         assert!(
             matches!(
                 err,
@@ -115,7 +115,7 @@ async fn test_upstream_reject_gap_on_empty_wal() {
             ),
             "{err}"
         );
-        upstream.close().await;
+        serving.close().await;
         assert_eq!(env.reader.next_offset(), 0);
         assert!(env.responses().await.is_empty());
     })
@@ -125,19 +125,19 @@ async fn test_upstream_reject_gap_on_empty_wal() {
 /// A member takes the commit offset of its leader up to what it holds, and remembers it all
 /// for the next election.
 #[compio::test]
-async fn test_upstream_commit_offset_advertisement() {
+async fn test_take_entries_commit_offset_advertisement() {
     simulate(async |env| {
         env.append_and_sync(0..2).await;
-        let upstream = env.upstream().await;
+        let serving = env.serve().await;
         for (advertised, committed) in [(0, 0), (5, 1)] {
             env.add_request(advertisement(advertised)).await;
             env.eventually(|| env.committed.get() == committed).await;
         }
         // An advertisement alone makes no follower
         assert_ne!(env.shard.role(), Role::Follower);
-        upstream.close().await;
+        serving.close().await;
         assert_eq!(env.committed.get(), 1);
-        let heard_offset = env.parts.borrow().as_ref().unwrap().2.heard();
+        let heard_offset = env.log.borrow().as_ref().unwrap().1.heard();
         assert_eq!(heard_offset, 5);
         assert!(env.responses().await.is_empty());
     })
@@ -147,10 +147,10 @@ async fn test_upstream_commit_offset_advertisement() {
 /// The first entry of a log is chained after the CRC that the leader sends with it: the
 /// member has neither the entry before it nor its CRC.
 #[compio::test]
-async fn test_upstream_chains_the_first_entry_after_the_crc_of_the_leader() {
+async fn test_take_entries_chains_the_first_entry_after_the_crc_of_the_leader() {
     simulate(async |env| {
         env.reader.wal().reset(10, 0).await.unwrap();
-        let upstream = env.upstream().await;
+        let serving = env.serve().await;
         for offset in 10..50 {
             let request = Append {
                 previous_entry_crc: Some(1234),
@@ -164,34 +164,34 @@ async fn test_upstream_chains_the_first_entry_after_the_crc_of_the_leader() {
         assert_eq!(first.meta().previous_checksum, Some(1234));
         let second = entry_at(env.reader.wal(), 11).await;
         assert_eq!(second.meta().previous_checksum, first.meta().checksum);
-        upstream.close().await;
+        serving.close().await;
     })
     .await;
 }
 
 #[compio::test]
-async fn test_upstream_ends_once_the_leader_has_sent_every_entry() {
+async fn test_take_entries_ends_once_the_leader_has_sent_every_entry() {
     simulate(async |env| {
-        let mut upstream = env.upstream().await;
+        let mut serving = env.serve().await;
         env.caller.finish().await;
-        upstream.ended().await.unwrap();
-        assert!(!upstream.upstream.is_streaming());
-        upstream.close().await;
+        serving.ended().await.unwrap();
+        assert!(!serving.worker.is_streaming());
+        serving.close().await;
     })
     .await;
 }
 
 #[compio::test]
-async fn test_upstream_fails_when_an_ack_fails() {
+async fn test_take_entries_fails_when_an_ack_fails() {
     for offset in [3, 1] {
         simulate(async move |mut env| {
             env.append_and_sync(0..3).await;
-            let mut upstream = env.upstream().await;
+            let mut serving = env.serve().await;
             env.add_request(append(offset)).await;
             env.drop_caller();
-            let err = upstream.ended().await.unwrap_err();
+            let err = serving.ended().await.unwrap_err();
             assert!(matches!(err, ShardError::StreamEnded), "{err}");
-            upstream.close().await;
+            serving.close().await;
         })
         .await;
     }
@@ -199,19 +199,19 @@ async fn test_upstream_fails_when_an_ack_fails() {
 
 /// An append that fails ends the stream with its error, and acks nothing.
 #[compio::test]
-async fn test_upstream_fails_when_an_append_fails() {
+async fn test_take_entries_fails_when_an_append_fails() {
     simulate(async |env| {
         env.append_and_sync(0..1).await;
-        let mut upstream = env.upstream().await;
+        let mut serving = env.serve().await;
         env.reader.wal().clone().close().await.unwrap();
         // Two appends in flight: the second goes with the first that fails
         for offset in 1..3 {
             env.add_request(append(offset)).await;
         }
-        let err = upstream.ended().await.unwrap_err();
+        let err = serving.ended().await.unwrap_err();
         let closed = ShardError::LogFailed(fanwal::Error::Closed);
         assert_eq!(err.to_string(), closed.to_string());
-        upstream.close().await;
+        serving.close().await;
         assert!(env.responses().await.is_empty());
     })
     .await;
@@ -221,17 +221,17 @@ async fn test_upstream_fails_when_an_append_fails() {
 #[compio::test]
 async fn an_empty_log_that_fails_to_start_over_ends_the_stream() {
     simulate(async |env| {
-        let mut upstream = env.upstream().await;
+        let mut serving = env.serve().await;
         env.reader.wal().clone().close().await.unwrap();
         env.add_request(Append {
             previous_entry_crc: Some(1234),
             ..append(0)
         })
         .await;
-        let err = upstream.ended().await.unwrap_err();
+        let err = serving.ended().await.unwrap_err();
         let closed = ShardError::LogFailed(fanwal::Error::Closed);
         assert_eq!(err.to_string(), closed.to_string());
-        upstream.close().await;
+        serving.close().await;
         assert!(env.responses().await.is_empty());
     })
     .await;
@@ -241,9 +241,9 @@ async fn an_empty_log_that_fails_to_start_over_ends_the_stream() {
 /// where the member says it does, and the stream that takes its place acks those that the
 /// leader sends again.
 #[compio::test]
-async fn test_upstream_close_waits_for_the_entries_in_flight() {
+async fn test_take_entries_close_waits_for_the_entries_in_flight() {
     simulate(async |env| {
-        let upstream = env.upstream().await;
+        let serving = env.serve().await;
         for offset in 0..5 {
             env.add_request(append(offset)).await;
         }
@@ -251,7 +251,7 @@ async fn test_upstream_close_waits_for_the_entries_in_flight() {
             yield_now().await;
         }
         assert_eq!(env.reader.durable_offset(), INVALID_OFFSET);
-        upstream.close().await;
+        serving.close().await;
         assert!(env.reader.durable_offset() >= 0);
         assert_eq!(env.reader.next_offset(), env.reader.durable_offset() + 1);
     })
@@ -259,18 +259,18 @@ async fn test_upstream_close_waits_for_the_entries_in_flight() {
 }
 
 #[compio::test]
-async fn test_upstream_logs_requests_at_debug_level() {
+async fn test_take_entries_logs_requests_at_debug_level() {
     simulate(async move |env| {
         let logs = CapturedLogs::new(tracing::Level::DEBUG);
-        let upstream = env.upstream().await;
+        let serving = env.serve().await;
         for _ in 0..2 {
             env.add_request(append(0)).await;
             assert_eq!(env.get_response().await, 0);
         }
         env.add_request(advertisement(0)).await;
         env.eventually(|| env.committed.get() == 0).await;
-        upstream.close().await;
-        let logs = logs.lines("oxia_shard::state::follower::upstream");
+        serving.close().await;
+        let logs = logs.lines("oxia_shard::state::follower::take_entries");
         for message in [
             "Add entry",
             "Ignoring duplicated entry",
@@ -283,15 +283,15 @@ async fn test_upstream_logs_requests_at_debug_level() {
 }
 
 #[compio::test]
-async fn test_upstream_rejects_another_term_and_undecodable_messages() {
+async fn test_take_entries_rejects_another_term_and_undecodable_messages() {
     simulate(async |env| {
-        let mut upstream = env.upstream().await;
+        let mut serving = env.serve().await;
         env.add_request(Append {
             term: 2,
             ..Append::default()
         })
         .await;
-        let err = upstream.ended().await.unwrap_err();
+        let err = serving.ended().await.unwrap_err();
         assert!(
             matches!(
                 err,
@@ -302,108 +302,15 @@ async fn test_upstream_rejects_another_term_and_undecodable_messages() {
             ),
             "{err}"
         );
-        upstream.close().await;
+        serving.close().await;
     })
     .await;
     simulate(async |env| {
-        let mut upstream = env.upstream().await;
+        let mut serving = env.serve().await;
         env.caller.send(&[0xff][..]).await;
-        let err = upstream.ended().await.unwrap_err();
+        let err = serving.ended().await.unwrap_err();
         assert!(matches!(err, ShardError::MessageInvalid(_)), "{err}");
-        upstream.close().await;
-    })
-    .await;
-}
-
-/// The next stream ends the one before at once, and is served once the entries in flight are
-/// durable: the leader, which sends them again, then gets their acks.
-#[compio::test]
-async fn the_next_stream_waits_for_the_entries_in_flight() {
-    simulate(async |env| {
-        let mut term = env.stepped();
-        let mut first = term.open(AHEAD);
-        for offset in 0..3 {
-            first.send(&append(offset));
-        }
-        term.run();
-        assert_eq!(env.reader.next_offset(), 3);
-        assert_eq!(env.reader.durable_offset(), INVALID_OFFSET);
-
-        let mut next = term.open(AHEAD);
-        for offset in 0..4 {
-            next.send(&append(offset));
-        }
-        term.run();
-        assert!(matches!(first.ended(), Some(Err(ShardError::StreamEnded))));
-        assert!(term.upstream.is_streaming());
-        assert_eq!(env.reader.next_offset(), 3, "it is served already");
-
-        env.write_up_to(2).await;
-        term.run();
-        assert_eq!(next.acks(), [0, 1, 2]);
-        assert_eq!(env.reader.next_offset(), 4);
-        env.write_up_to(3).await;
-        term.run();
-        assert_eq!(next.acks(), [3]);
-        assert!(next.ended().is_none());
-        assert!(first.acks().is_empty());
-        env.parts.replace(Some(term.close().await));
-        assert!(matches!(next.ended(), Some(Err(ShardError::StreamEnded))));
-    })
-    .await;
-}
-
-/// A stream that the leader closes ends at once too, whatever is in flight of it: it isn't open any
-/// more, and the next one still waits for its entries.
-#[compio::test]
-async fn a_stream_ends_before_its_last_entries_are_durable() {
-    simulate(async |env| {
-        let mut term = env.stepped();
-        let mut first = term.open(AHEAD);
-        first.send(&append(0));
-        first.finish();
-        term.run();
-        assert!(matches!(first.ended(), Some(Ok(()))));
-        assert!(!term.upstream.is_streaming());
-        assert_eq!(env.reader.durable_offset(), INVALID_OFFSET);
-
-        let mut next = term.open(AHEAD);
-        next.send(&append(1));
-        term.run();
-        assert_eq!(env.reader.next_offset(), 1, "it is served already");
-        env.write_up_to(0).await;
-        term.run();
-        env.write_up_to(1).await;
-        term.run();
-        assert_eq!(next.acks(), [1]);
-        assert!(first.acks().is_empty());
-        env.parts.replace(Some(term.close().await));
-    })
-    .await;
-}
-
-/// Of the streams that wait for the entries in flight, the last one counts. It ends as the shard
-/// stops following, once these entries are durable.
-#[compio::test]
-async fn a_stream_that_waits_gives_way_to_the_next() {
-    simulate(async |env| {
-        let mut term = env.stepped();
-        let first = term.open(AHEAD);
-        first.send(&append(0));
-        term.run();
-        let mut second = term.open(AHEAD);
-        term.run();
-        assert!(second.ended().is_none());
-        let mut third = term.open(AHEAD);
-        third.send(&append(1));
-        term.run();
-        assert!(matches!(second.ended(), Some(Err(ShardError::StreamEnded))));
-        assert!(third.ended().is_none());
-
-        env.parts.replace(Some(term.close().await));
-        assert!(matches!(third.ended(), Some(Err(ShardError::StreamEnded))));
-        assert_eq!(env.reader.durable_offset(), 0);
-        assert_eq!(env.reader.next_offset(), 1);
+        serving.close().await;
     })
     .await;
 }
@@ -413,8 +320,7 @@ async fn a_stream_that_waits_gives_way_to_the_next() {
 #[compio::test]
 async fn the_acks_that_wait_hold_up_nothing() {
     simulate(async |env| {
-        let mut term = env.stepped();
-        let mut leader = term.open(1);
+        let (mut leader, mut term) = env.stepped(1);
         for (offsets, last) in [(0..3, 2), (3..6, 5)] {
             for offset in offsets {
                 leader.send(&append(offset));
@@ -433,7 +339,7 @@ async fn the_acks_that_wait_hold_up_nothing() {
             term.run();
         }
         assert!(leader.acks().is_empty());
-        env.parts.replace(Some(term.close().await));
+        env.log.replace(Some(term.close().await));
     })
     .await;
 }
@@ -442,8 +348,7 @@ async fn the_acks_that_wait_hold_up_nothing() {
 #[compio::test]
 async fn one_cumulative_ack_is_for_all_those_that_wait() {
     simulate(async |env| {
-        let mut term = env.stepped();
-        let mut leader = term.open(1);
+        let (mut leader, mut term) = env.stepped(1);
         for offset in 0..6 {
             leader.send(&cumulative(offset));
             term.run();
@@ -455,7 +360,7 @@ async fn one_cumulative_ack_is_for_all_those_that_wait() {
         assert_eq!(leader.acks(), [5]);
         term.run();
         assert!(leader.acks().is_empty());
-        env.parts.replace(Some(term.close().await));
+        env.log.replace(Some(term.close().await));
     })
     .await;
 }
@@ -466,8 +371,7 @@ async fn one_cumulative_ack_is_for_all_those_that_wait() {
 async fn an_entry_that_comes_again_is_acknowledged_with_those_after_it() {
     simulate(async |env| {
         env.append_and_sync(0..6).await;
-        let mut term = env.stepped();
-        let mut leader = term.open(1);
+        let (mut leader, mut term) = env.stepped(1);
         for offset in [4, 5, 2] {
             leader.send(&append(offset));
             term.run();
@@ -478,62 +382,24 @@ async fn an_entry_that_comes_again_is_acknowledged_with_those_after_it() {
             term.run();
         }
         assert_eq!(acks, [4, 2, 3, 4, 5]);
-        env.parts.replace(Some(term.close().await));
+        env.log.replace(Some(term.close().await));
     })
     .await;
 }
 
-/// An append that fails ends the stream that brought the entry, and not the one that waits, which
-/// goes on from where the log ends.
+/// Every stream of a leader has this future.
 #[compio::test]
-async fn a_failed_append_does_not_end_the_next_stream() {
+async fn the_future_of_the_worker_is_small() {
     simulate(async |env| {
-        let files = env.parts.take().unwrap();
-        let (mut upstream, mut following) =
-            Upstream::with_loop_held_back(Rc::clone(&env.shard), files, None);
-        let mut open = |following: &mut Following<_, _>| {
-            let (caller, requests, replies) = LocalClient::open(AHEAD);
-            let ended = upstream.follow(Stream { requests, replies });
-            let opened = following.streams.try_recv().unwrap();
-            following.on_stream(opened);
-            (caller, ended)
-        };
-        let (_first, mut first_ended) = open(&mut following);
-        // The log takes no more entries
-        env.reader.wal().clone().close().await.unwrap();
-        let message = append(0).encode_to_vec();
-        following.on_request(Ok(Some(message.into()))).await;
-        let (_next, mut next_ended) = open(&mut following);
-        assert!(matches!(
-            poll_now(&mut first_ended),
-            Poll::Ready(Ok(Err(ShardError::StreamEnded)))
-        ));
-        assert!(following.stream.is_none());
-
-        let appended = next_appended(&mut following.in_flight).await;
-        appended.as_ref().unwrap_err();
-        following.on_appended(appended);
-        assert!(following.stream.is_some());
-        assert!(poll_now(&mut next_ended).is_pending());
-        drop(open);
-        let ((), parts) = tokio::join!(following.run_event_loop(), upstream.close());
-        env.parts.replace(Some(parts));
-    })
-    .await;
-}
-
-/// Every shard that follows has the future of this loop.
-#[compio::test]
-async fn the_future_of_the_loop_is_small() {
-    simulate(async |env| {
-        let files = env.parts.take().unwrap();
-        let (upstream, following) =
-            Upstream::with_loop_held_back(Rc::clone(&env.shard), files, None);
-        let run = following.run_event_loop();
+        let (_leader, taking) = env.taking(1);
+        let run = taking.take_entries(CancellationToken::new());
         let size = size_of_val(&run);
         assert!(size <= 1536, "{size}");
-        let ((), parts) = tokio::join!(run, upstream.close());
-        env.parts.replace(Some(parts));
+        let ctx = CancellationToken::new();
+        ctx.cancel();
+        drop(run);
+        let (_leader, taking) = env.taking(1);
+        env.log.replace(Some(taking.take_entries(ctx).await));
     })
     .await;
 }
@@ -541,13 +407,11 @@ async fn the_future_of_the_loop_is_small() {
 /// The messages that wait for either end of the call.
 const AHEAD: usize = 16;
 
-type Parts = OpenFiles<SimFs>;
-
-/// A follower in term 1, and a call of its leader.
+/// The log of a follower in term 1, and a call of its leader.
 struct Env {
     shard: Rc<ShardContext<SimFs, FakeReplicationProvider>>,
-    /// The log and the database, but while an upstream has them.
-    parts: Rc<RefCell<Option<Parts>>>,
+    /// The log, but while a worker has it.
+    log: Rc<RefCell<Option<(Log, CommitOffset)>>>,
     reader: LogReader,
     committed: WatchedOffset,
     caller: Rc<LocalClient>,
@@ -556,9 +420,9 @@ struct Env {
 
 /// The stream of the call, served.
 struct Serving {
-    upstream: Upstream<SimFs>,
+    worker: EntriesWorker,
     ended: Promise<Result<(), ShardError>>,
-    parts: Rc<RefCell<Option<Parts>>>,
+    log: Rc<RefCell<Option<(Log, CommitOffset)>>>,
 }
 
 impl Serving {
@@ -567,41 +431,28 @@ impl Serving {
     }
 
     async fn close(self) {
-        let parts = self.upstream.close().await;
-        self.parts.replace(Some(parts));
+        let log = self.worker.stop().await;
+        self.log.replace(Some(log));
     }
 }
 
-/// An upstream whose loop runs only when the test says so. The disk goes on only while the test
-/// waits: until then, what the loop appends is in flight.
+/// A worker that runs only when the test says so. The disk goes on only while the test waits: until
+/// then, what the worker appends is in flight.
 struct Stepped {
-    upstream: Upstream<SimFs>,
-    following: Pin<Box<dyn Future<Output = ()>>>,
+    ctx: CancellationToken,
+    taking: Pin<Box<dyn Future<Output = (Log, CommitOffset)>>>,
 }
 
 impl Stepped {
-    /// Opens the next stream of the leader, which takes `room` acks before it reads one.
-    fn open(&mut self, room: usize) -> Leader {
-        let (messages, requests) = mpsc::channel(AHEAD);
-        let (replies, acks) = mpsc::channel(room);
-        let (requests, replies) = (Requests::new(requests), Replies::new(replies));
-        let ended = self.upstream.follow(Stream { requests, replies });
-        Leader {
-            messages,
-            acks,
-            ended,
-        }
-    }
-
-    /// Runs the loop until it waits.
+    /// Runs the worker until it waits.
     fn run(&mut self) {
-        assert!(poll_now(self.following.as_mut()).is_pending());
+        assert!(poll_now(self.taking.as_mut()).is_pending());
     }
 
-    /// Closes the upstream, whose loop runs to its end.
-    async fn close(self) -> Parts {
-        let ((), parts) = tokio::join!(self.following, self.upstream.close());
-        parts
+    /// Ends the worker, and gives back the log.
+    async fn close(self) -> (Log, CommitOffset) {
+        self.ctx.cancel();
+        self.taking.await
     }
 }
 
@@ -609,7 +460,6 @@ impl Stepped {
 struct Leader {
     messages: mpsc::Sender<Option<Bytes>>,
     acks: mpsc::Receiver<Bytes>,
-    ended: Promise<Result<(), ShardError>>,
 }
 
 impl Leader {
@@ -618,51 +468,55 @@ impl Leader {
         self.messages.try_send(Some(message)).unwrap();
     }
 
-    /// Closes the stream: it has sent every entry.
-    fn finish(&self) {
-        self.messages.try_send(None).unwrap();
-    }
-
     /// The acks that it reads now, without those that wait for their room.
     fn acks(&mut self) -> Vec<i64> {
         let acks = std::iter::from_fn(|| self.acks.try_recv().ok());
         acks.map(|ack| Ack::decode_from_slice(&ack).unwrap().offset)
             .collect()
     }
-
-    /// How the stream ended, if it did.
-    fn ended(&mut self) -> Option<Result<(), ShardError>> {
-        match poll_now(&mut self.ended) {
-            Poll::Ready(ended) => Some(ended.unwrap()),
-            Poll::Pending => None,
-        }
-    }
 }
 
 impl Env {
-    async fn upstream(&self) -> Serving {
-        let files = self.parts.take().unwrap();
-        let mut upstream = Upstream::new(Rc::clone(&self.shard), files, None);
+    async fn serve(&self) -> Serving {
+        let log = self.log.take().unwrap();
         let stream = self.end.borrow_mut().take().unwrap();
-        let ended = upstream.follow(stream);
+        let (stream, ended) = LeaderStream::new(stream);
+        let (ctx, shard_ctx) = (CancellationToken::new(), Rc::clone(&self.shard));
         Serving {
-            upstream,
+            worker: EntriesWorker::new(ctx, shard_ctx, 1, log, stream),
             ended,
-            parts: Rc::clone(&self.parts),
+            log: Rc::clone(&self.log),
         }
     }
 
-    fn stepped(&self) -> Stepped {
-        let files = self.parts.take().unwrap();
-        let (upstream, following) =
-            Upstream::with_loop_held_back(Rc::clone(&self.shard), files, None);
-        Stepped {
-            upstream,
-            following: Box::pin(following.run_event_loop()),
-        }
+    /// What a worker has of a stream of the leader, which takes `room` acks before it reads one.
+    fn taking(&self, room: usize) -> (Leader, Taking<SimFs, FakeReplicationProvider>) {
+        let (messages, requests) = mpsc::channel(AHEAD);
+        let (replies, acks) = mpsc::channel(room);
+        let (requests, replies) = (Requests::new(requests), Replies::new(replies));
+        let (stream, _) = LeaderStream::new(Stream { requests, replies });
+        let (log, commit) = self.log.take().unwrap();
+        let taking = Taking {
+            shard_ctx: Rc::clone(&self.shard),
+            term: 1,
+            log,
+            commit,
+            in_flight: VecDeque::new(),
+            stream: Some(stream),
+            is_open: Rc::default(),
+            takes_cumulative_acks: false,
+        };
+        (Leader { messages, acks }, taking)
     }
 
-    /// Lets the disk write the entries up to `offset`, while the loop of the upstream doesn't run.
+    fn stepped(&self, room: usize) -> (Leader, Stepped) {
+        let (leader, taking) = self.taking(room);
+        let ctx = CancellationToken::new();
+        let taking = Box::pin(taking.take_entries(ctx.clone()));
+        (leader, Stepped { ctx, taking })
+    }
+
+    /// Lets the disk write the entries up to `offset`, while the worker doesn't run.
     async fn write_up_to(&self, offset: i64) {
         self.eventually(|| self.reader.durable_offset() == offset)
             .await;
@@ -743,22 +597,23 @@ fn advertisement(commit_offset: i64) -> Append {
 
 async fn simulate(test: impl AsyncFnOnce(Env)) {
     let _logged = log_to_nowhere();
-    let wal_dir = TempDir::new("upstream");
+    let wal_dir = TempDir::new("take-entries");
     let (shard, files) = open_in(&wal_dir.0, 0).await;
     let (reader, committed) = (files.0.reader().clone(), files.2.committed().clone());
     shard.become_fenced(1, reader.clone());
-    let parts = Rc::new(RefCell::new(Some(files)));
+    let (log, db, commit) = files;
+    let log = Rc::new(RefCell::new(Some((log, commit))));
     let (caller, requests, replies) = LocalClient::open(AHEAD);
     test(Env {
         shard,
-        parts: Rc::clone(&parts),
+        log: Rc::clone(&log),
         reader,
         committed,
         caller: Rc::new(caller),
         end: RefCell::new(Some(Stream { requests, replies })),
     })
     .await;
-    let (log, db, _) = parts.take().expect("the test closed its upstream");
+    let (log, _) = log.take().expect("the test closed its worker");
     // A test may have closed it
     let _ = log.close().await;
     db.close().await.unwrap();

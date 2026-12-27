@@ -121,6 +121,13 @@ The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
   methods named after an RPC (`get_status`, `get_notifications`), configuration keys, metric names, and the
   tests named after the Go test that they port.
 
+## State and loops
+
+- **Only the shard is a state machine**, with an event loop (`event_loop.rs` of `oxia-shard`). Everything else is
+  called by its methods. What has to wait for the disk, the network or the clock is a worker: a coroutine that waits,
+  then calls a method. It is named for what it does (`expire_sessions`, not `run_event_loop`), and gets no commands by
+  a channel ([docs/rust/2-architecture.md](../../../docs/rust/2-architecture.md) §3.2).
+
 ## Files and tests
 
 Each file stays small enough to read whole, and the tests stay apart from the code:

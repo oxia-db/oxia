@@ -17,7 +17,7 @@
 use crate::storage::log::WatchedOffset;
 
 /// What this member knows to be committed of its log. The state of the shard has it, and alone moves
-/// it: the quorum of a leader, as a majority holds the entries, and the upstream of a follower, as the
+/// it: the quorum of a leader, as a majority holds the entries, and the worker of a follower's stream, as the
 /// leader tells it. It goes from one state to the next with the log and the database.
 #[derive(Debug)]
 pub(crate) struct CommitOffset {

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The expiry of the sessions of a term: one loop for all of them.
+//! The expiry of the sessions of a term: one worker for all of them.
 
 use std::future::pending;
 use std::rc::Rc;
@@ -28,7 +28,7 @@ const EXPIRY_BATCH_SIZE: usize = 128;
 
 /// Expires the sessions of `state` that are due, until `ctx` is cancelled: from then on it deletes
 /// nothing more, and ends once the write in flight, if any, is answered.
-pub(super) async fn run_event_loop(ctx: CancellationToken, state: Rc<State>) {
+pub(super) async fn expire_sessions(ctx: CancellationToken, state: Rc<State>) {
     loop {
         let next_deadline = state.live.borrow().next_deadline();
         tokio::select! {

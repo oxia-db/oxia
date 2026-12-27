@@ -12,155 +12,98 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The entries that a follower takes from its leader.
+//! The entries that a follower takes from one stream of its leader.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::future::pending;
 use std::ops::RangeInclusive;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use fanwal::Append;
 use oxia_async::{CancellationToken, Promise, Resolver, Tasks, promise};
-use oxia_db::{Database, DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM};
-use oxia_proto::io::oxia::proto::v1::HashRange;
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{Ack, AppendView, LogEntry};
+use oxia_stream::{Replies, Requests};
 use roble::Fs;
-use tokio::sync::mpsc;
 
 use crate::change::Stream;
 use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::state::CommitOffset;
-use crate::state::apply_committed::{ApplyWorker, Applying};
-use crate::storage::OpenFiles;
 use crate::storage::log::Log;
-use oxia_stream::{Replies, Requests};
 
-/// Follower ← leader: appends the entries that the leader sends at the offsets that it gave them,
-/// acknowledges those that are durable, and moves the commit offset, up to which its
-/// worker applies them.
-///
-/// It has the log and the database of the shard for as long as the shard follows. Its
-/// [loop](Following) has the log, which it alone writes, and serves the streams that the leader
-/// opens, one after another.
-pub(super) struct Upstream<F: Fs> {
-    worker: ApplyWorker<F>,
-    streams: mpsc::UnboundedSender<LeaderStream>,
-    /// Of the last stream, which has the other end of it as long as it is open.
-    open: Weak<()>,
-    /// The loop, in the context of the role.
+/// The worker of one stream of the leader: it appends the entries at the offsets that the leader gave
+/// them, acknowledges those that are durable, and moves the commit offset to what the leader committed.
+/// It has the log, which it alone writes, and gives it back once no entry is on its way to the disk.
+pub(super) struct EntriesWorker {
     tasks: Tasks,
-    /// The log, and what is committed of it, which the loop gives back as it ends.
+    /// Whether the stream is open.
+    is_open: Rc<Cell<bool>>,
+    /// The log, and what is committed of it, which it gives back.
     log: Promise<(Log, CommitOffset)>,
 }
 
-impl<F: Fs + 'static> Upstream<F> {
-    /// Takes `files`, whose role ended, for the entries of the leader of their term. It applies
-    /// only what is in `hash_range` of them, if any.
-    pub(super) fn new<R: 'static>(
+impl EntriesWorker {
+    /// Has a task take the entries of `stream`, of the leader of `term`, in the context `ctx`.
+    pub(super) fn new<F: Fs + 'static, R: 'static>(
+        ctx: CancellationToken,
         shard_ctx: Rc<ShardContext<F, R>>,
-        files: OpenFiles<F>,
-        hash_range: Option<HashRange>,
+        term: i64,
+        (log, commit): (Log, CommitOffset),
+        stream: LeaderStream,
     ) -> Self {
-        let (upstream, following) = Self::with_loop_held_back(shard_ctx, files, hash_range);
-        upstream.tasks.spawn(following.run_event_loop());
-        upstream
-    }
-
-    /// The upstream of [`new`](Self::new), and what runs its loop, which hasn't started: a test runs
-    /// it step by step.
-    fn with_loop_held_back<R: 'static>(
-        shard_ctx: Rc<ShardContext<F, R>>,
-        files: OpenFiles<F>,
-        hash_range: Option<HashRange>,
-    ) -> (Self, Following<F, R>) {
-        let (log, db, commit) = files;
-        let term = db.reader().term().number;
-        let applying =
-            Applying::new(&shard_ctx, term, log.reader(), commit.committed()).filter(hash_range);
-        let tasks = Tasks::new(shard_ctx.tasks.ctx().child_token());
-        let (streams, to_serve) = mpsc::unbounded_channel();
-        let (give_back, given_back) = promise();
-        let following = Following {
-            ctx: tasks.ctx().clone(),
+        let tasks = Tasks::new(ctx);
+        let is_open = Rc::new(Cell::new(true));
+        let taking = Taking {
             shard_ctx,
             term,
             log,
             commit,
-            give_back,
             in_flight: VecDeque::new(),
-            streams: to_serve,
-            stream: None,
-            next: None,
+            stream: Some(stream),
+            is_open: Rc::clone(&is_open),
             takes_cumulative_acks: false,
         };
-        let upstream = Upstream {
-            worker: ApplyWorker::new(tasks.ctx().child_token(), applying, db),
-            streams,
-            open: Weak::new(),
+        let (give_back, given_back) = promise();
+        let ctx = tasks.ctx().clone();
+        tasks.spawn(async move { give_back.resolve(taking.take_entries(ctx).await) });
+        EntriesWorker {
             tasks,
+            is_open,
             log: given_back,
-        };
-        (upstream, following)
+        }
     }
 
-    /// The database, to which it applies what the leader commits.
-    pub(super) fn reader(&self) -> &DbReader<F> {
-        &self.worker.reader
-    }
-
-    /// Serves `stream`, of the leader, in place of the one before, if one is open: the shard follows
-    /// the leader from its first entry on. The promise is kept once it ends, with how it does, for
-    /// the leader, also as the shard stops following.
-    pub(super) fn follow(&mut self, stream: Stream) -> Promise<Result<(), ShardError>> {
-        let (resolver, ended) = promise();
-        let open = Rc::new(());
-        self.open = Rc::downgrade(&open);
-        // A loop that has ended drops it
-        let _ = self.streams.send(LeaderStream::new(stream, resolver, open));
-        ended
-    }
-
-    /// Whether a stream of the leader is open.
     pub(super) fn is_streaming(&self) -> bool {
-        self.open.strong_count() > 0
+        self.is_open.get()
     }
 
-    /// Ends the stream, if one is open, and waits for the entries in flight. Returns the log,
-    /// which then ends where the member says it does, and the database.
-    pub(super) async fn close(self) -> OpenFiles<F> {
+    /// Ends the stream, if it is open, and waits for the entries in flight.
+    ///
+    /// # Panics
+    ///
+    /// If it panicked: the log went with it.
+    pub(super) async fn stop(self) -> (Log, CommitOffset) {
         self.tasks.close().await;
-        let log = self.log.await;
-        let db = self.worker.stop().await;
-        let (log, commit) = log.expect("the loop that had the log panicked");
-        (log, db, commit)
+        self.log.await.expect("the task that had the log panicked")
     }
 }
 
-/// The loop of an [`Upstream`], which alone has the log of the follower.
-///
-/// The leader opens one stream after another, as its connections break: the last one counts, and the
-/// one before ends at once. The next is served once no entry of that one is in flight, as the log can
-/// still drop them: it starts from where the log then ends.
-struct Following<F: Fs, R> {
-    /// The context of the loop, which ends with the role.
-    ctx: CancellationToken,
+/// What the worker has.
+struct Taking<F: Fs, R> {
     shard_ctx: Rc<ShardContext<F, R>>,
     /// The term of the shard, which is that of the leader.
     term: i64,
     log: Log,
     commit: CommitOffset,
-    /// Where the two go once the loop ends.
-    give_back: Resolver<(Log, CommitOffset)>,
     /// The entries appended to the log, and not durable yet, in their order.
     in_flight: VecDeque<InFlight>,
-    streams: mpsc::UnboundedReceiver<LeaderStream>,
-    /// The stream that it serves, if one is open.
+    /// None once it has ended.
     stream: Option<LeaderStream>,
-    /// The one that waits for the entries in flight: `stream`, which brought them, has ended.
-    next: Option<LeaderStream>,
+    is_open: Rc<Cell<bool>>,
     /// Whether the leader takes an ack for the entries before it too, as its messages say.
     takes_cumulative_acks: bool,
 }
@@ -171,49 +114,24 @@ struct InFlight {
     append: Append,
 }
 
-impl<F: Fs + 'static, R: 'static> Following<F, R> {
-    /// The loop, until the context is cancelled. The stream then ends, and the log goes back once
-    /// every entry in flight is durable, or dropped.
-    async fn run_event_loop(mut self) {
-        loop {
+impl<F: Fs + 'static, R: 'static> Taking<F, R> {
+    /// Takes the entries of the stream until it ends, or until `ctx` is cancelled, which ends it. Returns
+    /// the log once every entry in flight is durable, or dropped.
+    async fn take_entries(mut self, ctx: CancellationToken) -> (Log, CommitOffset) {
+        let mut cancelled = std::pin::pin!(ctx.cancelled());
+        while let Some(stream) = &mut self.stream {
             tokio::select! {
                 biased;
-                () = self.ctx.cancelled() => break,
-                Some(stream) = self.streams.recv() => self.on_stream(stream),
+                () = &mut cancelled => self.end(Err(ShardError::StreamEnded)),
                 appended = next_appended(&mut self.in_flight) => self.on_appended(appended),
-                request = next_request(&mut self.stream, self.takes_cumulative_acks) => {
-                    self.on_request(request).await;
-                }
+                request = stream.next(self.takes_cumulative_acks) => self.on_request(request).await,
             }
         }
-        let open = self.stream.take().or(self.next.take());
         while !self.in_flight.is_empty() {
             let appended = next_appended(&mut self.in_flight).await;
             self.on_appended(appended);
         }
-        self.give_back.resolve((self.log, self.commit));
-        if let Some(stream) = open {
-            stream.end(Err(ShardError::StreamEnded));
-        }
-    }
-
-    /// The leader opened `stream`: it gave up on the one before.
-    fn on_stream(&mut self, stream: LeaderStream) {
-        let before = self.stream.take().or(self.next.take());
-        if let Some(before) = before {
-            before.end(Err(ShardError::StreamEnded));
-        }
-        self.next = Some(stream);
-        self.serve_next();
-    }
-
-    /// Serves the stream that waits, if one does, once no entry is in flight.
-    fn serve_next(&mut self) {
-        if self.in_flight.is_empty()
-            && let Some(next) = self.next.take()
-        {
-            self.stream = Some(next);
-        }
+        (self.log, self.commit)
     }
 
     /// The oldest entry in flight is durable, at this offset, or the log dropped it.
@@ -232,7 +150,6 @@ impl<F: Fs + 'static, R: 'static> Following<F, R> {
             // It drops those after it too: the leader sends them again, on its next stream
             Err(error) => self.end(Err(error)),
         }
-        self.serve_next();
     }
 
     /// The leader sent `request` on its stream, or nothing more, or it is gone.
@@ -248,9 +165,10 @@ impl<F: Fs + 'static, R: 'static> Following<F, R> {
         }
     }
 
-    /// Ends the stream that it serves, if it serves one, with `result`.
+    /// Ends the stream, if it is open, with `result`.
     fn end(&mut self, result: Result<(), ShardError>) {
         if let Some(stream) = self.stream.take() {
+            self.is_open.set(false);
             stream.end(result);
         }
     }
@@ -361,40 +279,28 @@ async fn next_appended(in_flight: &mut VecDeque<InFlight>) -> Result<i64, ShardE
     Ok(offset)
 }
 
-/// What the leader sends next on `stream`, as its [`next`](LeaderStream::next) gives it. It never
-/// comes without a stream.
-async fn next_request(
-    stream: &mut Option<LeaderStream>,
-    takes_cumulative_acks: bool,
-) -> Result<Option<Bytes>, ShardError> {
-    match stream {
-        Some(stream) => stream.next(takes_cumulative_acks).await,
-        None => pending().await,
-    }
-}
-
 /// A stream of the leader.
-struct LeaderStream {
+pub(super) struct LeaderStream {
     requests: Requests,
     replies: Replies,
     /// The entries that are durable here, and whose acks wait for the leader to take them.
     acks: Option<RangeInclusive<i64>>,
     /// Tells the leader how it ends.
     ended: Resolver<Result<(), ShardError>>,
-    /// Dropped with it, which tells the upstream that it has ended.
-    _open: Rc<()>,
 }
 
 impl LeaderStream {
-    fn new(stream: Stream, ended: Resolver<Result<(), ShardError>>, open: Rc<()>) -> Self {
+    /// `stream`, and the promise that is kept once it ends, with how it does.
+    pub(super) fn new(stream: Stream) -> (Self, Promise<Result<(), ShardError>>) {
         let Stream { requests, replies } = stream;
-        LeaderStream {
+        let (ended, end) = promise();
+        let stream = LeaderStream {
             requests,
             replies,
             acks: None,
             ended,
-            _open: open,
-        }
+        };
+        (stream, end)
     }
 
     /// The next message of the leader, or none once it has sent them all. The acks that wait go
@@ -461,5 +367,5 @@ async fn send_ack(
 }
 
 #[cfg(test)]
-#[path = "../../test/state/follower/upstream.rs"]
+#[path = "../../test/state/follower/take_entries.rs"]
 mod tests;

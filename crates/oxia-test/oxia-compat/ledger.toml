@@ -703,14 +703,14 @@ TestAppendedEntries_ConsecutiveOnly = { not_applicable = "A Rust follower keeps 
 TestAppendedEntries_MaxEntries = { not_applicable = "A Rust follower keeps no copy of the entries that it appended: its Local reads the committed ones from the log, which caches the last ones in the buffer of the data slot." }
 TestAppendedEntries_MaxBytes = { not_applicable = "A Rust follower keeps no copy of the entries that it appended: its Local reads the committed ones from the log, which caches the last ones in the buffer of the data slot." }
 TestAppendedEntries_Clear = { not_applicable = "A Rust follower keeps no copy of the entries that it appended: its Local reads the committed ones from the log, which caches the last ones in the buffer of the data slot." }
-TestLogSynchronizer_DuplicateAckOnlySynced = { ported = "oxia_shard::state::follower::upstream::tests::test_upstream_duplicate_ack_only_synced" }
-TestLogSynchronizer_RejectGapOnEmptyWal = { ported = "oxia_shard::state::follower::upstream::tests::test_upstream_reject_gap_on_empty_wal" }
-TestLogSynchronizer_CommitOffsetAdvertisement = { ported = "oxia_shard::state::follower::upstream::tests::test_upstream_commit_offset_advertisement" }
-TestLogSynchronizer_KeepsTheWalCrcOfTheEntries = { ported = "oxia_shard::state::follower::upstream::tests::test_upstream_chains_the_first_entry_after_the_crc_of_the_leader" }
-TestLogSynchronizerSyncEndsOnNilRequest = { ported = "oxia_shard::state::follower::upstream::tests::test_upstream_ends_once_the_leader_has_sent_every_entry" }
-TestLogSynchronizerSyncFailsWhenAckFails = { ported = "oxia_shard::state::follower::upstream::tests::test_upstream_fails_when_an_ack_fails" }
-TestLogSynchronizerSyncFailsWhenAppendFails = { ported = "oxia_shard::state::follower::upstream::tests::test_upstream_fails_when_an_append_fails" }
-TestLogSynchronizerLogsRequestsAtDebugLevel = { ported = "oxia_shard::state::follower::upstream::tests::test_upstream_logs_requests_at_debug_level" }
+TestLogSynchronizer_DuplicateAckOnlySynced = { ported = "oxia_shard::state::follower::take_entries::tests::test_take_entries_duplicate_ack_only_synced" }
+TestLogSynchronizer_RejectGapOnEmptyWal = { ported = "oxia_shard::state::follower::take_entries::tests::test_take_entries_reject_gap_on_empty_wal" }
+TestLogSynchronizer_CommitOffsetAdvertisement = { ported = "oxia_shard::state::follower::take_entries::tests::test_take_entries_commit_offset_advertisement" }
+TestLogSynchronizer_KeepsTheWalCrcOfTheEntries = { ported = "oxia_shard::state::follower::take_entries::tests::test_take_entries_chains_the_first_entry_after_the_crc_of_the_leader" }
+TestLogSynchronizerSyncEndsOnNilRequest = { ported = "oxia_shard::state::follower::take_entries::tests::test_take_entries_ends_once_the_leader_has_sent_every_entry" }
+TestLogSynchronizerSyncFailsWhenAckFails = { ported = "oxia_shard::state::follower::take_entries::tests::test_take_entries_fails_when_an_ack_fails" }
+TestLogSynchronizerSyncFailsWhenAppendFails = { ported = "oxia_shard::state::follower::take_entries::tests::test_take_entries_fails_when_an_append_fails" }
+TestLogSynchronizerLogsRequestsAtDebugLevel = { ported = "oxia_shard::state::follower::take_entries::tests::test_take_entries_logs_requests_at_debug_level" }
 TestFollower_RestoreCommitOffset = { ported = "oxia_shard::state::follower::tests::lifecycle::test_follower_restore_commit_offset" }
 TestFollower_NewTerm = { ported = "oxia_shard::state::follower::tests::term::test_follower_new_term" }
 TestFollower_TruncateAfterRestart = { ported = "oxia_shard::state::follower::tests::term::test_follower_truncate_after_restart" }

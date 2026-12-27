@@ -17,7 +17,7 @@
 //! [close](close()) together.
 //!
 //! They go from one role of the shard to the next. A role that writes to the log takes the two apart:
-//! the log goes to its quorum, or to its upstream, which gives it back as the role ends. Both stay
+//! the log goes to its quorum, or to the worker of a stream, which gives it back as the role ends. Both stay
 //! open meanwhile: only a snapshot, or another sorting of the keys, replaces them.
 //!
 //! The database opens first, and closes last. The log opens after the last entry that the database
