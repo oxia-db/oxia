@@ -13,15 +13,14 @@
 // limitations under the License.
 
 //! The [`DataSlot`]: what it starts from ([`DataSlotConfig`]), how all of them start with the ports
-//! ([`DataSlots`]), what it is told ([`ToData`]), and which slot it knows to have a shard
-//! ([`ShardPlacement`]), and the services of its ports (`service`), with which of them each port
-//! has (`routes`).
+//! ([`DataSlots`]), what it is told ([`ToData`]), how a call gets in through its ports (`port`), and
+//! the services that run it (`service`), with which of them each port has (`routes`).
 
 mod config;
 mod data;
 mod initial_shards;
 mod message;
-mod placement;
+mod port;
 mod routes;
 mod service;
 mod slots;
@@ -31,7 +30,9 @@ pub(crate) use self::data::DataSlot;
 #[cfg(test)]
 pub(crate) use self::data::SlotStatus;
 pub(crate) use self::message::ToData;
-pub(crate) use self::placement::ShardPlacement;
+pub(crate) use self::port::GrpcServer;
+#[cfg(test)]
+pub(crate) use self::port::{AuthorityCheck, CalledAuthority};
 #[cfg(test)]
 pub(crate) use self::routes::{internal_routes, public_routes};
 pub(crate) use self::slots::DataSlots;

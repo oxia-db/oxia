@@ -35,11 +35,11 @@
 pub mod config;
 mod dataserver;
 pub mod error;
-pub mod grpc;
 mod slot;
 
 pub use self::config::{DataServerConfig, InitialShards};
 pub use self::dataserver::DataServer;
+pub use self::slot::build_server;
 /// The context of a server, as Go's `context.Context`.
 pub use oxia_async::CancellationToken;
 /// How a server starts and closes.

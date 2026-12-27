@@ -12,30 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The gRPC server of a port.
+//! The gRPC servers of the slots, grpc-compio's, with the settings of Oxia's.
+//!
+//! The Go server leaves gRPC to grpc-go 1.85, and grpc-compio does what
+//! grpc-go does where a client can tell: it checks the head of a request in
+//! grpc-go's order, refuses it with the same HTTP status and code (D46), and
+//! answers with the same headers. A read or a send of a message that fails
+//! ends the call at once with its status, whatever the service returns after,
+//! and a deadline that passes resets the call with `CANCEL`.
 
-use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use compio_tls::rustls::ServerConfig;
-use grpc_compio::BoxError;
 use grpc_compio::server::{HandlerPanics, Server};
 use grpc_compio::service::InterceptorLayer;
 use grpc_compio::transport::ServerTlsConfig;
-use oxia_auth::oidc::http::HttpClient;
-use oxia_auth::{
-    AuthOptions, AuthenticationProvider, GrpcAuthenticationDelegator, new_authentication_provider,
-};
+use oxia_auth::{AuthenticationProvider, GrpcAuthenticationDelegator};
 use oxia_metrics::grpc::GoMetrics;
-use oxia_net::resolve_bind_address;
 use oxia_rpc::grpc::{
     MAX_HEADER_LIST_SIZE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL, TCP_KEEPALIVE_RETRIES,
 };
-
-use crate::config::GrpcPortConfig;
-use crate::error::DataServerError;
 
 /// How long a client has to start HTTP/2 on a new connection, before the
 /// server closes it: grpc-go's `connectionTimeout`.
@@ -49,50 +47,6 @@ const KEEP_ALIVE_MIN_TIME: Duration = Duration::from_secs(5);
 /// Whether a client may ping with no call open: Go's
 /// `defaultGrpcServerKeepPermitWithoutStream`. Oxia's clients ping while idle.
 const KEEP_ALIVE_PERMIT_WITHOUT_STREAM: bool = true;
-
-/// How long the calls that are left on a port that stops may take to end. Every shard is closed by
-/// then, and has ended its calls: what still runs only waits for its client, who may never take
-/// what is left. The port then cuts the call, where Go's `GracefulStop` waits for ever. A client
-/// that is only slow has the time to take what was sent to it, with the status of its call.
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
-
-/// The gRPC server of a port, as its [`GrpcPortConfig`] says: its address, looked up and found free,
-/// and its TLS, loaded. Each data slot [builds](Self::build) its own from it.
-#[derive(Clone)]
-pub(crate) struct GrpcServer {
-    address: SocketAddr,
-    tls: Option<Arc<ServerConfig>>,
-    authentication: AuthOptions,
-}
-
-impl GrpcServer {
-    /// The server of the port `name` of `config`, whose address no other server has.
-    pub(crate) async fn new(name: &str, config: &GrpcPortConfig) -> Result<Self, DataServerError> {
-        let tls = config.tls.try_into_server_tls_conf()?;
-        let bind_address = &config.bind_address;
-        let address = resolve_bind_address(bind_address).await;
-        Ok(GrpcServer {
-            address: address.map_err(DataServerError::bind(name, bind_address))?,
-            tls,
-            authentication: config.auth.clone(),
-        })
-    }
-
-    /// The server on a data slot, which has no service yet.
-    pub(crate) async fn build(self) -> Result<Server, BoxError> {
-        let mut provider = None;
-        if self.authentication.is_enabled() {
-            let (client, options) = (HttpClient::system(), &self.authentication);
-            let made = new_authentication_provider(&client, options).await;
-            let made = made.inspect_err(|error| {
-                tracing::error!(?options, %error, "Failed to init authentication provider");
-            })?;
-            provider = Some(made);
-        }
-        let server = build_server(self.tls, provider).listen(self.address);
-        Ok(server.shutdown_grace(SHUTDOWN_GRACE))
-    }
-}
 
 /// A server with Go's settings, which has no service yet, and nothing to
 /// listen on.

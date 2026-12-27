@@ -36,8 +36,9 @@ use tokio::sync::oneshot;
 
 use crate::config::{DataServerConfig, InitialShards};
 use crate::error::DataServerError;
-use crate::grpc::GrpcServer;
-use crate::slot::{Bridge, CtlSlot, CtlSlots, DataSlot, DataSlotConfig, DataSlots, ToCtl};
+use crate::slot::{
+    Bridge, CtlSlot, CtlSlots, DataSlot, DataSlotConfig, DataSlots, GrpcServer, ToCtl,
+};
 
 #[cfg(test)]
 #[path = "test/dataserver/mod.rs"]

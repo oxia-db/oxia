@@ -8,12 +8,13 @@ back. Everything here is a proposal except what D2, D6, D9, D10, D11, D44, D45, 
 D52 fix. What a hop costs was measured on two cores of a virtual machine, by a spike of
 phase 0 (§13).
 
-The code is in `oxia-server` ([implementation plan](implementation-plan.md) §2): the gRPC
-servers of the ports, with the shard of each call and its admission (`grpc`: §2, §3, §7), and
-their services, which run each call on its shard and serve the requests with no shard
-(`slot::data::service` and `slot::ctl`: §8, §9); and the slots, with which one has a shard, as
-each knows it, and the messages that they send each other (`slot`: §5, §6). The table of the
-shards (§6) and the latest assignments (§9) are in `oxia-ctl`, which the ctl slot runs.
+The code is in `oxia-server` ([implementation plan](implementation-plan.md) §2), in `slot`: the
+shard of each call, and which slot runs it (`route`: §2, §3, §6); the gRPC servers of the ports
+and the admission of a call (`data::port` and `instance`: §2, §3, §7); the services, which run
+each call on its shard (`data::service`: §8) and serve the requests with no shard (§9), those
+for the whole server on the ctl slot (`ctl`); and the messages that the slots send each other
+(§5). The table of the shards (§6) and the latest assignments (§9) are in `oxia-ctl`, which the
+ctl slot runs.
 
 ## 1. The problem
 

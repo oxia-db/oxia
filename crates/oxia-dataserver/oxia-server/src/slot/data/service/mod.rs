@@ -15,7 +15,7 @@
 //! The services of the two ports, one per file, with their logic: [`ClientService`] on the
 //! public one, [`CoordinationService`] and [`ReplicationService`] on the internal one, and
 //! [`HealthService`] on both. A call comes to its service on the slot of its shard, once it
-//! is checked ([`grpc`](crate::grpc)). The calls for the whole server are the ctl slot's.
+//! is admitted ([`port`](super::port)). The calls for the whole server are the ctl slot's.
 
 mod client;
 mod coordination;

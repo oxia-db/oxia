@@ -30,7 +30,7 @@ use super::ToCtl;
 use super::config_watch::watch_config;
 use super::initial_shards::lead_initial_shards;
 use crate::config::DataServerConfig;
-use crate::grpc::ServerInstance;
+use crate::slot::instance::ServerInstance;
 use crate::slot::{DataSlot, ToData};
 
 #[cfg(test)]

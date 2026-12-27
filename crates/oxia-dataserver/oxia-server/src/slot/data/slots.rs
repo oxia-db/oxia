@@ -25,12 +25,12 @@ use oxia_shard::Director;
 use oxia_shard::replication::ReplicationProvider;
 use roble::Fs;
 
+use super::port::{AuthorityCheck, GrpcServer};
 use super::routes::{internal_routes, public_routes};
-use super::{DataSlot, DataSlotConfig, ShardPlacement};
-use crate::grpc::{
-    AuthorityCheck, GrpcServer, InstanceCheck, opens_shard, route_call, route_internal_call,
-};
+use super::{DataSlot, DataSlotConfig};
 use crate::slot::Bridge;
+use crate::slot::instance::InstanceCheck;
+use crate::slot::route::{ShardPlacement, opens_shard, route_call, route_internal_call};
 
 /// The data slots of a server, before they start.
 pub(crate) struct DataSlots<'a, F, R>

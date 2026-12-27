@@ -28,8 +28,9 @@ use super::CtlSlot;
 use super::ctl::FsOf;
 use super::service::CtlService;
 use crate::config::DataServerConfig;
-use crate::grpc::{InstanceCheck, build_server};
 use crate::slot::Bridge;
+use crate::slot::instance::InstanceCheck;
+use crate::slot::server::build_server;
 
 /// The ctl slot of a server, the only one of its set, before it starts.
 pub(crate) struct CtlSlots<'a, D: ShardDirector + 'static> {

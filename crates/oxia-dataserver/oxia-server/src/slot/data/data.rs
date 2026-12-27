@@ -34,7 +34,7 @@ use tokio::sync::oneshot;
 
 use super::initial_shards::lead_shards;
 use super::{DataSlotConfig, ToData};
-use crate::grpc::ServerInstance;
+use crate::slot::instance::ServerInstance;
 use crate::slot::{CtlSlot, ToCtl};
 
 #[cfg(test)]

@@ -43,8 +43,8 @@ use tokio::sync::mpsc;
 use tracing::subscriber::{DefaultGuard, NoSubscriber};
 
 use crate::config::Config;
-use crate::grpc::build_server;
 use crate::slot::serve_calls;
+use crate::slot::server::build_server;
 use crate::slot::tests::fixtures::{TestCtl, TestData, leading, new_data_slot};
 
 /// Runs `test` with a server that no handshake has bound yet.

@@ -36,11 +36,13 @@ use tokio::sync::oneshot;
 
 use super::fixtures::{self, HeldCtl, INSTANCE, TestCtl, TestData, new_ctl_slot, new_data_slot};
 use crate::config::InitialShards;
-use crate::grpc::{
-    AuthorityCheck, CalledAuthority, InstanceCheck, build_server, find_method, opens_shard,
-    route_call, route_internal_call,
+use crate::slot::data::{AuthorityCheck, CalledAuthority};
+use crate::slot::instance::InstanceCheck;
+use crate::slot::route::{
+    ShardPlacement, find_method, opens_shard, route_call, route_internal_call,
 };
-use crate::slot::{ShardPlacement, ToCtl, internal_routes, public_routes, serve_calls};
+use crate::slot::server::build_server;
+use crate::slot::{ToCtl, internal_routes, public_routes, serve_calls};
 
 pub(crate) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 pub(crate) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";

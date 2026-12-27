@@ -29,7 +29,7 @@ use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest}
 use oxia_proto::replication::KeySortingType;
 
 use super::fixtures::{next_reply, view};
-use crate::grpc::CalledAuthority;
+use crate::slot::data::port::CalledAuthority;
 use crate::slot::data::service::client::get_shard_assignments;
 use crate::slot::data::service::stream::{ReplyStream, stream_replies};
 use crate::slot::tests::fixtures::{assignments, leading};

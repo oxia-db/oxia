@@ -23,7 +23,7 @@ use grpc_compio::server::SlotContext;
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
 use oxia_shard::ShardDirector;
 
-use super::DataSlot;
+use crate::slot::DataSlot;
 
 /// Which slot has each shard, for grpc-compio, as the data slot of the context knows it, or hears it
 /// from the ctl slot.

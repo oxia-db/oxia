@@ -12,54 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Where each method has its shard, and the route of a call to it.
+//! Where each method has its shard.
 //!
 //! The table of the [`ShardMethod`]s says where a call to each names its shard,
-//! which the slot that accepts it finds before anything decodes the call. A call
-//! that names no shard stays on that slot, and so does one that names none though
-//! its method needs it: its handler refuses it.
+//! which the slot that accepts it finds before anything decodes the call.
 
 use buffa::DecodeError;
 use buffa::encoding::{Tag, WireType, check_wire_type, skip_field};
 use buffa::types::decode_int64;
-use grpc_compio::routing::{Route, RouteKey, RouteRequest};
 use http::HeaderMap;
 use oxia_rpc::headers::{METADATA_SHARD_ID, read_header_int64};
-
-/// Routes a call of the internal port: one for the whole server to the ctl slot, across the bridge
-/// of the port, and any other as [`route_call`].
-#[must_use]
-pub(crate) fn route_internal_call(request: &RouteRequest<'_>) -> Route {
-    if SERVER_METHODS.contains(&request.path()) {
-        return Route::Bridge;
-    }
-    route_call(request)
-}
-
-/// Routes a call to its shard, from its headers or from its message.
-#[must_use]
-pub(crate) fn route_call(request: &RouteRequest<'_>) -> Route {
-    let Some(method) = find_method(request.path()) else {
-        return Route::Here;
-    };
-    if method.shard != ShardIn::Header && request.message().is_none() {
-        // A client that names the shard in the headers saves the read. The
-        // shard of the message counts, once the handler reads it
-        let shard = read_header_int64(request.metadata().as_ref(), METADATA_SHARD_ID);
-        return shard.map_or(Route::ReadMessage, route_to_shard);
-    }
-    // The client sent none: it isn't an empty one, which may be for shard 0
-    if request.message_missing() {
-        return Route::Here;
-    }
-    let headers = request.metadata().as_ref();
-    let shard = method.find_shard(headers, request.message().unwrap_or_default());
-    shard.map_or(Route::Here, route_to_shard)
-}
-
-fn route_to_shard(shard: i64) -> Route {
-    Route::Key(RouteKey::from(shard.cast_unsigned()))
-}
 
 /// Where the shard of a call to a method is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,13 +128,6 @@ const FIELD_2: ShardIn = ShardIn::Field {
     optional: false,
 };
 
-/// The paths of the methods for the whole server.
-const SERVER_METHODS: [&str; 3] = [
-    "/replication.OxiaCoordination/Handshake",
-    "/replication.OxiaCoordination/PushShardAssignments",
-    "/replication.OxiaCoordination/GetInfo",
-];
-
 /// The fields of each [`ShardMethod`], in their order.
 static METHODS: [(&str, &str, ShardIn, bool); 20] = [
     (CLIENT, "Write", OPTIONAL_FIELD_1, false),
@@ -198,5 +153,5 @@ static METHODS: [(&str, &str, ShardIn, bool); 20] = [
 ];
 
 #[cfg(test)]
-#[path = "../test/grpc/method.rs"]
+#[path = "../../test/slot/route/method.rs"]
 mod tests;

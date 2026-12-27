@@ -18,24 +18,28 @@
 //! [`DataSlotConfig`], and watch the assignments that the ctl slot gives. The slots share nothing
 //! else. A bridge of grpc-compio passes their messages ([`ToCtl`], [`ToData`]), each in the
 //! directory of the slot that receives it. Another takes the calls for the whole server from the
-//! internal port of the data slots to the ctl slot, which serves them. A data slot tells grpc-compio which one has the shard of
-//! a call ([`ShardPlacement`](data::ShardPlacement)).
+//! internal port of the data slots to the ctl slot, which serves them.
 //!
-//! Each slot has the services that it serves. The slots use `grpc`, for how a call gets in, and never
-//! the other way.
+//! Each slot has the services that it serves, and how a call comes to them. `route` says which slot
+//! runs a call; both slots check its instance (`instance`), run what has to end on a task (`run`), and
+//! make their gRPC servers of `server`.
 
 mod ctl;
 mod data;
+mod instance;
+mod route;
 mod run;
+mod server;
 
 use grpc_compio::server::SlotBridge;
 
 #[cfg(test)]
 pub(crate) use self::ctl::serve_calls;
 pub(crate) use self::ctl::{CtlSlot, CtlSlots, ToCtl};
-pub(crate) use self::data::{DataSlot, DataSlotConfig, DataSlots, ToData};
+pub(crate) use self::data::{DataSlot, DataSlotConfig, DataSlots, GrpcServer, ToData};
 #[cfg(test)]
-pub(crate) use self::data::{ShardPlacement, SlotStatus, internal_routes, public_routes};
+pub(crate) use self::data::{SlotStatus, internal_routes, public_routes};
+pub use self::server::build_server;
 
 /// Joins the ctl slot and the data slots of a server, whose shards `D` directs.
 pub(crate) type Bridge<D> = SlotBridge<CtlSlot<D>, DataSlot<D>>;
