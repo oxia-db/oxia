@@ -39,6 +39,7 @@ use tokio::sync::Barrier;
 
 use super::*;
 use crate::assignments::Assignments;
+use crate::data;
 use crate::error::SlotError;
 use crate::tests::fixtures::{
     HeldCtl, INSTANCE, Start, TestCtl, TestData, leading, new_data_slot, on_data_slots, stop,
@@ -135,7 +136,7 @@ async fn test_data_slot_find_slot_races() {
 async fn test_data_slot_find_slot_remembers_the_other_slots() {
     let check = async |slot_ctx: &SlotContext<TestData>| {
         let state = slot_ctx.local();
-        let leave = || state.on_message(slot_ctx, ToData::Left { shard: 2 });
+        let leave = || state.on_message(slot_ctx, ToData::Left(data::Left { shard: 2 }));
         let there = Some(SlotId::new(1));
         open(slot_ctx, 1).await;
 
@@ -408,11 +409,11 @@ async fn lead(slot_ctx: &SlotContext<TestData>, shard: i64) -> Result<(), SlotEr
         key_sorting: KeySortingType::HIERARCHICAL,
         notifications_enabled: true,
     };
-    let message = ToData::Lead {
+    let message = ToData::Lead(data::Lead {
         shards: vec![shard],
         initial_shards,
         reply,
-    };
+    });
     slot_ctx.local().on_message(slot_ctx, message).await;
     led.await.unwrap()
 }

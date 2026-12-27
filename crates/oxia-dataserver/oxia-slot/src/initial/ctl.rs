@@ -22,6 +22,7 @@ use tokio::sync::oneshot;
 
 use crate::ToData;
 use crate::ctl::CtlSlot;
+use crate::data;
 use crate::error::SlotError;
 
 #[cfg(test)]
@@ -54,11 +55,11 @@ pub(crate) async fn lead_initial_shards<D: ShardDirector>(
     let mut answers = Vec::with_capacity(placed.len());
     for (data_slot, led) in slot.data_slots().zip(placed) {
         let (reply, answer) = oneshot::channel();
-        let lead = ToData::Lead {
+        let lead = ToData::Lead(data::Lead {
             shards: led,
             initial_shards: shards,
             reply,
-        };
+        });
         mail(data_slot, lead).await;
         answers.push(answer);
     }

@@ -50,7 +50,7 @@ async fn test_ctl_lead_initial_shards() {
         let ctl = new_ctl(assignments).await;
         let asked = RefCell::new(Vec::new());
         let mail = async |slot: SlotId, message| {
-            let ToData::Lead { shards, reply, .. } = message else {
+            let ToData::Lead(data::Lead { shards, reply, .. }) = message else {
                 panic!("{message:?}")
             };
             let failed = failing.filter(|shard| shards.contains(shard));

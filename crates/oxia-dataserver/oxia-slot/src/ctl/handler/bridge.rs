@@ -21,6 +21,7 @@ use oxia_shard::ShardDirector;
 
 use crate::ToData;
 use crate::ctl::{CtlSlot, FindOrAssign, Found, Lead, Left, ToCtl};
+use crate::data;
 use crate::initial::lead_initial_shards;
 
 #[cfg(test)]
@@ -54,7 +55,7 @@ impl<D: ShardDirector + 'static> CtlSlot<D> {
             ToCtl::Left(Left { shard }) => {
                 self.routes.borrow_mut().remove(shard);
                 for data_slot in self.data_slots() {
-                    mail(data_slot, ToData::Left { shard }).await;
+                    mail(data_slot, ToData::Left(data::Left { shard })).await;
                 }
             }
             ToCtl::Lead(Lead { shards, reply }) => {
