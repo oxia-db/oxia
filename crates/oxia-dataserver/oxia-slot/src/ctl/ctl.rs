@@ -102,7 +102,7 @@ impl<D: ShardDirector> CtlSlot<D> {
         CtlSlot {
             tasks,
             _guard: server_ctx.drop_guard(),
-            routes: RefCell::new(RouteTable::new(leaders)),
+            routes: RefCell::new(RouteTable::new(&leaders)),
             manifest,
             binding: Mutex::new(()),
             assignments,
@@ -123,7 +123,7 @@ impl<D: ShardDirector> CtlSlot<D> {
 
     /// The data slots of the server.
     pub(super) fn data_slots(&self) -> impl Iterator<Item = SlotId> + use<D> {
-        self.routes.borrow().slots()
+        self.routes.borrow().slot_ids()
     }
 
     /// The instance that the server is bound to, if it is.

@@ -12,23 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::Arc;
-
 use grpc_compio::routing::SlotId;
 use oxia_shard::LeaderCount;
 use oxia_shard::tests::count_leader;
 
 use super::RouteTable;
 
-/// The counts of `slots` slots without a shard that leads.
-fn no_leaders(slots: usize) -> Arc<[LeaderCount]> {
-    (0..slots).map(|_| LeaderCount::default()).collect()
-}
-
 /// Where no shard leads, each new one goes to the slot with the fewest, the first one of them.
 #[test]
 fn test_route_table_assign_picks_the_slot_with_the_fewest_shards() {
-    let mut table = RouteTable::new(no_leaders(3));
+    let mut table = RouteTable::new(&<[LeaderCount; 3]>::default());
     let slots: Vec<_> = (0..7).map(|shard| table.assign(shard).index()).collect();
     assert_eq!(slots, [0, 1, 2, 0, 1, 2, 0]);
     // The second slot has the fewest once it loses one
@@ -53,9 +46,11 @@ fn test_route_table_assign_picks_the_slot_with_the_least_load() {
         ([3, 2, 2], [1, 2, 2], 1),
         ([2, 2, 2], [1, 1, 1], 0),
     ] {
-        let counts = no_leaders(3);
-        let mut table = RouteTable::new(Arc::clone(&counts));
-        table.shards = shards.to_vec();
+        let counts = <[LeaderCount; 3]>::default();
+        let mut table = RouteTable::new(&counts);
+        for (slot, shards) in table.slots.iter_mut().zip(shards) {
+            slot.shards = shards;
+        }
         let leading = counts.iter().zip(leaders);
         let leading =
             leading.flat_map(|(count, leaders)| (0..leaders).map(|_| count_leader(count)));
@@ -69,7 +64,7 @@ fn test_route_table_assign_picks_the_slot_with_the_least_load() {
 /// A shard keeps its slot until it is deleted.
 #[test]
 fn test_route_table_assign_keeps_the_slot_of_a_shard() {
-    let mut table = RouteTable::new(no_leaders(2));
+    let mut table = RouteTable::new(&<[LeaderCount; 2]>::default());
     assert_eq!(table.get(5), None);
     let slot = table.assign(5);
     table.assign(6);

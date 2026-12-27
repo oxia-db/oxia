@@ -15,7 +15,6 @@
 //! The table of the shards.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use grpc_compio::routing::SlotId;
 use oxia_shard::LeaderCount;
@@ -34,26 +33,36 @@ mod tests;
 #[derive(Debug)]
 pub(super) struct RouteTable {
     routes: HashMap<i64, SlotId>,
-    /// How many shards each data slot has: a slot without any has no route.
-    shards: Vec<usize>,
-    /// How many of them lead, which each slot counts.
-    leaders: Arc<[LeaderCount]>,
+    /// The load of each data slot, in their order.
+    slots: Vec<SlotLoad>,
+}
+
+/// What a data slot has.
+#[derive(Debug)]
+struct SlotLoad {
+    /// How many shards it has: a slot without any has no route.
+    shards: usize,
+    /// How many of them lead, which the slot counts.
+    leaders: LeaderCount,
 }
 
 impl RouteTable {
     /// A table with no shards, for a data slot for each count of `leaders`, that of its shards that
     /// lead.
-    pub(super) fn new(leaders: Arc<[LeaderCount]>) -> Self {
+    pub(super) fn new(leaders: &[LeaderCount]) -> Self {
+        let load = |leaders: &LeaderCount| SlotLoad {
+            shards: 0,
+            leaders: leaders.clone(),
+        };
         RouteTable {
             routes: HashMap::new(),
-            shards: vec![0; leaders.len()],
-            leaders,
+            slots: leaders.iter().map(load).collect(),
         }
     }
 
     /// The data slots.
-    pub(super) fn slots(&self) -> impl Iterator<Item = SlotId> + use<> {
-        (0..).map(SlotId::new).take(self.shards.len())
+    pub(super) fn slot_ids(&self) -> impl Iterator<Item = SlotId> + use<> {
+        (0..).map(SlotId::new).take(self.slots.len())
     }
 
     /// The slot that has `shard`.
@@ -69,12 +78,11 @@ impl RouteTable {
         if let Some(slot) = self.get(shard) {
             return slot;
         }
-        let least_loaded = self.slots().min_by_key(|&slot| {
-            let shards = self.shards[slot.index()];
-            (shards + self.leaders[slot.index()].get(), shards)
-        });
-        let slot = least_loaded.expect("a server has a data slot");
-        self.shards[slot.index()] += 1;
+        let slots = self.slot_ids().zip(&mut self.slots);
+        let least_loaded =
+            slots.min_by_key(|(_, load)| (load.shards + load.leaders.get(), load.shards));
+        let (slot, load) = least_loaded.expect("a server has a data slot");
+        load.shards += 1;
         self.routes.insert(shard, slot);
         slot
     }
@@ -82,7 +90,7 @@ impl RouteTable {
     /// Forgets `shard`, which was deleted.
     pub(super) fn remove(&mut self, shard: i64) {
         if let Some(slot) = self.routes.remove(&shard) {
-            self.shards[slot.index()] -= 1;
+            self.slots[slot.index()].shards -= 1;
         }
     }
 }
