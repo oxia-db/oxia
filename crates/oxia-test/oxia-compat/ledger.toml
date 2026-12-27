@@ -1650,17 +1650,17 @@ TestDispatcherReceivedMessageProxiesClientRequestsToLeader = { ported = "oxia_ma
 TestDispatcherReceivedMessageFailsOnUnknownType = { ported = "oxia_maelstrom::maelstrom::dispatcher::tests::test_dispatcher_received_message_fails_on_unknown_type" }
 TestDispatcherReceivedMessageFailsOnInvalidResponseId = { ported = "oxia_maelstrom::maelstrom::dispatcher::tests::test_dispatcher_received_message_fails_on_invalid_response_id" }
 TestDispatcherRpcRequestFailsOnUnserializableMessage = { not_applicable = "The calls carry the crate's protobuf messages, which always serialize to JSON." }
-TestDispatcherRpcRequestFailsOnClosedStdout = { ported = "oxia_maelstrom::maelstrom::replication_rpc_provider::tests::test_maelstrom_replication_rpc_provider_rpc_request_fails_on_closed_stdout" }
-TestDispatcherRpcRequestTimesOutWithoutResponse = { ported = "oxia_maelstrom::maelstrom::replication_rpc_provider::tests::test_maelstrom_replication_rpc_provider_rpc_request_times_out_without_response" }
+TestDispatcherRpcRequestFailsOnClosedStdout = { ported = "oxia_maelstrom::maelstrom::replication_provider::tests::test_maelstrom_replication_rpc_provider_rpc_request_fails_on_closed_stdout" }
+TestDispatcherRpcRequestTimesOutWithoutResponse = { ported = "oxia_maelstrom::maelstrom::replication_provider::tests::test_maelstrom_replication_rpc_provider_rpc_request_times_out_without_response" }
 TestGetOriginReadsInReplyTo = { not_applicable = "There is no getOrigin: the dispatcher reads each message by its type. test_dispatcher_received_message_proxies_client_requests_to_leader checks the ids it passes back." }
-TestMaelstromReplicationRpcProviderGetReplicateStreamNotifiesFollowerOnClose = { ported = "oxia_maelstrom::maelstrom::replication_rpc_provider::tests::test_maelstrom_replication_rpc_provider_get_replicate_stream_notifies_follower_on_close" }
-TestMaelstromReplicationRpcProviderHandleAckDeliversToStream = { ported = "oxia_maelstrom::maelstrom::replication_rpc_provider::tests::test_maelstrom_replication_rpc_provider_handle_ack_delivers_to_stream" }
-TestMaelstromReplicationRpcProviderHandleStreamErrorFailsStream = { ported = "oxia_maelstrom::maelstrom::replication_rpc_provider::tests::test_maelstrom_replication_rpc_provider_handle_stream_error_fails_stream" }
-TestMaelstromReplicationRpcProviderTruncateForwardsToFollower = { ported = "oxia_maelstrom::maelstrom::replication_rpc_provider::tests::test_maelstrom_replication_rpc_provider_truncate_forwards_to_follower" }
-TestMaelstromReplicationRpcProviderTruncateReturnsFollowerError = { ported = "oxia_maelstrom::maelstrom::replication_rpc_provider::tests::test_maelstrom_replication_rpc_provider_truncate_returns_follower_error" }
-TestMaelstromReplicationRpcProviderSendSnapshotIsNotImplemented = { ported = "oxia_maelstrom::maelstrom::replication_rpc_provider::tests::test_maelstrom_replication_rpc_provider_send_snapshot_is_not_implemented" }
+TestMaelstromReplicationRpcProviderGetReplicateStreamNotifiesFollowerOnClose = { ported = "oxia_maelstrom::maelstrom::replication_provider::tests::test_maelstrom_replication_rpc_provider_get_replicate_stream_notifies_follower_on_close" }
+TestMaelstromReplicationRpcProviderHandleAckDeliversToStream = { ported = "oxia_maelstrom::maelstrom::replication_provider::tests::test_maelstrom_replication_rpc_provider_handle_ack_delivers_to_stream" }
+TestMaelstromReplicationRpcProviderHandleStreamErrorFailsStream = { ported = "oxia_maelstrom::maelstrom::replication_provider::tests::test_maelstrom_replication_rpc_provider_handle_stream_error_fails_stream" }
+TestMaelstromReplicationRpcProviderTruncateForwardsToFollower = { ported = "oxia_maelstrom::maelstrom::replication_provider::tests::test_maelstrom_replication_rpc_provider_truncate_forwards_to_follower" }
+TestMaelstromReplicationRpcProviderTruncateReturnsFollowerError = { ported = "oxia_maelstrom::maelstrom::replication_provider::tests::test_maelstrom_replication_rpc_provider_truncate_returns_follower_error" }
+TestMaelstromReplicationRpcProviderSendSnapshotIsNotImplemented = { ported = "oxia_maelstrom::maelstrom::replication_provider::tests::test_maelstrom_replication_rpc_provider_send_snapshot_is_not_implemented" }
 TestMaelstromReplicateClientSendFailsOnUnserializableAppend = { not_applicable = "An Append always serializes to JSON." }
-TestMaelstromReplicateClientSendFailsOnClosedStdout = { ported = "oxia_maelstrom::maelstrom::replication_rpc_provider::tests::test_maelstrom_replicate_client_send_fails_on_closed_stdout" }
+TestMaelstromReplicateClientSendFailsOnClosedStdout = { ported = "oxia_maelstrom::maelstrom::replication_provider::tests::test_maelstrom_replicate_client_send_fails_on_closed_stdout" }
 TestLogLevelErrorError = { not_applicable = "The Rust node takes no flags: it logs at the info level on stderr. Go's flags of the log level belong to a cobra command that its main doesn't run." }
 TestConfigureLogLevelAppliesLevel = { not_applicable = "The Rust node takes no flags, so there is no level to apply." }
 TestConfigureLogLevelRejectsUnknownLevel = { not_applicable = "The Rust node takes no flags, so there is no level to reject." }

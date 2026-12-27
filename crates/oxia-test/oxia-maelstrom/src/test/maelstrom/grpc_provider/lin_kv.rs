@@ -18,8 +18,8 @@ use crate::maelstrom::grpc_provider::tests::*;
 use crate::maelstrom::messages::tests::{Closed, capture_logs};
 use crate::proto::io::oxia::proto::v1::Status as PbStatus;
 
-#[test]
-fn test_maelstrom_grpc_provider_handle_client_request_serves_lin_kv_operations() {
+#[compio::test]
+async fn test_maelstrom_grpc_provider_handle_client_request_serves_lin_kv_operations() {
     run(|env| async move {
         env.provider.serve_read(&read_message(1)).await;
         env.provider.serve_cas(&cas_message(1, 2, 3)).await;
@@ -64,22 +64,24 @@ fn test_maelstrom_grpc_provider_handle_client_request_serves_lin_kv_operations()
             );
             assert_eq!(line["body"]["in_reply_to"], json!(7));
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_grpc_provider_handle_client_request_applies_writes() {
+#[compio::test]
+async fn test_maelstrom_grpc_provider_handle_client_request_applies_writes() {
     run(|env| async move {
         env.provider.serve_write(&write_message(4, 40)).await;
         env.provider.serve_write(&write_message(4, 41)).await;
 
         let records = env.fake.records.borrow();
         assert_eq!(records.get("4"), Some(&(b"41".to_vec(), 1)));
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_grpc_provider_handle_client_request_fails_on_server_errors() {
+#[compio::test]
+async fn test_maelstrom_grpc_provider_handle_client_request_fails_on_server_errors() {
     run(|env| async move {
         env.fake
             .records
@@ -125,18 +127,21 @@ fn test_maelstrom_grpc_provider_handle_client_request_fails_on_server_errors() {
         assert_eq!(texts[4], "rpc error: code = Internal desc = no response");
         assert_eq!(texts[5], "rpc error: code = Unavailable desc = down");
         assert_eq!(texts[6], "rpc error: code = Unavailable desc = down");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_grpc_provider_serve_client_request_logs_write_failure() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_maelstrom_grpc_provider_serve_client_request_logs_write_failure() {
+    let logs = capture_logs(async {
         run_with(Closed, |env| async move {
             env.provider.serve_write(&write_message(1, 2)).await;
             env.provider.serve_read(&read_message(1)).await;
             env.provider.serve_cas(&cas_message(1, 2, 3)).await;
-        });
-    });
+        })
+        .await;
+    })
+    .await;
 
     assert_eq!(
         logs.matches("Failed to send the error").count(),

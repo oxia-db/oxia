@@ -20,13 +20,14 @@
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
 
-use oxia_ctl::manifest::Manifest;
-use oxia_rt::Runtime;
-use oxia_server_old::config::Config;
-use oxia_server_old::{CancellationToken, DataServer, Server, ServerConfig};
+use oxia_async::CancellationToken;
+use oxia_config::Config;
+use oxia_shard::replication::ReplicationProviderFactory;
+use oxia_slot::Manifest;
 use roble::FileFs;
 use tokio::sync::mpsc;
 
@@ -36,7 +37,8 @@ use crate::maelstrom::grpc_provider::GrpcProvider;
 use crate::maelstrom::messages::{
     BaseMessageBody, EmptyResponse, Message, MsgType, Output, Parsed, parse_request,
 };
-use crate::maelstrom::replication_rpc_provider::ReplicationRpcProvider;
+use crate::maelstrom::replication_provider::MaelstromReplicationProvider;
+use crate::maelstrom::serving::Serving;
 
 #[cfg(test)]
 #[path = "../test/maelstrom/node.rs"]
@@ -55,12 +57,15 @@ pub const INSTANCE_ID: &str = "maelstrom";
 /// node, with the same input and output. The others run a data server whose
 /// data is in the subdirectory of `data_dir` of their node id.
 ///
+/// It reads `init`, and runs the coordinator, without giving way to the other
+/// tasks of the thread: a node has none then.
+///
 /// # Errors
 ///
 /// If the input ends before `init`, if a message is malformed or can't be
 /// taken, as an answer to no call, if the data server can't start or fails,
 /// or if the coordinator's process can't start or fails.
-pub fn run<W: Write + Send + 'static>(
+pub async fn run<W: Write + Send + 'static>(
     input: impl BufRead + Send + 'static,
     writer: W,
     data_dir: &Path,
@@ -94,50 +99,41 @@ pub fn run<W: Write + Send + 'static>(
     };
     output.send_response(&init_ok)?;
 
-    let replication = ReplicationRpcProvider::new(Arc::clone(&output));
+    let replication = MaelstromReplicationProvider::new(Arc::clone(&output));
     let dir = data_dir.join(&init.body.node_id);
     let (sender, mut received) = mpsc::unbounded_channel();
     thread::spawn(move || lines.into_iter().try_for_each(|line| sender.send(line)));
-    Runtime::block_on_compio(|runtime| async move {
-        let ctx = CancellationToken::new();
-        let server = start_data_server(&dir, &replication, ctx.clone()).await?;
-        let internal = format!("127.0.0.1:{}", server.internal_port());
-        let public = format!("127.0.0.1:{}", server.public_port());
-        let grpc_provider = GrpcProvider::new(
-            &runtime,
-            Arc::clone(&output),
-            &internal,
-            &public,
-            INSTANCE_ID,
-        );
-        let dispatcher = Dispatcher::new(&runtime, output, grpc_provider, replication);
-        let dispatching = async {
-            while let Some(line) = received.recv().await {
-                let (msg_type, msg, proto) = parse_request(&line?)?;
-                dispatcher.received_message(msg_type, msg, proto)?;
-            }
-            Ok(())
-        };
-        // A data server that fails cancels its context, and its close says why
-        let served = ctx.run_until_cancelled(dispatching).await;
-        let served = served.unwrap_or(Ok(()));
-        let closed = server.close().await;
-        served.and(closed.map_err(NodeError::Close))
-    })?
+    let mut server = start_data_server(&dir, &replication).await?;
+    let (internal, public) = (&server.internal, &server.public);
+    let ctx = CancellationToken::new();
+    let grpc_provider = GrpcProvider::new(ctx, Arc::clone(&output), internal, public, INSTANCE_ID);
+    let dispatcher = Dispatcher::new(output, Rc::clone(&grpc_provider), replication);
+    let dispatching = async {
+        while let Some(line) = received.recv().await {
+            let (msg_type, msg, proto) = parse_request(&line?)?;
+            dispatcher.received_message(msg_type, msg, proto)?;
+        }
+        Ok(())
+    };
+    let served = tokio::select! {
+        biased;
+        ended = server.ended() => return ended,
+        served = dispatching => served,
+    };
+    // The server first: it ends the calls that it has, and the node answers them
+    let closed = server.close().await;
+    grpc_provider.close().await;
+    served.and(closed)
 }
 
-/// Starts the data server of a node, in the context `ctx`, with its data in
-/// `dir`, bound to [`INSTANCE_ID`], whose leaders reach their followers through
+/// Starts the data server of a node, with its data in `dir`, bound to [`INSTANCE_ID`], whose leaders reach their followers through
 /// `replication`.
 async fn start_data_server<W: Write + Send + 'static>(
     dir: &Path,
-    replication: &Arc<ReplicationRpcProvider<W>>,
-    ctx: CancellationToken,
-) -> Result<Server, NodeError> {
+    replication: &Arc<MaelstromReplicationProvider<W>>,
+) -> Result<Serving, NodeError> {
     let mut config = Config::default();
     config.server.cores = 1;
-    config.server.public.bind_address = "127.0.0.1:0".to_owned();
-    config.server.internal.bind_address = "127.0.0.1:0".to_owned();
     config.storage.database.dir = dir.join("db");
     config.storage.wal.dir = dir.join("wal");
     config.feature_flags.authority_validation = Some(false);
@@ -145,9 +141,8 @@ async fn start_data_server<W: Write + Send + 'static>(
     let manifest = Manifest::open(FileFs, &config.storage.database.dir).await?;
     manifest.set_instance_id(INSTANCE_ID).await?;
     let replication = Arc::clone(replication);
-    let config = ServerConfig::with_rpc(config, FileFs, move |_| replication.for_core());
-    let started = Server::bootstrap(config, ctx).await;
-    started.map_err(NodeError::Start)
+    let factory = ReplicationProviderFactory::new(move |_, _| replication.for_core());
+    Serving::start(config, factory).await
 }
 
 /// Runs `coordinator`, Go's node, on `init` and the rest of the input, and
