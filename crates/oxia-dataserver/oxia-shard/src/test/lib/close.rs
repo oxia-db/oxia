@@ -75,6 +75,8 @@ async fn test_shards_director_close_logs_the_shard_that_fails_to_close() {
         sd.close_log().await;
 
         sd.close().await.unwrap_err();
+        // It says so once
+        sd.close().await.unwrap();
         let err = sd.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
     })

@@ -699,14 +699,36 @@ async fn a_shard_whose_replica_panicked_fails_to_close() {
     .await;
 }
 
+/// A loop that panics doesn't say that it closed the files: the first close says so, and none waits
+/// for ever.
+#[compio::test]
+async fn a_shard_whose_event_loop_panicked_fails_to_close() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let mut fencing = pin!(new_term(&lc, 2));
+        let waker = panicking_waker();
+        let answered = fencing.as_mut().poll(&mut Context::from_waker(&waker));
+        assert!(answered.is_pending());
+        // The loop gives the answer, which wakes the one who waits for it, and it lets go of the shard
+        env.eventually(async || Rc::strong_count(&lc.fields) == 1)
+            .await;
+
+        let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
+        let err = closed.expect("it waits for the loop").unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        lc.close().await.unwrap();
+    })
+    .await;
+}
+
 /// Every shard of a server has the future of its event loop, all the time: those of the changes, that of
 /// its close, and what the shard has in its role, are apart.
 #[compio::test]
 async fn the_future_of_the_event_loop_is_small() {
     simulate(async |env| {
         let lc = env.shard();
-        let ((_messages, to_take), (closed, _)) = (mpsc::unbounded_channel(), promise());
-        let size = size_of_val(&run_event_loop(Rc::clone(&lc.fields), to_take, closed));
+        let (_messages, to_take) = mpsc::unbounded_channel();
+        let size = size_of_val(&run_event_loop(Rc::clone(&lc.fields), to_take));
         assert!(size <= 512, "{size}");
     })
     .await;

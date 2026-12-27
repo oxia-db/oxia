@@ -27,7 +27,7 @@ use std::fmt;
 use std::future::pending;
 use std::rc::Rc;
 
-use oxia_async::{CancellationToken, Promise, Resolver, Tasks, promise};
+use oxia_async::{CancellationToken, Promise, Tasks, promise};
 use oxia_db::INVALID_TERM;
 use oxia_key::compare::Encoder;
 use roble::Fs;
@@ -54,8 +54,6 @@ pub struct LocalShard<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// The event loop, in the context of the shard: once it is cancelled, the shard is closed, or
     /// closes.
     tasks: Tasks,
-    /// How the files closed, for the first who waits for it.
-    closed: Cell<Option<Promise<Result<(), ShardError>>>>,
 }
 
 /// The fields of a [`LocalShard`] that its event loop needs too. They are apart from it, as the loop
@@ -75,6 +73,9 @@ pub(crate) struct Fields<F: Fs + 'static, R: ReplicationProvider + 'static> {
     counted: Cell<Option<Role>>,
     /// Whether the files opened once: the snapshots that a previous run left are gone.
     has_opened: Cell<bool>,
+    /// How the files closed, for the first who closes the shard. The loop sets it as the last that it
+    /// does: until then, and if it panics, it is [`ShardError::Closed`].
+    closed: Cell<Result<(), ShardError>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for LocalShard<F, R> {
@@ -113,15 +114,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
             metrics,
             counted: Cell::default(),
             has_opened: Cell::default(),
+            closed: Cell::new(Err(ShardError::Closed)),
         });
         let (messages, to_take) = mpsc::unbounded_channel();
-        let (resolver, closed) = promise();
-        tasks.spawn(run_event_loop(Rc::clone(&fields), to_take, resolver));
+        tasks.spawn(run_event_loop(Rc::clone(&fields), to_take));
         LocalShard {
             fields,
             messages,
             tasks,
-            closed: Cell::new(Some(closed)),
         }
     }
 
@@ -180,19 +180,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard for LocalShard<F, 
 
     async fn close(&self) -> Result<(), ShardError> {
         self.tasks.close().await;
-        match self.closed.take() {
-            Some(closed) => closed.await.unwrap_or(Err(ShardError::Closed)),
-            None => Ok(()),
-        }
+        self.fields.closed.replace(Ok(()))
     }
 }
 
-/// Changes `shard` as the `messages` say, until its context is cancelled, then closes it, and tells
-/// `closed` how its files did.
+/// Changes `shard` as the `messages` say, until its context is cancelled, then closes it.
 async fn run_event_loop<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: Rc<Fields<F, R>>,
     mut messages: mpsc::UnboundedReceiver<Box<ShardMessage>>,
-    closed: Resolver<Result<(), ShardError>>,
 ) {
     // The messages that wait for what is under way, in the order in which they came
     let mut waiting = VecDeque::new();
@@ -223,7 +218,8 @@ async fn run_event_loop<F: Fs + 'static, R: ReplicationProvider + 'static>(
     drop(messages);
     waiting.clear();
     // Apart, as every shard has this future, and few of them close
-    closed.resolve(Box::pin(shard.close(under_way)).await);
+    let closed = Box::pin(shard.close(under_way)).await;
+    shard.closed.set(closed);
 }
 
 /// What the shard waits for: a task that has its state, or that opens its files.
