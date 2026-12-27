@@ -58,6 +58,12 @@ impl<F: Fs> NotificationsReader<F> {
         }
     }
 
+    /// The batches that [`next`](Self::next) gave last.
+    #[must_use]
+    pub fn batches(&self) -> &NotificationBatches {
+        &self.batches
+    }
+
     /// Waits until the database has committed the batch that it reads next.
     pub(crate) async fn wait(&mut self) -> Result<(), DbError> {
         self.cursor.wait().await

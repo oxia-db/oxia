@@ -21,7 +21,7 @@ use std::time::Duration;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::InProgress;
+use super::in_progress::InProgress;
 use super::metrics::Metrics;
 use super::term::Term;
 use crate::feature::Features;
@@ -103,9 +103,9 @@ pub(crate) struct Inner<F: Fs> {
     /// and they end when it drops, with the database. Each waiter borrows them,
     /// from the task that waits on it, until it drops.
     pub(super) sequence_waiters: SequenceWaiters,
-    /// The reads in progress that the database ends as it closes, if they last
-    /// longer than `close_grace`. Each adds itself, and leaves as it ends.
-    pub(super) in_progress: Rc<InProgress>,
+    /// The reads of the clients in progress, which the database ends as it closes, if they last
+    /// longer than `close_grace`. Each has its place there until it is dropped.
+    pub(super) in_progress: InProgress<F>,
     pub(super) close_grace: Duration,
     /// The reads of the database, as Go's `readOpsTotal`: the gets, the lists, the
     /// range scans, and the records that the iterators of a prefix read. The

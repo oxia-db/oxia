@@ -22,6 +22,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tracing::subscriber::DefaultGuard;
+use tracing_subscriber::fmt::writer::MakeWriterExt;
 
 use crate::tests::Logs;
 
@@ -126,20 +127,13 @@ pub fn output(command: &mut Command) -> Output {
 
 /// Writes the logs of this thread to nowhere, at the trace level, while the
 /// guard lives, unless a test already set where they go: their fields are
-/// evaluated, as in a server that logs them.
+/// evaluated, as in a server that logs them. The guard keeps the errors.
 #[must_use]
-pub fn log_to_nowhere() -> Option<DefaultGuard> {
+pub fn log_to_nowhere() -> Option<CapturedLogs> {
     let unset = tracing::dispatcher::get_default(|current| {
         current.is::<tracing::subscriber::NoSubscriber>()
     });
-    unset.then(|| {
-        tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::TRACE)
-                .with_writer(std::io::sink)
-                .finish(),
-        )
-    })
+    unset.then(|| CapturedLogs::with(tracing::Level::TRACE, tracing::Level::ERROR))
 }
 
 /// The logs of this thread at `level` and above, kept while it lives. Made in
@@ -153,6 +147,11 @@ pub struct CapturedLogs {
 
 impl CapturedLogs {
     pub fn new(level: tracing::Level) -> Self {
+        Self::with(level, level)
+    }
+
+    /// Evaluates the logs at `level` and above, and keeps those at `kept` and above.
+    fn with(level: tracing::Level, kept: tracing::Level) -> Self {
         let other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
         let logs = Logs::default();
         let subscriber = tracing_subscriber::fmt()
@@ -160,7 +159,8 @@ impl CapturedLogs {
             .with_max_level(level)
             .with_writer({
                 let logs = logs.clone();
-                move || logs.clone()
+                let keep = (move || logs.clone()).with_max_level(kept);
+                keep.or_else(std::io::sink)
             })
             .finish();
         CapturedLogs {
