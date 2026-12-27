@@ -24,7 +24,7 @@ use crate::replication::ReplicationProvider;
 use crate::{Shard, ShardReplication, SplitRange};
 use oxia_stream::{Replies, Requests};
 
-/// They are changes, which the event loop makes. A loop that has ended, or that ends, drops them, and
+/// They are changes, which the control loop makes. A loop that has ended, or that ends, drops them, and
 /// what they answer with: the shard is closed then.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Shard<F, R> {
     async fn truncate(

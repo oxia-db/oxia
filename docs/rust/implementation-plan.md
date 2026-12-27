@@ -130,7 +130,7 @@ oxia-config
 
 oxia-shard        ShardDirector, and a trait for each of the callers of a shard: ShardWriter,
                   ShardReader, ShardSession, ShardControl and ShardReplication; ShardError; the
-                  Director; and the shard: the Shard, with its event loop, what it shows (view),
+                  Director; and the shard: the Shard, with its control loop, what it shows (view),
                   and the changes that it makes
   config            the configuration of the Director, and that of the logs
   messages          the changes that the coordinator, and the leaders on other servers, ask a shard

@@ -20,7 +20,7 @@ use oxia_key::compare::Encoder;
 use super::{ControlChange, ReplicationChange};
 use crate::error::ShardError;
 
-/// What a shard is asked to change. The event loop of the [`Shard`](crate::Shard) makes one change at a
+/// What a shard is asked to change. The control loop of the [`Shard`](crate::Shard) makes one change at a
 /// time.
 pub(crate) enum ShardChange {
     Control(Box<ControlChange>),

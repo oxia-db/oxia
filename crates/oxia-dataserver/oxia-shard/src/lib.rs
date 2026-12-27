@@ -28,12 +28,12 @@
 //! There are three paths into a shard:
 //!
 //! - the clients: they are served directly, by what the leader shows (`view`), and never go through
-//!   the event loop. Neither does the status;
+//!   the control loop. Neither does the status;
 //! - the coordinator, and
 //! - the leaders on other servers: they ask for changes, a channel for each of the two.
 //!
-//! The event loop of the [`Shard`] alone makes the changes, one at a time, those of the coordinator first.
-//! `state` has what each does in each state, as a table.
+//! The control loop of the [`Shard`] alone makes the changes, one at a time, those of the
+//! coordinator first. `state` has what each does in each state, as a table.
 //!
 //! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data server
 //! (`oxia-slot`) runs their calls on the shards.

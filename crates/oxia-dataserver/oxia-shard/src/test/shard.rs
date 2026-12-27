@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the event loop of a shard: what waits and what doesn't, and how it ends.
+//! The tests of the control loop of a shard: what waits and what doesn't, and how it ends.
 
 use std::cell::{Cell, RefCell};
 use std::pin::pin;
@@ -724,7 +724,7 @@ async fn a_shard_whose_worker_panicked_does_not_say_that_it_closed() {
 
 /// A loop that panics doesn't say that it closed the files, and nobody waits for ever.
 #[compio::test]
-async fn a_shard_whose_event_loop_panicked_does_not_say_that_it_closed() {
+async fn a_shard_whose_control_loop_panicked_does_not_say_that_it_closed() {
     simulate(async |env| {
         let logs = CapturedLogs::new(tracing::Level::INFO);
         let lc = env.leader(1).await;
@@ -744,16 +744,16 @@ async fn a_shard_whose_event_loop_panicked_does_not_say_that_it_closed() {
     .await;
 }
 
-/// Every shard of a server has the future of its event loop, all the time: those of the changes, that of
+/// Every shard of a server has the future of its control loop, all the time: those of the changes, that of
 /// its close, and its state, are apart.
 #[compio::test]
-async fn the_future_of_the_event_loop_is_small() {
+async fn the_future_of_the_control_loop_is_small() {
     simulate(async |env| {
         let lc = env.shard();
         let (_control, of_control) = unbounded_channel();
         let (_replication, of_replication) = unbounded_channel();
         let count = Rc::new(new_up_down_counter("unused", "", Unit::NONE, &[]));
-        let size = size_of_val(&lc.clone().run_event_loop(
+        let size = size_of_val(&lc.clone().run_control_loop(
             of_control,
             of_replication,
             Rc::clone(&count),

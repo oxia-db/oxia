@@ -123,10 +123,11 @@ The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
 
 ## State and loops
 
-- **Only the shard is a state machine**, with an event loop (`shard.rs` of `oxia-shard`). Everything else is
-  called by its methods. What has to wait for the disk, the network or the clock is a worker: a coroutine that waits,
-  then calls a method. It is named for what it does (`expire_sessions`, not `run_event_loop`), and gets no commands by
-  a channel ([docs/rust/2-architecture.md](../../../docs/rust/2-architecture.md) §3.2).
+- **Only the shard is a state machine**, with a control loop (`shard.rs` of `oxia-shard`), which makes the changes of
+  the control path, the coordinator's and the leaders', one at a time. The data path calls directly, and everything
+  else is called by its methods. What has to wait for the disk, the network or the clock is a worker: a coroutine that
+  waits, then calls a method. It is named for what it does (`expire_sessions`, not `run_loop`), and gets no commands
+  by a channel ([docs/rust/2-architecture.md](../../../docs/rust/2-architecture.md) §3.2).
 
 ## Files and tests
 

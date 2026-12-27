@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The messages to the event loop of a [`Shard`](crate::Shard), each a change that it is asked for.
+//! The messages to the control loop of a [`Shard`](crate::Shard), each a change that it is asked for.
 //!
 //! There are three paths into a shard, and two of them bring messages, by a channel each:
 //!

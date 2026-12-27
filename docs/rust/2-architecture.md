@@ -249,7 +249,7 @@ guarantees, each now by construction or by a single task:
 6. A follower acknowledges an entry only after syncing it, and applies only up to the
    commit offset the leader advertised.
 
-**The last lock goes too: a shard has an event loop** (D53). In Go, a change of term or role
+**The last lock goes too: a shard has a control loop** (D53). In Go, a change of term or role
 holds the controller's write lock for as long as it takes, and every request checks the
 role under the read lock, so a request that arrives during the change waits and then sees
 the result. A single thread doesn't give that for free, because the change waits on
@@ -317,10 +317,12 @@ state, so that no transition is unexpected, and for nothing else. The limit is t
 the state can change at each of them. So what is looked at before one is looked at again after
 it, or it belongs to a change in the loop, and no `RefCell` is borrowed across one.
 
-**Only the shard is a state machine, with an event loop.** Everything else is called by its
-methods. What has to wait for the disk, the network or the clock is a worker: a coroutine that
-waits, then calls a method. It is named for what it does, as `take_entries` or
-`expire_sessions`, and gets no commands by a channel.
+**Only the shard is a state machine, with a control loop.** The loop makes the changes of the
+control path, those of the coordinator and of the leaders on other servers, one at a time. The
+data path calls directly: the clients call the leader, and the entries of a stream go to its
+worker. Everything else is called by its methods too. What has to wait for the disk, the
+network or the clock is a worker: a coroutine that waits, then calls a method. It is named for
+what it does, as `take_entries` or `expire_sessions`, and gets no commands by a channel.
 
 **What ends a change early.** A change can wait for another server: an election for its
 followers, a leader for one that joins, the install of a snapshot for its next chunk. That
@@ -380,7 +382,7 @@ Who owns what, which the directories follow (D52):
 
 ```
 Director          the shards of a data slot, by their id
-└─ Shard          a shard, whose event loop changes its state, one of:
+└─ Shard          a shard, whose control loop changes its state, one of:
    ├─ NotMember   the Log and the database
    ├─ Fenced      the Log, and the worker
    ├─ Follower    the Log, or the EntriesWorker, which has it for a stream, and the worker

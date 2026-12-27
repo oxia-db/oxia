@@ -19,10 +19,10 @@
 //! | [`ShardWriter`](crate::ShardWriter) (`writer`) | a client | directly |
 //! | [`ShardReader`](crate::ShardReader) (`reader`) | a client | directly |
 //! | [`ShardSession`](crate::ShardSession) (`session`) | a client | directly |
-//! | [`ShardControl`](crate::ShardControl) (`control`) | the coordinator | through the event loop, but for the status |
-//! | [`ShardReplication`](crate::ShardReplication) (`replication`) | the leader of the shard, on another server | through the event loop |
+//! | [`ShardControl`](crate::ShardControl) (`control`) | the coordinator | through the control loop, but for the status |
+//! | [`ShardReplication`](crate::ShardReplication) (`replication`) | the leader of the shard, on another server | through the control loop |
 //!
-//! A call through the event loop is a [`ShardChange`](crate::messages::ShardChange), which waits for its
+//! A call through the control loop is a [`ShardChange`](crate::messages::ShardChange), which waits for its
 //! turn. A direct one never
 //! reaches the loop: it takes what the shard [shows](crate::view::View), and goes on with that while
 //! the shard changes.

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! How a state makes each change that the event loop gives it.
+//! How a state makes each change that the control loop gives it.
 
 use oxia_async::CancellationToken;
 use roble::Fs;

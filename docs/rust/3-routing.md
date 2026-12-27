@@ -210,7 +210,7 @@ that slot:
 
 1. **Two calls that open the shard.** Both ask, hear "here", and have the director make it,
    which gives the second the shard that the first made: nothing waits in between.
-2. **A deletion.** The shard's files are deleted first, by its event loop. If that fails,
+2. **A deletion.** The shard's files are deleted first, by its control loop. If that fails,
    the coordinator's retry comes to the shard. Then the slot mails `Left`, and its director
    forgets the shard. A client that goes away meanwhile doesn't stop it (§8). The order of
    the two is for the count of the ctl slot: a call that makes the shard again asks once

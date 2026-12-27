@@ -78,7 +78,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for Director<F, R> 
     /// The shards end, and close their files, if the director didn't close, as when its server fails to
     /// start.
     ///
-    /// Their event loops may never run again. What a leader serves its clients with would then keep
+    /// Their control loops may never run again. What a leader serves its clients with would then keep
     /// itself, and the database, for ever: it has a handle on the quorum, which has one on the shard.
     fn drop(&mut self) {
         self.ctx.cancel();

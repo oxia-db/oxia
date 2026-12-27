@@ -68,8 +68,8 @@ pub(crate) enum ShardState<F: Fs + 'static, R: ReplicationProvider + 'static> {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
-    /// The shard of `files`, which are in no state yet: fenced in the term that its database recorded, or no
-    /// member of it without one.
+    /// The shard of `files`, which are in no state yet: fenced in the term that its database
+    /// recorded, or no member of it without one.
     pub(crate) fn new(shard: &Shard<F, R>, files: OpenFiles<F>) -> Self {
         let (log, db, _) = &files;
         if db.reader().term().number == INVALID_TERM {
@@ -307,7 +307,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         snapshot::install(ctx, shard, state, term, split, stream).await
     }
 
-    /// Deletes the files of the shard, unless `term` is before its own. The event loop then ends the
+    /// Deletes the files of the shard, unless `term` is before its own. The control loop then ends the
     /// shard.
     pub(super) async fn delete(
         self,

@@ -40,7 +40,7 @@ use crate::{DirectorConfig, LeaderCount, Role};
 
 /// A shard of a [`Director`](crate::Director), on this server, beside its other members on theirs. It
 /// has the traits of all of its callers. The clients take what it shows, and the other calls are
-/// changes for its event loop to make.
+/// changes for its control loop to make.
 ///
 /// The calls of the coordinator and of the leaders of other servers open it, and move it from one
 /// state to the next, one at a time. Those that wait start in the order in which they came, but the
@@ -55,17 +55,17 @@ use crate::{DirectorConfig, LeaderCount, Role};
 /// closes or is dropped, it refuses every call, with [`ShardError::Closed`].
 ///
 /// This is a handle, whose clones are the same shard: its director has one, and so do its calls, its
-/// event loop, and the parts of its state. The shard doesn't end as they are dropped.
+/// control loop, and the parts of its state. The shard doesn't end as they are dropped.
 pub struct Shard<F: Fs, R> {
     pub(crate) inner: Rc<ShardInner<F, R>>,
 }
 
-/// What a shard has, but for its [state](ShardState), which its event loop alone has.
+/// What a shard has, but for its [state](ShardState), which its control loop alone has.
 pub(crate) struct ShardInner<F: Fs, R> {
     pub(crate) id: i64,
     /// The configuration of its director.
     pub(crate) config: Rc<DirectorConfig<F, R>>,
-    /// The event loop. The context is a child of the director's, and the parent of those of the parts:
+    /// The control loop. The context is a child of the director's, and the parent of those of the parts:
     /// once it is cancelled, the shard is closed, or closes. It answers no call from then on: another
     /// member may lead it since, and what this one has is then old.
     ///
@@ -75,14 +75,14 @@ pub(crate) struct ShardInner<F: Fs, R> {
     /// leader is the exception: it takes its own down before anything else as it stops, for its
     /// clients, and for a coordinator that checks that the shard has one.
     ///
-    /// The leader's has a handle on the quorum, which has one on the shard: the event loop takes it down
+    /// The leader's has a handle on the quorum, which has one on the shard: the control loop takes it down
     /// as it ends.
     pub(crate) view: RefCell<View<F, R>>,
     /// Empty until the files open for the first time. In a box, for a shard at rest to be small.
     pub(crate) opened: OnceCell<Box<Opened>>,
     /// Counts the shards of the slot that lead.
     pub(crate) leaders: LeaderCount,
-    /// To the event loop: what the coordinator asks for, and the leaders on other servers. No part of
+    /// To the control loop: what the coordinator asks for, and the leaders on other servers. No part of
     /// the shard sends a change and waits for its answer: the loop, or the change under way, waits for
     /// the part.
     pub(crate) control: UnboundedSender<Box<ControlChange>>,
@@ -109,7 +109,7 @@ impl<F: Fs, R> fmt::Debug for Shard<F, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
-    /// The shard `id` of the director of `config`, which no call opened yet, and its event loop. `ctx`
+    /// The shard `id` of the director of `config`, which no call opened yet, and its control loop. `ctx`
     /// is its context, whose parent ends it. It counts itself in `leaders_count` or in
     /// `followers_count`, and in `leaders` while it serves its clients.
     pub(crate) fn new(
@@ -137,13 +137,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         let shard = Shard {
             inner: Rc::new(inner),
         };
-        let events = shard.clone().run_event_loop(
+        let control_loop = shard.clone().run_control_loop(
             of_control,
             of_replication,
             leaders_count,
             followers_count,
         );
-        shard.inner.tasks.spawn(events);
+        shard.inner.tasks.spawn(control_loop);
         shard
     }
 
@@ -153,13 +153,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         self.inner.tasks.close().await;
     }
 
-    /// Makes the changes that come, until the context of the shard is cancelled, by its director, by its
-    /// close, or as it is deleted. Then it closes the files.
+    /// The control path of the shard: makes the changes that come, until the context of the shard
+    /// is cancelled, by its director, by its close, or as it is deleted. Then it closes the files.
     ///
     /// It makes one change at a time, those of the coordinator first: an election waits for no stream.
     /// A change runs in a task of its own, with the state of the shard, and gives it back as its
     /// next one: the loop waits for nothing but the next changes, and the end of the one under way.
-    async fn run_event_loop(
+    async fn run_control_loop(
         self,
         control: UnboundedReceiver<Box<ControlChange>>,
         replication: UnboundedReceiver<Box<ReplicationChange>>,
@@ -326,9 +326,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         }
     }
 
-    /// The state of the shard, whose files a change opens in `namespace`, or where they opened before, with
-    /// `key_sorting` if the database is new. The snapshots that a previous run left go first, unless the files opened in
-    /// this one, which has its own.
+    /// The state of the shard, whose files a change opens in `namespace`, or where they opened
+    /// before, with `key_sorting` if the database is new. The snapshots that a previous run left go
+    /// first, unless the files opened in this one, which has its own.
     async fn open_state(
         self,
         namespace: String,

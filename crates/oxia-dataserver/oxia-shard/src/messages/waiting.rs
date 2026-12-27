@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The changes that wait for the event loop of a shard.
+//! The changes that wait for the control loop of a shard.
 
 use std::cmp::Reverse;
 

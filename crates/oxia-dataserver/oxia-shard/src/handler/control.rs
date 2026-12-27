@@ -22,7 +22,7 @@ use crate::messages::ControlChange;
 use crate::replication::ReplicationProvider;
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Shard, ShardControl, ShardStatus};
 
-/// They are changes, which the event loop makes, but for the status, which doesn't wait for the
+/// They are changes, which the control loop makes, but for the status, which doesn't wait for the
 /// changes. A loop that has ended, or that ends, drops them, and what they answer with: the shard is
 /// closed then.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F, R> {
