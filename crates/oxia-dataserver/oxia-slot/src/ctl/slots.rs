@@ -20,8 +20,8 @@ use std::sync::Arc;
 use grpc_compio::server::{HandlerPanics, Server, ServerBridge, Slot, SlotContext, SlotHandle};
 use oxia_async::{CancellationToken, Publisher};
 use oxia_config::DataServerConfig;
-use oxia_metrics::grpc::GoMetrics;
-use oxia_proto::services::health::health_server::HealthServer;
+use oxia_metrics::grpc::{GoMetrics, register_metrics};
+use oxia_proto::services::health::health_server::{self, HealthServer};
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_shard::{LeaderCount, ShardDirector};
@@ -104,7 +104,9 @@ where
             // Of the public port: only the health checks come over its bridge. It is apart from the one of
             // the internal port, so that no client calls what is a coordinator's
             .add_server(move |slot_ctx: SlotContext<CtlSlot<D>>| {
-                let service = HealthService::new(slot_ctx.local());
+                // Of the health, on both ports, at zero before the first call, as Go's. Those of the
+                // coordinator's calls are the data slots', with the rest of their service
+                register_metrics(health_server::SERVICE_NAME);
                 // Without the settings of a connection: a call comes over the bridge as the port took it
                 Server::builder()
                     // As on a port: a panic stops the slot
@@ -112,23 +114,23 @@ where
                     // The port counts no call that crosses
                     .observer(GoMetrics::Server)
                     .bridge(&health)
-                    .add_service(HealthServer::new(service))
+                    .add_service(HealthServer::new(HealthService::new(slot_ctx.local())))
             });
         if let Some(calls) = calls {
             // Of the internal port, which has checked the token of a call that comes over its bridge
             slot = slot.add_server(move |slot_ctx: SlotContext<CtlSlot<D>>| {
-                let service = OxiaCoordinationServer::new(CtlService::new(slot_ctx.clone()))
-                    .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
-                let health = HealthService::new(slot_ctx.local());
                 Server::builder()
                     .handler_panics(HandlerPanics::Propagate)
                     .observer(GoMetrics::Server)
                     .bridge(&calls)
                     // A call crosses the bridge before the layers of its port run: its instance is
                     // checked here, or nowhere
-                    .layer(InstanceCheck(slot_ctx))
-                    .add_service(service)
-                    .add_service(HealthServer::new(health))
+                    .layer(InstanceCheck(slot_ctx.clone()))
+                    .add_service(
+                        OxiaCoordinationServer::new(CtlService::new(slot_ctx.clone()))
+                            .max_decoding_message_size(MAX_GRPC_FRAME_SIZE),
+                    )
+                    .add_service(HealthServer::new(HealthService::new(slot_ctx.local())))
             });
         }
         slot.serve()

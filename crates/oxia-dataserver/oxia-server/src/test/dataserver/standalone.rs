@@ -42,7 +42,7 @@ use crate::error::{DataServerError, SlotError};
 const OK: EnumValue<Status> = EnumValue::Known(Status::OK);
 
 /// The shards of most tests: one.
-const ONE_SHARD: InitialShards = InitialShards {
+pub(super) const ONE_SHARD: InitialShards = InitialShards {
     count: 1,
     key_sorting: KeySortingType::HIERARCHICAL,
     notifications_enabled: true,

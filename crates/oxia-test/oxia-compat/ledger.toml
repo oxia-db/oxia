@@ -328,7 +328,7 @@ TestOxiaErrorServerStreamingClientRecvConvertsTheError = { not_applicable = "Go 
 TestUnary = { ported = "oxia_rpc::client::tests::test_calls_are_counted" }
 TestServerStream = { ported = "oxia_rpc::client::tests::test_calls_are_counted" }
 TestBidiStream = { ported = "oxia_rpc::client::tests::test_calls_are_counted" }
-TestRegisterPreInitializesSeries = { ported = "oxia_metrics::grpc::tests::test_register_pre_initializes_series" }
+TestRegisterPreInitializesSeries = { ported = "oxia_metrics::grpc::tests::test_register_metrics_pre_initializes_series" }
 TestMethodMetricsHandledWithUnknownCode = { not_applicable = "grpc-go keeps a code past Unauthenticated, which Go counts under its number. The Rust transport's Code has gRPC's codes alone, and Code::from_i32 reads an unknown number as Unknown." }
 TestSplitMethodNameWithoutService = { ported = "oxia_metrics::grpc::tests::test_split_method_name_without_service" }
 

@@ -22,9 +22,8 @@ use grpc_compio::server::{
     Listener, Routes, Server, ServerBridge, SlotContext, Slots, SlotsHandle,
 };
 use oxia_async::CancellationToken;
-use oxia_metrics::grpc::register;
+use oxia_metrics::grpc::register_metrics;
 use oxia_proto::services::compat::oxia_client_server as compat;
-use oxia_proto::services::health::health_server;
 use oxia_proto::services::replication::oxia_coordination_server::{self, OxiaCoordinationServer};
 use oxia_proto::services::replication::oxia_log_replication_server::{
     self, OxiaLogReplicationServer,
@@ -131,28 +130,28 @@ where
                     while has_initial_shards && !assignments.initialized() {
                         assignments.changed().await;
                     }
-                    let server = server.build(slot_ctx.local().tasks()).await?;
-                    let check = AuthorityCheck {
-                        assignments,
-                        validate: validate_authority,
-                    };
-                    let placement = ShardPlacement(slot_ctx.clone());
-                    let client = v1::OxiaClientServer::new(ClientService::new(&slot_ctx))
-                        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
-                    register(v1::SERVICE_NAME);
-                    // For the clients that know the service by its former name
-                    let former = compat::OxiaClientServer::new(ClientService::new(&slot_ctx))
-                        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
-                    register(compat::SERVICE_NAME);
-                    // The ctl slot's
-                    register(health_server::SERVICE_NAME);
+                    // Of the services, at zero before the first call, as Go's
+                    register_metrics(v1::SERVICE_NAME);
+                    register_metrics(compat::SERVICE_NAME);
                     Ok::<_, BoxError>(
                         server
-                            .route_by(placement, find_route)
+                            .build(slot_ctx.local().tasks())
+                            .await?
+                            .route_by(ShardPlacement(slot_ctx.clone()), find_route)
                             .bridge(&calls)
-                            .layer(check)
-                            .add_service(client)
-                            .add_service(former),
+                            .layer(AuthorityCheck {
+                                assignments,
+                                validate: validate_authority,
+                            })
+                            .add_service(
+                                v1::OxiaClientServer::new(ClientService::new(&slot_ctx))
+                                    .max_decoding_message_size(MAX_GRPC_FRAME_SIZE),
+                            )
+                            // For the clients that know the service by its former name
+                            .add_service(
+                                compat::OxiaClientServer::new(ClientService::new(&slot_ctx))
+                                    .max_decoding_message_size(MAX_GRPC_FRAME_SIZE),
+                            ),
                     )
                 }
             });
@@ -160,25 +159,25 @@ where
             slots = slots.add_server(move |slot_ctx: SlotContext<DataSlot<Director<F, R>>>| {
                 let (server, calls) = (internal.clone(), calls.clone());
                 async move {
-                    let server = server.build(slot_ctx.local().tasks()).await?;
-                    let coordination = CoordinationService::new(slot_ctx.clone());
-                    let coordination = OxiaCoordinationServer::new(coordination)
-                        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
-                    register(oxia_coordination_server::SERVICE_NAME);
-                    let replication = ReplicationService::new(&slot_ctx);
-                    let replication = OxiaLogReplicationServer::new(replication)
-                        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
-                    register(oxia_log_replication_server::SERVICE_NAME);
-                    // The ctl slot's
-                    register(health_server::SERVICE_NAME);
-                    let placement = ShardPlacement(slot_ctx.clone());
+                    register_metrics(oxia_coordination_server::SERVICE_NAME);
+                    register_metrics(oxia_log_replication_server::SERVICE_NAME);
                     Ok::<_, BoxError>(
                         server
-                            .route_by(placement, find_internal_route)
+                            .build(slot_ctx.local().tasks())
+                            .await?
+                            .route_by(ShardPlacement(slot_ctx.clone()), find_internal_route)
                             .bridge(&calls)
-                            .layer(InstanceCheck(slot_ctx))
-                            .add_service(coordination)
-                            .add_service(replication),
+                            .layer(InstanceCheck(slot_ctx.clone()))
+                            .add_service(
+                                OxiaCoordinationServer::new(CoordinationService::new(
+                                    slot_ctx.clone(),
+                                ))
+                                .max_decoding_message_size(MAX_GRPC_FRAME_SIZE),
+                            )
+                            .add_service(
+                                OxiaLogReplicationServer::new(ReplicationService::new(&slot_ctx))
+                                    .max_decoding_message_size(MAX_GRPC_FRAME_SIZE),
+                            ),
                     )
                 }
             });

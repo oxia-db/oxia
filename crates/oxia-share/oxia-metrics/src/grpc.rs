@@ -268,7 +268,7 @@ fn method_metrics(client: bool, call_type: CallType, full_method: &str) -> Rc<Me
 
 /// Makes the series of the methods of `service` on the server's side, as Go's
 /// `Register`: they are exported at zero before any call, with each code.
-pub fn register(service: &str) {
+pub fn register_metrics(service: &str) {
     let methods = services::METHODS
         .iter()
         .filter(|(method, _)| split_method_name(method).0 == service);

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use buffa::Message;
@@ -27,11 +28,78 @@ use oxia_proto::replication::{
 use super::fixtures::{
     BECOME_LEADER, DataDir, GET_SHARD_ASSIGNMENTS, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS,
     bind_instance, boot, call, config, connect, coordinate, get_metrics, new_server,
-    new_term_request, ports, seed_shard, start, value,
+    new_term_request, ports, run_alone, seed_shard, standalone, start, value,
 };
+use super::standalone::ONE_SHARD;
 
 const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
 const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
+
+/// The series of the calls of each service are there before any call, with every code, at zero: those of
+/// the health too, which the ctl slot serves, with and without an internal port. The metrics are the
+/// process's, which each server has to itself.
+#[compio::test]
+async fn test_server_makes_the_series_of_its_services() {
+    let dir = DataDir::for_child("series-member");
+    let test = "test_server_makes_the_series_of_its_services";
+    if run_alone(module_path!(), test, &dir) {
+        return;
+    }
+    let server = boot(new_server(config(2, &dir))).await.unwrap();
+    let text = get_metrics(server.metrics_port()).await;
+    check_series(
+        &text,
+        &[
+            ("grpc.health.v1.Health", 3),
+            ("io.oxia.proto.v1.OxiaClient", 11),
+            ("io.streamnative.oxia.proto.OxiaClient", 11),
+            ("replication.OxiaCoordination", 10),
+            ("replication.OxiaLogReplication", 3),
+        ],
+    );
+    server.close().await.unwrap();
+}
+
+/// The same, of a server that has initial shards.
+#[compio::test]
+async fn test_standalone_makes_the_series_of_its_services() {
+    let dir = DataDir::for_child("series-standalone");
+    let test = "test_standalone_makes_the_series_of_its_services";
+    if run_alone(module_path!(), test, &dir) {
+        return;
+    }
+    let server = boot(standalone(config(2, &dir), ONE_SHARD)).await.unwrap();
+    let text = get_metrics(server.metrics_port()).await;
+    check_series(
+        &text,
+        &[
+            ("grpc.health.v1.Health", 3),
+            ("io.oxia.proto.v1.OxiaClient", 11),
+            ("io.streamnative.oxia.proto.OxiaClient", 11),
+        ],
+    );
+    server.close().await.unwrap();
+}
+
+/// Checks that `text` has the series of the servers' calls for `services`, each with its number of
+/// methods, and for no other, all of them at zero but those of the checks of the health, which the start
+/// of the test's server makes.
+fn check_series(text: &str, services: &[(&str, usize)]) {
+    let mut series = BTreeMap::<&str, usize>::new();
+    for line in text.lines().filter(|line| line.starts_with("grpc_server_")) {
+        let (_, service) = line.split_once("grpc_service=\"").unwrap();
+        let (service, _) = service.split_once('"').unwrap();
+        *series.entry(service).or_default() += 1;
+        if !line.contains("grpc_method=\"Check\"") {
+            assert!(line.ends_with(" 0"), "{line}");
+        }
+    }
+    // For each method, three counters, and that of the calls handled for each of the 17 codes
+    let expected = services
+        .iter()
+        .map(|&(name, methods)| (name, methods * (3 + 17)));
+    assert_eq!(series, expected.collect());
+}
 
 /// A server that leads a shard, with a follower behind the first entry of its
 /// log, and takes a write and a session through its public port, serves Go's
