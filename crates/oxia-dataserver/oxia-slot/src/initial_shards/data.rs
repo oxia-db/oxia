@@ -12,10 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What stands in for the coordinator, on a data slot, of a server that has initial shards, as
-//! `initial_shards.rs` of the ctl slot does on that one. It is temporary: once the coordinator is
-//! written in Rust, such a server embeds it, and both go, with [`ToCtl::Lead`](crate::ToCtl::Lead) and
-//! [`ToData::Lead`](super::ToData::Lead).
+//! The part of a data slot.
 
 use oxia_config::InitialShards;
 use oxia_proto::DEFAULT_NAMESPACE;
@@ -26,7 +23,7 @@ use oxia_shard::{Leadership, NewTermConfig, ShardControl, ShardDirector};
 use crate::error::SlotError;
 
 #[cfg(test)]
-#[path = "../test/data/initial_shards.rs"]
+#[path = "../test/initial_shards/data.rs"]
 mod tests;
 
 /// The features that the server enables on these shards, as Go's standalone server: those
@@ -47,7 +44,7 @@ const FEATURES: [Feature; 10] = [
 
 /// Leads `shards`, of the `initial_shards` of the server, on the slot of `director`, in their order,
 /// each in a new term, as Go's `initializeShards`, until one fails.
-pub(super) async fn lead_shards(
+pub(crate) async fn lead_shards(
     director: &impl ShardDirector,
     shards: Vec<i64>,
     initial_shards: InitialShards,

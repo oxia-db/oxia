@@ -31,7 +31,7 @@ mod tests;
 // TODO: once the coordinator is in Rust, it can assign the slot of each shard, as it sees the load of
 // all servers (docs/rust/6-coordinator.md §5.1). The calculation of `assign` goes then.
 #[derive(Debug)]
-pub(super) struct RouteTable {
+pub(crate) struct RouteTable {
     routes: HashMap<i64, SlotId>,
     /// The load of each data slot, in their order.
     slots: Vec<SlotLoad>,
@@ -74,7 +74,7 @@ impl RouteTable {
     /// with the least load. A shard counts one, and one more if it leads: a leader does the work of a
     /// follower, and serves the clients and the followers besides. Among equal loads, it is the one
     /// with the fewest shards, then the first.
-    pub(super) fn assign(&mut self, shard: i64) -> SlotId {
+    pub(crate) fn assign(&mut self, shard: i64) -> SlotId {
         if let Some(slot) = self.get(shard) {
             return slot;
         }

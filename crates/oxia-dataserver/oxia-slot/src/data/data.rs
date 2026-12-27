@@ -31,10 +31,10 @@ use oxia_shard::{Director, DirectorConfig, LeaderCount, LogConfig, ShardDirector
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use super::initial_shards::lead_shards;
 use super::{DataSlotConfig, ToData};
 use crate::assignments::SlotAssignments;
 use crate::ctl::{FindOrAssign, Found, Left};
+use crate::initial_shards::lead_shards;
 use crate::instance::ServerInstance;
 use crate::{CtlSlot, ToCtl};
 

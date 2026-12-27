@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The start of a server that has initial shards. It is temporary: it goes with `initial_shards.rs`, once
-//! such a server embeds a coordinator.
+//! The start of a server that has initial shards. It is temporary: it goes with `initial_shards`.
 
 use oxia_config::InitialShards;
 use tokio::sync::oneshot;

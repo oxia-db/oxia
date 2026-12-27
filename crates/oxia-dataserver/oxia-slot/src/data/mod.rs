@@ -18,7 +18,6 @@
 
 mod config;
 mod data;
-mod initial_shards;
 mod message;
 mod port;
 pub(super) mod service;

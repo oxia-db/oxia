@@ -12,10 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What stands in for the coordinator, on the ctl slot, of a server that has initial shards, as
-//! `initial_shards.rs` of the data slots does on each of them. It is temporary: once the coordinator
-//! is written in Rust, such a server embeds it, and both go, with [`ToCtl::Lead`](super::ToCtl::Lead) and
-//! [`ToData::Lead`].
+//! The part of the ctl slot.
 
 use grpc_compio::routing::SlotId;
 use oxia_config::InitialShards;
@@ -23,12 +20,12 @@ use oxia_shard::ShardDirector;
 use oxia_sharding::generate_assignments;
 use tokio::sync::oneshot;
 
-use super::CtlSlot;
 use crate::ToData;
+use crate::ctl::CtlSlot;
 use crate::error::SlotError;
 
 #[cfg(test)]
-#[path = "../test/ctl/initial_shards.rs"]
+#[path = "../test/initial_shards/ctl.rs"]
 mod tests;
 
 /// Places the `shards` on the data slots of the server of `slot`, evenly, has each lead its part of
@@ -40,7 +37,7 @@ mod tests;
 /// - [`SlotError::LeadershipFailed`]: a slot failed to lead one of its shards, the first that says so.
 /// - [`SlotError::SlotStopped`]: a slot has stopped.
 /// - [`SlotError::ServerClosing`]: the server closes.
-pub(super) async fn lead_initial_shards<D: ShardDirector>(
+pub(crate) async fn lead_initial_shards<D: ShardDirector>(
     slot: &CtlSlot<D>,
     shards: InitialShards,
     mail: impl AsyncFn(SlotId, ToData),

@@ -30,6 +30,7 @@ mod assignments;
 mod ctl;
 mod data;
 pub mod error;
+mod initial_shards;
 mod instance;
 mod route;
 

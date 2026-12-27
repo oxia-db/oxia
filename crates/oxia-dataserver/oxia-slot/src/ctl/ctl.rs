@@ -60,7 +60,7 @@ pub struct CtlSlot<D: ShardDirector> {
     /// Cancels the context of the server as the slot ends, whatever ends it. Not the one of the
     /// tasks: a cancel doesn't reach the parent, and the end of a slot ends the whole server.
     _guard: DropGuard,
-    pub(super) routes: RefCell<RouteTable>,
+    pub(crate) routes: RefCell<RouteTable>,
     /// The instance that the server is bound to. None if the server has initial shards.
     pub(super) manifest: Option<Manifest<FsOf<D>>>,
     /// Held by a handshake as it binds the server: two coordinators may call at once, as one takes
@@ -111,7 +111,7 @@ impl<D: ShardDirector> CtlSlot<D> {
     }
 
     /// What the slot runs beside its messages, whose context ends with that of the server.
-    pub(super) fn tasks(&self) -> &Tasks {
+    pub(crate) fn tasks(&self) -> &Tasks {
         &self.tasks
     }
 
@@ -122,7 +122,7 @@ impl<D: ShardDirector> CtlSlot<D> {
     }
 
     /// The data slots of the server.
-    pub(super) fn data_slots(&self) -> impl Iterator<Item = SlotId> + use<D> {
+    pub(crate) fn data_slots(&self) -> impl Iterator<Item = SlotId> + use<D> {
         self.routes.borrow().slot_ids()
     }
 
@@ -162,7 +162,7 @@ impl<D: ShardDirector> CtlSlot<D> {
     /// # Errors
     ///
     /// [`SlotError::ServerClosing`]: the server closes, and the data slots keep the version before.
-    pub(super) fn assign(&self, assignments: ShardAssignments) -> Result<(), SlotError> {
+    pub(crate) fn assign(&self, assignments: ShardAssignments) -> Result<(), SlotError> {
         if self.tasks.is_closing() {
             return Err(SlotError::ServerClosing);
         }
