@@ -15,12 +15,12 @@
 //! The tests of the calls that open a shard and move it from one role to the next, and of
 //! those that it serves in each.
 
-use std::future::pending;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
+use futures_util::{TryStreamExt, stream};
 use oxia_db::tests::{poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
@@ -215,7 +215,10 @@ fn streams(sd: &Sd) -> [Stream<'_>; 3] {
         while updates.next().await.is_some() {}
         Ok(())
     };
-    let writes = sd.write_stream(pending, async |_| Ok(()));
+    let writes = async {
+        let responses = sd.write_stream(stream::pending::<Result<_, ShardError>>());
+        responses.try_for_each(async |_| Ok(())).await
+    };
     [Box::pin(notifications), Box::pin(updates), Box::pin(writes)]
 }
 

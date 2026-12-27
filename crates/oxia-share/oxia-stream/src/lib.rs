@@ -33,4 +33,4 @@ pub use self::batches::Batches;
 pub use self::channel::LocalClient;
 pub use self::channel::{Replies, Requests};
 pub use self::error::ClientGone;
-pub use self::reply::{ReplyStream, TaskReplies, stream_apart, stream_replies};
+pub use self::reply::{REPLIES, ReplyStream, TaskReplies, stream_apart, stream_replies};

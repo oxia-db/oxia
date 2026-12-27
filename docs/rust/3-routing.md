@@ -287,14 +287,15 @@ others of its connection.
   `GracefulStop` waits for ever. grpc-compio bounds the close of the shards by the grace of the first server of
   their slot. So a server that has no port, and no grace, comes before the two ports.
 - **The shard goes away.** The streams of a client, `write_stream`, `notifications` and
-  `sequence_updates`, end by themselves as the shard follows another leader, or closes. They
-  go on across the terms that it leads, and one that ended doesn't go on as it leads again.
-  So a handler has nothing to look at but its stream. A write stream gets
+  `sequence_updates`, end by themselves as the shard follows another leader, or closes.
+  They go on across the terms that it leads, and one that ended doesn't go on as it leads
+  again. So a handler has nothing to look at but its stream. A write stream gets
   `ErrNodeIsNotLeader`, which clients retry, as `WriteStream` does today when the leader's
-  context ends, even while its client takes no response. The two others end once their
-  client takes the message before, without the notifications and the keys that were left:
-  `GetNotifications` with `ErrResourceUnavailable`, and `GetSequenceUpdates` without an
-  error. The three hold nothing of the shard while they wait, so a client that stops
+  context ends, also while its writes wait for a majority; one whose client leaves more
+  than 1,024 responses unread hears it as the client reads on. The two others end once
+  their client takes the message before, without the notifications and the keys that were
+  left: `GetNotifications` with `ErrResourceUnavailable`, and `GetSequenceUpdates` without
+  an error. The three hold nothing of the shard while they wait, so a client that stops
   reading one holds up neither a deletion nor the shutdown.
 - **The database closes**, for the install of a snapshot, for another sorting of its
   keys, for a deletion, or as the server closes. It gives the calls that read it, `Read`,
