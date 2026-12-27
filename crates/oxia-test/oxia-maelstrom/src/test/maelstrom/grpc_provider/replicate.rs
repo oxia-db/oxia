@@ -169,18 +169,16 @@ async fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term
     config.storage.database.dir = db;
     config.storage.wal.dir = dir.join("wal");
     config.observability.metric.enabled = Some(false);
-    let ctx = CancellationToken::new();
-    let mut server = DataServer::new(ctx.clone(), config);
-    let ready = server.ready();
-    let serving = spawn(async move {
-        server.bootstrap().await?;
-        server.close().await
-    });
-    let ports = ready.await.unwrap();
+    let mut server = DataServer::new(CancellationToken::new(), config);
+    server.start().await.unwrap();
+    let (internal, public) = (
+        server.internal_port().unwrap(),
+        server.public_port().unwrap(),
+    );
     let buffer = Buffer::default();
     let output = Arc::new(Output::new("n2", buffer.clone()));
-    let internal = format!("127.0.0.1:{}", ports.internal.unwrap());
-    let public = format!("127.0.0.1:{}", ports.public);
+    let internal = format!("127.0.0.1:{internal}");
+    let public = format!("127.0.0.1:{public}");
     let provider = GrpcProvider::new(output, &internal, &public, "maelstrom");
     let new_term = NewTermRequest {
         namespace: "default".to_owned(),
@@ -232,8 +230,7 @@ async fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term
         (1, ServingStatus::LEADER.into())
     );
     provider.pool.close();
-    ctx.cancel();
-    serving.await.unwrap().unwrap();
+    server.close().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 #[test]

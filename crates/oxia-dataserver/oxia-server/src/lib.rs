@@ -20,7 +20,8 @@
 //! A [`DataServer`] is made in a context, from its configuration, and starts once it is told to. It is
 //! a member of a cluster, whose coordinator gives it its shards, unless it is given
 //! [its initial shards](DataServer::initial_shards), which it leads by itself. Its bootstrap lasts
-//! until its context ends, which it does if the server fails too, and whoever runs it closes it then:
+//! until its context ends, which it does if the server fails too, and whoever runs it closes it then.
+//! A host that has more to do meanwhile only [starts](DataServer::start) it.
 //!
 //! ```no_run
 //! # use oxia_server::error::DataServerError;
@@ -39,9 +40,9 @@ pub mod grpc;
 mod slot;
 
 pub use self::config::{DataServerConfig, InitialShards};
-pub use self::dataserver::{DataServer, Ports};
-/// The context of a server, as Go's `context.Context`, and the promise of its [`Ports`].
-pub use oxia_async::{CancellationToken, Promise};
+pub use self::dataserver::DataServer;
+/// The context of a server, as Go's `context.Context`.
+pub use oxia_async::CancellationToken;
 /// How a server starts and closes.
 pub use oxia_lifecycle::Lifecycle;
 

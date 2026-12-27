@@ -29,7 +29,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use buffa::Message;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue};
-use oxia_async::Broken;
 use oxia_auth::{AuthOptions, PROVIDER_OIDC, TOKEN_PREFIX};
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_ctl::manifest::Manifest;
@@ -41,7 +40,6 @@ use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::NewTermRequest;
 use oxia_rpc::client::{Client, ClientStream, build_endpoint};
-use oxia_rt::{JoinHandle, spawn};
 use oxia_shard::replication::ReplicationProvider;
 use roble::{FileFs, Fs};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -53,7 +51,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::config::Config;
 use crate::error::DataServerError;
-use crate::{CancellationToken, DataServer, InitialShards, Lifecycle, Ports};
+use crate::{CancellationToken, DataServer, InitialShards};
 
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
@@ -109,48 +107,16 @@ pub(super) fn standalone_in(
     DataServer::new(ctx, config).initial_shards(shards)
 }
 
-/// A server that runs on a task of its own, which ends with it. Dropped, it is one that is dropped
-/// as it runs.
-#[derive(Debug)]
-pub(super) struct Running {
-    pub(super) ctx: CancellationToken,
-    pub(super) ports: Ports,
-    serving: JoinHandle<Result<(), DataServerError>>,
-}
-
-impl Running {
-    /// Has the server end, as its host does, and waits until it has closed.
-    pub(super) async fn close(self) -> Result<(), DataServerError> {
-        self.ctx.cancel();
-        self.end().await
-    }
-
-    /// Waits until the server has ended, whoever ends it, and has closed.
-    pub(super) async fn end(self) -> Result<(), DataServerError> {
-        self.serving.await.unwrap()
-    }
-}
-
-/// Runs `server`: it is ready.
-pub(super) async fn boot<F, R>(mut server: DataServer<F, R>) -> Result<Running, DataServerError>
+/// `server`, once it has started.
+pub(super) async fn boot<F, R>(
+    mut server: DataServer<F, R>,
+) -> Result<DataServer<F, R>, DataServerError>
 where
     F: Fs + Clone + Send + Sync + 'static,
     R: ReplicationProvider + 'static,
 {
-    let ctx = server.ctx.clone();
-    let ready = server.ready();
-    let serving = spawn(async move {
-        server.bootstrap().await?;
-        server.close().await
-    });
-    match ready.await {
-        Ok(ports) => Ok(Running {
-            ctx,
-            ports,
-            serving,
-        }),
-        Err(Broken) => Err(serving.await.unwrap().expect_err("nothing cancels it")),
-    }
+    server.start().await?;
+    Ok(server)
 }
 
 /// Has every thread of the process that logs a line that starts with one of `bugs` panic, once it

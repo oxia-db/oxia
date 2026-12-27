@@ -78,8 +78,8 @@ struct Slot {
 struct Running {
     process: Process,
     ctx: CancellationToken,
-    /// Resolves once the server has closed, whoever ended it, or its process has.
-    closed: oneshot::Receiver<Result<(), DataServerError>>,
+    /// Ends once the server has closed, whoever ended it, or its process has.
+    closed: oneshot::Receiver<()>,
 }
 
 impl Drop for Running {
@@ -199,10 +199,10 @@ impl Cluster {
         assert!(!self.is_running(i), "server {i} runs already");
         let slot = &self.servers[i];
         let ctx = CancellationToken::new();
-        let mut server = DataServer::new(ctx.clone(), self.config()).fs(SimFileFs);
-        let ready = server.ready();
+        let server = DataServer::new(ctx.clone(), self.config()).fs(SimFileFs);
+        let (starts, started) = oneshot::channel();
         let (closes, closed) = oneshot::channel();
-        let main = Rc::new(Cell::new(Some((server, closes))));
+        let main = Rc::new(Cell::new(Some((server, ctx.clone(), starts, closes))));
         // A process boots its main again only on a restart, which the cluster
         // doesn't do: a crashed server starts as a new process
         let process = process::Builder::new(format!("server-{i}"))
@@ -212,19 +212,21 @@ impl Cluster {
             .spawn(move || {
                 let main = main.take();
                 async move {
-                    let (mut server, closes) = main.expect("the cluster boots a process once");
-                    let serving = async {
-                        server.bootstrap().await?;
-                        server.close().await
-                    };
-                    let _ = closes.send(serving.await);
+                    let main = main.expect("the cluster boots a process once");
+                    let (mut server, ctx, starts, closes) = main;
+                    let started = server.start().await;
+                    let runs = started.is_ok();
+                    let _ = starts.send(started);
+                    if runs {
+                        ctx.cancelled().await;
+                        let _ = server.close().await;
+                        let _ = closes.send(());
+                    }
                 }
             });
-        if ready.await.is_err() {
-            return closed
-                .await
-                .expect("a server's process says why it fails to start");
-        }
+        started
+            .await
+            .expect("a server's process reports its start")?;
         *slot.running.borrow_mut() = Some(Running {
             process,
             ctx,

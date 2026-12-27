@@ -24,7 +24,6 @@ use std::sync::Arc;
 use std::thread;
 
 use oxia_ctl::manifest::Manifest;
-use oxia_rt::spawn;
 use oxia_server::config::Config;
 use oxia_server::{CancellationToken, DataServer, Lifecycle};
 use roble::FileFs;
@@ -104,19 +103,10 @@ pub async fn run<W: Write + Send + 'static>(
     let (sender, mut received) = mpsc::unbounded_channel();
     thread::spawn(move || lines.into_iter().try_for_each(|line| sender.send(line)));
     let ctx = CancellationToken::new();
-    let mut server = data_server(ctx.clone(), &dir, &replication).await?;
-    let ready = server.ready();
-    let serving = spawn(async move {
-        server.bootstrap().await.map_err(NodeError::Start)?;
-        server.close().await.map_err(NodeError::Close)
-    });
-    let Ok(ports) = ready.await else {
-        // Its start failed, and says why
-        return serving.await.expect("the data server doesn't panic");
-    };
-    let internal = ports.internal.expect("a member of a cluster has one");
-    let internal = format!("127.0.0.1:{internal}");
-    let public = format!("127.0.0.1:{}", ports.public);
+    let mut server = start_data_server(ctx.clone(), &dir, &replication).await?;
+    let address = |port: Option<u16>| format!("127.0.0.1:{}", port.expect("it has started"));
+    let internal = address(server.internal_port());
+    let public = address(server.public_port());
     let grpc_provider = GrpcProvider::new(Arc::clone(&output), &internal, &public, INSTANCE_ID);
     let dispatcher = Dispatcher::new(output, grpc_provider, replication);
     let dispatching = async {
@@ -129,14 +119,14 @@ pub async fn run<W: Write + Send + 'static>(
     // A data server that fails cancels its context, and its close says why
     let served = ctx.run_until_cancelled(dispatching).await;
     let served = served.unwrap_or(Ok(()));
-    ctx.cancel();
-    served.and(serving.await.expect("the data server doesn't panic"))
+    let closed = server.close().await;
+    served.and(closed.map_err(NodeError::Close))
 }
 
-/// The data server of a node, before it starts, in the context `ctx`, with its data in
+/// Starts the data server of a node, in the context `ctx`, with its data in
 /// `dir`, bound to [`INSTANCE_ID`], whose leaders reach their followers through
 /// `replication`.
-async fn data_server<W: Write + Send + 'static>(
+async fn start_data_server<W: Write + Send + 'static>(
     ctx: CancellationToken,
     dir: &Path,
     replication: &Arc<MaelstromReplicationProvider<W>>,
@@ -152,7 +142,10 @@ async fn data_server<W: Write + Send + 'static>(
     let manifest = Manifest::open(FileFs, &config.storage.database.dir).await?;
     manifest.set_instance_id(INSTANCE_ID).await?;
     let replication = Arc::clone(replication);
-    Ok(DataServer::new(ctx, config).replication_provider(move |_, _| replication.for_core()))
+    let mut server =
+        DataServer::new(ctx, config).replication_provider(move |_, _| replication.for_core());
+    server.start().await.map_err(NodeError::Start)?;
+    Ok(server)
 }
 
 /// Runs `coordinator`, Go's node, on `init` and the rest of the input, and
