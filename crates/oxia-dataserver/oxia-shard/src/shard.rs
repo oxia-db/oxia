@@ -14,10 +14,14 @@
 
 //! A shard on this server: what everyone holds of it.
 
+#[cfg(any(test, feature = "test-util"))]
+use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Tasks};
+#[cfg(any(test, feature = "test-util"))]
+use oxia_db::WeakDbReader;
 use oxia_metrics::{
     LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram, new_sync_gauge,
 };
@@ -25,6 +29,8 @@ use roble::Fs;
 
 use crate::DirectorConfig;
 use crate::error::ShardError;
+#[cfg(any(test, feature = "test-util"))]
+use crate::log::LogReader;
 
 /// A shard of a data slot, on this server, beside its other members on theirs.
 ///
@@ -53,6 +59,10 @@ pub(crate) struct ShardInner<F: Fs, R> {
     pub(crate) checksum: SyncGauge,
     /// The CRC of the record of that request in the log.
     pub(crate) wal_checksum: SyncGauge,
+    /// The database and the log since the files opened last, for the tests, which look at them in any
+    /// state.
+    #[cfg(any(test, feature = "test-util"))]
+    pub(crate) files: RefCell<Option<(WeakDbReader<F>, LogReader)>>,
 }
 
 impl<F: Fs, R> Clone for Shard<F, R> {
@@ -104,6 +114,8 @@ impl<F: Fs, R> Shard<F, R> {
                 "The current WAL checksum value",
             ),
             tasks,
+            #[cfg(any(test, feature = "test-util"))]
+            files: RefCell::default(),
         };
         Shard {
             inner: Rc::new(inner),
