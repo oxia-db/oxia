@@ -29,6 +29,7 @@ use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
 use crate::state::apply_committed::{ApplyWorker, Applying};
+use crate::state::follower::Follower;
 use crate::state::{CommitOffset, OpenFiles, Outcome, ShardState, now_millis};
 use crate::{NewTermConfig, Shard};
 
@@ -161,6 +162,65 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     // leader, which only calls once the coordinator has the answer
     let fenced = Fenced::new(shard, files);
     (Some(ShardState::Fenced(fenced)), head)
+}
+
+/// [Drops](truncate) the entries of the shard of `files`, whose state ended, after `head_offset`, and has
+/// it follow the leader that asked. It is fenced again if it fails.
+pub(super) async fn truncate_to_follow<F: Fs + 'static, R: ReplicationProvider + 'static>(
+    shard: &Shard<F, R>,
+    mut files: OpenFiles<F>,
+    head_offset: i64,
+) -> Outcome<F, i64> {
+    let truncated = truncate(&mut files.0, shard, head_offset).await;
+    if truncated.is_err() {
+        return (Some(ShardState::new(shard, files)), truncated);
+    }
+    let follower = Follower::new(shard, files, None);
+    shard.become_follower();
+    (Some(ShardState::Follower(follower)), truncated)
+}
+
+/// Drops the entries of `log`, of `shard`, after `head_offset`, the last one that it has
+/// in common with the leader. Returns the offset of the last one left.
+///
+/// # Errors
+///
+/// - [`ShardError::TruncateBelowCommitOffset`]: that drops entries that the database
+///   applied.
+/// - [`ShardError::ChangeFailed`]: the log failed, or refused to drop an entry that a
+///   majority committed.
+pub(crate) async fn truncate<F: Fs, R>(
+    log: &mut Log,
+    shard: &Shard<F, R>,
+    head_offset: i64,
+) -> Result<i64, ShardError> {
+    let commit_offset = log.reader().applied_offset();
+    if head_offset < commit_offset {
+        return Err(ShardError::TruncateBelowCommitOffset {
+            offset: head_offset,
+            commit_offset,
+        });
+    }
+    let last_offset = log.reader().last_offset();
+    if last_offset == INVALID_OFFSET {
+        return Ok(INVALID_OFFSET);
+    }
+    let truncated = log.truncate(head_offset).await;
+    if let Err(fanwal::Error::BelowCommit { commit }) = &truncated {
+        tracing::error!(
+            namespace = shard.inner.namespace,
+            shard = shard.inner.id,
+            head_offset,
+            commit,
+            "Bug: the leader truncates entries that a quorum committed"
+        );
+    }
+    truncated.map_err(|error| {
+        ShardError::from(error).change_failed(format!(
+            "failed to truncate wal. truncate-offset: {head_offset} - wal-last-offset: {last_offset}"
+        ))
+    })?;
+    Ok(log.reader().last_offset())
 }
 
 /// Checks that the shard, whose term is `current`, can take `term`, with `config`, before anything of it

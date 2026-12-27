@@ -14,21 +14,25 @@
 
 //! The state of a shard, and what each change does to it.
 //!
-//! | Call of term `t` | `NotMember` | `Fenced` |
-//! |---|---|---|
-//! | `new_term` | `Fenced` | `Fenced` |
-//! | `delete` | gone | gone |
+//! | Call of term `t` | `NotMember` | `Fenced` | `Follower` |
+//! |---|---|---|---|
+//! | `new_term` | `Fenced` | `Fenced` | `Fenced` |
+//! | `truncate` | refused | `Follower` | `Follower`, but not once it has something of its leader |
+//! | `replicate` | refused: a snapshot first | `Follower` | the next stream |
+//! | `delete` | gone | gone | gone |
 //!
 //! Each needs `t` to be the term of the shard, but for `new_term`, which takes a later one too, and for
-//! `delete`, which takes any that isn't earlier. Where there is
+//! `delete`, which takes any that isn't earlier. A stream or a snapshot may say none. Where there is
 //! more than one reason to refuse a change, the order is Go's, as each function below has it. A change
 //! that fails leaves the shard fenced, or without its files, for the next one to open.
 
 use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use oxia_async::Promise;
 use oxia_db::{Database, DatabaseReader, Db, DbReader, INVALID_TERM};
 use oxia_key::compare::Encoder;
+use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 use crate::error::ShardError;
@@ -36,13 +40,21 @@ use crate::log::{Log, WatchedOffset};
 use crate::replication::ReplicationProvider;
 use crate::shard::ShardInner;
 use crate::state::CommitOffset;
-use crate::state::fenced::{Fenced, check_new_term, fence};
-use crate::{FencedHead, NewTermConfig, Shard};
+use crate::state::fenced::{Fenced, check_new_term, fence, truncate_to_follow};
+use crate::state::follower::Follower;
+use crate::{FencedHead, NewTermConfig, Shard, SplitRange};
 
 /// What a state of a shard has, and passes on to the next: its log, its database, and what is
 /// committed. A state that writes to the log takes them apart: the log goes to its quorum, or to the
 /// worker of a stream, which gives it back as the state ends.
 pub(crate) type OpenFiles<F> = (Log, Db<F>, CommitOffset);
+
+/// A stream of the leader of a shard: what it sends, and the replies to it.
+#[derive(Debug)]
+pub(crate) struct Stream {
+    pub(crate) requests: Requests,
+    pub(crate) replies: Replies,
+}
 
 /// What a change of a shard gives back: the shard in its next state, or as it was if it
 /// refused the change, or none if its files are closed; and the answer to the call.
@@ -55,6 +67,17 @@ pub(crate) enum ShardState<F: Fs> {
     NotMember(OpenFiles<F>),
     /// Its term has no leader yet, as far as this member knows.
     Fenced(Fenced<F>),
+    /// It takes the entries of the leader of its term.
+    Follower(Follower<F>),
+}
+
+/// Checks that `term`, of a call, is `current`, the one of the shard.
+pub(super) fn check_term(term: i64, current: i64) -> Result<(), ShardError> {
+    if term == current {
+        Ok(())
+    } else {
+        Err(ShardError::TermInvalid { term, current })
+    }
 }
 
 impl<F: Fs + 'static> ShardState<F> {
@@ -131,12 +154,27 @@ impl<F: Fs + 'static> ShardState<F> {
         match self {
             ShardState::NotMember((_, db, _)) => db.reader(),
             ShardState::Fenced(fenced) => &fenced.worker.reader,
+            ShardState::Follower(follower) => follower.reader(),
         }
     }
 
     /// The term, which the database recorded, or [`INVALID_TERM`].
     pub(crate) fn term(&self) -> i64 {
         self.reader().term().number
+    }
+
+    /// Checks that `term`, of a call, is the one of the shard.
+    pub(crate) fn check_term(&self, term: i64) -> Result<(), ShardError> {
+        check_term(term, self.term())
+    }
+
+    /// Checks that a stream or a snapshot of the leader of `term`, or of one that doesn't say it, is for
+    /// the shard: one without a term takes any.
+    pub(crate) fn check_stream_term(&self, term: i64) -> Result<(), ShardError> {
+        if term == INVALID_TERM || self.term() == INVALID_TERM {
+            return Ok(());
+        }
+        self.check_term(term)
     }
 
     /// The state doesn't take a change, and stays as it is.
@@ -153,6 +191,7 @@ impl<F: Fs + 'static> ShardState<F> {
         match self {
             ShardState::NotMember(files) => files,
             ShardState::Fenced(fenced) => fenced.stop().await,
+            ShardState::Follower(follower) => follower.stop().await,
         }
     }
 
@@ -171,6 +210,51 @@ impl<F: Fs + 'static> ShardState<F> {
             return self.refuse(error);
         }
         fence(shard, self.stop().await, term, config).await
+    }
+
+    /// Drops the entries of the log after `head_offset`, the last one in common with the
+    /// leader of `term`, and returns the offset of the last one left.
+    pub(crate) async fn truncate<R: ReplicationProvider + 'static>(
+        self,
+        shard: &Shard<F, R>,
+        term: i64,
+        head_offset: i64,
+    ) -> Outcome<F, i64> {
+        let (role, in_term) = (shard.role(), self.check_term(term));
+        match self {
+            ShardState::NotMember(_) => self.refuse(ShardError::RoleInvalid { role }),
+            ShardState::Follower(follower) => follower.truncate(shard, term, head_offset).await,
+            ShardState::Fenced(_) => match in_term {
+                Ok(()) => truncate_to_follow(shard, self.stop().await, head_offset).await,
+                Err(error) => self.refuse(error),
+            },
+        }
+    }
+
+    /// Takes the entries of `stream`, of the leader of `term`, or of one that doesn't say
+    /// it. The promise is kept once the stream ends.
+    pub(crate) async fn replicate<R: ReplicationProvider + 'static>(
+        self,
+        shard: &Shard<F, R>,
+        term: i64,
+        split: Option<SplitRange>,
+        stream: Stream,
+    ) -> Outcome<F, Promise<Result<(), ShardError>>> {
+        let in_term = self.check_stream_term(term);
+        match self {
+            // Its leader then sends it a snapshot
+            ShardState::NotMember(_) => self.refuse(ShardError::NotMember),
+            ShardState::Follower(follower) => follower.replicate(shard, term, split, stream).await,
+            // The first entry of the stream makes it a follower
+            ShardState::Fenced(_) => match in_term {
+                Ok(()) => {
+                    let follower = Follower::new(shard, self.stop().await, split);
+                    let (follower, ended) = follower.follow(shard, stream).await;
+                    (Some(ShardState::Follower(follower)), Ok(ended))
+                }
+                Err(error) => self.refuse(error),
+            },
+        }
     }
 
     /// Deletes the files of the shard, unless `term` is before its own, and ends the shard.

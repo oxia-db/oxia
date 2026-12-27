@@ -12,8 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of a member that doesn't lead, with their shared fixtures.
+//! The tests of a follower, one file per behavior, with their shared fixtures.
 
+mod apply;
 mod fixtures;
 mod lifecycle;
+mod replication;
+mod split;
+mod streams;
 mod term;

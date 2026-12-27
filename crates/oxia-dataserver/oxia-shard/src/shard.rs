@@ -358,6 +358,14 @@ impl<F: Fs, R> Shard<F, R> {
         let role = Role::Fenced;
         self.show(View::Member { role, term, log });
     }
+
+    /// The shard, which was fenced, has something of the leader of its term, which it follows from now
+    /// on.
+    pub(crate) fn become_follower(&self) {
+        if let View::Member { role, .. } = &mut *self.inner.view.borrow_mut() {
+            *role = Role::Follower;
+        }
+    }
 }
 
 impl<F: Fs + 'static, R: 'static> Shard<F, R> {
