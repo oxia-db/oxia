@@ -145,7 +145,7 @@ of the whole server is no message: the call itself goes to the ctl slot (§9).
 
 | To the ctl slot | |
 |---|---|
-| `FindOrAssign` | Where is this shard? With whether the call may have it assigned to a slot, if none has it, and the instance that the call names. The answer is the shard's slot, or none, and the instance that the server is bound to; or that no handshake has bound the server yet. |
+| `FindOrAssign` | Where is this shard? With the instance that the call names, if it may have the shard assigned to a slot when none has it, or none. The answer is the shard's slot, or none, and the instance that the server is bound to; or that no handshake has bound the server yet. |
 | `Left` | The shard was deleted on its slot. |
 | `Lead` | Have the data slots lead the initial shards of a server without a coordinator, until it embeds one. |
 

@@ -46,15 +46,13 @@ impl<D: ShardDirector + 'static> Placement for ShardPlacement<SlotContext<DataSl
         request: &RouteRequest<'_>,
     ) -> Pin<Box<dyn Future<Output = Option<SlotId>>>> {
         let shard = key.get().cast_signed();
-        // The ctl slot assigns a shard for a call of the server's own instance only
+        // It is what lets the ctl slot assign the shard
         let may_assign = may_assign_shard(request.path());
         let instance_id = may_assign.then(|| request.metadata().get(METADATA_INSTANCE_ID));
         let instance_id = instance_id.flatten().and_then(|id| id.to_str().ok());
         let instance_id = instance_id.map(str::to_owned);
         let slot_ctx = self.0.clone();
-        Box::pin(async move {
-            DataSlot::find_or_assign_slot(&slot_ctx, shard, may_assign, instance_id).await
-        })
+        Box::pin(async move { DataSlot::find_or_assign_slot(&slot_ctx, shard, instance_id).await })
     }
 }
 

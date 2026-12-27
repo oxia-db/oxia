@@ -61,9 +61,7 @@ pub struct CtlSlot<D: ShardDirector> {
     /// Cancels the context of the server as the slot ends, whatever ends it. Not the one of the
     /// tasks: a cancel doesn't reach the parent, and the end of a slot ends the whole server.
     _guard: DropGuard,
-    routes: RefCell<RouteTable>,
-    /// How many shards of each data slot lead, which the slot reads as it assigns a slot.
-    leaders: Arc<[LeaderCount]>,
+    pub(super) routes: RefCell<RouteTable>,
     /// The instance that the server is bound to. None if the server has initial shards.
     manifest: Option<Manifest<FsOf<D>>>,
     /// Held by a handshake as it binds the server: two coordinators may call at once, as one takes
@@ -105,8 +103,7 @@ impl<D: ShardDirector> CtlSlot<D> {
         CtlSlot {
             tasks,
             _guard: server_ctx.drop_guard(),
-            routes: RefCell::new(RouteTable::new(leaders.len())),
-            leaders,
+            routes: RefCell::new(RouteTable::new(leaders)),
             manifest,
             binding: Mutex::new(()),
             assignments,
@@ -127,7 +124,7 @@ impl<D: ShardDirector> CtlSlot<D> {
 
     /// The data slots of the server.
     pub(super) fn data_slots(&self) -> impl Iterator<Item = SlotId> + use<D> {
-        (0..).map(SlotId::new).take(self.leaders.len())
+        self.routes.borrow().slots()
     }
 
     /// The instance that the server is bound to, if it is.
@@ -187,41 +184,26 @@ impl<D: ShardDirector> CtlSlot<D> {
         Ok(())
     }
 
-    /// Where `shard` is.
-    fn find_shard(&self, shard: i64) -> Found {
-        self.found(|_| self.routes.borrow().get(shard))
-    }
-
-    /// Where `shard` is, for a call that opens it, which has it [placed](Self::place_shard) if no data
-    /// slot has it. Only a call of the server's own instance does, which `instance_id` names, or None
-    /// if the server has initial shards. For another, this is [`find_shard`](Self::find_shard).
+    /// Where `shard` is. If no data slot has it, it is assigned one, but only for a call of the server's
+    /// own instance: `instance_id` is the one that a call names which may have the shard assigned, and
+    /// None for a call that may only find it.
     ///
     /// Even once the server closes: the data slot refuses the call then, as it does for any shard.
     fn find_or_assign_shard(&self, shard: i64, instance_id: Option<&str>) -> Found {
-        self.found(|bound| {
-            if instance_id == bound {
-                return Some(self.place_shard(shard));
-            }
-            self.routes.borrow().get(shard)
-        })
-    }
-
-    /// The data slot of `shard`. If none has it, it is assigned the one with the least load, of its
-    /// shards and of those that lead, and stays there until it is deleted.
-    pub(super) fn place_shard(&self, shard: i64) -> SlotId {
-        let leaders = |slot: SlotId| self.leaders[slot.index()].get();
-        self.routes.borrow_mut().assign(shard, leaders)
-    }
-
-    /// Where the shard is that `look_up` finds in the table, for the instance that the server is
-    /// bound to: nowhere yet, and nothing looks, until a handshake binds it.
-    fn found(&self, look_up: impl FnOnce(Option<&str>) -> Option<SlotId>) -> Found {
         let bound = self.instance_id();
+        // Until a handshake binds the server, nothing looks at the table
         if bound.is_none() && self.manifest.is_some() {
             return Found::NotInitialized;
         }
+        let mut routes = self.routes.borrow_mut();
+        // A server that has initial shards is bound to none, as a call that names none
+        let slot = if instance_id.is_some() && instance_id == bound {
+            Some(routes.assign(shard))
+        } else {
+            routes.get(shard)
+        };
         let instance_id = bound.map(str::to_owned);
-        match look_up(bound) {
+        match slot {
             Some(slot) => Found::Slot { slot, instance_id },
             None => Found::None { instance_id },
         }
@@ -252,16 +234,10 @@ impl<D: ShardDirector + 'static> Mailbox for CtlSlot<D> {
         match message {
             ToCtl::FindOrAssign {
                 shard,
-                may_assign,
                 instance_id,
                 reply,
             } => {
-                let found = if may_assign {
-                    self.find_or_assign_shard(shard, instance_id.as_deref())
-                } else {
-                    self.find_shard(shard)
-                };
-                let _ = reply.send(found);
+                let _ = reply.send(self.find_or_assign_shard(shard, instance_id.as_deref()));
             }
             // Every data slot has heard of it before the next message can
             // give the shard a slot again

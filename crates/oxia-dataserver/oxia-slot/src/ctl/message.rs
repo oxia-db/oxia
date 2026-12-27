@@ -49,12 +49,10 @@ pub enum ToCtl {
     FindOrAssign {
         /// The shard of a call.
         shard: i64,
-        /// Whether the ctl slot assigns the shard to a slot if none has it. Not
-        /// for a read: its client may have come to the
+        /// The instance that a call names which may have the shard assigned to a
+        /// slot, if none has it: it must be the server's. None for a call that
+        /// may only find the shard, as a client's, who may have come to the
         /// wrong server.
-        may_assign: bool,
-        /// The instance that a call of the internal port names, which must be
-        /// the server's for the shard to be assigned a slot.
         instance_id: Option<String>,
         /// Gets the answer.
         reply: oneshot::Sender<Found>,

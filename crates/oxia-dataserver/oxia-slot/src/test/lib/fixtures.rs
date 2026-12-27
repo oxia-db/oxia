@@ -218,7 +218,6 @@ impl HeldCtl {
 fn find(reply: oneshot::Sender<Found>) -> ToCtl {
     ToCtl::FindOrAssign {
         shard: 0,
-        may_assign: false,
         instance_id: None,
         reply,
     }

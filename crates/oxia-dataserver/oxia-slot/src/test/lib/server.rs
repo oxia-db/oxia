@@ -251,6 +251,19 @@ impl TestServer {
         led.await.unwrap().unwrap();
     }
 
+    /// Has the ctl slot assign `shard` to a slot, which doesn't hear of it.
+    pub(crate) async fn assign(&self, shard: i64) {
+        let (reply, found) = oneshot::channel();
+        let find = ToCtl::FindOrAssign {
+            shard,
+            instance_id: Some(INSTANCE.to_owned()),
+            reply,
+        };
+        let ctl = self.ctl.as_ref().unwrap().mailbox();
+        ctl.mail(find).await.unwrap();
+        found.await.unwrap();
+    }
+
     /// Stops the ctl slot in the middle of a message, and fills its mailbox: the
     /// next one that a data slot sends waits until the [`HeldCtl`] is dropped.
     pub(crate) async fn hold_ctl_slot(&self) -> HeldCtl {

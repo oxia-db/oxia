@@ -162,23 +162,22 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
     }
 
     /// Asks the ctl slot which slot has `shard`, for a call on the slot
-    /// of `slot_ctx`. For a call that `may_assign` it, of the
-    /// instance `instance_id`, the shard is assigned to a slot, and made here
-    /// if it is this one.
+    /// of `slot_ctx`. For a call that may have it assigned, which names the
+    /// instance `instance_id`, the shard is assigned to a slot if none has it,
+    /// and made here if it is this one. For any other, `instance_id` is None.
     ///
     /// None if no slot has the shard, or if nothing can say, as the server
     /// closes or isn't bound yet: the slot then refuses the call.
     pub(crate) async fn find_or_assign_slot(
         slot_ctx: &SlotContext<Self>,
         shard: i64,
-        may_assign: bool,
         instance_id: Option<String>,
     ) -> Option<SlotId> {
         let state = slot_ctx.local();
         let director = &state.director;
         loop {
             let left = state.left.get();
-            let owner = Self::locate(slot_ctx, shard, may_assign, instance_id.clone()).await?;
+            let owner = Self::locate(slot_ctx, shard, instance_id.clone()).await?;
             // The answer waited for this task to run: the shard may have left its slot since
             let is_old = state.left.get() != left;
             if owner != slot_ctx.id() {
@@ -194,7 +193,7 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
             if is_old {
                 continue;
             }
-            if may_assign {
+            if instance_id.is_some() {
                 director.get_or_create(shard).ok()?;
             }
             return Some(owner);
@@ -207,7 +206,7 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
         let state = slot_ctx.local();
         if state.status() == SlotStatus::Pending {
             // The answer comes with it, whatever the shard
-            Self::locate(slot_ctx, NO_SHARD, false, None).await;
+            Self::locate(slot_ctx, NO_SHARD, None).await;
         }
         state.instance_id()
     }
@@ -218,13 +217,11 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
     async fn locate(
         slot_ctx: &SlotContext<Self>,
         shard: i64,
-        may_assign: bool,
         instance_id: Option<String>,
     ) -> Option<SlotId> {
         let (reply, found) = oneshot::channel();
         let find = ToCtl::FindOrAssign {
             shard,
-            may_assign,
             instance_id,
             reply,
         };

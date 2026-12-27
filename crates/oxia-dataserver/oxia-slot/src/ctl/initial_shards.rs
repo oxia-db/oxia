@@ -55,7 +55,8 @@ pub(super) async fn lead_initial_shards<D: ShardDirector>(
     let count = shards.count.max(1);
     let mut placed = vec![Vec::new(); slot.data_slots().count()];
     for shard in 0..i64::from(count) {
-        placed[slot.place_shard(shard).index()].push(shard);
+        let data_slot = slot.routes.borrow_mut().assign(shard);
+        placed[data_slot.index()].push(shard);
     }
     let mut answers = Vec::with_capacity(placed.len());
     for (data_slot, led) in slot.data_slots().zip(placed) {

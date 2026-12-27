@@ -15,8 +15,10 @@
 //! The table of the shards.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use grpc_compio::routing::SlotId;
+use oxia_shard::LeaderCount;
 
 #[cfg(test)]
 #[path = "../test/ctl/route_table.rs"]
@@ -34,15 +36,24 @@ pub(super) struct RouteTable {
     routes: HashMap<i64, SlotId>,
     /// How many shards each data slot has: a slot without any has no route.
     shards: Vec<usize>,
+    /// How many of them lead, which each slot counts.
+    leaders: Arc<[LeaderCount]>,
 }
 
 impl RouteTable {
-    /// A table with no shards, for `data_slots`.
-    pub(super) fn new(data_slots: usize) -> Self {
+    /// A table with no shards, for a data slot for each count of `leaders`, that of its shards that
+    /// lead.
+    pub(super) fn new(leaders: Arc<[LeaderCount]>) -> Self {
         RouteTable {
             routes: HashMap::new(),
-            shards: vec![0; data_slots],
+            shards: vec![0; leaders.len()],
+            leaders,
         }
+    }
+
+    /// The data slots.
+    pub(super) fn slots(&self) -> impl Iterator<Item = SlotId> + use<> {
+        (0..).map(SlotId::new).take(self.shards.len())
     }
 
     /// The slot that has `shard`.
@@ -50,18 +61,17 @@ impl RouteTable {
         self.routes.get(&shard).copied()
     }
 
-    /// The slot that has `shard`. If none had it, it is the one with the least load, where `leaders`
-    /// says how many shards of a slot lead. A shard counts one, and one more if it leads: a leader
-    /// does the work of a follower, and serves the clients and the followers besides. Among equal
-    /// loads, it is the one with the fewest shards, then the first.
-    pub(super) fn assign(&mut self, shard: i64, leaders: impl Fn(SlotId) -> usize) -> SlotId {
+    /// The slot that has `shard`, until it is [removed](Self::remove). If none had it, it is the one
+    /// with the least load. A shard counts one, and one more if it leads: a leader does the work of a
+    /// follower, and serves the clients and the followers besides. Among equal loads, it is the one
+    /// with the fewest shards, then the first.
+    pub(super) fn assign(&mut self, shard: i64) -> SlotId {
         if let Some(slot) = self.get(shard) {
             return slot;
         }
-        let slots = (0..).map(SlotId::new).take(self.shards.len());
-        let least_loaded = slots.min_by_key(|&slot| {
+        let least_loaded = self.slots().min_by_key(|&slot| {
             let shards = self.shards[slot.index()];
-            (shards + leaders(slot), shards)
+            (shards + self.leaders[slot.index()].get(), shards)
         });
         let slot = least_loaded.expect("a server has a data slot");
         self.shards[slot.index()] += 1;

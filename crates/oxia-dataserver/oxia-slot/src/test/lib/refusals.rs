@@ -56,6 +56,24 @@ async fn test_calls_of_another_instance_open_nothing() {
     .await;
 }
 
+/// A call that names no instance, for a shard that has a slot where nothing made it yet, gets the status
+/// of any other, and makes nothing.
+#[compio::test]
+async fn test_calls_without_an_instance_make_no_shard() {
+    with_server(Start::Bound, async |server| {
+        server.assign(5).await;
+        for accepting in [0, 1] {
+            for (path, fields) in [(NEW_TERM, &[][..]), (REPLICATE, &[("shard-id", "5")])] {
+                let refused = server.call(accepting, path, fields, b"\x10\x05").await;
+                assert_eq!(refused.unwrap_err(), Code::Unauthenticated, "{path}");
+            }
+            let answered = server.status(accepting, 5).await;
+            assert_eq!(answered.unwrap(), "slot 0 runs []");
+        }
+    })
+    .await;
+}
+
 /// Before a handshake, the internal port takes the handshake and the probes
 /// only. The first one binds the server, for every slot.
 #[compio::test]

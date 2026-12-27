@@ -44,8 +44,7 @@ use crate::tests::fixtures::{
 
 /// Opens `shard`, as a call of the server's instance does.
 async fn open(slot_ctx: &SlotContext<TestData>, shard: i64) -> Option<u32> {
-    let slot =
-        TestData::find_or_assign_slot(slot_ctx, shard, true, Some(INSTANCE.to_owned())).await;
+    let slot = TestData::find_or_assign_slot(slot_ctx, shard, Some(INSTANCE.to_owned())).await;
     slot.map(|slot| slot.index() as u32)
 }
 
@@ -82,25 +81,19 @@ async fn test_ctl_slot_find_creates_nothing_for_other_calls() {
     on_data_slots(
         Start::Bound,
         async |slot_ctx, steps| {
-            let find = |may_assign, instance_id: Option<&str>| {
-                TestData::find_or_assign_slot(
-                    slot_ctx,
-                    1,
-                    may_assign,
-                    instance_id.map(str::to_owned),
-                )
+            let find = |instance_id: Option<&str>| {
+                TestData::find_or_assign_slot(slot_ctx, 1, instance_id.map(str::to_owned))
             };
             // The question for no shard, which only fetches the instance
             let instance_id = TestData::fetch_instance_id(slot_ctx).await;
             assert_eq!(instance_id, Some(INSTANCE));
-            assert_eq!(find(false, Some(INSTANCE)).await, None);
-            assert_eq!(find(true, None).await, None);
-            assert_eq!(find(true, Some("cluster-b")).await, None);
+            assert_eq!(find(None).await, None);
+            assert_eq!(find(Some("cluster-b")).await, None);
             assert!(slot_ctx.local().director().get(1, None).is_err());
             steps.wait().await;
             // The first shard of the table; any call finds it from then on
             assert_eq!(open(slot_ctx, 1).await, Some(0));
-            assert_eq!(find(false, None).await, Some(SlotId::new(0)));
+            assert_eq!(find(None).await, Some(SlotId::new(0)));
         },
         stop,
     )
@@ -242,7 +235,6 @@ async fn test_ctl_slot_without_its_data_slots() {
             let ctl = ctl_slot.mailbox();
             let find = |reply| ToCtl::FindOrAssign {
                 shard: 1,
-                may_assign: true,
                 instance_id: Some(INSTANCE.to_owned()),
                 reply,
             };
@@ -296,15 +288,12 @@ async fn test_ctl_slot_lead_initial_shards() {
             for shard in 0..3 {
                 let led = state.director().get(shard, Some(Role::Leader));
                 assert_eq!(led.is_ok(), shard % 2 == id);
-                let slot = TestData::find_or_assign_slot(slot_ctx, shard, false, None).await;
+                let slot = TestData::find_or_assign_slot(slot_ctx, shard, None).await;
                 assert_eq!(slot, Some(SlotId::new(shard as u32 % 2)));
             }
             assert_eq!(state.status(), SlotStatus::Serving);
             assert_eq!(TestData::fetch_instance_id(slot_ctx).await, None);
-            assert_eq!(
-                TestData::find_or_assign_slot(slot_ctx, 3, false, None).await,
-                None
-            );
+            assert_eq!(TestData::find_or_assign_slot(slot_ctx, 3, None).await, None);
 
             let updates = state.assignments();
             let updates = updates.register_for_updates(b"", || Ok(b"localhost:6648".to_vec()));
@@ -428,7 +417,7 @@ fn assignments(leader: &str) -> ShardAssignments {
 async fn test_ctl_find_or_assign_shard() {
     let Env { ctl, .. } = Env::new(Start::Bound).await;
     for (shard, slot) in [(1, 0), (2, 1), (3, 0), (1, 0)] {
-        assert_eq!(ctl.find_shard(4), nowhere());
+        assert_eq!(ctl.find_or_assign_shard(4, None), nowhere());
         assert_eq!(
             ctl.find_or_assign_shard(shard, Some(INSTANCE)),
             on_slot(slot)
@@ -438,8 +427,8 @@ async fn test_ctl_find_or_assign_shard() {
         assert_eq!(ctl.find_or_assign_shard(4, instance_id), nowhere());
         assert_eq!(ctl.find_or_assign_shard(2, instance_id), on_slot(1));
     }
-    assert_eq!(ctl.find_shard(2), on_slot(1));
-    assert_eq!(ctl.find_shard(4), nowhere());
+    assert_eq!(ctl.find_or_assign_shard(2, None), on_slot(1));
+    assert_eq!(ctl.find_or_assign_shard(4, None), nowhere());
 }
 
 /// A shard leaves its slot once it is removed, which then has fewer than the others.
@@ -453,7 +442,7 @@ async fn test_ctl_remove_shard() {
         );
     }
     ctl.routes.borrow_mut().remove(2);
-    assert_eq!(ctl.find_shard(2), nowhere());
+    assert_eq!(ctl.find_or_assign_shard(2, None), nowhere());
     for shard in [4, 5] {
         assert_eq!(ctl.find_or_assign_shard(shard, Some(INSTANCE)), on_slot(1));
     }
@@ -469,9 +458,8 @@ async fn test_ctl_bind() {
         Found::NotInitialized
     );
     assert_eq!(ctl.find_or_assign_shard(1, None), Found::NotInitialized);
-    assert_eq!(ctl.find_shard(1), Found::NotInitialized);
     assert_eq!(ctl.bind(INSTANCE).await.unwrap(), Binding::Bound);
-    assert_eq!(ctl.find_shard(1), nowhere());
+    assert_eq!(ctl.find_or_assign_shard(1, None), nowhere());
     assert_eq!(ctl.bind(INSTANCE).await.unwrap(), Binding::AlreadyBound);
     let refused = ctl.bind("cluster-b").await.unwrap_err();
     assert!(matches!(refused, SlotError::InstanceIdMismatch { .. }));
@@ -493,18 +481,26 @@ async fn test_ctl_assign() {
     }
 }
 
-/// A standalone server has no instance: its own calls, which name none, place the shards. Its
-/// assignments allow any authority.
+/// A standalone server has no instance: it places its shards itself, and no call does. Its assignments
+/// allow any authority.
 #[compio::test]
 async fn test_ctl_of_a_standalone_server() {
     let mut env = Env::new(Start::InitialShards).await;
-    assert_eq!(env.ctl.find_shard(0), Found::None { instance_id: None });
+    assert_eq!(
+        env.ctl.find_or_assign_shard(0, None),
+        Found::None { instance_id: None }
+    );
     let found = Found::Slot {
         slot: SlotId::new(0),
         instance_id: None,
     };
+    let other = Some(INSTANCE);
+    assert_eq!(
+        env.ctl.find_or_assign_shard(0, other),
+        Found::None { instance_id: None }
+    );
+    assert_eq!(env.ctl.routes.borrow_mut().assign(0), SlotId::new(0));
     assert_eq!(env.ctl.find_or_assign_shard(0, None), found);
-    assert_eq!(env.ctl.find_shard(0), found);
 
     let assignments = generate_assignments(1, KeySortingType::NATURAL);
     env.ctl.assign(assignments).unwrap();
@@ -521,7 +517,7 @@ async fn test_ctl_close() {
     assert_eq!(env.given().unwrap().leader(1), Some(&b"server1"[..]));
     assert_eq!(env.ctl.find_or_assign_shard(1, Some(INSTANCE)), on_slot(0));
     env.ctl.tasks().ctx().cancel();
-    assert_eq!(env.ctl.find_shard(1), on_slot(0));
+    assert_eq!(env.ctl.find_or_assign_shard(1, None), on_slot(0));
     let refused = env.ctl.assign(assignments("server2")).unwrap_err();
     assert!(matches!(refused, SlotError::ServerClosing), "{refused}");
     assert!(env.given().is_none());

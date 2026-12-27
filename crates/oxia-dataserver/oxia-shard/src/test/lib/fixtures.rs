@@ -27,13 +27,13 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use crate::LocalShard;
 use crate::error::ShardError;
 use crate::leader::quorum::Quorum;
 use crate::leader::session::Sessions;
 use crate::log::LogReader;
 use crate::provider::ReplicationProvider;
 use crate::{Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardWriter};
+use crate::{LeaderCount, LocalShard};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
@@ -224,4 +224,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
         let response = oxia_db::tests::get(&db, &request).await.unwrap();
         (response.status == Status::OK).then(|| response.value.unwrap_or_default())
     }
+}
+
+/// Counts one more shard among the `leaders` of a slot, until what this returns is dropped.
+pub fn count_leader(leaders: &LeaderCount) -> impl Sized + use<> {
+    leaders.count_one()
 }
