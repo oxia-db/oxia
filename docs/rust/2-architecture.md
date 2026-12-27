@@ -217,7 +217,7 @@ and the mutexes go, because between two points where a task waits nothing else r
 | The goroutine that applies and answers | One task, the only one that applies entries to the database. It waits for the quorum commit offset to reach the next one, applies it, and answers whoever waits for it: the callbacks that Go queues in the tracker are its own. |
 | The goroutine that trims the old notifications | The task that applies, between two entries. |
 | A goroutine per stream, per follower, per subscription | A task each. |
-| The session lock, and the goroutine that expires the sessions | One task, which alone creates, closes and expires them (§3.3). |
+| The session lock, and the goroutine that expires the sessions | None: the calls change the live sessions directly, on the thread of the shard, and one task expires them (§3.3). |
 | The three goroutines of a follower | Two tasks: one appends what the leader sends and acknowledges what is durable, the other applies, as on a leader. |
 
 **What is kept is the order, not the locks.** These are the orders the Go server
@@ -435,24 +435,25 @@ and the next stream starts from where the log then ends. An ack that the leader 
 holds up nothing. What is left to acknowledge is a range of offsets, however many they are,
 and the follower goes on with the entries.
 
-**The sessions are an actor too** (D53). One task alone has the live ones, their
-deadlines, and what is in flight, as plain fields. Its loop waits for the end of its
-context, the answer to the oldest proposal in flight, the earliest deadline, or a call. A
-creation, a close and an expiry are each a proposal, and what comes once it is answered.
-The loop doesn't wait for one answer before the next proposal, so several are in flight at
-once. It finishes what it starts, though the client goes away: a session whose record is
-written is live, or closed. A keep-alive doesn't go through it. It finds its session among
-the live ones, which the loop publishes, and moves its deadline.
+**The sessions are no actor.** The calls of the clients, and the expiry, change the live
+ones directly: they are on the thread of the shard, and none has them borrowed across an
+`await`. A keep-alive finds its session, and moves its deadline. A close takes its session
+out of the live ones first, so that whoever closes it again, or keeps it alive, hears at
+once that it is gone, then has the quorum delete its record. A creation has the quorum
+write the record, and the session is live once that is applied. The write of a call is in a
+task of the sessions, which finishes what it starts, though the client goes away: a session
+whose record is written is live, or closed. Several are in flight at once.
 
-As the term ends, the loop proposes nothing more. The leader ends its quorum and its
-replica first: they say what became of the proposals in flight. It waits for the loop last,
-which tells the clients.
+As the term ends, the calls hear that the shard doesn't lead, and the expiry deletes
+nothing more. The leader ends its quorum and its replica first: they say what became of the
+proposals in flight, which the clients hear. It waits for the tasks of the sessions last,
+then drops the live ones.
 
 **What a leader does on its own.** Three tasks of a leader propose what no call asks
 for. They go through the quorum as the write of a client does, so every member does the
 same at the same offset:
 
-- **The expiry of the sessions.** Their loop, one for all of them, sleeps until the
+- **The expiry of the sessions.** One loop, for all of them, sleeps until the
   earliest deadline, then deletes the sessions that are due, with their ephemeral records,
   128 at a time. Each batch waits for the answer to the one before, and is checked again as
   it goes: a client may have kept its session alive meanwhile.

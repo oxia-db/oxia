@@ -896,17 +896,17 @@ TestSessionManager_StopDuringExpiryProposal = { ported = "oxia_shard::leader::se
 TestSessionManager_StoppedManagerDoesNotWrite = { ported = "oxia_shard::leader::session::sessions::tests::test_session_manager_stopped_manager_does_not_write" }
 TestSessionManager_SessionCallsDuringNewTerms = { ported = "oxia_shard::leader::session::sessions::tests::test_session_manager_session_calls_during_new_terms" }
 TestSessionManagerReopening = { ported = "oxia_shard::leader::session::sessions::tests::test_session_manager_reopening" }
-TestSessionManager_CloseDeletesEphemeralRecords = { ported = "oxia_shard::leader::session::sessions::tests::test_session_manager_close_deletes_ephemeral_records" }
-TestSessionManager_DeleteEphemeralRecord = { ported = "oxia_shard::leader::session::sessions::tests::test_session_manager_delete_ephemeral_record" }
+TestSessionManager_CloseDeletesEphemeralRecords = { ported = "oxia_shard::leader::session::records::tests::test_session_manager_close_deletes_ephemeral_records" }
+TestSessionManager_DeleteEphemeralRecord = { ported = "oxia_shard::leader::session::records::tests::test_session_manager_delete_ephemeral_record" }
 TestSession_PutWithExpiredSession = { ported = "oxia_db::session::write::tests::test_session_update_operation_callback_on_put" }
 TestSplitChild_SessionCreatedDuringCatchUp = { ported = "oxia_db::session::write::tests::test_split_child_session_created_during_catch_up" }
 TestSplitChild_RecordInternalKeysFollowPartitionKey = { ported = "oxia_db::session::write::tests::test_split_child_record_internal_keys_follow_partition_key" }
-TestSessionManager_CloseWithInFlightExpiry = { ported = "oxia_shard::leader::session::actor::tests::a_term_that_ends_answers_what_is_in_flight" }
+TestSessionManager_CloseWithInFlightExpiry = { ported = "oxia_shard::leader::session::expiry::tests::a_term_that_ends_answers_what_is_in_flight" }
 TestSessionManager_SessionCallsOnNodeNotLeading = { ported = "oxia_shard::leader::session::sessions::tests::test_session_manager_session_calls_on_node_not_leading" }
 TestSessionManagerReopening_KeySorting = { ported = "oxia_shard::leader::session::sessions::tests::test_session_manager_reopening_key_sorting" }
 TestSessionManagerInitializeSkipsMalformedSessions = { ported = "oxia_shard::leader::session::sessions::tests::test_session_manager_initialize_skips_malformed_sessions" }
 TestSessionManagerInitializeFailsWhenReadsFail = { ported = "oxia_shard::leader::session::sessions::tests::test_session_manager_initialize_fails_when_reads_fail" }
-TestSessionManager_DeleteOrphanedEphemeralRecords = { ported = "oxia_shard::leader::session::sessions::tests::test_session_manager_delete_orphaned_ephemeral_records" }
+TestSessionManager_DeleteOrphanedEphemeralRecords = { ported = "oxia_shard::leader::session::records::tests::test_session_manager_delete_orphaned_ephemeral_records" }
 TestIsSessionKey = { ported = "oxia_db::session::keys::tests::test_is_session_key" }
 TestSessionManager_ActiveSessionsMetric = { ported = "oxia_shard::leader::session::live::tests::test_session_manager_active_sessions_metric" }
 TestSessionShadowSkipSameSessionChecksum = { ported = "oxia_db::session::write::tests::test_session_shadow_skip_same_session_checksum" }
@@ -915,9 +915,9 @@ TestSession_KeepAliveAfterRemove = { ported = "oxia_shard::leader::session::live
 TestSession_StartNudgesSchedulerOnEarlierDeadline = { ported = "oxia_shard::leader::session::live::tests::test_session_start_nudges_scheduler_on_earlier_deadline" }
 TestSessionManager_CollectDueSessions = { ported = "oxia_shard::leader::session::live::tests::test_session_manager_collect_due_sessions" }
 TestSessionManager_RequeueRefreshed = { ported = "oxia_shard::leader::session::live::tests::test_session_manager_requeue_refreshed" }
-TestSessionManagerExpireSessionsSkipsRefreshedBatch = { ported = "oxia_shard::leader::session::actor::tests::test_session_manager_expire_sessions_skips_refreshed_batch" }
+TestSessionManagerExpireSessionsSkipsRefreshedBatch = { ported = "oxia_shard::leader::session::expiry::tests::test_session_manager_expire_sessions_skips_refreshed_batch" }
 TestSessionHeap_Ordering = { ported = "oxia_shard::leader::session::live::tests::test_session_queue_ordering" }
-TestSession_ConcurrentKeepAliveAndRemove = { not_applicable = "Go's keep-alives, removals and passes of the expiry race on the lock of the manager, for the race detector. In Rust, one loop alone removes the sessions, on the core of the shard, whose tasks run one at a time: a keep-alive can't race with it." }
+TestSession_ConcurrentKeepAliveAndRemove = { not_applicable = "Go's keep-alives, removals and passes of the expiry race on the lock of the manager, for the race detector. In Rust, the calls and the expiry change the sessions on the core of the shard, whose tasks run one at a time: a keep-alive can't race with it." }
 TestLeaderController_DuplicateNewTerm_WithSession = { ported = "oxia_shard::leader::session::sessions::tests::test_leader_controller_duplicate_new_term_with_session" }
 TestLeaderControllerBecomeLeaderKeepsTheOrphanedEphemeralsWhenTheirDeleteFails = { not_applicable = "It injects faults into the files of the log, which the old oxia-wal kept on the simulated filesystem of the unit tests. The log is fanwal on the disk: the scenarios of oxia-integration reach its faults on the disk of compio-sim, and fanwal's own tests the faults of the log." }
 TestLeaderController_NotInitialized = { ported = "oxia_shard::leader::tests::term::test_leader_controller_not_initialized" }

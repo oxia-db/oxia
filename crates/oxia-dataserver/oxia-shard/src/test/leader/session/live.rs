@@ -21,7 +21,7 @@ use super::*;
 use crate::leader::session::tests::at;
 use crate::leader::tests::capture_logs_at;
 
-/// The loop sleeps until the earliest deadline. A session that starts moves it
+/// The expiry sleeps until the earliest deadline. A session that starts moves it
 /// only when its own is earlier than every queued one: neither a later one nor an
 /// equal one does, whatever the ids.
 #[test]
@@ -64,8 +64,7 @@ fn test_session_manager_initialize() {
     let mut live = LiveSessions::new(&[]);
     live.initialize(stored.into(), at(1));
 
-    let reader = live.reader();
-    assert_eq!(reader.ids(), [1, 2]);
+    assert_eq!(live.ids(), [1, 2]);
     for (id, secs, client_identity) in [(1, 20, "first"), (2, 2, "second")] {
         let session = session(&live, id);
         assert_eq!(session.timeout, Duration::from_secs(secs), "{id}");
@@ -73,7 +72,7 @@ fn test_session_manager_initialize() {
         assert_eq!(&*session.client_identity, client_identity.as_bytes());
     }
     assert_eq!(queue(&live), [(at(3), 2), (at(21), 1)]);
-    reader.keep_alive(2, at(2)).unwrap();
+    live.keep_alive(2, at(2)).unwrap();
     assert_eq!(session(&live, 2).deadline.get(), at(4));
 }
 
@@ -87,7 +86,7 @@ fn test_session_heartbeat_extends_deadline() {
 
     // The deadline is about to pass
     let now = at(0) + Duration::from_millis(9_999);
-    live.reader().keep_alive(1, now).unwrap();
+    live.keep_alive(1, now).unwrap();
     assert_eq!(session(&live, 1).deadline.get(), now + timeout);
     assert_eq!(queue(&live), [(at(10), 1)]);
 }
@@ -98,8 +97,7 @@ fn test_session_heartbeat_extends_deadline() {
 fn test_session_manager_keep_alive_allocations() {
     let mut live = LiveSessions::new(&[]);
     live.start_session(1, 10_000, b"client", at(0));
-    let reader = live.reader();
-    let (n, result) = allocated_bytes(|| reader.keep_alive(1, at(1)));
+    let (n, result) = allocated_bytes(|| live.keep_alive(1, at(1)));
     result.unwrap();
     assert_eq!(n, 0);
 }
@@ -110,16 +108,16 @@ fn test_session_manager_keep_alive_allocations() {
 fn test_session_keep_alive_after_remove() {
     let mut live = LiveSessions::new(&[]);
     start(&mut live, 1, Duration::from_secs(10), at(0));
-    let (reader, session) = (live.reader(), session(&live, 1));
+    let session = session(&live, 1);
 
     live.remove_session(1);
-    let err = reader.keep_alive(1, at(1)).unwrap_err();
+    let err = live.keep_alive(1, at(1)).unwrap_err();
     assert!(matches!(err, ShardError::SessionNotFound), "{err}");
     session.heartbeat(at(1));
     // A second removal is the no-op of the loser of a race of the expiry
     // and of the close of the session
     live.remove_session(1);
-    assert!(reader.ids().is_empty());
+    assert!(live.ids().is_empty());
     assert!(live.queue.is_empty());
 }
 
@@ -131,19 +129,18 @@ fn test_session_manager_close_session() {
     live.start_session(2, 10_000, b"client", at(0));
 
     live.close_session(1).unwrap();
-    let reader = live.reader();
     for err in [
-        reader.keep_alive(1, at(1)).unwrap_err(),
+        live.keep_alive(1, at(1)).unwrap_err(),
         live.close_session(1).unwrap_err(),
     ] {
         assert!(matches!(err, ShardError::SessionNotFound), "{err}");
         assert_eq!(err.to_string(), "oxia: session not found");
     }
-    assert_eq!(reader.ids(), [2]);
+    assert_eq!(live.ids(), [2]);
     assert_eq!(queue(&live), [(at(10), 2)]);
 }
 
-/// The loop takes out of the queue the sessions whose deadline has passed, and
+/// The expiry takes out of the queue the sessions whose deadline has passed, and
 /// queues again at its deadline a session whose queued deadline has passed, but
 /// that got a keep-alive since. It then sleeps until the earliest deadline still
 /// queued, or until a session starts if none is.
@@ -154,7 +151,7 @@ fn test_session_manager_collect_due_sessions() {
     start(&mut live, 1, timeout, at(0));
     start(&mut live, 2, timeout, at(0));
     start(&mut live, 3, Duration::from_secs(600), at(0));
-    live.reader().keep_alive(2, at(5)).unwrap();
+    live.keep_alive(2, at(5)).unwrap();
 
     let due = live.collect_due_sessions(at(10));
     assert_eq!(ids(&due), [1]);
@@ -163,8 +160,8 @@ fn test_session_manager_collect_due_sessions() {
     assert_eq!(queue(&live), [(at(15), 2), (at(600), 3)]);
     assert_eq!(session(&live, 2).queued_at.get(), Some(at(15)));
     assert_eq!(live.next_deadline(), Some(at(15)));
-    // The due session stays live until the loop has deleted it
-    assert_eq!(live.reader().ids(), [1, 2, 3]);
+    // The due session stays live until the expiry has deleted it
+    assert_eq!(live.ids(), [1, 2, 3]);
 
     let due = live.collect_due_sessions(at(14));
     assert!(due.is_empty());
@@ -175,7 +172,7 @@ fn test_session_manager_collect_due_sessions() {
 }
 
 /// The expiry queue orders the sessions by deadline, at which each is queued:
-/// the loop takes them out in that order.
+/// the expiry takes them out in that order.
 #[test]
 fn test_session_queue_ordering() {
     let mut live = LiveSessions::new(&[]);
@@ -196,7 +193,7 @@ fn test_session_queue_ordering() {
     assert_eq!(live.next_deadline(), None);
 }
 
-/// A due session gets a last chance right before the loop deletes it: one that
+/// A due session gets a last chance right before the expiry deletes it: one that
 /// got a keep-alive since is queued again, unless it was closed. One
 /// that was closed is still expired if its deadline has passed, as in Go: its
 /// key is deleted again.
@@ -212,8 +209,8 @@ fn test_session_manager_requeue_refreshed() {
 
     // Before the deletion, session 2 gets a keep-alive, session 3 too before
     // it is closed, and session 4 is closed
-    live.reader().keep_alive(2, at(10)).unwrap();
-    live.reader().keep_alive(3, at(10)).unwrap();
+    live.keep_alive(2, at(10)).unwrap();
+    live.keep_alive(3, at(10)).unwrap();
     live.close_session(3).unwrap();
     live.close_session(4).unwrap();
 
@@ -230,7 +227,7 @@ fn test_session_manager_requeue_refreshed_skips_replaced_session() {
     let mut live = LiveSessions::new(&[]);
     start(&mut live, 1, Duration::from_secs(10), at(0));
     let due = live.collect_due_sessions(at(10));
-    live.reader().keep_alive(1, at(10)).unwrap();
+    live.keep_alive(1, at(10)).unwrap();
     start(&mut live, 1, Duration::from_secs(30), at(10));
 
     assert!(live.requeue_refreshed(&due, at(10)).is_empty());
@@ -245,7 +242,7 @@ async fn test_session_manager_logs() {
         let mut live = LiveSessions::new(&[]);
         live.start_session(1, 10_000, b"client", at(0));
         live.close_session(1).unwrap();
-        live.reader().keep_alive(1, at(1)).unwrap_err();
+        live.keep_alive(1, at(1)).unwrap_err();
     })
     .await;
     let target = "oxia_shard::leader::session::live";
@@ -278,23 +275,27 @@ fn test_session_manager_active_sessions_metric() {
     live.remove_session(1);
     assert_eq!(active(), Some(1.0));
 
-    // Their term ended. A call can still have their reader
-    let reader = live.reader();
+    // Their term ended
+    live.clear();
+    assert_eq!(active(), Some(0.0));
+    assert!(live.ids().is_empty());
+    assert_eq!(live.next_deadline(), None);
+
+    live.start_session(3, 600_000, b"client", at(0));
     drop(live);
     assert_eq!(active(), Some(0.0));
-    assert!(reader.ids().is_empty());
 }
 
-impl LiveSessionsReader {
+impl LiveSessions {
     /// The ids of the sessions, in their order.
     pub(in crate::leader::session) fn ids(&self) -> Vec<i64> {
-        let mut ids: Vec<_> = self.0.borrow().keys().copied().collect();
+        let mut ids: Vec<_> = self.sessions.keys().copied().collect();
         ids.sort_unstable();
         ids
     }
 
     pub(in crate::leader::session) fn timeout(&self, id: i64) -> Duration {
-        self.0.borrow()[&id].timeout
+        self.sessions[&id].timeout
     }
 }
 
@@ -306,7 +307,7 @@ fn start(live: &mut LiveSessions, id: i64, timeout: Duration, now: Instant) {
 
 /// The session `id`, which is live.
 fn session(live: &LiveSessions, id: i64) -> Rc<Session> {
-    Rc::clone(&live.sessions.borrow()[&id])
+    Rc::clone(&live.sessions[&id])
 }
 
 /// The expiry queue of `live`, in its order.

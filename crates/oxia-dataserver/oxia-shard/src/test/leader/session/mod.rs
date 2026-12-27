@@ -15,5 +15,7 @@
 //! The fixtures of the tests of the sessions, which the tests of the leader use as well.
 
 mod fixtures;
+mod term;
 
 pub(crate) use self::fixtures::*;
+pub(in crate::leader::session) use self::term::*;

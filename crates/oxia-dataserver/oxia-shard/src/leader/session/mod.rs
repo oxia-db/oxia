@@ -16,17 +16,18 @@
 //! term. It creates them, keeps them alive and closes them, as their clients ask, and expires those
 //! whose client no longer does.
 //!
-//! The live ones are in memory ([`live`]), and the database has the key of each, whose record holds
-//! its metadata: `Sessions` writes it through the quorum, as it creates a session, whose id is the
-//! offset of the entry, and deletes it once the session ends, which deletes its ephemeral records.
-//! A new leader restores the sessions that its database holds.
+//! The [live] ones are in memory, and each has a [record](records) in the database, with its
+//! metadata: `Sessions` has the quorum write it as it creates a session, whose id is the offset of
+//! the entry, and delete it once the session ends, which deletes its ephemeral records. A new
+//! leader restores the sessions that its database holds.
 //!
-//! `Sessions` is the handle on an actor ([`actor`]), whose loop alone creates, closes and expires
-//! sessions. It finishes what it starts, though the client goes away meanwhile. A keep-alive doesn't
-//! go through it: it only moves the deadline of a session, among those that the loop publishes.
+//! The calls change the live ones directly, on the thread of the shard. What waits for the quorum
+//! is in a task of the sessions, which finishes what it starts though the client goes away
+//! meanwhile. The [expiry] is the only loop: it sleeps until the next deadline.
 
-mod actor;
+mod expiry;
 mod live;
+mod records;
 mod session;
 mod sessions;
 

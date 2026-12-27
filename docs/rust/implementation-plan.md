@@ -137,7 +137,7 @@ oxia-shard        ShardDirector, ShardError, and the Director with its configura
     quorum          the Quorum of the term, a handle; its actor, which has the log; the
                     proposals; and the votes of the members
       downstream    what the leader sends another member
-    session         the Sessions of the clients, a handle; their actor; and the live ones
+    session         the Sessions of the clients: the live ones, their records, and their expiry
   log               the Log, for the one who writes it, its LogReaders, and its offsets
   replica           Replica: the database, and what applies the log to it
   replication       the calls to the followers, and the streams that a shard serves

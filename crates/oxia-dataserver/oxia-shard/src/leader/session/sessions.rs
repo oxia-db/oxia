@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The handle on the sessions of a term.
+//! The sessions of a term, and the calls of their clients.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Instant;
@@ -22,28 +23,34 @@ use oxia_async::{CancellationToken, Tasks, promise};
 use oxia_db::StoredSession;
 use oxia_metrics::labels_for_shard;
 use roble::Fs;
-use tokio::sync::mpsc;
+use tokio::sync::Notify;
 
-use super::actor::{Actor, Answer, Call, Creation};
-use super::live::{LiveSessions, LiveSessionsReader};
+use super::expiry;
+use super::live::LiveSessions;
+use super::records::Records;
 use super::session::validate_session_timeout;
 use crate::Role;
 use crate::error::ShardError;
 use crate::leader::quorum::ProposalWriter;
 use crate::shard::ShardEnv;
 
-/// The sessions of a term, as Go's `sessionManager` is to its leader: the handle on their
-/// [actor](super::actor), which has the live ones, and has the quorum of the term write what
-/// changes them.
+/// The sessions of a term, as Go's `sessionManager` is to its leader.
 ///
 /// The leader starts them, and closes them as its term ends. The calls of the clients hold them
 /// until they are answered.
-#[derive(Debug)]
 pub(crate) struct Sessions {
-    calls: mpsc::UnboundedSender<Call>,
-    live: LiveSessionsReader,
-    /// The actor, in the context of the term.
+    state: Rc<State>,
+    /// The expiry, and the creations and the closes in flight, in the context of the term.
     tasks: Tasks,
+}
+
+/// What the calls and the [expiry] change, on the thread of the shard. It can change at each
+/// `await`: none has the live sessions borrowed across one.
+pub(super) struct State {
+    pub(super) live: RefCell<LiveSessions>,
+    pub(super) records: Records,
+    /// Tells the expiry that a session started.
+    pub(super) started: Notify,
 }
 
 impl Sessions {
@@ -58,33 +65,16 @@ impl Sessions {
     where
         W: ProposalWriter + 'static,
     {
-        let (sessions, actor) = Self::new(ctx, env, quorum, stored);
-        sessions.tasks.spawn(actor.run());
-        sessions
-    }
-
-    /// The sessions of [`start`](Self::start), and their actor, which doesn't run yet.
-    pub(super) fn new<F: Fs, R, W>(
-        ctx: CancellationToken,
-        env: &ShardEnv<F, R>,
-        quorum: Rc<W>,
-        stored: BTreeMap<i64, StoredSession>,
-    ) -> (Self, Actor<W>)
-    where
-        W: ProposalWriter,
-    {
         let mut live = LiveSessions::new(&labels_for_shard(&env.namespace, env.shard));
         live.initialize(stored, Instant::now());
+        let state = Rc::new(State {
+            live: RefCell::new(live),
+            records: Records::new(env.shard, quorum),
+            started: Notify::new(),
+        });
         let tasks = Tasks::new(ctx);
-        let (calls, to_take) = mpsc::unbounded_channel();
-        let sessions = Sessions {
-            calls,
-            live: live.reader(),
-            tasks,
-        };
-        let ctx = sessions.tasks.ctx().clone();
-        let actor = Actor::new(ctx, env.shard, quorum, to_take, live);
-        (sessions, actor)
+        tasks.spawn(expiry::run(tasks.ctx().clone(), Rc::clone(&state)));
+        Sessions { state, tasks }
     }
 
     /// Creates a session of the client `identity`, as Go's `CreateSession`, and returns its
@@ -94,6 +84,7 @@ impl Sessions {
     /// # Errors
     ///
     /// - [`ShardError::InvalidSessionTimeout`]: the timeout is out of bounds.
+    /// - [`ShardError::NotLeader`]: the term has ended.
     /// - Those of the [write](ProposalWriter::write) of the quorum, and of the apply of the write.
     pub(crate) async fn create_session(
         &self,
@@ -101,51 +92,73 @@ impl Sessions {
         identity: &[u8],
     ) -> Result<i64, ShardError> {
         validate_session_timeout(timeout_ms)?;
-        self.call(|client| {
-            Call::Create(Creation {
-                timeout_ms,
-                identity: identity.into(),
-                client,
-            })
+        self.check_leading()?;
+        let state = Rc::clone(&self.state);
+        let identity: Box<[u8]> = identity.into();
+        self.finish(async move {
+            let id = state.records.create(timeout_ms, &identity).await?;
+            let mut live = state.live.borrow_mut();
+            // Its timeout runs from here: the time that the write took isn't the client's
+            live.start_session(id, timeout_ms, &identity, Instant::now());
+            live.metrics.created.inc();
+            state.started.notify_one();
+            Ok(id)
         })
         .await
     }
 
-    /// Keeps the session `session_id` alive, as Go's `KeepAlive`. It doesn't go through the actor,
-    /// and allocates nothing.
+    /// Keeps the session `session_id` alive, as Go's `KeepAlive`. It allocates nothing.
     ///
     /// # Errors
     ///
     /// - [`ShardError::NotLeader`]: the term has ended.
     /// - [`ShardError::SessionNotFound`]: the session isn't live.
     pub(crate) fn keep_alive(&self, session_id: i64) -> Result<(), ShardError> {
-        if self.tasks.ctx().is_cancelled() {
-            return Err(ShardError::NotLeader { role: Role::Leader });
-        }
-        self.live.keep_alive(session_id, Instant::now())
+        self.check_leading()?;
+        let live = self.state.live.borrow();
+        live.keep_alive(session_id, Instant::now())
     }
 
     /// Closes the session `session_id`, as Go's `CloseSession`: its key is deleted, which
-    /// deletes its ephemeral records.
+    /// deletes its ephemeral records. It isn't live from the start, whatever becomes of the write.
     ///
     /// # Errors
     ///
+    /// - [`ShardError::NotLeader`]: the term has ended.
     /// - [`ShardError::SessionNotFound`]: the session isn't live.
     /// - Those of the [write](ProposalWriter::write) of the quorum, and of the apply of the write.
     pub(crate) async fn close_session(&self, session_id: i64) -> Result<(), ShardError> {
-        self.call(|client| Call::Close { session_id, client }).await
+        self.check_leading()?;
+        self.state.live.borrow_mut().close_session(session_id)?;
+        let state = Rc::clone(&self.state);
+        self.finish(async move {
+            state.records.delete(&[session_id]).await?;
+            state.live.borrow().metrics.closed.inc();
+            Ok(())
+        })
+        .await
     }
 
-    /// Has the actor take the call that `call` makes, with what gives its answer, which this waits
-    /// for. A caller that goes away meanwhile doesn't take the call back.
-    async fn call<T>(&self, call: impl FnOnce(Answer<T>) -> Call) -> Result<T, ShardError> {
+    /// Does `work` in a task of the sessions, and waits for its answer. A caller that goes away
+    /// meanwhile doesn't cut it: a session whose record is written is live, or closed.
+    async fn finish<T: 'static>(
+        &self,
+        work: impl Future<Output = Result<T, ShardError>> + 'static,
+    ) -> Result<T, ShardError> {
         let (client, answered) = promise();
-        // An actor that has ended, or that ends, drops the call, and its answer with it
-        let _ = self.calls.send(call(client));
+        self.tasks.spawn(async move { client.resolve(work.await) });
         let role = Role::Leader;
         answered
             .await
             .unwrap_or(Err(ShardError::NotLeader { role }))
+    }
+
+    /// Checks that the term hasn't ended.
+    fn check_leading(&self) -> Result<(), ShardError> {
+        if self.tasks.ctx().is_cancelled() {
+            return Err(ShardError::NotLeader { role: Role::Leader });
+        }
+        Ok(())
     }
 
     /// Ends the sessions with their term, as Go's `stop`: the calls from now on hear that it has
@@ -153,6 +166,8 @@ impl Sessions {
     /// replica of the leader, which give them, end first.
     pub(crate) async fn close(&self) {
         self.tasks.close().await;
+        // A call can hold the sessions for a while more
+        self.state.live.borrow_mut().clear();
     }
 }
 

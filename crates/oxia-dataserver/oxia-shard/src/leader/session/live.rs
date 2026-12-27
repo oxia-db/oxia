@@ -13,10 +13,10 @@
 // limitations under the License.
 
 //! The live sessions of a leader, and the queue of their expiries. A session is a passive record:
-//! it is queued by its deadline, and one loop expires the sessions whose deadline has passed,
-//! rather than a timer per session, as in Go.
+//! it is queued by its deadline, and [one loop](super::expiry) expires those whose deadline has
+//! passed, rather than a timer per session, as in Go.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -28,45 +28,19 @@ use super::session::Session;
 use crate::error::ShardError;
 
 /// The live sessions of the leader of a shard, for a term, as Go's
-/// `sessionManager` has them, with their queue, by deadline. The loop of the
-/// [`Sessions`](super::Sessions) owns them, and alone changes which they are. The
-/// keep-alives have a [reader](Self::reader). It reads no clock: the times are
-/// those that the caller passes.
+/// `sessionManager` has them, with their queue, by deadline. It reads no clock: the
+/// times are those that the caller passes.
 ///
 /// They are dropped as the term ends: the leader of the next one restores them from
 /// the database.
 #[derive(Debug)]
 pub(super) struct LiveSessions {
-    /// The live sessions, by id, which the reader has too.
-    sessions: Rc<RefCell<SessionsById>>,
+    /// The live sessions, by id.
+    sessions: HashMap<i64, Rc<Session>>,
     /// The expiry queue: the live sessions that the expiry didn't take out, by
     /// the deadline with which they were queued, their `queued_at`, then by id.
     queue: BTreeSet<(Instant, i64)>,
     pub(super) metrics: SessionMetrics,
-}
-
-type SessionsById = HashMap<i64, Rc<Session>>;
-
-/// A reader of the [`LiveSessions`] of a leader, for the keep-alives: they move the
-/// deadline of a session, and leave to the loop whether it is live.
-#[derive(Debug)]
-pub(super) struct LiveSessionsReader(Rc<RefCell<SessionsById>>);
-
-impl LiveSessionsReader {
-    /// Keeps the session `id` alive, at `now`: its deadline moves to `now`
-    /// plus its timeout. Allocates nothing.
-    pub(super) fn keep_alive(&self, id: i64, now: Instant) -> Result<(), ShardError> {
-        find(&self.0.borrow(), id)?.heartbeat(now);
-        Ok(())
-    }
-}
-
-/// The session `id`, if it is live.
-fn find(sessions: &SessionsById, id: i64) -> Result<&Rc<Session>, ShardError> {
-    sessions.get(&id).ok_or_else(|| {
-        tracing::warn!(session_id = id, "Session not found");
-        ShardError::SessionNotFound
-    })
 }
 
 /// What is recorded of the sessions, as Go's `sessionManager`.
@@ -114,15 +88,10 @@ impl LiveSessions {
     #[must_use]
     pub(super) fn new(labels: &[KeyValue]) -> Self {
         LiveSessions {
-            sessions: Rc::default(),
+            sessions: HashMap::new(),
             queue: BTreeSet::new(),
             metrics: SessionMetrics::new(labels),
         }
-    }
-
-    /// Their reader, which follows them.
-    pub(super) fn reader(&self) -> LiveSessionsReader {
-        LiveSessionsReader(Rc::clone(&self.sessions))
     }
 
     /// Starts, at `now`, the sessions `stored` in the database of a new leader.
@@ -150,7 +119,7 @@ impl LiveSessions {
             deadline: Cell::new(deadline),
             queued_at: Cell::new(Some(deadline)),
         });
-        let replaced = self.sessions.borrow_mut().insert(id, session);
+        let replaced = self.sessions.insert(id, session);
         match replaced {
             Some(replaced) => self.unqueue(&replaced),
             None => self.metrics.active.inc(),
@@ -164,10 +133,25 @@ impl LiveSessions {
         );
     }
 
+    /// Keeps the session `id` alive, at `now`: its deadline moves to `now`
+    /// plus its timeout. Allocates nothing.
+    pub(super) fn keep_alive(&self, id: i64, now: Instant) -> Result<(), ShardError> {
+        self.find(id)?.heartbeat(now);
+        Ok(())
+    }
+
+    /// The session `id`, if it is live.
+    fn find(&self, id: i64) -> Result<&Rc<Session>, ShardError> {
+        self.sessions.get(&id).ok_or_else(|| {
+            tracing::warn!(session_id = id, "Session not found");
+            ShardError::SessionNotFound
+        })
+    }
+
     /// Ends the session `id`, which its client closes. The leader then
     /// deletes its key, which deletes its ephemeral records.
     pub(super) fn close_session(&mut self, id: i64) -> Result<(), ShardError> {
-        let session = Rc::clone(find(&self.sessions.borrow(), id)?);
+        let session = Rc::clone(self.find(id)?);
         self.remove_session(id);
         tracing::debug!(
             session_id = id,
@@ -181,14 +165,14 @@ impl LiveSessions {
     /// queue, if it is live: its expiry and the client that closes it can both
     /// remove it.
     pub(super) fn remove_session(&mut self, id: i64) {
-        let removed = self.sessions.borrow_mut().remove(&id);
+        let removed = self.sessions.remove(&id);
         if let Some(session) = removed {
             self.unqueue(&session);
             self.metrics.active.dec();
         }
     }
 
-    /// The earliest deadline of the expiry queue, if a session is in it. The loop
+    /// The earliest deadline of the expiry queue, if a session is in it. The expiry
     /// sleeps until then: a session that got a keep-alive since it was queued is
     /// queued again once it comes.
     pub(super) fn next_deadline(&self) -> Option<Instant> {
@@ -200,17 +184,16 @@ impl LiveSessions {
     /// deadline has passed, but that got a keep-alive since it was queued, is
     /// queued again at its deadline.
     ///
-    /// Returns the due sessions, which stay live until the loop has deleted
+    /// Returns the due sessions, which stay live until the expiry has deleted
     /// them.
     pub(super) fn collect_due_sessions(&mut self, now: Instant) -> Vec<Rc<Session>> {
-        let sessions = self.sessions.borrow();
         let mut due = Vec::new();
         while let Some(&(queued_at, id)) = self.queue.first()
             && queued_at <= now
         {
             self.queue.pop_first();
             // A session is queued only while it is live
-            let session = &sessions[&id];
+            let session = &self.sessions[&id];
             let deadline = session.deadline.get();
             if deadline > now {
                 session.queued_at.set(Some(deadline));
@@ -224,7 +207,7 @@ impl LiveSessions {
     }
 
     /// Gives the due sessions of `batch` a last chance, right before the
-    /// loop deletes them, at `now`: a session that got a keep-alive since it was
+    /// expiry deletes them, at `now`: a session that got a keep-alive since it was
     /// taken out of the queue is queued again if it is still live.
     ///
     /// Returns the others, which are expired. A session closed since it was
@@ -235,13 +218,13 @@ impl LiveSessions {
         batch: &[Rc<Session>],
         now: Instant,
     ) -> Vec<Rc<Session>> {
-        let sessions = self.sessions.borrow();
         let mut expired = Vec::with_capacity(batch.len());
         for session in batch {
             let deadline = session.deadline.get();
             if deadline <= now {
                 expired.push(Rc::clone(session));
-            } else if sessions
+            } else if self
+                .sessions
                 .get(&session.id)
                 .is_some_and(|live| Rc::ptr_eq(live, session))
             {
@@ -250,6 +233,13 @@ impl LiveSessions {
             }
         }
         expired
+    }
+
+    /// Drops them all, as their term ended.
+    pub(super) fn clear(&mut self) {
+        self.metrics.active.sub(self.sessions.len() as i64);
+        self.sessions.clear();
+        self.queue.clear();
     }
 
     /// Takes `session` out of the expiry queue, if it is in it.
@@ -262,9 +252,7 @@ impl LiveSessions {
 
 impl Drop for LiveSessions {
     fn drop(&mut self) {
-        // A reader can outlive them: a call holds one until it is answered
-        let sessions = self.sessions.take();
-        self.metrics.active.sub(sessions.len() as i64);
+        self.clear();
     }
 }
 
