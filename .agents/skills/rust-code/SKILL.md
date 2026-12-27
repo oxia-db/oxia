@@ -53,7 +53,7 @@ each using only the ones above it ([docs/rust/implementation-plan.md](../../../d
 The crates are grouped by component, and a grouping directory holds only crates or other groups:
 `crates/oxia-cli`; `crates/oxia-dataserver/` for the data server (`oxia-server`), its configuration
 (`oxia-server-config`), its slots (`oxia-slot`), and its shards (`oxia-shard`) with their storage (`oxia-db`,
-`oxia-key`, `oxia-crc`); `crates/oxia-share/` for the libraries that the others share; and
+`oxia-key`); `crates/oxia-share/` for the libraries that the others share; and
 `crates/oxia-test/` for `oxia-integration`, `oxia-maelstrom` and `oxia-compat`. A grouping directory never has the name
 of a crate.
 
