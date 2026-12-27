@@ -43,7 +43,7 @@ use crate::{DirectorConfig, LeaderCount};
 
 /// A shard of a [`Director`](crate::Director), on this server, beside its other members on theirs. It
 /// has the traits of all of its callers. The clients take what it shows, and the other calls
-/// [change](Self::change) it.
+/// change it.
 ///
 /// The calls of the coordinator and of the leaders of other servers open it, and move it from one
 /// state to the next, one at a time, in the order in which they come. A call goes on to its end even if
@@ -279,10 +279,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             #[cfg(any(test, feature = "test-util"))]
             files: RefCell::default(),
         };
-        let shard = Shard {
+        Shard {
             inner: Rc::new(inner),
-        };
-        shard
+        }
     }
 
     /// Closes the shard, as the server shuts down, and waits until its files are closed. One that fails
