@@ -184,5 +184,5 @@ async fn write_stream<E: From<ShardError>>(
 }
 
 #[cfg(test)]
-#[path = "test/clients.rs"]
+#[path = "../test/handler/client.rs"]
 mod tests;

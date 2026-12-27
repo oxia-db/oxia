@@ -36,19 +36,17 @@
     reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
 )]
 
-mod clients;
 mod config;
-mod control;
 mod director;
 mod env;
 pub mod error;
+mod handler;
 mod log;
 mod message;
 mod metrics;
 pub mod provider;
 mod published;
 mod replica;
-mod replication;
 mod shard;
 mod state;
 mod storage;
@@ -61,9 +59,9 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
-pub use self::clients::MAX_WRITE_STREAM_PENDING_WRITES;
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::Director;
+pub use self::handler::MAX_WRITE_STREAM_PENDING_WRITES;
 pub use self::metrics::LeaderCount;
 pub use self::published::{Role, ShardStatus};
 pub use self::shard::LocalShard;

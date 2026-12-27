@@ -133,8 +133,9 @@ oxia-config
 oxia-shard        ShardDirector, Shard, and a trait for each of its callers: ShardWriter,
                   ShardReader, ShardSession, ShardControl and ShardReplication; ShardError; the
                   Director with its configuration and its metrics; and the shard: the
-                  LocalShard, which implements the traits, in a file for each kind of caller; its
-                  event loop, the messages that it takes; what it publishes; and how its log and its replica open and close
+                  LocalShard, its event loop, the messages that it takes, and what it publishes
+  handler           what the LocalShard does with each call, in a file for each kind of caller: a
+                    client, the coordinator, and the leader on another server
   state             the ShardState, and what each message does to it
     notmember       NotMember
     fenced          Fenced, and how a shard is fenced in a new term
