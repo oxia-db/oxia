@@ -271,6 +271,25 @@ impl TestServer {
         shook.unwrap();
     }
 
+    /// The files of the log and the database of `shard`.
+    pub(crate) fn files_of(&self, shard: i64) -> Vec<String> {
+        let of_shard = format!("shard-{shard}/");
+        let mut found = Vec::new();
+        let mut dirs = vec![self.files.0.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.display().to_string();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if name.contains(&of_shard) {
+                    found.push(name);
+                }
+            }
+        }
+        found
+    }
+
     /// Has the next write of the `MANIFEST` fail: a file is in the place of its directory.
     pub(crate) fn break_manifest(&self) {
         let dir = self.files.0.join("db");
@@ -292,7 +311,7 @@ impl TestServer {
         let (reply, found) = oneshot::channel();
         let find = ToCtl::FindOrAssign(FindOrAssign {
             shard,
-            instance_id: Some(INSTANCE.to_owned()),
+            may_assign: true,
             reply,
         });
         let ctl = self.ctl.as_ref().unwrap().mailbox();
@@ -335,7 +354,7 @@ pub(crate) async fn invoke(
 ) -> Result<String, Status> {
     let message = Bytes::copy_from_slice(message);
     let answered = client.invoke(path, message, headers(fields), None).await?;
-    Ok(String::from_utf8(answered.into()).unwrap())
+    Ok(String::from_utf8_lossy(&answered).into_owned())
 }
 
 pub(crate) fn headers(fields: &[(&'static str, &str)]) -> HeaderMap {

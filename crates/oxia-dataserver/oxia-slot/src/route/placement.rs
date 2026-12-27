@@ -13,8 +13,8 @@
 // limitations under the License.
 
 //! How grpc-compio finds the slot of a call: from the shard that the call names, which
-//! this slot runs, or else the one that the ctl slot says, which the slot remembers until
-//! the shard is deleted.
+//! this slot runs, or else the one that the ctl slot says, which the slot remembers: a shard
+//! never changes its slot.
 
 use std::pin::Pin;
 
@@ -46,18 +46,19 @@ impl<D: ShardDirector + 'static> Placement for ShardPlacement<SlotContext<DataSl
         request: &RouteRequest<'_>,
     ) -> Pin<Box<dyn Future<Output = Option<SlotId>>>> {
         let shard = key.get().cast_signed();
-        // It is what lets the ctl slot assign the shard
-        let may_assign = may_assign_shard(request.path());
-        let instance_id = may_assign.then(|| request.metadata().get(METADATA_INSTANCE_ID));
-        let instance_id = instance_id.flatten().and_then(|id| id.to_str().ok());
-        let instance_id = instance_id.map(str::to_owned);
+        let instance_id = request.metadata().get(METADATA_INSTANCE_ID);
+        let instance_id = instance_id.and_then(|id| id.to_str().ok());
+        // A server that is bound to none, as one that has initial shards, isn't that of a call that
+        // names none
+        let is_own = instance_id.is_some() && instance_id == self.0.local().instance_id();
+        let may_assign = is_own && may_assign_shard(request.path());
         let slot_ctx = self.0.clone();
-        Box::pin(async move { DataSlot::find_or_assign_slot(&slot_ctx, shard, instance_id).await })
+        Box::pin(async move { DataSlot::find_or_assign_slot(&slot_ctx, shard, may_assign).await })
     }
 }
 
-/// Whether a call to the method of `path` may have the ctl slot assign the shard that it names to a
-/// slot, if none has it yet.
+/// Whether a call to the method of `path`, of the server's own instance, may have the ctl slot assign
+/// the shard that it names to a slot, if none has it yet, and that slot make it.
 ///
 /// Only some of a cluster's own: a client with a wrong shard, or an old one, must not make the server
 /// create it. `DeleteShard` may, as the files of the shard may still be on the disk after a restart, and

@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_error::Code;
+use oxia_error::{Code, ProtocolError};
 
 use super::server::{
-    AUTHORITY, DELETE_SHARD, GET_INFO, GET_STATUS, HANDSHAKE, ID, NEW_TERM, PUSH, Port, REPLICATE,
-    Start, WRITE, WRITE_STREAM, headers, invoke, with_server,
+    ADD_FOLLOWER, AUTHORITY, CREATE_SESSION, DELETE_SHARD, FREEZE_SHARD, GET_INFO, GET_STATUS,
+    HANDSHAKE, ID, NEW_TERM, PUSH, Port, REPLICATE, Start, WRITE, WRITE_STREAM, headers, invoke,
+    with_server,
 };
 
 /// Whichever slot accepts a call, the slot of its shard serves it. A shard
@@ -160,23 +161,69 @@ async fn test_calls_go_to_the_shard_of_their_headers_first() {
     .await;
 }
 
-/// A shard that was deleted opens again on another slot, and the calls find it
-/// there, even those of a slot that remembered the first.
+/// A shard that was deleted opens again on its slot, though the other one has less load, and the calls
+/// find it there, even those of a slot that never heard of it. Until then, they come to its slot too.
 #[compio::test]
-async fn test_calls_follow_a_shard_that_left_its_slot() {
-    with_server(Start::Bound, async |server| {
-        for shard in [1, 2, 3] {
-            server.open(1, shard).await.unwrap();
-        }
-        assert_eq!(server.status(1, 1).await.unwrap(), "slot 0 runs [1, 3]");
-        let deleted = server.call(1, DELETE_SHARD, &[ID], b"\x10\x01").await;
-        assert_eq!(deleted.unwrap(), "slot 0 runs [3]");
-        // The first slot has the most shards once it gets this one
-        assert_eq!(server.open(1, 4).await.unwrap(), "slot 0 runs [3, 4]");
-        assert_eq!(server.open(1, 1).await.unwrap(), "slot 1 runs [1, 2]");
+async fn test_calls_follow_a_shard_that_was_deleted() {
+    // The slot 1 asks the ctl slot for it before the deletion, or only after
+    for is_known in [true, false] {
+        with_server(Start::Bound, async |server| {
+            for shard in [1, 2, 3] {
+                server.open(0, shard).await.unwrap();
+            }
+            if is_known {
+                assert_eq!(server.status(1, 1).await.unwrap(), "slot 0 runs [1, 3]");
+            }
+            let deleted = server.call(0, DELETE_SHARD, &[ID], b"\x10\x01").await;
+            assert_eq!(deleted.unwrap(), "slot 0 runs [3]");
+            for accepting in [1, 0] {
+                let answered = server.status(accepting, 1).await;
+                assert_eq!(answered.unwrap(), "slot 0 runs [3]");
+            }
+            // It doesn't count: the slots have one shard each
+            assert_eq!(server.open(1, 4).await.unwrap(), "slot 0 runs [3, 4]");
+            assert_eq!(server.open(1, 1).await.unwrap(), "slot 0 runs [1, 3, 4]");
+            for accepting in [0, 1] {
+                let answered = server.status(accepting, 1).await;
+                assert_eq!(answered.unwrap(), "slot 0 runs [1, 3, 4]");
+            }
+        })
+        .await;
+    }
+}
+
+/// Whichever slot accepts it, a call for a shard that was deleted gets what one for a shard that the
+/// server never had gets.
+#[compio::test]
+async fn test_calls_for_a_shard_that_was_deleted_are_refused_as_for_any_other() {
+    with_server(Start::Serving, async |server| {
+        let message = [&[0x0a, 7][..], b"default", &[0x10, 5, 0x18, 1]].concat();
+        server.call(0, NEW_TERM, &[ID], &message).await.unwrap();
+        server.call(1, DELETE_SHARD, &[ID], &message).await.unwrap();
         for accepting in [0, 1] {
-            let answered = server.status(accepting, 1).await;
-            assert_eq!(answered.unwrap(), "slot 1 runs [1, 2]");
+            let internal = server.client(accepting, Port::Internal, AUTHORITY);
+            let public = server.client(accepting, Port::Public, AUTHORITY);
+            for (client, path, field) in [
+                (&public, WRITE, 1),
+                (&public, "/io.oxia.proto.v1.OxiaClient/Read", 1),
+                (&public, "/io.oxia.proto.v1.OxiaClient/List", 1),
+                (&public, "/io.oxia.proto.v1.OxiaClient/RangeScan", 1),
+                (&public, "/io.oxia.proto.v1.OxiaClient/KeepAlive", 1),
+                (&public, CREATE_SESSION, 1),
+                (&internal, GET_STATUS, 1),
+                (&internal, ADD_FOLLOWER, 2),
+                (&internal, FREEZE_SHARD, 2),
+            ] {
+                let refusal = async |shard: u8| {
+                    let refused = invoke(client, path, &[ID], &[field << 3, shard]).await;
+                    let refused = refused.unwrap_err();
+                    let error = ProtocolError::from_status(&refused);
+                    (refused.code(), refused.message().to_owned(), error)
+                };
+                let (deleted, unknown) = (refusal(5).await, refusal(6).await);
+                assert_eq!(deleted, unknown, "{path} on the slot {accepting}");
+                assert!(deleted.2.is_some(), "{path}: {deleted:?}");
+            }
         }
     })
     .await;

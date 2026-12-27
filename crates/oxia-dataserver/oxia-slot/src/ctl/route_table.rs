@@ -26,21 +26,33 @@ mod tests;
 /// Which data slot has each shard. The ctl slot owns it, and nothing of it is written to the disk.
 ///
 /// The server manages its slots itself for now: the coordinator, Go's, knows servers, not their
-/// slots. The first call that opens a shard has the ctl slot assign it one, which it keeps until it is
-/// deleted, or the process ends.
+/// slots. The first call that opens a shard has the ctl slot assign it one, which it keeps until the
+/// process ends, even once it is deleted: it goes to the same slot if it is made again. So what the
+/// data slots remember of the table stays right.
 // TODO: once the coordinator is in Rust, it can assign the slot of each shard, as it sees the load of
 // all servers (docs/rust/6-coordinator.md §5.1). The calculation of `assign` goes then.
 #[derive(Debug)]
 pub(crate) struct RouteTable {
-    routes: HashMap<i64, SlotId>,
+    /// It only grows, by a few bytes for each shard that was ever on the server.
+    routes: HashMap<i64, Route>,
     /// The load of each data slot, in their order.
     slots: Vec<SlotLoad>,
+}
+
+/// Where a shard is.
+#[derive(Debug)]
+struct Route {
+    /// It never changes.
+    slot: SlotId,
+    /// Whether the shard was deleted, and so doesn't count in the load of its slot, until a call makes
+    /// it again.
+    is_deleted: bool,
 }
 
 /// What a data slot has.
 #[derive(Debug)]
 struct SlotLoad {
-    /// How many shards it has: a slot without any has no route.
+    /// How many shards it has, but for those that were deleted.
     shards: usize,
     /// How many of them lead, which the slot counts.
     leaders: LeaderCount,
@@ -65,32 +77,41 @@ impl RouteTable {
         (0..).map(SlotId::new).take(self.slots.len())
     }
 
-    /// The slot that has `shard`.
+    /// The slot of `shard`, even if it was deleted: the slot refuses the calls for it then.
     pub(super) fn get(&self, shard: i64) -> Option<SlotId> {
-        self.routes.get(&shard).copied()
+        self.routes.get(&shard).map(|route| route.slot)
     }
 
-    /// The slot that has `shard`, until it is [removed](Self::remove). If none had it, it is the one
+    /// The slot of `shard`, for good, which counts it in its load. If it had none, it is the one
     /// with the least load. A shard counts one, and one more if it leads: a leader does the work of a
     /// follower, and serves the clients and the followers besides. Among equal loads, it is the one
     /// with the fewest shards, then the first.
     pub(crate) fn assign(&mut self, shard: i64) -> SlotId {
-        if let Some(slot) = self.get(shard) {
-            return slot;
+        if let Some(route) = self.routes.get_mut(&shard) {
+            if route.is_deleted {
+                route.is_deleted = false;
+                self.slots[route.slot.index()].shards += 1;
+            }
+            return route.slot;
         }
         let slots = self.slot_ids().zip(&mut self.slots);
         let least_loaded =
             slots.min_by_key(|(_, load)| (load.shards + load.leaders.get(), load.shards));
         let (slot, load) = least_loaded.expect("a server has a data slot");
         load.shards += 1;
-        self.routes.insert(shard, slot);
+        let is_deleted = false;
+        self.routes.insert(shard, Route { slot, is_deleted });
         slot
     }
 
-    /// Forgets `shard`, which was deleted.
-    pub(super) fn remove(&mut self, shard: i64) {
-        if let Some(slot) = self.routes.remove(&shard) {
-            self.slots[slot.index()].shards -= 1;
+    /// Takes `shard`, which was deleted, off the load of its slot, which it keeps. Once: a call that
+    /// knew the slot before may make the shard again uncounted, and it is then deleted again.
+    pub(super) fn discount(&mut self, shard: i64) {
+        if let Some(route) = self.routes.get_mut(&shard)
+            && !route.is_deleted
+        {
+            route.is_deleted = true;
+            self.slots[route.slot.index()].shards -= 1;
         }
     }
 }

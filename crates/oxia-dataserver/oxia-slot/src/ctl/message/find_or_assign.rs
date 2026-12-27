@@ -22,11 +22,10 @@ use tokio::sync::oneshot;
 pub struct FindOrAssign {
     /// The shard of a call.
     pub(crate) shard: i64,
-    /// The instance that a call names which may have the shard assigned to a
-    /// slot, if none has it: it must be the server's. None for a call that
-    /// may only find the shard, as a client's, who may have come to the
-    /// wrong server.
-    pub(crate) instance_id: Option<String>,
+    /// Whether the shard is assigned to a slot if none has it: for some calls
+    /// of the server's own instance. Any other may only find the shard, as a
+    /// client's, who may have come to the wrong server.
+    pub(crate) may_assign: bool,
     /// Gets the slot of the shard, or None if no slot has it.
     pub(crate) reply: oneshot::Sender<Option<SlotId>>,
 }

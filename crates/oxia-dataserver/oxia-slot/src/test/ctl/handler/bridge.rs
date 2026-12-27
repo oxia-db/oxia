@@ -16,7 +16,6 @@
 //! it answers of a shard, without a thread.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use buffa::Message;
 use oxia_config::InitialShards;
@@ -26,50 +25,12 @@ use oxia_shard::{Leadership, Role, ShardControl, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::ctl::ctl::tests::{Env, on_slot};
 use crate::error::SlotError;
-use crate::tests::fixtures::{INSTANCE, Start, TestData, on_data_slots, stop};
-
-/// A new shard goes to the slot with the least load, for a call of the server's own instance, and
-/// stays there: any call finds it.
-#[compio::test]
-async fn test_ctl_find_or_assign_shard() {
-    let Env { ctl, .. } = Env::new(Start::Bound).await;
-    for (shard, slot) in [(1, 0), (2, 1), (3, 0), (1, 0)] {
-        assert_eq!(ctl.find_or_assign_shard(4, None), None);
-        assert_eq!(
-            ctl.find_or_assign_shard(shard, Some(INSTANCE)),
-            on_slot(slot)
-        );
-    }
-    for instance_id in [None, Some("cluster-b")] {
-        assert_eq!(ctl.find_or_assign_shard(4, instance_id), None);
-        assert_eq!(ctl.find_or_assign_shard(2, instance_id), on_slot(1));
-    }
-    assert_eq!(ctl.find_or_assign_shard(2, None), on_slot(1));
-    assert_eq!(ctl.find_or_assign_shard(4, None), None);
-}
-
-/// A shard leaves its slot once it is removed, which then has fewer than the others.
-#[compio::test]
-async fn test_ctl_remove_shard() {
-    let Env { ctl, .. } = Env::new(Start::Bound).await;
-    for (shard, slot) in [(1, 0), (2, 1), (3, 0)] {
-        assert_eq!(
-            ctl.find_or_assign_shard(shard, Some(INSTANCE)),
-            on_slot(slot)
-        );
-    }
-    ctl.routes.borrow_mut().remove(2);
-    assert_eq!(ctl.find_or_assign_shard(2, None), None);
-    for shard in [4, 5] {
-        assert_eq!(ctl.find_or_assign_shard(shard, Some(INSTANCE)), on_slot(1));
-    }
-}
+use crate::tests::fixtures::{Start, TestData, on_data_slots, stop};
 
 /// Opens `shard`, as a call of the server's instance does.
 async fn open(slot_ctx: &SlotContext<TestData>, shard: i64) -> Option<u32> {
-    let slot = TestData::find_or_assign_slot(slot_ctx, shard, Some(INSTANCE.to_owned())).await;
+    let slot = TestData::find_or_assign_slot(slot_ctx, shard, true).await;
     slot.map(|slot| slot.index() as u32)
 }
 
@@ -100,32 +61,29 @@ async fn test_ctl_slot_find_places_a_new_shard_once() {
     assert_eq!(found, expected.collect::<Vec<_>>());
 }
 
-/// Only a call that opens the shard, of the server's instance, places it.
+/// Only a call that may assign the shard places it.
 #[compio::test]
 async fn test_ctl_slot_find_creates_nothing_for_other_calls() {
     on_data_slots(
         Start::Bound,
         async |slot_ctx, steps| {
-            let find = |instance_id: Option<&str>| {
-                TestData::find_or_assign_slot(slot_ctx, 1, instance_id.map(str::to_owned))
-            };
-            assert_eq!(find(None).await, None);
-            assert_eq!(find(Some("cluster-b")).await, None);
+            let find = || TestData::find_or_assign_slot(slot_ctx, 1, false);
+            assert_eq!(find().await, None);
             assert!(slot_ctx.local().director().get(1, None).is_err());
             steps.wait().await;
             // The first shard of the table; any call finds it from then on
             assert_eq!(open(slot_ctx, 1).await, Some(0));
-            assert_eq!(find(None).await, Some(SlotId::new(0)));
+            assert_eq!(find().await, Some(SlotId::new(0)));
         },
         stop,
     )
     .await;
 }
 
-/// A shard that left its slot goes to another one, and both slots forget the
-/// first.
+/// A shard that was deleted comes back on its slot, even if the other one has less load. It counts for
+/// nothing meanwhile: the next shard goes to its slot.
 #[compio::test]
-async fn test_ctl_slot_left_places_the_shard_again() {
+async fn test_ctl_slot_left_keeps_the_slot_of_the_shard() {
     on_data_slots(
         Start::Bound,
         async |slot_ctx, steps| {
@@ -137,47 +95,22 @@ async fn test_ctl_slot_left_places_the_shard_again() {
             }
             steps.wait().await;
             if is_first {
-                let deleted = director.get(1, None).unwrap();
-                deleted.delete("default", -1).await.unwrap();
-                TestData::release_shard(slot_ctx, 1).await;
-                // The first slot has the most shards once it gets this one
+                for shard in [1, 3] {
+                    let deleted = director.get(shard, None).unwrap();
+                    deleted.delete("default", -1).await.unwrap();
+                    TestData::release_shard(slot_ctx, shard).await;
+                }
                 assert_eq!(open(slot_ctx, 4).await, Some(0));
-                assert_eq!(open(slot_ctx, 1).await, Some(1));
-                assert!(director.get(1, None).is_err());
-                // An answer that waited while a shard left isn't kept
-                while TestData::recall_slot(slot_ctx, 1).is_none() {
-                    oxia_rt::sleep(Duration::from_millis(1)).await;
-                    assert_eq!(open(slot_ctx, 1).await, Some(1));
-                }
-                assert_eq!(TestData::recall_slot(slot_ctx, 1), Some(SlotId::new(1)));
-                steps.wait().await;
-            } else {
-                assert_eq!(TestData::recall_slot(slot_ctx, 1), Some(SlotId::new(0)));
-                steps.wait().await;
-                // It was mailed before the shard had a slot again
-                while TestData::recall_slot(slot_ctx, 1).is_some() {
-                    oxia_rt::sleep(Duration::from_millis(1)).await;
-                }
-                assert_eq!(open(slot_ctx, 1).await, Some(1));
-                assert!(director.get(1, None).is_ok());
-                // It has the shard itself now
-                assert_eq!(TestData::recall_slot(slot_ctx, 1), Some(SlotId::new(1)));
+                assert_eq!(open(slot_ctx, 5).await, Some(0));
             }
-
-            // The first slot hears of a shard that left the other one, too
             steps.wait().await;
-            if is_first {
-                assert_eq!(TestData::recall_slot(slot_ctx, 2), Some(SlotId::new(1)));
-                steps.wait().await;
-                while TestData::recall_slot(slot_ctx, 2).is_some() {
-                    oxia_rt::sleep(Duration::from_millis(1)).await;
-                }
-            } else {
-                steps.wait().await;
-                let deleted = director.get(2, None).unwrap();
-                deleted.delete("default", -1).await.unwrap();
-                TestData::release_shard(slot_ctx, 2).await;
-            }
+            assert_eq!(open(slot_ctx, 1).await, Some(0));
+            steps.wait().await;
+            assert_eq!(director.get(1, None).is_ok(), is_first);
+            assert!(director.get(3, None).is_err());
+            // It is remembered for good
+            let known = TestData::recall_slot(slot_ctx, 3);
+            assert_eq!(known, (!is_first).then_some(SlotId::new(0)));
         },
         stop,
     )
@@ -229,7 +162,7 @@ async fn test_ctl_slot_without_its_data_slots() {
             let find = |reply| {
                 ToCtl::FindOrAssign(FindOrAssign {
                     shard: 1,
-                    instance_id: Some(INSTANCE.to_owned()),
+                    may_assign: true,
                     reply,
                 })
             };
@@ -238,7 +171,7 @@ async fn test_ctl_slot_without_its_data_slots() {
             ctl.mail(ToCtl::Left(Left { shard: 1 })).await.unwrap();
             let (reply, found) = oneshot::channel();
             ctl.mail(find(reply)).await.unwrap();
-            assert_eq!(found.await.unwrap(), on_slot(0));
+            assert_eq!(found.await.unwrap(), Some(SlotId::new(0)));
             stop(ctl_slot).await;
         },
     )
@@ -279,11 +212,14 @@ async fn test_ctl_slot_lead_initial_shards() {
             for shard in 0..3 {
                 let led = state.director().get(shard, Some(Role::Leader));
                 assert_eq!(led.is_ok(), shard % 2 == id);
-                let slot = TestData::find_or_assign_slot(slot_ctx, shard, None).await;
+                let slot = TestData::find_or_assign_slot(slot_ctx, shard, false).await;
                 assert_eq!(slot, Some(SlotId::new(shard as u32 % 2)));
             }
             assert_eq!(state.instance_id(), None);
-            assert_eq!(TestData::find_or_assign_slot(slot_ctx, 3, None).await, None);
+            assert_eq!(
+                TestData::find_or_assign_slot(slot_ctx, 3, false).await,
+                None
+            );
 
             let updates = state.assignments();
             let updates = updates.register_for_updates(b"", || Ok(b"localhost:6648".to_vec()));

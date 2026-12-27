@@ -14,8 +14,8 @@
 
 //! The end of a shard on its slot.
 
-/// `shard` was deleted on its slot. It comes before that slot asks again
-/// for the shard, or sends back any call for it.
+/// `shard` was deleted on its slot, which keeps it: it counts no more in the
+/// load of the slot, until a call makes it again.
 #[derive(Debug)]
 pub struct Left {
     /// The shard.

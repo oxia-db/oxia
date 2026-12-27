@@ -232,7 +232,7 @@ impl HeldCtl {
 fn find(reply: oneshot::Sender<Option<SlotId>>) -> ToCtl {
     ToCtl::FindOrAssign(FindOrAssign {
         shard: 0,
-        instance_id: None,
+        may_assign: false,
         reply,
     })
 }

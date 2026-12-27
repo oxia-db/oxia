@@ -17,7 +17,6 @@
 use std::sync::Arc;
 use std::task::Poll;
 
-use grpc_compio::routing::SlotId;
 use grpc_compio::server::Slot;
 use oxia_async::{Watch, watch};
 use oxia_db::tests::{Logs, poll_now};
@@ -63,14 +62,14 @@ async fn test_ctl_slot_refuses_the_changes_once_the_server_closes() {
 }
 
 /// The ctl slot of two data slots, without its thread, and the assignments that they watch.
-pub(in crate::ctl) struct Env {
-    pub(in crate::ctl) ctl: TestCtl,
+struct Env {
+    ctl: TestCtl,
     latest: Watch<Arc<Assignments>>,
     _files: TempDir,
 }
 
 impl Env {
-    pub(in crate::ctl) async fn new(start: Start) -> Self {
+    async fn new(start: Start) -> Self {
         let (assignments, latest) = watch();
         let files = TempDir::new("ctl");
         let manifest = new_manifest(start, &files.0).await.unwrap();
@@ -88,11 +87,6 @@ impl Env {
             Poll::Pending => None,
         }
     }
-}
-
-/// The answer for a shard on `slot`.
-pub(in crate::ctl) fn on_slot(slot: u32) -> Option<SlotId> {
-    Some(SlotId::new(slot))
 }
 
 /// The assignments in which `leader` leads the shard 1, and which allow one authority.
@@ -113,20 +107,16 @@ fn assignments(leader: &str) -> ShardAssignments {
     }
 }
 
-/// A handshake binds the server once. Nothing is placed before, not even for a call that names no
-/// instance.
+/// A handshake binds the server once.
 #[compio::test]
 async fn test_ctl_bind() {
     let Env { ctl, .. } = Env::new(Start::Unbound).await;
-    for instance_id in [None, Some(INSTANCE)] {
-        assert_eq!(ctl.find_or_assign_shard(1, instance_id), None);
-    }
+    assert_eq!(ctl.instance_id(), None);
     assert_eq!(ctl.bind(INSTANCE).await.unwrap(), Binding::Bound);
-    assert_eq!(ctl.find_or_assign_shard(1, None), None);
     assert_eq!(ctl.bind(INSTANCE).await.unwrap(), Binding::AlreadyBound);
     let refused = ctl.bind("cluster-b").await.unwrap_err();
     assert!(matches!(refused, SlotError::InstanceIdMismatch { .. }));
-    assert_eq!(ctl.find_or_assign_shard(1, Some(INSTANCE)), on_slot(0));
+    assert_eq!(ctl.instance_id(), Some(INSTANCE));
 }
 
 /// The data slots get each version whole, with what the calls look up in it.
@@ -144,17 +134,11 @@ async fn test_ctl_assign() {
     }
 }
 
-/// A standalone server has no instance: it places its shards itself, and no call does. Its assignments
-/// allow any authority.
+/// A standalone server has no instance. Its assignments allow any authority.
 #[compio::test]
 async fn test_ctl_of_a_standalone_server() {
     let mut env = Env::new(Start::InitialShards).await;
-    for instance_id in [None, Some(INSTANCE)] {
-        assert_eq!(env.ctl.find_or_assign_shard(0, instance_id), None);
-    }
-    assert_eq!(env.ctl.routes.borrow_mut().assign(0), SlotId::new(0));
-    assert_eq!(env.ctl.find_or_assign_shard(0, None), on_slot(0));
-
+    assert_eq!(env.ctl.instance_id(), None);
     let assignments = generate_assignments(1, KeySortingType::NATURAL);
     env.ctl.assign(assignments).unwrap();
     let given = env.given().unwrap();
@@ -162,15 +146,13 @@ async fn test_ctl_of_a_standalone_server() {
     assert!(given.allows("any:6648"));
 }
 
-/// A server that closes says where the shards are, and changes nothing.
+/// A server that closes changes nothing.
 #[compio::test]
 async fn test_ctl_close() {
     let mut env = Env::new(Start::Bound).await;
     env.ctl.assign(assignments("server1")).unwrap();
     assert_eq!(env.given().unwrap().leader(1), Some(&b"server1"[..]));
-    assert_eq!(env.ctl.find_or_assign_shard(1, Some(INSTANCE)), on_slot(0));
     env.ctl.tasks().ctx().cancel();
-    assert_eq!(env.ctl.find_or_assign_shard(1, None), on_slot(0));
     let refused = env.ctl.assign(assignments("server2")).unwrap_err();
     assert!(matches!(refused, SlotError::ServerClosing), "{refused}");
     assert!(env.given().is_none());
@@ -181,11 +163,6 @@ async fn test_ctl_close() {
         debug.starts_with("CtlSlot { closing: true, routes: "),
         "{debug}"
     );
-
-    // A data slot must not take this server for a standalone one
-    let env = Env::new(Start::Unbound).await;
-    env.ctl.tasks().ctx().cancel();
-    assert_eq!(env.ctl.find_or_assign_shard(1, None), None);
 }
 
 /// As Go, which logs the assignments only at the debug level, and never those of a standalone

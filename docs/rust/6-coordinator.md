@@ -286,7 +286,7 @@ The second mode needs three things:
 
 **Open: what a change of mode does**, as when a Go coordinator takes over from a Rust one,
 or the reverse. Proposed: a shard keeps its slot until the process ends, whoever assigned
-it, as a shard never moves (D11). The new mode is for the shards that open from then on.
+it, even once it is deleted, as a shard never moves (D11). The new mode is for the shards that open from then on.
 
 ## 6. What converting it takes
 

@@ -16,17 +16,13 @@
 
 use oxia_shard::ShardDirector;
 
-use crate::data::{DataSlot, Lead, Left, ToData};
+use crate::data::{DataSlot, Lead, ToData};
 use crate::initial::lead_shards;
 
 impl<D: ShardDirector + 'static> DataSlot<D> {
     /// Handles a message of the ctl slot.
     pub(in crate::data) async fn handle_message(&self, message: ToData) {
         match message {
-            ToData::Left(Left { shard }) => {
-                self.count_left();
-                self.others.borrow_mut().remove(&shard);
-            }
             ToData::Lead(Lead {
                 shards,
                 initial_shards,

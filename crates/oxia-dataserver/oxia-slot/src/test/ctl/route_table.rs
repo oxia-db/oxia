@@ -25,8 +25,8 @@ fn test_route_table_assign_picks_the_slot_with_the_fewest_shards() {
     let slots: Vec<_> = (0..7).map(|shard| table.assign(shard).index()).collect();
     assert_eq!(slots, [0, 1, 2, 0, 1, 2, 0]);
     // The second slot has the fewest once it loses one
-    table.remove(1);
-    table.remove(4);
+    table.discount(1);
+    table.discount(4);
     assert_eq!(table.assign(7), SlotId::new(1));
     assert_eq!(table.assign(8), SlotId::new(1));
 }
@@ -61,7 +61,7 @@ fn test_route_table_assign_picks_the_slot_with_the_least_load() {
     }
 }
 
-/// A shard keeps its slot until it is deleted.
+/// A shard keeps its slot, even once it is deleted.
 #[test]
 fn test_route_table_assign_keeps_the_slot_of_a_shard() {
     let mut table = RouteTable::new(&<[LeaderCount; 2]>::default());
@@ -71,8 +71,26 @@ fn test_route_table_assign_keeps_the_slot_of_a_shard() {
     table.assign(7);
     assert_eq!(table.assign(5), slot);
     assert_eq!(table.get(5), Some(slot));
-    table.remove(5);
-    assert_eq!(table.get(5), None);
-    // Unknown to the table: nothing to forget
-    table.remove(9);
+    table.discount(5);
+    assert_eq!(table.get(5), Some(slot));
+    assert_eq!(table.assign(5), slot);
+    // Unknown to the table: nothing to count
+    table.discount(9);
+    assert_eq!(table.get(9), None);
+}
+
+/// A shard counts once while it is on its slot, and not once it is deleted, however often each is said.
+#[test]
+fn test_route_table_counts_a_shard_once() {
+    let mut table = RouteTable::new(&<[LeaderCount; 2]>::default());
+    let shards = |table: &RouteTable| [table.slots[0].shards, table.slots[1].shards];
+    table.assign(1);
+    table.assign(1);
+    assert_eq!(shards(&table), [1, 0]);
+    // The second one is of a shard that was made again without a question to the ctl slot
+    table.discount(1);
+    table.discount(1);
+    assert_eq!(shards(&table), [0, 0]);
+    table.assign(1);
+    assert_eq!(shards(&table), [1, 0]);
 }

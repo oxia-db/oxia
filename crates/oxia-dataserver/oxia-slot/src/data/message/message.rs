@@ -14,13 +14,11 @@
 
 //! The messages of a data slot.
 
-use super::{Lead, Left};
+use super::Lead;
 
 /// What a data slot is told by the ctl slot.
 #[derive(Debug)]
 pub enum ToData {
-    /// A shard left its slot.
-    Left(Left),
     /// Lead some of the initial shards.
     Lead(Lead),
 }

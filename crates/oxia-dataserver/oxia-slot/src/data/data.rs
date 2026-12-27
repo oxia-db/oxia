@@ -57,12 +57,9 @@ pub struct DataSlot<D: ShardDirector> {
     /// The shards that the slot runs.
     director: Rc<D>,
     /// The slots of the shards that the ctl slot said to be on others, which
-    /// saves the calls for them a question.
-    pub(super) others: RefCell<BTreeMap<i64, SlotId>>,
-    /// How many times the slot heard that a shard left its slot: as it forgets one of its own,
-    /// and from the ctl slot, whichever slot had it. An answer of the ctl slot that waited
-    /// meanwhile may be old.
-    left: Cell<u64>,
+    /// saves the calls for them a question. A shard never changes its slot, so
+    /// this only grows, by a few bytes for each.
+    others: RefCell<BTreeMap<i64, SlotId>>,
     /// The latest assignments that the slot has heard of.
     assignments: Rc<SlotAssignments>,
 }
@@ -95,7 +92,6 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
             instance_id: Arc::clone(&config.instance_id),
             director,
             others: RefCell::default(),
-            left: Cell::new(0),
             assignments,
         }
     }
@@ -138,55 +134,34 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
     }
 
     /// Asks the ctl slot which slot has `shard`, for a call on the slot
-    /// of `slot_ctx`. For a call that may have it assigned, which names the
-    /// instance `instance_id`, the shard is assigned to a slot if none has it,
-    /// and made here if it is this one. For any other, `instance_id` is None.
+    /// of `slot_ctx`. For one that `may_assign` it, the shard is assigned to a
+    /// slot if none has it, and made here if it is this one, unless it is
+    /// here: another call may have made it meanwhile.
     ///
     /// None if no slot has the shard, or if nothing can say, as the server
     /// closes or isn't bound yet: the slot then refuses the call.
     pub(crate) async fn find_or_assign_slot(
         slot_ctx: &SlotContext<Self>,
         shard: i64,
-        instance_id: Option<String>,
+        may_assign: bool,
     ) -> Option<SlotId> {
         let state = slot_ctx.local();
-        let director = &state.director;
-        loop {
-            let left = state.left.get();
-            let owner = Self::locate(slot_ctx, shard, instance_id.clone()).await?;
-            // The answer waited for this task to run: the shard may have left its slot since
-            let is_old = state.left.get() != left;
-            if owner != slot_ctx.id() {
-                if !is_old {
-                    state.others.borrow_mut().insert(shard, owner);
-                }
-                return Some(owner);
-            }
-            // Look here again. From here on, nothing waits
-            if director.get(shard, None).is_ok() {
-                return Some(owner);
-            }
-            if is_old {
-                continue;
-            }
-            if instance_id.is_some() {
-                director.get_or_create(shard).ok()?;
-            }
-            return Some(owner);
+        let owner = Self::locate(slot_ctx, shard, may_assign).await?;
+        if owner != slot_ctx.id() {
+            state.others.borrow_mut().insert(shard, owner);
+        } else if may_assign {
+            state.director.get_or_create(shard).ok()?;
         }
+        Some(owner)
     }
 
     /// The slot that the ctl slot says to have `shard`, as
     /// [`find_or_assign_slot`](Self::find_or_assign_slot) asks.
-    async fn locate(
-        slot_ctx: &SlotContext<Self>,
-        shard: i64,
-        instance_id: Option<String>,
-    ) -> Option<SlotId> {
+    async fn locate(slot_ctx: &SlotContext<Self>, shard: i64, may_assign: bool) -> Option<SlotId> {
         let (reply, found) = oneshot::channel();
         let find = ToCtl::FindOrAssign(FindOrAssign {
             shard,
-            instance_id,
+            may_assign,
             reply,
         });
         // Fails, as the answer then does, if the ctl slot has stopped
@@ -201,28 +176,14 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
         }
     }
 
-    /// Takes `shard`, whose files are deleted, off its slot, once the ctl
-    /// slot has heard of it: a call that opens the shard again may go to
-    /// another slot. Until then, the calls for it still find it here, and it
-    /// refuses them.
-    ///
-    /// The other way round, a call in between would ask the ctl slot,
-    /// hear that the shard is here, and make it again, while the ctl slot
-    /// then gives it to another slot too.
+    /// Forgets `shard`, whose files are deleted: it is made anew if a call opens it again. The ctl slot
+    /// hears of it first, for its count: the call that makes the shard again may ask it, which counts
+    /// the shard again.
     pub(crate) async fn release_shard(slot_ctx: &SlotContext<Self>, shard: i64) {
         let ctl = slot_ctx.bridge().mailbox(CTL_SLOT);
         // Fails only once the ctl slot has stopped, and so the server
         let _ = ctl.mail(ToCtl::Left(Left { shard })).await;
-        let state = slot_ctx.local();
-        state.director.remove(shard);
-        // Not only once the ctl slot says so: until then, a call that waits with the answer that
-        // the shard is here would make it again
-        state.count_left();
-    }
-
-    /// Notes that a shard left its slot.
-    pub(super) fn count_left(&self) {
-        self.left.set(self.left.get() + 1);
+        slot_ctx.local().director.remove(shard);
     }
 }
 

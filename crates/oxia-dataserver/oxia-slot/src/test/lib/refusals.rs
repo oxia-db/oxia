@@ -20,9 +20,9 @@ use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{HandshakeRequest, HandshakeResponse, HandshakeStatus};
 
 use super::server::{
-    AUTHORITY, CREATE_SESSION, GET_INFO, GET_SHARD_ASSIGNMENTS, GET_STATUS, HANDSHAKE,
-    HEALTH_CHECK, ID, NEW_TERM, PUSH, Port, REPLICATE, SEND_SNAPSHOT, Start, TOKEN, TRUNCATE,
-    TestServer, invoke, with_server,
+    AUTHORITY, CREATE_SESSION, DELETE_SHARD, GET_INFO, GET_SHARD_ASSIGNMENTS, GET_STATUS,
+    HANDSHAKE, HEALTH_CHECK, ID, NEW_TERM, PUSH, Port, REPLICATE, SEND_SNAPSHOT, Start, TOKEN,
+    TRUNCATE, TestServer, invoke, with_server,
 };
 
 /// The shard that such a call would open has no slot after it.
@@ -55,6 +55,37 @@ async fn test_calls_of_another_instance_open_nothing() {
         assert_eq!(server.open(1, 5).await.unwrap(), "slot 0 runs [5]");
         let refused = server.call(1, GET_STATUS, &[other], b"\x08\x05").await;
         assert_eq!(refused.unwrap_err(), Code::PermissionDenied);
+    })
+    .await;
+}
+
+/// Nor does such a call make a shard again that was deleted, whose slot the table keeps.
+#[compio::test]
+async fn test_calls_of_another_instance_make_no_deleted_shard() {
+    with_server(Start::Serving, async |server| {
+        let new_term = [&[0x0a, 7][..], b"default", &[0x10, 5, 0x18, 1]].concat();
+        server.call(0, NEW_TERM, &[ID], &new_term).await.unwrap();
+        assert!(!server.files_of(5).is_empty());
+        let deleted = server.call(0, DELETE_SHARD, &[ID], &new_term).await;
+        deleted.unwrap();
+        assert_eq!(server.files_of(5), [""; 0]);
+        for (field, code) in [
+            (Some(("instance-id", "cluster-b")), Code::PermissionDenied),
+            (None, Code::Unauthenticated),
+        ] {
+            for accepting in [0, 1] {
+                let fields = field.as_slice();
+                let refused = server.call(accepting, NEW_TERM, fields, &new_term).await;
+                assert_eq!(refused.unwrap_err(), code);
+                assert_eq!(
+                    server.status(accepting, 5).await.unwrap_err(),
+                    Code::Aborted
+                );
+            }
+        }
+        assert_eq!(server.files_of(5), [""; 0]);
+        // Its own can
+        server.call(1, NEW_TERM, &[ID], &new_term).await.unwrap();
     })
     .await;
 }

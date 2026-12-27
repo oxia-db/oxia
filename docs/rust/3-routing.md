@@ -145,13 +145,12 @@ of the whole server is no message: the call itself goes to the ctl slot (§9).
 
 | To the ctl slot | |
 |---|---|
-| `FindOrAssign` | Where is this shard? With the instance that the call names, if it may have the shard assigned to a slot when none has it, or none. The answer is the shard's slot, or none. |
-| `Left` | The shard was deleted on its slot. |
+| `FindOrAssign` | Where is this shard? And whether the call may have it assigned to a slot when none has it. The answer is the shard's slot, or none. |
+| `Left` | The shard was deleted on its slot, and counts no more in its load. |
 | `Lead` | Have the data slots lead the initial shards of a server without a coordinator, until it embeds one. |
 
 | To a data slot | |
 |---|---|
-| `Left` | A shard was deleted: forget its slot. |
 | `Lead` | Lead these initial shards, as above. |
 
 An answer comes back on a channel of its own, which a call awaits, never the handling of
@@ -165,20 +164,21 @@ Which slot runs which shard. The Go server's equivalent is the shards director, 
 by shard id behind a read-write lock.
 
 - **One owner.** The ctl slot owns the table. A data slot knows the shards that it runs,
-  asks for each of the others once, and remembers where it is. A shard changes its slot
-  only through a deletion: the ctl slot then has every data slot forget it (`Left`),
-  before it can have a slot again, and a slot doesn't keep an answer that waited
-  meanwhile. A slot that hasn't read the message yet costs a call a detour, not an error.
+  asks for each of the others once, and remembers where it is. That stays right, as a
+  shard never changes its slot. The table, and what each slot remembers of it, only grow,
+  by a few bytes for each shard that was ever on the server.
 - **Placement.** A shard gets its slot on the first RPC that may have it assigned (the last
   column of §3), not at startup: a data server doesn't scan its disk. The ctl slot picks the
   slot with the least load, and calls that race for a new shard all get the one answer.
-  The shard keeps its slot until it is deleted or the process stops (D11), through every
-  change of role. The ctl slot spreads the initial shards of a server without a
+  The shard keeps its slot until the process stops (D11), through every change of role,
+  and even once it is deleted: it goes to the same slot if it is made again. Until then,
+  its slot refuses the calls for it, as any slot does for a shard that it doesn't have. The
+  ctl slot spreads the initial shards of a server without a
   coordinator evenly as it starts.
 - **The load of a slot.** A shard counts one, and one more while it leads: a leader does
   the work of a follower, and serves the clients and the followers besides. Among equal
   loads, the slot with the fewest shards gets the new one, then the first slot. The ctl
-  slot has the number of shards from its table. Each data slot counts its leaders in an
+  slot has the number of shards from its table, without those that were deleted. Each data slot counts its leaders in an
   atomic, which the ctl slot reads as it assigns: a shard counts for as long as it
   publishes what it serves its clients with, so nothing is counted on the path of a call,
   and the count is right however the shard stops leading.
@@ -189,8 +189,8 @@ by shard id behind a read-write lock.
 - **Later, the coordinator can assign the slots**, once it is in Rust: it sees the load of
   all servers, and picks the leaders. It is a proposal
   ([the coordinator](6-coordinator.md) §5.1).
-- **Only a call of the server's own instance has a shard assigned**: the ctl slot checks it
-  before it assigns anything, and the token of the call is checked before that.
+- **Only a call of the server's own instance has a shard assigned, or made**: the slot that
+  asks checks it first, and the token of the call is checked before that.
 - **Making.** The ctl slot tells no slot that a shard is its own. The slot that the call
   reaches doesn't have the shard, asks too, hears its own number, and has its director
   create the shard.
@@ -202,26 +202,25 @@ by shard id behind a read-write lock.
   calls. The ctl slot takes no change of the whole server any more; a shard that it
   still places is refused by its data slot, as the others.
 
-**A shard must never run on two slots.** Two races could have it do so:
+**A shard must never run on two slots**, and it can't: the one slot that the table has for
+it is the only one that makes it, and the table never changes it. Two races are left, on
+that slot:
 
-1. **A deletion.** The shard's files are deleted first, by its event loop. If that fails,
-   the shard stays on its slot, and the coordinator's retry comes to it. Then the slot
-   mails `Left`, and waits until the ctl slot's mailbox has it. Only then does the
-   slot's director forget the shard. A client that goes away meanwhile doesn't stop it
-   (§8). It leaves once: a second deletion that waited for the first is refused, or its
-   `Left` would have the ctl slot forget where the shard went since. In the other order,
-   a call in between would ask, hear "here", and make the shard again, while the ctl
-   slot gives it to another slot. A call that waited for the shard while it was deleted
-   is refused, and the coordinator's retry opens the shard again.
-2. **An answer that is old.** After every answer, the slot looks again: another call may
-   have made the shard, and if any shard left its slot since it asked, it asks again. It
-   counts them: its own as its director forgets them, and those that the ctl slot tells it
-   of. Nothing waits between that look and the making of the shard.
+1. **Two calls that open the shard.** Both ask, hear "here", and have the director make it,
+   which gives the second the shard that the first made: nothing waits in between.
+2. **A deletion.** The shard's files are deleted first, by its event loop. If that fails,
+   the coordinator's retry comes to the shard. Then the slot mails `Left`, and its director
+   forgets the shard. A client that goes away meanwhile doesn't stop it (§8). The order of
+   the two is for the count of the ctl slot: a call that makes the shard again asks once
+   the director has forgotten it, and so after `Left`, and has it counted again. One that
+   had its answer before makes it uncounted, until another call asks: the ctl slot then has
+   the load of a slot off by one, and a second `Left` takes nothing off. A call that waited
+   for the shard while it was deleted is refused, and the coordinator's retry opens the
+   shard again.
 
-A slot that gets a call for a shard that it no longer has asks like any other, and
-grpc-compio passes the call on, a few times at most before the call fails with
-`Unavailable`. The scenarios of `oxia-integration`'s `slots` race the calls of one shard
-on every slot.
+A call that comes to the slot of its shard runs there: that slot asks at most once, and
+hears itself. The scenarios of `oxia-integration`'s `slots` race the calls of one shard on
+every slot.
 
 ## 7. Answers that don't reach a shard
 

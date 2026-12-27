@@ -295,7 +295,7 @@ the real compio. It appears in no test of theirs.
 - **Scenarios of one component**, through its public API, where only explored schedules
   find the bug: the log under crashes at each disk operation, the handshakes of the
   coordinator and of a leader with its followers, the expiry of sessions at their exact
-  deadline, and the routing while shards come and go on other slots.
+  deadline, and the routing while shards are deleted and made again.
 
 ### 5.3 Running it
 

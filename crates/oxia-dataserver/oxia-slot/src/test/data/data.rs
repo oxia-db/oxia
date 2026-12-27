@@ -64,60 +64,56 @@ async fn test_data_slot_find_slot_races() {
         assert!(Rc::ptr_eq(&director.get(1, None).unwrap(), &made));
         assert_eq!(made.get_status().await.unwrap().term, 1);
 
-        // The shard was deleted since the answer, and is on the other slot: the call asks again
+        // The shard was deleted since the answer: the call makes it again
         let held = hold_ctl(slot_ctx).await;
         let mut late = pin!(open(slot_ctx, 1));
         assert!(poll_now(late.as_mut()).is_pending());
         drop(held);
         made.delete(NAMESPACE, 1).await.unwrap();
         TestData::release_shard(slot_ctx, 1).await;
-        assert_eq!(open(slot_ctx, 2).await, here);
-        assert_eq!(open(slot_ctx, 1).await, there);
-        assert_eq!(late.await, there);
         assert!(director.get(1, None).is_err());
-
-        // It was, and the ctl slot, which has answered the call, doesn't know it yet: the call
-        // doesn't make the shard from that answer
-        let held = hold_ctl(slot_ctx).await;
-        let mut late = pin!(open(slot_ctx, 2));
-        assert!(poll_now(late.as_mut()).is_pending());
-        drop(held);
-        let held = hold_ctl(slot_ctx).await;
-        let deleted = director.get(2, None).unwrap();
-        deleted.delete(NAMESPACE, -1).await.unwrap();
-        TestData::release_shard(slot_ctx, 2).await;
-        assert!(poll_now(late.as_mut()).is_pending());
-        assert!(director.get(2, None).is_err());
-        drop(held);
         assert_eq!(late.await, here);
-        assert!(!Rc::ptr_eq(&director.get(2, None).unwrap(), &deleted));
+        assert!(!Rc::ptr_eq(&director.get(1, None).unwrap(), &made));
+
+        // It was, and the ctl slot, which has answered the call, doesn't know it yet
+        let held = hold_ctl(slot_ctx).await;
+        let mut late = pin!(open(slot_ctx, 1));
+        assert!(poll_now(late.as_mut()).is_pending());
+        drop(held);
+        let held = hold_ctl(slot_ctx).await;
+        let deleted = director.get(1, None).unwrap();
+        deleted.delete(NAMESPACE, -1).await.unwrap();
+        TestData::release_shard(slot_ctx, 1).await;
+        assert_eq!(late.await, here);
+        assert!(!Rc::ptr_eq(&director.get(1, None).unwrap(), &deleted));
+        drop(held);
 
         // Another shard was, and the call opens its own all the same
         let held = hold_ctl(slot_ctx).await;
         let mut late = pin!(open(slot_ctx, 3));
         assert!(poll_now(late.as_mut()).is_pending());
         drop(held);
-        let deleted = director.get(2, None).unwrap();
+        let deleted = director.get(1, None).unwrap();
         deleted.delete(NAMESPACE, -1).await.unwrap();
-        TestData::release_shard(slot_ctx, 2).await;
+        TestData::release_shard(slot_ctx, 1).await;
         assert_eq!(late.await, here);
         assert!(director.get(3, None).is_ok());
 
         // The shard is placed here, and a call that opens nothing doesn't make it
-        assert_eq!(ask(slot_ctx, 4, Some(INSTANCE)).await, here);
-        let found = TestData::find_or_assign_slot(slot_ctx, 4, None);
+        assert_eq!(ask(slot_ctx, 4, true).await, there);
+        assert_eq!(ask(slot_ctx, 5, true).await, here);
+        let found = TestData::find_or_assign_slot(slot_ctx, 5, false);
         assert_eq!(found.await, here);
-        assert!(director.get(4, None).is_err());
+        assert!(director.get(5, None).is_err());
     };
     on_data_slot(Start::Bound, check, stop).await;
 }
 
-/// A shard on another slot is remembered until it leaves its slot.
+/// A shard on another slot is remembered.
 #[compio::test]
 async fn test_data_slot_find_slot_remembers_the_other_slots() {
     let check = async |slot_ctx: &SlotContext<TestData>| {
         let state = slot_ctx.local();
-        let leave = || state.on_message(slot_ctx, ToData::Left(data::Left { shard: 2 }));
         let there = Some(SlotId::new(1));
         open(slot_ctx, 1).await;
 
@@ -125,17 +121,6 @@ async fn test_data_slot_find_slot_remembers_the_other_slots() {
         assert_eq!(open(slot_ctx, 2).await, there);
         assert_eq!(TestData::recall_slot(slot_ctx, 2), there);
         assert!(state.director().get(2, None).is_err());
-        leave().await;
-        assert_eq!(TestData::recall_slot(slot_ctx, 2), None);
-
-        // It leaves while the answer is on its way: that isn't kept
-        let held = hold_ctl(slot_ctx).await;
-        let mut call = pin!(open(slot_ctx, 2));
-        assert!(poll_now(call.as_mut()).is_pending());
-        leave().await;
-        drop(held);
-        assert_eq!(call.await, there);
-        assert_eq!(TestData::recall_slot(slot_ctx, 2), None);
     };
     on_data_slot(Start::Bound, check, stop).await;
 }
@@ -143,19 +128,16 @@ async fn test_data_slot_find_slot_remembers_the_other_slots() {
 #[compio::test]
 async fn test_data_slot_find_slot_without_a_slot() {
     let unbound = async |slot_ctx: &SlotContext<TestData>| {
-        assert_eq!(open(slot_ctx, 1).await, None);
+        let found = TestData::find_or_assign_slot(slot_ctx, 1, false);
+        assert_eq!(found.await, None);
         assert!(!slot_ctx.local().is_closing());
     };
     on_data_slot(Start::Unbound, unbound, stop).await;
 
     let check = async |slot_ctx: &SlotContext<TestData>| {
         let state = slot_ctx.local();
-        // A call of another instance opens nothing
-        let other = Some("cluster-b".to_owned());
-        assert_eq!(
-            TestData::find_or_assign_slot(slot_ctx, 1, other).await,
-            None
-        );
+        let found = TestData::find_or_assign_slot(slot_ctx, 1, false);
+        assert_eq!(found.await, None);
         assert!(!state.is_closing());
         assert_eq!(format!("{state:?}"), "DataSlot { closing: false, .. }");
 
@@ -211,7 +193,7 @@ async fn test_data_slot_release_shard() {
         drop(held);
         release.await;
         assert!(director.get(1, None).is_err());
-        assert_eq!(ask(slot_ctx, 1, None).await, None);
+        assert_eq!(ask(slot_ctx, 1, false).await, Some(SlotId::new(0)));
     };
     on_data_slot(Start::Bound, check, stop).await;
 }
@@ -298,7 +280,7 @@ async fn test_data_slot_shuts_down() {
         // The ctl slot placed it here, and its answer doesn't have the slot serve again
         assert_eq!(open(slot_ctx, 2).await, None);
         assert!(state.director().get(2, None).is_err());
-        assert_eq!(ask(slot_ctx, 2, None).await, Some(SlotId::new(0)));
+        assert_eq!(ask(slot_ctx, 2, false).await, Some(SlotId::new(0)));
         assert!(state.is_closing());
         let error = lead(slot_ctx, 1).await.unwrap_err();
         let SlotError::LeadershipFailed { source, .. } = &error else {
@@ -367,20 +349,15 @@ async fn hold_ctl(slot_ctx: &SlotContext<TestData>) -> HeldCtl {
 
 /// Opens `shard`, as a call of the server's instance does.
 async fn open(slot_ctx: &SlotContext<TestData>, shard: i64) -> Option<SlotId> {
-    TestData::find_or_assign_slot(slot_ctx, shard, Some(INSTANCE.to_owned())).await
+    TestData::find_or_assign_slot(slot_ctx, shard, true).await
 }
 
-/// The answer of the ctl slot to a question about `shard`, of a call that names `instance_id`, which
-/// the data slot learns nothing of.
-async fn ask(
-    slot_ctx: &SlotContext<TestData>,
-    shard: i64,
-    instance_id: Option<&str>,
-) -> Option<SlotId> {
+/// The answer of the ctl slot to a question about `shard`, which the data slot learns nothing of.
+async fn ask(slot_ctx: &SlotContext<TestData>, shard: i64, may_assign: bool) -> Option<SlotId> {
     let (reply, found) = oneshot::channel();
     let find = ToCtl::FindOrAssign(FindOrAssign {
         shard,
-        instance_id: instance_id.map(str::to_owned),
+        may_assign,
         reply,
     });
     let ctl = slot_ctx.bridge().mailbox(CTL_SLOT);

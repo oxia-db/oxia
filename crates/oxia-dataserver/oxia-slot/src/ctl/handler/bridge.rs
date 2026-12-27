@@ -19,9 +19,7 @@ use grpc_compio::routing::SlotId;
 use grpc_compio::server::SlotContext;
 use oxia_shard::ShardDirector;
 
-use crate::ToData;
 use crate::ctl::{CtlSlot, FindOrAssign, Lead, Left, ToCtl};
-use crate::data;
 use crate::initial::lead_initial_shards;
 
 #[cfg(test)]
@@ -29,9 +27,9 @@ use crate::initial::lead_initial_shards;
 mod tests;
 
 impl<D: ShardDirector + 'static> CtlSlot<D> {
-    /// Handles a message of a data slot, or of the start of the server. The changes of the table of
-    /// shards wait here for the mailbox of a data slot, and so have one order. No data slot waits for
-    /// this one as it handles a message.
+    /// Handles a message of a data slot, or of the start of the server. It answers where a shard is even
+    /// once the server closes: the data slot refuses the call then, as it does for any shard. No data
+    /// slot waits for this one as it handles a message.
     pub(in crate::ctl) async fn handle_message(
         &self,
         slot_ctx: &SlotContext<Self>,
@@ -45,41 +43,20 @@ impl<D: ShardDirector + 'static> CtlSlot<D> {
         match message {
             ToCtl::FindOrAssign(FindOrAssign {
                 shard,
-                instance_id,
+                may_assign,
                 reply,
             }) => {
-                let _ = reply.send(self.find_or_assign_shard(shard, instance_id.as_deref()));
+                let mut routes = self.routes.borrow_mut();
+                let slot = match may_assign {
+                    true => Some(routes.assign(shard)),
+                    false => routes.get(shard),
+                };
+                let _ = reply.send(slot);
             }
-            // Every data slot has heard of it before the next message can
-            // give the shard a slot again
-            ToCtl::Left(Left { shard }) => {
-                self.routes.borrow_mut().remove(shard);
-                for data_slot in self.data_slots() {
-                    mail(data_slot, ToData::Left(data::Left { shard })).await;
-                }
-            }
+            ToCtl::Left(Left { shard }) => self.routes.borrow_mut().discount(shard),
             ToCtl::Lead(Lead { shards, reply }) => {
                 let _ = reply.send(lead_initial_shards(self, shards, mail).await);
             }
-        }
-    }
-
-    /// The slot of `shard`, or None. If no data slot has it, it is assigned one, but only for a call of
-    /// the server's own instance: `instance_id` is the one that a call names which may have the shard
-    /// assigned, and None for a call that may only find it.
-    ///
-    /// Even once the server closes: the data slot refuses the call then, as it does for any shard.
-    pub(in crate::ctl) fn find_or_assign_shard(
-        &self,
-        shard: i64,
-        instance_id: Option<&str>,
-    ) -> Option<SlotId> {
-        let mut routes = self.routes.borrow_mut();
-        // The server may be bound to none, as a call that names none
-        if instance_id.is_some() && instance_id == self.instance_id() {
-            Some(routes.assign(shard))
-        } else {
-            routes.get(shard)
         }
     }
 }

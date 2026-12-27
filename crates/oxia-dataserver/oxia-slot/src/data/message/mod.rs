@@ -15,9 +15,7 @@
 //! What a data slot is told ([`ToData`]), with a file for each message.
 
 mod lead;
-mod left;
 mod message;
 
 pub(crate) use self::lead::Lead;
-pub(crate) use self::left::Left;
 pub use self::message::ToData;
