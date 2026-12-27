@@ -28,8 +28,8 @@ async fn next(reader: &mut NotificationsReader<SimFs>) -> Result<Vec<i64>, DbErr
 }
 
 /// A reader gives the batches after its offset, then waits for the next one.
-#[test]
-fn a_reader_gives_the_batches_after_its_offset() {
+#[compio::test]
+async fn a_reader_gives_the_batches_after_its_offset() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         for offset in 0..3 {
@@ -37,6 +37,7 @@ fn a_reader_gives_the_batches_after_its_offset() {
         }
         let mut reader = db.reader().notifications(0);
         assert_eq!(next(&mut reader).await.unwrap(), [1, 2]);
+        assert_eq!(reader.batches().len(), 2);
 
         let mut waiting = pin!(next(&mut reader));
         assert!(poll_now(waiting.as_mut()).is_pending());
@@ -46,13 +47,14 @@ fn a_reader_gives_the_batches_after_its_offset() {
         let mut all = db.reader().notifications(INVALID_OFFSET);
         assert_eq!(next(&mut all).await.unwrap(), [0, 1, 2, 3]);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A reader whose batches are gone before it reads them, as those that a range deletion covers,
 /// waits for the next one.
-#[test]
-fn a_reader_waits_again_when_its_batches_are_gone() {
+#[compio::test]
+async fn a_reader_waits_again_when_its_batches_are_gone() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write_notification(&mut db, 0).await;
@@ -66,13 +68,14 @@ fn a_reader_waits_again_when_its_batches_are_gone() {
         write_notification(&mut db, 1).await;
         assert_eq!(waiting.await.unwrap(), [1]);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A database closes without waiting for its readers, which end: the one that waits, and the one
 /// that comes later.
-#[test]
-fn a_reader_ends_once_the_database_is_closed() {
+#[compio::test]
+async fn a_reader_ends_once_the_database_is_closed() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write_notification(&mut db, 0).await;
@@ -85,12 +88,13 @@ fn a_reader_ends_once_the_database_is_closed() {
         assert!(matches!(read, Err(DbError::Closed)), "{read:?}");
         let read = reader.read().await;
         assert!(matches!(read, Err(DbError::Closed)), "{read:?}");
-    });
+    })
+    .await;
 }
 
 /// Without notifications, a reader fails, rather than wait for one that never comes.
-#[test]
-fn a_reader_fails_while_the_notifications_are_disabled() {
+#[compio::test]
+async fn a_reader_fails_while_the_notifications_are_disabled() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         enable_notifications(&db, false);
@@ -104,5 +108,6 @@ fn a_reader_fails_while_the_notifications_are_disabled() {
         write_notification(&mut db, 0).await;
         assert_eq!(next(&mut reader).await.unwrap(), [0]);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }

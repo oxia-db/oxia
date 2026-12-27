@@ -23,9 +23,9 @@ use std::time::Duration;
 
 use buffa::Message as _;
 use http::{HeaderMap, HeaderValue};
-use oxia_config::DEFAULT_NAMESPACE;
+use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
-use oxia_rt::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, spawn};
 use tokio::sync::{mpsc, oneshot};
 
 use super::grpc_provider::{GrpcProvider, REPLICATE, first, status_text};
@@ -71,11 +71,10 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
                 .borrow_mut()
                 .insert(key.clone(), Rc::clone(&stream));
             let provider = Rc::clone(self);
-            let run = provider.run_replicate_stream(key, Rc::clone(&stream), requests);
-            self.runtime.spawn(run).detach();
+            self.spawn(provider.run_replicate_stream(key, Rc::clone(&stream), requests));
             stream
         });
-        stream.deliver(&self.runtime, msg.body.seq, append);
+        stream.deliver(msg.body.seq, append);
     }
 
     /// Closes the replicate stream `stream_id` of the leader `src`, which the
@@ -230,7 +229,7 @@ impl ReplicateServerStream {
     /// missing after [`REPLICATE_STREAM_GAP_TIMEOUT`], it was lost, as in a
     /// partition, and the stream is closed, as a broken connection, for the
     /// leader to open a new one.
-    fn deliver(self: &Rc<Self>, runtime: &Runtime, seq: i64, append: Append) {
+    fn deliver(self: &Rc<Self>, seq: i64, append: Append) {
         if seq < self.next_seq.get() {
             return;
         }
@@ -252,7 +251,7 @@ impl ReplicateServerStream {
             let gap = self.next_seq.get();
             let stream = Rc::clone(self);
             let sleep = oxia_rt::sleep(REPLICATE_STREAM_GAP_TIMEOUT);
-            *gap_timer = Some(runtime.spawn(async move {
+            *gap_timer = Some(spawn(async move {
                 sleep.await;
                 stream.on_gap_timeout(gap);
             }));

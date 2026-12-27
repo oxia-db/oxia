@@ -202,13 +202,17 @@ grpc-go and of the Go handlers: the method; the request message, which grpc-go d
 first; the instance id, on the internal port; the headers, or the shard of the request;
 then the authority, on the public port. Where it differs:
 
-- The request message is decoded last, by the handler: a call that also names another
+- The request message is decoded last, as its service gets it: a call that also names another
   instance, or an authority that isn't allowed, gets that refusal, where Go answers
   `INTERNAL`. But for the calls whose shard Go checks before their authority, `Write`,
   `Read`, `List` and `RangeScan`, whose shard is optional, and `WriteStream`: the port
   leaves the refusal of their authority to their service, which answers it once the call
   names its shard, as Go, so that one that doesn't, or whose message doesn't decode, gets
   Go's answer.
+- A message of a `WriteStream` that doesn't decode ends the call at once, as one over the
+  size limit does: the writes before it that still wait for the shard are dropped,
+  unanswered, where Go proposes them first. And if it is the first message, the call may
+  get `INTERNAL` where Go answers that the server doesn't lead the shard.
 - An integer in a header is its decimal digits, as every client and server sends it,
   and anything else is refused. Go reads it with `fmt.Sscan`, which also takes spaces
   before it, a base prefix, underscores, and anything after it, and `010` for 8.

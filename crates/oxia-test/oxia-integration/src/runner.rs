@@ -16,7 +16,6 @@ use std::time::Duration;
 
 use compio_sim::runner::{Config, Test};
 use compio_sim::{Builder, Escapes, Sim};
-use oxia_rt::Runtime;
 
 #[cfg(test)]
 #[path = "test/runner.rs"]
@@ -59,7 +58,7 @@ const TIME_LIMIT: Duration = Duration::from_secs(24 * 3600);
 /// failed and its replay command are printed.
 pub fn test<F, Fut>(name: &str, body: F)
 where
-    F: Fn(Runtime) -> Fut + Sync,
+    F: Fn() -> Fut + Sync,
     Fut: Future<Output = ()>,
 {
     run(name, config(), body);
@@ -73,7 +72,7 @@ where
 /// As [`test()`], and with the failed checks.
 pub fn scenario<F, Fut>(name: &str, body: F)
 where
-    F: Fn(Runtime) -> Fut + Sync,
+    F: Fn() -> Fut + Sync,
     Fut: Future<Output = Vec<String>>,
 {
     run_checked(name, config(), body);
@@ -90,7 +89,7 @@ where
 /// As [`scenario`].
 pub fn costly_scenario<F, Fut>(name: &str, body: F)
 where
-    F: Fn(Runtime) -> Fut + Sync,
+    F: Fn() -> Fut + Sync,
     Fut: Future<Output = Vec<String>>,
 {
     let var = |suffix: &str| std::env::var(format!("{ENV_PREFIX}_{suffix}")).ok();
@@ -113,7 +112,7 @@ fn config() -> Config {
 
 fn run<F, Fut>(name: &str, config: Config, body: F)
 where
-    F: Fn(Runtime) -> Fut + Sync,
+    F: Fn() -> Fut + Sync,
     Fut: Future<Output = ()>,
 {
     let _ = oxia_metrics::meter();
@@ -123,13 +122,13 @@ where
 
 fn run_checked<F, Fut>(name: &str, config: Config, body: F)
 where
-    F: Fn(Runtime) -> Fut + Sync,
+    F: Fn() -> Fut + Sync,
     Fut: Future<Output = Vec<String>>,
 {
-    run(name, config, |runtime| {
+    run(name, config, || {
         // On the heap: a debug build copies it from frame to frame on its way to the
         // simulation, and a long scenario then takes the whole stack of its thread
-        let checked = Box::pin(body(runtime));
+        let checked = Box::pin(body());
         async move {
             let failures = checked.await;
             assert!(failures.is_empty(), "{}", report(&failures));
@@ -150,7 +149,7 @@ struct Scenario<F>(F);
 
 impl<F, Fut> Test for Scenario<F>
 where
-    F: Fn(Runtime) -> Fut,
+    F: Fn() -> Fut,
     Fut: Future<Output = ()>,
 {
     fn configure(&self, builder: &mut Builder) {
@@ -169,7 +168,7 @@ where
                     .with_writer(std::io::sink)
                     .finish(),
             );
-            (self.0)(Runtime::compio()).await;
+            (self.0)().await;
         })
     }
 }

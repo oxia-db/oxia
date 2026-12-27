@@ -15,12 +15,14 @@
 //! What the tests of the crate share.
 
 use std::cell::Cell;
-use std::future::Future;
+use std::io::Read;
 use std::process::{Command, Output, Stdio};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use oxia_rt::Runtime;
 use tracing::subscriber::DefaultGuard;
+use tracing_subscriber::fmt::writer::MakeWriterExt;
 
 use crate::tests::Logs;
 
@@ -63,15 +65,22 @@ impl Drop for OnDisk {
     }
 }
 
-/// Runs `command`, started once no test has a store on disk, and waits for
-/// its output.
+/// How long a process of a test may run: far longer than any takes, so that one that hangs fails its
+/// test.
+const PROCESS_LIMIT: Duration = Duration::from_secs(120);
+
+/// Runs `command`, started once no test has a store on disk, and waits for its output.
+///
+/// # Panics
+///
+/// If it still runs after [`PROCESS_LIMIT`]: it is killed, and the panic has its output.
 pub fn output(command: &mut Command) -> Output {
     assert_eq!(
         HELD.get(),
         0,
         "a test with a store on disk starts a process"
     );
-    let child = {
+    let mut child = {
         let _spawn = SPAWN.write().unwrap_or_else(PoisonError::into_inner);
         command
             .stdin(Stdio::null())
@@ -80,46 +89,56 @@ pub fn output(command: &mut Command) -> Output {
             .spawn()
             .unwrap()
     };
-    child.wait_with_output().unwrap()
-}
-
-/// Runs `run` with its logs written to nowhere, at the trace level, unless a
-/// test already set where they go: their fields are evaluated, as in a server
-/// that logs them.
-pub fn logged<T>(run: impl FnOnce() -> T) -> T {
-    let _logged = log_to_nowhere();
-    run()
-}
-
-/// Runs the async test `body` on compio, with its logs written to nowhere as
-/// in [`logged`].
-pub fn logged_test<F, Fut>(body: F)
-where
-    F: FnOnce(Runtime) -> Fut,
-    Fut: Future<Output = ()>,
-{
-    logged(|| Runtime::block_on_compio(body).expect("compio starts"));
+    // Read as they come: a process whose pipe is full waits
+    let pipes: [Box<dyn Read + Send>; 2] = [
+        Box::new(child.stdout.take().unwrap()),
+        Box::new(child.stderr.take().unwrap()),
+    ];
+    let readers = pipes.map(|mut pipe| {
+        thread::spawn(move || {
+            let mut read = Vec::new();
+            pipe.read_to_end(&mut read).unwrap();
+            read
+        })
+    });
+    let started = Instant::now();
+    let mut ended = child.try_wait().unwrap();
+    while ended.is_none() && started.elapsed() < PROCESS_LIMIT {
+        thread::sleep(Duration::from_millis(10));
+        ended = child.try_wait().unwrap();
+    }
+    if ended.is_none() {
+        child.kill().unwrap();
+    }
+    let status = child.wait().unwrap();
+    let [stdout, stderr] = readers.map(|reader| reader.join().unwrap());
+    assert!(
+        ended.is_some(),
+        "the process still ran after {PROCESS_LIMIT:?}: {}{}",
+        String::from_utf8_lossy(&stdout),
+        String::from_utf8_lossy(&stderr)
+    );
+    Output {
+        status,
+        stdout,
+        stderr,
+    }
 }
 
 /// Writes the logs of this thread to nowhere, at the trace level, while the
-/// guard lives, unless a test already set where they go.
-fn log_to_nowhere() -> Option<DefaultGuard> {
+/// guard lives, unless a test already set where they go: their fields are
+/// evaluated, as in a server that logs them. The guard keeps the errors.
+#[must_use]
+pub fn log_to_nowhere() -> Option<CapturedLogs> {
     let unset = tracing::dispatcher::get_default(|current| {
         current.is::<tracing::subscriber::NoSubscriber>()
     });
-    unset.then(|| {
-        tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::TRACE)
-                .with_writer(std::io::sink)
-                .finish(),
-        )
-    })
+    unset.then(|| CapturedLogs::with(tracing::Level::TRACE, tracing::Level::ERROR))
 }
 
 /// The logs of this thread at `level` and above, kept while it lives. Made in
 /// a test body, it keeps the logs of the body and of its tasks, which run on
-/// the thread of the seed.
+/// its thread.
 pub struct CapturedLogs {
     logs: Logs,
     _guard: DefaultGuard,
@@ -128,6 +147,11 @@ pub struct CapturedLogs {
 
 impl CapturedLogs {
     pub fn new(level: tracing::Level) -> Self {
+        Self::with(level, level)
+    }
+
+    /// Evaluates the logs at `level` and above, and keeps those at `kept` and above.
+    fn with(level: tracing::Level, kept: tracing::Level) -> Self {
         let other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
         let logs = Logs::default();
         let subscriber = tracing_subscriber::fmt()
@@ -135,7 +159,8 @@ impl CapturedLogs {
             .with_max_level(level)
             .with_writer({
                 let logs = logs.clone();
-                move || logs.clone()
+                let keep = (move || logs.clone()).with_max_level(kept);
+                keep.or_else(std::io::sink)
             })
             .finish();
         CapturedLogs {

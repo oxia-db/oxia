@@ -28,7 +28,7 @@ const HALF: u32 = u32::MAX / 2;
 fn test_split_leaves_the_records_of_the_parent_to_its_children() {
     crate::test(
         "test_split_leaves_the_records_of_the_parent_to_its_children",
-        |_| async {
+        || async {
             let cluster = Cluster::new(1, NonZeroUsize::MIN);
             cluster.start(0).await.unwrap();
             let parent = Coordinator::new(&cluster);
@@ -63,7 +63,7 @@ fn test_split_leaves_the_records_of_the_parent_to_its_children() {
 fn test_split_starts_over_in_a_new_term_of_the_parent() {
     crate::test(
         "test_split_starts_over_in_a_new_term_of_the_parent",
-        |_| async {
+        || async {
             let cluster = Cluster::new(1, NonZeroUsize::MIN);
             cluster.start(0).await.unwrap();
             let parent = Coordinator::new(&cluster);
@@ -99,7 +99,7 @@ fn test_split_starts_over_in_a_new_term_of_the_parent() {
 fn test_split_waits_until_a_majority_of_each_child_applied_the_entries() {
     crate::test(
         "test_split_waits_until_a_majority_of_each_child_applied_the_entries",
-        |_| async {
+        || async {
             let cluster = Cluster::new(3, NonZeroUsize::MIN);
             cluster.start_all().await.unwrap();
             let parent = Coordinator::new(&cluster);
@@ -152,7 +152,7 @@ fn test_split_waits_until_a_majority_of_each_child_applied_the_entries() {
 fn test_split_finalize_goes_on_once_a_majority_answers() {
     crate::test(
         "test_split_finalize_goes_on_once_a_majority_answers",
-        |_| async {
+        || async {
             let cluster = Cluster::new(1, NonZeroUsize::MIN);
             cluster.start(0).await.unwrap();
             let parent = Coordinator::new(&cluster);

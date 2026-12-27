@@ -17,8 +17,8 @@ use oxia_key::compare::Encoder;
 use super::super::*;
 use super::fixtures::*;
 
-#[test]
-fn test_kv_key_range_scan() {
+#[compio::test]
+async fn test_kv_key_range_scan() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Hierarchical).await;
         put_all(&kv, &[b"/root/a", b"/root/b", b"/root/c", b"/root/d"]).await;
@@ -42,11 +42,12 @@ fn test_kv_key_range_scan() {
             .unwrap();
         assert!(!it.is_valid());
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_range_scan() {
+#[compio::test]
+async fn test_kv_range_scan() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Hierarchical).await;
         put_all(&kv, &[b"/root/a", b"/root/b", b"/root/c", b"/root/d"]).await;
@@ -68,11 +69,12 @@ fn test_kv_range_scan() {
             .unwrap();
         assert!(!it.is_valid());
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_range_scan_with_slash_order() {
+#[compio::test]
+async fn test_kv_range_scan_with_slash_order() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Hierarchical).await;
         put_all(
@@ -97,7 +99,8 @@ fn test_kv_range_scan_with_slash_order() {
             ["/a/b/a/a", "/a/b/a/b", "/a/b/a/c"]
         );
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range scan that includes its upper bound returns the key of the bound
@@ -105,8 +108,8 @@ fn test_kv_range_scan_with_slash_order() {
 /// stored key after the one of the bound, which with the hierarchical encoding
 /// is not the stored key of the bound's key followed by a zero byte for a key
 /// that ends in "//". An empty upper bound is the empty key.
-#[test]
-fn test_kv_range_scan_include_upper_bound() {
+#[compio::test]
+async fn test_kv_range_scan_include_upper_bound() {
     simulate(async |factory, _| {
         for (shard, encoder) in ENCODERS.into_iter().enumerate() {
             let kv = factory
@@ -147,11 +150,12 @@ fn test_kv_range_scan_include_upper_bound() {
             }
             kv.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_range_scan_no_limits() {
+#[compio::test]
+async fn test_kv_range_scan_no_limits() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Hierarchical).await;
         put_all(&kv, &[b"/root/a", b"/root/b", b"/root/c", b"/root/d"]).await;
@@ -188,11 +192,12 @@ fn test_kv_range_scan_no_limits() {
         ];
         assert_eq!(entries_of(&mut it).await, expected);
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_hierarchical_scan_stop() {
+#[compio::test]
+async fn test_kv_hierarchical_scan_stop() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Hierarchical).await;
         put_all(
@@ -225,13 +230,14 @@ fn test_kv_hierarchical_scan_stop() {
             );
         }
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A scan that leaves out the internal keys still returns the regular keys
 /// that sort after them, which an upper bound would leave out.
-#[test]
-fn test_kv_scan_skips_internal_region_but_keeps_keys_after_it() {
+#[compio::test]
+async fn test_kv_scan_skips_internal_region_but_keeps_keys_after_it() {
     simulate(async |factory, _| {
         for (shard, encoder) in ENCODERS.into_iter().enumerate() {
             let kv = factory
@@ -283,11 +289,12 @@ fn test_kv_scan_skips_internal_region_but_keeps_keys_after_it() {
             }
             kv.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_key_range_scan_reverse() {
+#[compio::test]
+async fn test_kv_key_range_scan_reverse() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Hierarchical).await;
         put_all(&kv, &[b"/root/a", b"/root/b", b"/root/c", b"/root/d"]).await;
@@ -311,11 +318,12 @@ fn test_kv_key_range_scan_reverse() {
             .unwrap();
         assert!(!it.is_valid());
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_reverse_range_scan_no_limits() {
+#[compio::test]
+async fn test_kv_reverse_range_scan_no_limits() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Hierarchical).await;
         put_all(&kv, &[b"/root/a", b"/root/b", b"/root/c", b"/root/d"]).await;
@@ -339,11 +347,12 @@ fn test_kv_reverse_range_scan_no_limits() {
             );
         }
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_reverse_iterator_value() {
+#[compio::test]
+async fn test_kv_reverse_iterator_value() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         let mut batch = kv.write_batch();
@@ -362,5 +371,6 @@ fn test_kv_reverse_iterator_value() {
         }
         assert_eq!(values, ["value-b", "value-a"]);
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }

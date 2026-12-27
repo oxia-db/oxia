@@ -29,8 +29,8 @@ use crate::{Database, Db};
 /// A range scan through an index returns the records whose secondary key is
 /// in its range, in the order of their secondary keys, with them, until the
 /// records are deleted, one by one or by a range.
-#[test]
-fn test_secondary_indices_range_scan() {
+#[compio::test]
+async fn test_secondary_indices_range_scan() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Hierarchical).await;
         write(&mut db, &indexed_puts("my-idx"), 0).await.unwrap();
@@ -68,13 +68,14 @@ fn test_secondary_indices_range_scan() {
         let expected = [record("/d", "3"), record("/e", "4")];
         assert_eq!(scan(&db, "0", "99999").await, expected);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range scan that leaves the values out returns the records with their
 /// versions and their secondary keys.
-#[test]
-fn test_secondary_index_range_scan_without_values() {
+#[compio::test]
+async fn test_secondary_index_range_scan_without_values() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Hierarchical).await;
         let request = puts(vec![
@@ -101,14 +102,15 @@ fn test_secondary_index_range_scan_without_values() {
         assert_eq!(scanned(&records), expected);
         assert!(records.iter().all(|record| record.version.is_set()));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range scan through an index reads the records as they were when it
 /// started, like the entries of the index: a record deleted since, or moved
 /// to another secondary key, comes as it was, with its entry.
-#[test]
-fn test_secondary_index_range_scan_returns_records_as_of_start() {
+#[compio::test]
+async fn test_secondary_index_range_scan_returns_records_as_of_start() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Hierarchical).await;
         write(&mut db, &indexed_puts("my-idx"), 0).await.unwrap();
@@ -127,7 +129,7 @@ fn test_secondary_index_range_scan_returns_records_as_of_start() {
         write(&mut db, &request, 1).await.unwrap();
         let mut keys = Vec::new();
         while it.is_valid() {
-            let record = it.record();
+            let record = it.record_mut();
             let key = text(record.key.as_deref().unwrap());
             assert_eq!(status(record.status), Status::OK, "{key}");
             assert_eq!(record.value, record.secondary_index_key, "{key}");
@@ -137,7 +139,8 @@ fn test_secondary_index_range_scan_returns_records_as_of_start() {
         assert_eq!(keys, ["/a", "/b", "/c", "/d", "/e"]);
         drop(it);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Without FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP, the end of a session
@@ -145,8 +148,8 @@ fn test_secondary_index_range_scan_returns_records_as_of_start() {
 /// no write deletes them later: a list returns their keys, and a range scan
 /// skips them. The session is the key of the session that the session manager
 /// writes, without the manager.
-#[test]
-fn test_secondary_index_range_scan_skips_leaked_entries() {
+#[compio::test]
+async fn test_secondary_index_range_scan_skips_leaked_entries() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Hierarchical).await;
         let session = session_of(SESSION_ID);
@@ -175,13 +178,14 @@ fn test_secondary_index_range_scan_skips_leaked_entries() {
         assert_eq!(scanned(&records), expected);
         assert_eq!(status(records[0].status), Status::OK);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range scan through an index is on the record of an entry: its key is the
 /// key of the record, not the one of the entry.
-#[test]
-fn test_secondary_index_range_scan_iterator_key_is_primary_key() {
+#[compio::test]
+async fn test_secondary_index_range_scan_iterator_key_is_primary_key() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![PutRequest {
@@ -194,10 +198,11 @@ fn test_secondary_index_range_scan_iterator_key_is_primary_key() {
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
         let mut it = secondary_index_range_scan(&db.reader, &view).await.unwrap();
         assert!(it.is_valid());
-        assert_eq!(it.record().key.as_deref(), Some(&b"/a"[..]));
+        assert_eq!(it.record_mut().key.as_deref(), Some(&b"/a"[..]));
         assert!(!it.next().await.unwrap());
         assert!(!it.is_valid());
         drop(it);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }

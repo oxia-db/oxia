@@ -27,12 +27,14 @@ name = "oxia-rs"
 path = "src/main.rs"
 
 [dependencies]
-oxia-yaml.workspace = true
+oxia-async.workspace = true
+oxia-banner.workspace = true
 oxia-tls.workspace = true
 oxia-rpc.workspace = true
 oxia-metrics.workspace = true
+oxia-panic.workspace = true
 oxia-logging.workspace = true
-oxia-config.workspace = true
+oxia-yaml.workspace = true
 # The messages and the call of `health`
 buffa.workspace = true
 bytes.workspace = true
@@ -41,19 +43,27 @@ clap_complete.workspace = true
 http.workspace = true
 # The logger, whose level follows the configuration of --sconfig, and the metrics
 oxia-server.workspace = true
-oxia-ctl.workspace = true
+oxia-config.workspace = true
+# SIGINT and SIGTERM, which shut the servers down
+oxia-signal.workspace = true
 # The key sorting of --key-sorting, and the messages of the health service
 oxia-proto.workspace = true
-oxia-rt.workspace = true
 # The MANIFEST of the data server, whose instance id the banner shows
+oxia-slot.workspace = true
 roble.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# SIGINT and SIGTERM, which shut the data server down
-signal-hook.workspace = true
 tracing.workspace = true
-# The changes of the configuration of --sconfig, which the data server applies
-tokio = { workspace = true, features = ["sync"] }
+
+# The runtime of `main`. `polling` beside the default io_uring, as in oxia-rt:
+# compio uses epoll where the kernel refuses io_uring. Under `--cfg compio_sim`,
+# compio is the same release with compio-sim's hooks (compio-dst, whose library
+# is still `compio`).
+[target.'cfg(not(compio_sim))'.dependencies]
+compio = { workspace = true, features = ["macros", "polling"] }
+
+[target.'cfg(compio_sim)'.dependencies]
+compio-dst = { workspace = true, features = ["macros", "polling"] }
 
 # jemalloc as the global allocator wherever it builds, and the system's elsewhere
 # (MSVC). Its background threads, on Linux, give the freed pages back to the
@@ -64,15 +74,15 @@ tikv-jemallocator = { workspace = true, features = ["background_threads"] }
 
 [dev-dependencies]
 grpc-compio.workspace = true
-# The provider of the server that the tests of `server` make panic
-oxia-shard.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-error.workspace = true
+# The bug that the tests of `server` put in the logger
+tracing-subscriber.workspace = true
 # The certificates of the TLS tests of `health`
 rcgen.workspace = true
-# The signals that the tests of `server` send to their own process, without
-# spawning `kill`, which corrupts the heap of the tests of `health`
+# The signals that the tests send to a server
 rustix.workspace = true
+tokio = { workspace = true, features = ["macros", "sync"] }
 
 [lints]
 workspace = true

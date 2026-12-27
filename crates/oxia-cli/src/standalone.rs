@@ -19,15 +19,15 @@ use std::path::PathBuf;
 use clap::builder::{PossibleValue, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args};
-use oxia_config::Duration;
+use oxia_async::{CancellationToken, Tasks};
+use oxia_banner::Banner;
+use oxia_config::{Config, DEFAULT_WAL_CACHE_SIZE_BYTES, InitialShards};
 use oxia_proto::replication::KeySortingType;
-use oxia_rt::Runtime;
-use oxia_server::config::Config;
-use oxia_server::{CancellationToken, DataServer, Server, ServerConfig, StandaloneShards};
+use oxia_server::{DataServer, Lifecycle};
+use oxia_signal::notify_context;
+use oxia_yaml::Duration;
 
-use crate::common::banner::{self, Field};
 use crate::common::version::{self, Info};
-use crate::server::{catch_signals, serve};
 
 #[derive(Debug, Args)]
 #[command(
@@ -63,9 +63,9 @@ pub(crate) struct Cmd {
     /// Retention time for the entries in the write-ahead-log
     #[arg(long, default_value = "1h")]
     wal_retention_time: Duration,
-    /// Memory in MB that the write-ahead-logs cache their entries in
-    #[arg(long, default_value_t = 256)]
-    wal_cache_size_mb: i64,
+    /// Limit in bytes of the memory that all the write-ahead-logs of the server cache their entries in
+    #[arg(long, default_value_t = DEFAULT_WAL_CACHE_SIZE_BYTES)]
+    wal_cache_size_bytes: usize,
     /// Whether to sync data in write-ahead-logs
     #[arg(long, default_value_t = true, action = ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     wal_sync_data: bool,
@@ -82,31 +82,37 @@ pub(crate) struct Cmd {
 
 impl Cmd {
     /// Runs the standalone server until SIGINT or SIGTERM, once it has printed
-    /// its banner to the output that `banner` opens, if any.
-    pub(crate) fn exec<W: Write>(&self, banner: Option<impl FnOnce() -> W>) -> io::Result<()> {
+    /// its banner to `out`, if any.
+    pub(crate) async fn exec(&self, out: Option<&mut impl Write>) -> io::Result<()> {
         let (config, shards) = (self.config(), self.shards());
-        if let Some(out) = banner {
-            print_banner(&mut out(), &config);
+        if let Some(out) = out {
+            let storage = &config.storage;
+            let banner = Banner::new("STANDALONE", Info::current().version)
+                .field("Public Endpoint", &config.server.public.bind_address)
+                .metrics(config.observability.metric.url().as_deref())
+                .pprof()
+                .field("WAL Dir", storage.wal.dir.display())
+                .field("Data Dir", storage.database.dir.display());
+            // As in Go, a banner that can't be written doesn't stop the server
+            let _ = write!(out, "{banner}");
         }
-        let signals = catch_signals()?;
+        let tasks = Tasks::new(CancellationToken::new());
+        let signalled = notify_context(&tasks)?;
         version::register_metric(&Info::current());
-        Runtime::block_on_compio(|_| async move {
-            let config = ServerConfig::standalone(config, shards);
-            let ctx = CancellationToken::new();
-            let started = Server::bootstrap(config, ctx.clone()).await;
-            let server = started.map_err(io::Error::other)?;
-            tracing::info!(
-                public_port = server.public_port(),
-                wal_dir = %self.wal_dir.display(),
-                data_dir = %self.data_dir.display(),
-                "Started the standalone server"
-            );
-            serve(server, &ctx, "standalone server", signals).await
-        })?
+        tracing::info!(options = ?config, ?shards, "Starting Oxia standalone");
+        let mut server = DataServer::new(signalled, config).initial_shards(shards);
+        let served = async {
+            server.bootstrap().await.map_err(io::Error::other)?;
+            tracing::info!("Shutting down the standalone server");
+            server.close().await.map_err(io::Error::other)
+        };
+        let served = served.await;
+        tasks.close().await;
+        served
     }
 
-    fn shards(&self) -> StandaloneShards {
-        StandaloneShards {
+    fn shards(&self) -> InitialShards {
+        InitialShards {
             count: self.shards,
             key_sorting: self.key_sorting,
             notifications_enabled: self.notifications_enabled,
@@ -127,28 +133,15 @@ impl Cmd {
             .clone_from(&self.metrics_addr);
         config.storage.wal.dir.clone_from(&self.wal_dir);
         config.storage.wal.retention = self.wal_retention_time;
-        config.storage.wal.cache_size_mb = self.wal_cache_size_mb;
+        config.storage.wal.cache_size_bytes = self.wal_cache_size_bytes;
         config.storage.wal.sync = Some(self.wal_sync_data);
         config.storage.notification.retention = self.notifications_retention_time;
         config.storage.database.dir.clone_from(&self.data_dir);
         config.storage.database.read_cache_size_mb = self.db_cache_size_mb;
+        // Its shards don't enable the checksum of their databases
+        config.scheduler.checksum.interval = Duration::from_secs(-1);
         config
     }
-}
-
-fn print_banner(out: &mut impl Write, config: &Config) {
-    let fields = vec![
-        Field::new("Component", "STANDALONE"),
-        Field::new("Public Endpoint", &config.server.public.bind_address),
-        banner::get_metrics_field(&config.observability.metric),
-        banner::get_pprof_field(),
-        Field::new("WAL Dir", config.storage.wal.dir.display().to_string()),
-        Field::new(
-            "Data Dir",
-            config.storage.database.dir.display().to_string(),
-        ),
-    ];
-    banner::print(out, Info::current().version, fields);
 }
 
 /// The error of a key sorting that isn't one, as Go's `ParseKeySortingType`.

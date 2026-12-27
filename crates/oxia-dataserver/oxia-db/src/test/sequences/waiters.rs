@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use oxia_rt::Runtime;
+use oxia_rt::spawn;
 
 use super::*;
 use crate::tests::poll_now;
@@ -104,22 +104,19 @@ fn test_sequence_waiters_end_in_order() {
 
 /// A waiter keeps only the last key that it didn't receive, and a task that
 /// waits for a key wakes when a write gives one.
-#[test]
-fn test_sequence_waiter_receives_the_last_key() {
-    Runtime::block_on_compio(|runtime| async move {
-        let waiters = SequenceWaiters::default();
-        let mut waiter = waiters.register(b"a");
-        waiters.updated(b"a", b"a-1");
-        waiters.updated(b"a", b"a-2");
-        assert_eq!(receive_now(&mut waiter), received(b"a-2"));
+#[compio::test]
+async fn test_sequence_waiter_receives_the_last_key() {
+    let waiters = SequenceWaiters::default();
+    let mut waiter = waiters.register(b"a");
+    waiters.updated(b"a", b"a-1");
+    waiters.updated(b"a", b"a-2");
+    assert_eq!(receive_now(&mut waiter), received(b"a-2"));
 
-        let task = runtime.spawn(async move { waiter.next().await.map(<[u8]>::to_vec) });
-        // The task waits for the key
-        oxia_rt::sleep(Duration::from_millis(1)).await;
-        waiters.updated(b"a", b"a-5");
-        assert_eq!(task.await.as_deref(), Some(&b"a-5"[..]));
-    })
-    .expect("compio starts");
+    let task = spawn(async move { waiter.next().await.map(<[u8]>::to_vec) });
+    // The task waits for the key
+    oxia_rt::sleep(Duration::from_millis(1)).await;
+    waiters.updated(b"a", b"a-5");
+    assert_eq!(task.await.unwrap().as_deref(), Some(&b"a-5"[..]));
 }
 
 /// A waiter that the database ended still receives the key that it was
@@ -137,17 +134,14 @@ fn test_sequence_waiter_receives_its_key_once_ended() {
 /// A task that waits on a waiter with no key wakes when the database ends
 /// it. Not in the Go tests: there, a goroutine that waits on a channel wakes
 /// as the channel closes.
-#[test]
-fn test_sequence_waiter_wakes_its_task_when_ended() {
-    Runtime::block_on_compio(|runtime| async move {
-        let waiters = SequenceWaiters::default();
-        let mut waiter = waiters.register(b"a");
-        let task = runtime.spawn(async move { waiter.next().await.is_none() });
-        oxia_rt::sleep(Duration::from_millis(1)).await;
-        drop(waiters);
-        assert!(task.await);
-    })
-    .expect("compio starts");
+#[compio::test]
+async fn test_sequence_waiter_wakes_its_task_when_ended() {
+    let waiters = SequenceWaiters::default();
+    let mut waiter = waiters.register(b"a");
+    let task = spawn(async move { waiter.next().await.is_none() });
+    oxia_rt::sleep(Duration::from_millis(1)).await;
+    drop(waiters);
+    assert!(task.await.unwrap());
 }
 
 /// A waiter whose sequence a write updates during the read of its last key

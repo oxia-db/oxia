@@ -20,8 +20,8 @@ use std::time::Duration;
 
 use buffa::{EnumValue, MessageField};
 use oxia_backoff::backoff::new_back_off_with_initial_interval;
-use oxia_config::DEFAULT_NAMESPACE;
 use oxia_error::{Code, Status};
+use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::replication::{
     AddFollowerRequest, BecomeLeaderRequest, EntryId, Feature, FollowerFeatures, GetStatusResponse,
     NewTermOptions, NewTermResponse, ServingStatus,
@@ -56,6 +56,7 @@ pub struct Coordinator<'c> {
     leader: Cell<Option<usize>>,
     elected: RefCell<Vec<(i64, usize)>>,
     term_features: RefCell<Vec<EnumValue<Feature>>>,
+    has_notifications: bool,
 }
 
 impl<'c> Coordinator<'c> {
@@ -74,6 +75,16 @@ impl<'c> Coordinator<'c> {
             leader: Cell::new(None),
             elected: RefCell::default(),
             term_features: RefCell::default(),
+            has_notifications: false,
+        }
+    }
+
+    /// The same, whose terms have notifications.
+    #[must_use]
+    pub fn notifications(self) -> Self {
+        Coordinator {
+            has_notifications: true,
+            ..self
         }
     }
 
@@ -82,7 +93,10 @@ impl<'c> Coordinator<'c> {
     /// connections of its own.
     #[must_use]
     pub fn successor(&self) -> Self {
-        let successor = Coordinator::of_shard(self.cluster, self.shard());
+        let successor = Coordinator {
+            has_notifications: self.has_notifications,
+            ..Coordinator::of_shard(self.cluster, self.shard())
+        };
         successor.record(self.term(), self.leader());
         successor
     }
@@ -381,6 +395,7 @@ impl<'c> Coordinator<'c> {
     fn term_options(&self) -> NewTermOptions {
         NewTermOptions {
             features: self.term_features.borrow().clone(),
+            enable_notifications: self.has_notifications,
             ..NewTermOptions::default()
         }
     }

@@ -33,7 +33,6 @@ use opentelemetry_sdk::metrics::reader::MetricReader;
 use opentelemetry_sdk::metrics::{InstrumentKind, ManualReader, Pipeline, Temporality};
 use oxia_key::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
-use oxia_rt::Runtime;
 use roble::sim::SimFs;
 use roble::{Disk, FileFs, Fs, WriteBuf};
 
@@ -57,28 +56,24 @@ pub(crate) const ENCODERS: [Encoder; 2] = [Encoder::Natural, Encoder::Hierarchic
 pub(crate) const KEY_BEFORE_INTERNAL_REGION: &[u8] = b"\xff\xffa";
 pub(crate) const KEY_AFTER_INTERNAL_REGION: &[u8] = b"\xff\xffz";
 
-/// Runs `test` in a simulation, with a factory of stores on a simulated
+/// Runs `test` with a factory of stores on a simulated
 /// filesystem, with the options of Go's `NewFactoryOptionsForTest`.
-pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) -> T {
-    simulate_on(SimFs::new(), test)
+pub(crate) async fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) -> T {
+    simulate_on(SimFs::new(), test).await
 }
 
 /// As [`simulate`], on `fs`.
-pub(crate) fn simulate_on<F: Fs + 'static, T>(
+pub(crate) async fn simulate_on<F: Fs + 'static, T>(
     fs: F,
     test: impl AsyncFnOnce(Factory<F>, F) -> T,
 ) -> T {
-    crate::tests::logged(|| {
-        Runtime::block_on_compio(async move |runtime| {
-            let config = FactoryConfig {
-                cache_size_mb: 1,
-                ..FactoryConfig::default()
-            };
-            let factory = Factory::new(fs.clone(), runtime, config);
-            test(factory, fs).await
-        })
-        .expect("compio starts")
-    })
+    let _logged = crate::tests::log_to_nowhere();
+    let config = FactoryConfig {
+        cache_size_mb: 1,
+        ..FactoryConfig::default()
+    };
+    let factory = Factory::new(fs.clone(), config);
+    test(factory, fs).await
 }
 
 /// The store of shard 1, with `encoder`.
@@ -243,10 +238,10 @@ pub(crate) async fn new_cold_kv(factory: &Factory<SimFs>, shard: i64, keys: &[&[
 /// A factory of its own over the same files, whose caches are empty: the reads of its stores wait
 /// on the disk, and fail when it fails.
 pub(crate) fn cold<F: Fs>(factory: &Factory<F>) -> Factory<F> {
-    let (fs, runtime) = (factory.env.fs.clone(), factory.env.runtime.clone());
+    let fs = factory.env.fs.clone();
     Factory {
         wal: factory.wal,
-        ..Factory::new(fs, runtime, factory.config.clone())
+        ..Factory::new(fs, factory.config.clone())
     }
 }
 
@@ -554,25 +549,24 @@ impl MetricReader for Reader {
     }
 }
 
-/// Runs `test` on the runtime of a slot, with a factory of stores on a
+/// Runs `test` with a factory of stores on a
 /// filesystem on disk, in a directory of its own, with the options of Go's
 /// `NewFactoryOptionsForTest`. A conversion renames directories, which the
 /// simulated filesystem doesn't.
-pub(crate) fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Factory<FaultFs>, FaultFs) -> T) -> T {
+pub(crate) async fn on_disk<T>(
+    name: &str,
+    test: impl AsyncFnOnce(Factory<FaultFs>, FaultFs) -> T,
+) -> T {
     let dir = TempDir::new(name);
-    crate::tests::logged(|| {
-        Runtime::block_on_compio(async |runtime| {
-            let fs = FaultFs::default();
-            let config = FactoryConfig {
-                data_dir: dir.0.join("data"),
-                cache_size_mb: 1,
-                ..FactoryConfig::default()
-            };
-            let factory = Factory::new(fs.clone(), runtime, config);
-            test(factory, fs).await
-        })
-        .unwrap()
-    })
+    let _logged = crate::tests::log_to_nowhere();
+    let fs = FaultFs::default();
+    let config = FactoryConfig {
+        data_dir: dir.0.join("data"),
+        cache_size_mb: 1,
+        ..FactoryConfig::default()
+    };
+    let factory = Factory::new(fs.clone(), config);
+    test(factory, fs).await
 }
 
 /// A directory of its own, removed once dropped, for a store on disk.

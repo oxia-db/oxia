@@ -73,9 +73,11 @@ impl<F: Fs> IndexRangeScanIter<F> {
 
     /// The record it is on, with its key and the secondary key of its entry:
     /// the records come in the order of their secondary keys, which the
-    /// clients need to merge those of several shards in that order.
-    pub(crate) fn record(&self) -> &GetResponse {
-        &self.record
+    /// clients need to merge those of several shards in that order. Whoever
+    /// swaps it for another has it without a copy: the next one writes every
+    /// field, in the buffers that are there.
+    pub(crate) fn record_mut(&mut self) -> &mut GetResponse {
+        &mut self.record
     }
 
     /// Moves to the next record.

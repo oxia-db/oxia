@@ -14,14 +14,14 @@
 
 //! The tests of what a reader of a log says of it.
 
-use super::*;
 use crate::log::tests::{
     NAMESPACE, SEGMENT_SIZE, copy_go_wal, entry_id, log_config_with, open_log, run, shard_dir,
 };
+use crate::log::*;
 
-#[test]
-fn test_shard_log_offsets_of_an_empty_log() {
-    run("empty", async |_, dir| {
+#[compio::test]
+async fn test_shard_log_offsets_of_an_empty_log() {
+    run("empty", async |dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
         let mut log = opened.unwrap();
@@ -37,13 +37,14 @@ fn test_shard_log_offsets_of_an_empty_log() {
         let last = log.reader().last_entry_id().await.unwrap();
         assert_eq!(last, entry_id(INVALID_TERM, INVALID_OFFSET));
         log.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The offsets and the terms of the entries are those of the log, also of one that Go wrote.
-#[test]
-fn test_shard_log_offsets_of_a_go_wal() {
-    run("go-offsets", async |_, dir| {
+#[compio::test]
+async fn test_shard_log_offsets_of_a_go_wal() {
+    run("go-offsets", async |dir| {
         for (shard, entries) in [(0, 20), (1, 12)] {
             copy_go_wal(shard, &shard_dir(&dir, shard));
             let config = log_config_with(&dir, SEGMENT_SIZE);
@@ -62,22 +63,24 @@ fn test_shard_log_offsets_of_a_go_wal() {
             assert_eq!(last, entry_id(2, entries - 1));
             log.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// An entry that isn't a `LogEntry` has no term.
-#[test]
-fn test_shard_log_entry_id_fails_on_an_undecodable_entry() {
-    run("undecodable", async |_, dir| {
+#[compio::test]
+async fn test_shard_log_entry_id_fails_on_an_undecodable_entry() {
+    run("undecodable", async |dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
         let log = opened.unwrap();
         log.wal().append(0, &[0xff]).await.unwrap();
         let error = log.reader().last_entry_id().await.unwrap_err();
         assert!(
-            matches!(error, ShardError::InvalidEntry { offset: 0, .. }),
+            matches!(error, ShardError::EntryInvalid { offset: 0, .. }),
             "{error}"
         );
         log.close().await.unwrap();
-    });
+    })
+    .await;
 }

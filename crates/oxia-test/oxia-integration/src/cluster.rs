@@ -17,13 +17,19 @@ use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
+use bytes::Bytes;
 use compio_sim::fs::Disk;
 use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
-use oxia_server::config::Config;
+use http::HeaderMap;
+use oxia_config::Config;
+use oxia_rpc::client::ClientPool;
+use oxia_rt::{sleep, spawn, timeout};
 use oxia_server::error::DataServerError;
-use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
+use oxia_server::{CancellationToken, DataServer, Lifecycle};
+use oxia_shard::replication::ReplicationProviderFactory;
 use tokio::sync::oneshot;
 
 use crate::fs::SimFileFs;
@@ -35,6 +41,11 @@ mod tests;
 const PUBLIC_PORT: u16 = 6648;
 
 const INTERNAL_PORT: u16 = 6649;
+
+const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
+
+/// How long a server may take to answer, or to fail: far longer than any does.
+const START_LIMIT: Duration = Duration::from_secs(600);
 
 /// The directory of the databases of a server, on the disk of its machine.
 pub const DATABASE_DIR: &str = "/oxia/db";
@@ -74,10 +85,18 @@ struct Slot {
     running: RefCell<Option<Running>>,
 }
 
-/// The process of a server that runs, and what closes it.
+/// The process of a server that runs. Dropped, it has the server close.
 struct Running {
     process: Process,
-    close: oneshot::Sender<oneshot::Sender<()>>,
+    ctx: CancellationToken,
+    /// Resolves once the server has closed, whoever ended it, or its process has.
+    closed: oneshot::Receiver<Result<(), DataServerError>>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.ctx.cancel();
+    }
 }
 
 impl Cluster {
@@ -182,7 +201,7 @@ impl Cluster {
     ///
     /// # Errors
     ///
-    /// As [`Server::bootstrap`], whose process then ends.
+    /// As [`Lifecycle::bootstrap`], whose process then ends.
     ///
     /// # Panics
     ///
@@ -190,10 +209,13 @@ impl Cluster {
     pub async fn start(&self, i: usize) -> Result<(), DataServerError> {
         assert!(!self.is_running(i), "server {i} runs already");
         let slot = &self.servers[i];
-        let (started, starting) = oneshot::channel();
-        let (close, closing) = oneshot::channel::<oneshot::Sender<()>>();
-        let main = Rc::new(Cell::new(Some((started, closing))));
-        let config = self.config();
+        let ctx = CancellationToken::new();
+        let replication = ReplicationProviderFactory::default();
+        let server = DataServer::with_providers(ctx.clone(), self.config(), SimFileFs, replication);
+        let addresses = [self.public_address(i), self.internal_address(i)];
+        let (starts, started) = oneshot::channel();
+        let (closes, closed) = oneshot::channel();
+        let main = Rc::new(Cell::new(Some((server, addresses, starts, closes))));
         // A process boots its main again only on a restart, which the cluster
         // doesn't do: a crashed server starts as a new process
         let process = process::Builder::new(format!("server-{i}"))
@@ -201,28 +223,38 @@ impl Cluster {
             .cores(self.cores.get())
             .machine(slot.machine)
             .spawn(move || {
-                let (main, config) = (main.take(), config.clone());
+                let main = main.take();
                 async move {
-                    let (started, closing) = main.expect("the cluster boots a process once");
-                    let config = ServerConfig::on(config, SimFileFs);
-                    match Server::bootstrap(config, CancellationToken::new()).await {
-                        Ok(server) => {
-                            let _ = started.send(Ok(()));
-                            // Closed by [`Cluster::close`], or once the cluster is gone
-                            let closed = closing.await;
-                            let _ = server.close().await;
-                            let _ = closed.map(|closed| closed.send(()));
+                    let main = main.expect("the cluster boots a process once");
+                    let (mut server, addresses, starts, closes) = main;
+                    let serving = spawn(async move {
+                        server.bootstrap().await?;
+                        server.close().await
+                    });
+                    // From its own machine, which no partition of the network cuts from it
+                    let answer = async {
+                        while !(serving.is_finished() || serve(&addresses).await) {
+                            sleep(Duration::from_millis(1)).await;
                         }
-                        Err(error) => {
-                            let _ = started.send(Err(error));
-                        }
+                    };
+                    let answered = timeout(START_LIMIT, answer).await;
+                    answered.expect("a server answers, or fails to start");
+                    if !serving.is_finished() {
+                        let _ = starts.send(());
                     }
+                    let _ = closes.send(serving.await.expect("a server doesn't panic"));
                 }
             });
-        starting
-            .await
-            .expect("a server's process reports its start")?;
-        *slot.running.borrow_mut() = Some(Running { process, close });
+        if started.await.is_err() {
+            return closed
+                .await
+                .expect("a server's process says why it fails to start");
+        }
+        *slot.running.borrow_mut() = Some(Running {
+            process,
+            ctx,
+            closed,
+        });
         Ok(())
     }
 
@@ -241,11 +273,10 @@ impl Cluster {
     /// Closes server `i` as its process would on a signal, if it runs.
     pub async fn close(&self, i: usize) {
         let running = self.servers[i].running.borrow_mut().take();
-        if let Some(running) = running {
-            let (closed, closing) = oneshot::channel();
-            // Answered once the server closed, or at once if its process ended
-            let _ = running.close.send(closed);
-            let _ = closing.await;
+        if let Some(mut running) = running {
+            running.ctx.cancel();
+            // At once if its process ended
+            let _ = (&mut running.closed).await;
             process::kill(running.process);
         }
     }
@@ -295,6 +326,20 @@ impl Cluster {
         config.observability.metric.enabled = Some(false);
         config
     }
+}
+
+/// Whether the servers on `addresses` answer a health check.
+async fn serve(addresses: &[String]) -> bool {
+    let pool = ClientPool::new(None, None);
+    let timeout = Some(Duration::from_secs(1));
+    for address in addresses {
+        let client = pool.connect(address).expect("an address is a valid one");
+        let checked = client.invoke(HEALTH_CHECK, Bytes::new(), HeaderMap::new(), timeout);
+        if checked.await.is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 impl std::fmt::Debug for Cluster {

@@ -20,7 +20,7 @@ use super::metrics::meter_provider;
 
 /// The name of the meter of Oxia's metrics, which the exporter gives them as
 /// their `otel_scope_name`.
-pub const METER_NAME: &str = "oxia";
+pub(crate) const METER_NAME: &str = "oxia";
 
 /// The meter of Oxia's metrics, as Go's `GetMeter`: on the provider of the
 /// process, [`meter_provider`].

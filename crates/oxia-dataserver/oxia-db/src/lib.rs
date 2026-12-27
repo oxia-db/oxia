@@ -60,11 +60,11 @@ use roble::Fs;
 
 pub use self::db::feature;
 pub use self::db::{
-    Applied, Db, DbReader, EndOnClose, Gets, INVALID_OFFSET, INVALID_TERM, Keys, NewTermConfig,
-    Records, Rejection, Stats, Term, TermConfig, WeakDbReader,
+    Applied, Db, DbReader, Gets, INVALID_OFFSET, INVALID_TERM, Keys, NewTermConfig, Records,
+    Rejection, Stats, Term, TermConfig, WeakDbReader,
 };
 pub use self::error::DbError;
-pub use self::factory::{Checkpoint, CheckpointState, Factory, FactoryConfig};
+pub use self::factory::{Factory, FactoryConfig};
 pub use self::kvstore::{Snapshot, SnapshotChunk, SnapshotLoader};
 pub use self::notifications::{NotificationBatches, NotificationsReader};
 pub use self::sequences::waiters::SequenceUpdates;
@@ -165,10 +165,10 @@ pub trait Database {
     /// one, whether it failed or not, or after the open, within 500 ms and 5 minutes.
     fn next_trim(&self) -> Instant;
 
-    /// Closes the database, which flushes it, once every reader is dropped, with the reads in
-    /// progress, which have one each. Those of the clients have a
-    /// [moment](FactoryConfig::close_grace) to end, and it then [ends](DbReader::end_on_close) those
-    /// left. The readers of its notifications and of its sequences hold none: they end.
+    /// Closes the database, which flushes it, once every reader is dropped. The reads in progress of
+    /// the clients, which have one each, have a [moment](FactoryConfig::close_grace) to end, and it
+    /// then ends those left, with [`DbError::Closed`], even one that nobody goes on with. The
+    /// readers of its notifications and of its sequences hold none: they end.
     ///
     /// # Errors
     ///
@@ -183,19 +183,13 @@ pub trait Database {
     async fn delete(self) -> Result<(), DbError>;
 }
 
-/// A read in progress that a database can end, as it closes: one of a client that may stop taking
-/// the results. Nothing runs the read then, not even to end it, and the database would wait for it.
-pub trait ReadInProgress {
-    /// Ends the read: drops all that it has of the database, before this returns.
-    fn end(&self);
-}
-
 /// What reads the [`Database`] of a shard: for the clients of its leader, for a new leader, for a
 /// member that starts from its files, and for the log, which has it flushed.
 ///
 /// A read that runs beside a change sees the database as it was before it. A clone is another
-/// reader, and each keeps the database open. So does the cursor of a read, which has a reader of
-/// its own: dropping it ends the read, wherever that was.
+/// reader, and each keeps the database open. So does a read of the clients, [`Gets`], [`Keys`] or
+/// [`Records`], which has a reader of its own: dropping it ends the read, wherever that was, and so
+/// does the [close](Database::close) of the database.
 #[allow(
     async_fn_in_trait,
     reason = "a shard's tasks run on the thread of its slot: their futures are not sent"

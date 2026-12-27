@@ -39,7 +39,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::{fs, io};
 
 use buffa::{EnumValue, Message, MessageView};
-use oxia_checksum::Checksum;
+use oxia_crc::Checksum;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType,
@@ -52,7 +52,6 @@ use oxia_proto::proto::{
     StorageEntry,
 };
 use oxia_proto::replication::{Feature, LogEntry};
-use oxia_rt::Runtime;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 use roble::roble_format::batch::Batch;
@@ -78,7 +77,7 @@ use crate::{
 pub use self::fixtures::*;
 pub use self::golden::decode_key;
 pub use self::golden::{GO_BATCH_FEATURES, go_batches};
-pub use self::harness::{CapturedLogs, OnDisk, logged, logged_test, output};
+pub use self::harness::{CapturedLogs, OnDisk, log_to_nowhere, output};
 pub use self::requests::*;
 pub use self::stores::keys;
 pub(crate) use self::stores::{Write, assert_writes, count_read_failures, new_kv, put_records};

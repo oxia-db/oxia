@@ -27,7 +27,8 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{Registry, fmt, reload};
 
-use oxia_config::LogOptions;
+use crate::LogOptions;
+use crate::error::UnknownLogLevel;
 
 #[cfg(test)]
 #[path = "test/logging.rs"]
@@ -99,11 +100,15 @@ pub fn reconfigure_logger(options: &LogOptions) -> bool {
 
 /// The level that `level` names, whatever its case, as Go's `ParseLogLevel`:
 /// one of `debug`, `info`, `warn` and `error`.
-#[must_use]
-pub fn parse_log_level(level: &str) -> Option<Level> {
+///
+/// # Errors
+///
+/// If it names none of them.
+pub fn parse_log_level(level: &str) -> Result<Level, UnknownLogLevel> {
     [Level::DEBUG, Level::INFO, Level::WARN, Level::ERROR]
         .into_iter()
         .find(|known| known.as_str().eq_ignore_ascii_case(level))
+        .ok_or_else(|| UnknownLogLevel(level.to_owned()))
 }
 
 fn set_level(logger: &mut Logger, level: Level) {

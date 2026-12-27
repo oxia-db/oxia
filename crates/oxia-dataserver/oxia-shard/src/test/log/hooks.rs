@@ -14,32 +14,27 @@
 
 //! The tests of what a shard does when things happen to its log.
 
-use oxia_db::Database;
-use oxia_db::tests::{CapturedLogs, follow, put, puts, write_entry};
-use roble::sim::SimFs;
+use oxia_db::tests::CapturedLogs;
 
-use super::*;
-use crate::log::tests::{NAMESPACE, open_db, run};
+use crate::log::tests::NAMESPACE;
+use crate::log::*;
 
 /// The hooks only log what happens to the log: fanwal recovers from a failed
 /// write by itself, and a log that stopped for good fails every call.
-#[test]
-fn test_shard_hooks_log_what_happens_to_the_log() {
+#[compio::test]
+async fn test_shard_hooks_log_what_happens_to_the_log() {
     let logs = CapturedLogs::new(tracing::Level::INFO);
-    run("hooks", async |runtime, _| {
-        let fs = SimFs::new();
-        let mut db = open_db(&runtime, &fs).await;
-        let entry = write_entry(0, puts(vec![put("k", "v")]));
-        follow(&mut db, &entry).await.unwrap();
-        fs.fail_at(1);
-        let hooks = ShardHooks::new(NAMESPACE, 0, db.reader().downgrade());
-        let flushed = hooks.before_trim(0).await.unwrap_err();
-        assert!(flushed.to_string().contains("simulated failure"));
-        hooks.on_disk_full().await;
-        let cause = Arc::new(io::Error::other("the disk failed"));
-        hooks.on_write_error(Arc::clone(&cause)).await;
-        hooks.on_failed(cause).await;
-    });
+    let hooks = ShardHooks {
+        namespace: NAMESPACE.to_owned(),
+        shard: 0,
+        before_trim: async || Err(io::Error::other("a failure")),
+    };
+    let failed = hooks.before_trim(0).await.unwrap_err();
+    assert_eq!(failed.to_string(), "a failure");
+    hooks.on_disk_full().await;
+    let cause = Arc::new(io::Error::other("the disk failed"));
+    hooks.on_write_error(Arc::clone(&cause)).await;
+    hooks.on_failed(cause).await;
     for expected in [
         "Failed to flush the database before trimming the wal",
         "The disk has no room for the next segment of the wal",
@@ -48,16 +43,4 @@ fn test_shard_hooks_log_what_happens_to_the_log() {
     ] {
         assert_eq!(logs.lines(expected).len(), 1, "{expected}");
     }
-}
-
-/// The hooks don't keep the database open. Once it closed, it has nothing left to flush: a trim
-/// goes on.
-#[test]
-fn test_shard_hooks_flush_nothing_once_the_database_closed() {
-    run("closed", async |runtime, _| {
-        let db = open_db(&runtime, &SimFs::new()).await;
-        let hooks = ShardHooks::new(NAMESPACE, 0, db.reader().downgrade());
-        db.close().await.unwrap();
-        hooks.before_trim(0).await.unwrap();
-    });
 }

@@ -27,8 +27,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::HeaderMap;
+use oxia_async::CancellationToken;
 use oxia_error::Status;
-use oxia_rt::Runtime;
 
 use crate::maelstrom::grpc_provider::GrpcProvider;
 use crate::maelstrom::grpc_provider::grpc_provider::{NEW_TERM, READ, REPLICATE, WRITE};
@@ -45,31 +45,30 @@ use crate::proto::replication::{Ack, Append, NewTermResponse};
 use crate::proto::replication::{EntryId, LogEntry, NewTermRequest};
 
 pub(in crate::maelstrom::grpc_provider) struct Env<W> {
-    pub(in crate::maelstrom::grpc_provider) runtime: Runtime,
     pub(in crate::maelstrom::grpc_provider) output: Buffer,
     pub(in crate::maelstrom::grpc_provider) output_arc: Arc<Output<W>>,
     pub(in crate::maelstrom::grpc_provider) provider: Rc<GrpcProvider<W>>,
     pub(in crate::maelstrom::grpc_provider) fake: Rc<FakeDataServer>,
 }
 
-pub(in crate::maelstrom::grpc_provider) fn run<F: Future<Output = ()>>(
+pub(in crate::maelstrom::grpc_provider) async fn run<F: Future<Output = ()>>(
     test: impl FnOnce(Rc<Env<Buffer>>) -> F,
 ) {
     let buffer = Buffer::default();
-    run_env(buffer.clone(), buffer, test);
+    run_env(buffer.clone(), buffer, test).await;
 }
 
-pub(in crate::maelstrom::grpc_provider) fn run_with<
+pub(in crate::maelstrom::grpc_provider) async fn run_with<
     W: io::Write + 'static,
     F: Future<Output = ()>,
 >(
     writer: W,
     test: impl FnOnce(Rc<Env<W>>) -> F,
 ) {
-    run_env(writer, Buffer::default(), test);
+    run_env(writer, Buffer::default(), test).await;
 }
 
-pub(in crate::maelstrom::grpc_provider) fn run_env<
+pub(in crate::maelstrom::grpc_provider) async fn run_env<
     W: io::Write + 'static,
     F: Future<Output = ()>,
 >(
@@ -77,30 +76,26 @@ pub(in crate::maelstrom::grpc_provider) fn run_env<
     buffer: Buffer,
     test: impl FnOnce(Rc<Env<W>>) -> F,
 ) {
-    oxia_rt::Runtime::block_on_compio(|runtime| async move {
-        let fake = Rc::new(FakeDataServer::default());
-        let server = TestServer::start(&runtime, Rc::clone(&fake)).await;
-        let address = format!("127.0.0.1:{}", server.port());
-        let output = Arc::new(Output::new("n2", writer));
-        let provider = GrpcProvider::new(
-            &runtime,
-            Arc::clone(&output),
-            &address,
-            &address,
-            "maelstrom",
-        );
-        let env = Rc::new(Env {
-            runtime,
-            output: buffer,
-            output_arc: output,
-            provider,
-            fake,
-        });
-        test(Rc::clone(&env)).await;
-        env.provider.pool.close();
-        server.close().await;
-    })
-    .expect("compio starts");
+    let fake = Rc::new(FakeDataServer::default());
+    let server = TestServer::start(Rc::clone(&fake)).await;
+    let address = format!("127.0.0.1:{}", server.port());
+    let output = Arc::new(Output::new("n2", writer));
+    let provider = GrpcProvider::new(
+        CancellationToken::new(),
+        Arc::clone(&output),
+        &address,
+        &address,
+        "maelstrom",
+    );
+    let env = Rc::new(Env {
+        output: buffer,
+        output_arc: output,
+        provider,
+        fake,
+    });
+    test(Rc::clone(&env)).await;
+    env.provider.pool.close();
+    server.close().await;
 }
 
 pub(in crate::maelstrom::grpc_provider) async fn wait_for(done: impl Fn() -> bool) {

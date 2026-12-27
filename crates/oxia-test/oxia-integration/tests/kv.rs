@@ -26,7 +26,7 @@ use compio_sim::net::{self, Group};
 use oxia_integration::{
     Client, Cluster, Coordinator, History, check_history, scenario, wait_caught_up,
 };
-use oxia_rt::Runtime;
+use oxia_rt::spawn;
 
 /// The rounds of a scenario, each of `PUTS` puts to `KEYS` keys, then a fault.
 const ROUNDS: usize = 4;
@@ -42,7 +42,7 @@ const CATCH_UP: Duration = Duration::from_secs(120);
 /// none is applied twice or out of order, and the followers catch up.
 #[test]
 fn test_kv_survives_leader_crashes() {
-    scenario("test_kv_survives_leader_crashes", |_| async move {
+    scenario("test_kv_survives_leader_crashes", || async move {
         let cluster = started_cluster().await;
         let coordinator = Coordinator::new(&cluster);
         let client = Client::new(&cluster);
@@ -71,14 +71,14 @@ fn test_kv_survives_leader_crashes() {
     ignore = "the WAL and shard store directories are created without syncing their parent directory, so a crash can lose them; un-skip once Oxia syncs the parent after creating them (see #2255)"
 )]
 fn test_kv_survives_lost_responses() {
-    scenario("test_kv_survives_lost_responses", |runtime| async move {
+    scenario("test_kv_survives_lost_responses", || async move {
         let cluster = started_cluster().await;
         let coordinator = Coordinator::new(&cluster);
         let client = Client::new(&cluster);
         let mut history = History::new();
         let mut leader = coordinator.elect_and_add_followers().await;
         for round in 0..ROUNDS {
-            faulty_put_round(&runtime, &cluster, &client, leader, round, &mut history).await;
+            faulty_put_round(&cluster, &client, leader, round, &mut history).await;
             let crashed = usize::try_from(compio_sim::rand::u64() % 3).expect("a server's index");
             cluster.crash(crashed);
             cluster
@@ -135,7 +135,6 @@ async fn check(
 }
 
 async fn faulty_put_round(
-    runtime: &Runtime,
     cluster: &Cluster,
     client: &Client<'_>,
     leader: usize,
@@ -148,7 +147,7 @@ async fn faulty_put_round(
         let value = format!("{round}-{n}");
         let fault = compio_sim::rand::u64() % 4;
         let after = Duration::from_millis(compio_sim::rand::u64() % 5);
-        let injected = runtime.spawn({
+        let injected = spawn({
             async move {
                 oxia_rt::sleep(after).await;
                 match fault {
@@ -161,7 +160,7 @@ async fn faulty_put_round(
         });
         let result = client.write(leader, &key, value.as_bytes()).await;
         history.record(&key, value.as_bytes(), &result);
-        let _ = injected.await;
+        injected.await.expect("it ends");
         net::heal_all();
     }
 }

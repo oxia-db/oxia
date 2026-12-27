@@ -16,7 +16,6 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, KeyComparisonType, PutRequest, Status, WriteRequest,
 };
-use oxia_rt::Runtime;
 
 use super::super::*;
 use super::fixtures::*;
@@ -28,8 +27,8 @@ use crate::tests::{
 };
 use crate::{Database, DbError};
 
-#[test]
-fn test_deferred_split_filter_child_write_keeps_internal_keys() {
+#[compio::test]
+async fn test_deferred_split_filter_child_write_keeps_internal_keys() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let key = "__oxia/internal";
@@ -48,11 +47,12 @@ fn test_deferred_split_filter_child_write_keeps_internal_keys() {
         assert_eq!(response.deletes[0].status.as_known(), Some(Status::OK));
         assert!(!key_exists(&db, key.as_bytes()).await);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_deferred_split_filter_recovery() {
+#[compio::test]
+async fn test_deferred_split_filter_recovery() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         assert!(db.reader.inner.deferred_split_filter().is_none());
@@ -79,11 +79,12 @@ fn test_deferred_split_filter_recovery() {
             Some(&filter)
         );
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_deferred_split_filter_parent_writes() {
+#[compio::test]
+async fn test_deferred_split_filter_parent_writes() {
     simulate(async move |stores| {
         let mut parent = open(&stores.factory, "parent", 1, Some(Encoder::Natural)).await;
         let mut child = stores.open(Encoder::Natural).await;
@@ -134,11 +135,12 @@ fn test_deferred_split_filter_parent_writes() {
         }
         parent.close().await.unwrap();
         child.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_deferred_split_filter_child_writes() {
+#[compio::test]
+async fn test_deferred_split_filter_child_writes() {
     simulate(async move |stores| {
         let (left, _) = split_ranges();
         let mut db = stores.open(Encoder::Natural).await;
@@ -183,14 +185,15 @@ fn test_deferred_split_filter_child_writes() {
         assert!(!held.contains(&deleted.key));
         assert_eq!(held.len(), records.len() - 1);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The internal keys of a record that the child doesn't keep go with it, whether a write of the
 /// child finds it, or a step goes over it: its shadow key, and the entries of its indexes. Not in
 /// the Go tests, which fail the callback that deletes them.
-#[test]
-fn the_internal_keys_of_a_dropped_record_go_with_it() {
+#[compio::test]
+async fn the_internal_keys_of_a_dropped_record_go_with_it() {
     simulate(async move |stores| {
         const SESSION_ID: i64 = 5;
         let (left, right) = split_keys_with("key-{}", 4);
@@ -234,11 +237,12 @@ fn the_internal_keys_of_a_dropped_record_go_with_it() {
         assert_eq!(held(&left[0]).await, [true; 3]);
         drop(reader);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_deferred_split_filter_child_write_fails_on_unreadable_record() {
+#[compio::test]
+async fn test_deferred_split_filter_child_write_fails_on_unreadable_record() {
     simulate(async move |stores| {
         let (_, right) = split_ranges();
         let mut db = stores.open(Encoder::Natural).await;
@@ -255,31 +259,29 @@ fn test_deferred_split_filter_child_write_fails_on_unreadable_record() {
         assert!(corrupted, "{err}");
         assert!(key_exists(&db, key.as_bytes()).await);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_db_set_deferred_split_filter_fails_when_write_fails() {
-    Runtime::block_on_compio(|runtime| async move {
-        let mut failures = 0;
-        for n in 1..=20 {
-            let stores = Stores::new(runtime.clone(), true);
-            let mut db = stores.open(Encoder::Natural).await;
-            let filter = DeferredSplitFilter {
-                max_hash: u32::MAX / 2,
-                parent_term: 1,
-                ..DeferredSplitFilter::default()
-            };
-            stores.fs.fail_at(n);
-            let result = db.set_deferred_split_filter(filter, None, 0).await;
-            stores.fs.stop_failing();
-            if result.is_err() {
-                assert!(db.reader.inner.deferred_split_filter().is_none());
-            }
-            let _ = db.close().await;
-            failures += usize::from(result.is_err());
+#[compio::test]
+async fn test_db_set_deferred_split_filter_fails_when_write_fails() {
+    let mut failures = 0;
+    for n in 1..=20 {
+        let stores = Stores::new(true);
+        let mut db = stores.open(Encoder::Natural).await;
+        let filter = DeferredSplitFilter {
+            max_hash: u32::MAX / 2,
+            parent_term: 1,
+            ..DeferredSplitFilter::default()
+        };
+        stores.fs.fail_at(n);
+        let result = db.set_deferred_split_filter(filter, None, 0).await;
+        stores.fs.stop_failing();
+        if result.is_err() {
+            assert!(db.reader.inner.deferred_split_filter().is_none());
         }
-        assert!(failures > 0, "no write failed");
-    })
-    .expect("compio starts");
+        let _ = db.close().await;
+        failures += usize::from(result.is_err());
+    }
+    assert!(failures > 0, "no write failed");
 }

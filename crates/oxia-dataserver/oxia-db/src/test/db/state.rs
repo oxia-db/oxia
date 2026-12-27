@@ -13,23 +13,25 @@
 // limitations under the License.
 
 use super::*;
+use crate::notifications::TRIMMED_NOTIFICATIONS_KEY;
 use crate::split::filter::SplitFilter;
 
-#[test]
-fn test_new_db_fails_on_invalid_namespace() {
+#[compio::test]
+async fn test_new_db_fails_on_invalid_namespace() {
     simulate(async move |stores| {
         let err = Db::open(&stores.factory, "../escape", 1, Some(Encoder::Natural))
             .await
             .unwrap_err();
         assert!(err.to_string().contains("path traversal"), "{err}");
-    });
+    })
+    .await;
 }
 
 /// The database refuses to open on an internal record that it can't read
 /// back, rather than serve the shard from a wrong state, and the failed open
 /// releases the store.
-#[test]
-fn test_new_db_fails_on_corrupted_internal_record() {
+#[compio::test]
+async fn test_new_db_fails_on_corrupted_internal_record() {
     let split_filter: &[u8] = b"__oxia/split-filter";
     let deferred_split_filter: &[u8] = b"__oxia/split-deferred-filter";
     let inherited_notifications: &[u8] = b"__oxia/split-notifications";
@@ -126,12 +128,13 @@ fn test_new_db_fails_on_corrupted_internal_record() {
                 .await
                 .unwrap();
             kv.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_db_set_split_filter() {
+#[compio::test]
+async fn test_db_set_split_filter() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         assert_eq!(db.split_filter, None);
@@ -148,11 +151,12 @@ fn test_db_set_split_filter() {
         let db = stores.open(Encoder::Natural).await;
         assert_eq!(db.split_filter, Some(filter));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_db_reset_checksum_keeps_feature_enabled() {
+#[compio::test]
+async fn test_db_reset_checksum_keeps_feature_enabled() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
@@ -168,7 +172,8 @@ fn test_db_reset_checksum_keeps_feature_enabled() {
                 .contains(Feature::FEATURE_DB_CHECKSUM)
         );
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Opening a database releases its store when it fails to read the state of
@@ -179,8 +184,8 @@ fn test_db_reset_checksum_keeps_feature_enabled() {
 /// only its get reads. The open of the store ignores a failure to remove the
 /// files that it no longer needs: a failure after its operations fails the
 /// open.
-#[test]
-fn test_new_db_fails_when_read_fails() {
+#[compio::test]
+async fn test_new_db_fails_when_read_fails() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         enable_features(&mut db, &[Feature::FEATURE_DB_CHECKSUM], 0)
@@ -223,7 +228,8 @@ fn test_new_db_fails_when_read_fails() {
             }
         }
         assert!(failures > 0);
-    });
+    })
+    .await;
 }
 
 /// Opening the database reads the feature flags back: when a read fails, it
@@ -231,8 +237,8 @@ fn test_new_db_fails_when_read_fails() {
 /// which would apply the entries with those features off. Go makes the table
 /// of the flags unreadable, and the simulated filesystem fails each of the
 /// operations of an open in turn, from a cache that is empty.
-#[test]
-fn test_db_feature_flags_read_failure() {
+#[compio::test]
+async fn test_db_feature_flags_read_failure() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         enable_features(&mut db, &[Feature::FEATURE_DB_CHECKSUM], 0)
@@ -259,11 +265,12 @@ fn test_db_feature_flags_read_failure() {
                 break;
             }
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_db_recover_feature_flags_rejects_malformed_keys() {
+#[compio::test]
+async fn test_db_recover_feature_flags_rejects_malformed_keys() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         put_raw(&db, b"__oxia/features/1/extra", &entry_of("1")).await;
@@ -276,11 +283,12 @@ fn test_db_recover_feature_flags_rejects_malformed_keys() {
             err.to_string().contains("invalid feature flag key"),
             "{err}"
         );
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_db_recover_feature_flags_rejects_unsupported_feature() {
+#[compio::test]
+async fn test_db_recover_feature_flags_rejects_unsupported_feature() {
     simulate(async move |stores| {
         // A flag for a feature that this binary doesn't support, as an
         // upgraded leader would have written before this binary was rolled
@@ -308,14 +316,15 @@ fn test_db_recover_feature_flags_rejects_unsupported_feature() {
             .await
             .unwrap();
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The features that a control request enables are recorded, with its
 /// offset: the database opens with them. Each of the features that this
 /// binary supports, where Go lists the features of its release before 0.17.
-#[test]
-fn test_db_enabled_feature_persistence() {
+#[compio::test]
+async fn test_db_enabled_feature_persistence() {
     for feature in feature::SUPPORTED {
         simulate(async move |stores| {
             let mut db = stores.open(Encoder::Natural).await;
@@ -329,12 +338,13 @@ fn test_db_enabled_feature_persistence() {
             assert!(db.reader().features().contains(feature), "{feature:?}");
             assert_eq!(commit_offset(&db).await, 7, "{feature:?}");
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_db_checksum_persistence() {
+#[compio::test]
+async fn test_db_checksum_persistence() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
@@ -350,11 +360,12 @@ fn test_db_checksum_persistence() {
         let db = stores.open(Encoder::Natural).await;
         assert_eq!(db.checksum(), checksum);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_db_checksum_updates_on_write() {
+#[compio::test]
+async fn test_db_checksum_updates_on_write() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
@@ -370,31 +381,29 @@ fn test_db_checksum_updates_on_write() {
             assert!(!checksums[i + 1..].contains(checksum), "{i}: {checksums:?}");
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Two databases of the shard, each in stores of its own, that apply the same
 /// writes have the same checksum.
-#[test]
-fn test_db_checksum_deterministic() {
-    Runtime::block_on_compio(|runtime| async move {
-        let request = puts(vec![put("a", "1"), put("b", "2"), put("c", "3")]);
-        let mut checksums = Vec::new();
-        for _ in 0..2 {
-            let stores = Stores::new(runtime.clone(), false);
-            let mut db = stores.open(Encoder::Natural).await;
-            db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
-            write(&mut db, &request, 0).await.unwrap();
-            checksums.push(db.checksum());
-            db.close().await.unwrap();
-        }
-        assert_eq!(checksums[0], checksums[1]);
-    })
-    .expect("compio starts");
+#[compio::test]
+async fn test_db_checksum_deterministic() {
+    let request = puts(vec![put("a", "1"), put("b", "2"), put("c", "3")]);
+    let mut checksums = Vec::new();
+    for _ in 0..2 {
+        let stores = Stores::new(false);
+        let mut db = stores.open(Encoder::Natural).await;
+        db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+        write(&mut db, &request, 0).await.unwrap();
+        checksums.push(db.checksum());
+        db.close().await.unwrap();
+    }
+    assert_eq!(checksums[0], checksums[1]);
 }
 
-#[test]
-fn test_db_delete() {
+#[compio::test]
+async fn test_db_delete() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &puts(vec![put("a", "a")]), 13)
@@ -405,14 +414,15 @@ fn test_db_delete() {
         let db = stores.open(Encoder::Natural).await;
         assert_eq!(status_of(&db, "a").await, Status::KEY_NOT_FOUND);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Not in the Go tests: the statistics count the reads as Go's do, a record
 /// that an iterator of a prefix reads as a get, and the operations of the
 /// writes applied.
-#[test]
-fn test_db_stats() {
+#[compio::test]
+async fn test_db_stats() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = WriteRequest {
@@ -440,13 +450,14 @@ fn test_db_stats() {
         assert_eq!(stats.write_ops_total, 4);
         assert!(!stats.split_filter_pending);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The statistics don't fail, as Go's: a size that the walk of the files
 /// can't read is 0.
-#[test]
-fn test_db_stats_without_the_size_of_the_files() {
+#[compio::test]
+async fn test_db_stats_without_the_size_of_the_files() {
     on_disk("db-stats", async |factory, fs| {
         let mut db = open(&factory, NAMESPACE, 1, Some(Encoder::Natural)).await;
         let request = WriteRequest {
@@ -460,13 +471,14 @@ fn test_db_stats_without_the_size_of_the_files() {
         assert_eq!(stats.write_ops_total, 1);
         fs.heal();
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The commit offset is the offset of the last write applied, or none before
 /// the first.
-#[test]
-fn test_db_read_commit_offset() {
+#[compio::test]
+async fn test_db_read_commit_offset() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         assert_eq!(commit_offset(&db).await, INVALID_OFFSET);
@@ -475,5 +487,41 @@ fn test_db_read_commit_offset() {
             .unwrap();
         assert_eq!(commit_offset(&db).await, 13);
         db.close().await.unwrap();
-    });
+    })
+    .await;
+}
+
+/// An open that fails waits for the merge that its store has started: the next one finds the store
+/// free. It is on disk, as the simulated one never waits, so nothing would run beside the open.
+#[compio::test]
+async fn test_new_db_failure_waits_for_the_tasks_of_its_store() {
+    on_disk("failed-open-merges", async |factory, _| {
+        let encoder = Some(Encoder::Natural);
+        let db = Db::open(&factory, NAMESPACE, 1, encoder).await.unwrap();
+        put_raw(&db, TRIMMED_NOTIFICATIONS_KEY, &entry_of("abc")).await;
+        db.close().await.unwrap();
+        // Two tables that overlap, which the next open merges
+        let options = Options::new()
+            .wal(Wal::Off)
+            .disable_automatic_compactions(true);
+        let dir = factory.dir(NAMESPACE, 1);
+        let store = roble::open_with(&factory.env, &dir, options).await;
+        let store = store.unwrap();
+        for _ in 0..2 {
+            let mut batch = store.indexed_batch();
+            for i in 0..5000 {
+                batch.put(format!("key-{i}").as_bytes(), b"").unwrap();
+            }
+            batch.commit().await.unwrap();
+            store.flush().await.unwrap();
+        }
+        store.close().await.unwrap();
+
+        let error = Db::open(&factory, NAMESPACE, 1, None).await.unwrap_err();
+
+        assert!(matches!(error, DbError::InvalidNumber { .. }), "{error}");
+        let kv = factory.new_kv(NAMESPACE, 1, None).await.unwrap();
+        kv.close().await.unwrap();
+    })
+    .await;
 }

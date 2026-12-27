@@ -32,6 +32,7 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use oxia_logging::{self as logging, configure_logger};
+use oxia_panic::exit_on_panic;
 use tracing::Level;
 
 use crate::common::version::Info;
@@ -55,7 +56,7 @@ Documentation: https://oxia-db.github.io/docs/what-is-oxia",
 )]
 struct Cli {
     /// Set logging level [debug|info|warn|error]
-    #[arg(short = 'l', long, global = true, default_value = "info", value_parser = parse_log_level)]
+    #[arg(short = 'l', long, global = true, default_value = "info", value_parser = logging::parse_log_level)]
     log_level: Level,
 
     /// Print logs in JSON format
@@ -87,18 +88,15 @@ enum Command {
     Health(health::Cmd),
 }
 
-fn parse_log_level(level: &str) -> Result<Level, String> {
-    logging::parse_log_level(level).ok_or_else(|| {
-        format!("unknown log level ({level}): use one of debug, info, warn or error")
-    })
-}
-
-/// 0 when the command succeeds, 1 when it fails, and 2 on a usage error, which
-/// clap reports.
-fn main() -> ExitCode {
+/// 0 when the command succeeds, 1 when it fails, or as any thread panics, and 2 on a usage error,
+/// which clap reports. A compio that can't start, as when the process may open no more
+/// files, panics with its error, which exits with 101: the macro has no other way.
+#[compio::main]
+async fn main() -> ExitCode {
+    exit_on_panic();
     let cli = Cli::parse();
     configure_logger(cli.log_level, cli.log_json);
-    match run(cli, || io::stdout().lock()) {
+    match run(cli, &mut io::stdout()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("Error: {err}");
@@ -107,34 +105,20 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs the command of `cli`, which prints to the output that `out` opens.
-/// The data server and the standalone one print only their banner, before
-/// they start: they log from all their threads, and stdout stays unlocked.
-/// They print none when the logs are in JSON, since it would break their
-/// parsing.
-fn run<W: Write>(cli: Cli, out: impl FnOnce() -> W) -> io::Result<()> {
+/// Runs the command of `cli`, which prints to `out`: the standard output, which
+/// isn't locked, as the servers log to it from all their threads. They print only
+/// their banner, before they start, and none when the logs are in JSON, since it
+/// would break their parsing.
+async fn run(cli: Cli, out: &mut impl Write) -> io::Result<()> {
     match cli.command {
-        Some(Command::Server(cmd)) => cmd.exec((!cli.log_json).then_some(out)),
-        Some(Command::Standalone(cmd)) => cmd.exec((!cli.log_json).then_some(out)),
-        Some(Command::Health(cmd)) => cmd.exec(),
-        _ if cli.version => print(out, |out| write!(out, "{}", Info::current())),
-        Some(Command::Version(cmd)) => print(out, |out| cmd.exec(out)),
-        Some(Command::Completion(cmd)) => print(out, |out| {
-            cmd.exec(&mut Cli::command(), out);
-            Ok(())
-        }),
-        None => print(out, |out| {
-            writeln!(out, "{}", Cli::command().render_long_help())
-        }),
+        Some(Command::Server(cmd)) => return cmd.exec((!cli.log_json).then_some(out)).await,
+        Some(Command::Standalone(cmd)) => return cmd.exec((!cli.log_json).then_some(out)).await,
+        Some(Command::Health(cmd)) => return cmd.exec().await,
+        _ if cli.version => write!(out, "{}", Info::current())?,
+        Some(Command::Version(cmd)) => cmd.exec(out)?,
+        Some(Command::Completion(cmd)) => cmd.exec(&mut Cli::command(), out),
+        None => writeln!(out, "{}", Cli::command().render_long_help())?,
     }
-}
-
-fn print<W: Write>(
-    out: impl FnOnce() -> W,
-    write: impl FnOnce(&mut W) -> io::Result<()>,
-) -> io::Result<()> {
-    let mut out = out();
-    write(&mut out)?;
     out.flush()
 }
 

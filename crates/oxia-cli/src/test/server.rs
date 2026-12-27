@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::path::Path;
+use std::time::Duration;
+use std::{fs, thread};
+
 use buffa::Message;
 use bytes::Bytes;
 use clap::Parser;
@@ -19,8 +23,13 @@ use http::{HeaderMap, HeaderName};
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, HandshakeRequest, NewTermRequest};
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
-use oxia_shard::rpc::ReplicationRpcProvider;
-use roble::FileFs;
+use oxia_slot::Manifest;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tracing::field::{Field as LogField, Visit};
+use tracing::{Event, Subscriber};
+use tracing_subscriber::Layer;
+use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::util::SubscriberInitExt;
 
 use super::*;
 
@@ -41,7 +50,7 @@ replication:
   tls: { certFile: "peer-cert", keyFile: "peer-key", minVersion: 0x0303, maxVersion: 0x0304,
     trustedCaFile: "peer-ca", insecureSkipVerify: true, serverName: "peer" }
 storage:
-  wal: { dir: "logs", sync: false, retention: 5m, cacheSizeMB: 9 }
+  wal: { dir: "logs", sync: false, retention: 5m, cacheSizeBytes: 9 }
   database: { dir: "databases", readCacheSizeMB: 7 }
   notification: { retention: 7m }
 observability:
@@ -56,7 +65,7 @@ const FLAGS: &[&str] = &[
     "--wal-dir=logs",
     "--wal-sync-data=false",
     "--wal-retention-time=5m",
-    "--wal-cache-size-mb=9",
+    "--wal-cache-size-bytes=9",
     "--notifications-retention-time=7m",
     "--data-dir=databases",
     "--db-cache-size-mb=7",
@@ -104,7 +113,7 @@ fn parse(args: &[&str]) -> Cmd {
 fn test_server_defaults() {
     let mut defaults = Config::default();
     defaults.fill_defaults();
-    assert_eq!(parse(&[]).config().unwrap(), defaults);
+    assert_eq!(parse(&[]).flags().complete().unwrap(), defaults);
 }
 
 #[test]
@@ -115,7 +124,7 @@ fn test_cmd_pre_run_applies_retention_flags() {
         "--notifications-retention-time",
         "7m",
     ]);
-    let storage = cmd.config().unwrap().storage;
+    let storage = cmd.flags().complete().unwrap().storage;
     assert_eq!(storage.wal.retention, DurationFlag::from_secs(5 * 60));
     assert_eq!(
         storage.notification.retention,
@@ -135,16 +144,15 @@ fn test_server_command_line_flags() {
         path
     };
     let path = file("config.yaml", CONFIG);
-    let expected = Config::read(&path).unwrap();
+    let expected = Config::read(&path, Config::default()).unwrap();
 
-    assert_eq!(parse(FLAGS).config().unwrap(), expected);
+    assert_eq!(parse(FLAGS).flags().complete().unwrap(), expected);
 
-    let sconfig = format!("--sconfig={}", file("empty.yaml", "").display());
-    let cmd = parse(&[FLAGS, &[&sconfig]].concat());
-    assert_eq!(cmd.config().unwrap(), expected);
+    let empty = file("empty.yaml", "");
+    let config = Config::read(&empty, parse(FLAGS).flags());
+    assert_eq!(config.unwrap(), expected);
 
     // The flags of other values than those of the file
-    let sconfig = format!("--sconfig={}", path.display());
     let others: Vec<String> = FLAGS
         .iter()
         .map(|flag| match flag.split_once('=') {
@@ -157,73 +165,140 @@ fn test_server_command_line_flags() {
         })
         .collect();
     let others: Vec<&str> = others.iter().map(String::as_str).collect();
-    let cmd = parse(&[&others[..], &[&sconfig]].concat());
-    assert_ne!(cmd.flags(), expected);
-    assert_eq!(cmd.config().unwrap(), expected);
+    let flags = parse(&others).flags();
+    assert_ne!(flags, expected);
+    assert_eq!(Config::read(&path, flags).unwrap(), expected);
 }
 
+/// Unlike in Go, a flag wins over a `false` of the file, but for the sync of
+/// the log. What has no flag stays as the file says.
 #[test]
-fn test_watch_config_publishes_the_changes_of_the_config_file() {
-    let dir = std::env::temp_dir().join(format!("oxia-rs-sconfig-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("dataserver.yaml");
-    let level = |level: &str| format!("observability:\n  log:\n    level: {level}\n");
-    fs::write(&path, level("info")).unwrap();
-    let (publish, mut config) = watch::channel(Config::read(&path).unwrap());
-    watch_config(path.clone(), publish).unwrap();
+fn test_server_flags_with_a_false_and_the_keys_without_a_flag() {
+    let dir = TempDir::new("no-flags");
+    let path = dir.0.join("config.yaml");
+    let yaml = r#"
+server:
+  public:
+    tls: { enabled: false, cipherSuites: [0xc02f], insecureSkipVerify: false, clientAuth: false }
+storage:
+  wal: { sync: false }
+scheduler:
+  checksum: { interval: 11m }
+featureFlags: { authorityValidation: false }
+observability:
+  metric: { enabled: false }
+  log: { level: "warn" }
+"#;
+    fs::write(&path, yaml).unwrap();
+    let mut expected = Config::read(&path, Config::default()).unwrap();
+    expected.server.public.tls.insecure_skip_verify = true;
+    expected.server.public.tls.client_auth = true;
 
-    replace(&path, "server: [");
-    thread::sleep(CONFIG_POLL_INTERVAL * 2);
-    assert!(!config.has_changed().unwrap());
-    replace(&path, &level("debug"));
-    let changed = (0..100).any(|_| {
-        thread::sleep(CONFIG_POLL_INTERVAL / 10);
-        config.has_changed().unwrap()
-    });
-    assert!(changed);
-    let current = config.borrow_and_update().clone();
-    assert_eq!(current.observability.log.level, "debug");
-    thread::sleep(CONFIG_POLL_INTERVAL * 2);
-    assert!(!config.has_changed().unwrap());
-    drop(config);
-    fs::remove_dir_all(&dir).unwrap();
+    let cmd = parse(&[
+        "--tls-insecure-skip-verify",
+        "--tls-client-auth",
+        "--wal-sync-data=true",
+    ]);
+
+    assert_eq!(Config::read(&path, cmd.flags()).unwrap(), expected);
 }
 
-#[test]
-fn test_catch_signals_keeps_the_signals_caught_during_the_start() {
-    use rustix::process::{Signal, getpid, kill_process};
+#[compio::test]
+async fn test_instance_id_of_the_manifest() {
+    let dir = TempDir::new("instance-id");
+    let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+    manifest.set_instance_id("instance-1").await.unwrap();
 
-    let mut signals = catch_signals().unwrap();
-    for signal in [Signal::TERM, Signal::INT].repeat(50) {
-        kill_process(getpid(), signal).unwrap();
-        assert_eq!(signals.blocking_recv(), Some(()));
-    }
-    assert!(signals.try_recv().is_err());
+    assert_eq!(shown_instance_id(&dir.0).await, "instance-1");
 }
 
-/// The process ends, with an error, once a task of a slot has panicked, though
-/// no signal comes. It is a process of its own, which must not hang.
-#[test]
-fn test_serve_ends_the_process_when_a_slot_panics() {
-    const CHILD: &str = "OXIA_TEST_CHILD_DIR";
+#[compio::test]
+async fn test_instance_id_unassigned() {
+    let dir = TempDir::new("unassigned");
+    assert_eq!(shown_instance_id(&dir.0).await, "unassigned");
+}
+
+#[compio::test]
+async fn test_instance_id_unknown() {
+    let dir = TempDir::new("unknown");
+    fs::write(dir.0.join("MANIFEST"), "{not-json").unwrap();
+    assert_eq!(shown_instance_id(&dir.0).await, "unknown");
+}
+
+/// The instance id in the banner of a data server on `data_dir`, which then fails to start: it has
+/// no valid address.
+async fn shown_instance_id(data_dir: &Path) -> String {
+    let data_dir = data_dir.to_str().unwrap();
+    let cmd = parse(&[
+        "--data-dir",
+        data_dir,
+        "-p",
+        "no address",
+        "-i",
+        "no address",
+    ]);
+    let mut out = Vec::new();
+    cmd.exec(Some(&mut out)).await.unwrap_err();
+    let banner = String::from_utf8(out).unwrap();
+    let (_, shown) = banner.split_once("InstanceID").unwrap();
+    shown.lines().next().unwrap().trim().to_owned()
+}
+
+/// The process ends once a task of a slot has panicked, with the message of the panic: here a
+/// leader's, as it logs that its follower is away.
+#[compio::test]
+async fn test_exec_ends_the_process_when_a_slot_panics() {
+    assert_exits_on_a_bug(
+        "test_exec_ends_the_process_when_a_slot_panics",
+        "Error while pushing entries to follower",
+    )
+    .await;
+}
+
+/// So it does once a task that is no shard's has: here the one of the ctl slot, which follows the
+/// file of the configuration, as it logs a change.
+#[compio::test]
+async fn test_exec_ends_the_process_when_a_task_panics() {
+    assert_exits_on_a_bug(
+        "test_exec_ends_the_process_when_a_task_panics",
+        "configuration file has changed",
+    )
+    .await;
+}
+
+/// Runs the test `test` again, in a process of its own, which runs the command as the binary does,
+/// with a logger that panics on the line `bug`.
+async fn assert_exits_on_a_bug(test: &str, bug: &'static str) {
     if let Some(dir) = std::env::var_os(CHILD) {
-        let error = serve_until_a_panic(&PathBuf::from(dir)).unwrap_err();
-        assert_eq!(error.to_string(), "data-0 panicked: a bug");
+        oxia_panic::exit_on_panic();
+        let ended = exec_with_a_bug(Path::new(&dir), bug).await;
+        println!("the command returned {ended:?}");
         return;
     }
-    let dir = TempDir::new("slot-panics");
+    let output = run_alone(test);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(!stdout.contains("the command returned"), "{stdout}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("a bug"), "{stderr}");
+}
+
+/// Where the child process of [`run_alone`] keeps its files.
+const CHILD: &str = "OXIA_TEST_CHILD_DIR";
+
+/// Runs the test `test` alone, in a process of its own, which must not hang.
+fn run_alone(test: &str) -> std::process::Output {
+    let dir = TempDir::new(test);
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "server::tests::test_serve_ends_the_process_when_a_slot_panics",
-            "--exact",
-        ])
+        .args([&format!("server::tests::{test}"), "--exact", "--nocapture"])
         .env(CHILD, &dir.0)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     for _ in 0..600 {
-        if let Some(status) = child.try_wait().unwrap() {
-            assert!(status.success(), "{status}");
-            return;
+        if child.try_wait().unwrap().is_some() {
+            return child.wait_with_output().unwrap();
         }
         thread::sleep(Duration::from_millis(100));
     }
@@ -231,24 +306,72 @@ fn test_serve_ends_the_process_when_a_slot_panics() {
     panic!("the process goes on");
 }
 
-/// Runs a server whose slot panics once the server serves: a leader's task, as it calls its
-/// follower.
-fn serve_until_a_panic(dir: &std::path::Path) -> io::Result<()> {
-    let mut config = Config::default();
-    config.server.cores = 1;
-    config.server.public.bind_address = "127.0.0.1:0".to_owned();
-    config.server.internal.bind_address = "127.0.0.1:0".to_owned();
-    config.observability.metric.bind_address = "127.0.0.1:0".to_owned();
-    config.storage.database.dir = dir.join("db");
-    config.storage.wal.dir = dir.join("wal");
-    Runtime::block_on_compio(|_| async move {
-        let new_rpc = |_| ReplicationRpcProvider::new(None, || panic!("a bug"));
-        let config = ServerConfig::with_rpc(config, FileFs, new_rpc);
-        let ctx = CancellationToken::new();
-        let server = Server::bootstrap(config, ctx.clone()).await.unwrap();
-        lead_with_a_follower(server.internal_port()).await;
-        serve(server, &ctx, "data server", catch_signals()?).await
-    })?
+/// Runs the command on the files of `dir`, with a logger that panics on the line `bug`. Once the
+/// server serves, its shard gets a follower that is away, and its configuration changes.
+async fn exec_with_a_bug(dir: &Path, bug: &'static str) -> io::Result<()> {
+    let (started, mut port) = unbounded_channel();
+    let logger = tracing_subscriber::registry().with(BuggyLogger { bug, started });
+    logger.init();
+    let path = dir.join("config.yaml");
+    let config = format!(
+        "server: {{ cores: 1, public: {{ bindAddress: '127.0.0.1:0' }}, internal: {{ bindAddress: '127.0.0.1:0' }} }}\n\
+         storage: {{ wal: {{ dir: '{0}/wal' }}, database: {{ dir: '{0}/db' }} }}\n\
+         observability: {{ metric: {{ bindAddress: '127.0.0.1:0' }} }}\n",
+        dir.display()
+    );
+    fs::write(&path, &config).unwrap();
+    let cmd = parse(&[&format!("--sconfig={}", path.display())]);
+    let change = async {
+        lead_with_a_follower(port.recv().await.unwrap()).await;
+        replace(&path, &config.replace("cores: 1", "cores: 2"));
+        std::future::pending().await
+    };
+    tokio::select! {
+        ended = cmd.exec(None::<&mut Vec<u8>>) => ended,
+        () = change => unreachable!("it waits for ever"),
+    }
+}
+
+/// A logger that panics on the lines that start with `bug`, and gives the internal port of the
+/// server once it has started.
+struct BuggyLogger {
+    bug: &'static str,
+    started: UnboundedSender<u16>,
+}
+
+impl<S: Subscriber> Layer<S> for BuggyLogger {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let mut line = Line::default();
+        event.record(&mut line);
+        assert!(!line.message.starts_with(self.bug), "a bug");
+        if line.grpc_server == "internal" {
+            let (_, port) = line.bind_address.rsplit_once(':').unwrap();
+            let _ = self.started.send(port.parse().unwrap());
+        }
+    }
+}
+
+#[derive(Default)]
+struct Line {
+    message: String,
+    grpc_server: String,
+    bind_address: String,
+}
+
+impl Visit for Line {
+    fn record_str(&mut self, field: &LogField, value: &str) {
+        if field.name() == "grpc_server" {
+            value.clone_into(&mut self.grpc_server);
+        }
+    }
+
+    fn record_debug(&mut self, field: &LogField, value: &dyn std::fmt::Debug) {
+        match field.name() {
+            "message" => self.message = format!("{value:?}"),
+            "bind_address" => self.bind_address = format!("{value:?}"),
+            _ => {}
+        }
+    }
 }
 
 /// Has the shard 0 of the server on `port` lead, with a follower that it then calls.
@@ -295,7 +418,7 @@ async fn lead_with_a_follower(port: u16) {
 
 /// Replaces the file at `path` with `content` at once, as a rename, so that
 /// the watch never reads it truncated.
-fn replace(path: &std::path::Path, content: &str) {
+fn replace(path: &Path, content: &str) {
     let written = path.with_extension("tmp");
     fs::write(&written, content).unwrap();
     fs::rename(&written, path).unwrap();
@@ -316,4 +439,15 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn test_server_rejects_a_negative_wal_cache_size() {
+    let args = ["oxia-rs", "server", "--wal-cache-size-bytes=-1"];
+    let error = Root::try_parse_from(args).unwrap_err();
+    assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+    assert!(
+        error.to_string().contains("--wal-cache-size-bytes"),
+        "{error}"
+    );
 }

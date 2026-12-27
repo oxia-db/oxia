@@ -16,10 +16,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
-use oxia_rt::Runtime;
+use oxia_async::Tasks;
 use serde::Deserialize;
 
-use oxia_yaml::null_as_default;
+use oxia_yaml::{fill_unset, null_as_default};
 
 use super::oidc::OidcProvider;
 use super::oidc::http::HttpClient;
@@ -31,7 +31,7 @@ pub const PROVIDER_OIDC: &str = "oidc";
 
 /// The provider of `options`, as Go's `NewAuthenticationProvider`. The OIDC
 /// provider fetches the discovery document of each issuer that has no static
-/// key file with `client`, and keys in tasks of `runtime`.
+/// key file with `client`, and keys in `tasks`, those of its owner.
 ///
 /// A provider keeps the tokens that it verified and the keys that it fetched
 /// for itself: each core of a server makes its own.
@@ -39,15 +39,16 @@ pub const PROVIDER_OIDC: &str = "oidc";
 /// # Errors
 ///
 /// [`ProviderError::NotImplemented`] for a provider other than
-/// [`PROVIDER_OIDC`], which includes none, and those of [`OidcProvider::try_new`].
+/// [`PROVIDER_OIDC`], which includes none, and [`ProviderError::Oidc`] if that one can't be made of
+/// its parameters.
 pub async fn new_authentication_provider(
-    runtime: &Runtime,
+    tasks: &Rc<Tasks>,
     client: &HttpClient,
     options: &AuthOptions,
 ) -> Result<Rc<dyn AuthenticationProvider>, ProviderError> {
     match options.provider.as_str() {
         PROVIDER_OIDC => {
-            let provider = OidcProvider::try_new(runtime, client, &options.provider_params).await?;
+            let provider = OidcProvider::try_new(tasks, client, &options.provider_params).await?;
             Ok(Rc::new(provider))
         }
         _ => Err(ProviderError::NotImplemented),
@@ -74,6 +75,19 @@ pub struct AuthOptions {
 }
 
 impl AuthOptions {
+    /// Gives the options that aren't set the values of `other`, as
+    /// [`fill_unset`] does.
+    pub fn merge(&mut self, other: Self) {
+        let Self {
+            enabled,
+            provider,
+            provider_params,
+        } = other;
+        fill_unset(&mut self.enabled, enabled);
+        fill_unset(&mut self.provider, provider);
+        fill_unset(&mut self.provider_params, provider_params);
+    }
+
     /// Whether the authentication is on, as Go's `IsEnabled`: with a
     /// provider, else as set, else off.
     #[must_use]

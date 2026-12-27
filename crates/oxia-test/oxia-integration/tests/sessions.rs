@@ -64,7 +64,7 @@ struct Session {
 fn test_sessions_live_as_long_as_their_clients_through_leader_crashes() {
     scenario(
         "test_sessions_live_as_long_as_their_clients_through_leader_crashes",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);

@@ -16,7 +16,7 @@
 
 use std::ops::Bound;
 
-use oxia_checksum::Checksum;
+use oxia_crc::Checksum;
 use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_key::compare::Encoder;
 use roble::{Fs, IndexedBatch};

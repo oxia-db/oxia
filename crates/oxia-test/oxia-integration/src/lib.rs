@@ -47,7 +47,7 @@ mod split;
 #[cfg(compio_sim)]
 pub use checks::{add_followers, check_history, check_members, wait_caught_up, wait_until};
 #[cfg(compio_sim)]
-pub use client::{Client, StalledScan};
+pub use client::{Client, StalledRead, StalledScan};
 #[cfg(compio_sim)]
 pub use cluster::{Cluster, DATABASE_DIR, WAL_DIR, install_dir};
 #[cfg(compio_sim)]

@@ -17,7 +17,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use oxia_key::compare::Encoder;
-use oxia_rt::Runtime;
 use roble::{Disk, FileFs, Fs, WriteBuf};
 
 use super::super::*;
@@ -31,8 +30,8 @@ use crate::{DbError, Factory, FactoryConfig};
 /// `TestPebbleSnapshot_Loader`, with the files of a closed store for the
 /// checkpoint: test_kv_snapshot_installs_through_the_loader takes them with
 /// a snapshot.
-#[test]
-fn test_snapshot_loader() {
+#[compio::test]
+async fn test_snapshot_loader() {
     simulate_on(DirFs::default(), async |factory, fs| {
         let chunks = snapshot_files(&factory, &fs, 100).await;
         let kv = new_kv(&factory, Encoder::Natural).await;
@@ -67,13 +66,14 @@ fn test_snapshot_loader() {
             .unwrap();
         assert!(!found);
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The installed store survives a crash, which loses what wasn't synced, as
 /// Go's `TestPebbleSnapshotLoader_SurvivesMachineCrash`.
-#[test]
-fn test_snapshot_loader_survives_machine_crash() {
+#[compio::test]
+async fn test_snapshot_loader_survives_machine_crash() {
     for open_before_crash in [false, true] {
         simulate_on(DirFs::default(), async |factory, fs| {
             let chunks = snapshot_files(&factory, &fs, 100).await;
@@ -109,7 +109,8 @@ fn test_snapshot_loader_survives_machine_crash() {
             assert_eq!(kv.encoder(), Encoder::Natural);
             assert_keys(&kv, 100).await;
             kv.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
@@ -128,13 +129,13 @@ enum Found {
 /// it, in its own encoding, and a crash after that open changes nothing. As
 /// Go's `TestPebbleSnapshotLoaderLeavesWholeDatabaseWhereverItStops`. The log of
 /// the shard goes with the store that it is of, and never with the other one.
-#[test]
-fn test_snapshot_loader_leaves_a_whole_store_wherever_it_stops() {
+#[compio::test]
+async fn test_snapshot_loader_leaves_a_whole_store_wherever_it_stops() {
     for found in [Found::Store, Found::StoreAndBackup, Found::BackupOnly] {
         for stop in Stop::ALL {
             let mut installed = Vec::new();
             for n in 1.. {
-                let (completed, new) = stop_installation(found, stop, n);
+                let (completed, new) = stop_installation(found, stop, n).await;
                 assert!(new || !completed, "{found:?}, {stop:?} at {n}");
                 installed.push(new);
                 if completed {
@@ -150,7 +151,7 @@ fn test_snapshot_loader_leaves_a_whole_store_wherever_it_stops() {
 
 /// Stops the installation of a snapshot at its operation `n`. Returns whether
 /// it completed before, and whether the store is the new one.
-fn stop_installation(found: Found, stop: Stop, n: u64) -> (bool, bool) {
+async fn stop_installation(found: Found, stop: Stop, n: u64) -> (bool, bool) {
     simulate_on(DirFs::default(), async |factory, fs| {
         let files = snapshot_files(&factory, &fs, 100).await;
         let kv = new_kv(&factory, Encoder::Natural).await;
@@ -190,6 +191,7 @@ fn stop_installation(found: Found, stop: Stop, n: u64) -> (bool, bool) {
         assert!(holds_snapshot(&factory).await);
         (completed, new)
     })
+    .await
 }
 
 /// Installs `files`, those of [`snapshot_files`], as the store of shard 1, as a
@@ -227,8 +229,8 @@ async fn holds_snapshot<F: Fs>(factory: &Factory<F>) -> bool {
 /// The store of an install that isn't finished doesn't open, nor convert: its copy wouldn't say
 /// that the log isn't its own. Wherever the end of the install stops, the log is gone by the time
 /// the store opens, and no crash has a later one removed.
-#[test]
-fn test_finish_install_removes_the_log_until_it_ends() {
+#[compio::test]
+async fn test_finish_install_removes_the_log_until_it_ends() {
     for stop in Stop::ALL {
         for n in 1.. {
             let ended = simulate_on(DirFs::default(), async |factory, fs| {
@@ -257,7 +259,8 @@ fn test_finish_install_removes_the_log_until_it_ends() {
                 fs.crash();
                 assert!(!finish_install(&cold(&factory)).await, "{stop:?} at {n}");
                 ended
-            });
+            })
+            .await;
             if ended {
                 break;
             }
@@ -266,8 +269,8 @@ fn test_finish_install_removes_the_log_until_it_ends() {
 }
 
 /// A log that can't be removed is left to the next call, and the install with it.
-#[test]
-fn test_finish_install_fails_as_the_removal_of_the_log_does() {
+#[compio::test]
+async fn test_finish_install_fails_as_the_removal_of_the_log_does() {
     simulate_on(DirFs::default(), async |factory, fs| {
         let files = snapshot_files(&factory, &fs, 100).await;
         install(&factory, &files).await.unwrap();
@@ -280,13 +283,14 @@ fn test_finish_install_fails_as_the_removal_of_the_log_does() {
         let escaped = factory.finish_install("../other", 1, async || Ok::<_, DbError>(()));
         let err = escaped.await.unwrap_err();
         assert!(matches!(err, DbError::InvalidNamespace(_)), "{err}");
-    });
+    })
+    .await;
 }
 
 /// A Go server marks no install. The backup that one left, as it died right after its last rename,
 /// goes once the snapshot is in its place for good: a crash brings no missing store.
-#[test]
-fn test_open_after_an_install_of_a_go_server_survives_a_crash() {
+#[compio::test]
+async fn test_open_after_an_install_of_a_go_server_survives_a_crash() {
     simulate_on(DirFs::default(), async |factory, fs| {
         let files = snapshot_files(&factory, &fs, 100).await;
         let kv = new_kv(&factory, Encoder::Natural).await;
@@ -309,26 +313,28 @@ fn test_open_after_an_install_of_a_go_server_survives_a_crash() {
         assert!(fs.list(&backup).await.unwrap().is_empty());
         fs.crash();
         assert!(holds_snapshot(&cold(&factory)).await);
-    });
+    })
+    .await;
 }
 
 /// A Go server removes the directory of the snapshots as it starts. One that didn't open the shard
 /// leaves the end of its install to this server.
-#[test]
-fn test_finish_install_without_the_directory_of_the_snapshots() {
+#[compio::test]
+async fn test_finish_install_without_the_directory_of_the_snapshots() {
     on_disk("finish-install", async |factory, fs| {
         let files = snapshot_files(&factory, &fs, 100).await;
         install(&factory, &files).await.unwrap();
         std::fs::remove_dir_all(factory.config.data_dir.join("snapshots")).unwrap();
         assert!(finish_install(&factory).await);
         assert!(holds_snapshot(&factory).await);
-    });
+    })
+    .await;
 }
 
 /// On disk, the installation replaces the store in the steps of
 /// `docs/rust/4-compatibility.md` §2.3, each synced before the next one.
-#[test]
-fn test_snapshot_loader_syncs_each_step_before_the_next() {
+#[compio::test]
+async fn test_snapshot_loader_syncs_each_step_before_the_next() {
     on_disk("loader-steps", async |factory, fs| {
         let files = snapshot_files(&factory, &fs, 100).await;
         let kv = new_kv(&factory, Encoder::Natural).await;
@@ -394,15 +400,16 @@ fn test_snapshot_loader_syncs_each_step_before_the_next() {
             ]
         );
         assert!(holds_snapshot(&factory).await);
-    });
+    })
+    .await;
 }
 
 /// The files that an installation wrote before the process died aren't
 /// installed with those of the next one, and the checkpoints of the shard,
 /// which are beside them, stay. The mark of the install, which is in their place
 /// until it is finished, has a name that Pebble removes as it opens a store.
-#[test]
-fn test_snapshot_loader_starts_from_no_file() {
+#[compio::test]
+async fn test_snapshot_loader_starts_from_no_file() {
     simulate_on(DirFs::default(), async |factory, fs| {
         let files = snapshot_files(&factory, &fs, 100).await;
         let kv = new_kv(&factory, Encoder::Natural).await;
@@ -426,13 +433,14 @@ fn test_snapshot_loader_starts_from_no_file() {
         assert_eq!(found, installed);
         assert!(!read_snapshot(&mut checkpoint).await.is_empty());
         checkpoint.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestPebbleSnapshotLoaderCompleteRejectsUnfinishedFile`: a snapshot
 /// whose last file isn't finished isn't installed.
-#[test]
-fn test_snapshot_loader_complete_rejects_unfinished_file() {
+#[compio::test]
+async fn test_snapshot_loader_complete_rejects_unfinished_file() {
     simulate_on(DirFs::default(), async |factory, fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         put_all(&kv, &[b"old"]).await;
@@ -445,12 +453,13 @@ fn test_snapshot_loader_complete_rejects_unfinished_file() {
         assert!(!holds_snapshot(&factory).await);
         let staged = Path::new("data/snapshots/shard-1/install");
         assert!(fs.list(staged).await.unwrap().is_empty());
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestPebbleSnapshotLoader_RejectsPathTraversal`.
-#[test]
-fn test_snapshot_loader_rejects_path_traversal() {
+#[compio::test]
+async fn test_snapshot_loader_rejects_path_traversal() {
     simulate(async |factory, _| {
         let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
         for name in [
@@ -476,25 +485,27 @@ fn test_snapshot_loader_rejects_path_traversal() {
             .await
             .unwrap();
         loader.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestPebbleFactoryNewSnapshotLoaderRejectsEmptyNamespace`.
-#[test]
-fn test_factory_new_snapshot_loader_rejects_empty_namespace() {
+#[compio::test]
+async fn test_factory_new_snapshot_loader_rejects_empty_namespace() {
     simulate(async |factory, _| {
         let err = factory.load_snapshot("", 1).await.unwrap_err();
         assert!(
             err.to_string().contains("namespace must not be empty"),
             "{err}"
         );
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestPebbleSnapshotLoaderAddChunkRejectsUnfinishedFile`, and a
 /// chunk of no file, where Go would dereference a nil file.
-#[test]
-fn test_snapshot_loader_add_chunk_rejects_unfinished_file() {
+#[compio::test]
+async fn test_snapshot_loader_add_chunk_rejects_unfinished_file() {
     simulate(async |factory, _| {
         let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
         let err = loader.add_chunk("b", 1, 2, b"other").await.unwrap_err();
@@ -506,14 +517,15 @@ fn test_snapshot_loader_add_chunk_rejects_unfinished_file() {
             "{err}"
         );
         loader.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestPebbleSnapshotLoaderFailsOnFilesystemErrors`: each operation
 /// of the filesystem that fails fails the step of the loader that runs it, and
 /// the loader leaves no file that it wrote.
-#[test]
-fn test_snapshot_loader_fails_on_filesystem_errors() {
+#[compio::test]
+async fn test_snapshot_loader_fails_on_filesystem_errors() {
     let staged = Path::new("data/snapshots/shard-1/install");
     let mut failed = Vec::new();
     for n in 1.. {
@@ -539,7 +551,8 @@ fn test_snapshot_loader_fails_on_filesystem_errors() {
             loader.close().await.unwrap();
             assert!(fs.list(staged).await.unwrap().is_empty(), "{n}");
             step
-        });
+        })
+        .await;
         let Some(step) = step else { break };
         failed.push(step);
     }
@@ -550,41 +563,38 @@ fn test_snapshot_loader_fails_on_filesystem_errors() {
 /// On a real filesystem, where the list of a missing directory fails: a
 /// snapshot that isn't completed, and one that is, where there is no store.
 /// Another failure of a list fails the loader.
-#[test]
-fn test_snapshot_loader_on_files() {
+#[compio::test]
+async fn test_snapshot_loader_on_files() {
     let dir = std::env::temp_dir().join(format!("oxia-snapshot-loader-{}", std::process::id()));
-    Runtime::block_on_compio(async |runtime| {
-        let config = FactoryConfig {
-            data_dir: dir.clone(),
-            cache_size_mb: 1,
-            ..FactoryConfig::default()
-        };
-        let factory = Factory::new(FileFs, runtime, config);
-        let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
-        loader.add_chunk("a", 0, 2, b"first").await.unwrap();
-        loader.close().await.unwrap();
-        let store = factory.dir(NAMESPACE, 1);
-        assert!(!store.exists());
-        let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
-        loader.add_chunk("b", 0, 1, b"content").await.unwrap();
-        loader.complete().await.unwrap();
-        loader.close().await.unwrap();
-        assert!(!store.join("a").exists());
-        assert_eq!(std::fs::read(store.join("b")).unwrap(), b"content");
+    let config = FactoryConfig {
+        data_dir: dir.clone(),
+        cache_size_mb: 1,
+        ..FactoryConfig::default()
+    };
+    let factory = Factory::new(FileFs, config);
+    let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
+    loader.add_chunk("a", 0, 2, b"first").await.unwrap();
+    loader.close().await.unwrap();
+    let store = factory.dir(NAMESPACE, 1);
+    assert!(!store.exists());
+    let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
+    loader.add_chunk("b", 0, 1, b"content").await.unwrap();
+    loader.complete().await.unwrap();
+    loader.close().await.unwrap();
+    assert!(!store.join("a").exists());
+    assert_eq!(std::fs::read(store.join("b")).unwrap(), b"content");
 
-        let snapshots = dir.join("snapshots");
-        std::fs::write(snapshots.join("shard-2"), b"a file").unwrap();
-        factory.load_snapshot(NAMESPACE, 2).await.unwrap_err();
-    })
-    .unwrap();
+    let snapshots = dir.join("snapshots");
+    std::fs::write(snapshots.join("shard-2"), b"a file").unwrap();
+    factory.load_snapshot(NAMESPACE, 2).await.unwrap_err();
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// As Go's `TestPebbleSnapshot`: the chunks of a snapshot, written into the
 /// directory of another store, make a store that holds the keys, and closing
 /// the snapshot removes its files.
-#[test]
-fn test_kv_snapshot() {
+#[compio::test]
+async fn test_kv_snapshot() {
     simulate(async |factory, fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         put_keys(&kv, 100).await;
@@ -598,7 +608,7 @@ fn test_kv_snapshot() {
             data_dir: PathBuf::from("copy"),
             ..factory.config.clone()
         };
-        let copy = Factory::new(fs.clone(), factory.env.runtime.clone(), config);
+        let copy = Factory::new(fs.clone(), config);
         let copy_dir = copy.dir(NAMESPACE, 1);
         let mut offsets = std::collections::HashMap::new();
         for chunk in read_snapshot(&mut snapshot).await {
@@ -625,14 +635,15 @@ fn test_kv_snapshot() {
         assert_eq!(kv.encoder(), Encoder::Natural);
         assert_keys(&kv, 100).await;
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A snapshot, installed by a loader, replaces the store of another shard, as
 /// the snapshot of a leader replaces the store of a follower: the part of
 /// Go's `TestPebbleSnapshot_Loader` that takes the snapshot of a store.
-#[test]
-fn test_kv_snapshot_installs_through_the_loader() {
+#[compio::test]
+async fn test_kv_snapshot_installs_through_the_loader() {
     simulate_on(DirFs::default(), async |factory, _| {
         let kv = factory
             .new_kv(NAMESPACE, 2, Some(Encoder::Hierarchical))
@@ -661,12 +672,13 @@ fn test_kv_snapshot_installs_through_the_loader() {
         assert_eq!(kv.encoder(), Encoder::Hierarchical);
         assert_keys(&kv, 100).await;
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestPebbleSnapshotPathsStayUniqueAcrossReopen`.
-#[test]
-fn test_kv_snapshot_paths_stay_unique_across_reopen() {
+#[compio::test]
+async fn test_kv_snapshot_paths_stay_unique_across_reopen() {
     simulate(async |factory, fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         let held = kv.snapshot().await.unwrap();
@@ -680,5 +692,6 @@ fn test_kv_snapshot_paths_stay_unique_across_reopen() {
         next.close().await.unwrap();
         held.close().await.unwrap();
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }

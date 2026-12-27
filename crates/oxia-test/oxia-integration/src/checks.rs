@@ -14,6 +14,7 @@
 
 use std::time::Duration;
 
+use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::GetResponse;
 
 use crate::{Client, Cluster, Coordinator, History};
@@ -24,6 +25,9 @@ mod tests;
 
 /// How often [`wait_caught_up`] asks a follower how far it is.
 const CATCH_UP_POLL: Duration = Duration::from_millis(100);
+
+/// How long a client may take to connect again to a server that started again.
+const RECONNECTS: Duration = Duration::from_secs(5);
 
 /// How often [`wait_until`] looks again.
 const WAIT_POLL: Duration = Duration::from_millis(10);
@@ -134,11 +138,25 @@ pub async fn add_followers(
 /// against what the puts allow ([`History::check`]): the final reads of a
 /// scenario, once its faults are healed and its followers caught up.
 ///
+/// It first waits for the connection of the client, which may still be in its
+/// backoff if the server started again just before.
+///
 /// Returns each failure: a read that failed (the cluster's, since nothing
 /// injects faults into these calls), a read the history doesn't allow, and
 /// a history with no acknowledged put, which checked nothing.
 pub async fn check_history(client: &Client<'_>, history: &History, leader: usize) -> Vec<String> {
     let mut failures = Vec::new();
+    if let Some(key) = history.keys().next() {
+        let connected = async || match client.check_get(leader, key).await {
+            // Not an answer of the server, which has its reason
+            Err(status) if status.code() == Code::Unavailable => {
+                ProtocolError::from_status(&status).is_some()
+            }
+            _ => true,
+        };
+        // If it never comes, the reads say so
+        let _ = wait_until(RECONNECTS, "the connection of the client", connected).await;
+    }
     for key in history.keys() {
         match client.check_get(leader, key).await {
             Ok(read) => failures.extend(

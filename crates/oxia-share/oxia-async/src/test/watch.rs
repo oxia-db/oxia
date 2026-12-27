@@ -13,10 +13,11 @@
 // limitations under the License.
 
 use std::pin::pin;
+use std::sync::{Barrier, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 
-use oxia_rt::Runtime;
+use compio::runtime::Runtime;
 
 use super::*;
 
@@ -60,6 +61,23 @@ fn a_clone_goes_on_from_what_its_original_has_seen() {
     publisher.publish(2);
     for watch in [&mut first, &mut second, &mut late] {
         assert_eq!(poll_now(watch.next()), Poll::Ready(2));
+    }
+}
+
+/// So does one that the publisher makes, whenever it does. To ask whether there is a version takes none.
+#[test]
+fn a_watch_of_the_publisher_has_seen_nothing() {
+    let (publisher, mut first) = watch();
+    let mut before = publisher.watch();
+    assert!(!before.has_version());
+    publisher.publish(1);
+    assert_eq!(poll_now(first.next()), Poll::Ready(1));
+    let mut after = publisher.watch();
+    for watch in [&mut before, &mut after] {
+        assert!(watch.has_version());
+        assert_eq!(poll_now(watch.next()), Poll::Ready(1));
+        assert!(watch.has_version());
+        assert!(poll_now(watch.next()).is_pending());
     }
 }
 
@@ -142,7 +160,7 @@ fn tasks_of_other_threads_watch_a_value() {
     let watching = [(); 3].map(|()| {
         let mut watch = watch.clone();
         thread::spawn(move || {
-            let last = Runtime::block_on_compio(|_| async move {
+            Runtime::new().unwrap().block_on(async move {
                 let mut last = 0;
                 while last < VERSIONS {
                     let version = watch.next().await;
@@ -150,8 +168,7 @@ fn tasks_of_other_threads_watch_a_value() {
                     last = version;
                 }
                 last
-            });
-            last.expect("compio starts")
+            })
         })
     });
     for version in 1..=VERSIONS {
@@ -160,4 +177,28 @@ fn tasks_of_other_threads_watch_a_value() {
     for watching in watching {
         assert_eq!(watching.join().unwrap(), VERSIONS);
     }
+}
+
+/// The versions of two threads get a number each, and the last of either is the latest.
+#[test]
+fn threads_publish_at_once() {
+    const VERSIONS: u64 = 10_000;
+    let (publisher, mut watch) = watch();
+    let start = Barrier::new(2);
+    thread::scope(|scope| {
+        for publishing in 0..2 {
+            let (publisher, start) = (&publisher, &start);
+            scope.spawn(move || {
+                start.wait();
+                for version in 1..=VERSIONS {
+                    publisher.publish((publishing, version));
+                }
+            });
+        }
+    });
+    let Poll::Ready((_, last)) = poll_now(watch.next()) else {
+        panic!("no version")
+    };
+    assert_eq!(last, VERSIONS);
+    assert_eq!(watch.seen, 2 * VERSIONS);
 }

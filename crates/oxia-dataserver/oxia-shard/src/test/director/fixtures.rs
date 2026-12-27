@@ -22,29 +22,34 @@ use oxia_db::tests::{put, puts, write_entry};
 use oxia_db::{Factory, INVALID_OFFSET};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Append;
-use oxia_rt::Runtime;
+use oxia_rt::spawn;
 use roble::Fs;
 use roble::sim::SimFs;
 
 use crate::log::tests::{TempDir, databases, log_buffer, log_config};
-use crate::rpc::{LocalClient, ReplicationRpc, ReplicationRpcProvider};
+use crate::replication::{GrpcReplicationProvider, ReplicationProvider};
 use crate::{
-    Director, DirectorConfig, Leadership, NewTermConfig, Shard, ShardDirector, ShardHandle,
+    Director, DirectorConfig, LeaderCount, Leadership, NewTermConfig, Shard, ShardControl,
+    ShardDirector, ShardReplication,
 };
+use oxia_stream::LocalClient;
 
 pub const NAMESPACE: &str = "default";
+
+/// How many shards, from 0 on, the slot of [`new_director`] is assigned.
+pub const ASSIGNED: i64 = 100;
 
 pub const INVALID_NAMESPACE: &str = "../invalid";
 
 /// Has `sd` follow the leader of term 1, with an entry in its log.
-pub(crate) async fn follow_with_entry(env: &Env, sd: &Rc<Sd>) {
-    sd.new_term(NAMESPACE, 1, None).await.unwrap();
-    sd.truncate(NAMESPACE, 1, INVALID_OFFSET).await.unwrap();
+pub(crate) async fn follow_with_entry(sd: &Sd) {
+    sd.new_term(Some(1), None).await.unwrap();
+    sd.truncate(1, INVALID_OFFSET).await.unwrap();
     let (client, requests, replies) = LocalClient::open(1);
     let replicating = {
-        let sd = Rc::clone(sd);
-        env.director.runtime().spawn(async move {
-            let ended = sd.append_entries(NAMESPACE, 1, None, requests, replies);
+        let sd = sd.clone();
+        spawn(async move {
+            let ended = sd.append_entries(1, None, requests, replies);
             ended.await
         })
     };
@@ -63,61 +68,63 @@ pub(crate) async fn follow_with_entry(env: &Env, sd: &Rc<Sd>) {
 }
 
 /// The shard `id`, a new one, which leads `term` alone, with the store of `key_sorting`.
-pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Encoder>) -> Rc<Sd> {
+pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Encoder>) -> Sd {
     let sd = env.shard(id);
     let config = NewTermConfig {
         key_sorting,
         notifications_enabled: true,
         ..NewTermConfig::default()
     };
-    let fenced = sd.new_term(NAMESPACE, term, Some(config)).await;
+    let fenced = sd.new_term(Some(term), Some(config)).await;
     fenced.unwrap();
     let leadership = Leadership {
         term,
         replication_factor: 1,
         ..Leadership::default()
     };
-    sd.become_leader(NAMESPACE, leadership).await.unwrap();
+    sd.become_leader(leadership).await.unwrap();
     sd
 }
 
-pub type Sd = ShardHandle<SimFs, ReplicationRpcProvider>;
+pub type Sd = Shard<SimFs, GrpcReplicationProvider>;
 
 pub struct Env {
     pub fs: SimFs,
     /// The directory of the logs, on the disk.
     pub wal_dir: TempDir,
-    pub director: Rc<Director<SimFs, ReplicationRpcProvider>>,
+    pub director: Rc<Director<SimFs, GrpcReplicationProvider>>,
 }
 
 impl Env {
     /// The shard `id` of the slot: a new one each time, as after the last one was deleted.
-    pub fn shard(&self, id: i64) -> Rc<Sd> {
+    pub fn shard(&self, id: i64) -> Sd {
         self.director.remove(id);
-        self.director.get_or_create(id).unwrap()
+        self.director.assign(id);
+        self.director.get_or_create(id, NAMESPACE).unwrap()
     }
 }
 
-/// Runs `test` on compio, on the director of a slot.
-pub fn simulate(test: impl AsyncFn(Env) + Sync) {
-    let test = &test;
-    oxia_db::tests::logged_test(|runtime| async move { test(Env::new(runtime)).await });
+/// Runs `test` on the director of a slot.
+pub async fn simulate(test: impl AsyncFnOnce(Env)) {
+    closing_well(async { test(Env::new()).await }).await;
 }
 
-/// Runs `test` once on compio, for a test that keeps what it finds across runs.
-pub fn simulate_once(test: impl AsyncFnOnce(Env)) {
-    oxia_db::tests::logged(|| {
-        oxia_rt::Runtime::block_on_compio(async move |runtime| test(Env::new(runtime)).await)
-            .expect("compio starts")
-    });
+/// Runs `test`, and checks that its shards closed their files without an error, which only the log
+/// says. A test that has a close fail captures the logs itself, and nothing is checked.
+pub(crate) async fn closing_well<T>(test: impl Future<Output = T>) -> T {
+    let logs = oxia_db::tests::log_to_nowhere();
+    let result = test.await;
+    let failed = logs.map(|logs| logs.lines("Closed the shard with error"));
+    assert!(failed.iter().flatten().next().is_none(), "{failed:#?}");
+    result
 }
 
 impl Env {
     /// The director of a slot, on a new simulated filesystem.
-    pub fn new(runtime: Runtime) -> Self {
+    pub fn new() -> Self {
         let fs = SimFs::new();
         let wal_dir = TempDir::new("director");
-        let director = new_director(fs.clone(), runtime, Path::new(""), &wal_dir.0);
+        let director = new_director(fs.clone(), Path::new(""), &wal_dir.0);
         Env {
             fs,
             wal_dir,
@@ -130,23 +137,27 @@ impl Env {
 /// `wal_dir` on the disk.
 pub fn new_director<F: Fs>(
     fs: F,
-    runtime: Runtime,
     dir: &Path,
     wal_dir: &Path,
-) -> Rc<Director<F, ReplicationRpcProvider>> {
-    Rc::new(Director::new(DirectorConfig {
-        databases: databases(fs, runtime.clone(), dir.join("data")),
-        runtime,
+) -> Rc<Director<F, GrpcReplicationProvider>> {
+    let config = DirectorConfig {
+        databases: databases(fs, dir.join("data")),
         log_config: log_config(wal_dir),
         log_buffer: log_buffer(),
-        rpc: ReplicationRpcProvider::new(None, String::new),
+        replication_provider: GrpcReplicationProvider::new(None, String::new),
         checksum_interval: None,
-    }))
+    };
+    let director = Director::new(config, LeaderCount::default());
+    for id in 0..ASSIGNED {
+        director.assign(id);
+    }
+    Rc::new(director)
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Director<F, R> {
-    pub fn runtime(&self) -> &Runtime {
-        &self.config.runtime
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
+    /// How many shards the slot says to lead.
+    pub(crate) fn leaders(&self) -> usize {
+        self.leaders.get()
     }
 
     pub fn databases(&self) -> &Factory<F> {
@@ -154,7 +165,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Director<F, R> {
     }
 
     /// What the leaders call their followers through.
-    pub fn rpc(&self) -> &R {
-        &self.config.rpc
+    pub fn replication_provider(&self) -> &R {
+        &self.config.replication_provider
     }
 }

@@ -18,7 +18,6 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     Notification, NotificationBatch, NotificationEntry, NotificationType, PutRequest, WriteRequest,
 };
-use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
@@ -185,8 +184,8 @@ fn test_closed_at_without_split() {
     assert!(closed_at(&[], 5).is_empty());
 }
 
-#[test]
-fn test_db_inherited_notifications() {
+#[compio::test]
+async fn test_db_inherited_notifications() {
     simulate(async move |stores| {
         let mut child = stores.open(Encoder::Natural).await;
         let (keys, _) = quarter_keys();
@@ -226,11 +225,12 @@ fn test_db_inherited_notifications() {
         let child = stores.open(Encoder::Natural).await;
         assert_eq!(read_notified_keys(&child, 0).await, expected);
         child.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_db_inherited_notifications_filter_completion() {
+#[compio::test]
+async fn test_db_inherited_notifications_filter_completion() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let (keys, _) = quarter_keys();
@@ -255,11 +255,12 @@ fn test_db_inherited_notifications_filter_completion() {
         let expected: BTreeMap<_, _> = [(0, keys[2..].to_vec()), (offset, keys.clone())].into();
         assert_eq!(read_notified_keys(&db, 0).await, expected);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_db_inherited_notifications_child_of_child() {
+#[compio::test]
+async fn test_db_inherited_notifications_child_of_child() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let (keys, quarters) = quarter_keys();
@@ -289,62 +290,56 @@ fn test_db_inherited_notifications_child_of_child() {
         .into();
         assert_eq!(read_notified_keys(&db, 0).await, expected);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_db_close_inherited_notifications_fails_when_write_fails() {
-    Runtime::block_on_compio(|runtime| async move {
-        let mut failures = 0;
-        for n in 1..=10 {
-            let stores = Stores::new(runtime.clone(), true);
-            let mut db = stores.open(Encoder::Natural).await;
-            let (left, _) = split_ranges();
-            db.set_deferred_split_filter(filter_of(&left, 1), None, 0)
-                .await
-                .unwrap();
-            stores.fs.fail_at(n);
-            let request = put_keys(&["a".to_owned()], None);
-            let result = write(&mut db, &request, 0).await;
-            stores.fs.stop_failing();
-            let failed =
-                result.is_err() && is_open(&db.reader.inner.inherited_notifications.borrow());
-            let _ = db.close().await;
-            failures += usize::from(failed);
-        }
-        assert!(
-            failures > 0,
-            "no write failed to close the inherited notifications"
-        );
-    })
-    .expect("compio starts");
+#[compio::test]
+async fn test_db_close_inherited_notifications_fails_when_write_fails() {
+    let mut failures = 0;
+    for n in 1..=10 {
+        let stores = Stores::new(true);
+        let mut db = stores.open(Encoder::Natural).await;
+        let (left, _) = split_ranges();
+        db.set_deferred_split_filter(filter_of(&left, 1), None, 0)
+            .await
+            .unwrap();
+        stores.fs.fail_at(n);
+        let request = put_keys(&["a".to_owned()], None);
+        let result = write(&mut db, &request, 0).await;
+        stores.fs.stop_failing();
+        let failed = result.is_err() && is_open(&db.reader.inner.inherited_notifications.borrow());
+        let _ = db.close().await;
+        failures += usize::from(failed);
+    }
+    assert!(
+        failures > 0,
+        "no write failed to close the inherited notifications"
+    );
 }
 
-#[test]
-fn test_db_process_control_request_fails_when_closing_inherited_notifications_fails() {
-    Runtime::block_on_compio(|runtime| async move {
-        let mut failures = 0;
-        for n in 1..=10 {
-            let stores = Stores::new(runtime.clone(), true);
-            let mut db = stores.open(Encoder::Natural).await;
-            let (left, _) = split_ranges();
-            db.set_deferred_split_filter(filter_of(&left, 1), None, 0)
-                .await
-                .unwrap();
-            let filter = db.reader.inner.deferred_split_filter();
-            stores.fs.fail_at(n);
-            let result = control_at(&mut db, &step_request(100, 0), 0, 0).await;
-            stores.fs.stop_failing();
-            if result.is_err() {
-                assert_eq!(db.reader.inner.deferred_split_filter(), filter);
-                assert!(is_open(&db.reader.inner.inherited_notifications.borrow()));
-            }
-            let _ = db.close().await;
-            failures += usize::from(result.is_err());
+#[compio::test]
+async fn test_db_process_control_request_fails_when_closing_inherited_notifications_fails() {
+    let mut failures = 0;
+    for n in 1..=10 {
+        let stores = Stores::new(true);
+        let mut db = stores.open(Encoder::Natural).await;
+        let (left, _) = split_ranges();
+        db.set_deferred_split_filter(filter_of(&left, 1), None, 0)
+            .await
+            .unwrap();
+        let filter = db.reader.inner.deferred_split_filter();
+        stores.fs.fail_at(n);
+        let result = control_at(&mut db, &step_request(100, 0), 0, 0).await;
+        stores.fs.stop_failing();
+        if result.is_err() {
+            assert_eq!(db.reader.inner.deferred_split_filter(), filter);
+            assert!(is_open(&db.reader.inner.inherited_notifications.borrow()));
         }
-        assert!(failures > 0, "no step failed");
-    })
-    .expect("compio starts");
+        let _ = db.close().await;
+        failures += usize::from(result.is_err());
+    }
+    assert!(failures > 0, "no step failed");
 }
 
 fn quarter_keys() -> (Vec<String>, Vec<HashRange>) {

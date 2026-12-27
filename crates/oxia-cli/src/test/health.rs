@@ -18,6 +18,7 @@ use std::sync::mpsc;
 use std::thread;
 
 use clap::Parser;
+use compio::runtime::Runtime;
 use grpc_compio::server::{Call, Service};
 use oxia_error::{Code, Status};
 use oxia_rpc::tests::TestServer;
@@ -31,12 +32,12 @@ enum Root {
     Health(Cmd),
 }
 
-fn check(args: &[String]) -> io::Result<()> {
+async fn check(args: &[String]) -> io::Result<()> {
     let args = ["oxia-rs", "health"]
         .into_iter()
         .chain(args.iter().map(String::as_str));
     let Root::Health(cmd) = Root::try_parse_from(args).unwrap();
-    cmd.exec()
+    cmd.exec().await
 }
 
 fn code(result: &io::Result<()>) -> Code {
@@ -49,8 +50,8 @@ fn code(result: &io::Result<()>) -> Code {
     }
 }
 
-#[test]
-fn test_health_cmd() {
+#[compio::test]
+async fn test_health_cmd() {
     let server = HealthServer::start(TlsOptions::default());
     let port = format!("--port={}", server.port);
     for (name, args, expected) in [
@@ -83,10 +84,12 @@ fn test_health_cmd() {
     ] {
         let mut args = args;
         args.push("--host=127.0.0.1".to_owned());
-        let result = check(&args);
+        let result = check(&args).await;
         assert_eq!(code(&result), expected, "{name}: {result:?}");
     }
-    let unhealthy = check(&[port, "--service=not-serving".to_owned()]).unwrap_err();
+    let unhealthy = check(&[port, "--service=not-serving".to_owned()])
+        .await
+        .unwrap_err();
     assert_eq!(unhealthy.to_string(), "unhealthy");
 }
 
@@ -114,18 +117,18 @@ fn test_health_cmd_defaults() {
     }
 }
 
-#[test]
-fn test_health_cmd_dials_localhost_without_host() {
+#[compio::test]
+async fn test_health_cmd_dials_localhost_without_host() {
     let server = HealthServer::start(TlsOptions::default());
-    let result = check(&[format!("--port={}", server.port)]);
+    let result = check(&[format!("--port={}", server.port)]).await;
     assert!(
         result.is_ok() || code(&result) == Code::Unavailable,
         "{result:?}"
     );
 }
 
-#[test]
-fn test_health_cmd_tls() {
+#[compio::test]
+async fn test_health_cmd_tls() {
     let dir = TestCerts::write();
     let ca = format!("--tls-trusted-ca-file={}", dir.path("ca.crt"));
     let cert = format!("--tls-cert-file={}", dir.path("client.crt"));
@@ -204,7 +207,7 @@ fn test_health_cmd_tls() {
     ] {
         let mut args = args;
         args.insert(0, s("--host=127.0.0.1"));
-        let result = check(&args);
+        let result = check(&args).await;
         assert_eq!(code(&result), expected, "{name}: {result:?}");
         if let Err(error) = &result {
             assert!(error.to_string().contains(message), "{name}: {error}");
@@ -212,9 +215,9 @@ fn test_health_cmd_tls() {
     }
 }
 
-#[test]
-fn test_health_cmd_rejects_invalid_target() {
-    let result = check(&["--host".to_owned(), "%zz://invalid".to_owned()]);
+#[compio::test]
+async fn test_health_cmd_rejects_invalid_target() {
+    let result = check(&["--host".to_owned(), "%zz://invalid".to_owned()]).await;
     assert_eq!(code(&result), Code::InvalidArgument, "{result:?}");
     assert!(result.unwrap_err().to_string().contains("not a host:port"));
 }
@@ -254,15 +257,14 @@ impl HealthServer {
         let (started, port) = mpsc::channel();
         let (stop, stopped) = oneshot::channel();
         let thread = thread::spawn(move || {
-            oxia_rt::Runtime::block_on_compio(|runtime| async move {
+            Runtime::new().unwrap().block_on(async move {
                 let tls = tls.try_into_server_tls_conf().unwrap();
                 let service = Rc::new(FakeHealth);
-                let server = TestServer::start_on(&runtime, 0, service, tls).await;
+                let server = TestServer::start_on(0, service, tls).await;
                 started.send(server.port()).unwrap();
                 let _ = stopped.await;
                 server.close().await;
-            })
-            .expect("compio starts");
+            });
         });
         HealthServer {
             port: port.recv().unwrap(),

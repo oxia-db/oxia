@@ -86,3 +86,14 @@ where
 {
     Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
+
+/// Gives `value` that of `other`, unless it is set: as in the configuration
+/// files, a value that isn't set is its zero value. So a `true` of `other` wins
+/// over a `false`, unless they are in an `Option`.
+///
+/// It is for the values: options with fields of their own merge field by field.
+pub fn fill_unset<T: Default + PartialEq>(value: &mut T, other: T) {
+    if *value == T::default() {
+        *value = other;
+    }
+}

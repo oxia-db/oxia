@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use oxia_key::compare::Encoder;
+
 use crate::io::oxia::proto::v1::KeySorting;
 use crate::replication::KeySortingType;
 
@@ -30,4 +32,16 @@ fn test_key_sorting_type_to_key_sorting() {
         KeySortingType::UNKNOWN.to_key_sorting(),
         KeySorting::KEY_SORTING_HIERARCHICAL
     );
+}
+
+#[test]
+fn test_key_sorting_type_to_encoder() {
+    let encoder = |key_sorting: KeySortingType| Option::<Encoder>::from(key_sorting);
+    assert_eq!(encoder(KeySortingType::NATURAL), Some(Encoder::Natural));
+    assert_eq!(
+        encoder(KeySortingType::HIERARCHICAL),
+        Some(Encoder::Hierarchical)
+    );
+    // A database keeps its own
+    assert_eq!(encoder(KeySortingType::UNKNOWN), None);
 }

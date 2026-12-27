@@ -23,7 +23,7 @@ use crate::Coordinator;
 fn test_client_scan_returns_the_records_in_the_order_of_their_keys() {
     crate::test(
         "test_client_scan_returns_the_records_in_the_order_of_their_keys",
-        |_| async {
+        || async {
             let cluster = Cluster::new(1, NonZeroUsize::MIN);
             cluster.start(0).await.unwrap();
             let client = Client::new(&cluster);
@@ -44,7 +44,7 @@ fn test_client_scan_returns_the_records_in_the_order_of_their_keys() {
 fn test_client_stall_scan_holds_only_its_own_connection() {
     crate::test(
         "test_client_stall_scan_holds_only_its_own_connection",
-        |_| async {
+        || async {
             let cluster = Cluster::new(1, NonZeroUsize::MIN);
             cluster.start(0).await.unwrap();
             Coordinator::new(&cluster).elect().await.unwrap();
@@ -66,7 +66,7 @@ fn test_client_stall_scan_holds_only_its_own_connection() {
 fn test_client_keep_alive_keeps_the_records_of_its_session() {
     crate::test(
         "test_client_keep_alive_keeps_the_records_of_its_session",
-        |_| async {
+        || async {
             let cluster = Cluster::new(1, NonZeroUsize::MIN);
             cluster.start(0).await.unwrap();
             Coordinator::new(&cluster).elect().await.unwrap();
@@ -96,7 +96,7 @@ fn test_client_keep_alive_keeps_the_records_of_its_session() {
 fn test_client_close_session_ends_it_with_its_records() {
     crate::test(
         "test_client_close_session_ends_it_with_its_records",
-        |_| async {
+        || async {
             let cluster = Cluster::new(1, NonZeroUsize::MIN);
             cluster.start(0).await.unwrap();
             Coordinator::new(&cluster).elect().await.unwrap();

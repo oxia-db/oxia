@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use buffa::Message;
-use oxia_checksum::Checksum;
+use oxia_crc::Checksum;
 use oxia_key::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
 use roble::roble_format::batch::Batch;
@@ -25,8 +25,8 @@ use super::fixtures::*;
 use crate::kvstore::Comparison::Equal;
 use crate::tests::{GO_BATCH_FEATURES, decode_key, go_batches};
 
-#[test]
-fn test_kv_get_within_batch() {
+#[compio::test]
+async fn test_kv_get_within_batch() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Hierarchical).await;
         let mut batch = kv.write_batch();
@@ -45,12 +45,13 @@ fn test_kv_get_within_batch() {
         assert_eq!(batch.get(b"a").await.unwrap(), None);
         drop(batch);
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A batch reads the range deletions it holds.
-#[test]
-fn test_kv_batch_get_after_delete_range() {
+#[compio::test]
+async fn test_kv_batch_get_after_delete_range() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         let mut batch = kv.write_batch();
@@ -70,13 +71,14 @@ fn test_kv_batch_get_after_delete_range() {
         assert_eq!(batch.get(b"b").await.unwrap(), Some(b"bb".to_vec()));
         drop(batch);
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A message encoded into the batch with `put_with` reads back as its
 /// encoding, from the batch and after the commit.
-#[test]
-fn test_kv_put_marshalable_within_batch() {
+#[compio::test]
+async fn test_kv_put_marshalable_within_batch() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Hierarchical).await;
         let mut entry = StorageEntry {
@@ -110,13 +112,14 @@ fn test_kv_put_marshalable_within_batch() {
             (b"a".as_slice(), entry.encode_to_vec().as_slice())
         );
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A batch's get fails, or finds what it finds when nothing fails, when one of
 /// the operations of the filesystem fails as it reads the store.
-#[test]
-fn test_kv_batch_get_read_failure() {
+#[compio::test]
+async fn test_kv_batch_get_read_failure() {
     simulate(async |factory, fs| {
         new_kv_with_two_tables(&factory).await;
         assert_read_failures(&factory, &fs, async |kv: &Kv<SimFs>| {
@@ -124,11 +127,12 @@ fn test_kv_batch_get_read_failure() {
             Ok((batch.get(b"c").await?, batch.get(b"d").await?))
         })
         .await;
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_range_scan_in_batch() {
+#[compio::test]
+async fn test_kv_range_scan_in_batch() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Hierarchical).await;
         put_all(&kv, &[b"/root/a"]).await;
@@ -152,14 +156,15 @@ fn test_kv_range_scan_in_batch() {
             .unwrap();
         assert!(!it.is_valid());
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A batch's scan of an inverted range is empty, and an upper bound that
 /// encodes to the empty key leaves the range open. Go also tells apart the
 /// empty strings with a data pointer and without, which Rust doesn't have.
-#[test]
-fn test_kv_batch_range_scan_bounds() {
+#[compio::test]
+async fn test_kv_batch_range_scan_bounds() {
     simulate(async |factory, _| {
         let cases: [(&str, Encoder, &str, &str, &[&str]); 5] = [
             ("natural inverted", Encoder::Natural, "c", "a", &[]),
@@ -205,11 +210,12 @@ fn test_kv_batch_range_scan_bounds() {
             drop(batch);
             kv.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_delete_range_in_batch() {
+#[compio::test]
+async fn test_kv_delete_range_in_batch() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Hierarchical).await;
         let mut batch = kv.write_batch();
@@ -232,11 +238,12 @@ fn test_kv_delete_range_in_batch() {
             found("/a/a/a/zzzzzz", "/a/a/a/zzzzzz")
         );
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_find_lower_in_batch() {
+#[compio::test]
+async fn test_kv_find_lower_in_batch() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         put_all(&kv, &[b"a"]).await;
@@ -260,13 +267,14 @@ fn test_kv_find_lower_in_batch() {
         }
         drop(batch);
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The kinds of keys that a range can hold are decided from its bounds alone,
 /// read as the batch's range scan reads them.
-#[test]
-fn test_kv_batch_range_overlaps() {
+#[compio::test]
+async fn test_kv_batch_range_overlaps() {
     let cases: [(&[u8], &[u8], &str, &str); 13] = [
         (b"a", b"b", "regular", "regular"),
         (b"a/b", b"a/c", "regular", "regular"),
@@ -337,11 +345,12 @@ fn test_kv_batch_range_overlaps() {
             drop(batch);
             kv.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_batch_checksum() {
+#[compio::test]
+async fn test_kv_batch_checksum() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         let mut batch1 = kv.write_batch();
@@ -366,13 +375,14 @@ fn test_kv_batch_checksum() {
         assert_ne!(batch2.checksum(Checksum(100)), checksum1);
         drop((batch1, batch2, batch3));
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The checksums of a sequence of batches, each chained to the one before,
 /// are the same for the same writes, committed or not.
-#[test]
-fn test_kv_batch_checksum_chaining() {
+#[compio::test]
+async fn test_kv_batch_checksum_chaining() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         let mut chains = Vec::new();
@@ -390,14 +400,15 @@ fn test_kv_batch_checksum_chaining() {
         }
         assert_eq!(chains[0], chains[1]);
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The batches that the Go database commits, written again with the batch's
 /// methods from the keys they decode to, have the same size and checksum, and
 /// commit. Not in the Go tests.
-#[test]
-fn test_write_batch_go_batches() {
+#[compio::test]
+async fn test_write_batch_go_batches() {
     simulate(async |factory, _| {
         let mut shard = 0;
         for encoder in [Encoder::Hierarchical, Encoder::Natural] {
@@ -444,5 +455,6 @@ fn test_write_batch_go_batches() {
                 kv.close().await.unwrap();
             }
         }
-    });
+    })
+    .await;
 }

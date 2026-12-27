@@ -19,10 +19,8 @@ mod fixtures;
 #[cfg(test)]
 mod shards;
 
-pub use self::fixtures::{
-    Env, INVALID_NAMESPACE, NAMESPACE, Sd, new_director, simulate, simulate_once,
-};
+pub use self::fixtures::{Env, INVALID_NAMESPACE, NAMESPACE, Sd, new_director, simulate};
 #[cfg(test)]
-pub(crate) use self::fixtures::{follow_with_entry, lead};
+pub(crate) use self::fixtures::{closing_well, follow_with_entry, lead};
 // For the tests of the server, which write the log of a shard
 pub use crate::log::tests::{TempDir, append_all, log_buffer, log_config, open};

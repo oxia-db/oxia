@@ -117,13 +117,6 @@ const GO_LEADER_HINT_OF_A_NEGATIVE_SHARD: &str = "CAoSGG94aWE6IG5vZGUgaXMgbm90IG
 /// "timeoutMs=%d", 1000)`.
 const GO_WRAPPED: &str = "CAMSLXRpbWVvdXRNcz0xMDAwOiBveGlhOiBpbnZhbGlkIHNlc3Npb24gdGltZW91dBpOCih0eXBlLmdvb2dsZWFwaXMuY29tL2dvb2dsZS5ycGMuRXJyb3JJbmZvEiIKF0lOVkFMSURfU0VTU0lPTl9USU1FT1VUEgdveGlhLmlv";
 
-/// As `GO_LEADER_HINT`, of `status.ProtocolError(codes.InvalidArgument, "invalid")`.
-const GO_UNKNOWN_REASON: &str = "CAMSB2ludmFsaWQaPgoodHlwZS5nb29nbGVhcGlzLmNvbS9nb29nbGUucnBjLkVycm9ySW5mbxISCgdVTktOT1dOEgdveGlhLmlv";
-
-/// As `GO_LEADER_HINT`, of the status of `GO_LEADER_HINT` given to
-/// `IntoGrpcStatusError` again.
-const GO_UNKNOWN_REASON_AFTER_LEADER_HINT: &str = "CAoSGG94aWE6IG5vZGUgaXMgbm90IGxlYWRlchpsCih0eXBlLmdvb2dsZWFwaXMuY29tL2dvb2dsZS5ycGMuRXJyb3JJbmZvEkAKEk5PREVfSVNfTk9UX0xFQURFUhIHb3hpYS5pbxoKCgVzaGFyZBIBMRoVCgZsZWFkZXISC2xlYWRlcjo2NjQ4Gj4KKHR5cGUuZ29vZ2xlYXBpcy5jb20vZ29vZ2xlLnJwYy5FcnJvckluZm8SEgoHVU5LTk9XThIHb3hpYS5pbw";
-
 /// Statuses of the code Aborted and the message "x", with details made by
 /// hand, as `grpc-status-details-bin` carried them, and the error that a run
 /// of Go's `FromGrpcError` found in each.
@@ -228,61 +221,6 @@ fn test_status_of_an_error_that_wraps_one() {
     assert_eq!(
         ProtocolError::from_status(&status),
         Some(ProtocolError::InvalidSessionTimeout)
-    );
-}
-
-#[test]
-fn test_with_unknown_reason_keeps_the_code_and_the_message() {
-    let status = with_unknown_reason(Status::new(Code::InvalidArgument, "invalid"));
-    assert_eq!(status.code(), Code::InvalidArgument);
-    assert_eq!(status.message(), "invalid");
-    assert_eq!(encode_details(&status).as_deref(), Some(GO_UNKNOWN_REASON));
-}
-
-/// The `ErrorInfo` of a status names none of Oxia's errors. Go's test gives
-/// the status a leader hint too, which the data server gives only to
-/// `ErrNodeIsNotLeader`.
-#[test]
-fn test_with_unknown_reason_adds_error_info() {
-    let message = ProtocolError::NodeIsNotLeader.to_string();
-    let status = with_unknown_reason(Status::new(Code::Aborted, &message));
-    assert_eq!(status.code(), Code::Aborted);
-    assert_eq!(status.message(), message);
-    assert_eq!(ProtocolError::from_status(&status), None);
-    let (_, _, infos) = decode_details(&encode_details(&status).unwrap());
-    assert_eq!(infos.len(), 1);
-    assert_eq!(infos[0].1.reason, "UNKNOWN");
-    assert_eq!(infos[0].1.domain, "oxia.io");
-    assert!(infos[0].1.metadata.is_empty());
-}
-
-/// A status that is one of Oxia's errors already gets a second `ErrorInfo`:
-/// the clients read the first.
-#[test]
-fn test_with_unknown_reason_of_an_error_of_oxia() {
-    let hint = LeaderHint {
-        shard: 1,
-        leader: "leader:6648",
-    };
-    let status = ProtocolError::NodeIsNotLeader
-        .status(ProtocolError::NodeIsNotLeader.to_string(), Some(hint));
-    let status = with_unknown_reason(status);
-    assert_eq!(
-        ProtocolError::from_status(&status),
-        Some(ProtocolError::NodeIsNotLeader)
-    );
-    assert_eq!(
-        decode_details(&encode_details(&status).unwrap()),
-        decode_details(GO_UNKNOWN_REASON_AFTER_LEADER_HINT)
-    );
-}
-
-#[test]
-fn test_with_unknown_reason_leaves_an_ok_status() {
-    let ok = Status::new(Code::Ok, "ok");
-    assert_eq!(
-        format!("{:?}", with_unknown_reason(ok.clone())),
-        format!("{ok:?}")
     );
 }
 

@@ -12,19 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::rc::Rc;
 use std::task::{Context, Waker};
 
+use oxia_rt::{sleep, spawn, timeout};
 use ring::signature::RSA_PKCS1_SHA256;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::tests::{DISCOVERY, HOUR, HttpServer, RSA_1, SigningKey, run, unix};
+use crate::tests::{DISCOVERY, HOUR, HttpServer, RSA_1, SigningKey, run, tasks, unix};
 
-#[test]
-fn test_provider_metadata_discover() {
-    run(|runtime| async move {
-        let server = HttpServer::start(&runtime).await;
+#[compio::test]
+async fn test_provider_metadata_discover() {
+    run(async move {
+        let server = HttpServer::start().await;
         server.issue(&[]);
         let client = HttpClient::system();
 
@@ -41,13 +41,14 @@ fn test_provider_metadata_discover() {
             error,
             format!("the discovery document is of the issuer {:?}", server.url)
         );
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_provider_metadata_discover_fails() {
-    run(|runtime| async move {
-        let server = HttpServer::start(&runtime).await;
+#[compio::test]
+async fn test_provider_metadata_discover_fails() {
+    run(async move {
+        let server = HttpServer::start().await;
         let client = HttpClient::system();
         let missing = ProviderMetadata::discover(&client, &server.url).await;
         let error = missing.unwrap_err();
@@ -61,41 +62,43 @@ fn test_provider_metadata_discover_fails() {
         let error = ProviderMetadata::discover(&HttpClient::system(), &server.url).await;
 
         assert!(error.unwrap_err().contains("missing field `jwks_uri`"));
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_remote_key_set_verify_fetches_the_keys_once() {
-    run(|runtime| async move {
+#[compio::test]
+async fn test_remote_key_set_verify_fetches_the_keys_once() {
+    run(async move {
         let key = SigningKey::new(RSA_1);
-        let server = HttpServer::start(&runtime).await;
+        let server = HttpServer::start().await;
         server.issue(&[json!({"kty": "EC", "crv": "P-999"}), key.jwk("key")]);
-        let key_set = Rc::new(key_set(&runtime, &server).await);
+        let key_set = Rc::new(key_set(&server).await);
         let token = sign(&key, &server.url, Some("key"));
 
-        let first = runtime.spawn({
+        let first = spawn({
             let (key_set, token) = (Rc::clone(&key_set), token.clone());
             async move { key_set.verify(&token).await.unwrap() }
         });
         let second = key_set.verify(&token).await.unwrap();
-        let first = first.await;
+        let first = first.await.unwrap();
         let third = key_set.verify(&token).await.unwrap();
 
         for token in [first, second, third] {
             assert_eq!(token.claims["sub"], "user");
         }
         assert_eq!(server.hits("/keys"), 1);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_remote_key_set_verify_limits_the_fetches() {
-    run(|runtime| async move {
+#[compio::test]
+async fn test_remote_key_set_verify_limits_the_fetches() {
+    run(async move {
         let key = SigningKey::new(RSA_1);
-        let server = HttpServer::start(&runtime).await;
+        let server = HttpServer::start().await;
         server.issue(&[]);
         server.route("/keys", (500, String::new()));
-        let key_set = key_set(&runtime, &server).await;
+        let key_set = key_set(&server).await;
         let token = sign(&key, &server.url, Some("key"));
 
         let failed = key_set.verify(&token).await.unwrap_err();
@@ -109,20 +112,21 @@ fn test_remote_key_set_verify_limits_the_fetches() {
         assert_eq!(limited.to_string(), "oidc: no key able to verify the token");
         assert!(matches!(malformed, AuthError::Verify(_)), "{malformed}");
         assert_eq!(server.hits("/keys"), 1);
-    });
+    })
+    .await;
 }
 
 /// A fetch of the keys goes on when the call that started it goes away, as a
 /// call whose client resets it does: the calls after it verify with the keys
 /// that it fetched, as go-oidc's fetch runs apart from its callers. Not in the
 /// Go tests.
-#[test]
-fn test_remote_key_set_fetch_outlives_its_call() {
-    run(|runtime| async move {
+#[compio::test]
+async fn test_remote_key_set_fetch_outlives_its_call() {
+    run(async move {
         let key = SigningKey::new(RSA_1);
-        let server = HttpServer::start(&runtime).await;
+        let server = HttpServer::start().await;
         server.issue(&[key.jwk("key")]);
-        let key_set = key_set(&runtime, &server).await;
+        let key_set = key_set(&server).await;
         let token = sign(&key, &server.url, Some("key"));
 
         // The call starts the fetch, and goes away before its answer
@@ -134,15 +138,55 @@ fn test_remote_key_set_fetch_outlives_its_call() {
         let token = key_set.verify(&token).await.unwrap();
         assert_eq!(token.claims["sub"], "user");
         assert_eq!(server.hits("/keys"), 1);
-    });
+    })
+    .await;
 }
 
-async fn key_set(runtime: &Runtime, server: &HttpServer) -> RemoteKeySet {
+/// The close of the tasks returns once the fetch has ended, although the issuer never answers, and
+/// the call that waits for the keys gets an error. So does one that comes after.
+#[compio::test]
+async fn test_remote_key_set_fetch_ends_with_its_tasks() {
+    // It takes the connection, and reads nothing
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let issuer = format!("http://{}", silent.local_addr().unwrap());
+    let metadata = ProviderMetadata {
+        issuer: issuer.clone(),
+        jwks_uri: format!("{issuer}/keys"),
+    };
+    let (tasks, audiences) = (tasks(), ["audience".to_owned()]);
+    let client = HttpClient::system();
+    let key_set = Rc::new(RemoteKeySet::new(
+        Rc::clone(&tasks),
+        client,
+        metadata,
+        &audiences,
+    ));
+    let token = sign(&SigningKey::new(RSA_1), &issuer, Some("key"));
+    let waiting = spawn({
+        let (key_set, token) = (Rc::clone(&key_set), token.clone());
+        async move { key_set.verify(&token).await }
+    });
+    sleep(Duration::from_millis(20)).await;
+    assert!(!waiting.is_finished());
+
+    let closed = timeout(Duration::from_secs(5), tasks.close()).await;
+
+    closed.expect("the close doesn't wait for the issuer");
+    // The task of the fetch has let go of it
+    assert!(key_set.last_fetch.try_lock().is_ok());
+    let closing = "oidc: fetching keys: the server is closing";
+    assert_eq!(waiting.await.unwrap().unwrap_err().to_string(), closing);
+    *key_set.last_fetch.lock().await = None;
+    let after = key_set.verify(&token).await;
+    assert_eq!(after.unwrap_err().to_string(), closing);
+}
+
+async fn key_set(server: &HttpServer) -> RemoteKeySet {
     let client = HttpClient::system();
     let metadata = ProviderMetadata::discover(&client, &server.url)
         .await
         .unwrap();
-    RemoteKeySet::new(runtime.clone(), client, metadata, &["audience".to_owned()])
+    RemoteKeySet::new(tasks(), client, metadata, &["audience".to_owned()])
 }
 
 fn sign(key: &SigningKey, issuer: &str, kid: Option<&str>) -> String {
