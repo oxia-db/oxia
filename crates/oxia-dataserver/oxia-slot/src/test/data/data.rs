@@ -297,9 +297,13 @@ async fn test_data_slot_shuts_down() {
         let mut replicate = pin!(replicate);
         assert!(poll_now(replicate.as_mut()).is_pending());
 
+        let mut changed = pin!(state.assignments().changed());
+        assert!(poll_now(changed.as_mut()).is_pending());
+
         state.on_shutdown(slot_ctx).await;
         assert_eq!(state.status(), SlotStatus::Closing);
-        assert!(state.assignments().is_closed());
+        // They close
+        assert!(poll_now(changed).is_ready());
         assert_eq!(replicate.await.err().unwrap().code(), Code::Cancelled);
         let closed = state.director().get(1, None).unwrap();
         let error = closed.get_status().await.unwrap_err();

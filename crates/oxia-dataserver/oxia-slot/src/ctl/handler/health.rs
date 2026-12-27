@@ -19,13 +19,15 @@
 //! It knows two services: the whole server, whose name is empty, and its
 //! readiness. Go keeps the status of each, which the first assignments and
 //! the close change. Here nothing keeps them: the ctl slot, which the calls cross to
-//! from both ports, tells them from the assignments that the ctl slot has, which both come to.
+//! from both ports, tells them from whether it has given the first assignments, and
+//! whether its context has ended.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::{Request, Response};
+use oxia_async::{CancellationToken, Watch};
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{
@@ -33,8 +35,10 @@ use oxia_proto::grpc::health::v1::{
 };
 use oxia_proto::services::RequestView;
 use oxia_proto::services::health::health_server::Health;
+use oxia_shard::ShardDirector;
 
-use crate::assignments::SlotAssignments;
+use crate::assignments::Assignments;
+use crate::ctl::CtlSlot;
 use oxia_stream::{ReplyStream, stream_replies};
 
 /// The service whose status says whether the server is ready for the clients,
@@ -45,17 +49,23 @@ const READINESS: &str = "oxia-readiness";
 #[path = "../../test/ctl/handler/health.rs"]
 mod tests;
 
-/// The health service of the server, told from the assignments of its ctl.
-#[derive(Debug)]
+/// The health service of the server.
+#[derive(Debug, Clone)]
 pub(in crate::ctl) struct HealthService {
-    assignments: Rc<SlotAssignments>,
+    /// The first version makes the server ready.
+    assignments: Watch<Arc<Assignments>>,
+    /// The context of the ctl slot, which ends as the server closes, before the data slots stop.
+    ctx: CancellationToken,
 }
 
 impl HealthService {
-    /// The health of the server whose ctl has `assignments`.
+    /// The health of the server of `slot`.
     #[must_use]
-    pub(in crate::ctl) fn new(assignments: Rc<SlotAssignments>) -> Self {
-        HealthService { assignments }
+    pub(in crate::ctl) fn new<D: ShardDirector>(slot: &CtlSlot<D>) -> Self {
+        HealthService {
+            assignments: slot.assignments.watch(),
+            ctx: slot.tasks().ctx().clone(),
+        }
     }
 }
 
@@ -64,7 +74,7 @@ impl Health for HealthService {
         &self,
         request: Request<RequestView<HealthCheckRequest>>,
     ) -> Result<Response<Bytes>, Status> {
-        let response = check(request.get_ref().reborrow().service, &self.assignments)?;
+        let response = check(request.get_ref().reborrow().service, self)?;
         Ok(Response::new(response.encode_to_bytes()))
     }
 
@@ -72,7 +82,7 @@ impl Health for HealthService {
         &self,
         _request: Request<RequestView<HealthListRequest>>,
     ) -> Result<Response<Bytes>, Status> {
-        let response = list(&self.assignments);
+        let response = list(self);
         Ok(Response::new(response.encode_to_bytes()))
     }
 
@@ -83,25 +93,25 @@ impl Health for HealthService {
         request: Request<RequestView<HealthCheckRequest>>,
     ) -> Result<Response<ReplyStream>, Status> {
         let request = request.into_inner();
-        let assignments = Rc::clone(&self.assignments);
+        let health = self.clone();
         Ok(Response::new(stream_replies(|replies| async move {
             let send = async |status| replies.send(status).await;
-            watch(request.reborrow().service, &assignments, send).await
+            watch(request.reborrow().service, health, send).await
         })))
     }
 }
 
 /// Serves `Check`: answers with the status of `service`.
-fn check(service: &str, assignments: &SlotAssignments) -> Result<HealthCheckResponse, Status> {
-    let status = serving_status(service, assignments);
+fn check(service: &str, health: &HealthService) -> Result<HealthCheckResponse, Status> {
+    let status = serving_status(service, health);
     let status = status.ok_or_else(|| Status::new(Code::NotFound, "unknown service"))?;
     Ok(response(status))
 }
 
 /// Serves `List`: answers with the status of each service.
-fn list(assignments: &SlotAssignments) -> HealthListResponse {
+fn list(health: &HealthService) -> HealthListResponse {
     let statuses = ["", READINESS].into_iter().filter_map(|service| {
-        let status = serving_status(service, assignments)?;
+        let status = serving_status(service, health)?;
         Some((service.to_owned(), response(status)))
     });
     HealthListResponse {
@@ -127,23 +137,25 @@ fn list(assignments: &SlotAssignments) -> HealthListResponse {
 /// After one that gave it none, it waits longer each time.
 async fn watch(
     service: &str,
-    assignments: &SlotAssignments,
+    mut health: HealthService,
     mut send: impl AsyncFnMut(Bytes),
 ) -> Result<(), Status> {
-    if assignments.is_closed() {
+    if health.ctx.is_cancelled() {
         return Err(ProtocolError::ResourceUnavailable.into());
     }
     let mut sent = None;
     loop {
-        let status = serving_status(service, assignments);
+        let status = serving_status(service, &health);
         let status = status.unwrap_or(ServingStatus::SERVICE_UNKNOWN);
         if sent != Some(status) {
             send(response(status).encode_to_bytes()).await;
             sent = Some(status);
-        } else if assignments.is_closed() {
+        } else if health.ctx.is_cancelled() {
             return Ok(());
         } else {
-            assignments.changed().await;
+            // A version that came since the look has a number that the watch hasn't seen: at once
+            let next = health.assignments.next();
+            health.ctx.run_until_cancelled(next).await;
         }
     }
 }
@@ -152,9 +164,9 @@ async fn watch(
 /// readiness is known from the first assignments, which a server that has initial
 /// shards has from the start. Once the server closes, neither serves: in Go, a
 /// readiness still unknown then stays so, even if the first assignments come.
-fn serving_status(service: &str, assignments: &SlotAssignments) -> Option<ServingStatus> {
-    let known = service.is_empty() || service == READINESS && assignments.initialized();
-    let status = if assignments.is_closed() {
+fn serving_status(service: &str, health: &HealthService) -> Option<ServingStatus> {
+    let known = service.is_empty() || service == READINESS && health.assignments.has_version();
+    let status = if health.ctx.is_cancelled() {
         ServingStatus::NOT_SERVING
     } else {
         ServingStatus::SERVING

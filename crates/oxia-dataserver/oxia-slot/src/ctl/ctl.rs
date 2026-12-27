@@ -17,7 +17,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use grpc_compio::routing::SlotId;
@@ -33,7 +32,7 @@ use super::config::watch_config;
 use super::manifest::{Binding, Manifest};
 use super::route_table::RouteTable;
 use crate::DataSlot;
-use crate::assignments::{Assignments, SlotAssignments};
+use crate::assignments::Assignments;
 use crate::error::SlotError;
 use crate::instance::ServerInstance;
 
@@ -63,10 +62,8 @@ pub struct CtlSlot<D: ShardDirector> {
     /// Held by a handshake as it binds the server: two coordinators may call at once, as one takes
     /// over from the other, and the write of the `MANIFEST` waits for the disk.
     binding: Mutex<()>,
-    /// Gives the data slots the latest assignments, which they watch.
-    assignments: Publisher<Arc<Assignments>>,
-    /// The latest of them, which the health of the server is told from.
-    latest: Rc<SlotAssignments>,
+    /// Gives the latest assignments, which the data slots watch, and the health checks.
+    pub(super) assignments: Publisher<Arc<Assignments>>,
 }
 
 impl<D: ShardDirector> CtlSlot<D> {
@@ -89,32 +86,18 @@ impl<D: ShardDirector> CtlSlot<D> {
             let ctx = tasks.ctx().clone();
             tasks.spawn(watch_config(ctx, file.clone(), config.config().clone()));
         }
-        let latest = Rc::<SlotAssignments>::default();
-        let (ctx, closing) = (tasks.ctx().clone(), Rc::clone(&latest));
-        // The health checks say so at once: the slot stops only after the data slots
-        tasks.spawn(async move {
-            ctx.cancelled().await;
-            closing.close();
-        });
         CtlSlot {
             tasks,
             routes: RefCell::new(RouteTable::new(&leaders)),
             manifest,
             binding: Mutex::new(()),
             assignments,
-            latest,
         }
     }
 
     /// What the slot runs beside its messages, whose context ends with that of the server.
     pub(crate) fn tasks(&self) -> &Tasks {
         &self.tasks
-    }
-
-    /// The latest assignments, before any data slot has them. They close as the context of the server
-    /// ends.
-    pub(super) fn assignments(&self) -> &Rc<SlotAssignments> {
-        &self.latest
     }
 
     /// The data slots of the server.
@@ -173,9 +156,7 @@ impl<D: ShardDirector> CtlSlot<D> {
             }
             Assignments::from(assignments)
         };
-        let assignments = Arc::new(assignments);
-        self.latest.update(Arc::clone(&assignments));
-        self.assignments.publish(assignments);
+        self.assignments.publish(Arc::new(assignments));
         Ok(())
     }
 }

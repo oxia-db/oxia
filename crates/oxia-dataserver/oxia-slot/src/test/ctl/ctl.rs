@@ -204,9 +204,6 @@ async fn test_ctl_close() {
         debug.starts_with("CtlSlot { closing: true, routes: "),
         "{debug}"
     );
-    // The health checks hear of it from its task
-    env.ctl.assignments().changed().await;
-    assert!(env.ctl.assignments().is_closed());
 
     // A data slot must not take this server for a standalone one
     let env = Env::new(Start::Unbound).await;

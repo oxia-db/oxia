@@ -14,7 +14,6 @@
 
 use std::collections::BTreeMap;
 use std::pin::Pin;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
@@ -23,6 +22,7 @@ use buffa::{Message, MessageView};
 use bytes::Bytes;
 use futures_util::Stream;
 use grpc_compio::{Code, Request, Response, Status};
+use oxia_async::{CancellationToken, Publisher, watch};
 use oxia_db::tests::poll_now;
 use oxia_error::ProtocolError;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
@@ -35,23 +35,23 @@ use oxia_proto::services::RequestView;
 use oxia_proto::services::health::health_server::Health;
 
 use super::{HealthService, READINESS};
-use crate::assignments::SlotAssignments;
+use crate::assignments::Assignments;
 use oxia_stream::ReplyStream;
 
 #[test]
 fn test_shard_assignment_dispatcher_readiness_probe() {
-    let (slot_assignments, health) = start();
+    let (server, health) = start();
     // Readiness probe should fail while not initialized
     assert_unknown(check(&health, READINESS));
-    assign(&slot_assignments);
+    server.assign();
     assert_eq!(check(&health, READINESS).unwrap(), SERVING);
 }
 
 /// The bytes are those of Go's client and server.
 #[test]
 fn test_check() {
-    let (slot_assignments, health) = start();
-    assign(&slot_assignments);
+    let (server, health) = start();
+    server.assign();
     for message in [&b""[..], b"\x0a\x0eoxia-readiness"] {
         let response = answer(health.check(request(message))).unwrap();
         assert_eq!(response, b"\x08\x01"[..]);
@@ -62,7 +62,7 @@ fn test_check() {
 
 #[test]
 fn test_list() {
-    let (slot_assignments, health) = start();
+    let (server, health) = start();
     let list = || {
         let response = answer(health.list(request(b""))).unwrap();
         let response = HealthListResponse::decode_from_slice(&response).unwrap();
@@ -78,9 +78,9 @@ fn test_list() {
             .collect::<BTreeMap<_, _>>()
     };
     assert_eq!(list(), named(&[("", SERVING)]));
-    assign(&slot_assignments);
+    server.assign();
     assert_eq!(list(), named(&[("", SERVING), (READINESS, SERVING)]));
-    slot_assignments.close();
+    server.ctx.cancel();
     let closed = named(&[("", NOT_SERVING), (READINESS, NOT_SERVING)]);
     assert_eq!(list(), closed);
 }
@@ -89,8 +89,8 @@ fn test_list() {
 /// of the server ends it.
 #[test]
 fn test_watch_sends_each_change() {
-    let (slot_assignments, health) = start();
-    let mut watches = ["", READINESS, "other"].map(|service| watch(&health, service));
+    let (server, health) = start();
+    let mut watches = ["", READINESS, "other"].map(|service| start_watch(&health, service));
     let mut next = || watches.each_mut().map(next);
     let sent = |status| Poll::Ready(Some(status));
     assert_eq!(
@@ -98,12 +98,12 @@ fn test_watch_sends_each_change() {
         [SERVING, SERVICE_UNKNOWN, SERVICE_UNKNOWN].map(sent)
     );
     assert_eq!(next(), [Poll::Pending; 3]);
-    assign(&slot_assignments);
+    server.assign();
     assert_eq!(next(), [Poll::Pending, sent(SERVING), Poll::Pending]);
     // The second changes no status
-    assign(&slot_assignments);
+    server.assign();
     assert_eq!(next(), [Poll::Pending; 3]);
-    slot_assignments.close();
+    server.ctx.cancel();
     let closed = [sent(NOT_SERVING), sent(NOT_SERVING), Poll::Ready(None)];
     assert_eq!(next(), closed);
     assert_eq!(next(), [Poll::Ready(None); 3]);
@@ -113,13 +113,13 @@ fn test_watch_sends_each_change() {
 /// so, until the first assignments come, if they still do.
 #[test]
 fn test_serve_after_the_close() {
-    let (slot_assignments, health) = start();
-    slot_assignments.close();
+    let (server, health) = start();
+    server.ctx.cancel();
     assert_eq!(check(&health, "").unwrap(), NOT_SERVING);
     assert_unknown(check(&health, READINESS));
 
     // Those that come late
-    assign(&slot_assignments);
+    server.assign();
     for service in ["", READINESS] {
         assert_eq!(check(&health, service).unwrap(), NOT_SERVING, "{service:?}");
     }
@@ -130,12 +130,12 @@ fn test_serve_after_the_close() {
 /// `NOT_SERVING`, and ends without an error.
 #[test]
 fn test_watch_after_the_close_is_refused() {
-    let (slot_assignments, health) = start();
-    let mut open = watch(&health, "");
+    let (server, health) = start();
+    let mut open = start_watch(&health, "");
     assert_eq!(next(&mut open), Poll::Ready(Some(SERVING)));
-    slot_assignments.close();
+    server.ctx.cancel();
     for service in ["", READINESS, "other"] {
-        let mut late = watch(&health, service);
+        let mut late = start_watch(&health, service);
         let Poll::Ready(Some(Err(refusal))) = poll(&mut late) else {
             panic!("the watch of {service:?} is answered")
         };
@@ -153,25 +153,38 @@ fn test_watch_after_the_close_is_refused() {
 /// meanwhile.
 #[test]
 fn test_watch_busy_client_gets_latest_status() {
-    let (slot_assignments, health) = start();
-    let mut watch = watch(&health, READINESS);
+    let (server, health) = start();
+    let mut watch = start_watch(&health, READINESS);
     assert_eq!(next(&mut watch), Poll::Ready(Some(SERVICE_UNKNOWN)));
-    assign(&slot_assignments);
-    slot_assignments.close();
+    server.assign();
+    server.ctx.cancel();
     assert_eq!(next(&mut watch), Poll::Ready(Some(NOT_SERVING)));
     assert_eq!(next(&mut watch), Poll::Ready(None));
 }
 
-/// The health of a server with no assignments yet.
-fn start() -> (Rc<SlotAssignments>, HealthService) {
-    let slot_assignments = Rc::new(SlotAssignments::new());
-    let health = HealthService::new(Rc::clone(&slot_assignments));
-    (slot_assignments, health)
+/// A server with no assignments yet.
+struct Server {
+    assignments: Publisher<Arc<Assignments>>,
+    ctx: CancellationToken,
 }
 
-/// Gives the server a new version of the assignments.
-fn assign(slot_assignments: &SlotAssignments) {
-    slot_assignments.update(Arc::new(ShardAssignments::default().into()));
+impl Server {
+    /// Gives a new version of the assignments.
+    fn assign(&self) {
+        let assignments = ShardAssignments::default().into();
+        self.assignments.publish(Arc::new(assignments));
+    }
+}
+
+/// A server, and its health.
+fn start() -> (Server, HealthService) {
+    let (assignments, watch) = watch();
+    let ctx = CancellationToken::new();
+    let health = HealthService {
+        assignments: watch,
+        ctx: ctx.clone(),
+    };
+    (Server { assignments, ctx }, health)
 }
 
 fn request<V: MessageView<'static>>(message: &[u8]) -> Request<OwnedView<V>> {
@@ -199,7 +212,7 @@ fn check(health: &HealthService, service: &str) -> Result<ServingStatus, Status>
     answer(health.check(request_for(service))).map(|response| read_status(&response))
 }
 
-fn watch(health: &HealthService, service: &str) -> ReplyStream {
+fn start_watch(health: &HealthService, service: &str) -> ReplyStream {
     answer(health.watch(request_for(service))).unwrap()
 }
 

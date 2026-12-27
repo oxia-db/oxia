@@ -230,7 +230,7 @@ impl Push {
 async fn watch_leaders(slot_ctx: SlotContext<TestData>, seen: mpsc::UnboundedSender<String>) {
     let assignments = slot_ctx.local().assignments();
     let mut last = None;
-    while !assignments.is_closed() {
+    loop {
         assignments.changed().await;
         let leader = assignments.leader(1);
         if last != leader {

@@ -26,8 +26,8 @@ use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::replication::{
-    CoordinationShardAssignmentsResponse, Feature, GetInfoRequest, GetInfoResponse,
-    HandshakeRequest, HandshakeResponse, HandshakeStatus,
+    CoordinationShardAssignmentsResponse, GetInfoRequest, GetInfoResponse, HandshakeRequest,
+    HandshakeResponse, HandshakeStatus,
 };
 use oxia_proto::services::RequestView;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
@@ -94,7 +94,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CtlService<D> {
         };
         let response = HandshakeResponse {
             status: status.into(),
-            features_supported: list_features(),
+            features_supported: feature::SUPPORTED.map(EnumValue::from).into(),
             ..HandshakeResponse::default()
         };
         Ok(Response::new(response.encode_to_bytes()))
@@ -105,7 +105,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CtlService<D> {
         let peer = request.remote_addr().map(display);
         tracing::info!(peer, "Received GetInfo request");
         let response = GetInfoResponse {
-            features_supported: list_features(),
+            features_supported: feature::SUPPORTED.map(EnumValue::from).into(),
             ..GetInfoResponse::default()
         };
         Ok(Response::new(response.encode_to_bytes()))
@@ -140,10 +140,4 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CtlService<D> {
         let response = CoordinationShardAssignmentsResponse::default();
         Ok(Response::new(response.encode_to_bytes()))
     }
-}
-
-/// The features that the server announces to the coordinator: those that the
-/// binary supports.
-fn list_features() -> Vec<EnumValue<Feature>> {
-    feature::SUPPORTED.map(EnumValue::from).into()
 }

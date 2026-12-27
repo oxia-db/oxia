@@ -62,15 +62,23 @@ struct Version<T> {
 /// A value that has no version yet: what gives them, and a watch.
 #[must_use]
 pub fn watch<T>() -> (Publisher<T>, Watch<T>) {
-    let latest = Arc::new(Latest {
+    let publisher = Publisher(Arc::new(Latest {
         version: ArcSwapOption::empty(),
         replaced: Notify::new(),
-    });
-    let watch = Watch {
-        latest: Arc::clone(&latest),
-        seen: 0,
-    };
-    (Publisher(latest), watch)
+    }));
+    let watch = publisher.watch();
+    (publisher, watch)
+}
+
+impl<T> Publisher<T> {
+    /// A watch that has seen no version: the latest is its first, if there is one.
+    #[must_use]
+    pub fn watch(&self) -> Watch<T> {
+        Watch {
+            latest: Arc::clone(&self.0),
+            seen: 0,
+        }
+    }
 }
 
 impl<T: Clone> Publisher<T> {
@@ -86,6 +94,14 @@ impl<T: Clone> Publisher<T> {
             Some(Arc::new(Version { number, value }))
         });
         self.0.replaced.notify_waiters();
+    }
+}
+
+impl<T> Watch<T> {
+    /// Whether the value has a version, which this watch may have returned or not.
+    #[must_use]
+    pub fn has_version(&self) -> bool {
+        self.latest.version.load().is_some()
     }
 }
 

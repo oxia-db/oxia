@@ -15,7 +15,6 @@
 //! The start of the ctl slot, with its servers.
 
 use std::fmt;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use grpc_compio::server::{HandlerPanics, Server, ServerBridge, Slot, SlotContext, SlotHandle};
@@ -105,7 +104,7 @@ where
             // Of the public port: only the health checks come over its bridge. It is apart from the one of
             // the internal port, so that no client calls what is a coordinator's
             .add_server(move |slot_ctx: SlotContext<CtlSlot<D>>| {
-                let service = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
+                let service = HealthService::new(slot_ctx.local());
                 // Without the settings of a connection: a call comes over the bridge as the port took it
                 Server::builder()
                     // As on a port: a panic stops the slot
@@ -120,7 +119,7 @@ where
             slot = slot.add_server(move |slot_ctx: SlotContext<CtlSlot<D>>| {
                 let service = OxiaCoordinationServer::new(CtlService::new(slot_ctx.clone()))
                     .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
-                let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
+                let health = HealthService::new(slot_ctx.local());
                 Server::builder()
                     .handler_panics(HandlerPanics::Propagate)
                     .observer(GoMetrics::Server)

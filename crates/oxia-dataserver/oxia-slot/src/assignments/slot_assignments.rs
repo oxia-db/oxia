@@ -172,12 +172,6 @@ impl SlotAssignments {
         self.shared.changed.notified().await;
     }
 
-    /// Whether they are closed.
-    #[must_use]
-    pub(crate) fn is_closed(&self) -> bool {
-        self.shared.closed.get()
-    }
-
     /// Closes them, as Go's `Close`: the streams of the clients end.
     pub(crate) fn close(&self) {
         self.shared.closed.set(true);

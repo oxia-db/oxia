@@ -337,7 +337,7 @@ fn test_shard_assignment_dispatcher_changed() {
         change();
         assert_eq!(wakes.count(), before + 1);
         assert!(changed.as_mut().poll(&mut cx).is_ready());
-        assert_eq!(slot_assignments.is_closed(), closed);
+        assert_eq!(slot_assignments.shared.closed.get(), closed);
     }
 }
 

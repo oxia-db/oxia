@@ -64,6 +64,23 @@ fn a_clone_goes_on_from_what_its_original_has_seen() {
     }
 }
 
+/// So does one that the publisher makes, whenever it does. To ask whether there is a version takes none.
+#[test]
+fn a_watch_of_the_publisher_has_seen_nothing() {
+    let (publisher, mut first) = watch();
+    let mut before = publisher.watch();
+    assert!(!before.has_version());
+    publisher.publish(1);
+    assert_eq!(poll_now(first.next()), Poll::Ready(1));
+    let mut after = publisher.watch();
+    for watch in [&mut before, &mut after] {
+        assert!(watch.has_version());
+        assert_eq!(poll_now(watch.next()), Poll::Ready(1));
+        assert!(watch.has_version());
+        assert!(poll_now(watch.next()).is_pending());
+    }
+}
+
 /// The tasks that wait are woken by one version, in the order that they came, which isn't that
 /// of their watches.
 #[test]
