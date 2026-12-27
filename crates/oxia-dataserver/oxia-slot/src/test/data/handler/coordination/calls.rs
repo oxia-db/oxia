@@ -26,8 +26,8 @@ use super::fixtures::{
     become_leader, capture_logs, new_term, simulate,
 };
 
-/// A handler goes with its call as the coordinator gives up on it, and the shard changes all the
-/// same.
+/// A handler goes with its call as the coordinator gives up on it, and the shard goes on with the change
+/// that has started.
 #[compio::test]
 async fn test_internal_change_goes_on_without_its_call() {
     simulate(async |env| {
@@ -43,6 +43,8 @@ async fn test_internal_change_goes_on_without_its_call() {
             (NEW_TERM, new_term(1, 2).encode_to_vec()),
         ] {
             assert!(poll_now(env.answer(path, &request)).is_pending(), "{path}");
+            // It has ended: the next one would wait for its turn, and go with its call before that
+            shard.term().await;
         }
         assert_eq!(shard.term().await, 2);
         shard.close().await;
