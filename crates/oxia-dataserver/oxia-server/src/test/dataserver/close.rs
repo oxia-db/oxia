@@ -225,7 +225,7 @@ async fn test_server_panics_when_a_slot_does() {
     }
 }
 
-/// So does one whose port breaks: here its sockets no longer listen. The test has a process to itself,
+/// So does one of whose ports, either of them, breaks: here its sockets no longer listen. The test has a process to itself,
 /// whose sockets it looks through.
 #[cfg(target_os = "linux")]
 #[compio::test]
@@ -238,17 +238,19 @@ async fn test_server_panics_when_a_port_breaks() {
     ) {
         return;
     }
-    let ctx = CancellationToken::new();
-    let server = boot(DataServer::new(ctx.clone(), config(2, &dir))).await;
-    let server = server.unwrap();
-    let ports = [server.public_port(), server.internal_port()];
-    assert_eq!(stop_listening(server.public_port()), 2);
-    let panic = server.panicked().await;
-    let expected = "the data slots of the data server failed: ";
-    assert!(panic.starts_with(expected), "{panic}");
-    assert!(!panic.contains("panicked"), "{panic}");
-    wait_free(ports).await;
-    assert!(!ctx.is_cancelled());
+    for port in 0..2 {
+        let ctx = CancellationToken::new();
+        let server = boot(DataServer::new(ctx.clone(), config(2, &dir))).await;
+        let server = server.unwrap();
+        let ports = [server.public_port(), server.internal_port()];
+        assert_eq!(stop_listening(ports[port]), 2);
+        let panic = server.panicked().await;
+        let expected = "the data slots of the data server failed: ";
+        assert!(panic.starts_with(expected), "{panic}");
+        assert!(!panic.contains("panicked"), "{panic}");
+        wait_free(ports).await;
+        assert!(!ctx.is_cancelled());
+    }
 }
 
 /// Has the sockets of this process that listen on `port` listen no more, and returns how many did.

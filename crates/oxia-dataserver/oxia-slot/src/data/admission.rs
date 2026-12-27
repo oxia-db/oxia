@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The check of the authority that a call to the public port was sent to, as Go's interceptor
+//! Whether the public port admits a call, by the authority that it was sent to, as Go's interceptor
 //! (`authority.go`).
 
 use std::rc::Rc;
@@ -25,7 +25,7 @@ use oxia_rpc::authority::from_header;
 use crate::assignments::SlotAssignments;
 
 #[cfg(test)]
-#[path = "../../test/data/port/authority.rs"]
+#[path = "../test/data/admission.rs"]
 mod tests;
 
 /// The authority that a call was sent to, if it names one, which the request of
@@ -40,14 +40,14 @@ const GET_SHARD_ASSIGNMENTS: &str = "/GetShardAssignments";
 /// `validate` is on: it must be one that the assignments allow, and the call
 /// is refused until they come.
 #[derive(Debug)]
-pub(crate) struct AuthorityCheck {
+pub(crate) struct AuthorityControl {
     /// The slot's assignments.
     pub(crate) assignments: Rc<SlotAssignments>,
     /// Whether the authority must be one that they allow.
     pub(crate) validate: bool,
 }
 
-impl Layer for AuthorityCheck {
+impl Layer for AuthorityControl {
     async fn call(&self, mut call: Call, next: Next<'_>) -> Status {
         if self.validate
             && let Err(refused) = check_authority(&self.assignments, call.authority())

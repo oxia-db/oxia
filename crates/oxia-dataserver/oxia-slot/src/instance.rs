@@ -36,9 +36,9 @@ pub(super) trait ServerInstance: 'static {
 /// Checks that a call from the cluster names the instance that the server is bound to, and that one
 /// for a shard doesn't come as the server closes.
 #[derive(Debug)]
-pub(super) struct InstanceCheck<S>(pub(super) S);
+pub(super) struct InstanceControl<S>(pub(super) S);
 
-impl<S: ServerInstance> Layer for InstanceCheck<S> {
+impl<S: ServerInstance> Layer for InstanceControl<S> {
     async fn call(&self, call: Call, next: Next<'_>) -> Status {
         let bound = self.0.instance_id().await;
         if let Err(status) = check_instance_id(call.path(), bound, call.headers()) {

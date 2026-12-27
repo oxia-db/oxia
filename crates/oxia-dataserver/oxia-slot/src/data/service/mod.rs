@@ -14,7 +14,7 @@
 
 //! The services of the two ports for the shards, one per file, with their logic: [`ClientService`]
 //! on the public one, [`CoordinationService`] and [`ReplicationService`] on the internal one. A call
-//! comes to its service on the slot of its shard, once it is admitted ([`port`](super::port)). The
+//! comes to its service on the slot of its shard, once it is admitted. The
 //! calls for the whole server, and the health checks, are the ctl slot's.
 
 mod client;

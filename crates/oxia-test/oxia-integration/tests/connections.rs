@@ -171,7 +171,7 @@ fn test_connection_invoke_fails_with_unavailable_when_the_dial_times_out() {
     );
 }
 
-/// The server takes pings as often as every 5 s, with no call open, as Go's
+/// Each port of the server takes pings as often as every 5 s, with no call open, as Go's
 /// `EnforcementPolicy` does, so Oxia's clients, which ping every 10 s even
 /// when idle, keep their connections; a client that pings more often loses
 /// its connection, which the server ends with GOAWAY `too_many_pings`.
@@ -181,31 +181,39 @@ fn test_server_takes_the_pings_of_oxias_clients() {
         "test_server_takes_the_pings_of_oxias_clients",
         || async move {
             let cluster = started().await;
-            let pinging = |interval| {
-                Endpoint::from_shared(format!("http://{}", cluster.public_address(0)))
-                    .unwrap()
-                    .http2_keep_alive_interval(interval)
-                    .keep_alive_while_idle(true)
-                    .http2_max_pings_without_data(None)
-                    .connect_lazy()
-            };
+            for address in [cluster.public_address(0), cluster.internal_address(0)] {
+                let pinging = |interval| {
+                    Endpoint::from_shared(format!("http://{}", address))
+                        .unwrap()
+                        .http2_keep_alive_interval(interval)
+                        .keep_alive_while_idle(true)
+                        .http2_max_pings_without_data(None)
+                        .connect_lazy()
+                };
 
-            // Idle, at Go's limit: as many pings as make the three strikes after
-            // which a stricter server sends GOAWAY
-            let at_the_limit = pinging(GO_KEEP_ALIVE_MIN_TIME + Duration::from_millis(100));
-            assert!(call(&at_the_limit, CHECK).await.is_ok());
-            oxia_rt::sleep(GO_KEEP_ALIVE_MIN_TIME * 4).await;
-            assert!(call(&at_the_limit, CHECK).await.is_ok());
+                // Idle, at Go's limit: as many pings as make the three strikes after
+                // which a stricter server sends GOAWAY
+                let at_the_limit = pinging(GO_KEEP_ALIVE_MIN_TIME + Duration::from_millis(100));
+                assert!(call(&at_the_limit, CHECK).await.is_ok());
+                oxia_rt::sleep(GO_KEEP_ALIVE_MIN_TIME * 4).await;
+                assert!(call(&at_the_limit, CHECK).await.is_ok());
+                // With a call open, which would end with its connection: a new one, as a client
+                // pings a server less often after such an end
+                let at_the_limit = pinging(GO_KEEP_ALIVE_MIN_TIME + Duration::from_millis(100));
+                let held = call(&at_the_limit, WATCH);
+                let held = oxia_rt::timeout(GO_KEEP_ALIVE_MIN_TIME * 8, held).await;
+                assert!(held.is_err(), "the call ended: {held:?}");
 
-            // More often: the server ends the connection after a few strikes,
-            // with the call that it carries
-            let too_often = pinging(Duration::from_millis(100));
-            let hung = call(&too_often, WATCH);
-            let status = oxia_rt::timeout(Duration::from_secs(60), hung).await;
-            let status = status
-                .expect("the server keeps the connection")
-                .unwrap_err();
-            assert_eq!(status.code(), Code::Unavailable, "{status}");
+                // More often: the server ends the connection after a few strikes,
+                // with the call that it carries
+                let too_often = pinging(Duration::from_millis(100));
+                let hung = call(&too_often, WATCH);
+                let status = oxia_rt::timeout(Duration::from_secs(60), hung).await;
+                let status = status
+                    .expect("the server keeps the connection")
+                    .unwrap_err();
+                assert_eq!(status.code(), Code::Unavailable, "{status}");
+            }
         },
     );
 }

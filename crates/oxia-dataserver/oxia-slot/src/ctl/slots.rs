@@ -32,7 +32,7 @@ use super::handler::{CtlService, HealthService};
 use super::manifest::Manifest;
 use crate::Bridge;
 use crate::assignments::Assignments;
-use crate::instance::InstanceCheck;
+use crate::instance::InstanceControl;
 
 /// The ctl slot of a server, the only one of its set, before it starts.
 pub struct CtlSlots<'a, D: ShardDirector + 'static> {
@@ -125,7 +125,7 @@ where
                     .bridge(&calls)
                     // A call crosses the bridge before the layers of its port run: its instance is
                     // checked here, or nowhere
-                    .layer(InstanceCheck(slot_ctx.clone()))
+                    .layer(InstanceControl(slot_ctx.clone()))
                     .add_service(
                         OxiaCoordinationServer::new(CtlService::new(slot_ctx.clone()))
                             .max_decoding_message_size(MAX_GRPC_FRAME_SIZE),

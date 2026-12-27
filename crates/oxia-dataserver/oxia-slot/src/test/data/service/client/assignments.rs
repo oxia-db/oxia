@@ -31,7 +31,7 @@ use oxia_stream::{ReplyStream, stream_replies};
 
 use super::fixtures::{next_reply, view};
 use crate::assignments::{Assignments, SlotAssignments};
-use crate::data::port::CalledAuthority;
+use crate::data::admission::CalledAuthority;
 use crate::data::service::client::get_shard_assignments;
 use crate::tests::fixtures::{assignments, leading};
 

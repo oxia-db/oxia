@@ -15,21 +15,21 @@
 //! A data slot whose port sends every call to the ctl slot, with a client of the port.
 
 use std::cell::Cell;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use buffa::Message;
 use bytes::Bytes;
 use futures_util::stream::poll_fn;
+use grpc_compio::Request;
 use grpc_compio::client::{Channel, Endpoint, Grpc};
 use grpc_compio::routing::{Route, RouteRequest};
 use grpc_compio::server::{
-    Routes, ServerBridge, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
+    Routes, Server, ServerBridge, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
 };
-use grpc_compio::{BoxError, Request};
 use oxia_async::{CancellationToken, Publisher, watch};
-use oxia_config::{Config, GrpcPortConfig};
+use oxia_config::Config;
 use oxia_db::tests::Logs;
 use oxia_error::Status;
 use oxia_proto::replication::HandshakeRequest;
@@ -40,10 +40,10 @@ use oxia_shard::tests::TempDir;
 use roble::FileFs;
 use tokio::sync::mpsc;
 
+use crate::CtlSlots;
 use crate::assignments::Assignments;
 use crate::ctl::manifest::Manifest;
 use crate::tests::fixtures::{TestCtl, TestData, leading, new_data_slot};
-use crate::{CtlSlots, GrpcServer};
 
 /// Runs `test` with a server that no handshake has bound yet.
 pub(super) async fn run<F: Future<Output = ()>>(test: impl FnOnce(TestServer) -> F) {
@@ -76,11 +76,6 @@ impl TestServer {
         let to_ctl = calls.clone();
         let files = TempDir::new("coordination");
         let dir = files.0.clone();
-        let port = GrpcPortConfig {
-            bind_address: "127.0.0.1:0".to_owned(),
-            ..GrpcPortConfig::default()
-        };
-        let port = GrpcServer::new("internal", &port).await.unwrap();
         let data = Slots::new("data", 1)
             .mailbox(move |_: SlotContext| {
                 new_data_slot(&dir, latest.clone(), LeaderCount::default())
@@ -89,12 +84,10 @@ impl TestServer {
             .add_server(move |slot_ctx: SlotContext<TestData>| {
                 let watch = watch_leaders(slot_ctx.clone(), seen.clone());
                 spawn(watch).detach();
-                let (port, to_ctl) = (port.clone(), to_ctl.clone());
-                async move {
-                    let server = port.build(slot_ctx.local().tasks()).await?;
-                    let server = server.route(|_: &RouteRequest<'_>| Route::Bridge);
-                    Ok::<_, BoxError>(server.bridge(&to_ctl).add_routes(Routes::default()))
-                }
+                // Not a port of the data slots, which send only some calls to the ctl slot
+                let server = Server::builder().listen((Ipv4Addr::LOCALHOST, 0).into());
+                let server = server.route(|_: &RouteRequest<'_>| Route::Bridge);
+                server.bridge(&to_ctl).add_routes(Routes::default())
             })
             .serve();
         data.ready().await.unwrap();

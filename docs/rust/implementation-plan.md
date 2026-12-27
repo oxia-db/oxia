@@ -116,8 +116,8 @@ oxia-slot         the slots, which send each other messages, with what both use:
     handler       what it serves: the messages of the data slots, the calls for the whole
                   server, and the health checks
   data            the data slots, what they start from, how they start, what they are told, and
-                  which services a port has
-    port          how a call gets in: the gRPC server of a port, and the check of the authority
+                  the gRPC server of each port,
+                  with its services, and the check of the authority
     service       a file per service of the protocol
 
 oxia-config

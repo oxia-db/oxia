@@ -12,34 +12,113 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The start of the data slots, with the servers of the ports.
+//! The start of the data slots, with the gRPC servers of the ports, grpc-compio's, with the settings of
+//! Oxia's. Each is built in one place, whole, though the two have the same settings.
+//!
+//! The Go server leaves gRPC to grpc-go 1.85, and grpc-compio does what
+//! grpc-go does where a client can tell: it checks the head of a request in
+//! grpc-go's order, refuses it with the same HTTP status and code (D46), and
+//! answers with the same headers. A read or a send of a message that fails
+//! ends the call at once with its status, whatever the service returns after,
+//! and a deadline that passes resets the call with `CANCEL`.
 
 use std::fmt;
+use std::net::SocketAddr;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
+use compio_tls::rustls::ServerConfig;
 use grpc_compio::BoxError;
 use grpc_compio::server::{
-    Listener, Routes, Server, ServerBridge, SlotContext, Slots, SlotsHandle,
+    HandlerPanics, Listener, Routes, Server, ServerBridge, SlotContext, Slots, SlotsHandle,
 };
+use grpc_compio::service::InterceptorLayer;
+use grpc_compio::transport::ServerTlsConfig;
 use oxia_async::CancellationToken;
-use oxia_metrics::grpc::register_metrics;
+use oxia_auth::oidc::http::HttpClient;
+use oxia_auth::{AuthOptions, GrpcAuthenticationDelegator, new_authentication_provider};
+use oxia_config::GrpcPortConfig;
+use oxia_metrics::grpc::{GoMetrics, register_metrics};
+use oxia_net::resolve_bind_address;
 use oxia_proto::services::compat::oxia_client_server as compat;
 use oxia_proto::services::replication::oxia_coordination_server::{self, OxiaCoordinationServer};
 use oxia_proto::services::replication::oxia_log_replication_server::{
     self, OxiaLogReplicationServer,
 };
 use oxia_proto::services::v1::oxia_client_server as v1;
-use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
+use oxia_rpc::grpc::{
+    MAX_GRPC_FRAME_SIZE, MAX_HEADER_LIST_SIZE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL,
+    TCP_KEEPALIVE_RETRIES,
+};
 use oxia_shard::Director;
 use oxia_shard::provider::ReplicationProvider;
 use roble::Fs;
 
-use super::port::{AuthorityCheck, GrpcServer};
+use super::admission::AuthorityControl;
 use super::service::{ClientService, CoordinationService, ReplicationService};
 use super::{DataSlot, DataSlotConfig};
 use crate::Bridge;
-use crate::instance::InstanceCheck;
+use crate::error::SlotError;
+use crate::instance::InstanceControl;
 use crate::route::{ShardPlacement, find_internal_route, find_route};
+
+#[cfg(test)]
+#[path = "../test/data/slots.rs"]
+mod tests;
+
+/// The windows of HTTP/2, of a stream and of a connection, as grpc-go starts them.
+const WINDOW_SIZE: u32 = 65_535;
+
+/// How long a client has to start HTTP/2 on a new connection, before the
+/// server closes it: grpc-go's `connectionTimeout`.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The most often that a client may ping the server: Go's
+/// `defaultGrpcServerKeepAliveMinTime`. Oxia's clients ping every 10 s; a
+/// client that pings more often is sent GOAWAY `too_many_pings`.
+const KEEP_ALIVE_MIN_TIME: Duration = Duration::from_secs(5);
+
+/// Whether a client may ping with no call open: Go's
+/// `defaultGrpcServerKeepPermitWithoutStream`. Oxia's clients ping while idle.
+const KEEP_ALIVE_PERMIT_WITHOUT_STREAM: bool = true;
+
+/// How long the calls that are left on a port that stops may take to end. Every shard is closed by
+/// then, and has ended its calls: what still runs only waits for its client, who may never take
+/// what is left. The port then cuts the call, where Go's `GracefulStop` waits for ever. A client
+/// that is only slow has the time to take what was sent to it, with the status of its call.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+
+/// The gRPC server of a port, as its [`GrpcPortConfig`] says: its address, looked up and found free,
+/// its TLS, loaded, and how it checks the tokens. Each data slot makes a server of its own from it.
+#[derive(Clone)]
+pub struct GrpcServer {
+    address: SocketAddr,
+    tls: Option<Arc<ServerConfig>>,
+    authentication: AuthOptions,
+}
+
+impl fmt::Debug for GrpcServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GrpcServer")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GrpcServer {
+    /// The server of the port `name` of `config`, whose address no other server has.
+    pub async fn new(name: &str, config: &GrpcPortConfig) -> Result<Self, SlotError> {
+        let tls = config.tls.try_into_server_tls_conf()?;
+        let bind_address = &config.bind_address;
+        let address = resolve_bind_address(bind_address).await;
+        Ok(GrpcServer {
+            address: address.map_err(SlotError::bind(name, bind_address))?,
+            tls,
+            authentication: config.auth.clone(),
+        })
+    }
+}
 
 /// The data slots of a server, before they start.
 pub struct DataSlots<'a, F, R>
@@ -123,7 +202,7 @@ where
             })
             // They close in this order, as Go's
             .add_server(move |slot_ctx: SlotContext<DataSlot<Director<F, R>>>| {
-                let (server, calls) = public.clone();
+                let (port, calls) = public.clone();
                 async move {
                     let assignments = Rc::clone(slot_ctx.local().assignments());
                     // They come once the initial shards lead: the clients find the server ready
@@ -133,13 +212,46 @@ where
                     // Of the services, at zero before the first call, as Go's
                     register_metrics(v1::SERVICE_NAME);
                     register_metrics(compat::SERVICE_NAME);
+                    let mut server = Server::builder()
+                        .initial_stream_window_size(WINDOW_SIZE)
+                        .initial_connection_window_size(WINDOW_SIZE)
+                        .handshake_timeout(HANDSHAKE_TIMEOUT)
+                        // The pings that Go's EnforcementPolicy allows
+                        .http2_keepalive_min_interval(KEEP_ALIVE_MIN_TIME)
+                        .http2_keepalive_permit_while_idle(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
+                        .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
+                        .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
+                        // A panic stops the slot, as that of any of its tasks does: the shards of the
+                        // call may be half-updated
+                        .handler_panics(HandlerPanics::Propagate)
+                        .tcp_keepalive(TCP_KEEPALIVE_IDLE)
+                        .tcp_keepalive_interval(TCP_KEEPALIVE_INTERVAL)
+                        .tcp_keepalive_retries(TCP_KEEPALIVE_RETRIES)
+                        .observer(GoMetrics::Server)
+                        .listen(port.address)
+                        .shutdown_grace(SHUTDOWN_GRACE);
+                    if port.authentication.is_enabled() {
+                        // The token of each call is checked before the call is routed or read, as Go's
+                        // interceptors do before its handler
+                        let (tasks, client) = (slot_ctx.local().tasks(), HttpClient::system());
+                        let options = &port.authentication;
+                        let made = new_authentication_provider(tasks, &client, options).await;
+                        let provider = made.inspect_err(|error| {
+                            tracing::error!(?options, %error, "Failed to init authentication provider");
+                        })?;
+                        let delegator = GrpcAuthenticationDelegator::new(provider);
+                        server = server.authenticate(InterceptorLayer::new(delegator));
+                    }
+                    if let Some(tls) = port.tls {
+                        server = server
+                            .tls_config(ServerTlsConfig::from_rustls(tls))
+                            .expect("a rustls configuration of its own is a valid one");
+                    }
                     Ok::<_, BoxError>(
                         server
-                            .build(slot_ctx.local().tasks())
-                            .await?
                             .route_by(ShardPlacement(slot_ctx.clone()), find_route)
                             .bridge(&calls)
-                            .layer(AuthorityCheck {
+                            .layer(AuthorityControl {
                                 assignments,
                                 validate: validate_authority,
                             })
@@ -157,17 +269,46 @@ where
             });
         if let Some((internal, calls)) = internal {
             slots = slots.add_server(move |slot_ctx: SlotContext<DataSlot<Director<F, R>>>| {
-                let (server, calls) = (internal.clone(), calls.clone());
+                let (port, calls) = (internal.clone(), calls.clone());
                 async move {
                     register_metrics(oxia_coordination_server::SERVICE_NAME);
                     register_metrics(oxia_log_replication_server::SERVICE_NAME);
+                    // The settings of the public port
+                    let mut server = Server::builder()
+                        .initial_stream_window_size(WINDOW_SIZE)
+                        .initial_connection_window_size(WINDOW_SIZE)
+                        .handshake_timeout(HANDSHAKE_TIMEOUT)
+                        .http2_keepalive_min_interval(KEEP_ALIVE_MIN_TIME)
+                        .http2_keepalive_permit_while_idle(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
+                        .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
+                        .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
+                        .handler_panics(HandlerPanics::Propagate)
+                        .tcp_keepalive(TCP_KEEPALIVE_IDLE)
+                        .tcp_keepalive_interval(TCP_KEEPALIVE_INTERVAL)
+                        .tcp_keepalive_retries(TCP_KEEPALIVE_RETRIES)
+                        .observer(GoMetrics::Server)
+                        .listen(port.address)
+                        .shutdown_grace(SHUTDOWN_GRACE);
+                    if port.authentication.is_enabled() {
+                        let (tasks, client) = (slot_ctx.local().tasks(), HttpClient::system());
+                        let options = &port.authentication;
+                        let made = new_authentication_provider(tasks, &client, options).await;
+                        let provider = made.inspect_err(|error| {
+                            tracing::error!(?options, %error, "Failed to init authentication provider");
+                        })?;
+                        let delegator = GrpcAuthenticationDelegator::new(provider);
+                        server = server.authenticate(InterceptorLayer::new(delegator));
+                    }
+                    if let Some(tls) = port.tls {
+                        server = server
+                            .tls_config(ServerTlsConfig::from_rustls(tls))
+                            .expect("a rustls configuration of its own is a valid one");
+                    }
                     Ok::<_, BoxError>(
                         server
-                            .build(slot_ctx.local().tasks())
-                            .await?
                             .route_by(ShardPlacement(slot_ctx.clone()), find_internal_route)
                             .bridge(&calls)
-                            .layer(InstanceCheck(slot_ctx.clone()))
+                            .layer(InstanceControl(slot_ctx.clone()))
                             .add_service(
                                 OxiaCoordinationServer::new(CoordinationService::new(
                                     slot_ctx.clone(),

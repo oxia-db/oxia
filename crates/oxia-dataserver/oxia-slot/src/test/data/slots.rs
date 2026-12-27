@@ -1,0 +1,419 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The gRPC servers of the two ports, as the data slots start them, and what they count on of grpc-compio
+//! and of the logger, on a bare server.
+
+use std::net::Ipv4Addr;
+use std::sync::Mutex;
+
+use bytes::Bytes;
+use grpc_compio::server::{Call, Service, SlotHandle};
+use grpc_compio::service::CallType;
+use grpc_compio::{Code, Status};
+use http::{HeaderMap, HeaderValue};
+use oxia_async::watch;
+use oxia_config::Config;
+use oxia_logging::configure_logger;
+use oxia_metrics::gather;
+use oxia_proto::services::find_call_type;
+use oxia_rpc::client::{Client, build_endpoint};
+use oxia_shard::provider::ReplicationProviderFactory;
+use oxia_shard::tests::TempDir;
+use oxia_tls::{ClientTlsConfig, TlsOptions};
+use roble::FileFs;
+use socket2::{Domain, Socket, Type};
+use tracing::{Level, Span};
+
+use self::Port::{Internal, Public};
+
+use super::*;
+use crate::CtlSlots;
+use crate::tests::fixtures::{INSTANCE, Start, TestCtl, TestData, new_manifest, run_alone};
+
+const ECHO: &str = "/io.oxia.proto.v1.OxiaClient/KeepAlive";
+const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
+
+/// A call to each service of each port, with a message that has the shard 1.
+const CALLS: [(Port, &str, &[u8]); 4] = [
+    (Public, "/io.oxia.proto.v1.OxiaClient/Write", b"\x08\x01"),
+    (
+        Public,
+        "/io.streamnative.oxia.proto.OxiaClient/Write",
+        b"\x08\x01",
+    ),
+    (
+        Internal,
+        "/replication.OxiaCoordination/GetStatus",
+        b"\x08\x01",
+    ),
+    (
+        Internal,
+        "/replication.OxiaLogReplication/Truncate",
+        b"\x10\x01",
+    ),
+];
+
+/// Each service of each port takes a message longer than the windows of HTTP/2, and than the 4 MiB that
+/// gRPC takes by default: it answers as to a short one.
+#[compio::test]
+async fn test_each_port_takes_large_messages() {
+    let server = TestServer::start(TlsOptions::default()).await;
+    // A field 100 that no message has, of 6 MiB
+    let large = [&b"\xa2\x06\x80\x80\x80\x03"[..], &vec![0; 6 << 20]].concat();
+    for (port, path, message) in CALLS {
+        let client = server.client(port, None);
+        let answer = async |message| {
+            let answered = client.invoke(path, message, of_instance(), None).await;
+            // None of them has the shard, or a leader of it
+            let refused = answered.unwrap_err();
+            (refused.code(), refused.message().to_owned())
+        };
+        let short = answer(Bytes::from_static(message)).await;
+        assert_ne!(short.0, Code::Internal, "{path}: {short:?}");
+        let long = answer(Bytes::from([message, &large].concat())).await;
+        assert_eq!(long, short, "{path}");
+    }
+    server.close().await;
+}
+
+/// Each port takes a header longer than the 16 KiB that grpc-compio takes by default.
+#[compio::test]
+async fn test_each_port_takes_long_headers() {
+    let server = TestServer::start(TlsOptions::default()).await;
+    let token = HeaderValue::try_from("a".repeat(64 << 10)).unwrap();
+    for port in [Public, Internal] {
+        let headers = HeaderMap::from_iter([(http::header::AUTHORIZATION, token.clone())]);
+        let client = server.client(port, None);
+        let checked = client.invoke(HEALTH_CHECK, Bytes::new(), headers, None);
+        assert_eq!(checked.await.unwrap(), b"\x08\x01"[..], "{port:?}");
+    }
+    server.close().await;
+}
+
+/// Each port serves TLS, and nothing without it. How each checks the tokens is tested on a whole
+/// server, in oxia-server.
+#[compio::test]
+async fn test_each_port_serves_calls_over_tls() {
+    let files = oxia_tls::tests::TempDir::new("grpc-server");
+    let server = TestServer::start(files.key_pair("localhost")).await;
+    let options = TlsOptions {
+        enabled: Some(true),
+        insecure_skip_verify: true,
+        ..TlsOptions::default()
+    };
+    let tls = options.try_into_client_tls_conf().unwrap();
+    for port in [Public, Internal] {
+        let check = async |tls| {
+            let client = server.client(port, tls);
+            let checked = client.invoke(HEALTH_CHECK, Bytes::new(), HeaderMap::new(), None);
+            checked.await
+        };
+        assert_eq!(
+            check(tls.clone()).await.unwrap(),
+            b"\x08\x01"[..],
+            "{port:?}"
+        );
+        let refused = check(None).await.unwrap_err();
+        assert_eq!(refused.code(), Code::Unavailable, "{port:?}");
+    }
+    server.close().await;
+}
+
+/// Each port counts the calls that it serves itself, once. The metrics are those of the process.
+#[compio::test]
+async fn test_each_port_counts_its_calls() {
+    if run_alone(module_path!(), "test_each_port_counts_its_calls") {
+        return;
+    }
+    let server = TestServer::start(TlsOptions::default()).await;
+    for (port, path, message) in [CALLS[0], CALLS[2]] {
+        let client = server.client(port, None);
+        let message = Bytes::from_static(message);
+        let answered = client.invoke(path, message, of_instance(), None).await;
+        answered.unwrap_err();
+        let method = path.rsplit('/').next().unwrap();
+        assert_eq!(count("server_started", method, "unary", ""), 1, "{path}");
+    }
+    server.close().await;
+}
+
+/// With the logger of the servers, a call has a span at debug and none at
+/// info, their usual level: the logger leaves it out by the module of
+/// grpc-compio that opens it, which another release may rename. The logger is that of the process.
+#[compio::test]
+async fn test_a_server_opens_no_span_per_call_at_info() {
+    if run_alone(
+        module_path!(),
+        "test_a_server_opens_no_span_per_call_at_info",
+    ) {
+        return;
+    }
+    let spans = Spans::default();
+    let server = BareServer::start(spans.clone()).await;
+    let client = server.client();
+    for level in [Level::DEBUG, Level::INFO] {
+        configure_logger(level, false);
+        let answered = client.invoke(ECHO, Bytes::new(), HeaderMap::new(), None);
+        answered.await.unwrap();
+    }
+    assert_eq!(*spans.0.lock().unwrap(), [true, false]);
+    server.close().await;
+}
+
+/// Both sides count the calls of Oxia's methods, under Go's names. The metrics are those of the
+/// process.
+#[compio::test]
+async fn test_a_server_counts_the_calls() {
+    if run_alone(module_path!(), "test_a_server_counts_the_calls") {
+        return;
+    }
+    const CLIENT: &str = "/io.oxia.proto.v1.OxiaClient";
+    let server = BareServer::start(Echo).await;
+    let client = server.client();
+    // The last is none of Oxia's
+    for (path, messages, code) in [
+        (format!("{CLIENT}/CloseSession"), 1, Code::Ok),
+        (format!("{CLIENT}/RangeScan"), 1, Code::Ok),
+        (format!("{CLIENT}/WriteStream"), 2, Code::Ok),
+        (format!("{CLIENT}/Write"), 1, Code::InvalidArgument),
+        ("/test/Other".to_owned(), 1, Code::Ok),
+    ] {
+        let stream = client.open(&path, HeaderMap::new(), None).await.unwrap();
+        for _ in 0..messages {
+            stream.send_message(Bytes::from("a")).await.unwrap();
+        }
+        stream.close_send();
+        let ended = loop {
+            match stream.message().await {
+                Ok(Some(_)) => {}
+                Ok(None) => break Code::Ok,
+                Err(status) => break status.code(),
+            }
+        };
+        assert_eq!(ended, code, "{path}");
+    }
+
+    let replicate = "/replication.OxiaLogReplication/Replicate";
+    let stream = client.open(replicate, HeaderMap::new(), None).await;
+    let stream = stream.unwrap();
+    stream.send_message(Bytes::from("a")).await.unwrap();
+    stream.message().await.unwrap().unwrap();
+    drop(stream);
+    while count("server_handled", "Replicate", "bidi_stream", "Canceled") == 0 {
+        oxia_rt::sleep(Duration::from_millis(1)).await;
+    }
+    server.close().await;
+    // The client doesn't count the end of a call that it drops
+    for (method, call_type, code, [requests, responses], client_handled) in [
+        ("CloseSession", "unary", "OK", [1, 1], 1),
+        ("RangeScan", "server_stream", "OK", [1, 3], 1),
+        ("WriteStream", "bidi_stream", "OK", [2, 2], 1),
+        ("Write", "unary", "InvalidArgument", [1, 0], 1),
+        ("Replicate", "bidi_stream", "Canceled", [1, 1], 0),
+    ] {
+        for (counter, code, expected) in [
+            ("server_started", "", 1),
+            ("server_msg_received", "", requests),
+            ("server_msg_sent", "", responses),
+            ("server_handled", code, 1),
+            ("client_started", "", 1),
+            ("client_msg_sent", "", requests),
+            ("client_msg_received", "", responses),
+            ("client_handled", code, client_handled),
+        ] {
+            let counted = count(counter, method, call_type, code);
+            assert_eq!(counted, expected, "{method} {counter}");
+        }
+    }
+    assert!(!gather().contains("grpc_method=\"Other\""));
+}
+
+/// The value of a counter of the calls to `method`, 0 without one.
+fn count(counter: &str, method: &str, call_type: &str, code: &str) -> u64 {
+    let name = format!("grpc_{counter}_total{{");
+    let method = format!("grpc_method=\"{method}\"");
+    let call_type = format!("grpc_type=\"{call_type}\"");
+    let code = match code {
+        "" => String::new(),
+        code => format!("grpc_code=\"{code}\""),
+    };
+    let text = gather();
+    let line = text.lines().find(|line| {
+        line.starts_with(&name)
+            && [&method, &call_type, &code]
+                .iter()
+                .all(|label| line.contains(*label))
+    });
+    line.map_or(0, |line| line.rsplit_once(' ').unwrap().1.parse().unwrap())
+}
+
+/// Answers each message of a call with itself, three times for `RangeScan`,
+/// and refuses those of `Write`.
+#[derive(Clone)]
+struct Echo;
+
+impl Service for Echo {
+    async fn call(&self, mut call: Call) -> Status {
+        call.requests
+            .set_max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+        let echoed = async {
+            while let Some(message) = call.requests.message().await? {
+                let answers = match call.path().rsplit('/').next() {
+                    Some("Write") => return Err(Status::invalid_argument("refused")),
+                    Some("RangeScan") => 3,
+                    _ => 1,
+                };
+                for _ in 0..answers {
+                    call.responses.send_message(message.clone()).await?;
+                }
+            }
+            Ok(())
+        };
+        echoed.await.err().unwrap_or_else(|| Status::ok(""))
+    }
+
+    fn call_type(&self, method: &str) -> Option<CallType> {
+        find_call_type(method)
+    }
+}
+
+/// Answers a call with nothing, and notes whether it has a span.
+#[derive(Clone, Default)]
+struct Spans(Arc<Mutex<Vec<bool>>>);
+
+impl Service for Spans {
+    async fn call(&self, mut call: Call) -> Status {
+        self.0.lock().unwrap().push(!Span::current().is_disabled());
+        let answered = call.responses.send_message(Bytes::new()).await;
+        answered.err().unwrap_or_else(|| Status::ok(""))
+    }
+}
+
+/// What the slots count on of grpc-compio, whatever the settings: a server whose socket fails for good
+/// says why, and its slot stops. Here the socket doesn't listen.
+#[compio::test]
+async fn test_a_server_fails_when_its_socket_fails() {
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    socket.bind(&address.into()).unwrap();
+    let listener = Listener::from_std(socket.into()).unwrap();
+    let mut server = Server::builder().listener(listener);
+    assert!(server.fallback(Echo).serve().await.is_err());
+}
+
+/// A server on a port of 127.0.0.1, without the settings of the ports, that counts its calls.
+struct BareServer(SlotsHandle);
+
+impl BareServer {
+    /// A server that has every call answered by `service`.
+    async fn start(service: impl Service + Clone + Send + Sync) -> Self {
+        let slots = Slots::new("bare", 1).add_server(move |_: SlotContext| {
+            let server = Server::builder().observer(GoMetrics::Server);
+            let mut server = server.listen((Ipv4Addr::LOCALHOST, 0).into());
+            server.fallback(service.clone())
+        });
+        let slots = slots.serve();
+        slots.ready().await.unwrap();
+        BareServer(slots)
+    }
+
+    fn client(&self) -> Client {
+        let address = self.0.local_addrs()[0].to_string();
+        Client::new(build_endpoint(&address, None).unwrap().connect_lazy())
+    }
+
+    /// Stops the server, once the calls left have ended.
+    async fn close(self) {
+        self.0.shutdown();
+        self.0.await.unwrap();
+    }
+}
+
+/// A port of a server.
+#[derive(Debug, Clone, Copy)]
+enum Port {
+    Public,
+    Internal,
+}
+
+/// The slots of a server that is bound to [`INSTANCE`], with one data slot, as the data server starts
+/// them.
+struct TestServer {
+    data: SlotsHandle<TestData>,
+    ctl: SlotHandle<TestCtl>,
+    _files: TempDir,
+}
+
+impl TestServer {
+    /// A server whose ports have `tls`.
+    async fn start(tls: TlsOptions) -> Self {
+        let files = TempDir::new("ports");
+        let mut config = Config::default();
+        config.server.cores = 1;
+        config.storage.wal.dir = files.0.join("wal");
+        config.storage.database.dir = files.0.join("db");
+        config.feature_flags.authority_validation = Some(false);
+        config.fill_defaults();
+        let port = GrpcPortConfig {
+            bind_address: "127.0.0.1:0".to_owned(),
+            tls,
+            ..GrpcPortConfig::default()
+        };
+        let port = GrpcServer::new("test", &port).await.unwrap();
+        let (health, calls) = (ServerBridge::new(), ServerBridge::new());
+        let (assignments, latest) = watch();
+        let factory = ReplicationProviderFactory::default();
+        let manifest = new_manifest(Start::Bound, &files.0).await.unwrap().unwrap();
+        let slot_config = DataSlotConfig::new(config.clone(), FileFs, factory, latest);
+        let (ctx, bridge) = (CancellationToken::new(), Bridge::new());
+        let ctl = CtlSlots::new(
+            ctx.clone(),
+            config.into(),
+            Arc::clone(&slot_config.leaders),
+            assignments,
+            &bridge,
+            Some((manifest, calls.clone())),
+            health.clone(),
+        );
+        let (public, internal) = ((port.clone(), health), Some((port, calls)));
+        let data = DataSlots::new(ctx, slot_config, &bridge, public, internal);
+        let (data, ctl) = (data.bootstrap(), ctl.bootstrap());
+        data.ready().await.unwrap();
+        ctl.ready().await.unwrap();
+        TestServer {
+            data,
+            ctl,
+            _files: files,
+        }
+    }
+
+    fn client(&self, port: Port, tls: Option<ClientTlsConfig>) -> Client {
+        let address = self.data.local_addrs()[port as usize].to_string();
+        Client::new(build_endpoint(&address, tls).unwrap().connect_lazy())
+    }
+
+    async fn close(self) {
+        self.data.shutdown();
+        self.data.await.unwrap();
+        self.ctl.shutdown();
+        self.ctl.await.unwrap();
+    }
+}
+
+/// The header of a call from the cluster.
+fn of_instance() -> HeaderMap {
+    let name = http::HeaderName::from_static("instance-id");
+    HeaderMap::from_iter([(name, HeaderValue::from_static(INSTANCE))])
+}

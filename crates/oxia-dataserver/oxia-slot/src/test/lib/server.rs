@@ -41,9 +41,9 @@ use tokio::sync::oneshot;
 
 use super::fixtures::{self, HeldCtl, INSTANCE, TestCtl, TestData, new_data_slot, new_manifest};
 use crate::ctl::FindOrAssign;
+use crate::data::admission::{AuthorityControl, CalledAuthority};
 use crate::data::service::{ClientService, CoordinationService, ReplicationService};
-use crate::data::{AuthorityCheck, CalledAuthority};
-use crate::instance::InstanceCheck;
+use crate::instance::InstanceControl;
 use crate::route::{ShardPlacement, find_internal_route, find_method, find_route};
 use crate::{CtlSlots, Lead, ToCtl};
 
@@ -139,7 +139,7 @@ impl TestServer {
             .add_server(move |slot_ctx: SlotContext<TestData>| {
                 let (ports, health) = (Arc::clone(&public), health_to_ctl.clone());
                 async move {
-                    let check = AuthorityCheck {
+                    let check = AuthorityControl {
                         assignments: Rc::clone(slot_ctx.local().assignments()),
                         validate,
                     };
@@ -157,7 +157,7 @@ impl TestServer {
                     if start.has_services() {
                         router = add_internal_services(router, &slot_ctx);
                     }
-                    Ok::<_, BoxError>(router.layer(InstanceCheck(slot_ctx)))
+                    Ok::<_, BoxError>(router.layer(InstanceControl(slot_ctx)))
                 }
             })
             .serve();

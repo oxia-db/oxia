@@ -36,7 +36,7 @@ use oxia_shard::{Role, ShardDirector, ShardReader, ShardSession, ShardWriter};
 use oxia_stream::{Batches, ClientGone, Replies, Requests, TaskReplies};
 
 use crate::assignments::SlotAssignments;
-use crate::data::port::CalledAuthority;
+use crate::data::admission::CalledAuthority;
 
 /// How many records, or how many bytes, fill a message of a read.
 pub(super) const MAX_TOTAL_SCAN_BATCH_COUNT: usize = 1000;
