@@ -24,8 +24,8 @@ use oxia_proto::replication::{HandshakeRequest, HandshakeResponse, HandshakeStat
 use oxia_rpc::client::Client;
 
 use super::fixtures::{
-    DataDir, HANDSHAKE, INSTANCE, PUSH_SHARD_ASSIGNMENTS, authenticate, bind, boot, call, config,
-    connect, get_metrics, new_server, ports, run_alone, start, value,
+    DataDir, HANDSHAKE, INSTANCE, PUSH_SHARD_ASSIGNMENTS, WATCH, authenticate, bind, boot, call,
+    config, connect, get_metrics, new_server, ports, run_alone, start, value,
 };
 
 const GET_INFO: &str = "/replication.OxiaCoordination/GetInfo";
@@ -53,10 +53,14 @@ async fn test_server_checks_the_token_of_a_call_for_the_whole_server() {
     let client = connect(server.internal_port());
     let (instance, other) = (INSTANCE[0], (METADATA_AUTHORIZATION_KEY, "Bearer x"));
     for path in [HANDSHAKE, PUSH_SHARD_ASSIGNMENTS, GET_INFO] {
-        for fields in [&[instance][..], &[instance, other]] {
+        for (fields, message) in [
+            (&[instance][..], "unauthenticated: empty token"),
+            (&[instance, other], ""),
+        ] {
             let refused = start(&client, path, fields, &[b"\x0a\x09cluster-b"]).await;
             let refused = refused.end().await.unwrap_err();
             assert_eq!(refused.code(), Code::Unauthenticated, "{path}: {refused}");
+            assert!(refused.message().contains(message), "{path}: {refused}");
         }
     }
     let token = (METADATA_AUTHORIZATION_KEY, token.as_str());
@@ -123,8 +127,8 @@ async fn push(client: &Client) -> oxia_rpc::client::ClientStream {
     stream
 }
 
-/// The metrics count such a call once, though two servers have a part in it. They are the process's,
-/// which the test has to itself.
+/// The metrics count such a call once, though two servers have a part in it, and a health check of the
+/// public port too. They are the process's, which the test has to itself.
 #[compio::test]
 async fn test_server_counts_a_call_for_the_whole_server_once() {
     let dir = DataDir::for_child("coordinator-metrics");
@@ -146,11 +150,15 @@ async fn test_server_counts_a_call_for_the_whole_server_once() {
         let answer = start(&client, path, &INSTANCE, &[&message]).await;
         assert_eq!(answer.end().await.unwrap().len(), 1, "{path}");
     }
+    // Not a check, which the start of the test server makes many of
+    let watch = start(&connect(server.public_port()), WATCH, &[], &[b""]).await;
+    watch.next().await.unwrap();
     let text = get_metrics(server.metrics_port()).await;
     for (method, kind) in [
         ("Handshake", "unary"),
         ("PushShardAssignments", "client_stream"),
         ("GetInfo", "unary"),
+        ("Watch", "server_stream"),
     ] {
         let (method, kind) = (
             format!("grpc_method=\"{method}\""),
@@ -166,7 +174,13 @@ async fn test_server_counts_a_call_for_the_whole_server_once() {
         }
         let handled = [labels[0], labels[1], "grpc_code=\"OK\""];
         let handled = value(&text, "grpc_server_handled_total", &handled);
-        assert_eq!(handled, Some(1.0), "{labels:?}");
+        // The watch goes on
+        let ended = if labels[0].contains("Watch") {
+            0.0
+        } else {
+            1.0
+        };
+        assert_eq!(handled, Some(ended), "{labels:?}");
     }
     server.close().await.unwrap();
 }

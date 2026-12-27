@@ -18,9 +18,12 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use grpc_compio::server::{Router, ServerBridge, Slot, SlotContext, SlotHandle};
+use grpc_compio::server::{
+    HandlerPanics, Router, Server, ServerBridge, Slot, SlotContext, SlotHandle,
+};
 use oxia_async::{CancellationToken, Publisher};
 use oxia_config::DataServerConfig;
+use oxia_metrics::grpc::GoMetrics;
 use oxia_proto::services::health::health_server::HealthServer;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
@@ -34,7 +37,6 @@ use super::service::CtlService;
 use crate::Bridge;
 use crate::assignments::Assignments;
 use crate::instance::InstanceCheck;
-use crate::server::build_server;
 
 /// The ctl slot of a server, the only one of its set, before it starts.
 pub struct CtlSlots<'a, D: ShardDirector + 'static> {
@@ -119,7 +121,12 @@ pub(crate) fn serve_health<D: ShardDirector + 'static>(
     health: &ServerBridge,
 ) -> Router {
     let service = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
-    build_server(None, None)
+    // Without the settings of a connection: a call comes over the bridge as the port took it
+    Server::builder()
+        // As on a port: a panic stops the slot
+        .handler_panics(HandlerPanics::Propagate)
+        // The port counts no call that crosses
+        .observer(GoMetrics::Server)
         .bridge(health)
         .add_service(HealthServer::new(service))
 }
@@ -133,7 +140,10 @@ pub(crate) fn serve_calls<D: ShardDirector + 'static>(
     let service = OxiaCoordinationServer::new(CtlService::new(slot_ctx.clone()))
         .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
     let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
-    build_server(None, None)
+    // As that of the health checks
+    Server::builder()
+        .handler_panics(HandlerPanics::Propagate)
+        .observer(GoMetrics::Server)
         .bridge(calls)
         .layer(InstanceCheck(slot_ctx))
         .add_service(service)

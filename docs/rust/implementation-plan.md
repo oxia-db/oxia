@@ -101,7 +101,7 @@ oxia-server       DataServer: what it starts from, how it starts, and how it clo
                   DataServerError
 
 oxia-slot         the slots, which send each other messages, with what both use: the check of
-                  the instance of a call, how a call runs to its end, and Oxia's gRPC server;
+                  the instance of a call, and how a call runs to its end;
                   and SlotError
   stream          how a handler runs, and what it streams
   route           which slot runs a call: where each method has its shard, and which slot has

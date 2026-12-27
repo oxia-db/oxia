@@ -20,8 +20,8 @@ use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::BoxError;
 use grpc_compio::server::{
-    Call, Listener, ListenerOptions, Router, ServerBridge, Service, Slot, SlotBridge, SlotContext,
-    SlotHandle, Slots, SlotsHandle,
+    Call, HandlerPanics, Listener, ListenerOptions, Router, Server, ServerBridge, Service, Slot,
+    SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
 };
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_async::watch;
@@ -44,7 +44,6 @@ use crate::data::service::{ClientService, CoordinationService, ReplicationServic
 use crate::data::{AuthorityCheck, CalledAuthority};
 use crate::instance::InstanceCheck;
 use crate::route::{ShardPlacement, find_internal_route, find_method, find_route, opens_shard};
-use crate::server::build_server;
 use crate::{ToCtl, serve_calls, serve_health};
 
 pub(crate) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
@@ -313,7 +312,7 @@ fn add_internal_services(router: Router, slot_ctx: &SlotContext<TestData>) -> Ro
 }
 
 /// The server of `port` on a data slot, whose number it adds to `ports`, with the bridge `calls` to
-/// the ctl slot.
+/// the ctl slot. It isn't made of a `GrpcServer`, which has one port for all the slots.
 async fn serve(
     slot_ctx: &SlotContext<TestData>,
     port: Port,
@@ -323,7 +322,9 @@ async fn serve(
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let listener = Listener::bind(address, ListenerOptions::new()).await?;
     ports.lock().unwrap()[slot_ctx.id().index()][port as usize] = listener.local_addr()?.port();
-    let server = build_server(None, None).listener(listener);
+    let server = Server::builder()
+        .handler_panics(HandlerPanics::Propagate)
+        .listener(listener);
     let placement = ShardPlacement::new(slot_ctx.clone(), opens_shard);
     let server = match port {
         Port::Public => server.route_by(placement, find_route),

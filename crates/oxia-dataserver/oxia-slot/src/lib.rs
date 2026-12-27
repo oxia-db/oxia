@@ -24,7 +24,7 @@
 //!
 //! Each slot has the services that it serves, and how a call comes to them. `route` says which slot
 //! runs a call; both slots check its instance (`instance`), run what has to end on a task (`run`),
-//! stream their replies (`stream`), and make their gRPC servers of `server`.
+//! and stream their replies (`stream`).
 
 mod assignments;
 mod ctl;
@@ -33,7 +33,6 @@ pub mod error;
 mod instance;
 mod route;
 mod run;
-mod server;
 mod stream;
 
 use grpc_compio::server::SlotBridge;
@@ -45,7 +44,6 @@ pub(crate) use self::ctl::{serve_calls, serve_health};
 pub(crate) use self::data::SlotStatus;
 pub(crate) use self::data::ToData;
 pub use self::data::{DataSlot, DataSlotConfig, DataSlots, GrpcServer};
-pub use self::server::build_server;
 
 /// Joins the ctl slot and the data slots of a server, whose shards `D` directs.
 pub type Bridge<D> = SlotBridge<CtlSlot<D>, DataSlot<D>>;
