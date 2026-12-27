@@ -39,7 +39,7 @@ use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinatio
 use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplicationServer;
 use oxia_proto::services::v1::oxia_client_server as v1;
 use oxia_rpc::client::{Client, build_endpoint};
-use oxia_shard::tests::TempDir;
+use oxia_shard::tests::{NAMESPACE, TempDir};
 use oxia_shard::{LeaderCount, ShardDirector};
 use tokio::sync::oneshot;
 
@@ -436,7 +436,8 @@ impl AuthenticationProvider for CountingProvider {
 }
 
 /// Answers each call with its slot, the shards that the slot runs, and the authority that it was sent
-/// to, if a layer noted it.
+/// to, if a layer noted it. As the handlers do, it makes the shard of a call that may make one, if the
+/// slot is assigned it, and of no other call.
 struct Whereabouts(SlotContext<TestData>);
 
 impl Service for Whereabouts {
@@ -444,10 +445,15 @@ impl Service for Whereabouts {
         let answered = async {
             let message = call.requests.single().await?;
             let director = &self.0.local().director;
-            if call.path() == DELETE_SHARD {
-                let method = find_method(DELETE_SHARD).unwrap();
-                let shard = method.find_shard(call.headers(), &message).unwrap();
-                delete_shard(&self.0, shard, -1).await;
+            let path = call.path();
+            let method = find_method(path);
+            let shard = method.and_then(|method| method.find_shard(call.headers(), &message));
+            match (path, shard) {
+                (DELETE_SHARD, Some(shard)) => delete_shard(&self.0, shard, -1).await,
+                (NEW_TERM | BECOME_LEADER | TRUNCATE | REPLICATE | SEND_SNAPSHOT, Some(shard)) => {
+                    let _ = director.get_or_create(shard, NAMESPACE);
+                }
+                _ => {}
             }
             let shards = (0..10).filter(|&shard| director.get(shard, None).is_ok());
             let shards: Vec<_> = shards.collect();
