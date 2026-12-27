@@ -22,10 +22,10 @@ use http::HeaderMap;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
 
-use super::route::find_method;
+use crate::route::find_method;
 
 /// What a slot knows of its server, for the check of the calls that come from the cluster.
-pub(super) trait ServerInstance: 'static {
+pub(crate) trait ServerInstance: 'static {
     /// The instance that the server is bound to, if it is.
     async fn instance_id(&self) -> Option<&str>;
 
@@ -36,7 +36,7 @@ pub(super) trait ServerInstance: 'static {
 /// Checks that a call from the cluster names the instance that the server is bound to, and that one
 /// for a shard doesn't come as the server closes.
 #[derive(Debug)]
-pub(super) struct InstanceControl<S>(pub(super) S);
+pub(crate) struct InstanceControl<S>(pub(crate) S);
 
 impl<S: ServerInstance> Layer for InstanceControl<S> {
     async fn call(&self, call: Call, next: Next<'_>) -> Status {
@@ -122,5 +122,5 @@ fn check_instance_id(path: &str, bound: Option<&str>, metadata: &HeaderMap) -> R
 }
 
 #[cfg(test)]
-#[path = "test/instance.rs"]
+#[path = "../test/admission/instance.rs"]
 mod tests;

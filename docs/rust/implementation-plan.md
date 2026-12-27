@@ -100,10 +100,11 @@ and where a trait has the full name, its type has the short one, as `Database` a
 oxia-server       DataServer: what it starts from, how it starts, and how it closes; and
                   DataServerError
 
-oxia-slot         the slots, which send each other messages, with what both use: the check of
-                  the instance of a call; and SlotError
+oxia-slot         the slots, which send each other messages; and SlotError
   route           which slot runs a call: where each method has its shard, and which slot has
                   that shard
+  admission       what lets a call in, before its handler: the authority that it was sent to, on
+                  the public port, and the instance of the cluster that it comes from
   assignments     a version of the assignments, with what the calls look up in it; what a slot
                   has of the latest, and its clients that follow them
   initial         what stands in for the coordinator of a server that has initial shards, on the
@@ -115,8 +116,8 @@ oxia-slot         the slots, which send each other messages, with what both use:
     message       what it is told, a file per message
     handler       what it serves: the messages of the data slots, the calls for the whole
                   server, and the health checks
-  data            the data slots, what they start from, how they start, with the gRPC server of
-                  each port, and the check of the authority
+  data            the data slots, what they start from, and how they start, with the gRPC
+                  server of each port
     message       what they are told, a file per message
     handler       what they serve: a file per service of the protocol, and the messages of the
                   ctl slot

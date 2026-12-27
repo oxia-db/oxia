@@ -30,8 +30,8 @@ use oxia_sharding::generate_assignments;
 use oxia_stream::{ReplyStream, stream_replies};
 
 use super::fixtures::{next_reply, view};
+use crate::admission::CalledAuthority;
 use crate::assignments::{Assignments, SlotAssignments};
-use crate::data::admission::CalledAuthority;
 use crate::data::handler::client::get_shard_assignments;
 use crate::tests::fixtures::{assignments, leading};
 

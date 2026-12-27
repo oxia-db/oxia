@@ -45,10 +45,10 @@ use oxia_shard::{LeaderCount, ShardControl, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::fixtures::{self, HeldCtl, INSTANCE, TestCtl, TestData, new_data_slot, new_manifest};
+use crate::admission::InstanceControl;
+use crate::admission::{AuthorityControl, CalledAuthority};
 use crate::ctl::FindOrAssign;
-use crate::data::admission::{AuthorityControl, CalledAuthority};
 use crate::data::handler::{ClientService, CoordinationService, ReplicationService};
-use crate::instance::InstanceControl;
 use crate::route::{ShardPlacement, find_internal_route, find_method, find_route};
 use crate::{CtlSlots, Lead, ToCtl};
 

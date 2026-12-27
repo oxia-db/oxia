@@ -32,9 +32,9 @@ use super::config::watch_config;
 use super::manifest::{Binding, Manifest};
 use super::route_table::RouteTable;
 use crate::DataSlot;
+use crate::admission::ServerInstance;
 use crate::assignments::Assignments;
 use crate::error::SlotError;
-use crate::instance::ServerInstance;
 
 #[cfg(test)]
 #[path = "../test/ctl/ctl.rs"]

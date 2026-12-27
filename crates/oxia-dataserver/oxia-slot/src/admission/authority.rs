@@ -25,7 +25,7 @@ use oxia_rpc::authority::from_header;
 use crate::assignments::SlotAssignments;
 
 #[cfg(test)]
-#[path = "../test/data/admission.rs"]
+#[path = "../test/admission/authority.rs"]
 mod tests;
 
 /// The authority that a call was sent to, if it names one, which the request of

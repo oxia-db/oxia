@@ -32,9 +32,9 @@ use roble::Fs;
 use tokio::sync::oneshot;
 
 use super::{DataSlotConfig, ToData};
+use crate::admission::ServerInstance;
 use crate::assignments::SlotAssignments;
 use crate::ctl::{FindOrAssign, Found, Left};
-use crate::instance::ServerInstance;
 use crate::{CtlSlot, ToCtl};
 
 #[cfg(test)]

@@ -31,8 +31,8 @@ use super::ctl::FsOf;
 use super::handler::{CtlService, HealthService};
 use super::manifest::Manifest;
 use crate::Bridge;
+use crate::admission::InstanceControl;
 use crate::assignments::Assignments;
-use crate::instance::InstanceControl;
 
 /// The ctl slot of a server, the only one of its set, before it starts.
 pub struct CtlSlots<'a, D: ShardDirector + 'static> {

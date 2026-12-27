@@ -23,15 +23,15 @@
 //! internal port of the data slots to the ctl slot, which serves them.
 //!
 //! Each slot has the services that it serves, and how a call comes to them. `route` says which slot
-//! runs a call; both slots check its instance (`instance`), and run
-//! its handler, and stream its replies, with [`oxia_stream`].
+//! runs a call; both slots check that it may come in (`admission`), and run its handler, and stream its
+//! replies, with [`oxia_stream`].
 
+mod admission;
 mod assignments;
 mod ctl;
 mod data;
 pub mod error;
 mod initial;
-mod instance;
 mod route;
 
 use grpc_compio::server::SlotBridge;
