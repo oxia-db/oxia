@@ -52,8 +52,9 @@ pub struct LocalShard<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// The messages to the event loop, which takes them in their order.
     messages: mpsc::UnboundedSender<Box<ShardMessage>>,
     /// The event loop, in the context of the shard: once it is cancelled, the shard is closed, or
-    /// closes.
-    tasks: Tasks,
+    /// closes. It answers no call from then on: another member may lead it since, and what this one
+    /// has is then old.
+    pub(crate) tasks: Tasks,
 }
 
 /// The fields of a [`LocalShard`] that its event loop needs too. They are apart from it, as the loop
@@ -139,19 +140,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
         answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
-    /// Checks that the shard isn't closed, and doesn't close: another member may lead it since,
-    /// and what this one has is then old.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::Closed`].
-    pub(crate) fn check_open(&self) -> Result<(), ShardError> {
-        if self.fields.ctx.is_cancelled() {
-            return Err(ShardError::Closed);
-        }
-        Ok(())
-    }
-
     /// Checks that the shard has the role `role`, as the calls that don't wait for its changes
     /// see it.
     ///
@@ -165,7 +153,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
         if role == current {
             return Ok(());
         }
-        self.check_open()?;
+        if self.tasks.is_closing() {
+            return Err(ShardError::Closed);
+        }
         Err(match role {
             Role::Leader => ShardError::NotLeader { role: current },
             _ => ShardError::InvalidStatus { role: current },

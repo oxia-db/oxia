@@ -42,7 +42,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
         &self,
         take: impl FnOnce(&Serving<F, R>) -> T,
     ) -> Result<T, ShardError> {
-        self.check_open()?;
+        if self.tasks.is_closing() {
+            return Err(ShardError::Closed);
+        }
         self.fields.published.ask_leader(take)
     }
 
@@ -52,7 +54,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
         &self,
         take: impl FnOnce(&Serving<F, R>) -> T,
     ) -> Result<T, ShardError> {
-        self.check_open()?;
+        if self.tasks.is_closing() {
+            return Err(ShardError::Closed);
+        }
         self.fields.published.ask_writer(take)
     }
 
