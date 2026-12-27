@@ -16,7 +16,7 @@ described as it is in `main` at `a804a440`.
 | Route | Finds the shard of a call and the core that runs it, and checks the call there ([routing](3-routing.md)). | `oxia-slot`: `route` for the shard and the core, `data::port` and `instance` for the checks |
 | Services | Decode a request, get its shard, run the request there, and encode the answer: a file per service of the protocol. | `oxia-slot`, `data::service`, and `ctl` for the calls for the whole server |
 | Slots | The data slots, each with its shards and its reference to the latest assignments, and the ctl slot, which owns what belongs to the server and not to a shard (§2). | `oxia-slot` |
-| Ctl | What the coordinator changes in the whole server: the `MANIFEST` that `Handshake` binds, the assignments that every data slot watches, and which slot has each shard. | `oxia-slot`: `ctl`, and `assignments`, which the data slots use too |
+| Ctl slot | What the coordinator changes in the whole server: the `MANIFEST` that `Handshake` binds, the assignments that every data slot watches, and which slot has each shard. | `oxia-slot`: `ctl`, and `assignments`, which the data slots use too |
 | Shards | The shards of a data slot, which a director holds. Each leads or follows, with its log, its database, its sessions and its streams (§3). | `oxia-shard` |
 | Log | The shard's write-ahead log (§4). | fanwal, opened by `oxia-shard` |
 | Database | The shard's records, on roble (§5). | `oxia-db` |
@@ -30,9 +30,10 @@ below them all, `oxia-server-config`, which has no trait: the values of the file
 [implementation plan](implementation-plan.md) §2 has all the crates, and what each
 directory of these holds.
 
-Each of the three has the traits that say what it does at its root, with its one error
-(D52), and so does `oxia-db`, below the shards. A method of a trait is a whole
-operation, so that a caller has no step to remember between two calls:
+Each has the traits that say what it does at its root, with its one error (D52), and so
+does `oxia-db`, below the shards. The slots have no trait: only the server uses them. A
+method of a trait is a whole operation, so that a caller has no step to remember between
+two calls:
 
 | Crate | Trait | Type | Error |
 |---|---|---|---|
@@ -73,11 +74,11 @@ and `ShardError` give theirs, as Go's `IntoGrpcStatusError` does.
   controllers, such as the fencing of the terms, in their order.
   `just rust-shard-boundary` (in `just rust-lint` and CI) fails on the name of a
   coordinator's message in the crate, or in those of its storage.
-- **The ctl knows no shard**, and of the slots only their numbers. Its operations are
-  what a whole server is asked for: bind it to an instance, store the assignments, find
-  a shard, place it on a slot, forget it. The ctl slot calls them for the messages that
-  it gets and for the calls that it serves, and tells the data slots what they have to hear
-  of ([routing](3-routing.md) §5, §9).
+- **The ctl slot knows nothing of the shards** but which slot has each, and how many of
+  each slot lead. Its operations are what a whole server is asked for: bind it to an
+  instance, give the assignments, find a shard, place it on a slot, forget it. They run for
+  the messages that it gets and for the calls that it serves, and it tells the data slots
+  what they have to hear of ([routing](3-routing.md) §5, §9).
 
 ## 2. Threads
 
@@ -133,7 +134,7 @@ things, the latest assignments, and how many shards of each slot lead
   with 1 once the message is written, and a shard recovers from its log at the next start.
   The library doesn't: whoever embeds the server chooses.
 - **The assignments are in one watch** (D52): every slot needs all of them, and none
-  changes them. The ctl stores each version once, with what the calls look up in it and
+  changes them. The ctl slot stores each version once, with what the calls look up in it and
   the encoded answer of the clients of each namespace. A task of each data slot waits
   for the next version, and keeps the slot's own reference to it
   ([routing](3-routing.md) §9). The calls read that reference and never the watch: each

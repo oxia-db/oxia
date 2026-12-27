@@ -14,11 +14,31 @@
 
 //! What the ctl slot is told.
 
+use grpc_compio::routing::SlotId;
 use oxia_server_config::InitialShards;
 use tokio::sync::oneshot;
 
-use crate::ctl::Found;
 use crate::error::SlotError;
+
+/// Where a shard is, and the instance that the server is bound to, which the
+/// data slot that asks keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found {
+    /// On `slot`.
+    Slot {
+        /// The slot of the shard.
+        slot: SlotId,
+        /// None if the server has initial shards.
+        instance_id: Option<String>,
+    },
+    /// On no slot.
+    None {
+        /// None if the server has initial shards.
+        instance_id: Option<String>,
+    },
+    /// Unknown: no handshake has bound the server yet.
+    NotInitialized,
+}
 
 /// What the ctl slot is told, by a data slot or as the server starts. Its mailbox gives the changes of
 /// the table of shards one order. What a coordinator changes in the whole server comes as calls,

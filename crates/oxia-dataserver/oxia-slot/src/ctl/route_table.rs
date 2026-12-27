@@ -25,7 +25,7 @@ mod tests;
 /// Which data slot has each shard. The ctl slot owns it, and nothing of it is written to the disk.
 ///
 /// The server manages its slots itself for now: the coordinator, Go's, knows servers, not their
-/// slots. The first call that opens a shard has the ctl assign it a slot, which it keeps until it is
+/// slots. The first call that opens a shard has the ctl slot assign it one, which it keeps until it is
 /// deleted, or the process ends.
 // TODO: once the coordinator is in Rust, it can assign the slot of each shard, as it sees the load of
 // all servers (docs/rust/6-coordinator.md §5.1). The calculation of `assign` goes then.

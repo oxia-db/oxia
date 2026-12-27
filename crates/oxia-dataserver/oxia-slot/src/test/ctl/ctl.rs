@@ -12,18 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the ctl slot, on real slots of grpc-compio, joined to two real
-//! data slots.
+//! The tests of the ctl slot, on real slots of grpc-compio, joined to two real data slots, then those
+//! of its changes, without a thread.
 
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use buffa::Message;
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::Slot;
-use oxia_async::watch;
-use oxia_db::tests::poll_now;
-use oxia_proto::io::oxia::proto::v1::{KeySorting, ShardAssignments};
+use oxia_async::{Watch, watch};
+use oxia_db::tests::{Logs, poll_now};
+use oxia_proto::io::oxia::proto::v1::{
+    KeySorting, NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
+};
 use oxia_proto::replication::KeySortingType;
 use oxia_server_config::InitialShards;
 use oxia_shard::{Leadership, Role, ShardControl, ShardDirector};
@@ -31,7 +34,7 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::SlotStatus;
-use crate::ctl::Found;
+use crate::assignments::generate_assignments;
 use crate::error::SlotError;
 use crate::tests::fixtures::{
     INSTANCE, Start, TestCtl, TestData, leading, new_ctl_slot, no_routes, on_data_slots, stop,
@@ -350,4 +353,215 @@ async fn test_ctl_slot_leads_one_initial_shard_at_least() {
         },
     )
     .await;
+}
+
+/// The ctl slot of two data slots, without its thread, and the assignments that they watch.
+struct Env {
+    ctl: TestCtl,
+    latest: Watch<Arc<Assignments>>,
+}
+
+impl Env {
+    async fn new(start: Start) -> Self {
+        let (assignments, latest) = watch();
+        let ctl = new_ctl_slot(start, Default::default(), assignments).await;
+        Env {
+            ctl: ctl.unwrap(),
+            latest,
+        }
+    }
+
+    /// The assignments that the data slots got since the last call, if any.
+    fn given(&mut self) -> Option<Arc<Assignments>> {
+        match poll_now(self.latest.next()) {
+            Poll::Ready(assignments) => Some(assignments),
+            Poll::Pending => None,
+        }
+    }
+}
+
+/// What a server of [`INSTANCE`] answers for a shard on `slot`.
+fn on_slot(slot: u32) -> Found {
+    Found::Slot {
+        slot: SlotId::new(slot),
+        instance_id: Some(INSTANCE.to_owned()),
+    }
+}
+
+/// What a server of [`INSTANCE`] answers for a shard on no slot.
+fn nowhere() -> Found {
+    Found::None {
+        instance_id: Some(INSTANCE.to_owned()),
+    }
+}
+
+/// The assignments in which `leader` leads the shard 1, and which allow one authority.
+fn assignments(leader: &str) -> ShardAssignments {
+    let shard = ShardAssignment {
+        shard: 1,
+        leader: leader.into(),
+        ..ShardAssignment::default()
+    };
+    let namespace = NamespaceShardsAssignment {
+        assignments: vec![shard],
+        ..NamespaceShardsAssignment::default()
+    };
+    ShardAssignments {
+        namespaces: [("default".to_owned(), namespace)].into_iter().collect(),
+        allowed_authorities: vec![b"oxia:6648".to_vec()],
+        ..ShardAssignments::default()
+    }
+}
+
+/// A new shard goes to the slot with the least load, for a call of the server's own instance, and
+/// stays there: any call finds it.
+#[compio::test]
+async fn test_ctl_find_or_assign_shard() {
+    let Env { ctl, .. } = Env::new(Start::Bound).await;
+    for (shard, slot) in [(1, 0), (2, 1), (3, 0), (1, 0)] {
+        assert_eq!(ctl.find_shard(4), nowhere());
+        assert_eq!(
+            ctl.find_or_assign_shard(shard, Some(INSTANCE)),
+            on_slot(slot)
+        );
+    }
+    for instance_id in [None, Some("cluster-b")] {
+        assert_eq!(ctl.find_or_assign_shard(4, instance_id), nowhere());
+        assert_eq!(ctl.find_or_assign_shard(2, instance_id), on_slot(1));
+    }
+    assert_eq!(ctl.find_shard(2), on_slot(1));
+    assert_eq!(ctl.find_shard(4), nowhere());
+}
+
+/// A shard leaves its slot once it is removed, which then has fewer than the others.
+#[compio::test]
+async fn test_ctl_remove_shard() {
+    let Env { ctl, .. } = Env::new(Start::Bound).await;
+    for (shard, slot) in [(1, 0), (2, 1), (3, 0)] {
+        assert_eq!(
+            ctl.find_or_assign_shard(shard, Some(INSTANCE)),
+            on_slot(slot)
+        );
+    }
+    ctl.routes.borrow_mut().remove(2);
+    assert_eq!(ctl.find_shard(2), nowhere());
+    for shard in [4, 5] {
+        assert_eq!(ctl.find_or_assign_shard(shard, Some(INSTANCE)), on_slot(1));
+    }
+}
+
+/// A handshake binds the server once. Nothing is placed before, not even for a call that names no
+/// instance: a data slot must not take the server for a standalone one.
+#[compio::test]
+async fn test_ctl_bind() {
+    let Env { ctl, .. } = Env::new(Start::Unbound).await;
+    assert_eq!(
+        ctl.find_or_assign_shard(1, Some(INSTANCE)),
+        Found::NotInitialized
+    );
+    assert_eq!(ctl.find_or_assign_shard(1, None), Found::NotInitialized);
+    assert_eq!(ctl.find_shard(1), Found::NotInitialized);
+    assert_eq!(ctl.bind(INSTANCE).await.unwrap(), Binding::Bound);
+    assert_eq!(ctl.find_shard(1), nowhere());
+    assert_eq!(ctl.bind(INSTANCE).await.unwrap(), Binding::AlreadyBound);
+    let refused = ctl.bind("cluster-b").await.unwrap_err();
+    assert!(matches!(refused, SlotError::InstanceIdMismatch { .. }));
+    assert_eq!(ctl.find_or_assign_shard(1, Some(INSTANCE)), on_slot(0));
+}
+
+/// The data slots get each version whole, with what the calls look up in it.
+#[compio::test]
+async fn test_ctl_assign() {
+    let mut env = Env::new(Start::Unbound).await;
+    assert!(env.given().is_none());
+    for leader in ["server1", "server2"] {
+        env.ctl.assign(assignments(leader)).unwrap();
+        let given = env.given().unwrap();
+        assert_eq!(given.leader(1), Some(leader.as_bytes()));
+        assert!(given.allows("oxia:6648"));
+        assert!(!given.allows("other:6648"));
+        assert!(!given.is_standalone());
+    }
+}
+
+/// A standalone server has no instance: its own calls, which name none, place the shards. Its
+/// assignments allow any authority.
+#[compio::test]
+async fn test_ctl_of_a_standalone_server() {
+    let mut env = Env::new(Start::InitialShards).await;
+    assert_eq!(env.ctl.find_shard(0), Found::None { instance_id: None });
+    let found = Found::Slot {
+        slot: SlotId::new(0),
+        instance_id: None,
+    };
+    assert_eq!(env.ctl.find_or_assign_shard(0, None), found);
+    assert_eq!(env.ctl.find_shard(0), found);
+
+    let assignments = generate_assignments(1, KeySortingType::NATURAL);
+    env.ctl.assign(assignments).unwrap();
+    let given = env.given().unwrap();
+    assert!(given.is_standalone());
+    assert!(given.allows("any:6648"));
+}
+
+/// A server that closes says where the shards are, and changes nothing.
+#[compio::test]
+async fn test_ctl_close() {
+    let mut env = Env::new(Start::Bound).await;
+    env.ctl.assign(assignments("server1")).unwrap();
+    assert_eq!(env.given().unwrap().leader(1), Some(&b"server1"[..]));
+    assert_eq!(env.ctl.find_or_assign_shard(1, Some(INSTANCE)), on_slot(0));
+    env.ctl.tasks().ctx().cancel();
+    assert_eq!(env.ctl.find_shard(1), on_slot(0));
+    let refused = env.ctl.assign(assignments("server2")).unwrap_err();
+    assert!(matches!(refused, SlotError::ServerClosing), "{refused}");
+    assert!(env.given().is_none());
+    let refused = env.ctl.bind(INSTANCE).await.unwrap_err();
+    assert!(matches!(refused, SlotError::ServerClosing), "{refused}");
+    let debug = format!("{:?}", env.ctl);
+    assert!(
+        debug.starts_with("CtlSlot { closing: true, routes: "),
+        "{debug}"
+    );
+    // The health checks hear of it from its task
+    env.ctl.assignments().changed().await;
+    assert!(env.ctl.assignments().is_closed());
+
+    // A data slot must not take this server for a standalone one
+    let env = Env::new(Start::Unbound).await;
+    env.ctl.tasks().ctx().cancel();
+    assert_eq!(env.ctl.find_or_assign_shard(1, None), Found::NotInitialized);
+}
+
+/// As Go, which logs the assignments only at the debug level, and never those of a standalone
+/// server.
+#[compio::test]
+async fn test_ctl_assign_logs() {
+    let env = Env::new(Start::Bound).await;
+    let standalone = Env::new(Start::InitialShards).await;
+    // With a second subscriber, each log asks the subscriber of its thread
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    for (level, expected) in [
+        (tracing::Level::INFO, " INFO Update shard assignments.\n"),
+        (
+            tracing::Level::DEBUG,
+            "DEBUG Update shard assignments. assignments=Assignments { leaders: \
+                 {\"default\": {1: \"server1\"}}, allowed_authorities: {\"oxia:6648\"}, .. }\n",
+        ),
+    ] {
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(level)
+            .with_target(false)
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _logged = tracing::subscriber::set_default(subscriber);
+        standalone.ctl.assign(assignments("server1")).unwrap();
+        assert_eq!(logs.text(), "");
+        env.ctl.assign(assignments("server1")).unwrap();
+        assert_eq!(logs.text(), expected);
+    }
 }

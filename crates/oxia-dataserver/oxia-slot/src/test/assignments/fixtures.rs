@@ -59,7 +59,7 @@ pub(crate) fn standalone(num_shards: u32, key_sorting: KeySortingType) -> SlotAs
     slot_assignments
 }
 
-/// Applies `assignments` to `slot_assignments`, as the version that the ctl makes of
+/// Applies `assignments` to `slot_assignments`, as the version that the ctl slot makes of
 /// them.
 pub(crate) fn update(slot_assignments: &SlotAssignments, assignments: ShardAssignments) {
     slot_assignments.update(Arc::new(assignments.into()));

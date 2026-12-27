@@ -31,9 +31,9 @@ use tokio::sync::Notify;
 use super::{Assignments, ClientUpdates};
 
 /// The latest shard assignments that a data slot has heard of, as Go's
-/// `shardAssignmentDispatcher`: here the ctl is what dispatches them, to every slot.
+/// `shardAssignmentDispatcher`: here the ctl slot is what dispatches them, to every slot.
 ///
-/// The slot owns it: it [follows](Self::follow) the versions that the ctl gives, and closes
+/// The slot owns it: it [follows](Self::follow) the versions that the ctl slot gives, and closes
 /// it, or drops it, when the server shuts down. The slots share each version, and its watch: the
 /// calls read the reference that the slot keeps, which no other thread touches (D39). The stream of
 /// each client that asks for the assignments borrows what it shares through a
@@ -117,7 +117,7 @@ impl SlotAssignments {
         self.shared.wake_clients();
     }
 
-    /// Applies each version of the assignments that the ctl gives, for as long as the slot runs.
+    /// Applies each version of the assignments that the ctl slot gives, for as long as the slot runs.
     pub(crate) async fn follow(&self, mut latest: Watch<Arc<Assignments>>) {
         loop {
             self.update(latest.next().await);

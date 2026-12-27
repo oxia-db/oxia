@@ -197,7 +197,8 @@ by shard id behind a read-write lock.
   shard removes the snapshots that a previous run left of it before it opens anything.
 - **Closing.** Each data slot refuses the calls from the start of the shutdown, with
   `ErrResourceUnavailable` (§7), and closes its shards, all together, which ends their
-  calls. The ctl slot assigns nothing more.
+  calls. The ctl slot takes no change of the whole server any more; a shard that it
+  still places is refused by its data slot, as the others.
 
 **A shard must never run on two slots.** Two races could have it do so:
 
@@ -296,17 +297,17 @@ others of its connection.
 
 | RPC | Where it is served |
 |---|---|
-| `PushShardAssignments` | The ctl slot, whose ctl stores each update, for every data slot (below). |
+| `PushShardAssignments` | The ctl slot, which gives each update to every data slot (below). |
 | `GetShardAssignments` | The accepting core, from its reference to the latest assignments: the stream of each client sends each new version. Nothing hops. |
 | The authority check, and the leader hint | The core that serves the call (§3), from its own reference. |
 | `Handshake` | The ctl slot, the owner of the server's `MANIFEST`. |
 | `GetInfo` | The ctl slot. |
-| `grpc.health.v1` | The ctl slot, from the latest assignments of its ctl. |
+| `grpc.health.v1` | The ctl slot, from the latest assignments. |
 
 **The calls for the whole server cross to the ctl slot** (D54), whole and unread. The router
 of the internal port sends every call of `OxiaCoordination` that is for no shard, these
 three, over a `ServerBridge` of grpc-compio's to a server of the ctl slot that has no port,
-and whose service (`ctl/service.rs`) calls the ctl. The accepting core has checked the
+and whose service (`ctl/service.rs`) has it make the change. The accepting core has checked the
 token by then, and keeps the connection; the ctl slot checks the instance. The service of
 the data slots has the other methods of `OxiaCoordination`: each of the two answers
 `Unimplemented` to those of the other, which never come to it. A server without a
@@ -321,7 +322,7 @@ coordinator has no internal port, and no such server.
 - If the ctl slot failed, which ends the server, such a call gets the plain `Unavailable` of
   grpc-compio, without the details of Oxia's error.
 
-**One watch has the latest assignments** (D52), and the ctl owns it. The ctl makes a
+**One watch has the latest assignments** (D52), and the ctl slot owns it. The ctl slot makes a
 version of each update, with what the calls look up in it, the leader of each shard and
 the authorities that a call may name, and what the clients of each namespace get, which
 it encodes once. It stores the version in place of the one before. Each data slot

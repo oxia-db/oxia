@@ -29,10 +29,10 @@ use oxia_shard::{LeaderCount, ShardDirector};
 use super::CtlSlot;
 use super::ctl::FsOf;
 use super::health::HealthService;
+use super::manifest::Manifest;
 use super::service::CtlService;
 use crate::Bridge;
 use crate::assignments::Assignments;
-use crate::ctl::manifest::Manifest;
 use crate::instance::InstanceCheck;
 use crate::server::build_server;
 

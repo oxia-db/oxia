@@ -35,7 +35,7 @@ use oxia_shard::{ShardDirector, feature};
 use tracing::field::display;
 
 use super::CtlSlot;
-use crate::ctl::manifest::Binding;
+use super::manifest::Binding;
 use crate::error::SlotError;
 use crate::run::run_to_end;
 

@@ -19,7 +19,7 @@
 //! It knows two services: the whole server, whose name is empty, and its
 //! readiness. Go keeps the status of each, which the first assignments and
 //! the close change. Here nothing keeps them: the ctl slot, which the calls cross to
-//! from both ports, tells them from the assignments that the ctl has, which both come to.
+//! from both ports, tells them from the assignments that the ctl slot has, which both come to.
 
 use std::rc::Rc;
 

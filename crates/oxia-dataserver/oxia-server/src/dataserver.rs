@@ -261,8 +261,9 @@ where
                     // Fails, as the answer then does, if the ctl slot has stopped
                     let _ = ctl.mailbox().mail(ToCtl::Lead { shards, reply }).await;
                     match led.await {
-                        // Of a slot that stopped, the wait for the slots says why
-                        Ok(Err(SlotError::SlotStopped)) | Err(_) => {}
+                        // The wait for the slots says why one stopped, and the context, that the
+                        // server closes
+                        Ok(Err(SlotError::SlotStopped | SlotError::ServerClosing)) | Err(_) => {}
                         Ok(led) => led?,
                     }
                 }

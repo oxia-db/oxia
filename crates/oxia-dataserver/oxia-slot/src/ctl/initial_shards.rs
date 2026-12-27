@@ -19,43 +19,40 @@
 
 use grpc_compio::routing::SlotId;
 use oxia_server_config::InitialShards;
+use oxia_shard::ShardDirector;
 use tokio::sync::oneshot;
 
+use super::CtlSlot;
 use crate::ToData;
 use crate::assignments::generate_assignments;
-use crate::ctl::Found;
-use crate::ctl::control::ServerCtl;
 use crate::error::SlotError;
 
 #[cfg(test)]
 #[path = "../test/ctl/initial_shards.rs"]
 mod tests;
 
-/// Places the `shards` on the `data_slots`, evenly, has each slot lead its part of them, and then
-/// gives the slots the assignments, which their public port waits for. `mail` goes on once
-/// the slot has the message, or has stopped.
+/// Places the `shards` on the data slots of the server of `slot`, evenly, has each lead its part of
+/// them, and then gives them the assignments, which their public port waits for. `mail` goes on once
+/// a data slot has the message, or has stopped.
 ///
 /// # Errors
 ///
 /// - [`SlotError::LeadershipFailed`]: a slot failed to lead one of its shards, the first that says so.
 /// - [`SlotError::SlotStopped`]: a slot has stopped.
 /// - [`SlotError::ServerClosing`]: the server closes.
-pub(super) async fn lead_initial_shards(
-    ctl: &impl ServerCtl,
-    data_slots: usize,
+pub(super) async fn lead_initial_shards<D: ShardDirector>(
+    slot: &CtlSlot<D>,
     shards: InitialShards,
     mail: impl AsyncFn(SlotId, ToData),
 ) -> Result<(), SlotError> {
+    slot.check_open()?;
     let count = shards.count.max(1);
-    let mut placed = vec![Vec::new(); data_slots];
+    let mut placed = vec![Vec::new(); slot.data_slots().count()];
     for shard in 0..i64::from(count) {
-        let Found::Slot { slot, .. } = ctl.find_or_assign_shard(shard, None) else {
-            return Err(SlotError::ServerClosing);
-        };
-        placed[slot.index()].push(shard);
+        placed[slot.place_shard(shard).index()].push(shard);
     }
-    let mut answers = Vec::with_capacity(data_slots);
-    for (data_slot, led) in (0..).map(SlotId::new).zip(placed) {
+    let mut answers = Vec::with_capacity(placed.len());
+    for (data_slot, led) in slot.data_slots().zip(placed) {
         let (reply, answer) = oneshot::channel();
         let lead = ToData::Lead {
             shards: led,
@@ -68,6 +65,5 @@ pub(super) async fn lead_initial_shards(
     for answer in answers {
         answer.await.unwrap_or(Err(SlotError::SlotStopped))?;
     }
-    ctl.assign(generate_assignments(count, shards.key_sorting))?;
-    Ok(())
+    slot.assign(generate_assignments(count, shards.key_sorting))
 }

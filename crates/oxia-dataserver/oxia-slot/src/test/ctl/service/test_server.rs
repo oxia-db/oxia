@@ -198,7 +198,7 @@ impl TestServer {
         let lines = logs.lines().filter_map(|line| {
             let (level, _) = line.trim_start().split_once(' ').unwrap();
             let (_, message) = line.split_once("}: ").unwrap();
-            // Not those of the ctl, which name no client
+            // Not those of the ctl slot, which name no client
             let (before, port) = message.split_once("peer=127.0.0.1:")?;
             let after = port.trim_start_matches(|c: char| c.is_ascii_digit());
             Some(format!("{level} {before}peer=127.0.0.1{after}"))
