@@ -114,7 +114,7 @@ oxia-slot         the slots, which send each other messages; and SlotError
                   table of the shards
     config        how the server follows the file of its configuration
     manifest      the MANIFEST, and its JSON
-    message       what it is told, a file per message
+    messages      what it is told, a file per message
     handler       what it serves: the messages of the data slots, the calls for the whole
                   server, and the health checks
   data            the data slots, what they start from, and how they start, with the gRPC

@@ -139,7 +139,7 @@ a copy, and the accepting core's time goes to connections only.
 
 Each slot has a mailbox, and a `SlotBridge` joins that of the ctl slot to those of the
 data slots. A mailbox takes its messages in the order they went in, whoever sent them.
-The messages of the ctl slot are in `ctl/message/`. What a coordinator asks of the whole
+The messages of the ctl slot are in `ctl/messages/`. What a coordinator asks of the whole
 server is no message: the call itself goes to the ctl slot (§9).
 
 | To the ctl slot | |

@@ -20,13 +20,13 @@ mod config;
 mod ctl;
 mod handler;
 pub(crate) mod manifest;
-mod message;
+mod messages;
 mod route_table;
 mod slots;
 
 pub(crate) use self::ctl::CTL_SLOT;
 pub use self::ctl::CtlSlot;
 pub use self::manifest::{Manifest, read_instance_id};
-pub(crate) use self::message::{FindOrAssign, Left};
-pub use self::message::{Lead, ToCtl};
+pub(crate) use self::messages::{FindOrAssign, Left};
+pub use self::messages::{Lead, ToCtl};
 pub use self::slots::CtlSlots;

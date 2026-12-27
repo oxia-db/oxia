@@ -18,7 +18,7 @@
 //! the clients call the authority that they called already ([`NoteAuthority`], `authority`).
 //!
 //! It is temporary: once the coordinator is written in Rust, such a server embeds it, and this
-//! directory goes, with [`ToCtl::Lead`](crate::ToCtl::Lead) (`ctl/message/lead.rs`), the message of the
+//! directory goes, with [`ToCtl::Lead`](crate::ToCtl::Lead) (`ctl/messages/lead.rs`), the message of the
 //! `Mailbox` of [`DataSlot`](crate::DataSlot),
 //! [`Assignments::standalone`](crate::assignments::Assignments::standalone), the leader that
 //! `GetShardAssignments` names without a coordinator, and the initial shards of `DataServer`.
