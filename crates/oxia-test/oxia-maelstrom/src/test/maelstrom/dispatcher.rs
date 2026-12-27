@@ -483,7 +483,7 @@ fn run_env<W: io::Write + Send + 'static, F: Future<Output = ()>>(
 ) {
     oxia_rt::Runtime::block_on_compio(|runtime| async move {
         let fake = Rc::new(FakeDataServer::default());
-        let server = TestServer::start(&runtime, Rc::clone(&fake)).await;
+        let server = TestServer::start(Rc::clone(&fake)).await;
         let address = format!("127.0.0.1:{}", server.port());
         let dispatcher = new_dispatcher(&runtime, writer, node, &address);
         test(Rc::new(Env {

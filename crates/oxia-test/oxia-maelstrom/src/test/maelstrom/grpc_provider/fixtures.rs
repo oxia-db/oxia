@@ -79,7 +79,7 @@ pub(in crate::maelstrom::grpc_provider) fn run_env<
 ) {
     oxia_rt::Runtime::block_on_compio(|runtime| async move {
         let fake = Rc::new(FakeDataServer::default());
-        let server = TestServer::start(&runtime, Rc::clone(&fake)).await;
+        let server = TestServer::start(Rc::clone(&fake)).await;
         let address = format!("127.0.0.1:{}", server.port());
         let output = Arc::new(Output::new("n2", writer));
         let provider = GrpcProvider::new(

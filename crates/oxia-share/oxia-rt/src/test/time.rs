@@ -19,41 +19,33 @@ use compio::time::sleep;
 
 #[cfg(not(target_env = "msvc"))]
 use crate::allocation::allocated_bytes;
-use crate::runtime::Runtime;
 
 use super::*;
 
 const TICK: Duration = Duration::from_millis(10);
 
-#[test]
-fn test_timeout_ends_its_future_or_returns_its_output() {
-    Runtime::block_on_compio(|_| async {
-        assert_eq!(timeout(TICK, future::pending::<()>()).await, Err(Elapsed));
-        let late = async {
-            sleep(TICK).await;
-            7
-        };
-        assert_eq!(timeout(100 * TICK, late).await, Ok(7));
-        // At the deadline too
-        assert_eq!(timeout(Duration::ZERO, future::ready(7)).await, Ok(7));
-    })
-    .expect("compio starts");
+#[compio::test]
+async fn test_timeout_ends_its_future_or_returns_its_output() {
+    assert_eq!(timeout(TICK, future::pending::<()>()).await, Err(Elapsed));
+    let late = async {
+        sleep(TICK).await;
+        7
+    };
+    assert_eq!(timeout(100 * TICK, late).await, Ok(7));
+    // At the deadline too
+    assert_eq!(timeout(Duration::ZERO, future::ready(7)).await, Ok(7));
 }
 
 /// A timeout whose future is ready at once allocates nothing (D39).
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn test_timeout_does_not_allocate() {
+async fn test_timeout_does_not_allocate() {
     use std::task::{Context, Waker};
-
-    Runtime::block_on_compio(|_| async {
-        let (allocated, poll) = allocated_bytes(|| {
-            let mut timeout = pin!(timeout(TICK, future::ready(7)));
-            timeout
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-        });
-        assert_eq!((allocated, poll), (0, Poll::Ready(Ok(7))));
-    })
-    .expect("compio starts");
+    let (allocated, poll) = allocated_bytes(|| {
+        let mut timeout = pin!(timeout(TICK, future::ready(7)));
+        timeout
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+    });
+    assert_eq!((allocated, poll), (0, Poll::Ready(Ok(7))));
 }
