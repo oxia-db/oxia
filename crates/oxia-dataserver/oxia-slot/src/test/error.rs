@@ -22,12 +22,12 @@ use super::*;
 #[test]
 fn test_error_display() {
     let path = PathBuf::from("db/MANIFEST");
-    let read = CtlError::ReadManifest {
+    let read = SlotError::ManifestReadFailed {
         path: path.clone(),
         source: roble::Error::Io(io::Error::other("disk")),
     };
     assert_eq!(read.to_string(), "failed to read db/MANIFEST: disk");
-    let decode = CtlError::DecodeManifest {
+    let decode = SlotError::ManifestInvalid {
         path: path.clone(),
         source: serde_json::from_slice::<Value>(b"{").unwrap_err(),
     };
@@ -35,7 +35,7 @@ fn test_error_display() {
         decode.to_string(),
         "failed to decode db/MANIFEST: EOF while parsing an object at line 1 column 1"
     );
-    let write = CtlError::WriteManifest {
+    let write = SlotError::ManifestWriteFailed {
         path,
         source: roble::Error::Io(io::Error::other("disk")),
     };
@@ -45,23 +45,23 @@ fn test_error_display() {
 #[test]
 fn test_error_source() {
     let path = PathBuf::from("db/MANIFEST");
-    let read = CtlError::ReadManifest {
+    let read = SlotError::ManifestReadFailed {
         path: path.clone(),
         source: roble::Error::Io(io::Error::other("disk")),
     };
-    let decode = CtlError::DecodeManifest {
+    let decode = SlotError::ManifestInvalid {
         path: path.clone(),
         source: serde_json::from_slice::<Value>(b"{").unwrap_err(),
     };
-    let write = CtlError::WriteManifest {
+    let write = SlotError::ManifestWriteFailed {
         path,
         source: roble::Error::Io(io::Error::other("disk")),
     };
-    let other = CtlError::OtherInstanceId {
+    let other = SlotError::InstanceIdMismatch {
         id: "instance-2".to_owned(),
         bound: "instance-1".to_owned(),
     };
-    let sources = [read, decode, write, CtlError::EmptyInstanceId, other]
+    let sources = [read, decode, write, SlotError::InstanceIdEmpty, other]
         .map(|error| std::error::Error::source(&error).map(ToString::to_string));
     assert_eq!(
         sources,
@@ -78,16 +78,16 @@ fn test_error_source() {
 /// The statuses that a call for a change ends with.
 #[test]
 fn test_error_status() {
-    let status = Status::from(CtlError::Closing);
+    let status = Status::from(SlotError::ServerClosing);
     let protocol = ProtocolError::from_status(&status);
     assert_eq!(protocol, Some(ProtocolError::ResourceUnavailable));
-    assert_eq!(status.message(), CtlError::Closing.to_string());
+    assert_eq!(status.message(), SlotError::ServerClosing.to_string());
 
-    let status = Status::from(CtlError::EmptyInstanceId);
+    let status = Status::from(SlotError::InstanceIdEmpty);
     assert_eq!(status.code(), Code::InvalidArgument);
     assert_eq!(status.message(), "instance id must not be empty");
 
-    let status = Status::from(CtlError::OtherInstanceId {
+    let status = Status::from(SlotError::InstanceIdMismatch {
         id: "instance-2".to_owned(),
         bound: "instance-1".to_owned(),
     });

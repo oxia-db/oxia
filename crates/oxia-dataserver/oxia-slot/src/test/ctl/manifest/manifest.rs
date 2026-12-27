@@ -57,7 +57,7 @@ async fn test_manifest_open_corrupted_file() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&error, CtlError::DecodeManifest { path, .. } if path.ends_with(FILE_NAME)),
+            matches!(&error, SlotError::ManifestInvalid { path, .. } if path.ends_with(FILE_NAME)),
             "{error}"
         );
     })
@@ -76,7 +76,7 @@ async fn test_manifest_open_unreadable_file() {
     std::fs::write(dir.join("file"), b"").unwrap();
     let error = Manifest::open(FileFs, &temp.0).await.unwrap_err();
     assert!(
-        matches!(&error, CtlError::ReadManifest { path, .. } if path.ends_with(FILE_NAME)),
+        matches!(&error, SlotError::ManifestReadFailed { path, .. } if path.ends_with(FILE_NAME)),
         "{error}"
     );
 }
@@ -93,7 +93,7 @@ async fn test_manifest_open_fails_to_create_file() {
                 .await
                 .unwrap_err();
             assert!(
-                matches!(&error, CtlError::WriteManifest { path, .. } if path.ends_with(FILE_NAME)),
+                matches!(&error, SlotError::ManifestWriteFailed { path, .. } if path.ends_with(FILE_NAME)),
                 "{op}: {error}"
             );
         })
@@ -128,7 +128,7 @@ async fn test_manifest_set_instance_id_empty() {
     simulate(async |fs| {
         let manifest = open(&fs).await;
         let error = manifest.set_instance_id("").await.unwrap_err();
-        assert!(matches!(error, CtlError::EmptyInstanceId));
+        assert!(matches!(error, SlotError::InstanceIdEmpty));
         assert_eq!(error.to_string(), "instance id must not be empty");
         assert_eq!(manifest.instance_id(), None);
     })
@@ -142,7 +142,7 @@ async fn test_manifest_set_instance_id_mismatch() {
         manifest.set_instance_id("instance-1").await.unwrap();
 
         let error = manifest.set_instance_id("instance-2").await.unwrap_err();
-        assert!(matches!(&error, CtlError::OtherInstanceId { id, bound }
+        assert!(matches!(&error, SlotError::InstanceIdMismatch { id, bound }
                 if id == "instance-2" && bound == "instance-1"));
         assert_eq!(
             error.to_string(),
@@ -163,7 +163,7 @@ async fn test_manifest_set_instance_id_write_error() {
             let (bound, manifest) = bind_failing_at(&fs, op).await;
             let error = bound.unwrap_err();
             assert!(
-                matches!(&error, CtlError::WriteManifest { path, .. } if path.ends_with(FILE_NAME)),
+                matches!(&error, SlotError::ManifestWriteFailed { path, .. } if path.ends_with(FILE_NAME)),
                 "{op}: {error}"
             );
             assert_eq!(manifest.instance_id(), None, "{op}");
@@ -204,7 +204,7 @@ async fn test_read_instance_id_corrupted_file() {
         put(&fs, FILE_NAME, b"{not-json").await;
         let error = read_instance_id(&fs, Path::new(DIR)).await.unwrap_err();
         assert!(
-            matches!(&error, CtlError::DecodeManifest { path, .. } if path.ends_with(FILE_NAME)),
+            matches!(&error, SlotError::ManifestInvalid { path, .. } if path.ends_with(FILE_NAME)),
             "{error}"
         );
     })
@@ -297,7 +297,7 @@ async fn test_write_fails_to_write_sync_or_close() {
         let manifest = Manifest::open(failing, Path::new(DIR)).await.unwrap();
         let error = manifest.set_instance_id("instance-1").await.unwrap_err();
         assert!(
-            matches!(&error, CtlError::WriteManifest { path, .. } if path.ends_with(FILE_NAME)),
+            matches!(&error, SlotError::ManifestWriteFailed { path, .. } if path.ends_with(FILE_NAME)),
             "{error}"
         );
         assert_eq!(manifest.instance_id(), None);
@@ -390,7 +390,7 @@ async fn open(fs: &SimFs) -> Manifest<SimFs> {
 
 /// Binds a new manifest to "instance-1" with the operation `op` of the write
 /// failing, and returns what the bind returned, and the manifest.
-async fn bind_failing_at(fs: &SimFs, op: u64) -> (Result<Binding, CtlError>, Manifest<SimFs>) {
+async fn bind_failing_at(fs: &SimFs, op: u64) -> (Result<Binding, SlotError>, Manifest<SimFs>) {
     let manifest = open(fs).await;
     fs.fail_at(op);
     let bound = manifest.set_instance_id("instance-1").await;

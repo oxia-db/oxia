@@ -25,7 +25,6 @@ use crate::ToData;
 use crate::assignments::generate_assignments;
 use crate::ctl::Found;
 use crate::ctl::control::ServerCtl;
-use crate::ctl::error::CtlError;
 use crate::error::SlotError;
 
 #[cfg(test)]
@@ -40,7 +39,7 @@ mod tests;
 ///
 /// - [`SlotError::LeadershipFailed`]: a slot failed to lead one of its shards, the first that says so.
 /// - [`SlotError::SlotStopped`]: a slot has stopped.
-/// - [`CtlError::Closing`]: the server closes.
+/// - [`SlotError::ServerClosing`]: the server closes.
 pub(super) async fn lead_initial_shards(
     ctl: &impl ServerCtl,
     data_slots: usize,
@@ -51,7 +50,7 @@ pub(super) async fn lead_initial_shards(
     let mut placed = vec![Vec::new(); data_slots];
     for shard in 0..i64::from(count) {
         let Found::Slot { slot, .. } = ctl.find_or_assign_shard(shard, None) else {
-            return Err(CtlError::Closing.into());
+            return Err(SlotError::ServerClosing);
         };
         placed[slot.index()].push(shard);
     }

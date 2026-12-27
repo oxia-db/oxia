@@ -31,9 +31,9 @@ use super::config_watch::watch_config;
 use super::initial_shards::lead_initial_shards;
 use crate::assignments::{Assignments, SlotAssignments};
 use crate::ctl::control::{Ctl, ServerCtl};
-use crate::ctl::error::CtlError;
 use crate::ctl::manifest::Binding;
 use crate::ctl::manifest::Manifest;
+use crate::error::SlotError;
 use crate::instance::ServerInstance;
 use crate::{DataSlot, ToData};
 
@@ -108,23 +108,23 @@ impl<D: ShardDirector> CtlSlot<D> {
     }
 
     /// Binds the server to `instance_id`, as [`ServerCtl::bind`], one handshake at a time.
-    pub(super) async fn bind(&self, instance_id: &str) -> Result<Binding, CtlError> {
+    pub(super) async fn bind(&self, instance_id: &str) -> Result<Binding, SlotError> {
         let _binding = self.binding.lock().await;
         self.check_open()?;
         self.ctl.bind(instance_id).await
     }
 
     /// Gives the data slots the `assignments`, as [`ServerCtl::assign`].
-    pub(super) fn assign(&self, assignments: ShardAssignments) -> Result<(), CtlError> {
+    pub(super) fn assign(&self, assignments: ShardAssignments) -> Result<(), SlotError> {
         self.check_open()?;
         self.ctl.assign(assignments)
     }
 
     /// Whether the server takes changes: not once its context has ended, though the slot stops only
     /// after the data slots, whose calls it still answers.
-    fn check_open(&self) -> Result<(), CtlError> {
+    fn check_open(&self) -> Result<(), SlotError> {
         if self.tasks.ctx().is_cancelled() {
-            return Err(CtlError::Closing);
+            return Err(SlotError::ServerClosing);
         }
         Ok(())
     }

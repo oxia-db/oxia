@@ -32,7 +32,6 @@ use tokio::sync::oneshot;
 use super::*;
 use crate::SlotStatus;
 use crate::ctl::Found;
-use crate::ctl::error::CtlError;
 use crate::error::SlotError;
 use crate::tests::fixtures::{
     INSTANCE, Start, TestCtl, TestData, leading, new_ctl_slot, no_routes, on_data_slots, stop,
@@ -211,9 +210,9 @@ async fn test_ctl_slot_refuses_the_changes_once_the_server_closes() {
             slot.assign(leading("server1")).unwrap();
             slot.tasks().ctx().cancel();
             let refused = slot.assign(leading("server2")).unwrap_err();
-            assert!(matches!(refused, CtlError::Closing), "{refused}");
+            assert!(matches!(refused, SlotError::ServerClosing), "{refused}");
             let refused = slot.bind(INSTANCE).await.unwrap_err();
-            assert!(matches!(refused, CtlError::Closing), "{refused}");
+            assert!(matches!(refused, SlotError::ServerClosing), "{refused}");
             no_routes()
         })
         .serve();

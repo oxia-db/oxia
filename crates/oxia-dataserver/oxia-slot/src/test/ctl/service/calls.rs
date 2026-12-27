@@ -36,8 +36,8 @@ use roble::sim::SimFs;
 
 use super::super::CtlService;
 use super::test_server::run;
-use crate::ctl::error::CtlError;
 use crate::ctl::manifest::Manifest;
+use crate::error::SlotError;
 use crate::tests::fixtures::{TestCtl, leading, no_routes};
 
 /// The features that the server announces, as their encoding lists them.
@@ -351,7 +351,7 @@ async fn test_handshake_binds_the_server_once_its_coordinator_is_gone() {
             drop(shaking);
             let refused = slot_ctx.local().bind("cluster-b").await.unwrap_err();
             assert!(
-                matches!(refused, CtlError::OtherInstanceId { .. }),
+                matches!(refused, SlotError::InstanceIdMismatch { .. }),
                 "{refused}"
             );
             no_routes()

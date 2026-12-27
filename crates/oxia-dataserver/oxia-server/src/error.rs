@@ -16,7 +16,6 @@
 
 use grpc_compio::transport;
 use oxia_server_config::error::ConfigError;
-use oxia_slot::CtlError;
 use oxia_tls::TlsError;
 
 pub use oxia_slot::error::SlotError;
@@ -38,12 +37,6 @@ pub enum DataServerError {
     /// The slots don't start, or one failed.
     #[error(transparent)]
     SlotFailed(#[from] SlotError),
-}
-
-impl From<CtlError> for DataServerError {
-    fn from(error: CtlError) -> Self {
-        SlotError::from(error).into()
-    }
 }
 
 /// The thread of a slot failed.

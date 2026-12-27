@@ -19,7 +19,6 @@
 mod config_watch;
 pub(crate) mod control;
 mod ctl;
-pub(crate) mod error;
 mod health;
 mod initial_shards;
 pub(crate) mod manifest;
@@ -30,7 +29,6 @@ mod slots;
 
 pub use self::control::Found;
 pub use self::ctl::CtlSlot;
-pub use self::error::CtlError;
 pub use self::manifest::{Manifest, read_instance_id};
 pub use self::message::ToCtl;
 pub use self::slots::CtlSlots;

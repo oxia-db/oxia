@@ -80,7 +80,7 @@ fn test_cluster_start_fails_as_the_server() {
         assert!(
             matches!(
                 error,
-                DataServerError::SlotFailed(SlotError::ControlFailed(_))
+                DataServerError::SlotFailed(SlotError::ManifestReadFailed { .. })
             ),
             "{error}"
         );

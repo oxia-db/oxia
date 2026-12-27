@@ -353,7 +353,7 @@ async fn test_server_start_fails_without_its_manifest() {
     assert!(
         matches!(
             error,
-            DataServerError::SlotFailed(SlotError::ControlFailed(_))
+            DataServerError::SlotFailed(SlotError::ManifestReadFailed { .. })
         ),
         "{error}"
     );

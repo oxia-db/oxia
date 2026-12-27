@@ -35,8 +35,8 @@ use oxia_shard::{ShardDirector, feature};
 use tracing::field::display;
 
 use super::CtlSlot;
-use crate::ctl::error::CtlError;
 use crate::ctl::manifest::Binding;
+use crate::error::SlotError;
 use crate::run::run_to_end;
 
 #[cfg(test)]
@@ -84,8 +84,8 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CtlService<D> {
         let status = match bound.await? {
             Ok(Binding::Bound) => HandshakeStatus::HANDSHAKE_STATUS_BOUND,
             Ok(Binding::AlreadyBound) => HandshakeStatus::HANDSHAKE_STATUS_ALREADY_BOUND,
-            Err(CtlError::OtherInstanceId { .. }) => HandshakeStatus::HANDSHAKE_STATUS_MISMATCH,
-            Err(error @ (CtlError::Closing | CtlError::EmptyInstanceId)) => {
+            Err(SlotError::InstanceIdMismatch { .. }) => HandshakeStatus::HANDSHAKE_STATUS_MISMATCH,
+            Err(error @ (SlotError::ServerClosing | SlotError::InstanceIdEmpty)) => {
                 return Err(error.into());
             }
             Err(error) => {

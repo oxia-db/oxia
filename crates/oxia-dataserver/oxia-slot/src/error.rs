@@ -15,14 +15,14 @@
 //! The error of the slots.
 
 use std::io;
+use std::path::PathBuf;
 
 use grpc_compio::transport;
-use oxia_error::Status;
+use oxia_error::{Code, ProtocolError, Status};
 use oxia_tls::TlsError;
 
-use crate::ctl::error::CtlError;
-
-/// Why the slots of a server don't start, or fail once they do. A call fails with a [`Status`].
+/// Why the slots of a server don't start, or fail once they do, and why a change of the whole server
+/// fails. A call fails with a [`Status`], which that of a change is made from.
 ///
 /// The name of a variant is the thing, then what went wrong with it.
 #[derive(Debug, thiserror::Error)]
@@ -40,10 +40,45 @@ pub enum SlotError {
         /// Why.
         source: io::Error,
     },
-    /// The ctl refused: the `MANIFEST` can't be opened, or the server closes as its initial shards
-    /// are placed.
-    #[error(transparent)]
-    ControlFailed(#[from] CtlError),
+    /// The server closes, and changes nothing any more, as Go's `ErrResourceUnavailable`.
+    #[error("{}", ProtocolError::ResourceUnavailable)]
+    ServerClosing,
+    /// The `MANIFEST` couldn't be read.
+    #[error("failed to read {}: {source}", path.display())]
+    ManifestReadFailed {
+        /// The `MANIFEST`.
+        path: PathBuf,
+        /// Why.
+        source: roble::Error,
+    },
+    /// The `MANIFEST` isn't the JSON of its document.
+    #[error("failed to decode {}: {source}", path.display())]
+    ManifestInvalid {
+        /// The `MANIFEST`.
+        path: PathBuf,
+        /// Why.
+        source: serde_json::Error,
+    },
+    /// The `MANIFEST` couldn't be written.
+    #[error("failed to write {}: {source}", path.display())]
+    ManifestWriteFailed {
+        /// The `MANIFEST`.
+        path: PathBuf,
+        /// Why.
+        source: roble::Error,
+    },
+    /// An empty instance id, which binds nothing.
+    #[error("instance id must not be empty")]
+    InstanceIdEmpty,
+    /// The server is bound to another instance: Go's `ErrFailedPrecondition`,
+    /// which `Handshake` answers with `MISMATCH`.
+    #[error("failed precondition: instance id {id:?}, bound to {bound:?}")]
+    InstanceIdMismatch {
+        /// The id it was asked to bind.
+        id: String,
+        /// The id it is bound to.
+        bound: String,
+    },
     /// The server failed to lead one of its initial shards, as Go's `NewStandalone` fails when
     /// a shard refuses its term or its leadership.
     #[error("failed to lead shard {shard}: {source}")]
@@ -72,3 +107,18 @@ impl SlotError {
         }
     }
 }
+
+impl From<SlotError> for Status {
+    fn from(error: SlotError) -> Self {
+        match error {
+            SlotError::ServerClosing => ProtocolError::ResourceUnavailable.into(),
+            SlotError::InstanceIdEmpty => Status::invalid_argument(error.to_string()),
+            // As grpc-go answers an error that is no status
+            _ => Status::new(Code::Unknown, error.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "test/error.rs"]
+mod tests;

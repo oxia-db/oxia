@@ -173,7 +173,7 @@ async fn test_ctl_bind() {
     assert_eq!(ctl.find_shard(1), nowhere());
     assert_eq!(ctl.bind(INSTANCE).await.unwrap(), Binding::AlreadyBound);
     let refused = ctl.bind("cluster-b").await.unwrap_err();
-    assert!(matches!(refused, CtlError::OtherInstanceId { .. }));
+    assert!(matches!(refused, SlotError::InstanceIdMismatch { .. }));
     assert_eq!(ctl.find_or_assign_shard(1, Some(INSTANCE)), on_slot(0));
 }
 
@@ -221,10 +221,10 @@ async fn test_ctl_close() {
     assert_eq!(env.ctl.find_or_assign_shard(1, Some(INSTANCE)), on_slot(0));
     assert_eq!(env.ctl.find_or_assign_shard(2, Some(INSTANCE)), nowhere());
     let refused = env.ctl.assign(assignments("server1")).unwrap_err();
-    assert!(matches!(refused, CtlError::Closing), "{refused}");
+    assert!(matches!(refused, SlotError::ServerClosing), "{refused}");
     assert!(env.given().is_none());
     let refused = env.ctl.bind(INSTANCE).await.unwrap_err();
-    assert!(matches!(refused, CtlError::Closing), "{refused}");
+    assert!(matches!(refused, SlotError::ServerClosing), "{refused}");
     let debug = format!("{:?}", env.ctl);
     assert!(
         debug.starts_with("Ctl { closing: true, routes: "),

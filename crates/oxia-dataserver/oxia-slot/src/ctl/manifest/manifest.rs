@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use roble::{Access, Disk, Fs, ReadBuf, WriteBuf};
 
 use super::json::{decode, encode};
-use crate::ctl::error::CtlError;
+use crate::error::SlotError;
 
 /// The name of the file, in the database's directory.
 const FILE_NAME: &str = "MANIFEST";
@@ -60,10 +60,10 @@ impl<F: Fs> Manifest<F> {
     ///
     /// # Errors
     ///
-    /// - [`CtlError::ReadManifest`]: the `MANIFEST` can't be read.
-    /// - [`CtlError::DecodeManifest`]: it isn't the JSON of its document.
-    /// - [`CtlError::WriteManifest`]: there is none, and it can't be created.
-    pub async fn open(fs: F, dir: &Path) -> Result<Self, CtlError> {
+    /// - [`SlotError::ManifestReadFailed`]: the `MANIFEST` can't be read.
+    /// - [`SlotError::ManifestInvalid`]: it isn't the JSON of its document.
+    /// - [`SlotError::ManifestWriteFailed`]: there is none, and it can't be created.
+    pub async fn open(fs: F, dir: &Path) -> Result<Self, SlotError> {
         let instance_id = match read(&fs, &dir.join(FILE_NAME)).await? {
             Some(instance_id) => instance_id,
             None => {
@@ -92,14 +92,14 @@ impl<F: Fs> Manifest<F> {
     ///
     /// # Errors
     ///
-    /// - [`CtlError::EmptyInstanceId`]: the id is empty.
-    /// - [`CtlError::OtherInstanceId`]: the server is bound to another instance.
-    /// - [`CtlError::WriteManifest`]: the `MANIFEST` can't be written. The server stays unbound,
+    /// - [`SlotError::InstanceIdEmpty`]: the id is empty.
+    /// - [`SlotError::InstanceIdMismatch`]: the server is bound to another instance.
+    /// - [`SlotError::ManifestWriteFailed`]: the `MANIFEST` can't be written. The server stays unbound,
     ///   even when only the sync of the directory failed, and the new `MANIFEST` is in place, as
     ///   in Go.
-    pub async fn set_instance_id(&self, id: &str) -> Result<Binding, CtlError> {
+    pub async fn set_instance_id(&self, id: &str) -> Result<Binding, SlotError> {
         if id.is_empty() {
-            return Err(CtlError::EmptyInstanceId);
+            return Err(SlotError::InstanceIdEmpty);
         }
         match self.instance_id.get() {
             None => {
@@ -108,7 +108,7 @@ impl<F: Fs> Manifest<F> {
                 Ok(Binding::Bound)
             }
             Some(bound) if bound == id => Ok(Binding::AlreadyBound),
-            Some(bound) => Err(CtlError::OtherInstanceId {
+            Some(bound) => Err(SlotError::InstanceIdMismatch {
                 id: id.to_owned(),
                 bound: bound.clone(),
             }),
@@ -122,15 +122,15 @@ impl<F: Fs> Manifest<F> {
 ///
 /// # Errors
 ///
-/// - [`CtlError::ReadManifest`]: the `MANIFEST` can't be read.
-/// - [`CtlError::DecodeManifest`]: it isn't the JSON of its document.
-pub async fn read_instance_id<F: Fs>(fs: &F, dir: &Path) -> Result<Option<String>, CtlError> {
+/// - [`SlotError::ManifestReadFailed`]: the `MANIFEST` can't be read.
+/// - [`SlotError::ManifestInvalid`]: it isn't the JSON of its document.
+pub async fn read_instance_id<F: Fs>(fs: &F, dir: &Path) -> Result<Option<String>, SlotError> {
     Ok(read(fs, &dir.join(FILE_NAME)).await?.flatten())
 }
 
 /// The instance id in the `MANIFEST` at `path`, or `None` if there is no file.
-async fn read<F: Fs>(fs: &F, path: &Path) -> Result<Option<Option<String>>, CtlError> {
-    let read_error = |source| CtlError::ReadManifest {
+async fn read<F: Fs>(fs: &F, path: &Path) -> Result<Option<Option<String>>, SlotError> {
+    let read_error = |source| SlotError::ManifestReadFailed {
         path: path.to_path_buf(),
         source,
     };
@@ -143,7 +143,7 @@ async fn read<F: Fs>(fs: &F, path: &Path) -> Result<Option<Option<String>>, CtlE
     // Go's os.ReadFile doesn't look at the close of a file it read either
     let _ = disk.close().await;
     let instance_id =
-        decode(&json.map_err(read_error)?).map_err(|source| CtlError::DecodeManifest {
+        decode(&json.map_err(read_error)?).map_err(|source| SlotError::ManifestInvalid {
             path: path.to_path_buf(),
             source,
         })?;
@@ -160,11 +160,11 @@ async fn read_all<D: Disk>(disk: &D) -> roble::Result<Vec<u8>> {
 }
 
 /// Replaces the `MANIFEST` in `dir` with the one of `instance_id`.
-async fn write<F: Fs>(fs: &F, dir: &Path, instance_id: Option<&str>) -> Result<(), CtlError> {
+async fn write<F: Fs>(fs: &F, dir: &Path, instance_id: Option<&str>) -> Result<(), SlotError> {
     let path = dir.join(FILE_NAME);
     replace(fs, dir, &path, encode(instance_id))
         .await
-        .map_err(|source| CtlError::WriteManifest { path, source })
+        .map_err(|source| SlotError::ManifestWriteFailed { path, source })
 }
 
 /// Replaces the file at `path`, in `dir`, with `bytes`, as Go's

@@ -24,10 +24,10 @@ use oxia_async::Publisher;
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use roble::Fs;
 
-use super::error::CtlError;
 use super::manifest::{Binding, Manifest};
 use super::route_table::RouteTable;
 use crate::assignments::{Assignments, Logged, SlotAssignments};
+use crate::error::SlotError;
 
 #[cfg(test)]
 #[path = "../test/ctl/control.rs"]
@@ -65,10 +65,10 @@ pub(crate) trait ServerCtl {
     /// # Errors
     ///
     /// The server stays as it was:
-    /// - [`CtlError::Closing`]: it closes.
-    /// - [`CtlError::EmptyInstanceId`]: the id is empty.
-    /// - [`CtlError::OtherInstanceId`]: it is bound to another instance.
-    /// - [`CtlError::WriteManifest`]: the `MANIFEST` can't be written.
+    /// - [`SlotError::ServerClosing`]: it closes.
+    /// - [`SlotError::InstanceIdEmpty`]: the id is empty.
+    /// - [`SlotError::InstanceIdMismatch`]: it is bound to another instance.
+    /// - [`SlotError::ManifestWriteFailed`]: the `MANIFEST` can't be written.
     ///
     /// # Panics
     ///
@@ -77,15 +77,15 @@ pub(crate) trait ServerCtl {
         async_fn_in_trait,
         reason = "the ctl runs on the thread of its slot: its futures are not sent"
     )]
-    async fn bind(&self, instance_id: &str) -> Result<Binding, CtlError>;
+    async fn bind(&self, instance_id: &str) -> Result<Binding, SlotError>;
 
     /// Gives the data slots, which watch them, a new version of the `assignments`, with what the
     /// calls look up in it.
     ///
     /// # Errors
     ///
-    /// [`CtlError::Closing`]: the server closes, and the data slots keep the version before.
-    fn assign(&self, assignments: ShardAssignments) -> Result<(), CtlError>;
+    /// [`SlotError::ServerClosing`]: the server closes, and the data slots keep the version before.
+    fn assign(&self, assignments: ShardAssignments) -> Result<(), SlotError>;
 
     /// Where `shard` is.
     fn find_shard(&self, shard: i64) -> Found;
@@ -155,9 +155,9 @@ impl<F: Fs> Ctl<F> {
         &self.latest
     }
 
-    fn check_open(&self) -> Result<(), CtlError> {
+    fn check_open(&self) -> Result<(), SlotError> {
         if self.closing.get() {
-            return Err(CtlError::Closing);
+            return Err(SlotError::ServerClosing);
         }
         Ok(())
     }
@@ -182,7 +182,7 @@ impl<F: Fs> Ctl<F> {
 }
 
 impl<F: Fs> ServerCtl for Ctl<F> {
-    async fn bind(&self, instance_id: &str) -> Result<Binding, CtlError> {
+    async fn bind(&self, instance_id: &str) -> Result<Binding, SlotError> {
         self.check_open()?;
         let manifest = self.manifest.as_ref();
         let manifest = manifest.expect("a standalone server has no internal port");
@@ -191,7 +191,7 @@ impl<F: Fs> ServerCtl for Ctl<F> {
 
     /// As Go's `updateShardAssignment`. The assignments of a standalone server aren't logged, as
     /// Go's, which has them from the start.
-    fn assign(&self, assignments: ShardAssignments) -> Result<(), CtlError> {
+    fn assign(&self, assignments: ShardAssignments) -> Result<(), SlotError> {
         self.check_open()?;
         let assignments = if self.manifest.is_none() {
             Assignments::standalone(assignments)

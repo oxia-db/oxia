@@ -37,11 +37,11 @@ operation, so that a caller has no step to remember between two calls:
 | Crate | Trait | Type | Error |
 |---|---|---|---|
 | `oxia-server` | `Lifecycle`, of `oxia-lifecycle`: how a server starts and closes, the coordinator too (§6). | `DataServer` | `DataServerError`: why the server doesn't start, or stops by itself. |
-| `oxia-slot` | None: it has two sets of slots, which `oxia-server` starts. | `DataSlots` and `CtlSlots` | `SlotError`: why the slots don't start, or stop by themselves. |
+| `oxia-slot` | None: it has two sets of slots, which `oxia-server` starts. | `DataSlots` and `CtlSlots` | `SlotError`: why the slots don't start, or stop by themselves, and why a change of the whole server fails. |
 | `oxia-shard` | `ShardDirector`, the shards of a data slot, and `Shard`, one of them, with a trait for each of its callers: `ShardWriter`, `ShardReader` and `ShardSession` for the clients, `ShardControl` for the coordinator, and `ShardReplication` for its leader on another server. A service imports those that it calls. | `Director` and `ShardHandle` | `ShardError` |
 | `oxia-db` | `Database`, the records of a shard, for the owner that changes them, and `DatabaseReader`, for whoever reads them (§5). | `Db` and `DbReader` | `DbError` |
 
-An error wraps those of the crates below. A call fails with a gRPC status: `CtlError`
+An error wraps those of the crates below. A call fails with a gRPC status: `SlotError`
 and `ShardError` give theirs, as Go's `IntoGrpcStatusError` does.
 
 - **The director only holds the shards.** A service gets the `Shard` of its call from

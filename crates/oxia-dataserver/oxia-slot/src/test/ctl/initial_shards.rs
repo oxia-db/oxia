@@ -95,8 +95,5 @@ async fn test_ctl_lead_initial_shards_as_the_server_stops() {
     let refused = lead_initial_shards(&closing, 2, SHARDS, asks)
         .await
         .unwrap_err();
-    assert!(
-        matches!(refused, SlotError::ControlFailed(CtlError::Closing)),
-        "{refused}"
-    );
+    assert!(matches!(refused, SlotError::ServerClosing), "{refused}");
 }
