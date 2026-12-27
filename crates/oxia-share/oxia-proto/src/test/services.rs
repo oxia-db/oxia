@@ -20,9 +20,9 @@ use grpc_compio::Code;
 use grpc_compio::client::{Channel, Endpoint, Grpc};
 use grpc_compio::codec::decode_message;
 use grpc_compio::server::{Listener, Server};
-use oxia_rt::Runtime;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
+use oxia_rt::spawn;
 
 use super::compat::oxia_client_server::OxiaClientServer as CompatServer;
 use super::v1::oxia_client_server::{OxiaClient, OxiaClientServer};
@@ -152,19 +152,16 @@ async fn collect(response: Response<Streaming<Bytes>>) -> Vec<Bytes> {
 }
 
 /// Runs `test` with a client of a server that serves [`Echo`] under both names.
-fn with_echo(test: impl AsyncFnOnce(Grpc<Channel>)) {
-    let served = Runtime::block_on_compio(|runtime| async move {
-        let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let address = socket.local_addr().unwrap();
-        let router = Server::builder()
-            .add_service(OxiaClientServer::new(Echo))
-            .add_service(CompatServer::new(Echo))
-            .listener(Listener::from_std(socket).unwrap());
-        let _server = runtime.spawn(async move { router.serve().await.unwrap() });
-        let endpoint = Endpoint::from_shared(format!("http://{address}")).unwrap();
-        test(Grpc::new(endpoint.connect().await.unwrap())).await;
-    });
-    served.unwrap();
+async fn with_echo(test: impl AsyncFnOnce(Grpc<Channel>)) {
+    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = socket.local_addr().unwrap();
+    let router = Server::builder()
+        .add_service(OxiaClientServer::new(Echo))
+        .add_service(CompatServer::new(Echo))
+        .listener(Listener::from_std(socket).unwrap());
+    let _server = spawn(async move { router.serve().await.unwrap() });
+    let endpoint = Endpoint::from_shared(format!("http://{address}")).unwrap();
+    test(Grpc::new(endpoint.connect().await.unwrap())).await;
 }
 
 /// The methods of `OxiaClient`, under both names of the service: the path, the
@@ -179,8 +176,8 @@ fn client_methods() -> impl Iterator<Item = (&'static str, &'static str, CallTyp
 /// Each method of `OxiaClient`, under both names of the service, reaches the
 /// handler of its name with its request, and the responses pass unchanged. The
 /// requests have a field that none of them knows, 100.
-#[test]
-fn test_oxia_client_is_served_under_both_names() {
+#[compio::test]
+async fn test_oxia_client_is_served_under_both_names() {
     with_echo(async |client| {
         let long = [&b"\xa2\x06\xa0\x8d\x06"[..], &[0xff; 100_000]].concat();
         let messages = [
@@ -211,13 +208,14 @@ fn test_oxia_client_is_served_under_both_names() {
             }
         }
         assert_eq!(served, 22);
-    });
+    })
+    .await;
 }
 
 /// A request that doesn't decode never reaches the handler, whatever the type of
 /// the method.
-#[test]
-fn test_oxia_client_refuses_a_request_that_does_not_decode() {
+#[compio::test]
+async fn test_oxia_client_refuses_a_request_that_does_not_decode() {
     with_echo(async |client| {
         for (path, _, call_type) in client_methods() {
             let garbled = Bytes::from_static(b"\xff");
@@ -241,7 +239,8 @@ fn test_oxia_client_refuses_a_request_that_does_not_decode() {
             };
             assert_not_decoded(&refused, "unexpected end of buffer");
         }
-    });
+    })
+    .await;
 }
 
 /// The error of a request that doesn't decode says why: here as an owned

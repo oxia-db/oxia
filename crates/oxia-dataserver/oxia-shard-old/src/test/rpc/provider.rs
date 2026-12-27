@@ -20,7 +20,6 @@ use oxia_config_old::DEFAULT_NAMESPACE;
 use oxia_error::ProtocolError;
 use oxia_proto::replication::EntryId;
 use oxia_rpc::tests::TestServer;
-use oxia_rt::Runtime;
 
 use super::*;
 use crate::rpc::tests::run;
@@ -50,8 +49,8 @@ fn test_replication_rpc_provider_send_snapshot_invalid_target() {
 
 #[test]
 fn test_replication_rpc_provider_truncate() {
-    run(|runtime| async move {
-        let (server, fake) = start(&runtime).await;
+    run(|_| async move {
+        let (server, fake) = start().await;
         let provider = ReplicationRpcProvider::new(None, || "instance-1".to_owned());
         let request = TruncateRequest {
             namespace: DEFAULT_NAMESPACE.into(),
@@ -81,8 +80,8 @@ fn test_replication_rpc_provider_truncate() {
 
 #[test]
 fn test_replication_rpc_provider_truncate_error() {
-    run(|runtime| async move {
-        let (server, fake) = start(&runtime).await;
+    run(|_| async move {
+        let (server, fake) = start().await;
         fake.fail.set(true);
         let provider = ReplicationRpcProvider::new(None, String::new);
         let request = TruncateRequest {
@@ -104,8 +103,8 @@ fn test_replication_rpc_provider_truncate_error() {
 
 #[test]
 fn test_replication_rpc_provider_ack_that_does_not_decode() {
-    run(|runtime| async move {
-        let (server, fake) = start(&runtime).await;
+    run(|_| async move {
+        let (server, fake) = start().await;
         fake.fail.set(true);
         let provider = ReplicationRpcProvider::new(None, String::new);
         let follower = target(&server);
@@ -136,8 +135,8 @@ fn test_replication_rpc_provider_truncate_invalid_target() {
 
 #[test]
 fn test_replication_rpc_provider_get_replicate_stream_streams_the_appends_and_the_acks() {
-    run(|runtime| async move {
-        let (server, fake) = start(&runtime).await;
+    run(|_| async move {
+        let (server, fake) = start().await;
         let provider = ReplicationRpcProvider::new(None, || "instance-1".to_owned());
         let metadata = [("split-hash-range-min", "5".to_owned())];
         let follower = target(&server);
@@ -186,8 +185,8 @@ fn test_replication_rpc_provider_get_replicate_stream_refuses_malformed_metadata
 
 #[test]
 fn test_replication_rpc_provider_send_snapshot_sends_the_chunks() {
-    run(|runtime| async move {
-        let (server, fake) = start(&runtime).await;
+    run(|_| async move {
+        let (server, fake) = start().await;
         let provider = ReplicationRpcProvider::new(None, String::new);
         let follower = target(&server);
         let stream = provider
@@ -214,8 +213,8 @@ fn test_replication_rpc_provider_send_snapshot_sends_the_chunks() {
 
 #[test]
 fn test_replicate_client_drop_cancels_the_call() {
-    run(|runtime| async move {
-        let (server, fake) = start(&runtime).await;
+    run(|_| async move {
+        let (server, fake) = start().await;
         let provider = ReplicationRpcProvider::new(None, String::new);
         let follower = target(&server);
         let stream = provider
@@ -379,9 +378,9 @@ impl Drop for Ends<'_> {
 }
 
 /// Starts a follower's replication service on a port of 127.0.0.1.
-async fn start(runtime: &Runtime) -> (TestServer, Rc<FakeReplicationServer>) {
+async fn start() -> (TestServer, Rc<FakeReplicationServer>) {
     let fake = Rc::new(FakeReplicationServer::default());
-    (TestServer::start(runtime, Rc::clone(&fake)).await, fake)
+    (TestServer::start(Rc::clone(&fake)).await, fake)
 }
 
 fn target(server: &TestServer) -> String {

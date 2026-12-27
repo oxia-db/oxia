@@ -22,7 +22,7 @@ use grpc_compio::server::{Call, Listener, ListenerOptions, Server, Service};
 use grpc_compio::service::CallType;
 use grpc_compio::transport::ServerTlsConfig;
 use oxia_metrics::grpc::GoMetrics;
-use oxia_rt::{Runtime, TaskHandle as JoinHandle};
+use oxia_rt::{JoinHandle, spawn};
 use oxia_tls::rustls::ServerConfig;
 use tokio::sync::oneshot;
 
@@ -40,8 +40,8 @@ pub struct TestServer {
 impl TestServer {
     /// Starts a server of `service` on a port of 127.0.0.1 that the system
     /// picks.
-    pub async fn start<S: Service>(runtime: &Runtime, service: Rc<S>) -> TestServer {
-        TestServer::start_on(runtime, 0, service, None).await
+    pub async fn start<S: Service>(service: Rc<S>) -> TestServer {
+        TestServer::start_on(0, service, None).await
     }
 
     /// Starts a server of `service` on `port` of 127.0.0.1, with TLS if `tls`
@@ -51,7 +51,6 @@ impl TestServer {
     ///
     /// If the port is taken.
     pub async fn start_on<S: Service>(
-        runtime: &Runtime,
         port: u16,
         service: Rc<S>,
         tls: Option<Arc<ServerConfig>>,
@@ -73,7 +72,7 @@ impl TestServer {
         }
         let router = server.listener(listener).fallback(Shared(service));
         let (close, closed) = oneshot::channel::<()>();
-        let serving = runtime.spawn(async move {
+        let serving = spawn(async move {
             let closed = async { drop(closed.await) };
             let served = router.serve_with_shutdown(closed).await;
             served.expect("the socket works");
@@ -94,7 +93,7 @@ impl TestServer {
     /// Stops the server, once the calls left have ended.
     pub async fn close(self) {
         drop(self.close);
-        self.serving.await;
+        self.serving.await.expect("the server ends");
     }
 }
 
