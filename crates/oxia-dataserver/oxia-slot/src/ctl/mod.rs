@@ -13,16 +13,16 @@
 // limitations under the License.
 
 //! The [`CtlSlot`], how it starts ([`CtlSlots`]), what it is told ([`ToCtl`]), how it follows the file
-//! of the configuration (`config`), and the services that it serves (`service`). It has the table of
+//! of the configuration (`config`), and what it serves (`handler`). It has the table of
 //! the shards (`route_table`), and the [`MANIFEST`](Manifest), which a `Handshake` binds to an instance.
 
 mod config;
 mod ctl;
+mod handler;
 pub(crate) mod initial_shards;
 pub(crate) mod manifest;
 mod message;
 mod route_table;
-mod service;
 mod slots;
 
 pub use self::ctl::CtlSlot;

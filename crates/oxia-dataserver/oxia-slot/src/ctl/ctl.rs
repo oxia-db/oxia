@@ -28,19 +28,18 @@ use oxia_proto::io::oxia::proto::v1::{NamespaceShardsAssignment, ShardAssignment
 use oxia_shard::{LeaderCount, ShardDirector, ShardReader};
 use tokio::sync::Mutex;
 
+use super::ToCtl;
 use super::config::watch_config;
-use super::initial_shards::lead_initial_shards;
 use super::manifest::{Binding, Manifest};
 use super::route_table::RouteTable;
-use super::{Found, ToCtl};
+use crate::DataSlot;
 use crate::assignments::{Assignments, SlotAssignments};
 use crate::error::SlotError;
 use crate::instance::ServerInstance;
-use crate::{DataSlot, ToData};
 
 #[cfg(test)]
 #[path = "../test/ctl/ctl.rs"]
-mod tests;
+pub(super) mod tests;
 
 /// The file system of the shards of `D`, the directors of the data slots, which the `MANIFEST` is
 /// on too.
@@ -63,7 +62,7 @@ pub struct CtlSlot<D: ShardDirector> {
     _guard: DropGuard,
     pub(super) routes: RefCell<RouteTable>,
     /// The instance that the server is bound to. None if the server has initial shards.
-    manifest: Option<Manifest<FsOf<D>>>,
+    pub(super) manifest: Option<Manifest<FsOf<D>>>,
     /// Held by a handshake as it binds the server: two coordinators may call at once, as one takes
     /// over from the other, and the write of the `MANIFEST` waits for the disk.
     binding: Mutex<()>,
@@ -128,7 +127,7 @@ impl<D: ShardDirector> CtlSlot<D> {
     }
 
     /// The instance that the server is bound to, if it is.
-    fn instance_id(&self) -> Option<&str> {
+    pub(super) fn instance_id(&self) -> Option<&str> {
         self.manifest.as_ref().and_then(Manifest::instance_id)
     }
 
@@ -183,31 +182,6 @@ impl<D: ShardDirector> CtlSlot<D> {
         self.assignments.publish(assignments);
         Ok(())
     }
-
-    /// Where `shard` is. If no data slot has it, it is assigned one, but only for a call of the server's
-    /// own instance: `instance_id` is the one that a call names which may have the shard assigned, and
-    /// None for a call that may only find it.
-    ///
-    /// Even once the server closes: the data slot refuses the call then, as it does for any shard.
-    fn find_or_assign_shard(&self, shard: i64, instance_id: Option<&str>) -> Found {
-        let bound = self.instance_id();
-        // Until a handshake binds the server, nothing looks at the table
-        if bound.is_none() && self.manifest.is_some() {
-            return Found::NotInitialized;
-        }
-        let mut routes = self.routes.borrow_mut();
-        // A server that has initial shards is bound to none, as a call that names none
-        let slot = if instance_id.is_some() && instance_id == bound {
-            Some(routes.assign(shard))
-        } else {
-            routes.get(shard)
-        };
-        let instance_id = bound.map(str::to_owned);
-        match slot {
-            Some(slot) => Found::Slot { slot, instance_id },
-            None => Found::None { instance_id },
-        }
-    }
 }
 
 impl<D: ShardDirector> fmt::Debug for CtlSlot<D> {
@@ -222,35 +196,8 @@ impl<D: ShardDirector> fmt::Debug for CtlSlot<D> {
 impl<D: ShardDirector + 'static> Mailbox for CtlSlot<D> {
     type Message = ToCtl;
 
-    /// The changes of the table of shards wait here for the mailbox of a data slot,
-    /// and so have one order. No data slot waits for this one as
-    /// it handles a message.
     async fn on_message(&self, slot_ctx: &SlotContext<Self>, message: ToCtl) {
-        let mail = async |data_slot: SlotId, message| {
-            // Fails for a slot that has stopped, as the server closes
-            let _ = slot_ctx.bridge().mailbox(data_slot).mail(message).await;
-        };
-        // Whoever asked may be gone, and no longer wait for the reply
-        match message {
-            ToCtl::FindOrAssign {
-                shard,
-                instance_id,
-                reply,
-            } => {
-                let _ = reply.send(self.find_or_assign_shard(shard, instance_id.as_deref()));
-            }
-            // Every data slot has heard of it before the next message can
-            // give the shard a slot again
-            ToCtl::Left { shard } => {
-                self.routes.borrow_mut().remove(shard);
-                for data_slot in self.data_slots() {
-                    mail(data_slot, ToData::Left { shard }).await;
-                }
-            }
-            ToCtl::Lead { shards, reply } => {
-                let _ = reply.send(lead_initial_shards(self, shards, mail).await);
-            }
-        }
+        self.handle_message(slot_ctx, message).await;
     }
 
     /// Ends the streams of the coordinator and the watches of the health, which the calls that are

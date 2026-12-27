@@ -602,12 +602,12 @@ TestPublicRpcServerGetSequenceUpdatesError = { ported = "oxia_slot::data::servic
 TestPublicRpcServerCloseSessionError = { ported = "oxia_slot::data::service::client::tests::sessions::test_public_rpc_server_close_session_error" }
 TestInternalPushShardAssignmentsAcceptsMatchingInstanceID = { ported = "oxia_slot::data::service::tests::internal::test_coordination_service_answers_for_the_whole_server" }
 TestInternalGetInfoAcceptsMatchingInstanceID = { ported = "oxia_slot::data::service::tests::internal::test_coordination_service_answers_for_the_whole_server" }
-TestInternalHandshakeBindsInstanceID = { ported = "oxia_slot::ctl::service::coordination::tests::calls::test_handshake" }
-TestInternalHandshakeReturnsMismatchForDifferentInstanceID = { ported = "oxia_slot::ctl::service::coordination::tests::calls::test_handshake" }
-TestInternalHandshakeRejectsEmptyInstanceID = { ported = "oxia_slot::ctl::service::coordination::tests::calls::test_handshake_refuses_an_invalid_id" }
-TestInternalHandshakeAlreadyBound = { ported = "oxia_slot::ctl::service::coordination::tests::calls::test_handshake" }
-TestInternalHandshakeFailsToBindInstanceID = { ported = "oxia_slot::ctl::service::coordination::tests::calls::test_handshake_fails_to_write_the_manifest" }
-TestInternalPushShardAssignmentsError = { ported = "oxia_slot::ctl::service::coordination::tests::calls::test_push_shard_assignments_error" }
+TestInternalHandshakeBindsInstanceID = { ported = "oxia_slot::ctl::handler::coordination::tests::calls::test_handshake" }
+TestInternalHandshakeReturnsMismatchForDifferentInstanceID = { ported = "oxia_slot::ctl::handler::coordination::tests::calls::test_handshake" }
+TestInternalHandshakeRejectsEmptyInstanceID = { ported = "oxia_slot::ctl::handler::coordination::tests::calls::test_handshake_refuses_an_invalid_id" }
+TestInternalHandshakeAlreadyBound = { ported = "oxia_slot::ctl::handler::coordination::tests::calls::test_handshake" }
+TestInternalHandshakeFailsToBindInstanceID = { ported = "oxia_slot::ctl::handler::coordination::tests::calls::test_handshake_fails_to_write_the_manifest" }
+TestInternalPushShardAssignmentsError = { ported = "oxia_slot::ctl::handler::coordination::tests::calls::test_push_shard_assignments_error" }
 TestReadSplitHashRange = { ported = "oxia_rpc::headers::tests::test_read_split_hash_range" }
 TestReadSplitParentHashRange = { ported = "oxia_rpc::headers::tests::test_read_split_parent_hash_range" }
 TestInternalReplicateInvalidMetadata = { ported = "oxia_slot::data::service::tests::internal::test_internal_services_serve_each_method" }
@@ -659,7 +659,7 @@ TestNoOpReplicationRpcProvider = { not_applicable = "Go's standalone server give
 TestUninitializedAssignmentDispatcher = { ported = "oxia_slot::assignments::slot_assignments::tests::test_uninitialized_assignment_dispatcher" }
 TestShardAssignmentDispatcher_StandaloneRegisterWithoutAuthority = { ported = "oxia_slot::data::service::client::tests::assignments::test_shard_assignment_dispatcher_standalone_register_without_authority" }
 TestShardAssignmentDispatcher_Initialized = { ported = "oxia_slot::assignments::slot_assignments::tests::test_shard_assignment_dispatcher_initialized" }
-TestShardAssignmentDispatcher_ReadinessProbe = { ported = "oxia_slot::ctl::service::health::tests::test_shard_assignment_dispatcher_readiness_probe" }
+TestShardAssignmentDispatcher_ReadinessProbe = { ported = "oxia_slot::ctl::handler::health::tests::test_shard_assignment_dispatcher_readiness_probe" }
 TestShardAssignmentDispatcher_AddClient = { ported = "oxia_slot::data::service::client::tests::assignments::test_get_shard_assignments_sends_each_version" }
 TestShardAssignmentDispatcher_MultipleNamespaces = { ported = "oxia_slot::data::service::client::tests::assignments::test_get_shard_assignments_of_a_namespace" }
 TestShardAssignmentDispatcher_GetLeader = { ported = "oxia_slot::assignments::slot_assignments::tests::test_shard_assignment_dispatcher_get_leader" }
@@ -673,9 +673,9 @@ TestShardAssignmentDispatcherRegisterForUpdatesReturnsOnClose = { ported = "oxia
 TestShardAssignmentDispatcherUpdateShardAssignmentDebugLog = { ported = "oxia_slot::ctl::ctl::tests::test_ctl_assign_logs" }
 TestValidateAuthorityAddress = { ported = "oxia_rpc::authority::tests::test_validate_authority_address" }
 TestStripAuthorityScheme = { not_applicable = "Coordinator-side, phase 5: the coordinator strips the schemes of the addresses that it allows as authorities, and the data server gets them without; the coordinator ports it with its test." }
-TestStreamReaderRunHandlesMessagesUntilEOF = { ported = "oxia_slot::ctl::service::coordination::tests::calls::test_push_shard_assignments" }
-TestStreamReaderRunReturnsRecvError = { ported = "oxia_slot::ctl::service::coordination::tests::calls::test_push_shard_assignments_error" }
-TestStreamReaderRunReturnsHandlerError = { ported = "oxia_slot::ctl::service::coordination::tests::calls::test_push_shard_assignments_error" }
+TestStreamReaderRunHandlesMessagesUntilEOF = { ported = "oxia_slot::ctl::handler::coordination::tests::calls::test_push_shard_assignments" }
+TestStreamReaderRunReturnsRecvError = { ported = "oxia_slot::ctl::handler::coordination::tests::calls::test_push_shard_assignments_error" }
+TestStreamReaderRunReturnsHandlerError = { ported = "oxia_slot::ctl::handler::coordination::tests::calls::test_push_shard_assignments_error" }
 TestStreamReaderRunLeavesNoReaderBehindOnContextDone = { not_applicable = "Go's stream reader receives in a goroutine of its own, which outlives Run when the server closes, until its Recv fails. The Rust server receives in the future of the call, which ends with it: there is no reader to leave behind. test_push_shard_assignments_ends_when_the_server_closes checks that the close ends the call." }
 TestProcessStreamSendsResponses = { not_applicable = "Go's ProcessStream can send a response to each message. Only ReadStream calls it, which sends none, for PushShardAssignments." }
 TestProcessStreamReturnsSendError = { not_applicable = "Go's ProcessStream can send a response to each message. Only ReadStream calls it, which sends none, for PushShardAssignments." }

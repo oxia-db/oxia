@@ -39,7 +39,7 @@ use crate::ctl::manifest::Binding;
 use crate::error::SlotError;
 
 #[cfg(test)]
-#[path = "../../test/ctl/service/coordination/mod.rs"]
+#[path = "../../test/ctl/handler/coordination/mod.rs"]
 mod tests;
 
 /// The answer to a call: the encoding of its response, or the status that it ends with.

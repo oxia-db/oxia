@@ -111,7 +111,8 @@ oxia-slot         the slots, which send each other messages, with what both use:
                   server, with the table of the shards
     config        how the server follows the file of its configuration
     manifest      the MANIFEST, and its JSON
-    service       a file per service: the calls for the whole server, and the health checks
+    handler       what it serves: the messages of the data slots, the calls for the whole
+                  server, and the health checks
   data            the data slots, what they start from, how they start, what they are told, and
                   which services a port has
     port          how a call gets in: the gRPC server of a port, and the check of the authority

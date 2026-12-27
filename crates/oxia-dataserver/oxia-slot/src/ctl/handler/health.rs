@@ -42,7 +42,7 @@ use crate::stream::{ReplyStream, stream_replies};
 const READINESS: &str = "oxia-readiness";
 
 #[cfg(test)]
-#[path = "../../test/ctl/service/health.rs"]
+#[path = "../../test/ctl/handler/health.rs"]
 mod tests;
 
 /// The health service of the server, told from the assignments of its ctl.

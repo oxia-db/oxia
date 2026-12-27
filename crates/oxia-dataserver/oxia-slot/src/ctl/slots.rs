@@ -29,8 +29,8 @@ use oxia_shard::{LeaderCount, ShardDirector};
 
 use super::CtlSlot;
 use super::ctl::FsOf;
+use super::handler::{CtlService, HealthService};
 use super::manifest::Manifest;
-use super::service::{CtlService, HealthService};
 use crate::Bridge;
 use crate::assignments::Assignments;
 use crate::instance::InstanceCheck;
@@ -125,6 +125,8 @@ where
                     .handler_panics(HandlerPanics::Propagate)
                     .observer(GoMetrics::Server)
                     .bridge(&calls)
+                    // A call crosses the bridge before the layers of its port run: its instance is
+                    // checked here, or nowhere
                     .layer(InstanceCheck(slot_ctx))
                     .add_service(service)
                     .add_service(HealthServer::new(health))
