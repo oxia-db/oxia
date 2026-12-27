@@ -284,6 +284,6 @@ async fn the_future_of_the_loop_is_small() {
         records: Records::new(SHARD, Rc::<FakeQuorum>::default()),
         started: Notify::new(),
     });
-    let size = size_of_val(&run(CancellationToken::new(), state));
+    let size = size_of_val(&run_event_loop(CancellationToken::new(), state));
     assert!(size <= 1024, "{size}");
 }

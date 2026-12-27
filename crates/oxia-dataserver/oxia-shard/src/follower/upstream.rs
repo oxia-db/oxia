@@ -53,16 +53,21 @@ pub(super) struct Upstream<F: Fs, R> {
 }
 
 impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
-    /// Takes `log` and `replica`, whose role ended, for the entries of the leader of their term. The replica
-    /// applies only what is in `hash_range` of them, if any.
-    pub(super) fn start(log: Log, replica: Replica<F, R>, hash_range: Option<HashRange>) -> Self {
-        let (upstream, actor) = Self::new(log, replica, hash_range);
-        upstream.tasks.spawn(actor.run());
+    /// Takes `log` and `replica`, whose role ended, for the entries of the leader of their term. The
+    /// replica applies only what is in `hash_range` of them, if any.
+    pub(super) fn new(log: Log, replica: Replica<F, R>, hash_range: Option<HashRange>) -> Self {
+        let (upstream, actor) = Self::with_loop_held_back(log, replica, hash_range);
+        upstream.tasks.spawn(actor.run_event_loop());
         upstream
     }
 
-    /// The upstream of [`start`](Self::start), and its loop, which doesn't run yet.
-    fn new(log: Log, replica: Replica<F, R>, hash_range: Option<HashRange>) -> (Self, Actor<F, R>) {
+    /// The upstream of [`new`](Self::new), and what runs its loop, which hasn't started: a test runs
+    /// it step by step.
+    fn with_loop_held_back(
+        log: Log,
+        replica: Replica<F, R>,
+        hash_range: Option<HashRange>,
+    ) -> (Self, Actor<F, R>) {
         let env = Rc::clone(replica.env());
         let tasks = Tasks::new(env.ctx.child_token());
         let (streams, to_serve) = mpsc::unbounded_channel();
@@ -157,7 +162,7 @@ struct InFlight {
 impl<F: Fs + 'static, R: 'static> Actor<F, R> {
     /// The loop, until the context is cancelled. The stream then ends, and the log goes back once
     /// every entry in flight is durable, or dropped.
-    async fn run(mut self) {
+    async fn run_event_loop(mut self) {
         loop {
             tokio::select! {
                 biased;

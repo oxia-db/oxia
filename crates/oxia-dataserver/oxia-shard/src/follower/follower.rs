@@ -48,7 +48,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
         // A stream alone makes no follower, as in Go, but its first entry does
         replica.publish(Role::Fenced);
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
-        let upstream = Upstream::start(log, replica, hash_range);
+        let upstream = Upstream::new(log, replica, hash_range);
         Follower { upstream, split }
     }
 

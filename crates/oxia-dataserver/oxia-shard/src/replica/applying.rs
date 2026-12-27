@@ -157,7 +157,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     /// Applies the entries to `db` as they are committed, and trims its old notifications as that
     /// is due, until `ctx` is cancelled: it then ends after the entry that it applies, or after the
     /// trim, as neither is ever cut, and gives `db` back.
-    pub(super) async fn run(mut self, ctx: CancellationToken, mut db: Db<F>) -> Db<F> {
+    pub(super) async fn run_event_loop(mut self, ctx: CancellationToken, mut db: Db<F>) -> Db<F> {
         let mut commit = self.log.subscribe_quorum_commit();
         let mut cancelled = pin!(ctx.cancelled());
         // One timer from a trim to the next: the entries between the two only look at it

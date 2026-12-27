@@ -54,9 +54,9 @@ pub(super) struct State {
 }
 
 impl Sessions {
-    /// Starts the sessions of the term that `quorum` leads, in the context `ctx`: those that are
+    /// The sessions of the term that `quorum` leads, in the context `ctx`: those that are
     /// `stored` in the database of the shard of `env` are live again, from now on.
-    pub(crate) fn start<F: Fs, R, W>(
+    pub(crate) fn new<F: Fs, R, W>(
         ctx: CancellationToken,
         env: &ShardEnv<F, R>,
         quorum: Rc<W>,
@@ -73,7 +73,10 @@ impl Sessions {
             started: Notify::new(),
         });
         let tasks = Tasks::new(ctx);
-        tasks.spawn(expiry::run(tasks.ctx().clone(), Rc::clone(&state)));
+        tasks.spawn(expiry::run_event_loop(
+            tasks.ctx().clone(),
+            Rc::clone(&state),
+        ));
         Sessions { state, tasks }
     }
 

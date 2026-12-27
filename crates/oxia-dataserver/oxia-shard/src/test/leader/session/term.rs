@@ -128,7 +128,7 @@ impl Term {
             (id, session)
         });
         let quorum = Rc::<FakeQuorum>::default();
-        let sessions = Sessions::start(ctx, &env, Rc::clone(&quorum), stored.collect());
+        let sessions = Sessions::new(ctx, &env, Rc::clone(&quorum), stored.collect());
         Term { sessions, quorum }
     }
 

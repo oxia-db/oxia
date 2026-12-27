@@ -492,7 +492,7 @@ async fn an_entry_that_comes_again_is_acknowledged_with_those_after_it() {
 async fn a_failed_append_does_not_end_the_next_stream() {
     simulate(async |env| {
         let (log, replica) = env.parts.take().unwrap();
-        let (mut upstream, mut actor) = Upstream::new(log, replica, None);
+        let (mut upstream, mut actor) = Upstream::with_loop_held_back(log, replica, None);
         let mut open = |actor: &mut Actor<_, _>| {
             let (caller, requests, replies) = LocalClient::open(AHEAD);
             let ended = upstream.follow(Stream { requests, replies });
@@ -518,7 +518,7 @@ async fn a_failed_append_does_not_end_the_next_stream() {
         assert!(actor.stream.is_some());
         assert!(poll_now(&mut next_ended).is_pending());
         drop(open);
-        let ((), parts) = tokio::join!(actor.run(), upstream.close());
+        let ((), parts) = tokio::join!(actor.run_event_loop(), upstream.close());
         env.parts.replace(Some(parts));
     })
     .await;
@@ -529,8 +529,8 @@ async fn a_failed_append_does_not_end_the_next_stream() {
 async fn the_future_of_the_loop_is_small() {
     simulate(async |env| {
         let (log, replica) = env.parts.take().unwrap();
-        let (upstream, actor) = Upstream::new(log, replica, None);
-        let run = actor.run();
+        let (upstream, actor) = Upstream::with_loop_held_back(log, replica, None);
+        let run = actor.run_event_loop();
         let size = size_of_val(&run);
         assert!(size <= 1536, "{size}");
         let ((), parts) = tokio::join!(run, upstream.close());
@@ -642,7 +642,7 @@ impl Leader {
 impl Env {
     async fn upstream(&self) -> Serving {
         let (log, replica) = self.parts.take().unwrap();
-        let mut upstream = Upstream::start(log, replica, None);
+        let mut upstream = Upstream::new(log, replica, None);
         let stream = self.end.borrow_mut().take().unwrap();
         let ended = upstream.follow(stream);
         Serving {
@@ -654,10 +654,10 @@ impl Env {
 
     fn stepped(&self) -> Stepped {
         let (log, replica) = self.parts.take().unwrap();
-        let (upstream, actor) = Upstream::new(log, replica, None);
+        let (upstream, actor) = Upstream::with_loop_held_back(log, replica, None);
         Stepped {
             upstream,
-            actor: Box::pin(actor.run()),
+            actor: Box::pin(actor.run_event_loop()),
         }
     }
 

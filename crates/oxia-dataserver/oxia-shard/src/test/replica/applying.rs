@@ -199,7 +199,7 @@ async fn test_notifications_trimmer_close_waits_for_the_pass() {
 
         let (log, replica) = open(&dir).await;
         let ctx = CancellationToken::new();
-        let mut task = pin!(Applying::new(&replica).run(ctx.clone(), db));
+        let mut task = pin!(Applying::new(&replica).run_event_loop(ctx.clone(), db));
         // The one of the trim writes its batch, and waits before it syncs it
         let ops = stores.fs.ops();
         stores.fs.pause_at(2);
@@ -236,7 +236,7 @@ async fn an_entry_allocates_nothing_in_the_task() {
             log.commit_up_to(9);
             let allocated = if in_task {
                 let ctx = CancellationToken::new();
-                let mut task = pin!(applying.run(ctx.clone(), db));
+                let mut task = pin!(applying.run_event_loop(ctx.clone(), db));
                 assert!(poll_now(task.as_mut()).is_pending());
                 assert_eq!(log.reader().applied_offset(), 9);
                 log.commit_up_to(19);

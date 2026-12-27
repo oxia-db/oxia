@@ -175,6 +175,9 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
     /// [stops](Self::stop) it, and goes on with `applying`, which is of this replica: it applies
     /// the entries as they are committed, and trims the old notifications. A task that still runs
     /// ends first.
+    ///
+    /// The replica isn't made with its task: it goes from one role to the next, each of which has its
+    /// own, and a new leader applies its log with `applying` before the task goes on with it.
     pub(crate) fn start(self, ctx: CancellationToken, applying: Applying<F, R>) -> Self {
         let reader = self.reader().clone();
         let Replica {
@@ -188,7 +191,7 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
         let (give_back, given_back) = promise();
         let ctx = tasks.ctx().clone();
         tasks.spawn(async move {
-            let db = applying.run(ctx, owner.into_db().await).await;
+            let db = applying.run_event_loop(ctx, owner.into_db().await).await;
             give_back.resolve(db);
         });
         let task = Task {

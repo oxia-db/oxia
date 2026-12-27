@@ -101,7 +101,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     } = stored_sessions;
     let quorum = Rc::new(quorum);
     let ctx = tasks.ctx().child_token();
-    let sessions = Sessions::start(ctx, &env, Rc::clone(&quorum), sessions);
+    let sessions = Sessions::new(ctx, &env, Rc::clone(&quorum), sessions);
     let leader = Leader {
         replica: replica.start(tasks.ctx().child_token(), applying),
         quorum,
