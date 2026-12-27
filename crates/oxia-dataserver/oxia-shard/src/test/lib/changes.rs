@@ -17,7 +17,6 @@
 
 use std::fmt::Write;
 use std::pin::pin;
-use std::task::Poll;
 
 use buffa::{EnumValue, Message};
 use oxia_db::tests::{poll_now, put, puts};
@@ -205,14 +204,16 @@ async fn ask(sd: &Sd, change: &str) -> Result<(), ShardError> {
             let (_client, requests, replies) = LocalClient::open(1);
             let mut streaming = pin!(sd.append_entries(term, None, requests, replies));
             assert!(poll_now(streaming.as_mut()).is_pending());
-            sd.settle().await;
-            for _ in 0..3 {
-                oxia_rt::yield_now().await;
-            }
-            match poll_now(streaming.as_mut()) {
-                Poll::Ready(refused) => refused,
-                // Taken
-                Poll::Pending => Ok(()),
+            // It waits for its turn in its own call
+            tokio::select! {
+                biased;
+                refused = &mut streaming => refused,
+                () = async {
+                    for _ in 0..10 {
+                        sd.settle().await;
+                        oxia_rt::yield_now().await;
+                    }
+                } => Ok(()), // Taken
             }
         }
         // Of a leader that sends no chunk

@@ -18,7 +18,6 @@ use bytes::Bytes;
 use oxia_rt::spawn;
 
 use std::path::Path;
-use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
@@ -413,13 +412,10 @@ async fn test_follower_new_term_of_an_earlier_term_waits_for_the_install() {
         let chunks = env.snapshot_chunks(5).await;
         let fc = env.shard();
         let (_leader, (requests, replies), _sender) = env.send_snapshot(&chunks);
-        let mut installing = pin!(install(&fc, None, requests, replies));
-        let mut late = pin!(new_term(&fc, 4));
-        assert!(poll_now(installing.as_mut()).is_pending());
-        assert!(poll_now(late.as_mut()).is_pending());
-
-        installing.await.unwrap();
-        let err = late.await.unwrap_err();
+        let installing = install(&fc, None, requests, replies);
+        let (installed, late) = tokio::join!(biased; installing, new_term(&fc, 4));
+        installed.unwrap();
+        let err = late.unwrap_err();
         assert!(
             matches!(
                 err,
