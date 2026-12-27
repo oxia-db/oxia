@@ -159,7 +159,10 @@ impl Voter {
     /// The follower holds the entries up to `offset`, and none after it, whatever it
     /// acknowledged: it lost its files, or took a snapshot.
     pub(super) fn restart(&self, offset: i64) {
-        self.state.borrow_mut().votes.restart(self.slot, offset);
+        let mut state = self.state.borrow_mut();
+        state.votes.restart(self.slot, offset);
+        // A snapshot can make a majority of the last entry, and no ack may follow it
+        state.count();
     }
 }
 

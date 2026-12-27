@@ -495,6 +495,24 @@ async fn a_majority_holds_an_entry_once_a_follower_does() {
     .await;
 }
 
+/// So does one that a follower without its files gets back with a snapshot: no ack follows, if no entry
+/// does.
+#[compio::test]
+async fn a_majority_holds_an_entry_once_a_snapshot_has_it() {
+    simulate(async |env| {
+        env.append_writes(0..3).await;
+        let (term, voter) = Term::with_voter(&env).await;
+        let quorum = Rc::clone(&term.quorum);
+        voter.restart(INVALID_OFFSET);
+        let mut held = Box::pin(quorum.held(2));
+        assert!(poll_now(held.as_mut()).is_pending());
+        voter.restart(2);
+        now(held).unwrap();
+        term.close().await;
+    })
+    .await;
+}
+
 /// An entry that a segment has no room for takes no offset. The offset counts too, as do the
 /// bytes that a session has beside its metadata.
 #[compio::test]
