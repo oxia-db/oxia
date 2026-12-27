@@ -84,3 +84,7 @@ impl Records {
         (self.write)(Proposal::Write(request)).await.map(drop)
     }
 }
+
+#[cfg(test)]
+#[path = "../../../test/state/leader/session/records.rs"]
+mod tests;

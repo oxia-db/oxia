@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The fixtures of the tests of the sessions.
+//! The fixtures of the tests of the sessions, which the tests of the leader use as well.
 
 mod fixtures;
 mod term;
 
-pub(in crate::state::leader::session) use self::fixtures::*;
+pub(crate) use self::fixtures::*;
 pub(in crate::state::leader::session) use self::term::*;

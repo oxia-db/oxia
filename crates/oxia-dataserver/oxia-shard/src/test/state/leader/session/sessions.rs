@@ -12,14 +12,479 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use oxia_db::kvstore::tests::kv_metric;
-use oxia_db::tests::poll_now;
+use oxia_db::tests::{poll_now, put, puts, session_of, shadow_of};
+use oxia_key::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::Status;
+use oxia_rt::spawn;
 
 use super::*;
 use crate::state::leader::session::tests::*;
-use crate::state::leader::tests::simulate;
+use crate::state::leader::tests::{become_leader, capture_logs, new_term, simulate};
+use crate::{Role, ShardSession};
+
+#[compio::test]
+async fn test_session_manager_through_the_leader() {
+    simulate(async |env| {
+        let lc = leader(&env, Encoder::Hierarchical, &[]).await;
+        // From 2 s to 5 min, as Go's `createSession` checks it
+        for timeout_ms in [0, 1000, 1999, 300_001, 60 * 60 * 1000] {
+            let err = create_session(&lc, timeout_ms).await.unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("timeoutMs={timeout_ms}: oxia: invalid session timeout")
+            );
+        }
+        let longest = create_session(&lc, 300_000).await.unwrap();
+        close_session(&lc, longest).await.unwrap();
+
+        let id = create_session(&lc, 5000).await.unwrap();
+        assert_eq!(session_metadata(&lc, id).await.unwrap().timeout_ms, 5000);
+        close_session(&lc, id).await.unwrap();
+        assert_eq!(session_metadata(&lc, id).await, None);
+
+        let expired = create_session(&lc, 2000).await.unwrap();
+        assert_ne!(expired, id);
+        assert!(session_metadata(&lc, expired).await.is_some());
+        oxia_rt::sleep(Duration::from_secs(3)).await;
+        assert_eq!(session_metadata(&lc, expired).await, None);
+
+        let kept = create_session(&lc, 2000).await.unwrap();
+        for _ in 0..6 {
+            oxia_rt::sleep(Duration::from_secs(1)).await;
+            lc.keep_alive(kept).await.unwrap();
+        }
+        assert!(session_metadata(&lc, kept).await.is_some());
+        oxia_rt::sleep(Duration::from_secs(3)).await;
+        assert_eq!(session_metadata(&lc, kept).await, None);
+
+        let ephemeral = create_session(&lc, 2000).await.unwrap();
+        put_ephemeral(&lc, b"a/b", ephemeral).await;
+        assert_eq!(lc.value_of(b"a/b").await.as_deref(), Some(&b"a/b"[..]));
+        oxia_rt::sleep(Duration::from_secs(3)).await;
+        assert_eq!(session_metadata(&lc, ephemeral).await, None);
+        assert_eq!(lc.value_of(b"a/b").await, None);
+        lc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_multiple_sessions_expiry() {
+    simulate(async |env| {
+        let lc = leader(&env, Encoder::Hierarchical, &[]).await;
+        let first = create_session(&lc, 4000).await.unwrap();
+        let second = create_session(&lc, 2000).await.unwrap();
+        put_ephemeral(&lc, b"/ephemeral-1", first).await;
+        put_ephemeral(&lc, b"/ephemeral-2", second).await;
+
+        oxia_rt::sleep(Duration::from_secs(3)).await;
+        assert_eq!(session_metadata(&lc, second).await, None);
+        assert!(lc.value_of(b"/ephemeral-1").await.is_some());
+        assert_eq!(lc.value_of(b"/ephemeral-2").await, None);
+
+        oxia_rt::sleep(Duration::from_secs(2)).await;
+        assert_eq!(session_metadata(&lc, first).await, None);
+        assert_eq!(lc.value_of(b"/ephemeral-1").await, None);
+        lc.close().await;
+    })
+    .await;
+}
+
+/// The leader counts the sessions created, closed and expired, and those
+/// live, which the end of the term drops. Not in the Go tests.
+#[compio::test]
+async fn test_session_manager_records_the_sessions() {
+    simulate(async |env| {
+        let namespace = "session-metrics";
+        let lc = env.open_in(namespace).await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        let value = |name| kv_metric(name, namespace);
+        let closed = create_session(&lc, 2000).await.unwrap();
+        create_session(&lc, 2000).await.unwrap();
+        create_session(&lc, 60_000).await.unwrap();
+        close_session(&lc, closed).await.unwrap();
+        oxia_rt::sleep(Duration::from_secs(3)).await;
+
+        assert_eq!(value("oxia_server_sessions_created_count_total"), Some(3.0));
+        assert_eq!(value("oxia_server_sessions_closed_count_total"), Some(1.0));
+        assert_eq!(value("oxia_server_sessions_expired_count_total"), Some(1.0));
+        assert_eq!(value("oxia_server_session_active_count"), Some(1.0));
+        new_term(&lc, 2).await.unwrap();
+        assert_eq!(value("oxia_server_session_active_count"), Some(0.0));
+        lc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_session_manager_mass_expiry() {
+    simulate(async |env| {
+        let lc = leader(&env, Encoder::Hierarchical, &[]).await;
+        let mut ids = Vec::new();
+        for _ in 0..2 * 128 + 10 {
+            ids.push(create_session(&lc, 2000).await.unwrap());
+        }
+        // On a slow disk, the first ones expire before the last ones are there
+        put_ephemeral(&lc, b"/mass-expiry-ephemeral", *ids.last().unwrap()).await;
+
+        oxia_rt::sleep(Duration::from_secs(3)).await;
+        for id in ids {
+            assert_eq!(session_metadata(&lc, id).await, None);
+        }
+        assert_eq!(lc.value_of(b"/mass-expiry-ephemeral").await, None);
+        lc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_session_manager_close_during_expiry() {
+    simulate(async |env| {
+        let lc = leader(&env, Encoder::Hierarchical, &[]).await;
+        for _ in 0..100 {
+            create_session(&lc, 2000).await.unwrap();
+        }
+        oxia_rt::sleep(Duration::from_millis(2010)).await;
+        lc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_session_manager_session_calls_during_new_terms() {
+    simulate(async |env| {
+        let lc = leader(&env, Encoder::Hierarchical, &[]).await;
+        let kept_alive = create_session(&lc, 60_000).await.unwrap();
+        // The terms change for 2 seconds, and on until the client created a
+        // session, each for longer than the one before: a slow disk (fanwal's
+        // fsync on macOS) takes most of the time between two terms
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let limit = Instant::now() + Duration::from_secs(60);
+        let created = Rc::new(Cell::new(0));
+        let churning = Rc::new(Cell::new(true));
+        let client = spawn({
+            let lc = lc.clone();
+            let (created, churning) = (Rc::clone(&created), Rc::clone(&churning));
+            async move {
+                while churning.get() {
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
+                    let id = match create_session(&lc, 2000).await {
+                        Ok(id) => id,
+                        Err(err) => {
+                            check_session_call_error(err);
+                            continue;
+                        }
+                    };
+                    created.set(created.get() + 1);
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
+                    if let Err(err) = lc.keep_alive(id).await {
+                        check_session_call_error(err);
+                    }
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
+                    if let Err(err) = close_session(&lc, id).await {
+                        check_session_call_error(err);
+                    }
+                }
+            }
+        });
+        let keeper = spawn({
+            let lc = lc.clone();
+            let churning = Rc::clone(&churning);
+            async move {
+                while churning.get() {
+                    if let Err(err) = lc.keep_alive(kept_alive).await {
+                        check_session_call_error(err);
+                    }
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
+                }
+            }
+        });
+        let mut term = 2;
+        let mut leads_for = Duration::from_millis(1);
+        while Instant::now() < deadline || created.get() == 0 {
+            assert!(
+                Instant::now() < limit,
+                "no session was created between terms"
+            );
+            new_term(&lc, term).await.unwrap();
+            become_leader(&lc, term, 1, &[]).await.unwrap();
+            oxia_rt::sleep(leads_for).await;
+            if Instant::now() >= deadline {
+                leads_for *= 2;
+            }
+            term += 1;
+        }
+        churning.set(false);
+        client.await.unwrap();
+        keeper.await.unwrap();
+        assert!(created.get() > 0);
+        lc.close().await;
+    })
+    .await;
+}
+
+fn check_session_call_error(err: ShardError) {
+    assert!(
+        matches!(
+            err,
+            ShardError::NotLeader { .. } | ShardError::EntryNotApplied { .. }
+        ),
+        "{err}"
+    );
+}
+
+#[compio::test]
+async fn test_session_manager_session_calls_on_node_not_leading() {
+    simulate(async |env| {
+        let lc = leader(&env, Encoder::Hierarchical, &[]).await;
+        let id = create_session(&lc, 60_000).await.unwrap();
+        let term_one = lc.leading_sessions().await;
+
+        new_term(&lc, 2).await.unwrap();
+        assert_not_leader(&lc, id).await;
+        for ended in [
+            term_one.keep_alive(id),
+            term_one.close_session(id).await,
+            term_one.create_session(60_000, b"").await.map(drop),
+        ] {
+            let err = ended.unwrap_err();
+            assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        }
+
+        lc.close().await;
+        drop(lc);
+        let restarted = env.open().await;
+        assert_not_leader(&restarted, id).await;
+
+        new_term(&restarted, 3).await.unwrap();
+        become_leader(&restarted, 3, 1, &[]).await.unwrap();
+        restarted.keep_alive(id).await.unwrap();
+        close_session(&restarted, id).await.unwrap();
+        restarted.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_session_manager_reopening() {
+    simulate(async |env| {
+        let lc = leader(&env, Encoder::Hierarchical, &[]).await;
+        lc.write_and_wait(puts(vec![
+            put("/ledgers", "a"),
+            put("/admin", "a"),
+            put("/test", "a"),
+        ]))
+        .await
+        .unwrap();
+        let id = create_session(&lc, 5000).await.unwrap();
+        assert_eq!(session_metadata(&lc, id).await.unwrap().timeout_ms, 5000);
+        put_ephemeral(&lc, b"/a/b", id).await;
+        assert_eq!(lc.value_of(b"/a/b").await.as_deref(), Some(&b"/a/b"[..]));
+
+        let lc = reopen(&env, lc, Encoder::Hierarchical).await;
+        assert_eq!(session_metadata(&lc, id).await.unwrap().timeout_ms, 5000);
+        lc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_session_manager_reopening_key_sorting() {
+    for key_sorting in [Encoder::Hierarchical, Encoder::Natural] {
+        simulate(async |env| {
+            let lc = leader(&env, key_sorting, &[]).await;
+            let mut ids = Vec::new();
+            for i in 0..2 {
+                let id = create_session(&lc, 2000).await.unwrap();
+                put_ephemeral(&lc, format!("/ephemeral-{i}").as_bytes(), id).await;
+                ids.push(id);
+            }
+
+            let lc = reopen(&env, lc, key_sorting).await;
+            let sessions = lc.leading_sessions().await;
+            for &id in &ids {
+                lc.keep_alive(id).await.unwrap();
+                assert_eq!(sessions.timeout(id), Duration::from_secs(2));
+            }
+
+            oxia_rt::sleep(Duration::from_secs(3)).await;
+            for (i, &id) in ids.iter().enumerate() {
+                assert_eq!(session_metadata(&lc, id).await, None);
+                let key = format!("/ephemeral-{i}");
+                assert_eq!(lc.value_of(key.as_bytes()).await, None);
+            }
+            lc.close().await;
+        })
+        .await;
+    }
+}
+
+#[compio::test]
+async fn test_session_manager_initialize_skips_malformed_sessions() {
+    simulate(async |env| {
+        let lc = leader(&env, Encoder::Natural, &[]).await;
+        let id = create_session(&lc, 60_000).await.unwrap();
+        let malformed_metadata = 7777;
+        let mut malformed_keys = vec![
+            b"__oxia/session/zzzzzzzzzzzzzzzz".to_vec(),
+            session_of(malformed_metadata),
+            [session_of(9), b"x".to_vec()].concat(),
+            b"__oxia/session/yyyyyyyyyyyyyyyy/a".to_vec(),
+            [session_of(9), b"/%zz".to_vec()].concat(),
+            [session_of(9), b"/".to_vec()].concat(),
+        ];
+        let mut request = puts(malformed_keys.iter().map(|key| put(key, "")).collect());
+        request.puts[1].value = vec![0xff];
+        lc.write_and_wait(request).await.unwrap();
+
+        let lc = reopen(&env, lc, Encoder::Natural).await;
+        lc.keep_alive(id).await.unwrap();
+        let err = lc.keep_alive(malformed_metadata).await.unwrap_err();
+        assert!(matches!(err, ShardError::SessionNotFound), "{err}");
+        assert_eq!(lc.leading_sessions().await.ids(), [id]);
+        for key in malformed_keys.drain(..) {
+            assert!(lc.value_of(&key).await.is_some(), "{}", key.escape_ascii());
+        }
+        lc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_session_manager_initialize_fails_when_reads_fail() {
+    let mut failures = 0;
+    let logs = capture_logs(async {
+        failures = simulate(async |env| {
+            let large = "x".repeat(20 * 1024);
+            let lc = leader(&env, Encoder::Hierarchical, &[]).await;
+            let id = lc.create_session(60_000, large.as_bytes()).await.unwrap();
+            lc.write_and_wait(puts(vec![put(shadow_of(99, b"orphan"), "")]))
+                .await
+                .unwrap();
+            lc.flush_db().await;
+            lc.close().await;
+            drop(lc);
+
+            let mut failures = 0;
+            for n in 1.. {
+                let lc = env.open_cold().await;
+                new_term(&lc, 1).await.unwrap();
+                let ops = env.fs.ops();
+                env.fs.fail_at(n);
+                let led = become_leader(&lc, 1, 1, &[]).await;
+                env.fs.stop_failing();
+                let failed = env.fs.ops() - ops >= n;
+                match led {
+                    Ok(()) => lc.keep_alive(id).await.unwrap(),
+                    Err(err) => {
+                        assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
+                        assert_eq!(lc.settled_role().await, Role::Fenced, "{n}");
+                        failures += 1;
+                    }
+                }
+                lc.close().await;
+                if !failed {
+                    break;
+                }
+            }
+            failures
+        })
+        .await;
+    })
+    .await;
+    let initialize = logs
+        .iter()
+        .filter(|line| line.contains("Failed to initialize session manager"))
+        .count();
+    assert!(initialize > 0, "{logs:?}");
+    assert!(failures >= initialize, "{failures}");
+}
+
+/// The expiry whose deletion fails logs it, and forgets the sessions all the
+/// same.
+#[compio::test]
+async fn test_session_manager_expire_sessions_logs_a_failed_delete() {
+    let logs = capture_logs(async {
+        simulate(async |env| {
+            let lc = leader(&env, Encoder::Hierarchical, &[]).await;
+            let id = create_session(&lc, 2_000).await.unwrap();
+            let sessions = lc.leading_sessions().await;
+            assert_eq!(sessions.ids(), [id]);
+
+            // The write of the deletion fails
+            lc.close_log().await;
+            env.eventually(async || sessions.ids().is_empty()).await;
+            lc.close().await;
+        })
+        .await;
+    })
+    .await;
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("Failed to delete expired sessions")),
+        "{logs:?}"
+    );
+}
+
+#[compio::test]
+async fn test_leader_controller_duplicate_new_term_with_session() {
+    simulate(async |env| {
+        let lc = leader(&env, Encoder::Hierarchical, &[]).await;
+        let id = lc.create_session(5000, b"my-identity").await.unwrap();
+        let key = b"/namespace/sn/system/0xe0000000_0xf0000000";
+        let response = lc
+            .write_and_wait(puts(vec![ephemeral_with(
+                std::str::from_utf8(key).unwrap(),
+                "value-a",
+                5,
+            )]))
+            .await
+            .unwrap();
+        assert_eq!(response.puts[0].status, Status::SESSION_DOES_NOT_EXIST);
+
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        close_session(&lc, id).await.unwrap();
+        assert_eq!(lc.value_of(key).await, None);
+        lc.close().await;
+    })
+    .await;
+}
+
+/// A term that ends doesn't wait for a majority to hold what is in flight: the quorum ends first,
+/// which says that the next leader decides. This one commits the entry, and restores the session.
+#[compio::test]
+async fn a_term_ends_with_a_creation_in_flight() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        // The other member of the ensemble never comes
+        become_leader(&lc, 1, 2, &[]).await.unwrap();
+        let creating = spawn({
+            let lc = lc.clone();
+            async move { create_session(&lc, 60_000).await }
+        });
+        env.eventually(async || lc.log().await.last_offset() == 0)
+            .await;
+
+        let ended = oxia_rt::timeout(Duration::from_secs(10), new_term(&lc, 2)).await;
+        ended.expect("it waits for the majority").unwrap();
+        let err = creating.await.unwrap().unwrap_err();
+        assert!(
+            matches!(err, ShardError::EntryNotApplied { offset: 0 }),
+            "{err}"
+        );
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        lc.keep_alive(0).await.unwrap();
+        lc.close().await;
+    })
+    .await;
+}
 
 /// A creation doesn't wait for the answer to the one before: several are in flight at once, and each
 /// client hears of its own. One whose write fails leaves nothing.
@@ -155,6 +620,23 @@ async fn test_session_start_after_stop() {
     .await;
 }
 
+/// A keep-alive goes straight to the session, and allocates nothing.
+#[compio::test]
+#[cfg(not(target_env = "msvc"))]
+async fn a_keep_alive_allocates_nothing() {
+    use oxia_rt::allocation::allocated_bytes;
+
+    simulate(async |env| {
+        let lc = leader(&env, Encoder::Hierarchical, &[]).await;
+        let id = create_session(&lc, 60_000).await.unwrap();
+        let (n, kept) = allocated_bytes(|| poll_now(lc.keep_alive(id)).map(Result::unwrap));
+        assert!(kept.is_ready());
+        assert_eq!(n, 0);
+        lc.close().await;
+    })
+    .await;
+}
+
 impl Sessions {
     /// The ids of the sessions that are live, in their order.
     pub(in crate::state::leader::session) fn ids(&self) -> Vec<i64> {
@@ -168,20 +650,4 @@ impl Sessions {
     fn next_deadline(&self) -> Option<Instant> {
         self.state.live.borrow().next_deadline()
     }
-}
-
-/// A session whose timeout is out of bounds isn't created, and one that isn't live is found by no call.
-#[compio::test]
-async fn a_session_out_of_bounds_is_refused() {
-    simulate(async |env| {
-        let term = Term::new(&env, &[]);
-        let err = term.sessions.create_session(1, b"").await.unwrap_err();
-        let expected = matches!(err, ShardError::SessionTimeoutInvalid { timeout_ms: 1 });
-        assert!(expected, "{err}");
-        let err = term.sessions.close_session(7).await.unwrap_err();
-        assert!(matches!(err, ShardError::SessionNotFound), "{err}");
-        assert_eq!(term.quorum.asked(), NOTHING);
-        term.sessions.close().await;
-    })
-    .await;
 }

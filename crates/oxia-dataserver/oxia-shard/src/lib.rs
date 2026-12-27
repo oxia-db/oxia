@@ -183,6 +183,36 @@ pub trait ShardReader {
     ) -> Result<Notifications<Self::Fs>, ShardError>;
 }
 
+/// The sessions of the clients of a shard, which its leader has: in any other role, it refuses them
+/// with [`ShardError::NotLeader`].
+pub trait ShardSession {
+    /// Creates a session of the client `identity`, as Go's `CreateSession`, and returns its id. Its
+    /// key, which holds its metadata, is written in the entry whose offset is its id, and it
+    /// expires unless it gets a keep-alive within `timeout_ms`. The leader goes on with it without
+    /// the caller: the session is there all the same, until it expires.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::SessionTimeoutInvalid`]: the timeout is out of bounds.
+    /// - Those of [`write`](ShardWriter::write).
+    async fn create_session(&self, timeout_ms: u32, identity: &[u8]) -> Result<i64, ShardError>;
+
+    /// Keeps the session `session_id` alive, as Go's `KeepAlive`.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`], and [`ShardError::SessionNotFound`]: the session isn't live.
+    async fn keep_alive(&self, session_id: i64) -> Result<(), ShardError>;
+
+    /// Closes the session `session_id`, as Go's `CloseSession`: its key is deleted, which deletes
+    /// its ephemeral records. The leader goes on with it without the caller.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`keep_alive`](Self::keep_alive) and [`write`](ShardWriter::write).
+    async fn close_session(&self, session_id: i64) -> Result<(), ShardError>;
+}
+
 /// What the coordinator calls a shard with, whatever its role: it moves the shard between terms and
 /// roles. The leader alone takes [`add_follower`](Self::add_follower),
 /// [`remove_observer`](Self::remove_observer) and [`freeze`](Self::freeze).
@@ -353,7 +383,7 @@ pub trait ShardReplication {
 /// gets its shard here, and then calls it.
 pub trait ShardDirector {
     /// What it holds: a handle, whose clones are the same shard.
-    type Shard: ShardWriter + ShardReader + ShardControl + ShardReplication + Clone;
+    type Shard: ShardWriter + ShardReader + ShardSession + ShardControl + ShardReplication + Clone;
 
     /// The shard `id`, which must have the role `role`, if one is given.
     ///

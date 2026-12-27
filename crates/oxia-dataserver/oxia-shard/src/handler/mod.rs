@@ -31,6 +31,7 @@
 mod control;
 mod reader;
 mod replication;
+mod session;
 mod writer;
 
 pub use self::writer::MAX_WRITE_STREAM_PENDING_WRITES;
