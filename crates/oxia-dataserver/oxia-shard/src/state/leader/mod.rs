@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A shard that leads its term.
+//! A shard that leads its term, from `oxiad/dataserver/controller/lead`.
 
-mod quorum;
+pub(crate) mod quorum;
 mod session;
+
+pub use self::quorum::Promise;
