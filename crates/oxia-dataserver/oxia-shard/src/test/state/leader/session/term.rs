@@ -22,8 +22,8 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use oxia_async::{CancellationToken, Resolver, promise};
-use oxia_db::StoredSession;
 use oxia_db::tests::{poll_now, session_of};
+use oxia_db::{INVALID_OFFSET, StoredSession};
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 
 use crate::LeaderCount;
@@ -71,7 +71,8 @@ impl ProposalWriter for FakeQuorum {
         self.asked.borrow_mut().push(asked);
         let (resolver, committed) = promise();
         self.waiting.borrow_mut().push_back(resolver);
-        Ok(Promise::new(committed))
+        // The test says at which offset as it answers
+        Ok(Promise::new(INVALID_OFFSET, committed))
     }
 }
 

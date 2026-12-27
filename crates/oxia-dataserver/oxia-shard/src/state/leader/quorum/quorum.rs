@@ -38,7 +38,7 @@ use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicateStreamProvider;
 use crate::state::CommitOffset;
-use crate::state::apply_committed::{Answer, Answers};
+use crate::state::apply_committed::PendingWrite;
 use crate::state::leader::quorum::Committed;
 use crate::storage::log::{Log, LogReader, WatchedOffset};
 use crate::storage::now_millis;
@@ -136,7 +136,7 @@ impl State {
 impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
     /// Leads `term`, whose entries it writes to `log`, in an ensemble of `replication_factor`
     /// members, none of which gets its entries yet. `leader_head` is where the log ends. It comes
-    /// with the answers of its proposals, for the worker that applies to give.
+    /// with its writes that are durable, for the worker that applies them to finish.
     pub(crate) fn new(
         ctx: CancellationToken,
         shard_ctx: &Rc<ShardContext<F, R>>,
@@ -144,11 +144,11 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
         log: (Log, CommitOffset),
         leader_head: EntryId,
         replication_factor: u32,
-    ) -> (Self, Answers) {
-        let (quorum, answers, committing) =
+    ) -> (Self, mpsc::UnboundedReceiver<PendingWrite>) {
+        let (quorum, writes, committing) =
             Self::with_loop_held_back(ctx, shard_ctx, term, log, leader_head, replication_factor);
         quorum.tasks.spawn(committing.run_event_loop());
-        (quorum, answers)
+        (quorum, writes)
     }
 
     /// The quorum of [`new`](Self::new), and what runs its loop, which hasn't started: a test runs it
@@ -160,13 +160,17 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
         log: (Log, CommitOffset),
         leader_head: EntryId,
         replication_factor: u32,
-    ) -> (Self, Answers, Committing<F, R>) {
+    ) -> (
+        Self,
+        mpsc::UnboundedReceiver<PendingWrite>,
+        Committing<F, R>,
+    ) {
         let labels = labels_for_shard(shard_ctx.namespace(), shard_ctx.id);
         let gauge = |name, description| new_sync_gauge(name, description, Unit::NONE, &labels);
         let tasks = Tasks::new(ctx);
         let (in_flight, to_settle) = mpsc::unbounded_channel();
         let (to_count, acks) = mpsc::unbounded_channel();
-        let (to_apply, answers) = mpsc::unbounded_channel();
+        let (to_apply, writes) = mpsc::unbounded_channel();
         let (reader, committed) = (log.0.reader().clone(), log.1.committed().clone());
         let mut state = State {
             votes: Votes::new(replication_factor, reader.durable_offset()),
@@ -209,7 +213,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
             tasks,
             shard_ctx: Rc::clone(shard_ctx),
         };
-        (quorum, answers, committing)
+        (quorum, writes, committing)
     }
 }
 
@@ -295,10 +299,15 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         );
         let append = log.append(&entry);
         let (resolver, committed) = promise();
-        let answer = Answer::new(offset, proposed_at, resolver, room);
+        let write = PendingWrite {
+            offset,
+            proposed_at,
+            resolver,
+            _room: room,
+        };
         // Its task takes them as long as the term lasts
-        let _ = self.in_flight.send(InFlight::Entry { append, answer });
-        Ok(Promise::new(committed))
+        let _ = self.in_flight.send(InFlight::Entry { append, write });
+        Ok(Promise::new(offset, committed))
     }
 
     /// Gives way to the other tasks of the slot, once enough entries were appended in a row.

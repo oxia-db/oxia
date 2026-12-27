@@ -14,9 +14,10 @@
 
 //! The tests of the metrics.
 
+use crate::ShardWriter;
 use crate::storage::log::tests::{append, entry_at};
 use oxia_db::kvstore::tests::{kv_metric, metric};
-use oxia_db::tests::control_entry;
+use oxia_db::tests::{control_entry, put, puts};
 
 use super::fixtures::simulate;
 use super::requests::{
@@ -128,6 +129,27 @@ async fn test_leader_controller_reports_its_checksums_and_write_latency() {
         assert!(kv_metric("oxia_dataserver_db_checksum_count", namespace).is_some());
         let writes = kv_metric("oxia_server_leader_write_latency_seconds_count", namespace);
         assert_eq!(writes, Some(2.0));
+        lc.close().await.unwrap();
+    })
+    .await;
+}
+
+/// A durable write that fails as its term ends has a latency too. Not in the Go tests.
+#[compio::test]
+async fn test_leader_controller_reports_the_latency_of_a_write_that_its_term_ends() {
+    simulate(async |env| {
+        let namespace = "leader-failed-latency";
+        let lc = env.open_in(namespace).await;
+        new_term(&lc, 1).await.unwrap();
+        // No other member holds the entry
+        become_leader(&lc, 1, 2, &[]).await.unwrap();
+        let written = lc.write(puts(vec![put("a", "a")])).await.unwrap();
+        let count = || kv_metric("oxia_server_leader_write_latency_seconds_count", namespace);
+        lc.quorum().await.settle().await.unwrap();
+        assert_eq!(count(), Some(0.0));
+        new_term(&lc, 2).await.unwrap();
+        written.await.unwrap_err();
+        assert_eq!(count(), Some(1.0));
         lc.close().await.unwrap();
     })
     .await;
