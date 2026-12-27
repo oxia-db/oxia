@@ -151,7 +151,7 @@ async fn test_leader_controller_error_messages() {
         let lc = env.open().await;
         let error = ShardError::from(lc.wal().await.truncate(6).await.unwrap_err());
         assert_eq!(error.to_string(), "the offset is past the head 0");
-        let err = ShardError::from(DbError::Closed);
+        let err = ShardError::Db(DbError::Closed);
         assert_eq!(err.to_string(), "the database is closed");
         lc.close().await.unwrap();
     })

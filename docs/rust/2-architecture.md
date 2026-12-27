@@ -65,7 +65,7 @@ and `ShardError` give theirs, as Go's `IntoGrpcStatusError` does.
 
   A read is a cursor, which has a reader of the database, and nothing of the shard. The
   service reads on as the client takes the results. So a change of role doesn't wait for
-  a slow client, and the close of the database ends its read (§5).
+  a slow client, and the read ends by itself as the database closes (§5).
 - **`oxia-shard` never sees a message of the coordinator.** The service of
   `OxiaCoordination` gets its calls decoded and moves a shard between terms and roles with
   plain arguments and the crate's own types, such as `Leadership`, whose results, such
@@ -613,8 +613,8 @@ that a shard sees of a database (D52):
   reader is another one, and each keeps the database open.
   - The clients read with `read`, `list` and `range_scan`, each through a secondary
     index if the request names one, with `sequence_updates`, and with `notifications`.
-    The first three give a cursor, which has a reader of its own. So whoever has the
-    cursor has all of the read, and ends it by dropping it, wherever that was.
+    The first three have a reader of their own. So whoever has the read has all of it,
+    and ends it by dropping it, wherever that was.
   - The shard asks what the database knows: the last entry applied, the term, the
     features, the statistics, and the sessions that a new leader restores.
   - The files are read by a `snapshot`, for another member, and made durable
@@ -625,14 +625,23 @@ The owner closes the database, or deletes it. That waits until the readers are d
 with those of the reads in progress: nothing reads a database that is closed.
 
 **The close ends the reads of the clients.** The transport runs a call only while its
-client takes the answer. So a client that stops reading stops the read too, with its
-cursor, and the close would wait for that client, as Go's does. The read wouldn't hear
-of a cancelled context either, as nothing runs it. So the call registers how to end its
-read, for as long as that runs (`end_on_close`). The close gives the reads 5 s
-(`close_grace`), as most end by themselves, then ends each of those left
-(`ReadInProgress`): the call drops its handler, with the cursor, and fails with
-`Unavailable` ([routing](3-routing.md) §8). It costs a read no allocation. What reads the database for no client, such as a snapshot for another
-member, doesn't register: it ends by itself, and the close waits for it.
+client takes the answer. So a client that stops reading stops the read too, and the close
+would wait for that client, as Go's does. The read wouldn't hear of a cancelled context
+either, as nothing runs it. So its cursor isn't its own: it lies in a place that the read
+shares with the database (`in_progress`), and `next` takes it out, moves it, and puts it
+back. The close gives the reads 5 s (`close_grace`), as most end by themselves, then takes
+the cursors that lie there. A read that lost its cursor ends with `DbError::Closed` as its
+client goes on, which the client hears as `Unavailable` ([routing](3-routing.md) §8).
+
+A cursor that is out waits for the disk, and for nothing else: its read comes back with it,
+sees that the reads have ended, and drops it. That takes someone to run the read
+until then. So a call never starts a `next` while its client has a reply to take
+([routing](3-routing.md) §8).
+
+A read lets its cursor go with its last result, before its call sends it. The places are
+kept from one read to the next: they cost a `Read` no allocation. What reads the database
+for no client, such as a snapshot for another member, has no place: it ends by itself, and
+the close waits for it.
 
 **One change at a time**, though everything runs on one thread. A change waits in the
 middle: it reads the records that it replaces, some of them from the disk, and other

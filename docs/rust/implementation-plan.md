@@ -142,7 +142,7 @@ oxia-shard        ShardDirector, ShardError, and the Director with its configura
   replica           Replica: the database, and what applies the log to it
   replication       the calls to the followers, and the streams that a shard serves
 
-oxia-db           Database, DatabaseReader, ReadInProgress, DbError
+oxia-db           Database, DatabaseReader, DbError
   db                the Db, which makes the changes, its DbReaders, and what it keeps
                     for itself, such as its term and its features
   factory           how the databases of a core open

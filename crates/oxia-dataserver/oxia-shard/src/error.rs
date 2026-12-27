@@ -258,9 +258,9 @@ pub enum ShardError {
     /// Every member rejects the write alike: its entry is applied, with no effect.
     #[error("{0}")]
     WriteRejected(Rejection),
-    /// The database failed.
+    /// The database failed. One that is closed is [`Closed`](Self::Closed).
     #[error("{0}")]
-    Db(#[from] DbError),
+    Db(#[source] DbError),
 }
 
 impl ShardError {
@@ -326,6 +326,16 @@ impl ShardError {
             | ShardError::Db(_) => return Status::new(Code::Unknown, self.to_string()),
         };
         protocol.status(self.to_string(), None)
+    }
+}
+
+impl From<DbError> for ShardError {
+    fn from(error: DbError) -> Self {
+        match error {
+            // As the shard closes it, for whichever reason: the client is to try again
+            DbError::Closed => ShardError::Closed,
+            error => ShardError::Db(error),
+        }
     }
 }
 

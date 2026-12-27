@@ -15,12 +15,11 @@
 //! The reads of the clients from the replica of a leader.
 
 use std::mem;
-use std::rc::Rc;
 
 use buffa::Message;
 use oxia_db::{
-    DatabaseReader, DbError, DbReader, EndOnClose, Gets, INVALID_OFFSET, Keys, NotificationBatches,
-    NotificationsReader, ReadInProgress, Records, SequenceUpdates, Stats,
+    DatabaseReader, DbReader, Gets, INVALID_OFFSET, Keys, NotificationBatches, NotificationsReader,
+    Records, SequenceUpdates, Stats,
 };
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, NotificationBatch, RangeScanRequestView, ReadRequestView,
@@ -123,10 +122,6 @@ impl<F: Fs + 'static> ShardReader for ReplicaReader<F> {
             reader: self.db.notifications(offset),
         })
     }
-
-    fn end_on_close(&self, read: Rc<dyn ReadInProgress>) -> Result<EndOnClose, ShardError> {
-        Ok(self.db.end_on_close(read))
-    }
 }
 
 /// The batch that tells a client that it gets the notifications of `shard` after `offset`: an
@@ -166,10 +161,7 @@ impl<F: Fs> Notifications<F> {
         if !mem::replace(&mut self.confirmed, true) {
             return Ok(&self.first);
         }
-        let batches = self.reader.next().await.map_err(|error| match error {
-            DbError::Closed => ShardError::Closed,
-            error => error.into(),
-        })?;
+        let batches = self.reader.next().await?;
         tracing::debug!(
             shard = self.shard,
             list_size = batches.len(),

@@ -13,23 +13,23 @@
 // limitations under the License.
 
 //! The clients that take no more of what they read as their shard closes its database: nothing
-//! runs their calls, and the shard ends them. Not in the Go tests, where it waits for them.
+//! runs their calls, and the shard ends the reads. Not in the Go tests, where it waits for them.
 
 use std::rc::Rc;
-use std::task::Poll;
 use std::time::Duration;
 
 use buffa::Message;
 use bytes::Bytes;
 use oxia_db::kvstore::tests::{FaultFs, TempDir};
 use oxia_db::tests::{get_value, poll_now, put, puts};
-use oxia_error::ProtocolError;
+use oxia_error::{ProtocolError, Status};
 use oxia_key::compare::Encoder;
 use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
     ListRequest, ListResponse, NotificationsRequest, RangeScanRequest, ReadRequest,
 };
 use oxia_proto::replication::SnapshotChunk;
+use oxia_rt::spawn;
 use oxia_shard::error::ShardError;
 use oxia_shard::replication::{GrpcReplicationProvider, LocalClient};
 use oxia_shard::tests::{new_director, simulate};
@@ -208,18 +208,22 @@ fn long_reads() -> [(&'static str, Bytes); 4] {
     ]
 }
 
+fn check_unavailable(method: &str, status: &Status) {
+    let error = ProtocolError::from_status(status);
+    assert_eq!(error, Some(ProtocolError::ResourceUnavailable), "{method}");
+}
+
 /// Checks that `stream` ends with nothing more, but for the status that has the client try again.
 async fn check_ended(method: &str, stream: &mut ReplyStream) {
     let Some(Err(status)) = next_reply(stream).await else {
         panic!("{method} goes on");
     };
-    let error = ProtocolError::from_status(&status);
-    assert_eq!(error, Some(ProtocolError::ResourceUnavailable), "{method}");
+    check_unavailable(method, &status);
     assert!(next_reply(stream).await.is_none(), "{method}");
 }
 
-/// A shard that has to close its database, for whichever reason, ends the calls that read it. Their
-/// clients took one reply, and take no more: nothing runs the calls, wherever they are.
+/// A shard that has to close its database, for whichever reason, ends the reads of the calls. Their
+/// clients took one reply, and take no more: nothing runs the calls, which wait in their `send`.
 #[compio::test]
 async fn test_public_rpc_server_a_client_that_stops_reading_does_not_hold_up_its_shard() {
     for (close, is_cold) in CLOSES.into_iter().flat_map(|c| [(c, false), (c, true)]) {
@@ -243,23 +247,35 @@ async fn test_public_rpc_server_a_client_that_stops_reading_does_not_hold_up_its
     }
 }
 
-/// A read that waits for the disk as the shard closes its database ends too: the client, which
-/// waits for the first reply, hears at once that it may try again.
+/// A read that waits for the disk as the shard closes its database holds it up no longer than the
+/// disk does. The transport runs its call, as the client waits for a reply: it gets all of them, if
+/// the call has the time, or hears that it may try again.
 #[compio::test]
 async fn test_public_rpc_server_a_read_that_waits_for_the_disk_ends_with_the_database() {
     for close in CLOSES {
         on_disk(true, async |handlers, led, term| {
-            let mut waiting = Vec::new();
+            let mut waiting: Vec<_> = Vec::new();
             // The first notification comes without the disk
             for (method, request) in long_reads().into_iter().take(3) {
                 let mut stream = stream_of(&handlers, method, request).await;
                 assert!(poll_now(next_reply(&mut stream)).is_pending(), "{method}");
-                waiting.push((method, stream));
+                waiting.push(spawn(async move {
+                    let mut replies = 0;
+                    loop {
+                        match next_reply(&mut stream).await {
+                            Some(Ok(_)) => replies += 1,
+                            ended => break (method, replies, ended),
+                        }
+                    }
+                }));
             }
             close.close(&led, term).await;
-            for (method, mut stream) in waiting {
-                let ended = poll_now(check_ended(method, &mut stream));
-                assert_eq!(ended, Poll::Ready(()), "{method}");
+            for call in waiting {
+                let (method, replies, ended) = call.await.unwrap();
+                match ended {
+                    Some(status) => check_unavailable(method, &status.unwrap_err()),
+                    None => assert!(replies > 1, "{method}: {replies}"),
+                }
             }
         })
         .await;

@@ -231,7 +231,7 @@ async fn test_secondary_indexes_deferred_split_filter_racing_writes() {
                 let mut it = secondary_index_range_scan(&db.reader, &view).await.unwrap();
                 write(&mut db, &race, 2).await.unwrap();
                 while it.is_valid() {
-                    let record = it.record();
+                    let record = it.record_mut();
                     let key = text(record.key.as_deref().unwrap());
                     let secondary = format!("sec-{:02}", keys.len());
                     assert_eq!(

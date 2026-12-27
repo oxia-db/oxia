@@ -27,6 +27,7 @@ use oxia_proto::io::oxia::proto::v1::{HashRange, WriteResponse};
 use oxia_proto::replication::{Feature, LogEntryView};
 use roble::{FileFs, Fs};
 
+use super::in_progress::InProgress;
 use super::inner::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, INVALID_OFFSET, Inner, LAST_VERSION_ID_KEY};
 use super::internal_keys::InternalKeys;
 use super::metrics::Metrics;
@@ -148,7 +149,7 @@ impl<F: Fs> Db<F> {
             term: RefCell::new(term),
             notifications_tracker,
             sequence_waiters: SequenceWaiters::default(),
-            in_progress: Rc::default(),
+            in_progress: InProgress::default(),
             close_grace: factory.config.close_grace,
             read_ops_total: Cell::new(0),
             write_ops_total: Cell::new(0),

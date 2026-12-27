@@ -17,7 +17,7 @@
 
 use std::rc::Rc;
 
-use oxia_db::{EndOnClose, Gets, Keys, ReadInProgress, Records, SequenceUpdates};
+use oxia_db::{Gets, Keys, Records, SequenceUpdates};
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
 };
@@ -49,10 +49,12 @@ pub trait ShardWriter {
 /// What the clients of a shard read it with: the replica of its leader, and the shard itself, which
 /// passes their reads on to it.
 ///
-/// A read is a cursor, which reads on as its results are taken. It borrows nothing of the shard,
-/// and goes on while that changes its role. Dropping it ends the read, wherever it is. Until then
-/// it keeps the database open: the shard waits for it before it closes the database, and
-/// [ends](Self::end_on_close) it if that takes too long.
+/// A read, by [`read`](Self::read), [`list`](Self::list) or [`range_scan`](Self::range_scan), is a
+/// cursor, which reads on as its results are taken. It borrows nothing of the shard, and goes on
+/// while that changes its role. It ends with its last result, or as it is dropped, wherever it is.
+/// The shard ends it too, with [`DbError::Closed`](oxia_db::DbError::Closed), if it lasts a few
+/// seconds after the shard has to close its database, whether its client takes the results or not:
+/// for a snapshot, for another sorting of the keys, with the shard or with its server.
 ///
 /// The shard refuses every read with [`ShardError::NotLeader`] if it doesn't lead, and with
 /// [`ShardError::Closed`] once it is closed.
@@ -111,16 +113,6 @@ pub trait ShardReader {
         &self,
         after: Option<i64>,
     ) -> Result<Notifications<Self::Fs>, ShardError>;
-
-    /// Has the shard [end](ReadInProgress::end) `read` if it lasts a few seconds after the shard has
-    /// to close its database, until what this returns is dropped: for a client that may stop taking
-    /// the results, as nothing runs its read then. The database closes for a snapshot, for another
-    /// sorting of the keys, with the shard or with its server, not for a change of role alone.
-    ///
-    /// # Errors
-    ///
-    /// If the shard refuses its reads.
-    fn end_on_close(&self, read: Rc<dyn ReadInProgress>) -> Result<EndOnClose, ShardError>;
 }
 
 /// The sessions of the clients of a shard, which its leader has: in any other role, it refuses them
@@ -227,10 +219,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for ShardHan
 
     async fn notifications(&self, after: Option<i64>) -> Result<Notifications<F>, ShardError> {
         self.replica()?.notifications(after).await
-    }
-
-    fn end_on_close(&self, read: Rc<dyn ReadInProgress>) -> Result<EndOnClose, ShardError> {
-        self.replica()?.end_on_close(read)
     }
 }
 

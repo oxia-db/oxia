@@ -15,7 +15,6 @@
 //! The tests of the calls that open a shard and move it from one role to the next, and of
 //! those that it serves in each.
 
-use std::cell::RefCell;
 use std::future::pending;
 use std::rc::Rc;
 use std::task::Poll;
@@ -26,14 +25,10 @@ use oxia_db::tests::{poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;
-use roble::sim::SimFs;
 
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, Sd, lead, simulate};
 use crate::error::ShardError;
-use crate::{
-    EndOnClose, Keys, Leadership, ReadInProgress, Role, Shard, ShardControl, ShardDirector,
-    ShardReader, ShardReplication,
-};
+use crate::{Leadership, Role, Shard, ShardControl, ShardDirector, ShardReader, ShardReplication};
 
 /// A new term without a number is the one after the shard's, for a server without a coordinator: also
 /// the first one, which opens it, those of calls that wait for each other, and none after the last.
@@ -242,29 +237,6 @@ async fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_cl
     .await;
 }
 
-/// The read of a client that takes none of its results: nothing runs it, and it has a cursor.
-struct StalledRead(RefCell<Option<(Keys<SimFs>, EndOnClose)>>);
-
-impl StalledRead {
-    async fn of(sd: &Sd) -> Rc<Self> {
-        let read = Rc::new(StalledRead(RefCell::new(None)));
-        let ends = sd.end_on_close(Rc::clone(&read) as Rc<dyn ReadInProgress>);
-        let keys = sd.list(&ListRequestView::default()).await.unwrap();
-        read.0.replace(Some((keys, ends.unwrap())));
-        read
-    }
-
-    fn goes_on(&self) -> bool {
-        self.0.borrow().is_some()
-    }
-}
-
-impl ReadInProgress for StalledRead {
-    fn end(&self) {
-        self.0.take();
-    }
-}
-
 /// A shard that closes, or that is deleted, ends the reads of the clients that take no more. They
 /// go on while it only changes its role, though it takes no others.
 #[compio::test]
@@ -272,18 +244,16 @@ async fn it_ends_the_reads_of_the_clients_before_it_closes_its_database() {
     simulate(async |env| {
         for (id, is_deleted) in [(1, false), (2, true)] {
             let sd = lead(&env, id, 1, None).await;
-            let read = StalledRead::of(&sd).await;
+            // Nothing runs it
+            let mut read = sd.list(&ListRequestView::default()).await.unwrap();
             sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
             sd.truncate(NAMESPACE, 2, INVALID_OFFSET).await.unwrap();
-            let other: Rc<dyn ReadInProgress> = Rc::<StalledRead>::clone(&read);
-            let err = sd.end_on_close(Rc::clone(&other)).unwrap_err();
+            let err = sd.reading().await.unwrap_err();
             let role = Role::Follower;
             assert!(
                 matches!(err, ShardError::NotLeader { role: r } if r == role),
                 "{err}"
             );
-            assert!(read.goes_on());
-
             let closing = async {
                 if is_deleted {
                     sd.delete(NAMESPACE, 2).await
@@ -293,8 +263,9 @@ async fn it_ends_the_reads_of_the_clients_before_it_closes_its_database() {
             };
             let closed = oxia_rt::timeout(Duration::from_secs(10), closing).await;
             closed.expect("the read holds the shard").unwrap();
-            assert!(!read.goes_on());
-            let err = sd.end_on_close(other).unwrap_err();
+            let err = ShardError::from(read.next().await.unwrap_err());
+            assert!(matches!(err, ShardError::Closed), "{err}");
+            let err = sd.reading().await.unwrap_err();
             assert!(matches!(err, ShardError::Closed), "{err}");
         }
     })

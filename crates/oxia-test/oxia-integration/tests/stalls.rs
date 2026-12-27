@@ -24,8 +24,8 @@ use std::time::Duration;
 use compio_sim::fs::{DiskOp, OpFilter};
 use compio_sim::net::{self, Group};
 use oxia_integration::{
-    Client, Cluster, Coordinator, History, SHARD, StalledScan, add_followers, check_history,
-    costly_scenario, counter, install_dir, scenario, wait_caught_up, wait_until,
+    Client, Cluster, Coordinator, DATABASE_DIR, History, SHARD, StalledRead, add_followers,
+    check_history, costly_scenario, counter, install_dir, scenario, wait_caught_up, wait_until,
 };
 use oxia_proto::replication::ServingStatus;
 
@@ -38,35 +38,61 @@ const PROMPT: Duration = Duration::from_secs(10);
 
 const SNAPSHOTS: &str = "oxia_server_snapshots_completed_count_total";
 
-/// The records of a MiB that a client scans: two fill a message of the leader, which
-/// has a few messages ready while the connection takes the first.
+/// How long the database of a shard waits for the reads of the clients, and for the disk.
+const CLOSES: Duration = Duration::from_secs(15);
+
+/// The records of a MiB that a client reads: two fill a message of the leader.
 const SCANNED: usize = 10;
 
-/// A cluster whose leader sends a scan to a client that doesn't read it, and so stays
-/// in the middle of it.
+/// The bytes of the key of each: nine fill a message of a list.
+const KEY_LEN: usize = 256 * 1024;
+
+/// The keys of the records that the clients read.
+fn scanned() -> Vec<String> {
+    let rest = "k".repeat(KEY_LEN);
+    (0..SCANNED)
+        .map(|n| format!("scanned-{n}-{rest}"))
+        .collect()
+}
+
+/// A MiB that doesn't compress, so that the leader reads each record from the disk by itself.
+fn incompressible() -> Vec<u8> {
+    let mut state = 1_u64;
+    let mut next = || {
+        // Xorshift
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state.to_le_bytes()
+    };
+    (0..1024 * 1024 / 8).flat_map(|_| next()).collect()
+}
+
+/// A cluster whose leader sends reads of each kind to clients that don't take them, and so stays in
+/// the middle of them.
 struct Stalled<'c> {
     cluster: &'c Cluster,
     coordinator: Coordinator<'c>,
     client: Client<'c>,
     history: History,
     leader: usize,
-    scan: StalledScan,
+    reads: Vec<StalledRead>,
 }
 
 impl<'c> Stalled<'c> {
     async fn new(cluster: &'c Cluster) -> Self {
-        let coordinator = Coordinator::new(cluster);
+        let coordinator = Coordinator::new(cluster).notifications();
         let client = Client::new(cluster);
         let mut history = History::new();
         cluster.start_all().await.expect("the servers start");
         let leader = coordinator.elect_and_add_followers().await;
-        let value = vec![b's'; 1024 * 1024];
-        for n in 0..SCANNED {
-            let key = format!("scanned-{n}");
-            let written = client.write(leader, &key, &value).await;
-            history.record(&key, &value, &written);
+        let value = incompressible();
+        let keys = scanned();
+        for key in &keys {
+            let written = client.write(leader, key, &value).await;
+            history.record(key, &value, &written);
         }
-        let scan = client.stall_scan(leader).await;
+        let reads = client.stall_reads(leader, &keys).await;
         oxia_rt::sleep(Duration::from_secs(1)).await;
         Stalled {
             cluster,
@@ -74,22 +100,48 @@ impl<'c> Stalled<'c> {
             client,
             history,
             leader,
-            scan: scan.expect("the leader takes the scan"),
+            reads: reads.expect("the leader takes the reads"),
         }
     }
 
-    /// Has the client read on: it gets the whole scan, or learns that it ended
+    /// The same, once the servers started again, with empty caches: the leader reads each result from
+    /// the disk.
+    async fn cold(cluster: &'c Cluster) -> Self {
+        let mut stalled = Stalled::new(cluster).await;
+        stalled.reads.clear();
+        let started = cluster.restart_all().await;
+        started.expect("the servers start again");
+        stalled.leader = stalled.coordinator.elect_and_add_followers().await;
+        stalled
+    }
+
+    /// Has the clients read, and stop.
+    async fn stall(&mut self) {
+        let reads = self.client.stall_reads(self.leader, &scanned()).await;
+        self.reads = reads.expect("the leader takes the reads");
+    }
+
+    /// Has the leader delete the shard, or close with its server, and returns whether it does so in
+    /// time.
+    async fn close(&self, is_deleted: bool) -> Vec<String> {
+        let closing = async {
+            if is_deleted {
+                let deleted = self.coordinator.delete(self.leader).await;
+                deleted.expect("the leader deletes the shard");
+            } else {
+                self.cluster.close(self.leader).await;
+            }
+        };
+        match oxia_rt::timeout(CLOSES, closing).await {
+            Ok(()) => Vec::new(),
+            Err(_) => vec![format!("deleted: {is_deleted}: no close within {CLOSES:?}")],
+        }
+    }
+
+    /// Has the clients read on: each gets the whole read, or learns that it ended
     /// before. Then elects a leader, which has every acknowledged write.
     async fn read_on(self) -> Vec<String> {
-        let mut failures = Vec::new();
-        match oxia_rt::timeout(PROMPT, self.scan.read_on()).await {
-            Ok(Ok(records)) if records.len() == SCANNED => {}
-            Ok(Err(_)) => {}
-            Ok(Ok(records)) => {
-                failures.push(format!("the scan ends with {} records", records.len()));
-            }
-            Err(_) => failures.push(format!("the scan doesn't end within {PROMPT:?}")),
-        }
+        let mut failures = read_all(self.reads).await;
         let leader = self.coordinator.elect_and_add_followers().await;
         let caught_up = wait_caught_up(self.cluster, &self.coordinator, CATCH_UP).await;
         failures.extend(caught_up.err().into_iter().flatten());
@@ -98,11 +150,26 @@ impl<'c> Stalled<'c> {
     }
 }
 
-/// The server whose scan is stalled follows another leader.
+/// Takes each of `reads` to its end: all of its results, unless its call fails.
+async fn read_all(reads: Vec<StalledRead>) -> Vec<String> {
+    let mut failures = Vec::new();
+    for read in reads {
+        let method = read.method;
+        match oxia_rt::timeout(PROMPT, read.read_on()).await {
+            Ok(Ok(results)) if results == SCANNED => {}
+            Ok(Err(_)) => {}
+            Ok(Ok(results)) => failures.push(format!("{method} ends with {results} results")),
+            Err(_) => failures.push(format!("{method} doesn't end within {PROMPT:?}")),
+        }
+    }
+    failures
+}
+
+/// The server whose reads are stalled follows another leader.
 #[test]
-fn test_stalled_scan_does_not_hold_up_a_new_term() {
+fn test_stalled_reads_do_not_hold_up_a_new_term() {
     scenario(
-        "test_stalled_scan_does_not_hold_up_a_new_term",
+        "test_stalled_reads_do_not_hold_up_a_new_term",
         || async move {
             let cluster = Cluster::new(3, CORES);
             let stalled = Stalled::new(&cluster).await;
@@ -116,9 +183,9 @@ fn test_stalled_scan_does_not_hold_up_a_new_term() {
 }
 
 #[test]
-fn test_stalled_scan_does_not_hold_up_a_deletion() {
+fn test_stalled_reads_do_not_hold_up_a_deletion() {
     scenario(
-        "test_stalled_scan_does_not_hold_up_a_deletion",
+        "test_stalled_reads_do_not_hold_up_a_deletion",
         || async move {
             let cluster = Cluster::new(3, CORES);
             let stalled = Stalled::new(&cluster).await;
@@ -132,13 +199,13 @@ fn test_stalled_scan_does_not_hold_up_a_deletion() {
 }
 
 #[test]
-fn test_stalled_scan_does_not_hold_up_the_shutdown() {
+fn test_stalled_reads_do_not_hold_up_the_shutdown() {
     scenario(
-        "test_stalled_scan_does_not_hold_up_the_shutdown",
+        "test_stalled_reads_do_not_hold_up_the_shutdown",
         || async move {
             let cluster = Cluster::new(3, CORES);
             let stalled = Stalled::new(&cluster).await;
-            // The database gives the scan 5 s, then its port as long
+            // The database gives the reads 5 s, then its port as long
             let within = PROMPT * 3 / 2;
             let closed = cluster.close(stalled.leader);
             if oxia_rt::timeout(within, closed).await.is_err() {
@@ -151,12 +218,12 @@ fn test_stalled_scan_does_not_hold_up_the_shutdown() {
     );
 }
 
-/// The server whose scan is stalled follows another leader, which trims the entries
+/// The server whose reads are stalled follows another leader, which trims the entries
 /// that it misses, and sends it a snapshot.
 #[test]
-fn test_stalled_scan_does_not_hold_up_an_install() {
+fn test_stalled_reads_do_not_hold_up_an_install() {
     costly_scenario(
-        "test_stalled_scan_does_not_hold_up_an_install",
+        "test_stalled_reads_do_not_hold_up_an_install",
         || async move {
             let cluster = Cluster::new(3, CORES);
             let mut stalled = Stalled::new(&cluster).await;
@@ -168,7 +235,7 @@ fn test_stalled_scan_does_not_hold_up_an_install() {
             if let Err(others) = add_followers(&cluster, coordinator, CATCH_UP).await {
                 return others;
             }
-            // From the others, not from the client of the scan
+            // From the others, not from the clients of the reads
             for i in (0..cluster.len()).filter(|i| *i != follower) {
                 net::partition(cluster.machine(follower), cluster.machine(i));
             }
@@ -184,6 +251,66 @@ fn test_stalled_scan_does_not_hold_up_an_install() {
                 return vec!["the follower caught up without a snapshot".to_owned()];
             }
             stalled.read_on().await
+        },
+    );
+}
+
+/// How long the disk holds the reads of a database, longer than the database waits for the reads of
+/// the clients as it closes.
+const HELD_READ: Duration = Duration::from_secs(8);
+
+/// How many of them it holds: one of each read.
+const HELD_READS: u64 = 4;
+
+/// The database of a shard closes, for the deletion of the shard or with its server, while the disk
+/// holds the reads of the clients: they end as the disk answers, and the close with them.
+#[test]
+fn test_reads_that_wait_for_the_disk_do_not_hold_up_the_close() {
+    scenario(
+        "test_reads_that_wait_for_the_disk_do_not_hold_up_the_close",
+        || async move {
+            let mut failures = Vec::new();
+            for is_deleted in [true, false] {
+                let cluster = Cluster::new(3, CORES);
+                let mut stalled = Stalled::cold(&cluster).await;
+                let disk = cluster.disk(stalled.leader);
+                let held = OpFilter::any().under(DATABASE_DIR).kinds([DiskOp::Read]);
+                // The first of each read: one alone would hold the close twice as long with two
+                for n in 1..=HELD_READS {
+                    disk.pause_at(n, HELD_READ, held.clone());
+                }
+                let before = disk.ops(&held);
+                stalled.stall().await;
+                let waits = async || disk.ops(&held) >= before + HELD_READS;
+                let at_once = Duration::from_secs(1);
+                if let Err(failure) = wait_until(at_once, "the reads of the disk", waits).await {
+                    return vec![failure];
+                }
+                failures.extend(stalled.close(is_deleted).await);
+                failures.extend(read_all(stalled.reads).await);
+            }
+            failures
+        },
+    );
+}
+
+/// The same for clients that stop, whose reads would have waited for the disk again: nothing would
+/// go on with them as it answers.
+#[test]
+fn test_stalled_reads_of_the_disk_do_not_hold_up_the_close() {
+    scenario(
+        "test_stalled_reads_of_the_disk_do_not_hold_up_the_close",
+        || async move {
+            let mut failures = Vec::new();
+            for is_deleted in [true, false] {
+                let cluster = Cluster::new(3, CORES);
+                let mut stalled = Stalled::cold(&cluster).await;
+                stalled.stall().await;
+                oxia_rt::sleep(Duration::from_secs(1)).await;
+                failures.extend(stalled.close(is_deleted).await);
+                failures.extend(read_all(stalled.reads).await);
+            }
+            failures
         },
     );
 }

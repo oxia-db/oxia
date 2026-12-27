@@ -132,7 +132,6 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let shard = require_shard(request.shard)?;
         let read: Result<(), ShardError> = async {
             let leader = self.leader(shard)?;
-            let _ends = leader.end_on_close(replies.call())?;
             let mut gets = leader.read(request).await?;
             let rest = ReadResponse::default();
             let mut batches = Batches::new(replies, rest, MAX_TOTAL_READ_VALUE_SIZE);
@@ -156,7 +155,6 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let shard = require_shard(request.shard)?;
         let listed: Result<(), ShardError> = async {
             let leader = self.leader(shard)?;
-            let _ends = leader.end_on_close(replies.call())?;
             let mut keys = leader.list(request).await?;
             // The responses say whether they include the end that the request asks for
             let rest = ListResponse {
@@ -183,7 +181,6 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let shard = require_shard(request.shard)?;
         let scanned: Result<(), ShardError> = async {
             let leader = self.leader(shard)?;
-            let _ends = leader.end_on_close(replies.call())?;
             let mut records = leader.range_scan(request).await?;
             let rest = RangeScanResponse {
                 end_inclusive: records.is_end_inclusive(),
@@ -243,7 +240,6 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         tracing::debug!(shard, "Get notifications");
         let served: Result<(), ShardError> = async {
             let leader = self.leader(shard)?;
-            let _ends = leader.end_on_close(replies.call())?;
             let after = request.start_offset_exclusive;
             let mut notifications = leader.notifications(after).await?;
             let notified = async {

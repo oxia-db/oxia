@@ -90,7 +90,10 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
         ),
         (ShardError::InvalidMessage(undecoded), Code::Internal),
         (closed(), Code::Unknown),
-        (ShardError::Db(DbError::Closed), Code::Unknown),
+        (
+            ShardError::Db(DbError::UnsupportedComparison(9)),
+            Code::Unknown,
+        ),
         (
             ShardError::WriteRejected(Rejection::InvalidSequentialKey("x")),
             Code::Unknown,
@@ -106,8 +109,11 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
 
 #[test]
 fn an_unavailable_shard_says_what_failed_and_why() {
-    let error = ShardError::Db(DbError::Closed).unavailable("x");
-    let expected = format!("x: oxia: resource unavailable; {}", DbError::Closed);
+    let error = ShardError::Db(DbError::UnsupportedComparison(9)).unavailable("x");
+    let expected = format!(
+        "x: oxia: resource unavailable; {}",
+        DbError::UnsupportedComparison(9)
+    );
     assert_eq!(error.to_string(), expected);
 }
 
@@ -121,4 +127,11 @@ fn the_status_of_a_follower_goes_on_without_its_metadata() {
     status.metadata_mut().insert("x-test", value);
     let status = Status::from(ShardError::Rpc(status));
     assert_eq!(format!("{status:?}"), format!("{expected:?}"));
+}
+
+/// The database of a shard closes with it, or for a change of it: its clients try again.
+#[test]
+fn a_closed_database_is_a_closed_shard() {
+    let error = ShardError::from(DbError::Closed);
+    assert!(matches!(error, ShardError::Closed), "{error}");
 }

@@ -68,8 +68,8 @@ pub use self::shard::{
 };
 /// The features that the shards support, which the server announces to the coordinator.
 pub use oxia_db::feature;
-/// What the reads of a shard give, and what ends one before its database closes.
-pub use oxia_db::{EndOnClose, Gets, Keys, ReadInProgress, Records, SequenceUpdates};
+/// What the reads of a shard give.
+pub use oxia_db::{Gets, Keys, Records, SequenceUpdates};
 /// What the coordinator sets for a new term, beyond its number, the range of a split child, the
 /// statistics of the database of a shard, and the offset of no entry.
 pub use oxia_db::{INVALID_OFFSET, NewTermConfig, SplitRange, Stats};

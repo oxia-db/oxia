@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use oxia_db::tests::{get_value, poll_now, put, puts};
 
-use super::fixtures::{Lc, SHARD, simulate};
+use super::fixtures::{Env, Lc, SHARD, simulate};
 use super::requests::{
     become_leader, become_leader_request, become_leader_with, capture_logs_at, head, list,
     new_term, new_term_with_features, range_scan, read_all, read_one, scanned_keys, write,
@@ -34,7 +34,7 @@ use crate::error::ShardError;
 use crate::leader::session::tests::{close_session, create_session};
 use crate::{Role, Shard, ShardSession, ShardWriter};
 use buffa::MessageView;
-use oxia_db::{DatabaseReader, DbError, INVALID_OFFSET};
+use oxia_db::{DatabaseReader, DbError, Factory, FactoryConfig, INVALID_OFFSET};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
 use oxia_proto::replication::Feature;
@@ -188,6 +188,16 @@ async fn test_leader_controller_range_scan_allocations() {
 #[compio::test]
 async fn test_leader_controller_close_waits_for_inflight_read() {
     simulate(async |env| {
+        // For as long as the close gives them
+        let config = FactoryConfig {
+            cache_size_mb: 1,
+            close_grace: Duration::from_secs(60),
+            ..FactoryConfig::default()
+        };
+        let env = Env {
+            databases: Rc::new(Factory::new(env.fs.clone(), config)),
+            ..env
+        };
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
 

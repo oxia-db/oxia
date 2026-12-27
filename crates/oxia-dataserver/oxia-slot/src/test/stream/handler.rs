@@ -15,9 +15,6 @@
 use std::cell::{Cell, RefCell};
 use std::net::{Ipv4Addr, TcpListener};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::task::Wake;
 use std::time::Duration;
 
 use grpc_compio::Request;
@@ -62,7 +59,8 @@ async fn test_stream_replies() {
     }
 }
 
-/// The handler waits for the client to take a reply before it makes many more.
+/// The handler goes on once the call wants the next reply, and not before: until then it only waits
+/// in `send`, whatever takes the reply after the call.
 #[compio::test]
 async fn test_stream_replies_holds_the_handler_back() {
     let made = Rc::new(Cell::new(0));
@@ -78,7 +76,7 @@ async fn test_stream_replies_holds_the_handler_back() {
     });
     for taken in 1..=100 {
         assert_eq!(next(&mut stream).await, reply("x"));
-        assert!(made.get() <= taken + 2, "{} for {taken}", made.get());
+        assert_eq!(made.get(), taken);
     }
 }
 
@@ -99,44 +97,6 @@ async fn test_stream_replies_ends_the_handler_with_the_call() {
     assert_eq!(Rc::strong_count(&held), 2);
     drop(stream);
     assert_eq!(Rc::strong_count(&held), 1);
-}
-
-/// Notes that the task of a call was woken.
-#[derive(Default)]
-struct Woken(AtomicBool);
-
-impl Wake for Woken {
-    fn wake(self: Arc<Self>) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
-/// A shard that closes its database ends the handler that reads it, with all
-/// that it has, and wakes the task of the call, which waits for it.
-#[compio::test]
-async fn test_stream_replies_ends_the_handler_with_the_database() {
-    let (held, call) = (Rc::new(()), Rc::new(RefCell::new(None)));
-    let mut stream = stream_replies({
-        let (held, call) = (Rc::clone(&held), Rc::clone(&call));
-        |replies| async move {
-            let _held = held;
-            call.replace(Some(replies.call()));
-            replies.send("a").await;
-            pending().await
-        }
-    });
-    assert_eq!(next(&mut stream).await, reply("a"));
-    let woken = Arc::new(Woken::default());
-    let waker = Waker::from(Arc::clone(&woken));
-    let next_reply = Pin::new(&mut stream).poll_next(&mut Context::from_waker(&waker));
-    assert!(next_reply.is_pending());
-
-    let call: Rc<dyn ReadInProgress> = call.take().unwrap();
-    call.end();
-    assert_eq!(Rc::strong_count(&held), 1);
-    assert!(woken.0.load(Ordering::Relaxed));
-    assert_eq!(next(&mut stream).await, Some(Err(Code::Unavailable)));
-    assert_eq!(next(&mut stream).await, None);
 }
 
 /// The tasks of a slot.

@@ -14,20 +14,18 @@
 
 //! How the handler of a call runs, and how its replies reach the call.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::fmt;
 use std::future::{pending, poll_fn};
 use std::pin::Pin;
 use std::rc::Rc;
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use futures_core::Stream;
 use grpc_compio::codec::Streaming;
 use oxia_async::Tasks;
 use oxia_error::Status;
-use oxia_shard::ReadInProgress;
-use oxia_shard::error::ShardError;
 use oxia_shard::replication::{Replies, Requests};
 use tokio::sync::mpsc;
 
@@ -47,36 +45,29 @@ pub(crate) fn stream_replies<F>(handler: impl FnOnce(TaskReplies) -> F) -> Reply
 where
     F: Future<Output = Result<(), Status>> + 'static,
 {
-    let call = Rc::new(Call::default());
-    call.start(handler(TaskReplies(Rc::clone(&call))));
-    ReplyStream {
-        call,
-        channel: None,
-    }
+    let reply = Rc::default();
+    let handler = handler(TaskReplies(Rc::clone(&reply)));
+    ReplyStream::new(handler, Replied::OnTask(reply))
 }
 
-/// The replies of a handler that runs on the task of its call. There is room for
-/// one: the handler goes on once the call has taken it. It costs a call no
-/// channel, unlike [`Replies`]. The handler is dropped with its call.
-pub(crate) struct TaskReplies(Rc<Call>);
+/// The replies of a handler that runs on the task of its call, which takes them one at a time. It
+/// costs a call no channel, unlike [`Replies`]. The handler is dropped with its call.
+///
+/// Nothing runs the handler while the transport waits for the client to take a reply: it waits then
+/// in [`send`](Self::send), and nowhere else.
+pub(crate) struct TaskReplies(Rc<RefCell<Option<Bytes>>>);
 
 impl TaskReplies {
-    /// The call, for the shard that the handler reads to end, before it closes
-    /// its database: nothing runs the handler while the client takes no reply.
-    pub(crate) fn call(&self) -> Rc<dyn ReadInProgress> {
-        Rc::<Call>::clone(&self.0)
-    }
-
-    /// Sends `message`, once there is room for it.
+    /// Sends `message`, and waits until the call has taken it, and wants the next one. A read whose
+    /// client stops lies still here, with no result under way: its database can end it.
     pub(crate) async fn send(&self, message: impl Into<Bytes>) {
-        // Nothing wakes a handler that waits here: its call polls it again for
-        // the next reply, once it has taken the one before
-        let has_room = |_: &mut Context<'_>| match *self.0.reply.borrow() {
+        self.0.replace(Some(message.into()));
+        // Nothing wakes it: its call polls it again for the next reply
+        let is_taken = |_: &mut Context<'_>| match *self.0.borrow() {
             Some(_) => Poll::Pending,
             None => Poll::Ready(()),
         };
-        poll_fn(has_room).await;
-        self.0.reply.replace(Some(message.into()));
+        poll_fn(is_taken).await;
     }
 }
 
@@ -115,100 +106,48 @@ where
         }
         pass.as_mut().poll(cx)
     });
-    let call = Rc::new(Call::default());
-    call.start(running);
-    ReplyStream {
-        call,
-        channel: Some(received),
-    }
+    ReplyStream::new(running, Replied::Apart(received))
 }
 
 /// A handler, until it ends.
 type Running = Pin<Box<dyn Future<Output = Result<(), Status>>>>;
 
-/// A call, whose stream owns it, and runs its handler.
-///
-/// Two others have it: a handler on the task of the call, which leaves its
-/// replies there, and the shard that this one reads, which can end it from
-/// outside. Nothing holds a borrow of it across a wait.
-#[derive(Default)]
-struct Call {
-    /// The handler, or what waits for it, until it ends.
-    running: RefCell<Option<Running>>,
-    /// The next reply of a handler on the task of the call, until the stream
-    /// takes it.
-    reply: RefCell<Option<Bytes>>,
-    /// The status that the handler ended with, if it isn't `Ok`, until the
-    /// stream gives it.
-    status: Cell<Option<Status>>,
-    /// The task of the call, once it waited for the handler.
-    task: RefCell<Option<Waker>>,
-}
-
-impl Call {
-    /// Has the stream run `handler`, from its next poll on.
-    fn start(&self, handler: impl Future<Output = Result<(), Status>> + 'static) {
-        self.running.replace(Some(Box::pin(handler)));
-    }
-
-    /// Goes on with the handler, until it has ended.
-    fn poll(&self, cx: &mut Context<'_>) -> Poll<()> {
-        let mut running = self.running.borrow_mut();
-        let Some(handler) = &mut *running else {
-            return Poll::Ready(());
-        };
-        if let Poll::Ready(status) = handler.as_mut().poll(cx) {
-            *running = None;
-            self.status.set(status.err());
-            return Poll::Ready(());
-        }
-        let mut task = self.task.borrow_mut();
-        match &mut *task {
-            Some(task) => task.clone_from(cx.waker()),
-            None => *task = Some(cx.waker().clone()),
-        }
-        Poll::Pending
-    }
-}
-
-impl ReadInProgress for Call {
-    /// The handler goes, with all that it has, wherever it waits. The client
-    /// gets a status that has it try again.
-    fn end(&self) {
-        tracing::debug!("Ending a call that reads a database that closes");
-        drop(self.running.take());
-        self.status.set(Some(ShardError::Closed.into()));
-        if let Some(task) = self.task.take() {
-            task.wake();
-        }
-    }
+/// Where a handler leaves its replies for the call.
+enum Replied {
+    /// One that runs on the task of the call: the next one, until the stream takes it.
+    OnTask(Rc<RefCell<Option<Bytes>>>),
+    /// One on a task of its own.
+    Apart(mpsc::Receiver<Bytes>),
 }
 
 /// The replies of a handler, and then the status that it ends the call with,
-/// if it isn't `Ok`.
+/// if it isn't `Ok`. It runs the handler, or what waits for it.
 pub(crate) struct ReplyStream {
-    call: Rc<Call>,
-    /// The replies of a handler on a task of its own. The others are in the
-    /// call.
-    channel: Option<mpsc::Receiver<Bytes>>,
+    /// Until it ends.
+    running: Option<Running>,
+    /// The status that it ended with, if it isn't `Ok`, until the stream gives
+    /// it.
+    status: Option<Status>,
+    replied: Replied,
 }
 
 impl fmt::Debug for ReplyStream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReplyStream")
-            .field("running", &self.call.running.borrow().is_some())
+            .field("running", &self.running.is_some())
             .finish_non_exhaustive()
     }
 }
 
-impl Drop for ReplyStream {
-    /// The handler goes with the stream, though it has the call too.
-    fn drop(&mut self) {
-        drop(self.call.running.take());
-    }
-}
-
 impl ReplyStream {
+    fn new(running: impl Future<Output = Result<(), Status>> + 'static, replied: Replied) -> Self {
+        ReplyStream {
+            running: Some(Box::pin(running)),
+            status: None,
+            replied,
+        }
+    }
+
     /// The one reply of a method that doesn't stream them, once its handler has
     /// ended.
     ///
@@ -228,18 +167,26 @@ impl Stream for ReplyStream {
     type Item = Result<Bytes, Status>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let ended = self.call.poll(cx);
+        if let Some(running) = &mut self.running
+            && let Poll::Ready(ended) = running.as_mut().poll(cx)
+        {
+            self.running = None;
+            self.status = ended.err();
+        }
         // Those that the handler sent before its status go first
-        let reply = match &mut self.channel {
-            Some(replies) => match replies.poll_recv(cx) {
+        let reply = match &mut self.replied {
+            Replied::OnTask(reply) => reply.take(),
+            Replied::Apart(replies) => match replies.poll_recv(cx) {
                 Poll::Ready(reply) => reply,
                 Poll::Pending => None,
             },
-            None => self.call.reply.take(),
         };
         if let Some(reply) = reply {
             return Poll::Ready(Some(Ok(reply)));
         }
-        ended.map(|()| self.call.status.take().map(Err))
+        if self.running.is_some() {
+            return Poll::Pending;
+        }
+        Poll::Ready(self.status.take().map(Err))
     }
 }

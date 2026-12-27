@@ -253,7 +253,12 @@ its call.
   window fills, and the client waits. A `WriteStream` has at most Go's
   `maxWriteStreamPendingWrites`, 1024, writes under way.
 - **Responses.** A send waits while the transport has about 32 KiB of the call to send, as
-  a blocked `Send` does in Go, so a scan doesn't outrun a slow client.
+  a blocked `Send` does in Go, so a scan doesn't outrun a slow client. The handler of a read
+  goes on once the transport wants the next message, and not before: while the client has one
+  to take, nothing runs the handler, which then has no read of the disk under way. The
+  database can so end its read ([architecture](2-architecture.md) §5). The price: a read
+  prepares nothing while the client takes its last message, so with a disk that is slow
+  beside the network, a long scan doesn't overlap the two.
 
 **The windows.** A stream that waits keeps its window's worth of the connection's
 window. So the connection's window is at least the streams a connection may have open
@@ -286,8 +291,8 @@ others of its connection.
 - **The database closes**, for the install of a snapshot, for another sorting of its
   keys, for a deletion, or as the server closes. It gives the calls that read it, `Read`,
   `List`, `RangeScan`, and `GetNotifications` while it reads, 5 s to end: a client that
-  goes on gets all of its records. It then ends those that are left, even the one of a
-  client that stopped reading ([architecture](2-architecture.md) §5). They fail with
+  goes on gets all of its records. It then ends the reads that are left, even the one of a
+  client that stopped reading ([architecture](2-architecture.md) §5). Their calls fail with
   `ErrResourceUnavailable`, after what was sent already. A client library may not try
   again by itself once it gave a part of a scan to its caller, as Go's doesn't. In Go,
   the database waits for the calls, however long they take. A change of role alone
