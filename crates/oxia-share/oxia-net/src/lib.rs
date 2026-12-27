@@ -12,4 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The network of the Oxia servers: the address that a server listens on.
+//! The network of the Oxia servers: the address that a server listens on, as Go's `net.Listen`
+//! takes it.
+
+mod address;
+
+pub use self::address::resolve_bind_address;
