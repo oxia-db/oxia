@@ -135,6 +135,47 @@ async fn test_data_slot_stop_waits_for_its_tasks() {
     on_data_slot(Start::Bound, check, stop).await;
 }
 
+/// A slot that shuts down makes no shard, closes those that it has, and ends what would keep
+/// the ports from closing, with its connections, here one to a follower that doesn't answer. To
+/// stop it then does nothing.
+#[compio::test]
+async fn test_data_slot_shuts_down() {
+    let check = async |slot_ctx: &SlotContext<TestData>| {
+        let state = slot_ctx.local();
+        lead(slot_ctx, 1).await.unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let follower = listener.local_addr().unwrap().to_string();
+        let replication_provider = state.director.replication_provider();
+        let replicate = replication_provider.get_replicate_stream(&follower, NAMESPACE, 1, 1, &[]);
+        let mut replicate = pin!(replicate);
+        assert!(poll_now(replicate.as_mut()).is_pending());
+
+        let mut changed = pin!(state.assignments.changed());
+        assert!(poll_now(changed.as_mut()).is_pending());
+
+        state.on_shutdown(slot_ctx).await;
+        assert!(state.tasks.is_closing());
+        // They close
+        assert!(poll_now(changed).is_ready());
+        assert_eq!(replicate.await.err().unwrap().code(), Code::Cancelled);
+        let closed = state.director.get(1, None).unwrap();
+        let error = closed.get_status().await.unwrap_err();
+        assert!(matches!(error, ShardError::Closed), "{error}");
+        // The ctl slot places it here, and the call for it doesn't have the slot serve again
+        assert_eq!(find_slot(slot_ctx, 2, true).await, Some(SlotId::new(0)));
+        let error = state.director.get_or_create(2, NAMESPACE).unwrap_err();
+        assert!(matches!(error, ShardError::Closed), "{error}");
+        assert!(state.director.get(2, None).is_err());
+        assert_eq!(find_slot(slot_ctx, 2, false).await, Some(SlotId::new(0)));
+        assert!(state.tasks.is_closing());
+        // It gives no answer: the ctl slot takes it for one that has stopped
+        let error = lead(slot_ctx, 1).await.unwrap_err();
+        assert!(matches!(error, SlotError::SlotStopped), "{error}");
+        state.stop(slot_ctx).await;
+    };
+    on_data_slot(Start::Bound, check, stop).await;
+}
+
 /// Each data slot keeps a part of the memory of the logs, or none when there
 /// is too little. Not in Go.
 #[compio::test]
@@ -156,4 +197,21 @@ async fn test_data_slot_keeps_a_part_of_the_cache_of_the_logs() {
         assert_eq!(permits.used() > 0, keeps, "{cache_size}");
         drop(slot);
     }
+}
+
+/// Has the slot lead `shard`, as the ctl slot asks for an initial one.
+async fn lead(slot_ctx: &SlotContext<TestData>, shard: i64) -> Result<(), SlotError> {
+    let (reply, led) = oneshot::channel();
+    let initial_shards = InitialShards {
+        count: 1,
+        key_sorting: KeySortingType::HIERARCHICAL,
+        notifications_enabled: true,
+    };
+    let message = LeadShards {
+        shards: vec![shard],
+        initial_shards,
+        reply,
+    };
+    slot_ctx.local().on_message(slot_ctx, message).await;
+    led.await.unwrap_or(Err(SlotError::SlotStopped))
 }

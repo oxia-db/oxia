@@ -163,8 +163,8 @@ impl<D: ShardDirector> CtlSlot<D> {
 impl<D: ShardDirector + 'static> Mailbox for CtlSlot<D> {
     type Message = ToCtl;
 
-    async fn on_message(&self, _: &SlotContext<Self>, message: ToCtl) {
-        self.handle_message(message);
+    async fn on_message(&self, slot_ctx: &SlotContext<Self>, message: ToCtl) {
+        self.handle_message(slot_ctx, message).await;
     }
 
     /// Ends the streams of the coordinator and the watches of the health, which the calls that are

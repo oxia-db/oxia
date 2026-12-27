@@ -31,7 +31,7 @@ mod route;
 
 use grpc_compio::server::SlotBridge;
 
-pub use self::ctl::{CtlSlot, CtlSlots, Manifest, ToCtl, read_instance_id};
+pub use self::ctl::{CtlSlot, CtlSlots, Lead, Manifest, ToCtl, read_instance_id};
 pub use self::data::{DataSlot, DataSlotConfig, SharedState};
 
 /// Joins the ctl slot and the data slots of a server, whose shards `D` directs.

@@ -15,9 +15,11 @@
 //! What the ctl slot is told ([`ToCtl`]), with a file for each message.
 
 mod find_or_assign;
+mod lead;
 mod left;
 mod message;
 
 pub(crate) use self::find_or_assign::FindOrAssign;
+pub use self::lead::Lead;
 pub(crate) use self::left::Left;
 pub use self::message::ToCtl;
