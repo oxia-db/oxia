@@ -15,8 +15,8 @@
 use oxia_error::Code;
 
 use super::server::{
-    AUTHORITY, DELETE_SHARD, GET_STATUS, ID, NEW_TERM, Port, REPLICATE, Start, WRITE, WRITE_STREAM,
-    headers, invoke, with_server,
+    AUTHORITY, DELETE_SHARD, GET_INFO, GET_STATUS, HANDSHAKE, ID, NEW_TERM, PUSH, Port, REPLICATE,
+    Start, WRITE, WRITE_STREAM, headers, invoke, with_server,
 };
 
 /// Whichever slot accepts a call, the slot of its shard serves it. A shard
@@ -81,6 +81,28 @@ async fn test_calls_that_find_no_shard_stay() {
         ] {
             let answered = server.call(1, path, fields, message).await;
             assert_eq!(answered.unwrap(), "slot 1 runs []", "{path} {message:?}");
+        }
+    })
+    .await;
+}
+
+/// A call of the coordinator for no shard goes to the ctl slot, even to a method that there isn't, but
+/// not from the public port.
+#[compio::test]
+async fn test_calls_for_the_whole_server_go_to_the_ctl_slot() {
+    with_server(Start::Bound, async |server| {
+        let missing = "/replication.OxiaCoordination/Missing";
+        for accepting in [0, 1] {
+            let info = server.call(accepting, GET_INFO, &[ID], b"").await;
+            assert!(!info.unwrap().starts_with("slot"));
+            let refused = server.call(accepting, missing, &[ID], b"").await;
+            assert_eq!(refused.unwrap_err(), Code::Unimplemented);
+            let client = server.client(accepting, Port::Public, AUTHORITY);
+            for path in [HANDSHAKE, PUSH, GET_INFO, missing] {
+                let answered = invoke(&client, path, &[ID], b"").await;
+                let here = format!("slot {accepting} runs []");
+                assert_eq!(answered.unwrap(), here, "{path}");
+            }
         }
     })
     .await;

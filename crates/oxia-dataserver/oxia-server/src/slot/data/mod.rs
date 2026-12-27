@@ -14,15 +14,14 @@
 
 //! The [`DataSlot`]: what it starts from ([`DataSlotConfig`]), how all of them start with the ports
 //! ([`DataSlots`]), what it is told ([`ToData`]), how a call gets in through its ports (`port`), and
-//! the services that run it (`service`), with which of them each port has (`routes`).
+//! the services that run it (`service`).
 
 mod config;
 mod data;
 mod initial_shards;
 mod message;
 mod port;
-mod routes;
-mod service;
+pub(super) mod service;
 mod slots;
 
 pub(crate) use self::config::DataSlotConfig;
@@ -33,6 +32,4 @@ pub(crate) use self::message::ToData;
 pub(crate) use self::port::GrpcServer;
 #[cfg(test)]
 pub(crate) use self::port::{AuthorityCheck, CalledAuthority};
-#[cfg(test)]
-pub(crate) use self::routes::{internal_routes, public_routes};
 pub(crate) use self::slots::DataSlots;

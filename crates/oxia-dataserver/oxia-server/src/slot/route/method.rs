@@ -112,7 +112,7 @@ fn read_int64_field(mut message: &[u8], number: u32) -> Result<Option<i64>, Deco
 }
 
 const CLIENT: &str = "io.oxia.proto.v1.OxiaClient";
-const COORDINATION: &str = "replication.OxiaCoordination";
+pub(super) const COORDINATION: &str = "replication.OxiaCoordination";
 const REPLICATION: &str = "replication.OxiaLogReplication";
 
 const OPTIONAL_FIELD_1: ShardIn = ShardIn::Field {

@@ -12,21 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::BTreeSet;
+
 use super::*;
 
-/// The calls of the coordinator that name no shard are for the whole server, and only on the internal
-/// port.
+/// Each method of the coordinator's service in the proto has its shard in the table, or is one that
+/// the ctl slot serves: one that is added there needs one of the two.
 #[test]
-fn test_server_methods_match_the_protos() {
+fn test_methods_of_the_coordinator_are_for_a_shard_or_the_server() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../common/proto");
     let files = protox::compile(["replication.proto"], [dir]).unwrap();
-    let services = files.file.iter().flat_map(|file| &file.service);
-    let coordination = services.filter(|service| service.name() == "OxiaCoordination");
-    let paths = coordination.flat_map(|service| &service.method);
-    let paths = paths.map(|method| format!("/replication.OxiaCoordination/{}", method.name()));
-    let mut unsharded: Vec<_> = paths.filter(|path| find_method(path).is_none()).collect();
-    unsharded.sort_unstable();
-    let mut expected = SERVER_METHODS;
-    expected.sort_unstable();
-    assert_eq!(unsharded, expected);
+    let mut services = files.file.iter().flat_map(|file| &file.service);
+    let service = services.find(|service| service.name() == "OxiaCoordination");
+    let methods = service.unwrap().method.iter().map(|method| method.name());
+    let for_the_server = methods
+        .filter(|name| find_method(&format!("/{COORDINATION}/{name}")).is_none())
+        .collect::<BTreeSet<_>>();
+    let served = ["GetInfo", "Handshake", "PushShardAssignments"];
+    assert_eq!(for_the_server, BTreeSet::from(served));
 }

@@ -21,16 +21,25 @@ use grpc_compio::server::{
     Listener, Routes, Server, ServerBridge, SlotContext, Slots, SlotsHandle,
 };
 use oxia_async::CancellationToken;
+use oxia_metrics::grpc::register;
+use oxia_proto::services::compat::oxia_client_server as compat;
+use oxia_proto::services::health::health_server::{self, HealthServer};
+use oxia_proto::services::replication::oxia_coordination_server::{self, OxiaCoordinationServer};
+use oxia_proto::services::replication::oxia_log_replication_server::{
+    self, OxiaLogReplicationServer,
+};
+use oxia_proto::services::v1::oxia_client_server as v1;
+use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_shard::Director;
 use oxia_shard::replication::ReplicationProvider;
 use roble::Fs;
 
 use super::port::{AuthorityCheck, GrpcServer};
-use super::routes::{internal_routes, public_routes};
+use super::service::{ClientService, CoordinationService, HealthService, ReplicationService};
 use super::{DataSlot, DataSlotConfig};
 use crate::slot::Bridge;
 use crate::slot::instance::InstanceCheck;
-use crate::slot::route::{ShardPlacement, opens_shard, route_call, route_internal_call};
+use crate::slot::route::{ShardPlacement, find_internal_route, find_route, opens_shard};
 
 /// The data slots of a server, before they start.
 pub(crate) struct DataSlots<'a, F, R>
@@ -111,11 +120,22 @@ where
                         validate: validate_authority,
                     };
                     let placement = ShardPlacement::new(slot_ctx.clone(), opens_shard);
+                    let client = v1::OxiaClientServer::new(ClientService::new(&slot_ctx))
+                        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+                    register(v1::SERVICE_NAME);
+                    // For the clients that know the service by its former name
+                    let former = compat::OxiaClientServer::new(ClientService::new(&slot_ctx))
+                        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+                    register(compat::SERVICE_NAME);
+                    let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
+                    register(health_server::SERVICE_NAME);
                     Ok::<_, BoxError>(
                         server
-                            .route_by(placement, route_call)
+                            .route_by(placement, find_route)
                             .layer(check)
-                            .add_routes(public_routes(&slot_ctx)),
+                            .add_service(client)
+                            .add_service(former)
+                            .add_service(HealthServer::new(health)),
                     )
                 }
             });
@@ -124,14 +144,25 @@ where
                 let (server, calls) = (internal.clone(), calls.clone());
                 async move {
                     let server = server.build().await?;
-                    let routes = internal_routes(&slot_ctx);
+                    let coordination = CoordinationService::new(slot_ctx.clone());
+                    let coordination = OxiaCoordinationServer::new(coordination)
+                        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+                    register(oxia_coordination_server::SERVICE_NAME);
+                    let replication = ReplicationService::new(&slot_ctx);
+                    let replication = OxiaLogReplicationServer::new(replication)
+                        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+                    register(oxia_log_replication_server::SERVICE_NAME);
+                    let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
+                    register(health_server::SERVICE_NAME);
                     let placement = ShardPlacement::new(slot_ctx.clone(), opens_shard);
                     Ok::<_, BoxError>(
                         server
-                            .route_by(placement, route_internal_call)
+                            .route_by(placement, find_internal_route)
                             .bridge(&calls)
                             .layer(InstanceCheck(slot_ctx))
-                            .add_routes(routes),
+                            .add_service(coordination)
+                            .add_service(replication)
+                            .add_service(HealthServer::new(health)),
                     )
                 }
             });

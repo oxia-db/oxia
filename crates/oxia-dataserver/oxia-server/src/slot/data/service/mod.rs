@@ -23,10 +23,10 @@ mod health;
 mod replication;
 mod stream;
 
-pub(super) use self::client::ClientService;
-pub(super) use self::coordination::CoordinationService;
-pub(super) use self::health::HealthService;
-pub(super) use self::replication::ReplicationService;
+pub(in crate::slot) use self::client::ClientService;
+pub(in crate::slot) use self::coordination::CoordinationService;
+pub(in crate::slot) use self::health::HealthService;
+pub(in crate::slot) use self::replication::ReplicationService;
 
 #[cfg(test)]
 #[path = "../../../test/slot/data/service/mod.rs"]

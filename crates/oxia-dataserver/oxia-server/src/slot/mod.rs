@@ -36,9 +36,9 @@ use grpc_compio::server::SlotBridge;
 #[cfg(test)]
 pub(crate) use self::ctl::serve_calls;
 pub(crate) use self::ctl::{CtlSlot, CtlSlots, ToCtl};
-pub(crate) use self::data::{DataSlot, DataSlotConfig, DataSlots, GrpcServer, ToData};
 #[cfg(test)]
-pub(crate) use self::data::{SlotStatus, internal_routes, public_routes};
+pub(crate) use self::data::SlotStatus;
+pub(crate) use self::data::{DataSlot, DataSlotConfig, DataSlots, GrpcServer, ToData};
 pub use self::server::build_server;
 
 /// Joins the ctl slot and the data slots of a server, whose shards `D` directs.

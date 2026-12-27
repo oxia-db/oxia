@@ -99,6 +99,11 @@ The shard is found without decoding the request. Where it is, in `main` today:
   leads. A shard that the slot doesn't run is refused as in the Go server (§7). Protobuf
   doesn't promise that a writer emits fields in order, and a scan that stopped at the
   first match must not be what a write goes by.
+- **A client does better to name the shard in the `shard-id` header too**, in every request, as
+  the streams do. The server takes it already, and knows the slot without waiting for the
+  message. No client does yet. The shard in the message still counts for the handler, so the
+  two must be the same: a call whose header names another goes to the slot of that one, and is
+  refused there as one for a shard that isn't here, unless the slot has both.
 
 The public port serves `OxiaClient` under two names, `io.oxia.proto.v1.OxiaClient` and
 the older `io.streamnative.oxia.proto.OxiaClient`, with the same handlers. An unknown
@@ -284,13 +289,14 @@ others of its connection.
 | `GetInfo` | The ctl slot. |
 | `grpc.health.v1` | The accepting core, from the same reference. |
 
-**The calls for the whole server cross to the ctl slot** (D54), whole and unread. The router of
-the internal port sends these three over a `ServerBridge` of grpc-compio's to a server of the
-ctl slot that has no port, and whose service (`slot/ctl/service.rs`) calls the ctl. The
-accepting core has checked the token by then, and keeps the connection; the ctl slot checks
-the instance. The service of the data slots has the other methods of `OxiaCoordination`:
-each of the two answers `Unimplemented` to those of the other, which never come to it. A
-server without a coordinator has no internal port, and no such server.
+**The calls for the whole server cross to the ctl slot** (D54), whole and unread. The router
+of the internal port sends every call of `OxiaCoordination` that is for no shard, these
+three, over a `ServerBridge` of grpc-compio's to a server of the ctl slot that has no port,
+and whose service (`slot/ctl/service.rs`) calls the ctl. The accepting core has checked the
+token by then, and keeps the connection; the ctl slot checks the instance. The service of
+the data slots has the other methods of `OxiaCoordination`: each of the two answers
+`Unimplemented` to those of the other, which never come to it. A server without a
+coordinator has no internal port, and no such server.
 
 - A call that crosses before the ctl slot serves waits for it, 1 s at most, and then fails
   with `Unavailable`, which the coordinator tries again. The data slots take calls as soon as
