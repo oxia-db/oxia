@@ -61,6 +61,21 @@ async fn a_weak_handle_flushes_the_database_while_it_is_open() {
     .await;
 }
 
+/// A reader takes a snapshot of what the database has committed, as the leader sends it to a member that
+/// is far behind.
+#[compio::test]
+async fn a_reader_takes_a_snapshot() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &puts(vec![put("a", "1")]), 0).await.unwrap();
+        let mut snapshot = DatabaseReader::snapshot(db.reader()).await.unwrap();
+        assert!(snapshot.next().await.unwrap().is_some());
+        snapshot.close().await.unwrap();
+        db.close().await.unwrap();
+    })
+    .await;
+}
+
 /// Each read has a reader of its own: a clone of one, which allocates nothing (D39).
 #[compio::test]
 #[cfg(not(target_env = "msvc"))]
