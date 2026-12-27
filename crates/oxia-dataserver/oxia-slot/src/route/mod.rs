@@ -15,10 +15,10 @@
 //! Which slot runs a call: that is all that "route" means here. Which services a port has is in the
 //! start of the data slots.
 
-mod method;
+mod nasty_method;
 mod placement;
 mod route;
 
-pub(super) use self::method::find_method;
+pub(super) use self::nasty_method::find_method;
 pub(super) use self::placement::ShardPlacement;
 pub(super) use self::route::{find_internal_route, find_route};

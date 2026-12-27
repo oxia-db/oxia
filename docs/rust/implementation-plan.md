@@ -648,6 +648,9 @@ all at once: not too many things are done in parallel (D38).
 
 - Connections aware of the shard's core (D6, D10).
 - Moving a shard between cores (D11).
+- The end of `route/nasty_method.rs` in `oxia-slot`, which finds the shard in the messages,
+  once the clients and the coordinator name it in the `shard-id` header of every request
+  ([routing](3-routing.md) §3).
 - The change to the coordinator for clients aware of a shard's core (D10). By then the
   coordinator is the Rust one.
 - The Go client SDK in a repository of its own, which could make sense in the long term

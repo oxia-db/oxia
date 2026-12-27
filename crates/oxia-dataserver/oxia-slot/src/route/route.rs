@@ -20,7 +20,7 @@
 use grpc_compio::routing::{Route, RouteKey, RouteRequest};
 use oxia_rpc::headers::{METADATA_SHARD_ID, read_header_int64};
 
-use super::method::{ShardIn, find_method};
+use super::nasty_method::{ShardIn, find_method};
 
 /// The service of the coordinator, for the shards and for the whole server.
 pub(super) const COORDINATION: &str = "replication.OxiaCoordination";
@@ -52,15 +52,11 @@ pub(crate) fn find_route(request: &RouteRequest<'_>) -> Route {
     };
     if method.shard != ShardIn::Header && request.message().is_none() {
         // A client that names the shard in the headers saves the read. The
-        // shard of the message counts, once the handler reads it
+        // shard of the message counts, once the handler reads it. The read goes with
+        // `nasty_method`
         let shard = read_header_int64(request.metadata().as_ref(), METADATA_SHARD_ID);
         return shard.map_or(Route::ReadMessage, route_to_shard);
     }
-    // TODO: every request for a shard should name it in the `shard-id` header, as the streams do. The
-    // clients and the coordinator that exist only name it in the message, so it is read from there,
-    // before anything decodes it. Once all of them send the header, the field numbers and that read
-    // go. The server takes the header already, from whoever sends it.
-    //
     // The client sent none: it isn't an empty one, which may be for shard 0
     if request.message_missing() {
         return Route::Here;

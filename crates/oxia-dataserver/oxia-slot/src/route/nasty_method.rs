@@ -12,10 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Where each method has its shard.
+//! Where each method has its shard, for the clients and the coordinator of today: most of their
+//! requests name it only in the message, each in a field of its own. So the slot that accepts a call
+//! reads it from there, before anything decodes the call, with the table of the [`ShardMethod`]s.
 //!
-//! The table of the [`ShardMethod`]s says where a call to each names its shard,
-//! which the slot that accepts it finds before anything decodes the call.
+//! TODO: delete this file once all of them name the shard of every request in the `shard-id` header, as
+//! the streams do. The server takes the header already, from whoever sends it. `route` then has the key
+//! from the header alone, and reads no message: a call to `OxiaCoordination` without the header is for
+//! the whole server, and crosses the bridge. `instance` asks the header too whether a call is for a
+//! shard.
 
 use buffa::DecodeError;
 use buffa::encoding::{Tag, WireType, check_wire_type, skip_field};
@@ -146,5 +151,5 @@ static METHODS: [(&str, &str, ShardIn); 20] = [
 ];
 
 #[cfg(test)]
-#[path = "../test/route/method.rs"]
+#[path = "../test/route/nasty_method.rs"]
 mod tests;
