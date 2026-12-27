@@ -228,7 +228,7 @@ impl Push {
 
 /// Sends the leader of the shard 1 in each version that `slot_ctx` gets.
 async fn watch_leaders(slot_ctx: SlotContext<TestData>, seen: mpsc::UnboundedSender<String>) {
-    let assignments = slot_ctx.local().assignments();
+    let assignments = &slot_ctx.local().assignments;
     let mut last = None;
     loop {
         assignments.changed().await;

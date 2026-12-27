@@ -46,9 +46,9 @@ pub struct DataSlot<D: ShardDirector> {
     /// they open. No call clones the `Arc`: a clone writes a count that all the threads share.
     instance_id: Arc<OnceLock<String>>,
     /// The shards that the slot runs.
-    pub(super) director: Rc<D>,
+    pub(crate) director: Rc<D>,
     /// The latest assignments that the slot has heard of.
-    pub(super) assignments: Rc<SlotAssignments>,
+    pub(crate) assignments: Rc<SlotAssignments>,
 }
 
 impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Director<F, R>> {
@@ -101,19 +101,6 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
             director,
             assignments,
         }
-    }
-}
-
-impl<D: ShardDirector + 'static> DataSlot<D> {
-    /// The shards that the slot runs, for `route`: `data` sees the field.
-    pub(crate) fn director(&self) -> &Rc<D> {
-        &self.director
-    }
-
-    /// The latest assignments that the slot has heard of: `data` sees the field.
-    #[cfg(test)]
-    pub(crate) fn assignments(&self) -> &Rc<SlotAssignments> {
-        &self.assignments
     }
 }
 

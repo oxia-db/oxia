@@ -67,7 +67,7 @@ fn test_may_assign_shard() {
 #[compio::test]
 async fn test_shard_placement_races() {
     let check = async |slot_ctx: &SlotContext<TestData>| {
-        let director = slot_ctx.local().director();
+        let director = &slot_ctx.local().director;
         let placement = ShardPlacement::new(slot_ctx.clone());
         let open = |shard| resolve(&placement, shard, true);
         let (here, there) = (Some(SlotId::new(0)), Some(SlotId::new(1)));
@@ -139,7 +139,7 @@ async fn test_shard_placement_remembers_the_other_slots() {
         assert_eq!(recall(2), Lookup::Miss);
         assert_eq!(open(2).await.await, Some(SlotId::new(1)));
         assert_eq!(recall(2), Lookup::Slot(SlotId::new(1)));
-        assert!(slot_ctx.local().director().get(2, None).is_err());
+        assert!(slot_ctx.local().director.get(2, None).is_err());
         // Another port of the slot asks by itself
         let other = ShardPlacement::new(slot_ctx.clone());
         assert_eq!(other.lookup(RouteKey::from(2)), Lookup::Miss);

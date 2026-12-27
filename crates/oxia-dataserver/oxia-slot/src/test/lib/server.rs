@@ -165,7 +165,7 @@ impl TestServer {
                 let checks = checked.clone();
                 async move {
                     let check = AuthorityControl {
-                        assignments: Rc::clone(slot_ctx.local().assignments()),
+                        assignments: Rc::clone(&slot_ctx.local().assignments),
                         validate,
                     };
                     let mut router =
@@ -438,7 +438,7 @@ impl Service for Whereabouts {
     async fn call(&self, mut call: Call) -> Status {
         let answered = async {
             let message = call.requests.single().await?;
-            let director = self.0.local().director();
+            let director = &self.0.local().director;
             if call.path() == DELETE_SHARD {
                 let method = find_method(DELETE_SHARD).unwrap();
                 let shard = method.find_shard(call.headers(), &message).unwrap();
