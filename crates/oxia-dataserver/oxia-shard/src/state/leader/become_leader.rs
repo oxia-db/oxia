@@ -27,6 +27,7 @@ use roble::Fs;
 use super::Serving;
 use super::leader::Leader;
 use super::session::Sessions;
+use super::{checksums, split_filter};
 use crate::Shard;
 use crate::error::ShardError;
 use crate::log::LogReader;
@@ -227,8 +228,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         leadership: &Leadership,
         orphaned_ephemerals: Vec<Vec<u8>>,
     ) -> Result<(), ShardError> {
+        let (shard, db) = (&self.shard, &self.worker.reader);
+        let applied_offset = self.quorum.reader.applied_offset();
         self.enable_features(&leadership.features_supported).await?;
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
+        if let Some(interval) = shard.inner.config.checksum_interval {
+            let records =
+                checksums::record_checksums(Rc::clone(&self.quorum), db.clone(), interval);
+            self.tasks.spawn(records);
+        }
+        let filter =
+            split_filter::filter_split_child(Rc::clone(&self.quorum), db.clone(), applied_offset);
+        self.tasks.spawn(filter);
         Ok(())
     }
 
