@@ -335,6 +335,15 @@ with no error that a version upgrade wouldn't give.
   phase 0 again, on the benchmark's hardware and with more than two cores (§5).
 - The cache's budget moving between cores, in place of the even split of the first
   version ([architecture](2-architecture.md) §5).
+- One owner for the memory of the server, a memory controller, in two steps:
+  1. As the server starts, it takes the memory that the process may use, the limit of its
+     cgroup, else the memory of the machine, and gives a share to the buffer of the logs
+     and one to the caches of the databases. That is for what the configuration doesn't
+     set: a value that is set wins.
+  2. While the server runs, it moves memory between the two as the load changes, together
+     with the move between cores above.
+
+  What the shares are is open ([architecture](2-architecture.md) §7).
 - Memory per shard, and what the write and read paths still allocate (D39).
 - If the hop's cost calls for it: connections aware of the shard's core, first between
   Rust data servers (D45, [routing](3-routing.md) §12).

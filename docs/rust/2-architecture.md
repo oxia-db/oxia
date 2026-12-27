@@ -563,7 +563,11 @@ truncates nothing that is committed.
 - **Memory.** `storage.wal.cacheSizeBytes` (268435456 by default, 256 MiB) is the limit
   of the memory that all the logs of the server cache their entries in, fanwal's
   `Permits`. Each core takes from it as it needs: it has a buffer that the logs of its
-  shards share.
+  shards share. The limit is fixed as the server starts, for now: phase 4 plans a
+  controller of the server's memory ([implementation plan](implementation-plan.md) §4).
+  To move memory while the server runs, it needs from fanwal a limit of `Permits` that can
+  change while their buffers are open, with the buffers evicting down to it: 0.9 takes the
+  limit in `Permits::new` only.
 - **One log per shard, as today.**
 
 **Measured** (fanwal 0.6): the append p99 goes from 2.7 ms to 4.2 ms while a trim
@@ -715,7 +719,9 @@ structure that every core locks.
 The first version divides `readCacheSizeMB` evenly among the cores. The sharing between
 cores is built in phase 4, once the even split has been measured against the Go server's
 one cache ([implementation plan](implementation-plan.md) §4). roble's caches are sized
-when they are created today, so this is something roble has to add by then.
+when they are created today, so this is something roble has to add by then. The budget of
+the caches is then one of the two that the controller of the server's memory has, beside
+that of the logs (§4).
 
 **Open tables.** Pebble keeps at most 1000 tables of a store open, the default that Go
 leaves it. roble's default is no bound, for the tables of all the stores of a core,
@@ -834,3 +840,7 @@ process ([the coordinator and the rest](6-coordinator.md)).
    files, or a number of the configuration.
 3. **How the log writes** (§4) is fanwal's: direct I/O where the file system
    supports it (`IoMode::Auto`), which Oxia leaves at its default.
+4. **The shares of the memory** (§4, §5), between the buffer of the logs, the caches of the
+   databases, and what is left for the rest. A default for `readCacheSizeMB` other than
+   Go's 100 would be a difference from Go, for [compatibility](4-compatibility.md) §2.
+   To settle in phase 4, with measurements.
