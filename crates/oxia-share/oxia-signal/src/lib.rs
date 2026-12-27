@@ -13,3 +13,7 @@
 // limitations under the License.
 
 //! The signals that end an Oxia server, as a context that they cancel.
+
+mod context;
+
+pub use self::context::notify_context;
