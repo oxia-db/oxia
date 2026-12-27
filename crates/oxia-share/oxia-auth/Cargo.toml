@@ -26,6 +26,7 @@ publish.workspace = true
 grpc-compio.workspace = true
 http.workspace = true
 jsonwebtoken.workspace = true
+oxia-async.workspace = true
 oxia-rt.workspace = true
 oxia-tls.workspace = true
 oxia-yaml.workspace = true
@@ -54,10 +55,10 @@ ring.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(not(compio_sim))'.dev-dependencies]
-compio = { workspace = true, features = ["io", "net"] }
+compio = { workspace = true, features = ["io", "macros", "net"] }
 
 [target.'cfg(compio_sim)'.dev-dependencies]
-compio-dst = { workspace = true, features = ["io", "net"] }
+compio-dst = { workspace = true, features = ["io", "macros", "net"] }
 
 [lints]
 workspace = true
