@@ -19,7 +19,8 @@ It also compiles the dependencies of those builds with `opt-level = 1`, as the
 scenarios spend most of their time in them.
 
 Every simulated recipe of the justfile passes `--config sim/config.toml`, and so
-does CI. `just sim-lock` regenerates the lockfile after a change of the
+does CI: before the subcommands of cargo itself, but after the name of a plugin,
+such as clippy or nextest, which wouldn't load it otherwise. `just sim-lock` regenerates the lockfile after a change of the
 dependencies; CI checks that it is current.
 
 Apart from that profile, this directory goes away once roble builds on compio-dst
