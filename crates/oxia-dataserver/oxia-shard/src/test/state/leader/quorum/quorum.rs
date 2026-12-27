@@ -18,7 +18,6 @@ use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
 use oxia_proto::replication::LogEntryView;
 
 use super::*;
-use crate::Shard;
 use crate::state::leader::tests::{SHARD, simulate};
 use crate::storage::log::tests::{entry_at, log_config_with};
 

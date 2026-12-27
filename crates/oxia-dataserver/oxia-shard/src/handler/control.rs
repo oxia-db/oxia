@@ -22,12 +22,10 @@ use crate::change::{
 };
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::{
-    FencedHead, Leadership, LocalShard, NewFollower, NewTermConfig, ShardControl, ShardStatus,
-};
+use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Shard, ShardControl, ShardStatus};
 
 /// They are changes, which the event loop makes, but for the status, which doesn't wait for the changes.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for LocalShard<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F, R> {
     async fn new_term(
         &self,
         namespace: &str,

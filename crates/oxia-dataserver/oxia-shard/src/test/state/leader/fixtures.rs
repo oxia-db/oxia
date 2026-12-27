@@ -43,13 +43,13 @@ use crate::storage::log::tests::{
     TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
 };
 use crate::storage::replica::Replica;
-use crate::{Director, DirectorConfig, LeaderCount, LocalShard, LogConfig, Shard, ShardDirector};
+use crate::{Director, DirectorConfig, LeaderCount, LogConfig, Shard, ShardDirector};
 
 pub(crate) const NAMESPACE: &str = "default";
 
 pub(crate) const SHARD: i64 = 1;
 
-pub(crate) type Lc<F = SimFs> = LocalShard<F, FakeReplicationProvider>;
+pub(crate) type Lc<F = SimFs> = Shard<F, FakeReplicationProvider>;
 
 pub(crate) struct Env {
     pub(crate) databases: Rc<Factory<SimFs>>,

@@ -31,7 +31,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use oxia_shard::error::ShardError;
 use oxia_shard::tests::simulate;
-use oxia_shard::{Role, Shard, ShardDirector, ShardSession};
+use oxia_shard::{Role, ShardDirector, ShardSession};
 
 use super::fixtures::{
     Calls, SHARD, ToCaller, capture_logs, finish, lead, message, serve, service, stream_of, view,

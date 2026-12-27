@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What a [`LocalShard`](crate::LocalShard) serves: the traits of its callers, a file for each.
+//! What a [`Shard`](crate::Shard) serves: the traits of its callers, a file for each.
 //!
 //! | Trait | Who calls it | How |
 //! |---|---|---|

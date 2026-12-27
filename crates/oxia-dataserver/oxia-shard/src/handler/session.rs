@@ -20,10 +20,10 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::{LocalShard, ShardSession};
+use crate::{Shard, ShardSession};
 
 /// The sessions of the clients are those of the term that the shard leads.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardSession for LocalShard<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardSession for Shard<F, R> {
     async fn create_session(&self, timeout_ms: u32, identity: &[u8]) -> Result<i64, ShardError> {
         let sessions = Rc::clone(&self.writer()?.sessions);
         sessions.create_session(timeout_ms, identity).await

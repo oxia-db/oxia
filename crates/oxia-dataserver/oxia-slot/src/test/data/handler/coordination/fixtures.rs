@@ -31,7 +31,7 @@ use oxia_shard::replication::{
     GrpcReplicationProvider, ReplicationProvider, ReplicationProviderFactory,
 };
 use oxia_shard::tests::TempDir;
-use oxia_shard::{Director, LeaderCount, Leadership, LocalShard, ShardControl, ShardDirector};
+use oxia_shard::{Director, LeaderCount, Leadership, Shard, ShardControl, ShardDirector};
 use roble::sim::SimFs;
 
 use crate::data::handler::CoordinationService;
@@ -93,7 +93,7 @@ pub(super) async fn capture_logs(body: impl Future<Output = ()>) -> Vec<String> 
         .collect()
 }
 
-pub(super) type Sd<R = GrpcReplicationProvider> = LocalShard<SimFs, R>;
+pub(super) type Sd<R = GrpcReplicationProvider> = Shard<SimFs, R>;
 
 pub(super) struct Env<R: ReplicationProvider + 'static = GrpcReplicationProvider> {
     pub(super) fs: SimFs,

@@ -23,13 +23,13 @@ use tokio::sync::mpsc;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::{Proposal, ProposalWriter};
-use crate::{LocalShard, Promise, Role, ShardWriter};
+use crate::{Promise, Role, Shard, ShardWriter};
 
 /// The writes of a stream that wait for the client to take their responses.
 pub const MAX_WRITE_STREAM_PENDING_WRITES: usize = 1024;
 
 /// The writes of the clients go to the quorum of the leader.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for LocalShard<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for Shard<F, R> {
     async fn write(&self, request: WriteRequest) -> Result<Promise<WriteResponse>, ShardError> {
         let quorum = Rc::clone(&self.writer()?.quorum);
         let written = quorum.write(Proposal::Write(request)).await?;

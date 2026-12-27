@@ -20,11 +20,11 @@ use roble::Fs;
 use crate::change::{REPLICATE, SEND_SNAPSHOT, ShardChange, Stream, TRUNCATE};
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::{LocalShard, ShardReplication, SplitRange};
+use crate::{Shard, ShardReplication, SplitRange};
 use oxia_stream::{Replies, Requests};
 
 /// They are changes, which the event loop makes.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for LocalShard<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Shard<F, R> {
     async fn truncate(
         &self,
         namespace: &str,

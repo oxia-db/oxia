@@ -38,7 +38,7 @@ use crate::storage::log::tests::{
 };
 use crate::storage::replica::Replica;
 use crate::{
-    Director, DirectorConfig, FencedHead, LeaderCount, LocalShard, LogConfig, NewTermConfig,
+    Director, DirectorConfig, FencedHead, LeaderCount, LogConfig, NewTermConfig, Shard,
     ShardControl, ShardDirector, ShardReplication, ShardStatus, SplitRange,
 };
 use fanwal::Buffer;
@@ -51,7 +51,7 @@ use oxia_stream::{LocalClient, Replies, Requests};
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 0;
 
-pub(super) type Fc<F = DirFs> = LocalShard<F, FakeReplicationProvider>;
+pub(super) type Fc<F = DirFs> = Shard<F, FakeReplicationProvider>;
 
 /// The messages that wait for either end of a call: those of a test that reads the acks
 /// once it has sent every entry.

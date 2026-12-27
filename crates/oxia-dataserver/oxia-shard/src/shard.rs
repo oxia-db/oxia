@@ -43,14 +43,25 @@ use crate::replication::ReplicationProvider;
 use crate::state::leader::Serving;
 use crate::state::{EndedChange, ShardRole, ShardState};
 use crate::storage;
-use crate::{DirectorConfig, Role, Shard};
+use crate::{DirectorConfig, Role};
 
-/// The [`Shard`] of a [`Director`](crate::Director), on this server, beside its other members on
-/// theirs. Its clients take what it publishes, and the other calls are changes for its event loop to
-/// make.
+/// A shard of a [`Director`](crate::Director), on this server, beside its other members on theirs. It
+/// has the traits of all of its callers. The clients take what it publishes, and the other calls are
+/// changes for its event loop to make.
+///
+/// The calls of the coordinator and of the leaders of other servers open it, and move it from one
+/// role to the next, one at a time, in the order in which they come. A call goes on to its end even
+/// if its caller goes away, but for [`become_leader`](crate::ShardControl::become_leader). A later
+/// [term](crate::ShardControl::new_term) goes ahead of the calls that wait. The one under way ends early
+/// for it, if it waits for another server, and so it does for the
+/// [deletion](crate::ShardControl::delete) of the shard, and for the next
+/// [snapshot](crate::ShardReplication::install_snapshot) of the same leader.
+///
+/// Once it is [closed](Self::close), or [deleted](crate::ShardControl::delete), or once the server closes,
+/// it refuses every call, with [`ShardError::Closed`].
 ///
 /// It closes once its last holder drops it too.
-pub struct LocalShard<F: Fs + 'static, R: ReplicationProvider + 'static> {
+pub struct Shard<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(crate) fields: Rc<Fields<F, R>>,
     /// To the event loop, which takes them in their order.
     changes: mpsc::UnboundedSender<Box<ShardChange>>,
@@ -60,10 +71,10 @@ pub struct LocalShard<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(crate) tasks: Tasks,
 }
 
-/// The fields of a [`LocalShard`] that its event loop needs too. They are apart from it, as the loop
+/// The fields of a [`Shard`] that its event loop needs too. They are apart from it, as the loop
 /// closes the files once the last holder of the shard has dropped it.
 pub(crate) struct Fields<F: Fs + 'static, R: ReplicationProvider + 'static> {
-    id: i64,
+    pub(crate) id: i64,
     config: Rc<DirectorConfig<F, R>>,
     /// The parent of the contexts of its roles and of its changes.
     ctx: CancellationToken,
@@ -73,7 +84,7 @@ pub(crate) struct Fields<F: Fs + 'static, R: ReplicationProvider + 'static> {
     closed: Cell<Result<(), ShardError>>,
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for LocalShard<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for Shard<F, R> {
     /// No client is left to serve. What the leader published has a handle on the database, and on
     /// the quorum, whose environment has a handle on it: nothing else would free them if the loop
     /// goes before it closes the shard, as when its server fails to start.
@@ -82,15 +93,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for LocalShard<F, R
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> fmt::Debug for LocalShard<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> fmt::Debug for Shard<F, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LocalShard")
+        f.debug_struct("Shard")
             .field("id", &self.fields.id)
             .finish_non_exhaustive()
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// The shard `id` of the director of `config`, which no call opened yet. `ctx` is its context. It
     /// counts itself in `leaders_count` or in `followers_count`.
     pub(crate) fn new(
@@ -116,11 +127,22 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
             followers_count,
             to_take,
         ));
-        LocalShard {
+        Shard {
             fields,
             changes,
             tasks,
         }
+    }
+
+    /// Closes the shard, as the server shuts down. Closing it again does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Those of the log and of the database, which are logged too: both close even if one of them
+    /// fails to. [`ShardError::Closed`] if a task that had them panicked. It closes all the same.
+    pub async fn close(&self) -> Result<(), ShardError> {
+        self.tasks.close().await;
+        self.fields.closed.replace(Ok(()))
     }
 
     /// Sends the event loop the change that `change` makes with what gives its answer, which this
@@ -165,17 +187,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
             return Err(ShardError::NotLeader { role: Role::Leader });
         }
         Ok(leader)
-    }
-}
-
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard for LocalShard<F, R> {
-    fn id(&self) -> i64 {
-        self.fields.id
-    }
-
-    async fn close(&self) -> Result<(), ShardError> {
-        self.tasks.close().await;
-        self.fields.closed.replace(Ok(()))
     }
 }
 

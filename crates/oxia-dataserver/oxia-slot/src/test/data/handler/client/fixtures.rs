@@ -40,7 +40,7 @@ use oxia_proto::services::v1::oxia_client_server::{OxiaClient, OxiaClientServer}
 use oxia_rpc::client::ClientStream;
 use oxia_shard::replication::GrpcReplicationProvider;
 use oxia_shard::tests::{Env, Sd, new_director};
-use oxia_shard::{Director, Leadership, Shard, ShardControl};
+use oxia_shard::{Director, Leadership, ShardControl};
 use oxia_stream::{Replies, ReplyStream};
 use roble::Fs;
 use roble::sim::SimFs;

@@ -23,7 +23,7 @@ use oxia_rpc::headers::{
 };
 use oxia_shard::replication::GrpcReplicationProvider;
 use oxia_shard::tests::{Env, NAMESPACE, Sd, simulate};
-use oxia_shard::{Director, Leadership, Shard, ShardControl};
+use oxia_shard::{Director, Leadership, ShardControl};
 use roble::sim::SimFs;
 
 use super::*;

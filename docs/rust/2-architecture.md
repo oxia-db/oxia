@@ -39,7 +39,7 @@ two calls:
 |---|---|---|---|
 | `oxia-server` | `Lifecycle`, of `oxia-lifecycle`: how a server starts and closes, the coordinator too (§6). | `DataServer` | `DataServerError`: why the server doesn't start, or stops by itself. |
 | `oxia-slot` | None: it has two sets of slots, which `oxia-server` starts. | `DataSlots` and `CtlSlots` | `SlotError`: why the slots don't start, or stop by themselves, and why a change of the whole server fails. |
-| `oxia-shard` | `ShardDirector`, the shards of a data slot, and `Shard`, one of them, with a trait for each of its callers: `ShardWriter`, `ShardReader` and `ShardSession` for the clients, `ShardControl` for the coordinator, and `ShardReplication` for its leader on another server. A service imports those that it calls. | `Director` and `ShardHandle` | `ShardError` |
+| `oxia-shard` | `ShardDirector`, the shards of a data slot, and a trait for each of the callers of a shard: `ShardWriter`, `ShardReader` and `ShardSession` for the clients, `ShardControl` for the coordinator, and `ShardReplication` for its leader on another server. A service imports those that it calls. | `Director` and `Shard` | `ShardError` |
 | `oxia-db` | `Database`, the records of a shard, for the owner that changes them, and `DatabaseReader`, for whoever reads them (§5). | `Db` and `DbReader` | `DbError` |
 
 An error wraps those of the crates below. A call fails with a gRPC status: `SlotError`
@@ -270,8 +270,7 @@ wait in the loop, and start in the order in which they came. After the loop, tho
 wait hear that the shard is closed, the change under way ends, then the role, and the files
 close.
 
-What the director holds is the `LocalShard`, which implements `Shard`, with the trait of each
-caller. It starts the loop as it is made, and nobody else knows of it. A shard closes once its
+What the director holds is the `Shard`, which has the trait of each caller. It starts the loop as it is made, and nobody else knows of it. A shard closes once its
 last holder drops it, too: the loop then still has the files to close, so what it needs for that
 is apart, in the `Fields` that the two share.
 
@@ -357,7 +356,7 @@ Who owns what, which the directories follow (D52):
 
 ```
 Director          the shards of a data slot, by their id
-└─ LocalShard     a shard, whose event loop changes its state, one of:
+└─ Shard          a shard, whose event loop changes its state, one of:
    ├─ NotMember   the Log and the Replica
    ├─ Fenced      the Log and the Replica
    ├─ Follower    Upstream, which has the Log and the Replica

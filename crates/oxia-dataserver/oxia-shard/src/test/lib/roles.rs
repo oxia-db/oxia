@@ -30,8 +30,8 @@ use oxia_stream::LocalClient;
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, Sd, lead, simulate};
 use crate::error::ShardError;
 use crate::{
-    Leadership, NewTermConfig, Role, Shard, ShardControl, ShardDirector, ShardReader,
-    ShardReplication, ShardWriter,
+    Leadership, NewTermConfig, Role, ShardControl, ShardDirector, ShardReader, ShardReplication,
+    ShardWriter,
 };
 
 /// A new term without a number is the one after the shard's, for a server without a coordinator: also
@@ -424,7 +424,7 @@ async fn test_shards_director_debug() {
     simulate(async |env| {
         let sd = env.shard(1);
         let director = format!("{:?}", env.director);
-        assert!(director.contains("LocalShard { id: 1, .. }"), "{director}");
+        assert!(director.contains("Shard { id: 1, .. }"), "{director}");
         sd.close().await.unwrap();
     })
     .await;

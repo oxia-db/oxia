@@ -38,7 +38,7 @@ use crate::state::leader::tests::{
     get as get_record, new_term, new_term_with_features, read_all, simulate,
 };
 use crate::storage::log::tests::databases;
-use crate::{NewFollower, Observer, Role, Shard, ShardControl, SplitRange};
+use crate::{NewFollower, Observer, Role, ShardControl, SplitRange};
 
 #[compio::test]
 async fn test_leader_controller_deferred_split_filter() {

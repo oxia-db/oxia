@@ -32,7 +32,7 @@ use super::requests::{
 };
 use crate::error::ShardError;
 use crate::state::leader::session::tests::{close_session, create_session};
-use crate::{Role, Shard, ShardSession, ShardWriter};
+use crate::{Role, ShardSession, ShardWriter};
 use buffa::MessageView;
 use oxia_db::{DatabaseReader, DbError, Factory, FactoryConfig, INVALID_OFFSET};
 use oxia_key::compare::Encoder;

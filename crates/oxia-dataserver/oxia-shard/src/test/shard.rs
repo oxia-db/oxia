@@ -31,7 +31,7 @@ use crate::state::leader::tests::{
     become_leader_with, freeze, new_term, panicking_waker, read_all, simulate, write,
 };
 use crate::{
-    NewTermConfig, Shard, ShardControl, ShardReplication, ShardSession, ShardStatus, ShardWriter,
+    NewTermConfig, ShardControl, ShardReplication, ShardSession, ShardStatus, ShardWriter,
 };
 use oxia_stream::LocalClient;
 

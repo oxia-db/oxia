@@ -20,7 +20,7 @@ use oxia_db::tests::{poll_now, put, puts};
 
 use super::*;
 use crate::director::tests::{NAMESPACE, lead, simulate};
-use crate::{Role, Shard, ShardControl, ShardReplication};
+use crate::{Role, ShardControl, ShardReplication};
 
 /// The next of `n` writes of a record each, or none after the last.
 fn writes(n: usize) -> impl AsyncFnMut() -> Result<Option<WriteRequest>, ShardError> {

@@ -27,8 +27,8 @@ use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use oxia_shard::error::ShardError;
 use oxia_shard::{
     FencedHead, Gets, Keys, Leadership, NewFollower, NewTermConfig, Notifications, Promise,
-    Records, Role, SequenceUpdates, Shard, ShardControl, ShardDirector, ShardReader,
-    ShardReplication, ShardSession, ShardStatus, ShardWriter, SplitRange,
+    Records, Role, SequenceUpdates, ShardControl, ShardDirector, ShardReader, ShardReplication,
+    ShardSession, ShardStatus, ShardWriter, SplitRange,
 };
 use oxia_stream::{Replies, Requests};
 use roble::sim::SimFs;
@@ -126,16 +126,6 @@ impl ShardControl for FakeShard {
 
     async fn delete(&self, _: &str, _: i64) -> Result<(), ShardError> {
         unimplemented!()
-    }
-}
-
-impl Shard for FakeShard {
-    fn id(&self) -> i64 {
-        1
-    }
-
-    async fn close(&self) -> Result<(), ShardError> {
-        Ok(())
     }
 }
 

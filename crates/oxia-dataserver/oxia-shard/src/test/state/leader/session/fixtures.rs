@@ -25,9 +25,9 @@ use oxia_proto::io::oxia::proto::v1::{PutRequest, Status};
 use oxia_proto::proto::SessionMetadata;
 use oxia_proto::replication::Feature;
 
+use crate::ShardSession;
 use crate::error::ShardError;
 use crate::state::leader::tests::{Env, Lc, become_leader, new_term};
-use crate::{Shard, ShardSession};
 
 /// The time `secs` seconds into a test, for what takes its times as arguments.
 pub(in crate::state::leader::session) fn at(secs: u64) -> Instant {

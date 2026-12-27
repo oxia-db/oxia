@@ -26,7 +26,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::{DirectorConfig, LocalShard, Role, Shard, ShardDirector};
+use crate::{DirectorConfig, Role, Shard, ShardDirector};
 
 /// The [`ShardDirector`] of a data slot, which owns it.
 ///
@@ -34,7 +34,7 @@ use crate::{DirectorConfig, LocalShard, Role, Shard, ShardDirector};
 /// wait.
 #[derive(Debug)]
 pub struct Director<F: Fs + 'static, R: ReplicationProvider + 'static> {
-    shards: RefCell<BTreeMap<i64, Rc<LocalShard<F, R>>>>,
+    shards: RefCell<BTreeMap<i64, Rc<Shard<F, R>>>>,
     /// The context of the shards, cancelled by [`close`](ShardDirector::close). It is no child of
     /// the server's, which would end the shards as soon as the server is cancelled: they close in
     /// their turn, once the health says that the server doesn't serve.
@@ -71,9 +71,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Director<F, R> {
-    type Shard = LocalShard<F, R>;
+    type Shard = Shard<F, R>;
 
-    fn get(&self, id: i64, role: Option<Role>) -> Result<Rc<LocalShard<F, R>>, ShardError> {
+    fn get(&self, id: i64, role: Option<Role>) -> Result<Rc<Shard<F, R>>, ShardError> {
         let shard = self.shards.borrow().get(&id).cloned();
         let Some(shard) = shard else {
             return Err(match role {
@@ -97,13 +97,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
         })
     }
 
-    fn get_or_create(&self, id: i64) -> Result<Rc<LocalShard<F, R>>, ShardError> {
+    fn get_or_create(&self, id: i64) -> Result<Rc<Shard<F, R>>, ShardError> {
         if self.ctx.is_cancelled() {
             return Err(ShardError::Closed);
         }
         let mut shards = self.shards.borrow_mut();
         let shard = shards.entry(id).or_insert_with(|| {
-            Rc::new(LocalShard::new(
+            Rc::new(Shard::new(
                 self.ctx.child_token(),
                 id,
                 Rc::clone(&self.config),

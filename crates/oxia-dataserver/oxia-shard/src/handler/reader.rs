@@ -19,10 +19,10 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::{Gets, Keys, LocalShard, Notifications, Records, SequenceUpdates, ShardReader};
+use crate::{Gets, Keys, Notifications, Records, SequenceUpdates, Shard, ShardReader};
 
 /// The reads of the clients go to the replica of the leader.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for LocalShard<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for Shard<F, R> {
     type Fs = F;
 
     async fn read<'request>(

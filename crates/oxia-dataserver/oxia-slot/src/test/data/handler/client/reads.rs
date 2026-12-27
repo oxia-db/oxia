@@ -23,7 +23,6 @@ use oxia_proto::io::oxia::proto::v1::{
     ReadRequest as PbReadRequest, ReadRequestView, ReadResponse,
 };
 use oxia_proto::replication::Feature;
-use oxia_shard::Shard;
 use oxia_shard::tests::simulate;
 
 use super::fixtures::{Calls, ToCaller, expected_keys, fence, lead, lead_cold, many_keys, message};

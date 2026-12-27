@@ -29,7 +29,7 @@ use roble::sim::SimFs;
 use crate::replication::{GrpcReplicationProvider, ReplicationProvider};
 use crate::storage::log::tests::{TempDir, databases, log_buffer, log_config};
 use crate::{
-    Director, DirectorConfig, LeaderCount, Leadership, LocalShard, NewTermConfig, ShardControl,
+    Director, DirectorConfig, LeaderCount, Leadership, NewTermConfig, Shard, ShardControl,
     ShardDirector, ShardReplication,
 };
 use oxia_stream::LocalClient;
@@ -83,7 +83,7 @@ pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Enco
     sd
 }
 
-pub type Sd = LocalShard<SimFs, GrpcReplicationProvider>;
+pub type Sd = Shard<SimFs, GrpcReplicationProvider>;
 
 pub struct Env {
     pub fs: SimFs,

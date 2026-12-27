@@ -60,7 +60,7 @@ pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::{Director, LeaderCount};
 pub use self::handler::MAX_WRITE_STREAM_PENDING_WRITES;
 pub use self::published::{Role, ShardStatus};
-pub use self::shard::LocalShard;
+pub use self::shard::Shard;
 pub use self::state::fenced::FencedHead;
 pub use self::state::leader::{
     FollowerHead, Leadership, NewFollower, Notifications, Observer, Promise, SequenceUpdates,
@@ -389,40 +389,11 @@ pub trait ShardReplication {
     ) -> Result<(), ShardError>;
 }
 
-/// A shard of a data slot on this member, with the traits of all of its callers. The methods here are
-/// for its slot.
-///
-/// The calls of the coordinator and of the leaders of other servers open it, and move it from one
-/// role to the next, one at a time, in the order in which they come. A call goes on to its end even
-/// if its caller goes away, but for [`become_leader`](ShardControl::become_leader). A later
-/// [term](ShardControl::new_term) goes ahead of the calls that wait. The one under way ends early
-/// for it, if it waits for another server, and so it does for the
-/// [deletion](ShardControl::delete) of the shard, and for the next
-/// [snapshot](ShardReplication::install_snapshot) of the same leader.
-///
-/// Once it is [closed](Self::close), or [deleted](ShardControl::delete), or once the server closes,
-/// it refuses every call, with [`ShardError::Closed`].
-pub trait Shard:
-    ShardWriter + ShardReader + ShardSession + ShardControl + ShardReplication
-{
-    /// The id of the shard.
-    #[must_use]
-    fn id(&self) -> i64;
-
-    /// Closes the shard, as the server shuts down. Closing it again does nothing.
-    ///
-    /// # Errors
-    ///
-    /// Those of the log and of the database, which are logged too: both close even if one of them
-    /// fails to. [`ShardError::Closed`] if a task that had them panicked. It closes all the same.
-    async fn close(&self) -> Result<(), ShardError>;
-}
-
 /// The shards of a data slot, by their id, as Go's `ShardsDirector`. It only holds them: a call
 /// gets its shard here, and then calls it.
 pub trait ShardDirector {
     /// What it holds.
-    type Shard: Shard;
+    type Shard: ShardWriter + ShardReader + ShardSession + ShardControl + ShardReplication;
 
     /// The shard `id`, which must have the role `role`, if one is given.
     ///

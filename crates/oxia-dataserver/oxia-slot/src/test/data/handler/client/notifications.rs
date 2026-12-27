@@ -24,7 +24,7 @@ use oxia_proto::io::oxia::proto::v1::{
     PutRequest,
 };
 use oxia_shard::tests::simulate;
-use oxia_shard::{Leadership, NewTermConfig, Shard, ShardControl};
+use oxia_shard::{Leadership, NewTermConfig, ShardControl};
 
 use super::fixtures::{
     Calls, SHARD, ToCaller, capture_logs, fence, finish, lead, lead_cold, message, serve,

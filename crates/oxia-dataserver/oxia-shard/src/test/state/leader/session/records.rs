@@ -22,7 +22,6 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, WriteRequest};
 use oxia_proto::replication::Feature;
 
-use crate::Shard;
 use crate::state::leader::session::tests::*;
 use crate::state::leader::tests::simulate;
 

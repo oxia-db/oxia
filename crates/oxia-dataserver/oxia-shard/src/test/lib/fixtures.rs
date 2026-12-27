@@ -33,10 +33,10 @@ use crate::state::leader::quorum::Quorum;
 use crate::state::leader::session::Sessions;
 use crate::storage::log::LogReader;
 use crate::{Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardWriter};
-use crate::{LeaderCount, LocalShard};
+use crate::{LeaderCount, Shard};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     pub async fn read_each(
         &self,
         request: &ReadRequestView<'_>,
@@ -111,8 +111,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
 
 /// What the tests ask a shard, which answers once the changes sent before have ended. One that no
 /// call opened, or that is closed, looks like one that is no member.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
-    /// Waits for the changes sent before, with a message that every shard refuses, and that opens
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
+    pub fn id(&self) -> i64 {
+        self.fields.id
+    }
+
+    /// Waits for the changes sent before, with one that every shard refuses, and that opens
     /// none. Returns whether the files of the shard are open.
     async fn settle(&self) -> bool {
         let _ = self.remove_observer(i64::MIN, "", 0).await;

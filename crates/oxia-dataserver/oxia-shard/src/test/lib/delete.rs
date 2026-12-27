@@ -24,7 +24,7 @@ use oxia_db::tests::{put, puts};
 
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, follow_with_entry, lead, simulate};
 use crate::error::ShardError;
-use crate::{Role, Shard, ShardControl, ShardDirector, ShardReplication};
+use crate::{Role, ShardControl, ShardDirector, ShardReplication};
 
 #[compio::test]
 async fn test_shards_director_delete_shard_leader() {

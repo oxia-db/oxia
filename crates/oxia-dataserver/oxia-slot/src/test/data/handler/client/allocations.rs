@@ -28,7 +28,6 @@ use oxia_proto::io::oxia::proto::v1::{
     ReadRequestView,
 };
 use oxia_rt::allocation::allocated_bytes;
-use oxia_shard::Shard;
 use oxia_shard::tests::{Sd, simulate};
 
 use super::fixtures::{Calls, finish, lead, message, serve};
