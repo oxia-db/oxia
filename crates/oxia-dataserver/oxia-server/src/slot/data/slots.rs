@@ -30,9 +30,7 @@ use crate::grpc::{
 };
 use crate::slot::Bridge;
 
-/// The data slots of a server, before they start: with what they can't do without, the
-/// [`internal`](Self::internal) port apart, which a server that has initial
-/// shards doesn't have.
+/// The data slots of a server, before they start.
 pub(crate) struct DataSlots<'a, F, R>
 where
     F: Fs + Clone + 'static,
@@ -42,6 +40,7 @@ where
     config: DataSlotConfig<F, R>,
     bridge: &'a Bridge<Director<F, R>>,
     public: GrpcServer,
+    /// None if the server has initial shards.
     internal: Option<GrpcServer>,
 }
 
@@ -50,28 +49,22 @@ where
     F: Fs + Clone + Send + Sync + 'static,
     R: ReplicationProvider + 'static,
 {
-    /// The data slots of a server that has initial shards, in the context `ctx`, each of which starts from
-    /// `config`, is joined to the ctl slot by `bridge`, and serves the `public` port.
+    /// The data slots of a server in the context `ctx`, each of which starts from `config`, is joined
+    /// to the ctl slot by `bridge`, and serves the `public` port and the `internal` one. Without an
+    /// internal port, the server has initial shards: the public one serves once they lead.
     pub(crate) fn new(
         ctx: CancellationToken,
         config: DataSlotConfig<F, R>,
         bridge: &'a Bridge<Director<F, R>>,
         public: GrpcServer,
+        internal: Option<GrpcServer>,
     ) -> Self {
         DataSlots {
             ctx,
             config,
             bridge,
             public,
-            internal: None,
-        }
-    }
-
-    /// The same, of a member of a cluster, which serve the `internal` port too.
-    pub(crate) fn internal(self, internal: GrpcServer) -> Self {
-        DataSlots {
-            internal: Some(internal),
-            ..self
+            internal,
         }
     }
 

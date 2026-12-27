@@ -27,27 +27,28 @@ use super::ctl::FsOf;
 use crate::config::DataServerConfig;
 use crate::slot::Bridge;
 
-/// The ctl slot of a server, the only one of its set, before it starts: with what it can't do
-/// without, the [`manifest`](Self::manifest) apart, which a server that has initial shards
-/// doesn't have.
+/// The ctl slot of a server, the only one of its set, before it starts.
 pub(crate) struct CtlSlots<'a, D: ShardDirector + 'static> {
     ctx: CancellationToken,
     config: DataServerConfig,
     data_slots: usize,
     assignments: Publisher<Arc<Assignments>>,
     bridge: &'a Bridge<D>,
+    /// None if the server has initial shards.
     manifest: Option<Manifest<FsOf<D>>>,
 }
 
 impl<'a, D: ShardDirector + 'static> CtlSlots<'a, D> {
-    /// The ctl slot of a server that has initial shards, in the context `ctx`, which is joined to its
-    /// `data_slots` by `bridge`, gives them the `assignments`, and follows the file of `config`.
+    /// The ctl slot of a server in the context `ctx`, which is joined to its `data_slots` by
+    /// `bridge`, gives them the `assignments`, and follows the file of `config`. The `manifest` binds
+    /// the server to its instance: one that has initial shards has none.
     pub(crate) fn new(
         ctx: CancellationToken,
         config: DataServerConfig,
         data_slots: usize,
         assignments: Publisher<Arc<Assignments>>,
         bridge: &'a Bridge<D>,
+        manifest: Option<Manifest<FsOf<D>>>,
     ) -> Self {
         CtlSlots {
             ctx,
@@ -55,15 +56,7 @@ impl<'a, D: ShardDirector + 'static> CtlSlots<'a, D> {
             data_slots,
             assignments,
             bridge,
-            manifest: None,
-        }
-    }
-
-    /// The same, of a member of a cluster, which `manifest` binds to its instance.
-    pub(crate) fn manifest(self, manifest: Manifest<FsOf<D>>) -> Self {
-        CtlSlots {
-            manifest: Some(manifest),
-            ..self
+            manifest,
         }
     }
 }

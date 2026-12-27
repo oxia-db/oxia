@@ -219,18 +219,23 @@ where
             return Ok(());
         };
         let (member, public, metrics) = opened?;
+        // Neither if the server has initial shards
+        let (manifest, internal) = member.unzip();
         let data_slots = config.server.cores().get();
 
         let bridge = Bridge::new();
         let (assignments, latest) = oxia_async::watch();
         let slot_config = DataSlotConfig::new(config, fs, replication_provider_factory, latest);
-        let mut data = DataSlots::new(ctx.clone(), slot_config, &bridge, public);
+        let data = DataSlots::new(ctx.clone(), slot_config, &bridge, public, internal);
         let followed = self.config.clone();
-        let mut ctl = CtlSlots::new(ctx.clone(), followed, data_slots, assignments, &bridge);
-        if let Some((manifest, internal)) = member {
-            data = data.internal(internal);
-            ctl = ctl.manifest(manifest);
-        }
+        let ctl = CtlSlots::new(
+            ctx.clone(),
+            followed,
+            data_slots,
+            assignments,
+            &bridge,
+            manifest,
+        );
         let (data, ctl) = (data.bootstrap(), ctl.bootstrap());
         let (data, ctl) = (self.data.insert(data), self.ctl.insert(ctl));
 
