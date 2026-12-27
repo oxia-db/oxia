@@ -20,8 +20,6 @@ use std::fmt;
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise, Tasks, promise};
-use oxia_db::INVALID_TERM;
-use oxia_key::compare::Encoder;
 use roble::Fs;
 use tokio::sync::mpsc;
 
@@ -178,15 +176,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard for ShardHandle<F,
     ) -> Result<Option<T>, ShardError> {
         let streams = self.ask_leader(|leader| leader.quorum.env().streams())?;
         Ok(streams.run_until_cancelled(stream).await)
-    }
-
-    async fn open(&self, namespace: &str, key_sorting: Option<Encoder>) -> Result<i64, ShardError> {
-        self.change("Open", INVALID_TERM, |answer| Change::Open {
-            namespace: namespace.to_owned(),
-            key_sorting,
-            answer,
-        })
-        .await
     }
 
     async fn close(&self) -> Result<(), ShardError> {

@@ -43,7 +43,7 @@ async fn test_shards_director_removes_its_old_snapshots_once() {
         let taken = files(snapshot.base_path());
         assert!(!taken.is_empty());
         for term in 1..=2 {
-            sd.new_term(NAMESPACE, term, None).await.unwrap();
+            sd.new_term(NAMESPACE, Some(term), None).await.unwrap();
             lead(&sd, term).await;
             assert_eq!(files(snapshot.base_path()), taken);
         }

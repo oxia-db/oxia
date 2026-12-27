@@ -112,7 +112,7 @@ async fn test_internal_truncate() {
     simulate(async |env| {
         let shard = env.shard(1);
         shard.open(NAMESPACE, None).await.unwrap();
-        shard.new_term(NAMESPACE, 2, None).await.unwrap();
+        shard.new_term(NAMESPACE, Some(2), None).await.unwrap();
         let request = TruncateRequest {
             namespace: NAMESPACE.into(),
             shard: 1,
@@ -213,7 +213,7 @@ async fn test_internal_replicate_fails_in_the_follower() {
     simulate(async |env| {
         let shard = env.shard(1);
         shard.open(NAMESPACE, None).await.unwrap();
-        shard.new_term(NAMESPACE, 2, None).await.unwrap();
+        shard.new_term(NAMESPACE, Some(2), None).await.unwrap();
         let status = stream(&env, &shard, REPLICATE, &[]).await;
         assert_eq!(
             ProtocolError::from_status(&status),
@@ -270,7 +270,7 @@ async fn test_internal_replication_streams_that_the_leader_ends() {
         simulate(async |env| {
             let shard = env.shard(1);
             shard.open(NAMESPACE, None).await.unwrap();
-            shard.new_term(NAMESPACE, 1, None).await.unwrap();
+            shard.new_term(NAMESPACE, Some(1), None).await.unwrap();
             let status = stream(&env, &shard, method, &[]).await;
             assert_eq!(status.code(), Code::Ok, "{method}: {status}");
             shard.close().await.unwrap();
@@ -282,7 +282,7 @@ async fn test_internal_replication_streams_that_the_leader_ends() {
 /// The shard `id`, which leads `term` alone.
 async fn lead(env: &Env, id: i64, term: i64) -> Rc<Sd> {
     let led = env.shard(id);
-    led.new_term(NAMESPACE, term, None).await.unwrap();
+    led.new_term(NAMESPACE, Some(term), None).await.unwrap();
     let leadership = Leadership {
         term,
         replication_factor: 1,

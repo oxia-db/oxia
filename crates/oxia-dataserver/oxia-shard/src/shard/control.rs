@@ -16,6 +16,7 @@
 
 use std::rc::Rc;
 
+use oxia_db::INVALID_TERM;
 use roble::Fs;
 
 use super::ShardHandle;
@@ -30,7 +31,8 @@ use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, ShardStatus};
 pub trait ShardControl {
     /// Fences the shard in `term`, as Go's `NewTerm`: it stops leading or following the term
     /// before, records the term, with `config`, if the call has one, and returns where its log ends
-    /// and its commit offset, for the election.
+    /// and its commit offset, for the election. Without a `term`, it is the one after the shard's,
+    /// for a server that has no coordinator to number them.
     ///
     /// # Errors
     ///
@@ -40,11 +42,11 @@ pub trait ShardControl {
     ///   support.
     /// - [`ShardError::Unavailable`]: the database didn't take the key sorting of the term, which
     ///   leaves it as it was, or the database or the log failed.
-    /// - Those of [`open`](Shard::open).
+    /// - Those of the database and of the log, which the first call to a shard opens.
     async fn new_term(
         &self,
         namespace: &str,
-        term: i64,
+        term: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError>;
 
@@ -134,14 +136,16 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for ShardHa
     async fn new_term(
         &self,
         namespace: &str,
-        term: i64,
+        term: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
-        self.change("NewTerm", term, |answer| Change::NewTerm {
-            namespace: namespace.to_owned(),
-            term,
-            config,
-            answer,
+        self.change("NewTerm", term.unwrap_or(INVALID_TERM), |answer| {
+            Change::NewTerm {
+                namespace: namespace.to_owned(),
+                term,
+                config,
+                answer,
+            }
         })
         .await
     }

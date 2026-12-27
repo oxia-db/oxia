@@ -39,7 +39,7 @@ pub const INVALID_NAMESPACE: &str = "../invalid";
 
 /// Has `sd` follow the leader of term 1, with an entry in its log.
 pub(crate) async fn follow_with_entry(sd: &Rc<Sd>) {
-    sd.new_term(NAMESPACE, 1, None).await.unwrap();
+    sd.new_term(NAMESPACE, Some(1), None).await.unwrap();
     sd.truncate(NAMESPACE, 1, INVALID_OFFSET).await.unwrap();
     let (client, requests, replies) = LocalClient::open(1);
     let replicating = {
@@ -71,7 +71,7 @@ pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Enco
         notifications_enabled: true,
         ..NewTermConfig::default()
     };
-    let fenced = sd.new_term(NAMESPACE, term, Some(config)).await;
+    let fenced = sd.new_term(NAMESPACE, Some(term), Some(config)).await;
     fenced.unwrap();
     let leadership = Leadership {
         term,

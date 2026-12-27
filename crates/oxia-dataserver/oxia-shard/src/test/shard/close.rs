@@ -26,7 +26,7 @@ async fn test_shards_director_get_or_create_follower_after_close() {
         let sd = env.shard(1);
         sd.close().await.unwrap();
 
-        let err = sd.new_term(NAMESPACE, 1, None).await.unwrap_err();
+        let err = sd.new_term(NAMESPACE, Some(1), None).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         let err = sd.truncate(NAMESPACE, 1, 0).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
@@ -47,7 +47,7 @@ async fn test_shards_director_close_when_the_database_fails_to_close() {
                     sd
                 } else {
                     let sd = env.shard(1);
-                    sd.new_term(NAMESPACE, 1, None).await.unwrap();
+                    sd.new_term(NAMESPACE, Some(1), None).await.unwrap();
                     sd
                 };
                 let fs = env.fs.clone();

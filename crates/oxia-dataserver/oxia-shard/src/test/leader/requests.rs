@@ -42,7 +42,7 @@ pub(crate) async fn new_term<F: Fs + 'static>(
     lc: &Lc<F>,
     term: i64,
 ) -> Result<FencedHead, ShardError> {
-    lc.new_term(NAMESPACE, term, None).await
+    lc.new_term(NAMESPACE, Some(term), None).await
 }
 
 pub(crate) fn become_leader_request(
@@ -265,7 +265,9 @@ pub(crate) async fn new_term_with_features(lc: &Lc, term: i64, features: &[Featu
         features: features.iter().map(|f| (*f).into()).collect(),
         ..NewTermConfig::default()
     };
-    lc.new_term(NAMESPACE, term, Some(config)).await.unwrap();
+    lc.new_term(NAMESPACE, Some(term), Some(config))
+        .await
+        .unwrap();
 }
 
 pub(crate) async fn add_follower(

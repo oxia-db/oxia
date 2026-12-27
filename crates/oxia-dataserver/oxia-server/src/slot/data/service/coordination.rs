@@ -126,7 +126,7 @@ async fn new_term(
     let config = request.options.as_option().map(new_term_config);
     let fenced = async {
         let shard = director.get(shard, None)?;
-        shard.new_term(&namespace, term, config).await
+        shard.new_term(&namespace, Some(term), config).await
     };
     let head = fenced
         .await

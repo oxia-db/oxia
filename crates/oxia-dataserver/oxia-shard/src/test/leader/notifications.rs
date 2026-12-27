@@ -253,7 +253,7 @@ async fn test_leader_controller_notifications_end_as_a_term_disables_them() {
         let mut notifications = lc.notifications(None).await.unwrap();
         assert_eq!(notifications.next().await.unwrap().len(), 1);
         let config = NewTermConfig::default();
-        lc.new_term(NAMESPACE, 2, Some(config)).await.unwrap();
+        lc.new_term(NAMESPACE, Some(2), Some(config)).await.unwrap();
         let err = notifications.next().await.unwrap_err();
         let disabled = matches!(err, ShardError::Db(DbError::NotificationsDisabled));
         assert!(disabled, "{err}");
@@ -303,7 +303,7 @@ async fn test_leader_controller_notifications_disabled() {
     simulate(async |env| {
         let lc = env.open().await;
         let config = NewTermConfig::default();
-        lc.new_term(NAMESPACE, 1, Some(config)).await.unwrap();
+        lc.new_term(NAMESPACE, Some(1), Some(config)).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         let (subscription, _) = env.subscribe(&lc, Some(INVALID_OFFSET));
         let err = subscription.join(&env).await.unwrap_err();

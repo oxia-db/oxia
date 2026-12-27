@@ -77,7 +77,7 @@ async fn test_data_slot_find_slot_races() {
         drop(held);
         assert_eq!(first.await, here);
         let made = director.get(1, None).unwrap();
-        made.new_term(NAMESPACE, 1, None).await.unwrap();
+        made.new_term(NAMESPACE, Some(1), None).await.unwrap();
         assert_eq!(second.await, here);
         assert!(Rc::ptr_eq(&director.get(1, None).unwrap(), &made));
         assert_eq!(made.get_status().await.unwrap().term, 1);

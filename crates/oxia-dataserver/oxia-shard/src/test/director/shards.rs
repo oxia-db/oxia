@@ -36,7 +36,7 @@ async fn test_shard_director_get_or_create_keeps_the_shard() {
         let shard = director.get_or_create(1).unwrap();
         assert_eq!(shard.id(), 1);
 
-        shard.new_term(NAMESPACE, 3, None).await.unwrap();
+        shard.new_term(NAMESPACE, Some(3), None).await.unwrap();
         for same in [director.get(1, None), director.get_or_create(1)] {
             assert!(Rc::ptr_eq(&same.unwrap(), &shard));
         }
@@ -95,7 +95,7 @@ async fn test_shard_director_get_checks_the_role() {
             }
         };
         check(Role::NotMember);
-        shard.new_term(NAMESPACE, 1, None).await.unwrap();
+        shard.new_term(NAMESPACE, Some(1), None).await.unwrap();
         check(Role::Fenced);
         let leadership = Leadership {
             term: 1,
@@ -193,7 +193,7 @@ async fn test_shard_director_close_ends_the_calls_of_every_shard_at_once() {
         assert!(poll_now(closing.as_mut()).is_pending());
         assert!(matches!(streaming.await, Ok(None)));
         for err in [
-            second.new_term(NAMESPACE, 2, None).await.unwrap_err(),
+            second.new_term(NAMESPACE, Some(2), None).await.unwrap_err(),
             second.reading().await.unwrap_err(),
             second.keep_alive(0).await.unwrap_err(),
             second.get_status().await.unwrap_err(),

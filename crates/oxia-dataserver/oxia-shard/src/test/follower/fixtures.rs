@@ -37,8 +37,8 @@ use crate::replication::tests::FakeReplicationProvider;
 use crate::replication::{LocalClient, Replies, Requests};
 use crate::shard::{ShardEnv, ShardState};
 use crate::{
-    Director, DirectorConfig, FencedHead, LeaderCount, LogConfig, NewTermConfig, Shard,
-    ShardControl, ShardDirector, ShardHandle, ShardReplication, ShardStatus, SplitRange,
+    Director, DirectorConfig, FencedHead, LeaderCount, LogConfig, NewTermConfig, ShardControl,
+    ShardDirector, ShardHandle, ShardReplication, ShardStatus, SplitRange,
 };
 use fanwal::Buffer;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
@@ -444,7 +444,7 @@ pub(super) async fn new_term<F: Fs + 'static>(
     fc: &Fc<F>,
     term: i64,
 ) -> Result<FencedHead, ShardError> {
-    fc.new_term(NAMESPACE, term, None).await
+    fc.new_term(NAMESPACE, Some(term), None).await
 }
 
 pub(super) async fn new_term_with<F: Fs + 'static>(
@@ -452,7 +452,8 @@ pub(super) async fn new_term_with<F: Fs + 'static>(
     term: i64,
     config: &NewTermConfig,
 ) -> Result<FencedHead, ShardError> {
-    fc.new_term(NAMESPACE, term, Some(config.clone())).await
+    fc.new_term(NAMESPACE, Some(term), Some(config.clone()))
+        .await
 }
 
 pub(super) async fn truncate<F: Fs + 'static>(

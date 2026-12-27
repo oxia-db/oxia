@@ -172,7 +172,7 @@ async fn test_internal_new_term_while_the_shard_becomes_a_follower() {
         let shard = env.shard(1);
         env.call(NEW_TERM, &new_term(1, 1)).await;
 
-        let mut earlier = pin!(shard.new_term(NAMESPACE, 2, None));
+        let mut earlier = pin!(shard.new_term(NAMESPACE, Some(2), None));
         assert!(poll_now(earlier.as_mut()).is_pending());
         let (_, status) = env.call(NEW_TERM, &new_term(1, 3)).await;
         assert_eq!(status.code(), Code::Ok, "{status}");

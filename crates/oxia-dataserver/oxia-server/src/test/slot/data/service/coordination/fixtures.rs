@@ -103,7 +103,7 @@ impl<R: ReplicationProvider + 'static> Env<R> {
     /// The shard `id`, which leads `term` alone.
     pub(super) async fn leader(&self, id: i64, term: i64) -> Rc<Sd<R>> {
         let shard = self.shard(id);
-        shard.new_term(NAMESPACE, term, None).await.unwrap();
+        shard.new_term(NAMESPACE, Some(term), None).await.unwrap();
         let leadership = Leadership {
             term,
             replication_factor: 1,

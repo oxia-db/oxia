@@ -178,7 +178,7 @@ async fn test_ctl_slot_assigns_a_shard_away_from_the_leaders() {
             assert_eq!(open(slot_ctx, 1).await, Some(0));
             assert_eq!(open(slot_ctx, 2).await, Some(1));
             let led = slot_ctx.local().director().get(1, None).unwrap();
-            led.new_term("default", 1, None).await.unwrap();
+            led.new_term("default", Some(1), None).await.unwrap();
             let leadership = Leadership {
                 term: 1,
                 replication_factor: 1,
@@ -190,7 +190,7 @@ async fn test_ctl_slot_assigns_a_shard_away_from_the_leaders() {
             assert_eq!(open(slot_ctx, 4).await, Some(0));
             assert_eq!(open(slot_ctx, 5).await, Some(1));
             // Three shards and no leader there, two shards and no leader here
-            led.new_term("default", 2, None).await.unwrap();
+            led.new_term("default", Some(2), None).await.unwrap();
             assert_eq!(open(slot_ctx, 6).await, Some(0));
             assert_eq!(open(slot_ctx, 7).await, Some(0));
         },
@@ -313,7 +313,10 @@ async fn test_ctl_slot_lead_initial_shards() {
             steps.wait().await;
             if id == 1 {
                 let shard = state.director().get(1, None).unwrap();
-                shard.new_term("default", i64::MAX, None).await.unwrap();
+                shard
+                    .new_term("default", Some(i64::MAX), None)
+                    .await
+                    .unwrap();
                 let error = lead(slot_ctx, 3).await.unwrap_err();
                 assert!(error.to_string().starts_with("failed to lead shard 1: "));
             }

@@ -202,7 +202,7 @@ async fn a_call_that_would_be_refused_ends_nothing() {
             features: vec![EnumValue::from(999)],
             ..NewTermConfig::default()
         };
-        let mut fencing = Box::pin(lc.new_term(NAMESPACE, 3, Some(config)));
+        let mut fencing = Box::pin(lc.new_term(NAMESPACE, Some(3), Some(config)));
         assert!(poll_now(fencing.as_mut()).is_pending());
         let mut deleting = Box::pin(lc.delete(NAMESPACE, 1));
         assert!(poll_now(deleting.as_mut()).is_pending());
@@ -427,7 +427,7 @@ async fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
         };
         let fencing = spawn({
             let lc = Rc::clone(&lc);
-            async move { lc.new_term(NAMESPACE, 2, Some(config)).await }
+            async move { lc.new_term(NAMESPACE, Some(2), Some(config)).await }
         });
         env.eventually(async || lc.reading().await.is_err()).await;
         let status = lc.get_status().await.unwrap();
@@ -535,7 +535,7 @@ async fn a_call_hears_why_the_files_of_the_shard_do_not_open() {
         let installed = installed.await;
         for refused in [
             lc.open(namespace, None).await.map(drop),
-            lc.new_term(namespace, 1, None).await.map(drop),
+            lc.new_term(namespace, Some(1), None).await.map(drop),
             lc.become_leader(namespace, become_leader_request(1, 1, &[]))
                 .await,
             lc.truncate(namespace, 1, 0).await.map(drop),

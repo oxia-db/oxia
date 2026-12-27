@@ -43,7 +43,6 @@ mod state;
 mod status;
 
 use oxia_async::CancellationToken;
-use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use roble::Fs;
 
@@ -92,14 +91,6 @@ pub trait Shard:
     /// The id of the shard.
     #[must_use]
     fn id(&self) -> i64;
-
-    /// Opens the shard, if no call did yet, with `key_sorting` if its database is new, and returns
-    /// its term, or -1 without one.
-    ///
-    /// # Errors
-    ///
-    /// Those of the database and of the log.
-    async fn open(&self, namespace: &str, key_sorting: Option<Encoder>) -> Result<i64, ShardError>;
 
     /// Closes the shard, as the server shuts down. Closing it again does nothing.
     ///

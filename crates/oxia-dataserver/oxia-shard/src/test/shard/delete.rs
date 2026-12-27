@@ -146,7 +146,7 @@ async fn test_shards_director_delete_shard_twice_at_once() {
         assert!(matches!(err, ShardError::Closed), "{err}");
 
         let reopened = env.shard(1);
-        let response = reopened.new_term(NAMESPACE, 2, None).await.unwrap();
+        let response = reopened.new_term(NAMESPACE, Some(2), None).await.unwrap();
         assert_eq!(response.head_entry_id.offset, 0);
         reopened.close().await.unwrap();
     })
@@ -157,7 +157,7 @@ async fn test_shards_director_delete_shard_twice_at_once() {
 async fn test_shards_director_delete_shard_follower_error() {
     simulate(async |env| {
         let sd = env.shard(1);
-        sd.new_term(NAMESPACE, 2, None).await.unwrap();
+        sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
         let err = sd.delete(NAMESPACE, 1).await.unwrap_err();
         assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
 
@@ -189,7 +189,7 @@ async fn test_shards_director_delete_shard_not_hosted() {
 
         // The shard starts over empty
         let sd = env.shard(1);
-        let response = sd.new_term(NAMESPACE, 2, None).await.unwrap();
+        let response = sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
         assert_eq!(response.head_entry_id.offset, INVALID_OFFSET);
         sd.close().await.unwrap();
     })

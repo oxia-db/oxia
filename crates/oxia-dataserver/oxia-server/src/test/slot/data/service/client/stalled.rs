@@ -90,7 +90,7 @@ impl Close {
                     notifications_enabled: true,
                     ..NewTermConfig::default()
                 };
-                let fenced = led.new_term(DEFAULT_NAMESPACE, term + 1, Some(config));
+                let fenced = led.new_term(DEFAULT_NAMESPACE, Some(term + 1), Some(config));
                 fenced.await.map(drop)
             }
             Close::Deletion => led.delete(DEFAULT_NAMESPACE, term).await,
@@ -126,7 +126,9 @@ async fn lead_on_disk(director: &DiskDirector, term: i64) -> Rc<DiskShard> {
         notifications_enabled: true,
         ..NewTermConfig::default()
     };
-    let fenced = led.new_term(DEFAULT_NAMESPACE, term, Some(config)).await;
+    let fenced = led
+        .new_term(DEFAULT_NAMESPACE, Some(term), Some(config))
+        .await;
     fenced.unwrap();
     let leadership = Leadership {
         term,
@@ -278,7 +280,9 @@ async fn test_public_rpc_server_a_read_goes_on_across_a_change_of_role() {
         let mut stream = stream_of(&handlers, "List", list.clone()).await;
         let mut replies = vec![next_reply(&mut stream).await.unwrap().unwrap()];
 
-        led.new_term(DEFAULT_NAMESPACE, 2, None).await.unwrap();
+        led.new_term(DEFAULT_NAMESPACE, Some(2), None)
+            .await
+            .unwrap();
         led.truncate(DEFAULT_NAMESPACE, 2, 0).await.unwrap();
         assert!(env.director.get(SHARD, Some(Role::Follower)).is_ok());
         while let Some(reply) = next_reply(&mut stream).await {

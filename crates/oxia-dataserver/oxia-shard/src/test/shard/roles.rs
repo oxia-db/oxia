@@ -35,6 +35,30 @@ use crate::{
     ShardReader, ShardReplication,
 };
 
+/// A new term without a number is the one after the shard's, for a server without a coordinator: also
+/// the first one, which opens it, those of calls that wait for each other, and none after the last.
+#[compio::test]
+async fn a_new_term_without_a_number_is_the_next_one() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        let next = async || sd.new_term(NAMESPACE, None, None).await;
+        assert_eq!(next().await.unwrap().term, 0);
+        let (first, second) = tokio::join!(next(), next());
+        assert_eq!((first.unwrap().term, second.unwrap().term), (1, 2));
+
+        let last = sd.new_term(NAMESPACE, Some(i64::MAX), None).await;
+        assert_eq!(last.unwrap().term, i64::MAX);
+        let err = next().await.unwrap_err();
+        assert!(
+            matches!(err, ShardError::InvalidTerm { current, .. } if current == i64::MAX),
+            "{err}"
+        );
+        assert_eq!((sd.role().await, sd.term().await), (Role::Fenced, i64::MAX));
+        sd.close().await.unwrap();
+    })
+    .await;
+}
+
 /// A leader steps down for a call of another leader of its term, and of no other term. The
 /// log and the database stay open meanwhile.
 #[compio::test]
@@ -126,14 +150,14 @@ async fn it_counts_the_shards_that_lead() {
     simulate(async |env| {
         let director = Rc::clone(&env.director);
         let sd = env.shard(1);
-        sd.new_term(NAMESPACE, 1, None).await.unwrap();
+        sd.new_term(NAMESPACE, Some(1), None).await.unwrap();
         assert_eq!(director.leaders(), 0);
         for term in 1..=3 {
             lead_again(&sd, term).await.unwrap();
             assert_eq!(director.leaders(), 1);
             lead_again(&sd, term).await.unwrap_err();
             assert_eq!(director.leaders(), 1);
-            sd.new_term(NAMESPACE, term + 1, None).await.unwrap();
+            sd.new_term(NAMESPACE, Some(term + 1), None).await.unwrap();
             assert_eq!(director.leaders(), 0);
         }
         lead_again(&sd, 4).await.unwrap();
@@ -160,7 +184,10 @@ async fn it_counts_the_shards_that_lead() {
 
         // One that steps down before it closes, and one that closes as it leads
         let stepped_down = lead(&env, 4, 1, None).await;
-        stepped_down.new_term(NAMESPACE, 2, None).await.unwrap();
+        stepped_down
+            .new_term(NAMESPACE, Some(2), None)
+            .await
+            .unwrap();
         for shard in [stepped_down, sd] {
             shard.close().await.unwrap();
             shard.close().await.unwrap();
@@ -180,7 +207,7 @@ async fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_cl
             assert_eq!(sd.while_leading(async { 7 }).await.unwrap(), Some(7));
             let mut stream = Box::pin(sd.while_leading(pending::<()>()));
             assert!(poll_now(stream.as_mut()).is_pending());
-            sd.new_term(NAMESPACE, 2, None).await.unwrap();
+            sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
             lead_again(&sd, 2).await.unwrap();
             assert!(poll_now(stream.as_mut()).is_pending());
 
@@ -246,7 +273,7 @@ async fn it_ends_the_reads_of_the_clients_before_it_closes_its_database() {
         for (id, is_deleted) in [(1, false), (2, true)] {
             let sd = lead(&env, id, 1, None).await;
             let read = StalledRead::of(&sd).await;
-            sd.new_term(NAMESPACE, 2, None).await.unwrap();
+            sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
             sd.truncate(NAMESPACE, 2, INVALID_OFFSET).await.unwrap();
             let other: Rc<dyn ReadInProgress> = Rc::<StalledRead>::clone(&read);
             let err = sd.end_on_close(Rc::clone(&other)).unwrap_err();
@@ -278,7 +305,9 @@ async fn it_ends_the_reads_of_the_clients_before_it_closes_its_database() {
 async fn test_shards_director_open_with_an_invalid_namespace() {
     simulate(async |env| {
         let sd = env.shard(1);
-        sd.new_term(INVALID_NAMESPACE, 1, None).await.unwrap_err();
+        sd.new_term(INVALID_NAMESPACE, Some(1), None)
+            .await
+            .unwrap_err();
         let err = sd.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::NotMember), "{err}");
         let err = sd

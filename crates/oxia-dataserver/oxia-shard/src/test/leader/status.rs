@@ -167,12 +167,14 @@ async fn test_leader_controller_logs() {
                 feature_enable(&[Feature::FEATURE_DB_CHECKSUM]),
             ))
             .await;
-            let lc = env.open().await;
+            let lc = env.shard();
             let config = NewTermConfig {
                 features: vec![EnumValue::from(999)],
                 ..NewTermConfig::default()
             };
-            lc.new_term(NAMESPACE, 1, Some(config)).await.unwrap_err();
+            lc.new_term(NAMESPACE, Some(1), Some(config))
+                .await
+                .unwrap_err();
             new_term(&lc, 1).await.unwrap();
             become_leader(&lc, 1, 1, &[]).await.unwrap_err();
             become_leader(&lc, 1, 1, &[Feature::FEATURE_DB_CHECKSUM])

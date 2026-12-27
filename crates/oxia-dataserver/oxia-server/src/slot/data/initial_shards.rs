@@ -21,7 +21,7 @@ use oxia_config::DEFAULT_NAMESPACE;
 use oxia_proto::replication::Feature;
 use oxia_server_config::InitialShards;
 use oxia_shard::error::ShardError;
-use oxia_shard::{Leadership, NewTermConfig, Shard, ShardControl, ShardDirector};
+use oxia_shard::{Leadership, NewTermConfig, ShardControl, ShardDirector};
 
 use crate::error::DataServerError;
 
@@ -76,13 +76,11 @@ async fn lead_shard(
 ) -> Result<(), ShardError> {
     let shard = director.get_or_create(shard)?;
     let namespace = DEFAULT_NAMESPACE;
-    let term = shard.open(namespace, config.key_sorting).await?;
-    let term = term.wrapping_add(1);
-    shard
-        .new_term(namespace, term, Some(config.clone()))
+    let fenced = shard
+        .new_term(namespace, None, Some(config.clone()))
         .await?;
     let leadership = Leadership {
-        term,
+        term: fenced.term,
         replication_factor: 1,
         followers: Vec::new(),
         features_supported: FEATURES.iter().map(|&feature| feature.into()).collect(),

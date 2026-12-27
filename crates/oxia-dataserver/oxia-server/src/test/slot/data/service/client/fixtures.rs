@@ -57,7 +57,9 @@ pub(super) async fn lead(env: &Env, features: &[Feature]) -> Rc<Sd> {
 
 pub(super) async fn lead_with(env: &Env, features: &[Feature], replication_factor: u32) -> Rc<Sd> {
     let led = env.shard(SHARD);
-    led.new_term(DEFAULT_NAMESPACE, 1, None).await.unwrap();
+    led.new_term(DEFAULT_NAMESPACE, Some(1), None)
+        .await
+        .unwrap();
     let leadership = Leadership {
         term: 1,
         replication_factor,
@@ -88,7 +90,9 @@ pub(super) async fn lead_cold(env: Env) -> (Env, Rc<Sd>) {
 
 /// Takes the lead from `led`, whose clients then look for another leader.
 pub(super) async fn fence(led: &Sd) {
-    led.new_term(DEFAULT_NAMESPACE, 2, None).await.unwrap();
+    led.new_term(DEFAULT_NAMESPACE, Some(2), None)
+        .await
+        .unwrap();
 }
 
 pub(super) async fn settle() {

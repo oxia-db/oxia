@@ -53,7 +53,7 @@ async fn test_internal_get_status_while_the_shard_becomes_a_follower() {
             shard: 1,
             ..GetStatusRequest::default()
         };
-        let mut fencing = pin!(shard.new_term(NAMESPACE, 2, None));
+        let mut fencing = pin!(shard.new_term(NAMESPACE, Some(2), None));
         assert!(poll_now(fencing.as_mut()).is_pending());
         let Poll::Ready((response, status)) = poll_now(env.call(GET_STATUS, &request)) else {
             panic!("it waits for the change");

@@ -35,6 +35,8 @@ use crate::{Leadership, NewTermConfig, Role, SplitRange};
 /// coordinator elects the leader from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FencedHead {
+    /// The term that the shard is fenced in.
+    pub term: i64,
     /// The last entry of the log, synced.
     pub head_entry_id: EntryId,
     /// The features that the database enabled.
@@ -87,6 +89,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
         );
         let features = replica.reader().features();
         Ok(FencedHead {
+            term: replica.term().number,
             head_entry_id,
             features_enabled: features.iter().map(EnumValue::from).collect(),
             commit_offset,

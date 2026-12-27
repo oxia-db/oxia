@@ -92,6 +92,7 @@ fn test_new_term_config() {
 #[test]
 fn test_new_term_response() {
     let response = new_term_response(FencedHead {
+        term: 3,
         head_entry_id: entry(2, 9),
         features_enabled: vec![Feature::FEATURE_DB_CHECKSUM.into()],
         commit_offset: -1,

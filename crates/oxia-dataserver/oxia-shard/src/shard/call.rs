@@ -86,14 +86,10 @@ impl<T> Answer<T> {
 /// A change that a caller asks for: the method of the [`ShardHandle`](super::ShardHandle) that has
 /// its name, with its arguments, and what gives its answer.
 pub(super) enum Change {
-    Open {
-        namespace: String,
-        key_sorting: Option<Encoder>,
-        answer: Answer<i64>,
-    },
     NewTerm {
         namespace: String,
-        term: i64,
+        /// The one after the shard's, without one.
+        term: Option<i64>,
         config: Option<NewTermConfig>,
         answer: Answer<FencedHead>,
     },
@@ -166,11 +162,10 @@ impl Change {
     /// The term that the caller says, or [`INVALID_TERM`].
     pub(super) fn term(&self) -> i64 {
         match self {
-            Change::Open { .. } => INVALID_TERM,
             Change::BecomeLeader { leadership, .. } => leadership.term,
             Change::AddFollower { new_follower, .. } => new_follower.term,
-            Change::NewTerm { term, .. }
-            | Change::Truncate { term, .. }
+            Change::NewTerm { term, .. } => term.unwrap_or(INVALID_TERM),
+            Change::Truncate { term, .. }
             | Change::Replicate { term, .. }
             | Change::InstallSnapshot { term, .. }
             | Change::RemoveObserver { term, .. }
@@ -183,7 +178,9 @@ impl Change {
     /// features that it pins: the shard refuses it otherwise.
     pub(super) fn new_term_after(&self, term: i64) -> Option<i64> {
         let Change::NewTerm {
-            term: new, config, ..
+            term: Some(new),
+            config,
+            ..
         } = self
         else {
             return None;
@@ -197,11 +194,6 @@ impl Change {
     /// with first. None for a change that only a leader takes.
     pub(super) fn opens_with(&self) -> Option<(&str, Option<Encoder>)> {
         match self {
-            Change::Open {
-                namespace,
-                key_sorting,
-                ..
-            } => Some((namespace, *key_sorting)),
             Change::NewTerm {
                 namespace, config, ..
             } => {
@@ -224,9 +216,9 @@ impl Change {
         match self {
             Change::NewTerm { answer, .. } => answer.resolve(Err(error)),
             Change::Replicate { answer, .. } => answer.resolve(Err(error)),
-            Change::Open { answer, .. }
-            | Change::Truncate { answer, .. }
-            | Change::Freeze { answer, .. } => answer.resolve(Err(error)),
+            Change::Truncate { answer, .. } | Change::Freeze { answer, .. } => {
+                answer.resolve(Err(error))
+            }
             Change::BecomeLeader { answer, .. }
             | Change::InstallSnapshot { answer, .. }
             | Change::AddFollower { answer, .. }
@@ -246,19 +238,18 @@ impl Change {
         state: ShardState<F, R>,
     ) -> Ended<F, R> {
         match self {
-            Change::Open { answer, .. } => {
-                let term = state.replica().term().number;
-                Ended::new((Some(state), Ok(term)), answer)
-            }
             Change::NewTerm {
                 term,
                 config,
                 answer,
                 ..
-            } => Ended::new(
-                Box::pin(state.new_term(term, config.as_ref())).await,
-                answer,
-            ),
+            } => {
+                // After the last term, it is one that the shard refuses
+                let next = || state.replica().term().number.wrapping_add(1);
+                let term = term.unwrap_or_else(next);
+                let fenced = Box::pin(state.new_term(term, config.as_ref())).await;
+                Ended::new(fenced, answer)
+            }
             Change::BecomeLeader {
                 leadership,
                 mut answer,

@@ -92,7 +92,7 @@ async fn test_public_rpc_server_get_notifications_not_enabled() {
     simulate(async |env| {
         let led = env.shard(SHARD);
         let config = NewTermConfig::default();
-        let fenced = led.new_term(DEFAULT_NAMESPACE, 1, Some(config)).await;
+        let fenced = led.new_term(DEFAULT_NAMESPACE, Some(1), Some(config)).await;
         fenced.unwrap();
         let leadership = Leadership {
             term: 1,

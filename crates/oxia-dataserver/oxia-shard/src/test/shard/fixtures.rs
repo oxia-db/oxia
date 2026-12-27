@@ -18,6 +18,7 @@ use std::rc::Rc;
 
 use fanwal::Log as Wal;
 use oxia_db::{DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM, Snapshot};
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, GetSequenceUpdatesRequestView, ListRequestView,
     NotificationsRequestView, RangeScanRequestView, ReadRequestView, Status, WriteRequest,
@@ -32,7 +33,7 @@ use crate::leader::session::Sessions;
 use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
 use crate::shard::{ShardHandle, ShardRole, ShardState};
-use crate::{Keys, Role, Shard, ShardReader, ShardWriter};
+use crate::{Keys, NewTermConfig, Role, Shard, ShardControl, ShardReader, ShardWriter};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
@@ -124,6 +125,25 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
         look: impl FnOnce(&ShardState<F, R>) -> T + 'static,
     ) -> Option<T> {
         self.look(look).await.ok()
+    }
+
+    /// Opens the shard, if no call did yet, with `key_sorting` if its database is new, and returns
+    /// its term, or -1 without one. It asks for a term before all others, which an open shard
+    /// refuses, unchanged.
+    pub async fn open(
+        &self,
+        namespace: &str,
+        key_sorting: Option<Encoder>,
+    ) -> Result<i64, ShardError> {
+        let config = NewTermConfig {
+            key_sorting,
+            ..NewTermConfig::default()
+        };
+        let refused = self.new_term(namespace, Some(i64::MIN), Some(config)).await;
+        match refused.expect_err("no shard takes this term") {
+            ShardError::InvalidTerm { current, .. } => Ok(current),
+            error => Err(error),
+        }
     }
 
     pub async fn role(&self) -> Role {
