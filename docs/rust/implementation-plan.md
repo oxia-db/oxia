@@ -130,8 +130,9 @@ oxia-config
 
 oxia-shard        ShardDirector, Shard, and a trait for each of its callers: ShardWriter,
                   ShardReader, ShardSession, ShardControl and ShardReplication; ShardError; the
-                  Director with its configuration and its metrics; and the shard: the
-                  LocalShard, its event loop, the messages that it takes, and what it publishes
+                  Director; and the shard: the LocalShard, its event loop, the messages that it
+                  takes, and what it publishes
+  config            the configuration of the Director, and that of the logs
   handler           what the LocalShard does with each call, in a file for each trait of its
                     callers, where the slots have one for each gRPC service: writer, reader,
                     session, control, replication
