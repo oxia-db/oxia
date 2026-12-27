@@ -21,3 +21,4 @@ mod route;
 
 pub(super) use self::nasty_method::find_method;
 pub(super) use self::placement::ShardPlacement;
+pub(super) use self::route::{find_internal_route, find_route};

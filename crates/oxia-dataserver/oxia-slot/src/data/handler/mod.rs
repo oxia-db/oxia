@@ -28,3 +28,7 @@ mod replication;
 pub(crate) use self::client::ClientService;
 pub(crate) use self::coordination::CoordinationService;
 pub(crate) use self::replication::ReplicationService;
+
+#[cfg(test)]
+#[path = "../../test/data/handler/mod.rs"]
+mod tests;

@@ -15,13 +15,33 @@
 //! Whom the clients are told to call: no coordinator has named the leaders, so it is the authority that
 //! they called, as they reach the server by it.
 
+use grpc_compio::server::Call;
+use grpc_compio::service::{Layer, Next};
 use oxia_error::Status;
 use oxia_rpc::authority;
 use oxia_rpc::error::AuthorityError;
 
-/// The authority that a call was sent to, if it names one.
+/// The authority that a call was sent to, if it names one: what [`NoteAuthority`] adds to its request.
 #[derive(Debug, Clone)]
 pub(crate) struct CalledAuthority(pub(crate) Option<String>);
+
+/// The end of the path of the method, of the service under both of its names.
+const GET_SHARD_ASSIGNMENTS: &str = "/GetShardAssignments";
+
+/// Notes the [`CalledAuthority`] of each `GetShardAssignments`, whose answer names it. It refuses
+/// nothing.
+#[derive(Debug)]
+pub(crate) struct NoteAuthority;
+
+impl Layer for NoteAuthority {
+    async fn call(&self, mut call: Call, next: Next<'_>) -> Status {
+        if call.path().ends_with(GET_SHARD_ASSIGNMENTS) {
+            let authority = CalledAuthority(call.authority().map(str::to_owned));
+            call.extensions_mut().insert(authority);
+        }
+        next.run(call).await
+    }
+}
 
 /// The leader of the initial shards of the server, as a client gets it: the authority that it
 /// `called`.
