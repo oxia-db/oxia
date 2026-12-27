@@ -53,6 +53,10 @@ const SERVICES: [(&str, &str); 5] = [
     ("grpc.health.v1.Health", "health"),
 ];
 
+/// The service whose methods two types of the data server share out: each answers `Unimplemented`
+/// to those that it leaves out.
+const SPLIT: &str = "replication.OxiaCoordination";
+
 /// The requests that the shard decodes itself: their handlers get the bytes of
 /// the wire.
 const RAW: [&str; 2] = [".replication.Append", ".replication.SnapshotChunk"];
@@ -153,7 +157,9 @@ fn generate_services(files: &[FileDescriptorProto]) -> String {
                 Some(ServiceOf::new(file.package(), service))
             });
             let service = service.unwrap_or_else(|| panic!("no service {name}"));
-            let generated = CodeGenBuilder::new().generate_server(&service, "super");
+            let generated = CodeGenBuilder::new()
+                .generate_default_stubs(*name == SPLIT)
+                .generate_server(&service, "super");
             write!(code, "{generated}").expect("a String takes it");
             for method in &service.methods {
                 let kind = match (method.client_streaming, method.server_streaming) {
