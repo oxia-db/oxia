@@ -46,7 +46,6 @@ mod config;
 mod director;
 pub mod error;
 mod fenced;
-mod files;
 mod follower;
 mod leader;
 mod log;

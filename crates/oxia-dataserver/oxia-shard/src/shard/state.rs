@@ -21,9 +21,9 @@ use roble::Fs;
 use super::{Changed, ShardRole};
 use crate::error::ShardError;
 use crate::fenced::Fenced;
-use crate::files::Files;
 use crate::follower::Follower;
 use crate::leader::Leader;
+use crate::log::Log;
 use crate::notmember::NotMember;
 use crate::replica::Replica;
 use crate::replication::{ReplicationProvider, Stream};
@@ -53,14 +53,14 @@ macro_rules! from_role {
 
 from_role!(NotMember, Fenced, Follower, Leader);
 
-/// The shard of `files`, which has no role: fenced in the term that its database recorded, or no
-/// member of it without one.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> From<Files<F, R>> for ShardState<F, R> {
-    fn from(files: Files<F, R>) -> Self {
-        if files.replica.term().number == INVALID_TERM {
-            NotMember::new(files).into()
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
+    /// The shard of `log` and `replica`, which has no role: fenced in the term that its database
+    /// recorded, or no member of it without one.
+    pub(crate) fn new(log: Log, replica: Replica<F, R>) -> Self {
+        if replica.term().number == INVALID_TERM {
+            NotMember::new(log, replica).into()
         } else {
-            Fenced::new(files).into()
+            Fenced::new(log, replica).into()
         }
     }
 }
@@ -82,7 +82,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Shar
         in_role!(self, role => role.replica())
     }
 
-    async fn stop(self) -> Files<F, R> {
+    async fn stop(self) -> (Log, Replica<F, R>) {
         in_role!(self, role => role.stop().await)
     }
 

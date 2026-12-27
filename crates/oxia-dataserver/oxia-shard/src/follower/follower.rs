@@ -21,9 +21,9 @@ use roble::Fs;
 use super::snapshot;
 use super::upstream::Upstream;
 use crate::error::ShardError;
-use crate::fenced::{check_new_term, fence};
-use crate::files::Files;
+use crate::fenced::{check_new_term, fence, truncate};
 use crate::leader;
+use crate::log::Log;
 use crate::replica::Replica;
 use crate::replication::{ReplicationProvider, Stream};
 use crate::shard::{Changed, ShardRole};
@@ -32,22 +32,22 @@ use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 /// A shard that takes the entries of the leader of its term, and applies those that the
 /// leader committed.
 pub(crate) struct Follower<F: Fs, R> {
-    /// What has the files, for the entries of the streams of the leader.
+    /// What has the log and the replica, for the entries of the streams of the leader.
     upstream: Upstream<F, R>,
     /// The range of the split child that the member observes the parent for, in this term.
     split: Option<SplitRange>,
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
-    /// The follower of `files`, whose role ended: it has nothing of the leader yet, and keeps
+    /// The follower of `log` and `replica`, whose role ended: it has nothing of the leader yet, and keeps
     /// only what is in the range of `split`, if any, of what it applies.
-    pub(crate) fn new(files: Files<F, R>, split: Option<SplitRange>) -> Self {
+    pub(crate) fn new(log: Log, replica: Replica<F, R>, split: Option<SplitRange>) -> Self {
         // Another member leads: the streams that the clients opened here end
-        files.replica.env().end_streams();
+        replica.env().end_streams();
         // A stream alone makes no follower, as in Go, but its first entry does
-        files.replica.publish(Role::Fenced);
+        replica.publish(Role::Fenced);
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
-        let upstream = Upstream::start(files, hash_range);
+        let upstream = Upstream::start(log, replica, hash_range);
         Follower { upstream, split }
     }
 
@@ -72,7 +72,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
         self.upstream.replica()
     }
 
-    async fn stop(self) -> Files<F, R> {
+    async fn stop(self) -> (Log, Replica<F, R>) {
         self.upstream.close().await
     }
 
@@ -84,7 +84,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
         if let Err(error) = check_new_term(self.replica(), term, config) {
             return (Some(self.into()), Err(error));
         }
-        fence(self.stop().await, term, config).await
+        let (log, replica) = self.stop().await;
+        fence(log, replica, term, config).await
     }
 
     async fn become_leader(
@@ -95,7 +96,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
         if let Err(error) = self.replica().check_term(leadership.term) {
             return (Some(self.into()), Err(error));
         }
-        leader::become_leader(ctx, self.stop().await, leadership).await
+        let (log, replica) = self.stop().await;
+        leader::become_leader(ctx, log, replica, leadership).await
     }
 
     async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
@@ -111,9 +113,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
             return (Some(self.into()), Err(error));
         }
         let split = self.split.clone();
-        let mut files = self.stop().await;
-        let truncated = files.truncate(head_offset).await;
-        let follower = Follower::new(files, split);
+        let (mut log, replica) = self.stop().await;
+        let truncated = truncate(&mut log, replica.env(), head_offset).await;
+        let follower = Follower::new(log, replica, split);
         if truncated.is_ok() {
             follower.join();
         }
@@ -147,10 +149,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
             );
         }
         if split.is_some() && split != self.split {
-            let files = self.stop().await;
+            let (log, replica) = self.stop().await;
             // Once its stream has ended, whose first entry makes it a follower
-            let role = files.replica.env().published.role();
-            self = Follower::new(files, split);
+            let role = replica.env().published.role();
+            self = Follower::new(log, replica, split);
             if role == Role::Follower {
                 self.join();
             }

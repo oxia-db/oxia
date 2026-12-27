@@ -30,11 +30,11 @@ use super::session::Sessions;
 use super::{checksums, split_filter};
 use crate::ShardWriter;
 use crate::error::ShardError;
-use crate::files::Files;
 use crate::leader::quorum::{FollowerHead, Proposal, Quorum};
+use crate::log::Log;
 use crate::replica::{Applying, Replica};
 use crate::replication::ReplicationProvider;
-use crate::shard::Changed;
+use crate::shard::{Changed, ShardState};
 
 /// The deletions of the ephemeral records whose session is gone that a new leader proposes
 /// in one entry, as Go's `orphanedEphemeralsBatchSize`.
@@ -53,7 +53,7 @@ pub struct Leadership {
     pub features_supported: Vec<EnumValue<Feature>>,
 }
 
-/// Leads the shard of `files`, whose role ended, in its term, as Go's `BecomeLeader`: it
+/// Leads the shard of `log` and `replica`, whose role ended, in its term, as Go's `BecomeLeader`: it
 /// attaches the followers of `leadership`, commits the entries of the earlier terms, applies
 /// those that its database doesn't hold, and serves the clients from then on. On a failure, the
 /// shard is fenced again. It waits for the followers as long as `ctx` lasts, as Go's with the
@@ -70,14 +70,14 @@ pub struct Leadership {
 /// - Those of the database and of the log, and of an entry that doesn't apply.
 pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
-    files: Files<F, R>,
+    log: Log,
+    mut replica: Replica<F, R>,
     leadership: &Leadership,
 ) -> Changed<F, R, ()> {
-    let head = match files.log.reader().last_entry_id().await {
+    let head = match log.reader().last_entry_id().await {
         Ok(head) => head,
-        Err(error) => return (Some(files.into()), Err(error)),
+        Err(error) => return (Some(ShardState::new(log, replica)), Err(error)),
     };
-    let Files { log, mut replica } = files;
     let env = Rc::clone(replica.env());
     let tasks = Tasks::new(env.ctx.child_token());
     let (quorum, answers, log) = Quorum::start(
@@ -93,7 +93,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         Ok(stored_sessions) => stored_sessions,
         Err(error) => {
             let log = quorum.close(log).await;
-            return (Some(Files { log, replica }.into()), Err(error));
+            return (Some(ShardState::new(log, replica)), Err(error));
         }
     };
     let StoredSessions {
@@ -111,7 +111,8 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         tasks,
     };
     if let Err(error) = leader.start(leadership, orphaned_records).await {
-        return (Some(leader.close().await.into()), Err(error));
+        let (log, replica) = leader.close().await;
+        return (Some(ShardState::new(log, replica)), Err(error));
     }
     env.published.lead(Serving::new(&leader));
     tracing::info!(

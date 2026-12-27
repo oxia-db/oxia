@@ -637,7 +637,8 @@ fn crash_as_it_installs(last: i64) {
             // disk without its log
             env.write_log(1, 0..6).await;
             env.write_db(1, 0..2).await;
-            let state = ShardState::from(env.open_files().await);
+            let (log, replica) = env.open_files().await;
+            let state = ShardState::new(log, replica);
             let (leader, requests, replies) = LocalClient::open(AHEAD);
             let stream = Stream { requests, replies };
             let (state, streaming) = state.replicate(1, None, stream).await;

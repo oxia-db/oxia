@@ -35,6 +35,7 @@ use super::requests::{
 };
 use crate::error::ShardError;
 use crate::leader::quorum::NO_OP_VALUE;
+use crate::shard::storage;
 use buffa::{EnumValue, MessageView};
 use oxia_db::{Database, DatabaseReader, DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{Feature, LogEntryView};
@@ -588,9 +589,9 @@ async fn test_leader_controller_logs_a_failed_delete_of_orphaned_ephemerals() {
 #[compio::test]
 async fn test_leader_controller_become_leader_fails_when_the_features_cant_be_enabled() {
     simulate(async |env| {
-        let mut files = env.open_files().await;
-        files.log.hear(5);
-        let (state, fenced) = ShardState::from(files).new_term(1, None).await;
+        let (mut log, replica) = env.open_files().await;
+        log.hear(5);
+        let (state, fenced) = ShardState::new(log, replica).new_term(1, None).await;
         assert_eq!(fenced.unwrap().commit_offset, 5);
         let state = state.unwrap();
         let wal = state.replica().log().wal().clone();
@@ -611,7 +612,8 @@ async fn test_leader_controller_become_leader_fails_when_the_features_cant_be_en
         assert_eq!((state.role(), term), (Role::Fenced, 1));
         let (state, fenced) = state.new_term(2, None).await;
         assert_eq!(fenced.unwrap().commit_offset, 5);
-        let _ = state.unwrap().stop().await.close().await;
+        let (log, replica) = state.unwrap().stop().await;
+        let _ = storage::close(log, replica).await;
     })
     .await;
 }

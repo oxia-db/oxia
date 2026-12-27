@@ -334,13 +334,13 @@ Who owns what, which the directories follow (D52):
 ```
 Director          the shards of a data slot, by their id
 └─ ShardHandle    the handle on the actor of a shard, which has its state, one of:
-   ├─ NotMember   Files
-   ├─ Fenced      Files
+   ├─ NotMember   the Log and the Replica
+   ├─ Fenced      the Log and the Replica
    ├─ Follower    Upstream, which has the Log and the Replica
    └─ Leader      Replica, Quorum, which has the Log and a Downstream for each other
                   member, Sessions
 
-Files             the Log and the Replica, which go from one state to the next
+Log               it goes from one state to the next, with the Replica
 Replica           the database, and the task that applies the log to it
 ```
 
@@ -462,8 +462,8 @@ They end with the term. The next leader starts them from what its database holds
 The Go server closes the controller of the old role and builds the other, which closes
 and reopens the log and the database: the store is flushed and the log is recovered.
 Here the shard stays on its core (D11), and its log and its database stay open. The
-change consumes the old state, whose parts end, and builds the next one on its `Files`,
-the only thing that is passed on. Its quorum or its upstream gives back the log, which
+change consumes the old state, whose parts end, and builds the next one on its log
+and its replica, all that is passed on. Its quorum or its upstream gives back the log, which
 then ends where the member says it does, with the highest commit offset that the member
 heard of. Its replica has the database again, as the task that applies has ended too: the
 next state starts its own, with its own place in the log. So no task of the old role, and

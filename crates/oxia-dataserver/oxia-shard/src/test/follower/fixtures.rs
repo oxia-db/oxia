@@ -29,12 +29,14 @@ use oxia_proto::replication::SnapshotResponse;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::files::Files;
+use crate::log::Log;
 use crate::log::tests::{
     TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
 };
+use crate::replica::Replica;
 use crate::replication::tests::FakeReplicationProvider;
 use crate::replication::{LocalClient, Replies, Requests};
+use crate::shard::storage;
 use crate::shard::{ShardEnv, ShardState};
 use crate::{
     Director, DirectorConfig, FencedHead, LeaderCount, LogConfig, NewTermConfig, ShardControl,
@@ -100,12 +102,12 @@ impl<F: Fs + 'static> Env<F> {
         Director::new(config).get_or_create(SHARD).unwrap()
     }
 
-    /// The files of the shard, for a test of a role that no shard runs.
-    pub(super) async fn open_files(&self) -> Files<F, FakeReplicationProvider> {
+    /// The log and the replica of the shard, for a test of a role that no shard runs.
+    pub(super) async fn open_files(&self) -> (Log, Replica<F, FakeReplicationProvider>) {
         let config = config(&self.databases, &self.wal, &self.log_buffer);
         let ctx = CancellationToken::new();
         let env = ShardEnv::new(ctx, NAMESPACE, SHARD, Rc::new(config), Rc::default());
-        Files::open(Rc::new(env), None).await.unwrap()
+        storage::open(Rc::new(env), None).await.unwrap()
     }
 
     pub(super) async fn open_db(&self) -> Db<F> {

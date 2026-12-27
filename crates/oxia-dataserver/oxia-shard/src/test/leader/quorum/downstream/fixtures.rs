@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::files::Files;
-use crate::files::tests::open_files;
 use crate::leader::quorum::downstream::{Downstream, Joining, Target, split_metadata};
 use crate::leader::quorum::votes::{Ack, Voter, Votes};
 use crate::log::Log;
 use crate::log::tests::{TempDir, append_all, databases, log_config_with};
 use crate::replica::Replica;
+use crate::shard::storage;
+use crate::shard::storage::tests::open_files;
 use fanwal::Log as Wal;
 use oxia_async::CancellationToken;
 use oxia_metrics::{KeyValue, Unit, new_sync_gauge};
@@ -335,8 +335,7 @@ pub(super) async fn simulate_after(writes: &[WriteRequest], test: impl AsyncFnOn
     provider.manual_acks.set(true);
     *provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
     let replication_provider = Rc::clone(&provider);
-    let opened = open_files(fs.clone(), log_config, replication_provider, SHARD).await;
-    let Files { log, replica } = opened;
+    let (log, replica) = open_files(fs.clone(), log_config, replication_provider, SHARD).await;
     let (log, replica) = (Rc::new(RefCell::new(log)), Rc::new(replica));
     test(Env {
         fs,
@@ -352,5 +351,5 @@ pub(super) async fn simulate_after(writes: &[WriteRequest], test: impl AsyncFnOn
         .expect("the test has ended")
         .into_inner();
     let replica = Rc::into_inner(replica).expect("the test has ended");
-    Files { log, replica }.close().await.unwrap();
+    storage::close(log, replica).await.unwrap();
 }

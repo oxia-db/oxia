@@ -32,8 +32,8 @@ use crate::{NewTermConfig, Role};
 /// The database has one owner, which alone changes it: the task while it runs, the replica
 /// otherwise. The other parts of a role only read it.
 ///
-/// The shard has one replica, which goes from one role to the next, with the log, as its
-/// [`Files`](crate::files::Files).
+/// The shard has one replica, which goes from one role to the next, with the log
+/// ([storage](crate::shard::storage)).
 pub(crate) struct Replica<F: Fs, R> {
     env: Rc<ShardEnv<F, R>>,
     /// The term that the database recorded.

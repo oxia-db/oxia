@@ -33,7 +33,7 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::DEFAULT_SEGMENT_SIZE;
-use crate::files::Files;
+use crate::log::Log;
 
 /// The size of the segments of the logs of the tests: the smallest.
 pub const SEGMENT_SIZE: u64 = 64 * 1024;
@@ -595,11 +595,11 @@ async fn test_remove_log_removes_its_files() {
 /// The files of a log go with it, also those of one that can't delete itself any more.
 #[compio::test]
 async fn test_delete_log_removes_its_files() {
-    use crate::files::tests::open_in;
+    use crate::shard::storage::tests::open_in;
 
     run("delete", async |dir| {
         for (shard, closed) in [(0, false), (1, true)] {
-            let Files { log, .. } = open_in(&dir, shard).await;
+            let (log, _) = open_in(&dir, shard).await;
             append_all(log.wal(), (0..3).map(|o| entry(1, o, 10))).await;
             if closed {
                 log.wal().clone().close().await.unwrap();

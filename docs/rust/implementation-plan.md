@@ -129,7 +129,8 @@ oxia-shard        ShardDirector, ShardError, and the Director with its configura
   shard             Shard, and a trait for each of its callers: ShardWriter, ShardReader,
                     ShardSession, ShardControl and ShardReplication; the ShardHandle, which
                     implements them; its actor, with the calls that it takes and the state
-                    that it has; and what it publishes
+                    that it has; what it publishes; and how its log and its replica open and
+                    close
   notmember         NotMember
   fenced            Fenced, and how a shard is fenced in a new term
   follower          Follower, its Upstream, and the install of a snapshot
@@ -139,8 +140,6 @@ oxia-shard        ShardDirector, ShardError, and the Director with its configura
                     proposals; and the votes of the members
       downstream    what the leader sends another member
     session         the Sessions of the clients, a handle; their actor; and the live ones
-  files             the log and the replica, which go from one state to the next: how
-                    they open, convert, truncate, close and go
   log               the Log, for the one who writes it, its LogReaders, and its offsets
   replica           Replica: the database, and what applies the log to it
   replication       the calls to the followers, and the streams that a shard serves

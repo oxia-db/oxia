@@ -25,7 +25,6 @@ use roble::Fs;
 use super::session::Sessions;
 use crate::error::ShardError;
 use crate::fenced::{Fenced, check_new_term, fence};
-use crate::files::Files;
 use crate::leader::quorum::Quorum;
 use crate::log::Log;
 use crate::replica::Replica;
@@ -143,10 +142,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         Ok(head_offset)
     }
 
-    /// Ends the parts of the leader, and gives back the files. The clients that come from now on
-    /// hear that the shard doesn't lead. The proposals not applied yet fail, and are left to the
+    /// Ends the parts of the leader, and gives back the log and the replica. The clients that come
+    /// from now on hear that the shard doesn't lead. The proposals not applied yet fail, and are left to the
     /// next leader.
-    pub(super) async fn close(self) -> Files<F, R> {
+    pub(super) async fn close(self) -> (Log, Replica<F, R>) {
         let Leader {
             mut replica,
             quorum,
@@ -161,12 +160,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         // The proposals of the others are answered: they end
         sessions.close().await;
         tasks.close().await;
-        Files { log, replica }
+        (log, replica)
     }
 
     /// Stops leading, for another leader of the same term, as Go's.
     async fn step_down(self) -> Fenced<F, R> {
-        Fenced::new(self.stop().await)
+        let (log, replica) = self.stop().await;
+        Fenced::new(log, replica)
     }
 
     fn check_stream_term(&self, term: i64) -> Result<(), ShardError> {
@@ -182,10 +182,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Lead
         &self.replica
     }
 
-    async fn stop(self) -> Files<F, R> {
-        let mut files = self.close().await;
-        files.log.forget_heard();
-        files
+    async fn stop(self) -> (Log, Replica<F, R>) {
+        let (mut log, replica) = self.close().await;
+        log.forget_heard();
+        (log, replica)
     }
 
     fn leader(&self) -> Result<&Leader<F, R>, ShardError> {
@@ -205,7 +205,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Lead
             let role = Role::Leader;
             return (Some(self.into()), Err(ShardError::InvalidStatus { role }));
         }
-        fence(self.stop().await, term, config).await
+        let (log, replica) = self.stop().await;
+        fence(log, replica, term, config).await
     }
 
     async fn become_leader(self, _: &CancellationToken, _: &Leadership) -> Changed<F, R, ()> {

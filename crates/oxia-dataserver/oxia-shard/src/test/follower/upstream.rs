@@ -28,11 +28,12 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::Role;
-use crate::files::Files;
-use crate::files::tests::open_in;
+use crate::log::Log;
 use crate::log::LogReader;
 use crate::log::tests::{TempDir, append_all, entry_at};
+use crate::replica::Replica;
 use crate::replication::tests::FakeReplicationProvider;
+use crate::shard::storage::tests::open_in;
 
 #[compio::test]
 async fn test_upstream_duplicate_ack_only_synced() {
@@ -138,7 +139,7 @@ async fn test_upstream_commit_offset_advertisement() {
         assert_ne!(env.shard.published.role(), Role::Follower);
         upstream.close().await;
         assert_eq!(env.reader.quorum_commit_offset(), 1);
-        let heard_offset = env.files.borrow().as_ref().unwrap().log.heard_offset();
+        let heard_offset = env.parts.borrow().as_ref().unwrap().0.heard_offset();
         assert_eq!(heard_offset, 5);
         assert!(env.responses().await.is_empty());
     })
@@ -349,7 +350,7 @@ async fn the_next_stream_waits_for_the_entries_in_flight() {
         assert_eq!(next.acks(), [3]);
         assert!(next.ended().is_none());
         assert!(first.acks().is_empty());
-        env.files.replace(Some(term.close().await));
+        env.parts.replace(Some(term.close().await));
         assert!(matches!(next.ended(), Some(Err(ShardError::StreamEnded))));
     })
     .await;
@@ -379,7 +380,7 @@ async fn a_stream_ends_before_its_last_entries_are_durable() {
         term.run();
         assert_eq!(next.acks(), [1]);
         assert!(first.acks().is_empty());
-        env.files.replace(Some(term.close().await));
+        env.parts.replace(Some(term.close().await));
     })
     .await;
 }
@@ -402,7 +403,7 @@ async fn a_stream_that_waits_gives_way_to_the_next() {
         assert!(matches!(second.ended(), Some(Err(ShardError::StreamEnded))));
         assert!(third.ended().is_none());
 
-        env.files.replace(Some(term.close().await));
+        env.parts.replace(Some(term.close().await));
         assert!(matches!(third.ended(), Some(Err(ShardError::StreamEnded))));
         assert_eq!(env.reader.durable_offset(), 0);
         assert_eq!(env.reader.next_offset(), 1);
@@ -435,7 +436,7 @@ async fn the_acks_that_wait_hold_up_nothing() {
             term.run();
         }
         assert!(leader.acks().is_empty());
-        env.files.replace(Some(term.close().await));
+        env.parts.replace(Some(term.close().await));
     })
     .await;
 }
@@ -457,7 +458,7 @@ async fn one_cumulative_ack_is_for_all_those_that_wait() {
         assert_eq!(leader.acks(), [5]);
         term.run();
         assert!(leader.acks().is_empty());
-        env.files.replace(Some(term.close().await));
+        env.parts.replace(Some(term.close().await));
     })
     .await;
 }
@@ -480,7 +481,7 @@ async fn an_entry_that_comes_again_is_acknowledged_with_those_after_it() {
             term.run();
         }
         assert_eq!(acks, [4, 2, 3, 4, 5]);
-        env.files.replace(Some(term.close().await));
+        env.parts.replace(Some(term.close().await));
     })
     .await;
 }
@@ -490,7 +491,8 @@ async fn an_entry_that_comes_again_is_acknowledged_with_those_after_it() {
 #[compio::test]
 async fn a_failed_append_does_not_end_the_next_stream() {
     simulate(async |env| {
-        let (mut upstream, mut actor) = Upstream::new(env.files.take().unwrap(), None);
+        let (log, replica) = env.parts.take().unwrap();
+        let (mut upstream, mut actor) = Upstream::new(log, replica, None);
         let mut open = |actor: &mut Actor<_, _>| {
             let (caller, requests, replies) = LocalClient::open(AHEAD);
             let ended = upstream.follow(Stream { requests, replies });
@@ -516,8 +518,8 @@ async fn a_failed_append_does_not_end_the_next_stream() {
         assert!(actor.stream.is_some());
         assert!(poll_now(&mut next_ended).is_pending());
         drop(open);
-        let ((), files) = tokio::join!(actor.run(), upstream.close());
-        env.files.replace(Some(files));
+        let ((), parts) = tokio::join!(actor.run(), upstream.close());
+        env.parts.replace(Some(parts));
     })
     .await;
 }
@@ -526,12 +528,13 @@ async fn a_failed_append_does_not_end_the_next_stream() {
 #[compio::test]
 async fn the_future_of_the_loop_is_small() {
     simulate(async |env| {
-        let (upstream, actor) = Upstream::new(env.files.take().unwrap(), None);
+        let (log, replica) = env.parts.take().unwrap();
+        let (upstream, actor) = Upstream::new(log, replica, None);
         let run = actor.run();
         let size = size_of_val(&run);
         assert!(size <= 1536, "{size}");
-        let ((), files) = tokio::join!(run, upstream.close());
-        env.files.replace(Some(files));
+        let ((), parts) = tokio::join!(run, upstream.close());
+        env.parts.replace(Some(parts));
     })
     .await;
 }
@@ -539,13 +542,13 @@ async fn the_future_of_the_loop_is_small() {
 /// The messages that wait for either end of the call.
 const AHEAD: usize = 16;
 
-type TestFiles = Files<SimFs, FakeReplicationProvider>;
+type Parts = (Log, Replica<SimFs, FakeReplicationProvider>);
 
 /// A follower in term 1, and a call of its leader.
 struct Env {
     shard: Rc<ShardEnv<SimFs, FakeReplicationProvider>>,
-    /// The files, but while an upstream has them.
-    files: Rc<RefCell<Option<TestFiles>>>,
+    /// The log and the replica, but while an upstream has them.
+    parts: Rc<RefCell<Option<Parts>>>,
     reader: LogReader,
     caller: Rc<LocalClient>,
     end: RefCell<Option<Stream>>,
@@ -555,7 +558,7 @@ struct Env {
 struct Serving {
     upstream: Upstream<SimFs, FakeReplicationProvider>,
     ended: Promise<Result<(), ShardError>>,
-    files: Rc<RefCell<Option<TestFiles>>>,
+    parts: Rc<RefCell<Option<Parts>>>,
 }
 
 impl Serving {
@@ -564,8 +567,8 @@ impl Serving {
     }
 
     async fn close(self) {
-        let files = self.upstream.close().await;
-        self.files.replace(Some(files));
+        let parts = self.upstream.close().await;
+        self.parts.replace(Some(parts));
     }
 }
 
@@ -596,9 +599,9 @@ impl Stepped {
     }
 
     /// Closes the upstream, whose loop runs to its end.
-    async fn close(self) -> TestFiles {
-        let ((), files) = tokio::join!(self.actor, self.upstream.close());
-        files
+    async fn close(self) -> Parts {
+        let ((), parts) = tokio::join!(self.actor, self.upstream.close());
+        parts
     }
 }
 
@@ -638,19 +641,20 @@ impl Leader {
 
 impl Env {
     async fn upstream(&self) -> Serving {
-        let files = self.files.take().unwrap();
-        let mut upstream = Upstream::start(files, None);
+        let (log, replica) = self.parts.take().unwrap();
+        let mut upstream = Upstream::start(log, replica, None);
         let stream = self.end.borrow_mut().take().unwrap();
         let ended = upstream.follow(stream);
         Serving {
             upstream,
             ended,
-            files: Rc::clone(&self.files),
+            parts: Rc::clone(&self.parts),
         }
     }
 
     fn stepped(&self) -> Stepped {
-        let (upstream, actor) = Upstream::new(self.files.take().unwrap(), None);
+        let (log, replica) = self.parts.take().unwrap();
+        let (upstream, actor) = Upstream::new(log, replica, None);
         Stepped {
             upstream,
             actor: Box::pin(actor.run()),
@@ -739,20 +743,20 @@ fn advertisement(commit_offset: i64) -> Append {
 async fn simulate(test: impl AsyncFnOnce(Env)) {
     let _logged = log_to_nowhere();
     let wal_dir = TempDir::new("upstream");
-    let opened = open_in(&wal_dir.0, 0).await;
-    opened.replica.publish(Role::Fenced);
-    let (shard, reader) = (Rc::clone(opened.replica.env()), opened.log.reader().clone());
-    let files = Rc::new(RefCell::new(Some(opened)));
+    let (log, replica) = open_in(&wal_dir.0, 0).await;
+    replica.publish(Role::Fenced);
+    let (shard, reader) = (Rc::clone(replica.env()), log.reader().clone());
+    let parts = Rc::new(RefCell::new(Some((log, replica))));
     let (caller, requests, replies) = LocalClient::open(AHEAD);
     test(Env {
         shard,
-        files: Rc::clone(&files),
+        parts: Rc::clone(&parts),
         reader,
         caller: Rc::new(caller),
         end: RefCell::new(Some(Stream { requests, replies })),
     })
     .await;
-    let Files { log, replica } = files.take().expect("the test closed its upstream");
+    let (log, replica) = parts.take().expect("the test closed its upstream");
     let db = replica.into_db().await;
     // A test may have closed it
     let _ = log.close().await;

@@ -24,6 +24,7 @@ use super::requests::{
 };
 use crate::error::ShardError;
 use crate::leader::quorum::Proposal;
+use crate::shard::storage;
 use crate::shard::{ShardRole, ShardState};
 use crate::{Leadership, NewFollower, Observer, Role, Shard, ShardWriter};
 use oxia_async::CancellationToken;
@@ -57,7 +58,8 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         let env = env.with_checksum_interval(Duration::from_millis(10));
         *env.replication_provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
         env.replication_provider.block_snapshot.set(true);
-        let (state, ctx) = (env.open_files().await.into(), CancellationToken::new());
+        let (log, replica) = env.open_files().await;
+        let (state, ctx) = (ShardState::new(log, replica), CancellationToken::new());
         let (state, fenced) = ShardState::new_term(state, 1, None).await;
         fenced.unwrap();
         let invalid = (INVALID_TERM, INVALID_OFFSET);
@@ -89,13 +91,13 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         let db = format!("{:?}", state.replica().reader());
         assert_eq!(db, "DbReader { handles: 6, .. }");
 
-        let files = state.stop().await;
+        let (log, replica) = state.stop().await;
         assert_eq!(
-            format!("{:?}", files.replica.reader()),
+            format!("{:?}", replica.reader()),
             "DbReader { handles: 1, .. }"
         );
         assert_eq!(env.replication_provider.open.get(), 0);
-        let closed = oxia_rt::timeout(Duration::from_secs(10), files.close()).await;
+        let closed = oxia_rt::timeout(Duration::from_secs(10), storage::close(log, replica)).await;
         closed.expect("the quorum holds the database").unwrap();
         let err = quorum.write(Proposal::NoOp).await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
@@ -107,7 +109,8 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
 #[compio::test]
 async fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
     simulate(async |env| {
-        let (state, ctx) = (env.open_files().await.into(), CancellationToken::new());
+        let (log, replica) = env.open_files().await;
+        let (state, ctx) = (ShardState::new(log, replica), CancellationToken::new());
         let (state, fenced) = ShardState::new_term(state, 1, None).await;
         fenced.unwrap();
         let leadership = become_leader_request(1, 2, &[]);
@@ -128,7 +131,8 @@ async fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
             let err = refused.unwrap_err();
             assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         }
-        state.stop().await.close().await.unwrap();
+        let (log, replica) = state.stop().await;
+        storage::close(log, replica).await.unwrap();
     })
     .await;
 }
@@ -140,8 +144,8 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
     for turns in 0..10 {
         simulate(async move |env| {
             env.append_writes(0..1).await;
-            let (state, fenced) =
-                ShardState::new_term(env.open_files().await.into(), 2, None).await;
+            let (log, replica) = env.open_files().await;
+            let (state, fenced) = ShardState::new(log, replica).new_term(2, None).await;
             fenced.unwrap();
             let state = state.unwrap();
             let shard_ctx = state.replica().env().ctx.clone();
@@ -159,7 +163,8 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
             let (state, led) = leading.await;
             let err = led.unwrap_err();
             assert!(matches!(err, ShardError::Closed), "{turns}: {err}");
-            state.unwrap().stop().await.close().await.unwrap();
+            let (log, replica) = state.unwrap().stop().await;
+            storage::close(log, replica).await.unwrap();
         })
         .await;
     }

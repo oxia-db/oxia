@@ -15,6 +15,7 @@
 use std::cell::Cell;
 use std::time::Duration;
 
+use oxia_db::Database;
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::tests::{
     EPHEMERAL_KEYS_ABOVE_SLASH, EPHEMERAL_KEYS_BELOW_SLASH, index, index_key_of, put, puts,
@@ -34,6 +35,7 @@ use crate::leader::tests::{
     become_leader, become_leader_request, capture_logs, new_term, simulate,
 };
 use crate::replication::tests::FakeReplicationProvider;
+use crate::shard::storage;
 use crate::shard::{ShardRole, ShardState};
 use crate::{Role, Shard, ShardSession};
 
@@ -190,11 +192,15 @@ async fn test_session_manager_stop_during_expiry_proposal() {
                     state
                 }
                 "close" => {
-                    state.stop().await.close().await.unwrap();
+                    let (log, replica) = state.stop().await;
+                    storage::close(log, replica).await.unwrap();
                     None
                 }
                 _ => {
-                    state.stop().await.delete().await.unwrap();
+                    let (log, replica) = state.stop().await;
+                    let db = replica.into_db().await;
+                    log.delete().await.unwrap();
+                    db.delete().await.unwrap();
                     None
                 }
             };
@@ -203,7 +209,8 @@ async fn test_session_manager_stop_during_expiry_proposal() {
             oxia_rt::sleep(Duration::from_secs(1)).await;
             if let Some(state) = state {
                 assert!(is_stored(&state, id).await);
-                state.stop().await.close().await.unwrap();
+                let (log, replica) = state.stop().await;
+                storage::close(log, replica).await.unwrap();
             }
         })
         .await;
@@ -225,7 +232,8 @@ async fn test_session_manager_stopped_manager_does_not_write() {
         state.leader().unwrap().sessions.keep_alive(id).unwrap();
         let err = stopped.keep_alive(id).unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
-        state.stop().await.close().await.unwrap();
+        let (log, replica) = state.stop().await;
+        storage::close(log, replica).await.unwrap();
     })
     .await;
 }

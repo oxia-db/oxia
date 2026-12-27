@@ -29,15 +29,17 @@ use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::files::Files;
 use crate::leader::quorum::quorum::{MAX_WAITING_PROPOSALS, Quorum, Started};
 use crate::leader::quorum::{FollowerHead, Observer, Proposal};
 use crate::leader::tests::{Env, SHARD, simulate};
+use crate::log::Log;
 use crate::log::LogReader;
 #[cfg(not(target_env = "msvc"))]
 use crate::log::tests::open_log;
 use crate::replica::Answers;
+use crate::replica::Replica;
 use crate::replication::tests::FakeReplicationProvider;
+use crate::shard::storage;
 use crate::{Promise, Role, ShardWriter};
 
 /// The leader alone holds an entry once its disk does, and that commits it. The replica has its
@@ -581,9 +583,8 @@ async fn the_future_of_the_loop_is_small() {
 /// The files of a shard in term 1, whose log may have entries of an earlier term, with its quorum of
 /// `replication_factor` members, whose loop doesn't run yet.
 async fn parts(env: &Env, replication_factor: u32) -> Parts {
-    let mut files = env.open_files().await;
-    files.replica.set_term(1, None).await.unwrap();
-    let Files { log, replica } = files;
+    let (log, mut replica) = env.open_files().await;
+    replica.set_term(1, None).await.unwrap();
     let head = log.reader().last_entry_id().await.unwrap();
     let ctx = CancellationToken::new();
     let (started, actor) = Quorum::new(ctx, &replica, log, head, replication_factor);
@@ -604,7 +605,7 @@ async fn end(
     replica: Replica<SimFs, Fake>,
 ) {
     let ((), log) = tokio::join!(actor.run(), quorum.close(log));
-    Files { log, replica }.close().await.unwrap();
+    storage::close(log, replica).await.unwrap();
 }
 
 impl Actor<SimFs, Fake> {
@@ -702,7 +703,7 @@ impl Term {
         let ((), log) = tokio::join!(self.actor, self.quorum.close(self.log));
         let replica = self.replica;
         // The test may have closed the log
-        let _ = Files { log, replica }.close().await;
+        let _ = storage::close(log, replica).await;
         self.reader
     }
 }

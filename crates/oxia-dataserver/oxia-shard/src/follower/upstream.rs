@@ -30,7 +30,6 @@ use roble::Fs;
 use tokio::sync::mpsc;
 
 use crate::error::ShardError;
-use crate::files::Files;
 use crate::log::Log;
 use crate::replica::{Applying, Replica};
 use crate::replication::{Replies, Requests, Stream};
@@ -40,7 +39,7 @@ use crate::shard::ShardEnv;
 /// acknowledges those that are durable, and moves the quorum commit offset, up to which the local
 /// replica applies them.
 ///
-/// It has the files of the shard for as long as the shard follows. Its [loop](Actor) has the log,
+/// It has the log and the replica of the shard for as long as the shard follows. Its [loop](Actor) has the log,
 /// which it alone writes, and serves the streams that the leader opens, one after another.
 pub(super) struct Upstream<F: Fs, R> {
     replica: Replica<F, R>,
@@ -54,17 +53,16 @@ pub(super) struct Upstream<F: Fs, R> {
 }
 
 impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
-    /// Takes `files`, whose role ended, for the entries of the leader of their term. The replica
+    /// Takes `log` and `replica`, whose role ended, for the entries of the leader of their term. The replica
     /// applies only what is in `hash_range` of them, if any.
-    pub(super) fn start(files: Files<F, R>, hash_range: Option<HashRange>) -> Self {
-        let (upstream, actor) = Self::new(files, hash_range);
+    pub(super) fn start(log: Log, replica: Replica<F, R>, hash_range: Option<HashRange>) -> Self {
+        let (upstream, actor) = Self::new(log, replica, hash_range);
         upstream.tasks.spawn(actor.run());
         upstream
     }
 
     /// The upstream of [`start`](Self::start), and its loop, which doesn't run yet.
-    fn new(files: Files<F, R>, hash_range: Option<HashRange>) -> (Self, Actor<F, R>) {
-        let Files { log, replica } = files;
+    fn new(log: Log, replica: Replica<F, R>, hash_range: Option<HashRange>) -> (Self, Actor<F, R>) {
         let env = Rc::clone(replica.env());
         let tasks = Tasks::new(env.ctx.child_token());
         let (streams, to_serve) = mpsc::unbounded_channel();
@@ -114,16 +112,14 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
         self.open.strong_count() > 0
     }
 
-    /// Ends the stream, if one is open, and waits for the entries in flight. Returns the files, whose
-    /// log then ends where the member says it does.
-    pub(super) async fn close(mut self) -> Files<F, R> {
+    /// Ends the stream, if one is open, and waits for the entries in flight. Returns the log,
+    /// which then ends where the member says it does, and the replica.
+    pub(super) async fn close(mut self) -> (Log, Replica<F, R>) {
         self.tasks.close().await;
         let log = self.log.await;
         self.replica.stop().await;
-        Files {
-            log: log.expect("the loop that had the log panicked"),
-            replica: self.replica,
-        }
+        let log = log.expect("the loop that had the log panicked");
+        (log, self.replica)
     }
 }
 

@@ -32,6 +32,7 @@ use roble::sim::SimFs;
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::replication::{LocalClient, Stream};
+use crate::shard::storage;
 use crate::shard::{ShardRole, ShardState};
 use buffa::Message;
 use oxia_db::kvstore::tests::kv_metric;
@@ -69,8 +70,8 @@ async fn test_follower_restore_commit_offset() {
 #[compio::test]
 async fn test_follower_stop_drops_its_handles_on_the_database() {
     simulate(async |env| {
-        let state = env.open_files().await.into();
-        let (state, fenced) = ShardState::new_term(state, 1, None).await;
+        let (log, replica) = env.open_files().await;
+        let (state, fenced) = ShardState::new(log, replica).new_term(1, None).await;
         fenced.unwrap();
         let (leader, requests, replies) = LocalClient::open(AHEAD);
         let stream = Stream { requests, replies };
@@ -84,14 +85,14 @@ async fn test_follower_stop_drops_its_handles_on_the_database() {
         let db = format!("{:?}", state.replica().reader());
         assert_eq!(db, "DbReader { handles: 2, .. }");
 
-        let files = state.stop().await;
+        let (log, replica) = state.stop().await;
         assert_eq!(
-            format!("{:?}", files.replica.reader()),
+            format!("{:?}", replica.reader()),
             "DbReader { handles: 1, .. }"
         );
-        assert_eq!(files.log.reader().last_offset(), 0);
+        assert_eq!(log.reader().last_offset(), 0);
         assert!(matches!(ended.await, Ok(Err(ShardError::StreamEnded))));
-        files.close().await.unwrap();
+        storage::close(log, replica).await.unwrap();
     })
     .await;
 }

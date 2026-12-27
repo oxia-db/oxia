@@ -27,9 +27,8 @@ use roble::Fs;
 use tokio::sync::mpsc;
 
 use super::call::{Call, Change, Ended};
-use super::{Published, ShardEnv, ShardRole, ShardState};
+use super::{Published, ShardEnv, ShardRole, ShardState, storage};
 use crate::error::ShardError;
-use crate::files::Files;
 use crate::metrics::DirectorMetrics;
 use crate::replication::ReplicationProvider;
 use crate::{DirectorConfig, Role};
@@ -319,7 +318,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Actor<F, R> {
         let Some(state) = self.state.take() else {
             return Ok(());
         };
-        let closed = state.stop().await.close().await;
+        let (log, replica) = state.stop().await;
+        let closed = storage::close(log, replica).await;
         self.put(None);
         match &closed {
             Ok(()) => tracing::info!(shard = self.id, "Closed the shard"),
@@ -354,15 +354,15 @@ async fn open<F: Fs + 'static, R: ReplicationProvider + 'static>(
         removed.map_err(ShardError::Snapshots)?;
     }
     let env = Rc::new(env);
-    let files = Files::open(Rc::clone(&env), key_sorting).await?;
+    let (log, replica) = storage::open(Rc::clone(&env), key_sorting).await?;
     tracing::info!(
         namespace = env.namespace,
         shard = env.shard,
-        term = files.replica.term().number,
-        commit_offset = files.log.reader().quorum_commit_offset(),
+        term = replica.term().number,
+        commit_offset = log.reader().quorum_commit_offset(),
         "Opened the shard"
     );
-    Ok(Box::new(files.into()))
+    Ok(Box::new(ShardState::new(log, replica)))
 }
 
 #[cfg(test)]
