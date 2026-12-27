@@ -133,6 +133,8 @@ oxia-shard        ShardDirector, and a trait for each of the callers of a shard:
                   Director; and the shard: the Shard, with its event loop, what it shows (view),
                   and the changes that it makes
   config            the configuration of the Director, and that of the logs
+  messages          the changes that the coordinator, and the leaders on other servers, ask a shard
+                    for, and those that wait
   log               the Log, for the one who writes it, its LogReaders, and its offsets
   handler           what the Shard does with each call, in a file for each trait of its
                     callers, where the slots have one for each gRPC service: writer, reader,

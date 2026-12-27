@@ -27,7 +27,9 @@ pub(crate) mod follower;
 pub(crate) mod leader;
 mod make_change;
 mod state;
+mod under_way;
 
 pub(crate) use self::commit_offset::CommitOffset;
 pub(crate) use self::make_change::EndedChange;
 pub(crate) use self::state::{OpenFiles, Outcome, ShardState, now_millis};
+pub(crate) use self::under_way::{Event, UnderWay, ended};

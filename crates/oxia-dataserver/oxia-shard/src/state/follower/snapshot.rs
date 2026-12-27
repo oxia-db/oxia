@@ -22,8 +22,8 @@ use oxia_proto::replication::{SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
 
 use super::Follower;
-use crate::change::Stream;
 use crate::error::ShardError;
+use crate::messages::Stream;
 use crate::replication::ReplicationProvider;
 use crate::state::{OpenFiles, Outcome, ShardState, now_millis};
 use crate::{Shard, SplitRange};

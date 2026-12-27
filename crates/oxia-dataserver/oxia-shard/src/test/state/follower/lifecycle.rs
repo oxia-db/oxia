@@ -28,8 +28,8 @@ use oxia_proto::replication::Feature;
 use roble::sim::SimFs;
 
 use super::fixtures::*;
-use crate::change::Stream;
 use crate::error::ShardError;
+use crate::messages::Stream;
 use crate::state::ShardState;
 use crate::tests::files::close_files;
 use buffa::Message;

@@ -43,12 +43,12 @@
     reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
 )]
 
-mod change;
 mod config;
 mod director;
 pub mod error;
 mod handler;
 mod log;
+mod messages;
 pub mod replication;
 mod shard;
 mod state;

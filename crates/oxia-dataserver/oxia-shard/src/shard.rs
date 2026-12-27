@@ -28,15 +28,13 @@ use oxia_metrics::UpDownCounter;
 use roble::Fs;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::change::{
-    ControlChange, Event, ReplicationChange, ShardChange, UnderWay, Waiting, ended,
-};
 use crate::error::ShardError;
 #[cfg(any(test, feature = "test-util"))]
 use crate::log::LogReader;
 use crate::log::{Log, WatchedOffset};
+use crate::messages::{ControlChange, ReplicationChange, ShardChange, Waiting};
 use crate::replication::ReplicationProvider;
-use crate::state::{CommitOffset, EndedChange, OpenFiles, ShardState};
+use crate::state::{CommitOffset, EndedChange, Event, OpenFiles, ShardState, UnderWay, ended};
 use crate::view::{Opened, View};
 use crate::{DirectorConfig, LeaderCount, Role};
 

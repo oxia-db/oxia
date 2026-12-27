@@ -18,8 +18,8 @@
 use oxia_async::promise;
 use roble::Fs;
 
-use crate::change::{ReplicationChange, Stream};
 use crate::error::ShardError;
+use crate::messages::{ReplicationChange, Stream};
 use crate::replication::ReplicationProvider;
 use crate::{Shard, ShardReplication, SplitRange};
 use oxia_stream::{Replies, Requests};

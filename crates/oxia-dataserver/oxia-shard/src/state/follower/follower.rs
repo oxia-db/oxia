@@ -21,9 +21,9 @@ use oxia_db::{Database, DatabaseReader, DbReader};
 use roble::Fs;
 
 use super::take_entries::{EntriesWorker, LeaderStream};
-use crate::change::Stream;
 use crate::error::ShardError;
 use crate::log::Log;
+use crate::messages::Stream;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::{CommitOffset, OpenFiles};
 use crate::{Shard, SplitRange};

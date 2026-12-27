@@ -30,9 +30,9 @@ use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 use crate::Shard;
-use crate::change::Stream;
 use crate::error::ShardError;
 use crate::log::Log;
+use crate::messages::Stream;
 use crate::state::CommitOffset;
 
 /// The worker of one stream of the leader: it appends the entries at the offsets that the leader gave

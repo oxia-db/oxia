@@ -17,8 +17,8 @@
 use oxia_async::promise;
 use roble::Fs;
 
-use crate::change::ControlChange;
 use crate::error::ShardError;
+use crate::messages::ControlChange;
 use crate::replication::ReplicationProvider;
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Shard, ShardControl, ShardStatus};
 

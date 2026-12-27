@@ -27,9 +27,9 @@ use oxia_async::CancellationToken;
 use oxia_error::Code;
 
 use super::fixtures::*;
-use crate::change::Stream;
 use crate::error::ShardError;
 use crate::log::tests::{TempDir, assert_v1, copy_go_wal, shard_dir};
+use crate::messages::Stream;
 use crate::state::ShardState;
 use oxia_db::kvstore::tests::{DirFs, Op};
 use oxia_db::tests::{commit_offset, poll_now, put_raw};

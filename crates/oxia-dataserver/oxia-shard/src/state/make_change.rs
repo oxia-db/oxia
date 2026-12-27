@@ -18,8 +18,8 @@ use oxia_async::CancellationToken;
 use roble::Fs;
 
 use crate::Shard;
-use crate::change::{Answer, ControlChange, ReplicationChange, ShardChange, give};
 use crate::error::ShardError;
+use crate::messages::{Answer, ControlChange, ReplicationChange, ShardChange, give};
 use crate::replication::ReplicationProvider;
 use crate::state::{Outcome, ShardState};
 

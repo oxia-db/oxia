@@ -35,9 +35,9 @@ use oxia_async::{CancellationToken, Promise};
 use oxia_db::{Database, DatabaseReader, Db, DbReader, INVALID_TERM};
 use roble::Fs;
 
-use crate::change::Stream;
 use crate::error::ShardError;
 use crate::log::Log;
+use crate::messages::Stream;
 use crate::replication::ReplicationProvider;
 use crate::state::CommitOffset;
 use crate::state::fenced::{Fenced, check_new_term, fence, truncate};
