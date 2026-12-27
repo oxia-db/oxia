@@ -110,6 +110,9 @@ async fn test_shard_placement_remembers_the_other_slots() {
 
         // It is here, and no call has made it yet
         assert_eq!(recall(1), Lookup::Miss);
+        let director = &slot_ctx.local().director;
+        director.get_or_create(1, NAMESPACE).unwrap();
+        assert_eq!(recall(1), Lookup::Slot(SlotId::new(0)));
         assert_eq!(recall(2), Lookup::Miss);
         assert_eq!(open(2).await.await, Some(SlotId::new(1)));
         assert_eq!(recall(2), Lookup::Slot(SlotId::new(1)));

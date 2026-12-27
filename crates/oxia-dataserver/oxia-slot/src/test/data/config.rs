@@ -30,3 +30,16 @@ fn test_data_slot_config_takes_the_interval_of_the_checksums() {
         assert_eq!(slot_config.checksum_interval, expected);
     }
 }
+
+/// The logs show how many slots there are, and nothing of the file system.
+#[test]
+fn test_data_slot_config_debug() {
+    let mut config = Config::default();
+    config.fill_defaults();
+    let slot_config = DataSlotConfig::new(config, FileFs, ReplicationProviderFactory::default());
+    let expected = format!(
+        "DataSlotConfig {{ data_slots: {}, .. }}",
+        slot_config.data_slots
+    );
+    assert_eq!(format!("{slot_config:?}"), expected);
+}

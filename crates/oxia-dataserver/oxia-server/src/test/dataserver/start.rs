@@ -433,7 +433,7 @@ async fn test_server_start_does_nothing_in_a_cancelled_context() {
 }
 
 /// The bootstrap goes on while the server runs, and returns once its host cancels the context: the
-/// server then only has to close.
+/// server then only has to close, and another bootstrap returns at once.
 #[compio::test]
 async fn test_server_bootstrap_lasts_until_the_end_of_the_context() {
     let _ports = ports();
@@ -441,18 +441,22 @@ async fn test_server_bootstrap_lasts_until_the_end_of_the_context() {
     let ctx = CancellationToken::new();
     let config = config(1, &dir);
     let mut server = DataServer::new(ctx.clone(), config.clone());
-    let mut serving = pin!(server.bootstrap());
     let runs = async {
         while !answers(&config, true).await {}
         oxia_rt::sleep(Duration::from_millis(200)).await;
         assert!(answers(&config, true).await);
     };
-    tokio::select! {
-        ended = &mut serving => panic!("it returned {ended:?}"),
-        () = runs => {}
+    {
+        let mut serving = pin!(server.bootstrap());
+        tokio::select! {
+            ended = &mut serving => panic!("it returned {ended:?}"),
+            () = runs => {}
+        }
+        ctx.cancel();
+        serving.await.unwrap();
     }
-    ctx.cancel();
-    serving.await.unwrap();
+    server.bootstrap().await.unwrap();
+    server.close().await.unwrap();
 }
 
 /// A server that never started has nothing to close, and doesn't start then. One that runs starts no more: another

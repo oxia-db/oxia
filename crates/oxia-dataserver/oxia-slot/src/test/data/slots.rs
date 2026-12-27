@@ -23,6 +23,7 @@ use grpc_compio::server::{Call, Service, SlotHandle};
 use grpc_compio::service::CallType;
 use grpc_compio::{Code, Status};
 use http::{HeaderMap, HeaderValue};
+use oxia_auth::PROVIDER_OIDC;
 use oxia_config::Config;
 use oxia_logging::configure_logger;
 use oxia_metrics::gather;
@@ -85,6 +86,44 @@ async fn test_each_port_takes_large_messages() {
         assert_eq!(long, short, "{path}");
     }
     server.close().await;
+}
+
+/// Each port refuses a call without a token, if it is told to check them.
+#[compio::test]
+async fn test_each_port_checks_the_tokens() {
+    const KEY: &str = "-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=
+-----END PUBLIC KEY-----
+";
+    let files = TempDir::new("token-key");
+    std::fs::create_dir_all(&files.0).unwrap();
+    let key_file = files.0.join("key.pem");
+    std::fs::write(&key_file, KEY).unwrap();
+    let issuer = serde_json::json!({"allowedAudiences": "oxia", "staticKeyFile": key_file});
+    let auth = AuthOptions {
+        provider: PROVIDER_OIDC.to_owned(),
+        provider_params: serde_json::json!({"issuers": {"https://issuer": issuer}}).to_string(),
+        ..AuthOptions::default()
+    };
+    let server = TestServer::start_with(TlsOptions::default(), auth).await;
+    for port in [Public, Internal] {
+        let client = server.client(port, None);
+        let called = client.invoke(HEALTH_CHECK, Bytes::new(), of_instance(), None);
+        let refused = called.await.unwrap_err();
+        assert_eq!(refused.code(), Code::Unauthenticated, "{port:?}");
+    }
+    server.close().await;
+}
+
+/// A slot whose port can't check the tokens as it is told to doesn't start.
+#[compio::test]
+#[should_panic(expected = "not implemented: authentication provider")]
+async fn test_ports_need_a_known_authentication_provider() {
+    let auth = AuthOptions {
+        provider: "unknown".to_owned(),
+        ..AuthOptions::default()
+    };
+    TestServer::start_with(TlsOptions::default(), auth).await;
 }
 
 /// Each port takes a header longer than the 16 KiB that grpc-compio takes by default.
@@ -358,6 +397,11 @@ struct TestServer {
 impl TestServer {
     /// A server whose ports have `tls`.
     async fn start(tls: TlsOptions) -> Self {
+        Self::start_with(tls, AuthOptions::default()).await
+    }
+
+    /// A server whose ports have `tls`, and check the tokens of the calls as `auth` says.
+    async fn start_with(tls: TlsOptions, auth: AuthOptions) -> Self {
         let files = TempDir::new("ports");
         let mut config = Config::default();
         config.server.cores = 1;
@@ -368,7 +412,7 @@ impl TestServer {
         let port = GrpcPortConfig {
             bind_address: "127.0.0.1:0".to_owned(),
             tls,
-            ..GrpcPortConfig::default()
+            auth,
         };
         let port = GrpcServer::new("test", &port).await.unwrap();
         let (health, calls) = (ServerBridge::new(), ServerBridge::new());
@@ -388,7 +432,9 @@ impl TestServer {
             Some((manifest, calls.clone())),
         );
         let (public, internal) = ((port.clone(), health), Some((port, calls)));
+        assert!(format!("{:?}", public.0).starts_with("GrpcServer { address: 127.0.0.1:"));
         let data = DataSlots::new(ctx, slot_config, shared, &bridge, public, internal);
+        assert!(format!("{data:?}").starts_with("DataSlots { config: DataSlotConfig {"));
         let (data, ctl) = (data.bootstrap(), ctl.bootstrap());
         data.ready().await.unwrap();
         ctl.ready().await.unwrap();

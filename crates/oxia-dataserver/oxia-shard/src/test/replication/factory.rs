@@ -35,3 +35,11 @@ fn test_replication_provider_factory_make() {
     assert_eq!(*make(&factory, "b"), (true, "b".to_owned()));
     assert_eq!(*make(&factory, "c"), (true, "c".to_owned()));
 }
+
+/// The one of a server without another calls the followers by gRPC, without TLS.
+#[test]
+fn a_factory_makes_grpc_providers() {
+    let factory = ReplicationProviderFactory::default();
+    let shown = format!("{factory:?}");
+    assert_eq!(shown, "ReplicationProviderFactory { has_tls: false, .. }");
+}

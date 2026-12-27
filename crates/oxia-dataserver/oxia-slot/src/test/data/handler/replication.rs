@@ -27,6 +27,7 @@ use oxia_shard::{Director, Leadership, ShardControl};
 use roble::sim::SimFs;
 
 use super::*;
+use crate::tests::fixtures::{Start, TestData, on_data_slot, stop};
 use crate::tests::local::LocalServer;
 
 const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
@@ -358,4 +359,14 @@ fn headers(fields: &[(&'static str, &str)]) -> HeaderMap {
         headers.append(HeaderName::from_static(name), value);
     }
     headers
+}
+
+/// The service of a slot has the shards of the slot.
+#[compio::test]
+async fn test_replication_service_has_the_shards_of_its_slot() {
+    let check = async |slot_ctx: &SlotContext<TestData>| {
+        let service = ReplicationService::new(slot_ctx);
+        assert!(Rc::ptr_eq(&service.director, &slot_ctx.local().director));
+    };
+    on_data_slot(Start::Bound, check, stop).await;
 }

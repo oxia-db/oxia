@@ -19,6 +19,10 @@ use serde::Deserialize;
 
 use crate::DEFAULT_LOG_LEVEL;
 
+#[cfg(test)]
+#[path = "test/options.rs"]
+mod tests;
+
 /// The logs of a server, as Go's `LogOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]

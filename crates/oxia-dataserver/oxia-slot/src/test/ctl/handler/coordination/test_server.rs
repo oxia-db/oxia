@@ -130,6 +130,7 @@ impl TestServer {
             ServerBridge::new(),
             Some((manifest, self.calls.clone())),
         );
+        assert_eq!(format!("{ctl:?}"), "CtlSlots { .. }");
         let ctl = ctl.bootstrap();
         ctl.ready().await.unwrap();
         ctl

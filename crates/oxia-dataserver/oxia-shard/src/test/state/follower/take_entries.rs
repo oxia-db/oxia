@@ -217,6 +217,24 @@ async fn test_take_entries_fails_when_an_append_fails() {
     .await;
 }
 
+/// The entries in flight after the one that fails go with it: the stream has ended.
+#[compio::test]
+async fn the_entries_in_flight_after_one_that_fails_are_dropped() {
+    simulate(async |env| {
+        let (mut leader, mut taking) = env.taking(1);
+        for offset in [1000, 1001] {
+            // The log refuses any entry but the next one
+            let append = taking.log.append(&entry(offset));
+            taking.in_flight.push_back(InFlight { offset, append });
+        }
+        let log = taking.take_entries(CancellationToken::new()).await;
+        assert!(leader.acks.recv().await.is_none());
+        assert_eq!(env.reader.next_offset(), 0);
+        env.log.replace(Some(log));
+    })
+    .await;
+}
+
 /// So does a log that can't start over at the first entry of the leader, chained after its CRC.
 #[compio::test]
 async fn an_empty_log_that_fails_to_start_over_ends_the_stream() {

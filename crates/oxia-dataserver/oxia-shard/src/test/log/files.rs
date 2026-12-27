@@ -575,11 +575,11 @@ async fn test_remove_log_removes_its_files() {
 /// The files of a log go with it, also those of one that can't delete itself any more.
 #[compio::test]
 async fn test_delete_log_removes_its_files() {
-    use crate::tests::files::open_in;
-
     run("delete", async |dir| {
         for (shard, closed) in [(0, false), (1, true)] {
-            let (_, (log, ..)) = open_in(&dir, shard).await;
+            let config = log_config_with(&dir, SEGMENT_SIZE);
+            let log = open_log(&config, NAMESPACE, shard, INVALID_OFFSET).await;
+            let log = log.unwrap();
             append_all(log.wal(), (0..3).map(|o| entry(1, o, 10))).await;
             if closed {
                 log.wal().clone().close().await.unwrap();
@@ -590,4 +590,27 @@ async fn test_delete_log_removes_its_files() {
         }
     })
     .await;
+}
+
+/// A log that ends before the entries that the database applied says so as it starts over after them.
+#[compio::test]
+async fn a_log_that_ends_before_the_database_says_so() {
+    let logs = oxia_db::tests::CapturedLogs::new(tracing::Level::INFO);
+    run("before", async |dir| {
+        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        append_all(&wal, (0..3).map(|o| entry(1, o, 10))).await;
+        wal.close().await.unwrap();
+        assert_eq!(LogConfig::default().segment_size, DEFAULT_SEGMENT_SIZE);
+        let config = log_config_with(&dir, SEGMENT_SIZE);
+        let log = open_log(&config, NAMESPACE, 0, 9).await.unwrap();
+        assert_eq!((log.wal().first_offset(), log.wal().head()), (10, 10));
+        assert_eq!(
+            (log.reader().applied_offset(), log.reader().applied().get()),
+            (9, 9)
+        );
+        log.close().await.unwrap();
+    })
+    .await;
+    let logged = logs.lines("The wal ends before the database");
+    assert!(logged[0].contains("head=3 next_offset=10"), "{logged:?}");
 }

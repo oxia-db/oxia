@@ -223,3 +223,29 @@ async fn test_check_instance_id_of_almost_an_unchecked_method() {
         assert_eq!(status.code(), Code::Unauthenticated, "{path}");
     }
 }
+
+/// A server that closes refuses the calls for a shard, and lets the others in.
+#[compio::test]
+async fn test_a_server_that_closes_refuses_the_calls_for_a_shard() {
+    struct Closing;
+    impl ServerInstance for Closing {
+        fn instance_id(&self) -> Option<&str> {
+            Some("instance-1")
+        }
+
+        fn is_closing(&self) -> bool {
+            true
+        }
+    }
+    let fields = [
+        (":authority", &b"localhost:6649"[..]),
+        (METADATA_INSTANCE_ID, &b"instance-1"[..]),
+    ];
+    let check = async |path| admit(InstanceControl(Closing), path, &fields).await.0;
+
+    let status = check("/replication.OxiaCoordination/NewTerm").await;
+    let refused = ProtocolError::from_status(&status);
+    assert_eq!(refused, Some(ProtocolError::ResourceUnavailable));
+    let status = check("/replication.OxiaCoordination/GetInfo").await;
+    assert_eq!(status.code(), Code::Ok);
+}

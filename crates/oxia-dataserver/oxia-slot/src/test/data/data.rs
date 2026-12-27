@@ -68,6 +68,7 @@ async fn test_data_slot_instance_id() {
             assert_eq!(ServerInstance::instance_id(slot_ctx), instance_id);
             let debug = format!("{:?}", slot_ctx.local());
             assert_eq!(debug, "DataSlot { closing: false, .. }");
+            assert!(!ServerInstance::is_closing(slot_ctx));
             steps.wait().await;
         };
         on_data_slots(start, check, stop).await;

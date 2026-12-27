@@ -59,3 +59,7 @@ pub fn generate_assignments(num_shards: u32, key_sorting: KeySortingType) -> Sha
         ..Default::default()
     }
 }
+
+#[cfg(test)]
+#[path = "test/assignments.rs"]
+mod tests;

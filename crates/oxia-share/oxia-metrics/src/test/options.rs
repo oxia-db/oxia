@@ -58,3 +58,26 @@ fn test_metric_options_url() {
     };
     assert_eq!(disabled.url(), None);
 }
+
+/// What is set stays, and the rest comes from the other options, then from the defaults.
+#[test]
+fn test_metric_options_merge() {
+    let options = |enabled, bind_address: &str, cert_file: &str| MetricOptions {
+        enabled,
+        bind_address: bind_address.to_owned(),
+        tls: TlsOptions {
+            cert_file: cert_file.to_owned(),
+            ..TlsOptions::default()
+        },
+    };
+
+    let mut merged = options(Some(false), "", "");
+    merged.merge(options(Some(true), "localhost:9090", "cert.pem"));
+    assert_eq!(merged, options(Some(false), "localhost:9090", "cert.pem"));
+    merged.fill_defaults();
+    assert_eq!(merged, options(Some(false), "localhost:9090", "cert.pem"));
+
+    let mut unset = MetricOptions::default();
+    unset.fill_defaults();
+    assert_eq!(unset, options(None, "0.0.0.0:8080", ""));
+}

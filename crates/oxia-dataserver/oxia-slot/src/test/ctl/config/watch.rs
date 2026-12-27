@@ -76,7 +76,9 @@ async fn test_watch_config() {
     assert_eq!(changes.len(), 1, "{changes:?}");
     assert!(logs.lines("Some changes").is_empty());
 
-    fs::write(&path, "server: { cores: 3 }\n").unwrap();
+    // Without a number in the file, the server has that of the machine
+    let cores = config.config().server.cores + 1;
+    fs::write(&path, format!("server: {{ cores: {cores} }}\n")).unwrap();
     logged("configuration file has changed.").await;
     logged("Some changes of the configuration apply only once").await;
 

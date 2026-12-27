@@ -40,6 +40,16 @@ async fn test_watch_file_signals_write_and_closes_on_cancel() {
     assert_eq!(next(&mut changes).await, None);
 }
 
+/// The name of a file alone is one of the working directory, which is then watched: `watch` checks that
+/// it is. The test leaves that directory as it is, which the other tests share.
+#[compio::test]
+async fn test_watch_file_watches_a_path_without_a_directory() {
+    let ctx = CancellationToken::new();
+    let mut changes = watch(&ctx, Path::new("oxia-file-no-directory.yaml")).await;
+    ctx.cancel();
+    assert_eq!(next(&mut changes).await, None);
+}
+
 /// It says so, and never calls: whoever watches goes on without the changes.
 #[compio::test]
 async fn test_watch_file_returns_for_missing_directory() {

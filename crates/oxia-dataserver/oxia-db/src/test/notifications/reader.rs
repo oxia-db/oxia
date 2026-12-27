@@ -37,6 +37,7 @@ async fn a_reader_gives_the_batches_after_its_offset() {
         }
         let mut reader = db.reader().notifications(0);
         assert_eq!(next(&mut reader).await.unwrap(), [1, 2]);
+        assert_eq!(reader.batches().len(), 2);
 
         let mut waiting = pin!(next(&mut reader));
         assert!(poll_now(waiting.as_mut()).is_pending());

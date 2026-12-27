@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use buffa::Message;
 use oxia_async::promise;
-use oxia_db::tests::{poll_now, put, puts, write_entry};
+use oxia_db::tests::{CapturedLogs, poll_now, put, puts, write_entry};
 use oxia_db::{Database, Db, DbReader, INVALID_OFFSET};
 use oxia_proto::proto::SessionMetadata;
 use oxia_proto::replication::{EntryId, LogEntry};
@@ -336,6 +336,9 @@ async fn what_is_in_flight_as_the_term_ends_counts() {
         let log = term.close().await;
         assert_eq!(committed.get(), 1);
         assert_eq!((log.durable_offset(), log.next_offset()), (2, 3));
+        // The next state has the log
+        voter.ack(2);
+        assert_eq!(committed.get(), 1);
     })
     .await;
 }
@@ -363,6 +366,7 @@ async fn the_term_ends_once_no_member_gets_its_entries() {
 /// are no votes, and the worker gets none of them, which it would finish as the entry that took their offset. They leave their room.
 #[compio::test]
 async fn the_entries_after_one_that_fails_are_rewound() {
+    let _logged = CapturedLogs::new(tracing::Level::WARN);
     simulate(async |env| {
         let mut term = Term::new(&env, 1).await;
         let quorum = Rc::clone(&term.quorum);

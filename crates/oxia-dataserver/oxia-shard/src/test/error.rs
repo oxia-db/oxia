@@ -138,4 +138,6 @@ fn the_status_of_a_follower_goes_on_without_its_metadata() {
 fn a_closed_database_is_a_closed_shard() {
     let error = ShardError::from(DbError::Closed);
     assert!(matches!(error, ShardError::Closed), "{error}");
+    let error = ShardError::from(DbError::UnsupportedControlRequest);
+    assert!(matches!(error, ShardError::DatabaseFailed(_)), "{error}");
 }

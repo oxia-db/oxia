@@ -136,6 +136,23 @@ async fn test_leader_controller_notifications_resume_echoes_requested_offset() {
     .await;
 }
 
+/// The batches that are there already come one by one, whatever the database reads at once.
+#[compio::test]
+async fn a_subscriber_gets_each_of_the_batches_before_it() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        for key in ["a", "b", "c"] {
+            write(&lc, key).await.unwrap();
+        }
+        let (_subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
+        env.eventually(async || batches.borrow().len() == 4).await;
+        let offsets: Vec<_> = batches.borrow().iter().map(|batch| batch.offset).collect();
+        assert_eq!(offsets, [INVALID_OFFSET, 0, 1, 2]);
+        lc.close().await;
+    })
+    .await;
+}
+
 #[compio::test]
 async fn test_leader_controller_notifications_resume_before_the_first_batch() {
     simulate(async |env| {

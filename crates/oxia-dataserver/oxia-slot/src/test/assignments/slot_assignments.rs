@@ -15,12 +15,14 @@
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
+use oxia_async::watch;
 use oxia_db::tests::{WakeCounter, poll_now};
 use oxia_metrics::gather;
 use oxia_proto::io::oxia::proto::v1::KeySorting;
 use oxia_proto::replication::KeySortingType;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
+use oxia_rt::{spawn, yield_now};
 
 use super::*;
 use crate::assignments::tests::fixtures::{
@@ -40,6 +42,30 @@ fn test_uninitialized_assignment_dispatcher() {
         Some(ProtocolError::NotInitialized)
     );
     assert_eq!(err.message(), "oxia: server not initialized yet");
+}
+
+/// The slot has each version that the ctl slot gives, until its context ends.
+#[compio::test]
+async fn test_slot_assignments_follow_the_ctl_slot() {
+    let slot_assignments = Rc::new(SlotAssignments::new());
+    let (given, latest) = watch();
+    let ctx = CancellationToken::new();
+    let following = spawn({
+        let (followed, ctx) = (Rc::clone(&slot_assignments), ctx.clone());
+        async move { followed.follow(ctx, latest).await }
+    });
+    for leader in ["server1", "server2"] {
+        let message = assignments(vec![(
+            DEFAULT_NAMESPACE,
+            namespace(vec![shard_assignment(0, leader, 0, u32::MAX)]),
+        )]);
+        given.publish(Arc::new(Assignments::from(message)));
+        yield_now().await;
+        let followed = slot_assignments.leader(0);
+        assert_eq!(followed.as_deref(), Some(leader.as_bytes()));
+    }
+    ctx.cancel();
+    following.await.unwrap();
 }
 
 #[test]

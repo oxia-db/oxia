@@ -32,10 +32,12 @@ use oxia_sharding::generate_assignments;
 use oxia_stream::ReplyStream;
 
 use super::fixtures::{next_reply, service, view};
+use grpc_compio::server::SlotContext;
+
 use crate::assignments::{Assignments, SlotAssignments};
 use crate::data::handler::client::ClientService;
 use crate::initial::CalledAuthority;
-use crate::tests::fixtures::{assignments, leading};
+use crate::tests::fixtures::{Start, TestData, assignments, leading, on_data_slot, stop};
 
 /// A client on `a:1` that asks for the assignments, and its call. The transport takes a reply once
 /// the client took the one before.
@@ -308,4 +310,15 @@ fn test_get_shard_assignments_ends_when_the_server_closes() {
         assert_eq!(client.next_message(), None);
         assert!(matches!(client.ended, Some(Ok(()))));
     }
+}
+
+/// The service of a slot has the shards and the assignments of the slot.
+#[compio::test]
+async fn test_client_service_has_the_shards_of_its_slot() {
+    let check = async |slot_ctx: &SlotContext<TestData>| {
+        let (service, slot) = (ClientService::new(slot_ctx), slot_ctx.local());
+        assert!(Rc::ptr_eq(&service.director, &slot.director));
+        assert!(Rc::ptr_eq(&service.assignments, &slot.assignments));
+    };
+    on_data_slot(Start::Bound, check, stop).await;
 }
