@@ -20,7 +20,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::task::Waker;
 
 use oxia_async::Watch;
 use oxia_error::{ProtocolError, Status};
@@ -51,13 +50,10 @@ pub(super) struct Shared {
     /// Whether they are closed: the streams of the clients end, and those of
     /// the coordinator.
     pub(super) closed: Cell<bool>,
-    /// Wakes the tasks that wait for a new version, or for the close,
-    /// other than the streams of the clients.
-    changed: Notify,
-    /// The task of the stream of each client, while it waits for new
-    /// assignments, in the order the clients came: a simulation wakes them in
-    /// the same order at every run.
-    pub(super) clients: RefCell<Vec<Rc<RefCell<Option<Waker>>>>>,
+    /// Wakes the tasks that wait for a new version, or for the close, the streams of the
+    /// clients too, in the order in which they came to wait: a simulation wakes them in the
+    /// same order at every run.
+    pub(super) changed: Notify,
     pub(super) active_clients: ActiveClients,
 }
 
@@ -85,18 +81,6 @@ pub(super) struct Current {
     pub(super) assignments: Arc<Assignments>,
 }
 
-impl Shared {
-    /// Wakes the streams that wait, to send the new assignments, or to end.
-    fn wake_clients(&self) {
-        for slot in self.clients.borrow().iter() {
-            let waker = slot.borrow_mut().take();
-            if let Some(waker) = waker {
-                waker.wake();
-            }
-        }
-    }
-}
-
 impl SlotAssignments {
     /// One that has no assignments yet, as Go's
     /// `NewShardAssignmentDispatcher`: it refuses the clients until the first
@@ -114,7 +98,6 @@ impl SlotAssignments {
         current.assignments = assignments;
         drop(current);
         self.shared.changed.notify_waiters();
-        self.shared.wake_clients();
     }
 
     /// Applies each version of the assignments that the ctl slot gives, for as long as the slot runs.
@@ -199,7 +182,6 @@ impl SlotAssignments {
     pub(crate) fn close(&self) {
         self.shared.closed.set(true);
         self.shared.changed.notify_waiters();
-        self.shared.wake_clients();
     }
 }
 

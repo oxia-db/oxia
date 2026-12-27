@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::pin::pin;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 
 use oxia_db::tests::{WakeCounter, poll_now};
 use oxia_metrics::gather;
@@ -61,10 +61,10 @@ fn test_shard_assignment_dispatcher_initialized() {
     let updates = slot_assignments
         .register_for_updates(DEFAULT_NAMESPACE.as_bytes(), no_leader)
         .unwrap();
-    assert_eq!(slot_assignments.shared.clients.borrow().len(), 1);
+    assert_eq!(Rc::strong_count(&slot_assignments.shared), 2);
     // The client goes away
     drop(updates);
-    assert!(slot_assignments.shared.clients.borrow().is_empty());
+    assert_eq!(Rc::strong_count(&slot_assignments.shared), 1);
 }
 
 #[test]
@@ -443,5 +443,5 @@ fn test_slot_assignments_register_for_updates_fails_with_the_leader() {
         .register_for_updates(b"", refused)
         .unwrap_err();
     assert_eq!(err.message(), "no leader");
-    assert!(slot_assignments.shared.clients.borrow().is_empty());
+    assert_eq!(Rc::strong_count(&slot_assignments.shared), 1);
 }

@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use std::pin::pin;
-use std::sync::Arc;
-use std::task::Context;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
 
 use buffa::Message;
 use oxia_db::tests::{WakeCounter, poll_now};
@@ -64,14 +64,10 @@ fn test_client_updates_dropped_leaves_the_clients() {
     let mut second = slot_assignments
         .register_for_updates(b"", no_leader)
         .unwrap();
-    assert_eq!(second.shared.clients.borrow().len(), 2);
-
+    // Beside the assignments of the slot
+    assert_eq!(Rc::strong_count(&second.shared), 3);
     drop(first);
-    {
-        let clients = second.shared.clients.borrow();
-        assert_eq!(clients.len(), 1);
-        assert!(Rc::ptr_eq(&clients[0], &second.slot));
-    }
+    assert_eq!(Rc::strong_count(&second.shared), 2);
 
     assert!(poll_now(second.next()).is_ready());
     let wakes = Arc::new(WakeCounter::default());
@@ -86,6 +82,74 @@ fn test_client_updates_dropped_leaves_the_clients() {
         next.as_mut().poll(&mut cx),
         Poll::Ready(Some(single_shard_assignments("server2").encode_to_bytes()))
     );
+}
+
+/// The streams wake in the order in which they came to wait, by a version and by the close: there are
+/// more of them here than tokio's `Notify` wakes in one go.
+#[test]
+fn test_client_updates_next_wakes_in_order() {
+    const CLIENTS: usize = 100;
+    struct InOrder(usize, Arc<Mutex<Vec<usize>>>);
+    impl Wake for InOrder {
+        fn wake(self: Arc<Self>) {
+            self.1.lock().unwrap().push(self.0);
+        }
+    }
+
+    let slot_assignments = SlotAssignments::new();
+    update(&slot_assignments, single_shard_assignments("server1"));
+    let register = |_| slot_assignments.register_for_updates(b"", no_leader);
+    let mut clients: Vec<_> = (0..CLIENTS).map(|i| register(i).unwrap()).collect();
+    for client in &mut clients {
+        assert!(poll_now(client.next()).is_ready());
+    }
+    let woken = Arc::new(Mutex::new(Vec::new()));
+    let second = || update(&slot_assignments, single_shard_assignments("server2"));
+    let close = || slot_assignments.close();
+    let changes: [(&dyn Fn(), bool); 2] = [(&second, true), (&close, false)];
+    for (change, goes_on) in changes {
+        let mut waiting: Vec<_> = clients.iter_mut().map(|c| Box::pin(c.next())).collect();
+        let wakers = (0..CLIENTS).map(|i| Waker::from(Arc::new(InOrder(i, Arc::clone(&woken)))));
+        for (next, waker) in waiting.iter_mut().zip(wakers) {
+            let mut cx = Context::from_waker(&waker);
+            assert!(next.as_mut().poll(&mut cx).is_pending());
+        }
+        change();
+        let woken = std::mem::take(&mut *woken.lock().unwrap());
+        assert_eq!(woken, (0..CLIENTS).collect::<Vec<_>>());
+        for next in &mut waiting {
+            let Poll::Ready(answer) = poll_now(next.as_mut()) else {
+                panic!("it was woken for nothing")
+            };
+            assert_eq!(answer.is_some(), goes_on);
+        }
+    }
+}
+
+/// A version, or a close, that comes after a client was woken, and before it looks, isn't missed.
+#[test]
+fn test_client_updates_next_after_another_change() {
+    let slot_assignments = SlotAssignments::new();
+    update(&slot_assignments, single_shard_assignments("server1"));
+    let mut updates = slot_assignments
+        .register_for_updates(b"", no_leader)
+        .unwrap();
+    assert!(poll_now(updates.next()).is_ready());
+    {
+        let mut waiting = pin!(updates.next());
+        assert!(poll_now(waiting.as_mut()).is_pending());
+        for leader in ["server2", "server3"] {
+            update(&slot_assignments, single_shard_assignments(leader));
+        }
+        let latest = single_shard_assignments("server3").encode_to_bytes();
+        assert_eq!(poll_now(waiting.as_mut()), Poll::Ready(Some(latest)));
+    }
+
+    let mut waiting = pin!(updates.next());
+    assert!(poll_now(waiting.as_mut()).is_pending());
+    update(&slot_assignments, single_shard_assignments("server4"));
+    slot_assignments.close();
+    assert_eq!(poll_now(waiting.as_mut()), Poll::Ready(None));
 }
 
 /// A client whose namespace a later version doesn't have any more gets

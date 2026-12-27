@@ -14,10 +14,7 @@
 
 //! What a client of a data slot gets of the assignments.
 
-use std::cell::RefCell;
-use std::future::poll_fn;
 use std::rc::Rc;
-use std::task::{Poll, Waker};
 
 use bytes::Bytes;
 
@@ -33,12 +30,10 @@ mod tests;
 /// client still busy with a version gets the latest one next, and none of
 /// those in between, as from Go's mailbox of one.
 ///
-/// Dropping it removes it from the clients.
+/// It counts as a client until it is dropped.
 #[derive(Debug)]
 pub(crate) struct ClientUpdates {
     shared: Rc<Shared>,
-    /// The task of the stream, while it waits.
-    slot: Rc<RefCell<Option<Waker>>>,
     namespace: String,
     /// In a standalone server, the leader of every shard: the authority that
     /// the client connected to.
@@ -51,12 +46,9 @@ impl ClientUpdates {
     /// The updates of a new client of `namespace`, among those that `shared`
     /// has, which gets `leader`, if any, as the leader of every shard.
     pub(super) fn new(shared: &Rc<Shared>, namespace: &str, leader: Option<Vec<u8>>) -> Self {
-        let slot = Rc::default();
-        shared.clients.borrow_mut().push(Rc::clone(&slot));
         shared.active_clients.0.inc();
         ClientUpdates {
             shared: Rc::clone(shared),
-            slot,
             namespace: namespace.to_owned(),
             leader,
             sent: 0,
@@ -72,30 +64,28 @@ impl ClientUpdates {
     /// as Go sends them before it waits. The next ones wait for a new version,
     /// or for the close, and are then `None`: the stream ends.
     pub(crate) async fn next(&mut self) -> Option<Bytes> {
-        poll_fn(|cx| {
-            let shared = &*self.shared;
+        let shared = &*self.shared;
+        loop {
+            // Made before the look, so that nothing that comes after the look is missed
+            let changed = shared.changed.notified();
             if self.sent > 0 && shared.closed.get() {
-                return Poll::Ready(None);
+                return None;
             }
-            let current = shared.current.borrow();
-            if current.version > self.sent {
-                self.sent = current.version;
-                let leader = self.leader.as_deref();
-                return Poll::Ready(Some(current.assignments.answer(&self.namespace, leader)));
+            {
+                let current = shared.current.borrow();
+                if current.version > self.sent {
+                    self.sent = current.version;
+                    let leader = self.leader.as_deref();
+                    return Some(current.assignments.answer(&self.namespace, leader));
+                }
             }
-            *self.slot.borrow_mut() = Some(cx.waker().clone());
-            Poll::Pending
-        })
-        .await
+            changed.await;
+        }
     }
 }
 
 impl Drop for ClientUpdates {
     fn drop(&mut self) {
-        self.shared
-            .clients
-            .borrow_mut()
-            .retain(|slot| !Rc::ptr_eq(slot, &self.slot));
         self.shared.active_clients.0.dec();
     }
 }
