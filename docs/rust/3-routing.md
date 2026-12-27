@@ -40,10 +40,11 @@ shard's core is an optimization on top (§12).
  core A: accepted the connection               core B: owns the shard
 ┌───────────────────────────────────┐         ┌───────────────────────────────┐
 │ transport                         │         │ shard                         │
-│  TLS, HTTP/2, gRPC framing        │ frames  │  protobuf decode              │
-│  authentication, authority check  │ ──────▶ │  leader or follower logic     │
-│ routing                           │ ◀────── │  log, database, sessions      │
-│  find the shard, find its core    │ frames  │  protobuf encode              │
+│  TLS, HTTP/2, gRPC framing        │ frames  │  authority or instance check  │
+│  authentication                   │ ──────▶ │  protobuf decode              │
+│ routing                           │ ◀────── │  leader or follower logic     │
+│  find the shard, find its core    │ frames  │  log, database, sessions      │
+│                                   │         │  protobuf encode              │
 └───────────────────────────────────┘         └───────────────────────────────┘
 ```
 
@@ -201,17 +202,19 @@ on every slot.
 ## 7. Answers that don't reach a shard
 
 They must be the ones the Go server gives, with the same codes and details
-([compatibility](4-compatibility.md) §4):
+([compatibility](4-compatibility.md) §4). The call is admitted first, on the core that
+serves it (§3): the shard's, or the accepting core when the call names no shard or no core
+runs the shard.
 
 | Case | What Go does | Where it is answered |
 |---|---|---|
 | A public request without its shard | `InvalidArgument`, "shard id is required" (`resolveLeader`). | The accepting core. |
 | `WriteStream`, `Replicate` or `SendSnapshot` without their headers | The error of `ReadHeaderInt64` or `readHeader`. | The accepting core. |
-| Authority validation is on, and the assignments haven't arrived | `ErrNotInitialized` (`validateAuthority`). | The accepting core, from its reference to the assignments (§9). |
-| An authority that isn't allowed | `PermissionDenied`, "unexpected authority". | The accepting core. |
+| Authority validation is on, and the assignments haven't arrived | `ErrNotInitialized` (`validateAuthority`). | The core that serves the call, from its reference to the assignments (§9). |
+| An authority that isn't allowed | `PermissionDenied`, "unexpected authority". | The same. |
 | A public request for a shard this server doesn't lead | `ErrNodeIsNotLeader`, with the leader that the assignments name as a hint (`resolveLeader`). | The accepting core when no core runs the shard, after asking the ctl slot. The shard's core when the shard is here as a follower. |
 | A coordination request for a shard that isn't here in the role it needs | `ErrNodeIsNotLeader` from `GetLeader`, `ErrShardNotMember` from `GetFollower`, `ErrNodeIsNotMember` from `GetStatus` when the shard is in neither role, `ErrInvalidTerm` when a late request would close a leader of another term (`GetOrCreateFollower`). | The same. |
-| The server is closing | `ErrResourceUnavailable`. | The accepting core. |
+| The server is closing | `ErrResourceUnavailable`. | The core that serves the call: with the check of the instance on the internal port, and as it looks for the shard on the public one. |
 
 ## 8. Flow control and the end of a stream
 
@@ -274,7 +277,7 @@ others of its connection.
 |---|---|
 | `PushShardAssignments` | The accepting core, which mails each update to the ctl slot: the ctl stores it, for every data slot (below). |
 | `GetShardAssignments` | The accepting core, from its reference to the latest assignments: the stream of each client sends each new version. Nothing hops. |
-| The authority check, and the leader hint | The same reference. |
+| The authority check, and the leader hint | The core that serves the call (§3), from its own reference. |
 | `Handshake` | The accepting core, which mails the instance to the ctl slot, the owner of the server's `MANIFEST`. |
 | `GetInfo` | The accepting core. |
 | `grpc.health.v1` | The accepting core, from the same reference. |
