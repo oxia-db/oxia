@@ -42,16 +42,6 @@ fn test_checksum_update() {
 }
 
 #[test]
-fn test_checksum_value() {
-    let cs = Checksum(0).update(b"test");
-    let val = cs.value();
-
-    // The magic number makes it non-zero
-    assert_ne!(val, 0);
-    assert_eq!(val, cs.value());
-}
-
-#[test]
 fn test_checksum_initial_value() {
     assert_ne!(Checksum(0).update(b"data"), Checksum(100).update(b"data"));
 }
@@ -76,14 +66,12 @@ fn test_checksum_large_data() {
 }
 
 /// The checksums that Go's `crc32.Update` gives with the Castagnoli table, as
-/// `oxiad/common/crc` computes them, from zero and from other values: the
-/// log's records chain their checksums from the previous record's.
+/// `oxiad/common/crc` computes them, from zero and from other values: a
+/// batch of the database continues the checksum of those before it.
 #[test]
 fn test_checksum_matches_go() {
     // The check value of CRC-32C
     assert_eq!(Checksum(0).update(b"123456789"), Checksum(0xe306_9283));
-    assert_eq!(Checksum(0).update(b"123456789").value(), 0xc78a_b0e5);
-    assert_eq!(Checksum(0).value(), MAGIC_NUMBER);
 
     assert_eq!(Checksum(100).update(b"data"), Checksum(0xa979_074e));
     assert_eq!(
@@ -97,9 +85,9 @@ fn test_checksum_matches_go() {
 #[cfg(not(target_env = "msvc"))]
 fn test_checksum_does_not_allocate() {
     let data = large_data();
-    let (n, value) = allocated_bytes(|| Checksum(1).update(black_box(&data)).value());
+    let (n, checksum) = allocated_bytes(|| Checksum(1).update(black_box(&data)));
     assert_eq!(n, 0);
-    assert_eq!(value, Checksum(1).update(&data).value());
+    assert_eq!(checksum, Checksum(1).update(&data));
 }
 
 /// A MiB of the bytes 0 to 255, over and over.
