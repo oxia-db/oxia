@@ -40,7 +40,7 @@ async fn test_public_rpc_server_get_notifications() {
             start_offset_exclusive: Some(-1),
             ..NotificationsRequest::default()
         };
-        let (caller, served) = calls.stream(&led, "GetNotifications", Some(message(&request)));
+        let (caller, served) = calls.stream(&led, "GetNotifications", message(&request));
         calls.call(&led, "Write", &puts(vec![put("a", "v")])).await;
         // The batches of the entries without notifications come first
         let batch = loop {
@@ -72,7 +72,7 @@ async fn test_public_rpc_server_get_notifications_leader_closed() {
             start_offset_exclusive: Some(-1),
             ..NotificationsRequest::default()
         };
-        let (caller, served) = calls.stream(&led, "GetNotifications", Some(message(&request)));
+        let (caller, served) = calls.stream(&led, "GetNotifications", message(&request));
         oxia_rt::sleep(Duration::from_secs(1)).await;
         led.close().await.unwrap();
         let (_, status) = finish(&caller).await;
@@ -136,8 +136,7 @@ async fn test_public_rpc_server_get_sequence_updates() {
                 key: b"a".to_vec(),
                 ..GetSequenceUpdatesRequest::default()
             };
-            let (caller, served) =
-                calls.stream(&led, "GetSequenceUpdates", Some(message(&request)));
+            let (caller, served) = calls.stream(&led, "GetSequenceUpdates", message(&request));
             let ToCaller::Message(message) = caller.next().await else {
                 panic!("no sequence update")
             };
@@ -174,7 +173,7 @@ async fn test_public_rpc_server_get_sequence_updates_stream_done() {
             key: b"a".to_vec(),
             ..GetSequenceUpdatesRequest::default()
         };
-        let (caller, served) = calls.stream(&led, "GetSequenceUpdates", Some(message(&request)));
+        let (caller, served) = calls.stream(&led, "GetSequenceUpdates", message(&request));
         oxia_rt::sleep(Duration::from_secs(1)).await;
         drop(caller);
         served.await.unwrap();
@@ -237,9 +236,9 @@ async fn test_public_rpc_server_get_sequence_updates_client_gone() {
             key: b"a".to_vec(),
             ..GetSequenceUpdatesRequest::default()
         };
-        let (caller, end) = calls.open(&led, "GetSequenceUpdates", Some(message(&request)));
+        let (caller, end) = calls.open(&led, "GetSequenceUpdates", message(&request));
         {
-            let mut served = pin!(serve(&led, end));
+            let mut served = pin!(serve(end));
             assert!(poll_now(served.as_mut()).is_pending());
 
             let sequential = PutRequest {

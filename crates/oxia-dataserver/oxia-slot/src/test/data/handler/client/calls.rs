@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use buffa::Message;
 use bytes::Bytes;
+use grpc_compio::{Request, Response};
 use oxia_db::tests::{poll_now, put, puts, session_of};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::DEFAULT_NAMESPACE;
@@ -27,14 +28,13 @@ use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CreateSessionRequest, ListRequest, RangeScanRequest, ReadRequest,
     WriteRequest,
 };
+use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use oxia_shard::error::ShardError;
 use oxia_shard::tests::simulate;
 use oxia_shard::{Role, Shard, ShardDirector, ShardSession};
-use oxia_stream::{Replies, Requests};
-use tokio::sync::mpsc;
 
 use super::fixtures::{
-    Calls, SHARD, ToCaller, capture_logs, finish, handlers, lead, message, serve, stream_of, view,
+    Calls, SHARD, ToCaller, capture_logs, finish, lead, message, serve, service, stream_of, view,
     within, write_on,
 };
 use crate::assignments::SlotAssignments;
@@ -59,10 +59,10 @@ async fn test_leader_hint_without_client() {
         let followed = env.shard(2);
         followed.open(DEFAULT_NAMESPACE, None).await.unwrap();
 
-        let request = Some(Bytes::from_static(b"\x08\x02"));
+        let request = Bytes::from_static(b"\x08\x02");
         let calls = Calls::with_assignments(&env, assignments);
         let (caller, end) = calls.open(&followed, "Read", request);
-        serve(&followed, end).await;
+        serve(end).await;
 
         let ToCaller::Close(status) = caller.next().await else {
             panic!("the call got a response")
@@ -92,8 +92,8 @@ async fn test_public_rpc_server_call_cancelled_after_its_request() {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
         let cancel = async |method: &str, request: Bytes| {
-            let (caller, end) = calls.open(&led, method, Some(request));
-            let mut served = pin!(serve(&led, end));
+            let (caller, end) = calls.open(&led, method, request);
+            let mut served = pin!(serve(end));
             assert!(poll_now(served.as_mut()).is_pending());
             drop(caller);
             assert!(poll_now(served).is_ready());
@@ -138,40 +138,46 @@ async fn test_public_rpc_server_call_cancelled_after_its_request() {
 #[compio::test]
 async fn test_public_rpc_server_calls_for_a_shard_that_is_not_here() {
     simulate(async |env| {
-        let handlers = handlers(&env, SlotAssignments::new());
+        let calls = Calls::new(&env);
+        let service = service(&env.director, SlotAssignments::new());
         // The shard is the field 1 of each request
         let request = Bytes::from_static(b"\x08\x01");
         let write = WriteRequest {
             shard: Some(SHARD),
             ..WriteRequest::default()
         };
-        let calls = async || {
-            let (_writes, taken) = mpsc::channel(1);
-            let (replies, _received) = mpsc::channel(1);
-            let (requests, replies) = (Requests::new(taken), Replies::new(replies));
-            let mut answers = vec![
-                handlers.write(write.clone()).await,
-                handlers.create_session(&view(request.clone())).await,
-                handlers.keep_alive(&view(request.clone())).await,
-                handlers.close_session(&view(request.clone())).await,
-                handlers
-                    .write_stream(SHARD, requests, replies)
-                    .await
-                    .map(|()| Bytes::new()),
+        let shard = SHARD.to_string();
+        let headers = [("shard-id", &*shard), ("namespace", DEFAULT_NAMESPACE)];
+        let call_each = async || {
+            let answered = [
+                service.write(Request::new(write.clone())).await,
+                service
+                    .create_session(Request::new(view(request.clone())))
+                    .await,
+                service
+                    .keep_alive(Request::new(view(request.clone())))
+                    .await,
+                service
+                    .close_session(Request::new(view(request.clone())))
+                    .await,
             ];
+            let mut answers = Vec::from(answered.map(|answer| answer.map(Response::into_inner)));
+            let (writing, _) = calls.write_stream_with(headers).await;
+            let (_, refused) = finish(&writing).await;
+            answers.push(Err(refused));
             for method in STREAMS {
-                let stream = stream_of(&handlers, method, request.clone()).await;
+                let stream = stream_of(&service, method, request.clone()).await;
                 answers.push(stream.into_single().await);
             }
             answers
         };
-        for refused in calls().await {
+        for refused in call_each().await {
             let status = refused.unwrap_err();
             let error = ProtocolError::from_status(&status);
             assert_eq!(error, Some(ProtocolError::NodeIsNotLeader), "{status}");
         }
         env.director.close().await;
-        for refused in calls().await {
+        for refused in call_each().await {
             let status = refused.unwrap_err();
             let error = ProtocolError::from_status(&status);
             assert_eq!(error, Some(ProtocolError::ResourceUnavailable), "{status}");
@@ -184,10 +190,11 @@ async fn test_public_rpc_server_calls_for_a_shard_that_is_not_here() {
 #[compio::test]
 async fn test_public_rpc_server_call_without_its_shard() {
     simulate(async |env| {
-        let handlers = handlers(&env, SlotAssignments::new());
-        let mut answers = vec![handlers.write(WriteRequest::default()).await];
+        let service = service(&env.director, SlotAssignments::new());
+        let write = service.write(Request::new(WriteRequest::default())).await;
+        let mut answers = vec![write.map(Response::into_inner)];
         for method in ["Read", "List", "RangeScan"] {
-            let stream = stream_of(&handlers, method, Bytes::new()).await;
+            let stream = stream_of(&service, method, Bytes::new()).await;
             answers.push(stream.into_single().await);
         }
         for refused in answers {
@@ -228,7 +235,7 @@ async fn test_public_rpc_server_logs_the_failed_calls() {
 
             let _ = led.close().await;
             calls.call(&led, "Write", &write).await;
-            let (caller, served) = calls.stream(&led, "WriteStream", None);
+            let (caller, served) = calls.write_stream(&led).await;
             write_on(&caller, &write).await;
             finish(&caller).await;
             served.await.unwrap();

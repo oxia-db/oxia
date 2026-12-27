@@ -564,7 +564,7 @@ async fn test_public_rpc_server_reads_end_when_the_client_goes_away() {
             ("RangeScan", message(&range_scan(&keys[1500]))),
         ];
         for (method, request) in requests {
-            let (caller, served) = calls.stream(&led, method, Some(request));
+            let (caller, served) = calls.stream(&led, method, request);
             let ToCaller::Message(_) = caller.next().await else {
                 panic!("{method}: no response")
             };

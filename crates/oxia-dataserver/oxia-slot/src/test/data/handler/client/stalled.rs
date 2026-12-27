@@ -39,9 +39,11 @@ use oxia_shard::{
 };
 use oxia_stream::{LocalClient, ReplyStream};
 
-use super::fixtures::{SHARD, handlers, lead, many_keys, message, next_reply, stream_of};
+use super::fixtures::{
+    SHARD, TestService, lead, many_keys, message, next_reply, service, stream_of,
+};
 use crate::assignments::SlotAssignments;
-use crate::data::handler::client::{Handlers, MAX_TOTAL_READ_VALUE_SIZE};
+use crate::data::handler::client::MAX_TOTAL_READ_VALUE_SIZE;
 
 type DiskDirector = Director<FaultFs, GrpcReplicationProvider>;
 type DiskShard = LocalShard<FaultFs, GrpcReplicationProvider>;
@@ -143,10 +145,7 @@ async fn lead_on_disk(director: &DiskDirector, term: i64) -> Rc<DiskShard> {
 /// Runs `test` on the leader of term 1 of a shard whose files are on disk, where a directory takes
 /// the place of another, with more in it than a reply of each call takes. `is_cold` has it lead
 /// term 2 on a new director: each read then waits for the disk.
-async fn on_disk(
-    is_cold: bool,
-    test: impl AsyncFnOnce(Rc<Handlers<DiskDirector>>, Rc<DiskShard>, i64),
-) {
+async fn on_disk(is_cold: bool, test: impl AsyncFnOnce(TestService<FaultFs>, Rc<DiskShard>, i64)) {
     let dir = TempDir::new("stalled");
     let _logged = oxia_db::tests::log_to_nowhere();
     let open = || {
@@ -167,11 +166,8 @@ async fn on_disk(
         term = 2;
         led = lead_on_disk(&director, term).await;
     }
-    let handlers = Rc::new(Handlers {
-        director: Rc::clone(&director),
-        assignments: Rc::new(SlotAssignments::new()),
-    });
-    test(handlers, led, term).await;
+    let service = service(&director, SlotAssignments::new());
+    test(service, led, term).await;
     director.close().await;
 }
 
@@ -227,10 +223,10 @@ async fn check_ended(method: &str, stream: &mut ReplyStream) {
 #[compio::test]
 async fn test_public_rpc_server_a_client_that_stops_reading_does_not_hold_up_its_shard() {
     for (close, is_cold) in CLOSES.into_iter().flat_map(|c| [(c, false), (c, true)]) {
-        on_disk(is_cold, async |handlers, led, term| {
+        on_disk(is_cold, async |service, led, term| {
             let mut stalled = Vec::new();
             for (method, request) in long_reads() {
-                let mut stream = stream_of(&handlers, method, request).await;
+                let mut stream = stream_of(&service, method, request).await;
                 let first = next_reply(&mut stream).await;
                 assert!(matches!(first, Some(Ok(_))), "{method}");
                 let debug = format!("{stream:?}");
@@ -253,11 +249,11 @@ async fn test_public_rpc_server_a_client_that_stops_reading_does_not_hold_up_its
 #[compio::test]
 async fn test_public_rpc_server_a_read_that_waits_for_the_disk_ends_with_the_database() {
     for close in CLOSES {
-        on_disk(true, async |handlers, led, term| {
+        on_disk(true, async |service, led, term| {
             let mut waiting: Vec<_> = Vec::new();
             // The first notification comes without the disk
             for (method, request) in long_reads().into_iter().take(3) {
-                let mut stream = stream_of(&handlers, method, request).await;
+                let mut stream = stream_of(&service, method, request).await;
                 assert!(poll_now(next_reply(&mut stream)).is_pending(), "{method}");
                 waiting.push(spawn(async move {
                     let mut replies = 0;
@@ -291,9 +287,9 @@ async fn test_public_rpc_server_a_read_goes_on_across_a_change_of_role() {
         let keys = many_keys();
         let records = keys.iter().map(|key| put(key, "v")).collect();
         led.write_and_wait(puts(records)).await.unwrap();
-        let handlers = handlers(&env, SlotAssignments::new());
+        let service = service(&env.director, SlotAssignments::new());
         let (_, list) = &long_reads()[1];
-        let mut stream = stream_of(&handlers, "List", list.clone()).await;
+        let mut stream = stream_of(&service, "List", list.clone()).await;
         let mut replies = vec![next_reply(&mut stream).await.unwrap().unwrap()];
 
         led.new_term(DEFAULT_NAMESPACE, Some(2), None)

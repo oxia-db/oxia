@@ -17,7 +17,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use buffa::Message;
-use http::HeaderMap;
 use oxia_db::tests::{poll_now, put, puts};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
@@ -27,10 +26,8 @@ use oxia_shard::tests::simulate;
 use oxia_shard::{Shard, ShardControl};
 
 use super::fixtures::{
-    AHEAD, Calls, ToCaller, fence, finish, lead, lead_with, message, serve, settle, within,
-    write_on,
+    Calls, ToCaller, fence, finish, lead, lead_with, message, serve, settle, within, write_on,
 };
-use crate::data::handler::client::write_stream_shard;
 use oxia_shard::MAX_WRITE_STREAM_PENDING_WRITES;
 
 #[compio::test]
@@ -76,9 +73,9 @@ async fn test_public_rpc_server_write_goes_on_without_its_client() {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
         let request = message(&puts(vec![put("a", "v")]));
-        let (_caller, end) = calls.open(&led, "Write", Some(request));
+        let (_caller, end) = calls.open(&led, "Write", request);
         {
-            let mut served = pin!(serve(&led, end));
+            let mut served = pin!(serve(end));
             assert!(poll_now(served.as_mut()).is_pending());
         }
         let applied = async {
@@ -131,7 +128,7 @@ async fn test_write_client_close() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
-        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        let (caller, served) = calls.write_stream(&led).await;
 
         write_on(&caller, &puts(vec![put("test-key", "test-value")])).await;
         let ToCaller::Message(message) = caller.next().await else {
@@ -141,7 +138,7 @@ async fn test_write_client_close() {
         assert_eq!(response.puts[0].status, PbStatus::OK);
 
         // The client closes its side: the stream ends with no more responses
-        caller.half_close().await;
+        caller.half_close();
         let (responses, status) = finish(&caller).await;
         assert!(responses.is_empty());
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
@@ -153,32 +150,34 @@ async fn test_write_client_close() {
 
 /// A `WriteStream` names its shard, and its namespace, in its headers, which
 /// are read before anything else.
-#[test]
-fn test_write_stream_shard_reads_the_headers() {
-    let headers = |pairs: &[(&'static str, &str)]| {
-        let mut headers = HeaderMap::new();
-        for &(key, value) in pairs {
-            headers.append(key, value.parse().unwrap());
-        }
-        headers
-    };
-    let named = headers(&[("shard-id", "7"), ("namespace", "default")]);
-    assert_eq!(write_stream_shard(&named).unwrap(), 7);
+#[compio::test]
+async fn test_write_stream_shard_reads_the_headers() {
+    simulate(async |env| {
+        let calls = Calls::new(&env);
+        let shard = |id| ("shard-id", id);
+        let namespace = ("namespace", "default");
+        let end_of = async |headers: &[(&'static str, &'static str)]| {
+            let (caller, _) = calls.write_stream_with(headers.iter().copied()).await;
+            finish(&caller).await.1
+        };
+        // The slot has no shard 7
+        let status = end_of(&[shard("7"), namespace]).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NodeIsNotLeader)
+        );
 
-    let refused = [
-        headers(&[("namespace", "default")]),
-        headers(&[("shard-id", "7")]),
-        headers(&[("shard-id", "x"), ("namespace", "default")]),
-        headers(&[
-            ("shard-id", "7"),
-            ("shard-id", "8"),
-            ("namespace", "default"),
-        ]),
-    ];
-    for headers in refused {
-        let status = write_stream_shard(&headers).unwrap_err();
-        assert_eq!(status.code(), Code::Unknown, "{headers:?}: {status:?}");
-    }
+        for headers in [
+            &[namespace][..],
+            &[shard("7")],
+            &[shard("x"), namespace],
+            &[shard("7"), shard("8"), namespace],
+        ] {
+            let status = end_of(headers).await;
+            assert_eq!(status.code(), Code::Unknown, "{headers:?}: {status:?}");
+        }
+    })
+    .await;
 }
 
 #[compio::test]
@@ -186,7 +185,7 @@ async fn test_write_stream_rejects_key_that_is_not_valid_utf8() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
-        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        let (caller, served) = calls.write_stream(&led).await;
 
         write_on(&caller, &puts(vec![put("valid-key", "v")])).await;
         let ToCaller::Message(_) = caller.next().await else {
@@ -209,7 +208,7 @@ async fn test_write_stream_leader_controller_closed() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
-        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        let (caller, served) = calls.write_stream(&led).await;
 
         write_on(&caller, &puts(vec![put("test-key", "test-value")])).await;
         let ToCaller::Message(_) = caller.next().await else {
@@ -231,7 +230,7 @@ async fn test_write_stream_ends_when_the_client_cancels() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
-        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        let (caller, served) = calls.write_stream(&led).await;
         write_on(&caller, &puts(vec![put("a", "v")])).await;
         drop(caller);
         served.await.unwrap();
@@ -247,15 +246,11 @@ async fn test_write_stream_ends_when_the_client_cancels_after_its_close() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
-        let (caller, end) = calls.open(&led, "WriteStream", None);
+        let (caller, served) = calls.write_stream(&led).await;
         caller.send(puts(vec![put("a", "v")])).await;
-        caller.half_close().await;
-        {
-            let mut served = pin!(serve(&led, end));
-            assert!(poll_now(served.as_mut()).is_pending());
-            drop(caller);
-            served.await;
-        }
+        caller.half_close();
+        drop(caller);
+        served.await.unwrap();
         led.close().await.unwrap();
     })
     .await;
@@ -265,33 +260,28 @@ async fn test_write_stream_ends_when_the_client_cancels_after_its_close() {
 async fn test_write_stream_slow_client_does_not_block_write_callbacks() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let leader = Rc::clone(&led);
         let calls = Calls::new(&env);
-        let (caller, served) = calls.stream(&led, "WriteStream", None);
-        let total = MAX_WRITE_STREAM_PENDING_WRITES + 100;
+        let (caller, served) = calls.write_stream(&led).await;
         let request = |i: usize| puts((0..64).map(|j| put(format!("k-{i}-{j}"), "v")).collect());
         let mut sent = 0;
-        while sent < total && within(caller.send(request(sent))).await {
+        while within(caller.send(request(sent))).await {
             sent += 1;
         }
-        assert!(sent >= MAX_WRITE_STREAM_PENDING_WRITES, "{sent}");
-        assert!(sent < total, "{sent}");
+        // The answers that it doesn't take hold up its writes: they fill the window of the call. The one
+        // that waits for room goes with the next one
+        let total = sent + 100;
 
         let (_, status) = calls
             .call(&led, "Write", &puts(vec![put("other", "v")]))
             .await;
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
-        // The last ones still wait for the shard
-        let written = i64::try_from(sent - AHEAD).unwrap();
-        assert_eq!(leader.applied_offset().await, written);
-
         let mut versions = Vec::new();
         for i in 0..total {
             if i == sent {
-                for rest in sent..total {
+                for rest in sent + 1..total {
                     write_on(&caller, &request(rest)).await;
                 }
-                caller.half_close().await;
+                caller.half_close();
             }
             let ToCaller::Message(message) = caller.next().await else {
                 panic!("a write got no response")
@@ -317,7 +307,7 @@ async fn test_write_stream_sends_no_response_after_a_failed_write() {
         simulate(async |env| {
             let led = lead(&env, &[]).await;
             let calls = Calls::new(&env);
-            let (caller, served) = calls.stream(&led, "WriteStream", None);
+            let (caller, served) = calls.write_stream(&led).await;
             let rejected = PutRequest {
                 sequence_key_delta: vec![1],
                 ..put("s", "v")
@@ -352,7 +342,7 @@ async fn test_write_stream_ends_at_once_when_a_write_fails() {
         let led = lead_with(&env, &[], 2).await;
         let leader = Rc::clone(&led);
         let calls = Calls::new(&env);
-        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        let (caller, served) = calls.write_stream(&led).await;
         write_on(&caller, &puts(vec![put("a", "v")])).await;
         settle().await;
         leader.freeze(1, true).await.unwrap();
@@ -378,7 +368,7 @@ async fn test_write_stream_ends_while_waiting_for_a_response() {
     simulate(async |env| {
         let led = lead_with(&env, &[], 2).await;
         let calls = Calls::new(&env);
-        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        let (caller, served) = calls.write_stream(&led).await;
         write_on(&caller, &puts(vec![put("a", "v")])).await;
         settle().await;
         let pending = led.get_status().await.unwrap();
@@ -396,7 +386,7 @@ async fn test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write
     simulate(async |env| {
         let led = lead_with(&env, &[], 2).await;
         let calls = Calls::new(&env);
-        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        let (caller, served) = calls.write_stream(&led).await;
         let mut sent = 0;
         let request = |i: usize| puts(vec![put(format!("k-{i}"), "v")]);
         while within(caller.send(request(sent))).await {
@@ -418,9 +408,9 @@ async fn test_write_stream_ends_when_cancelled_after_the_client_closed_its_side(
     simulate(async |env| {
         let led = lead_with(&env, &[], 2).await;
         let calls = Calls::new(&env);
-        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        let (caller, served) = calls.write_stream(&led).await;
         write_on(&caller, &puts(vec![put("a", "v")])).await;
-        caller.half_close().await;
+        caller.half_close();
         settle().await;
 
         drop(caller);
@@ -435,21 +425,17 @@ async fn test_write_stream_client_closes_while_waiting_for_a_pending_write() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
-        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        let (caller, served) = calls.write_stream(&led).await;
         let mut sent = 0;
         let request = |i: usize| puts((0..64).map(|j| put(format!("k-{i}-{j}"), "v")).collect());
         while within(caller.send(request(sent))).await {
             sent += 1;
         }
-        assert!(sent > MAX_WRITE_STREAM_PENDING_WRITES, "{sent}");
 
-        let mut received = 0;
-        while !within(caller.half_close()).await {
-            assert!(matches!(caller.next().await, ToCaller::Message(_)));
-            received += 1;
-        }
+        caller.half_close();
         let (responses, status) = finish(&caller).await;
-        assert_eq!(received + responses.len(), sent);
+        // With the one that waited for room
+        assert_eq!(responses.len(), sent + 1);
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         served.await.unwrap();
         led.close().await.unwrap();

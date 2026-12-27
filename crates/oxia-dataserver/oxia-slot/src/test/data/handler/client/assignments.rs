@@ -26,13 +26,15 @@ use oxia_db::tests::poll_now;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
 use oxia_proto::replication::KeySortingType;
+use oxia_proto::services::v1::oxia_client_server::OxiaClient;
+use oxia_shard::tests::Env;
 use oxia_sharding::generate_assignments;
-use oxia_stream::{ReplyStream, stream_replies};
+use oxia_stream::ReplyStream;
 
-use super::fixtures::{next_reply, view};
+use super::fixtures::{next_reply, service, view};
 use crate::admission::CalledAuthority;
 use crate::assignments::{Assignments, SlotAssignments};
-use crate::data::handler::client::get_shard_assignments;
+use crate::data::handler::client::ClientService;
 use crate::tests::fixtures::{assignments, leading};
 
 /// A client on `a:1` that asks for the assignments, and its call. The transport takes a reply once
@@ -63,14 +65,18 @@ impl Asking {
         message: Bytes,
         authority: Option<&str>,
     ) -> Self {
-        let slot_assignments = Rc::clone(slot_assignments);
+        let service = ClientService {
+            assignments: Rc::clone(slot_assignments),
+            ..service(&Env::new().director, SlotAssignments::new())
+        };
         let mut request = Request::new(view(message));
         let authority = CalledAuthority(authority.map(str::to_owned));
         request.extensions_mut().insert(authority);
         let mut asking = Asking {
-            stream: stream_replies(|replies| async move {
-                get_shard_assignments(&slot_assignments, &request, &replies).await
-            }),
+            stream: match poll_now(service.get_shard_assignments(request)) {
+                Poll::Ready(answered) => answered.unwrap().into_inner(),
+                Poll::Pending => panic!("it waits for nothing"),
+            },
             taken: None,
             ended: None,
         };

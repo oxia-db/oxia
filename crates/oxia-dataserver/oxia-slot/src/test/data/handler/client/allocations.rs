@@ -184,8 +184,8 @@ async fn test_public_rpc_server_range_scan_allocations() {
 /// once it has ended: what that allocates, and the messages.
 fn serve_now(calls: &Calls, led: &Rc<Sd>, method: &str, request: Bytes) -> (u64, Vec<Bytes>) {
     // Room for all of them
-    let (caller, end) = calls.open_with(led, method, Some(request), 16);
-    let (n, served) = allocated_bytes(|| poll_now(serve(led, end)));
+    let (caller, end) = calls.open_with(led, method, request, 16);
+    let (n, served) = allocated_bytes(|| poll_now(serve(end)));
     assert_eq!(served, Poll::Ready(()));
     let Poll::Ready((messages, status)) = poll_now(finish(&caller)) else {
         panic!("the call has ended");

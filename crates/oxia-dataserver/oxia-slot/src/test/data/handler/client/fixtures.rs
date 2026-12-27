@@ -30,25 +30,28 @@ use buffa::{Message, MessageView};
 use bytes::Bytes;
 use futures_core::Stream;
 use grpc_compio::Request;
+use http::HeaderMap;
 use oxia_db::tests::{Logs, put, puts};
 use oxia_error::Status;
 use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{ReadRequest, WriteRequest};
 use oxia_proto::replication::Feature;
-use oxia_proto::services::v1::oxia_client_server::OxiaClient;
+use oxia_proto::services::v1::oxia_client_server::{OxiaClient, OxiaClientServer};
+use oxia_rpc::client::ClientStream;
 use oxia_shard::provider::GrpcReplicationProvider;
 use oxia_shard::tests::{Env, Sd, new_director};
 use oxia_shard::{Director, Leadership, Shard, ShardControl};
-use oxia_stream::{Replies, ReplyStream, Requests};
+use oxia_stream::{Replies, ReplyStream};
 use roble::Fs;
 use roble::sim::SimFs;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 
-use crate::data::handler::client::{ClientService, Handlers};
+use crate::data::handler::client::ClientService;
+use crate::tests::local::{LocalServer, Started};
 
 pub(super) const SHARD: i64 = 1;
 
-/// The messages that wait for either end of a call.
+/// The replies that wait for the client of a call.
 pub(super) const AHEAD: usize = 2;
 
 /// The shard [`SHARD`], which leads term 1 alone, with `features`.
@@ -153,57 +156,75 @@ pub(super) enum ToCaller {
 }
 
 /// The client's end of a call. Dropped, the client is gone.
-pub(super) struct CallerEnd {
-    writes: mpsc::Sender<Option<WriteRequest>>,
-    replies: RefCell<mpsc::Receiver<Bytes>>,
-    status: RefCell<oneshot::Receiver<Status>>,
+pub(super) enum CallerEnd {
+    /// Of a call that the test serves itself.
+    Served {
+        replies: RefCell<mpsc::Receiver<Bytes>>,
+        status: RefCell<oneshot::Receiver<Status>>,
+    },
+    /// Of a `WriteStream`, on a server.
+    Writing {
+        stream: Box<ClientStream>,
+        _server: LocalServer,
+    },
 }
 
 impl CallerEnd {
     /// Sends `write`, once there is room for it. The handler may have ended.
     pub(super) async fn send(&self, write: WriteRequest) {
-        let _ = self.writes.send(Some(write)).await;
+        let _ = self.writes().send_message(message(&write)).await;
     }
 
-    pub(super) async fn half_close(&self) {
-        let _ = self.writes.send(None).await;
+    pub(super) fn half_close(&self) {
+        self.writes().close_send();
+    }
+
+    fn writes(&self) -> &ClientStream {
+        match self {
+            CallerEnd::Writing { stream, .. } => stream,
+            CallerEnd::Served { .. } => panic!("the call has one request"),
+        }
     }
 
     pub(super) async fn next(&self) -> ToCaller {
-        let reply = poll_fn(|cx| self.replies.borrow_mut().poll_recv(cx));
+        let (replies, status) = match self {
+            CallerEnd::Served { replies, status } => (replies, status),
+            CallerEnd::Writing { stream, .. } => {
+                return match stream.message().await {
+                    Ok(Some(message)) => ToCaller::Message(message),
+                    Ok(None) => ToCaller::Close(Status::ok("")),
+                    Err(status) => ToCaller::Close(status),
+                };
+            }
+        };
+        let reply = poll_fn(|cx| replies.borrow_mut().poll_recv(cx));
         if let Some(message) = reply.await {
             return ToCaller::Message(message);
         }
-        let status = poll_fn(|cx| pin!(&mut *self.status.borrow_mut()).poll(cx));
+        let status = poll_fn(|cx| pin!(&mut *status.borrow_mut()).poll(cx));
         ToCaller::Close(status.await.unwrap())
     }
 }
 
-/// The shard's end of a call to `method`.
+/// The shard's end of a call to `method`, which has one request.
 pub(super) struct CallEnd {
-    handlers: Rc<TestHandlers>,
+    service: TestService<SimFs>,
     method: String,
     /// The request, which the transport read before the handler runs.
-    request: Option<Bytes>,
-    requests: Requests<WriteRequest>,
+    request: Bytes,
     replies: Replies,
     status: oneshot::Sender<Status>,
 }
 
-type TestDirector<F> = Director<F, GrpcReplicationProvider>;
-type TestHandlers = Handlers<TestDirector<SimFs>>;
+pub(super) type TestService<F> = ClientService<Director<F, GrpcReplicationProvider>>;
 
-/// The replies of the service of `handlers` to a call of `method` with `request`, as the transport
+/// The replies of `service` to a call of `method` with `request`, as the transport
 /// gets them.
 pub(super) async fn stream_of<F: Fs + 'static>(
-    handlers: &Rc<Handlers<TestDirector<F>>>,
+    service: &TestService<F>,
     method: &str,
     request: Bytes,
 ) -> ReplyStream {
-    let service = ClientService {
-        handlers: Rc::clone(handlers),
-        tasks: Rc::new(Tasks::new(CancellationToken::new())),
-    };
     let response = match method {
         "Read" => service.read(Request::new(view(request))).await,
         "List" => service.list(Request::new(view(request))).await,
@@ -241,34 +262,30 @@ async fn send_stream(mut stream: ReplyStream, replies: &Replies) -> Result<(), S
 }
 
 /// Serves `end`, as the service of the data server does.
-pub(super) async fn serve(led: &Sd, end: CallEnd) {
+pub(super) async fn serve(end: CallEnd) {
     let CallEnd {
-        handlers,
+        service,
         method,
         request,
-        requests,
         replies,
         status,
     } = end;
-    let served = if method == "WriteStream" {
-        handlers.write_stream(led.id(), requests, replies).await
-    } else {
-        let request = request.unwrap();
+    let served = {
         let handled = async {
             let answered = match method.as_str() {
                 "Write" => {
                     let write = WriteRequest::decode_from_slice(&request).unwrap();
-                    handlers.write(write).await
+                    service.write(Request::new(write)).await
                 }
-                "CreateSession" => handlers.create_session(&view(request)).await,
-                "KeepAlive" => handlers.keep_alive(&view(request)).await,
-                "CloseSession" => handlers.close_session(&view(request)).await,
+                "CreateSession" => service.create_session(Request::new(view(request))).await,
+                "KeepAlive" => service.keep_alive(Request::new(view(request))).await,
+                "CloseSession" => service.close_session(Request::new(view(request))).await,
                 method => {
-                    let stream = stream_of(&handlers, method, request).await;
+                    let stream = stream_of(&service, method, request).await;
                     return send_stream(stream, &replies).await;
                 }
             };
-            let _ = replies.send(answered?).await;
+            let _ = replies.send(answered?.into_inner()).await;
             Ok(())
         };
         let (mut handled, mut gone) = (pin!(handled), pin!(replies.client_gone()));
@@ -281,17 +298,21 @@ pub(super) async fn serve(led: &Sd, end: CallEnd) {
     let _ = status.send(served.err().unwrap_or_else(|| Status::ok("")));
 }
 
-/// The handlers of the calls to the shards of the slot of `env`, and to those whose leaders
-/// the `assignments` name.
-pub(super) fn handlers(env: &Env, assignments: SlotAssignments) -> Rc<TestHandlers> {
-    Rc::new(Handlers {
-        director: Rc::clone(&env.director),
+/// The service of the calls to the shards of `director`, and to those whose leaders the
+/// `assignments` name.
+pub(super) fn service<F: Fs + 'static>(
+    director: &Rc<Director<F, GrpcReplicationProvider>>,
+    assignments: SlotAssignments,
+) -> TestService<F> {
+    ClientService {
+        director: Rc::clone(director),
         assignments: Rc::new(assignments),
-    })
+        tasks: Rc::new(Tasks::new(CancellationToken::new())),
+    }
 }
 
 /// The calls of the clients to the shards of a slot.
-pub(super) struct Calls(Rc<TestHandlers>);
+pub(super) struct Calls(TestService<SimFs>);
 
 impl Calls {
     pub(super) fn new(env: &Env) -> Self {
@@ -300,16 +321,11 @@ impl Calls {
 
     /// As [`new`](Self::new), with the `assignments` that name the leaders on other servers.
     pub(super) fn with_assignments(env: &Env, assignments: SlotAssignments) -> Self {
-        Calls(handlers(env, assignments))
+        Calls(service(&env.director, assignments))
     }
 
     /// Opens a call of `method` of `OxiaClient`.
-    pub(super) fn open(
-        &self,
-        led: &Rc<Sd>,
-        method: &str,
-        request: Option<Bytes>,
-    ) -> (CallerEnd, CallEnd) {
+    pub(super) fn open(&self, led: &Rc<Sd>, method: &str, request: Bytes) -> (CallerEnd, CallEnd) {
         self.open_with(led, method, request, AHEAD)
     }
 
@@ -318,23 +334,19 @@ impl Calls {
         &self,
         led: &Rc<Sd>,
         method: &str,
-        request: Option<Bytes>,
+        request: Bytes,
         ahead: usize,
     ) -> (CallerEnd, CallEnd) {
-        let (writes, taken) = mpsc::channel(ahead);
         let (replies, received) = mpsc::channel(ahead);
         let (status, ended) = oneshot::channel();
-        let request = request.map(|request| name_shard(led.id(), &request));
-        let caller = CallerEnd {
-            writes,
+        let caller = CallerEnd::Served {
             replies: received.into(),
             status: RefCell::new(ended),
         };
         let end = CallEnd {
-            handlers: Rc::clone(&self.0),
+            service: self.0.clone(),
             method: method.to_owned(),
-            request,
-            requests: Requests::new(taken),
+            request: name_shard(led.id(), &request),
             replies: Replies::new(replies),
             status,
         };
@@ -347,17 +359,55 @@ impl Calls {
         &self,
         led: &Rc<Sd>,
         method: &str,
-        request: Option<Bytes>,
+        request: Bytes,
     ) -> (CallerEnd, oxia_rt::JoinHandle<()>) {
         let (caller, end) = self.open(led, method, request);
-        let led = Rc::clone(led);
-        let served = spawn(async move { serve(&led, end).await });
-        (caller, served)
+        (caller, spawn(serve(end)))
+    }
+
+    /// Opens a `WriteStream` to `led` on a server, and a task that ends with its handler.
+    pub(super) async fn write_stream(&self, led: &Rc<Sd>) -> (CallerEnd, oxia_rt::JoinHandle<()>) {
+        let shard = led.id().to_string();
+        let headers = [("shard-id", &*shard), ("namespace", DEFAULT_NAMESPACE)];
+        self.write_stream_with(headers).await
+    }
+
+    /// The same, with these `headers`.
+    pub(super) async fn write_stream_with(
+        &self,
+        headers: impl IntoIterator<Item = (&'static str, &str)>,
+    ) -> (CallerEnd, oxia_rt::JoinHandle<()>) {
+        let tasks = Rc::new(Tasks::new(CancellationToken::new()));
+        let service = ClientService {
+            tasks: Rc::clone(&tasks),
+            ..self.0.clone()
+        };
+        let started = Rc::new(Notify::new());
+        let layer = Started(Rc::clone(&started));
+        let server = LocalServer::start(|mut server| {
+            server
+                .add_service(OxiaClientServer::new(service))
+                .layer(layer)
+        });
+        let server = server.await;
+        let mut sent = HeaderMap::new();
+        for (name, value) in headers {
+            sent.append(name, value.parse().unwrap());
+        }
+        let path = "/io.oxia.proto.v1.OxiaClient/WriteStream";
+        let stream = server.client().open(path, sent, None).await.unwrap();
+        started.notified().await;
+        let ended = spawn(async move { tasks.close().await });
+        let caller = CallerEnd::Writing {
+            stream: Box::new(stream),
+            _server: server,
+        };
+        (caller, ended)
     }
 
     /// The status that a call of `method` with `request` ends with.
     pub(super) async fn end_of(&self, led: &Rc<Sd>, method: &str, request: &Bytes) -> Status {
-        let (caller, served) = self.stream(led, method, Some(request.clone()));
+        let (caller, served) = self.stream(led, method, request.clone());
         let (_, status) = finish(&caller).await;
         served.await.unwrap();
         status
@@ -371,7 +421,7 @@ impl Calls {
         method: &str,
         request: &impl Message,
     ) -> (Vec<Bytes>, Status) {
-        let (caller, served) = self.stream(led, method, Some(message(request)));
+        let (caller, served) = self.stream(led, method, message(request));
         let answer = finish(&caller).await;
         served.await.unwrap();
         answer
@@ -409,7 +459,7 @@ pub(super) async fn capture_logs(body: impl Future<Output = ()>) -> Vec<String> 
     body.await;
     logs.text()
         .lines()
-        .filter(|line| line.contains(" oxia_slot::data::handler::client::handlers: "))
+        .filter(|line| line.contains(" oxia_slot::data::handler::client: "))
         .map(str::to_owned)
         .collect()
 }

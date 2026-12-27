@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the handlers of the clients' calls, by method group, on the shards of a slot,
-//! without a server.
+//! The tests of the service of the clients, by method group, on the shards of a slot: without a
+//! server, but for the streams of writes.
 
 #[cfg(not(target_env = "msvc"))]
 mod allocations;
