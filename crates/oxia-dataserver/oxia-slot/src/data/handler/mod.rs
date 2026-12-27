@@ -16,13 +16,11 @@
 //!
 //! - the clients' calls for a shard, and for the assignments, on the public port: [`ClientService`];
 //! - the coordinator's calls for a shard, on the internal port: [`CoordinationService`];
-//! - the calls of the leaders on other servers, on the internal port: [`ReplicationService`];
-//! - the messages of the ctl slot, [`ToData`](super::ToData), over the bridge of the slots: `bridge`.
+//! - the calls of the leaders on other servers, on the internal port: [`ReplicationService`].
 //!
 //! A call comes to its service on the slot of its shard, once it is admitted. The calls for the whole
 //! server, and the health checks, are the ctl slot's.
 
-mod bridge;
 mod client;
 mod coordination;
 mod replication;

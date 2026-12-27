@@ -14,10 +14,11 @@
 
 //! What stands in for the coordinator of a server that has initial shards: the ctl slot places them on
 //! the data slots, has each lead its part of them, and gives the assignments (`ctl`); a data slot leads
-//! its part (`data`).
+//! its part, as the one message that it ever gets asks, [`LeadShards`] (`data`).
 //!
 //! It is temporary: once the coordinator is written in Rust, such a server embeds it, and this
-//! directory goes, with [`ToCtl::Lead`](crate::ToCtl::Lead), [`ToData::Lead`](crate::ToData::Lead),
+//! directory goes, with [`ToCtl::Lead`](crate::ToCtl::Lead) (`ctl/message/lead.rs`), the message of the
+//! `Mailbox` of [`DataSlot`](crate::DataSlot),
 //! [`Assignments::standalone`](crate::assignments::Assignments::standalone) and the initial shards of
 //! `DataServer`.
 
@@ -25,4 +26,5 @@ mod ctl;
 mod data;
 
 pub(crate) use self::ctl::lead_initial_shards;
-pub(crate) use self::data::lead_shards;
+pub use self::data::LeadShards;
+pub(crate) use self::data::handle_lead_shards;

@@ -20,10 +20,9 @@ use oxia_shard::ShardDirector;
 use oxia_sharding::generate_assignments;
 use tokio::sync::oneshot;
 
-use crate::ToData;
 use crate::ctl::CtlSlot;
-use crate::data;
 use crate::error::SlotError;
+use crate::initial::LeadShards;
 
 #[cfg(test)]
 #[path = "../test/initial/ctl.rs"]
@@ -41,7 +40,7 @@ mod tests;
 pub(crate) async fn lead_initial_shards<D: ShardDirector>(
     slot: &CtlSlot<D>,
     shards: InitialShards,
-    mail: impl AsyncFn(SlotId, ToData),
+    mail: impl AsyncFn(SlotId, LeadShards),
 ) -> Result<(), SlotError> {
     if slot.tasks.is_closing() {
         return Err(SlotError::ServerClosing);
@@ -55,11 +54,11 @@ pub(crate) async fn lead_initial_shards<D: ShardDirector>(
     let mut answers = Vec::with_capacity(placed.len());
     for (data_slot, led) in slot.data_slots().zip(placed) {
         let (reply, answer) = oneshot::channel();
-        let lead = ToData::Lead(data::Lead {
+        let lead = LeadShards {
             shards: led,
             initial_shards: shards,
             reply,
-        });
+        };
         mail(data_slot, lead).await;
         answers.push(answer);
     }

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The [`DataSlot`]: what it starts from ([`DataSlotConfig`]), how all of them start with the ports
-//! ([`DataSlots`]), what it is told ([`ToData`]), and what it serves (`handler`).
+//! ([`DataSlots`]), and what it serves (`handler`).
 //!
 //! A call comes through a port in this order (`docs/rust/3-routing.md` §3):
 //! - the server of the port, with its TLS, which checks the token of the call (`slots`);
@@ -25,11 +25,8 @@
 mod config;
 mod data;
 pub(super) mod handler;
-mod message;
 mod slots;
 
 pub use self::config::DataSlotConfig;
 pub use self::data::DataSlot;
-pub(crate) use self::message::Lead;
-pub use self::message::ToData;
 pub use self::slots::{DataSlots, GrpcServer};

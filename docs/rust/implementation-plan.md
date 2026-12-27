@@ -119,9 +119,7 @@ oxia-slot         the slots, which send each other messages; and SlotError
                   server, and the health checks
   data            the data slots, what they start from, and how they start, with the gRPC
                   server of each port
-    message       what they are told, a file per message
-    handler       what they serve: a file per service of the protocol, and the messages of the
-                  ctl slot
+    handler       what they serve: a file per service of the protocol
 
 oxia-config
                   Config, its defaults and its checks; DataServerConfig, with the file that

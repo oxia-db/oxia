@@ -27,10 +27,11 @@ use oxia_shard::replication::ReplicationProvider;
 use oxia_shard::{Director, DirectorConfig, LeaderCount, LogConfig, ShardDirector};
 use roble::Fs;
 
-use super::{DataSlotConfig, ToData};
+use super::DataSlotConfig;
 use crate::admission::ServerInstance;
 use crate::assignments::SlotAssignments;
 use crate::ctl::CtlSlot;
+use crate::initial::{LeadShards, handle_lead_shards};
 
 #[cfg(test)]
 #[path = "../test/data/data.rs"]
@@ -105,10 +106,14 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
 }
 
 impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
-    type Message = ToData;
+    /// Only for a server that has initial shards, as it starts. A data slot of a cluster gets no
+    /// message at all: its shards come with the calls of the coordinator, and the data slots ask the
+    /// ctl slot, not the other way round. It is temporary, as `initial` is: the message is `()` then, as
+    /// grpc-compio asks for one.
+    type Message = LeadShards;
 
-    async fn on_message(&self, _: &SlotContext<Self>, message: ToData) {
-        self.handle_message(message).await;
+    async fn on_message(&self, _: &SlotContext<Self>, message: LeadShards) {
+        handle_lead_shards(self.tasks.ctx(), &*self.director, message).await;
     }
 
     /// Refuses the calls from now on, if the context of the server hasn't

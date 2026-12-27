@@ -139,9 +139,8 @@ a copy, and the accepting core's time goes to connections only.
 
 Each slot has a mailbox, and a `SlotBridge` joins that of the ctl slot to those of the
 data slots. A mailbox takes its messages in the order they went in, whoever sent them.
-The messages are in `ctl/message/` and `data/message/`, each with the slot that
-receives it. What a coordinator asks
-of the whole server is no message: the call itself goes to the ctl slot (§9).
+The messages of the ctl slot are in `ctl/message/`. What a coordinator asks of the whole
+server is no message: the call itself goes to the ctl slot (§9).
 
 | To the ctl slot | |
 |---|---|
@@ -149,9 +148,10 @@ of the whole server is no message: the call itself goes to the ctl slot (§9).
 | `Left` | The shard was deleted on its slot, and counts no more in its load. |
 | `Lead` | Have the data slots lead the initial shards of a server without a coordinator, until it embeds one. |
 
-| To a data slot | |
-|---|---|
-| `Lead` | Lead these initial shards, as above. |
+A data slot of a cluster gets no message at all: its shards come with the calls of the
+coordinator, and the data slots ask the ctl slot, not the other way round. The one message
+that there is, `LeadShards`, has it lead its part of the initial shards of a server without
+a coordinator, as above, and goes with `initial/`.
 
 An answer comes back on a channel of its own, which a call awaits, never the handling of
 a message. No message brings the assignments to a data slot, which watches them (§9).

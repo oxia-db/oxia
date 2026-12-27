@@ -14,11 +14,13 @@
 
 //! The part of a data slot.
 
+use oxia_async::CancellationToken;
 use oxia_config::InitialShards;
 use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::replication::Feature;
 use oxia_shard::error::ShardError;
 use oxia_shard::{Leadership, NewTermConfig, ShardControl, ShardDirector};
+use tokio::sync::oneshot;
 
 use crate::error::SlotError;
 
@@ -42,9 +44,35 @@ const FEATURES: [Feature; 10] = [
     Feature::FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION,
 ];
 
+/// Lead `shards`, as the server starts: what the ctl slot tells a data slot.
+#[derive(Debug)]
+pub struct LeadShards {
+    /// The shards that the ctl slot placed on the slot.
+    pub(crate) shards: Vec<i64>,
+    /// All the initial shards of the server, with what these start with.
+    pub(crate) initial_shards: InitialShards,
+    /// Gets the first failure, or that all of them lead.
+    pub(crate) reply: oneshot::Sender<Result<(), SlotError>>,
+}
+
+/// Handles `message` on the slot of `director`, until `ctx`, that of its tasks, is cancelled.
+pub(crate) async fn handle_lead_shards(
+    ctx: &CancellationToken,
+    director: &impl ShardDirector,
+    message: LeadShards,
+) {
+    let leading = lead_shards(director, message.shards, message.initial_shards);
+    // A start that is cancelled doesn't wait for the shards that still open: the stop of the slot
+    // closes them
+    if let Some(led) = ctx.run_until_cancelled(leading).await {
+        // The ctl slot may have stopped
+        let _ = message.reply.send(led);
+    }
+}
+
 /// Leads `shards`, of the `initial_shards` of the server, on the slot of `director`, in their order,
 /// each in a new term, as Go's `initializeShards`, until one fails.
-pub(crate) async fn lead_shards(
+async fn lead_shards(
     director: &impl ShardDirector,
     shards: Vec<i64>,
     initial_shards: InitialShards,
