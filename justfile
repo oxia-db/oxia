@@ -342,9 +342,10 @@ sim_flags := "--cfg compio_sim"
 sim_env := 'RUSTFLAGS="' + sim_flags + '" RUSTDOCFLAGS="' + sim_flags + '" CARGO_TARGET_DIR=target/sim'
 
 # The crate outside the workspace that puts roble on compio-dst (its README.md),
-# with the config of every simulated build, and their lockfile. cargo-nextest
-# takes the config as an option of its own: `cargo --config` before the
-# subcommand of a plugin reaches no cargo that the plugin runs.
+# with the config of every simulated build, and their lockfile. A plugin, such as
+# cargo-clippy or cargo-nextest, takes the config after its name: before it, as in
+# `cargo --config .. clippy`, the config reaches no cargo that the plugin runs, and
+# nothing says so.
 sim_crate := "crates/oxia-test/oxia-sim"
 sim_config := "--config " + sim_crate + "/config.toml"
 
@@ -357,7 +358,7 @@ rust-sim-ignores *args:
 
 # Check the Rust workspace under compio-sim, and that it ignores no test
 sim-check: rust-sim-ignores
-    {{ sim_env }} cargo {{ sim_config }} clippy --workspace --all-targets --locked -- -D warnings
+    {{ sim_env }} cargo clippy {{ sim_config }} --workspace --all-targets --locked -- -D warnings
 
 # Run the Rust tests under compio-sim, `seeds` seeds per test, by default as a
 # pull request's CI does: 8, the first twice to check that it replays

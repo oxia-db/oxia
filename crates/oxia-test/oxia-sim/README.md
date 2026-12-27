@@ -20,10 +20,11 @@ crate of crates.io only with one of its name, at a version that its users ask fo
   their time in them.
 
 Every simulated recipe of the justfile passes
-`--config crates/oxia-test/oxia-sim/config.toml`, from the root of the repository.
-`just sim-lock` regenerates the lockfile after a change of the dependencies, and CI
-checks that it is current. Don't run cargo in this directory: `Cargo.lock` isn't that of
-this crate alone, and cargo would write it again.
+`--config crates/oxia-test/oxia-sim/config.toml`, from the root of the repository: before
+the subcommands of cargo itself, but after the name of a plugin, such as clippy or
+nextest, which wouldn't load it otherwise. `just sim-lock` regenerates the lockfile after
+a change of the dependencies, and CI checks that it is current. Don't run cargo in this
+directory: `Cargo.lock` isn't that of this crate alone, and cargo would write it again.
 
 ## When it goes
 

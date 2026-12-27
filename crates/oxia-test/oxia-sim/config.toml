@@ -1,7 +1,8 @@
 # The config of the simulated builds (README.md), passed with
-# `cargo --config crates/oxia-test/oxia-sim/config.toml`; the other builds never
-# load it. As in any config of cargo, the paths are relative to the parent of the
-# directory of this file: to crates/oxia-test.
+# `cargo --config crates/oxia-test/oxia-sim/config.toml`, or after the name of a
+# plugin (`cargo clippy --config ..`); the other builds never load it. As in any
+# config of cargo, the paths are relative to the parent of the directory of this
+# file: to crates/oxia-test.
 
 [patch.crates-io]
 compio = { path = "oxia-sim" }
