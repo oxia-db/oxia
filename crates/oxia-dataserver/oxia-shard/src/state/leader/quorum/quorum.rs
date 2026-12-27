@@ -15,6 +15,7 @@
 //! The quorum of the term that this member leads, which appends the entries.
 
 use std::cell::{Cell, RefCell, RefMut};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -27,6 +28,8 @@ use oxia_rt::yield_now;
 use roble::Fs;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
+use super::downstream::Downstream;
+use super::members::Member;
 use super::proposal::Value;
 use super::settling::{InFlight, Settling};
 use super::votes::Votes;
@@ -102,6 +105,8 @@ pub(super) struct State {
     is_frozen: bool,
     /// Who waits for a majority to hold an entry, with its offset.
     pub(super) waiting: Vec<(i64, Resolver<()>)>,
+    /// The members that get the entries.
+    pub(super) downstreams: BTreeMap<Member, Downstream>,
     head_offset_gauge: SyncGauge,
     commit_offset_gauge: SyncGauge,
 }
@@ -121,6 +126,7 @@ impl State {
             settled_log: None,
             is_frozen: false,
             waiting: Vec::new(),
+            downstreams: BTreeMap::new(),
             head_offset_gauge: gauge("oxia_server_leader_head_offset", "The current head offset"),
             commit_offset_gauge: gauge(
                 "oxia_server_leader_commit_offset",

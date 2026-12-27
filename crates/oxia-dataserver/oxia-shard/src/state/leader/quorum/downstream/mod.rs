@@ -12,4 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The entries that a leader sends to another member.
+//! The entries that a leader sends to another member, from
+//! `follower_cursor.go`: a snapshot first to one too far behind the log, then a
+//! stream of the durable entries after the last one that the member acknowledged.
+
+mod downstream;
+mod sending;
+mod snapshot_metrics;
+
+pub(super) use self::downstream::{Downstream, Target, split_metadata};
+pub(super) use self::sending::Sending;
+pub(super) use self::snapshot_metrics::SnapshotMetrics;
+
+#[cfg(test)]
+#[path = "../../../../test/state/leader/quorum/downstream/mod.rs"]
+mod tests;

@@ -16,6 +16,7 @@
 
 use std::cell::RefCell;
 use std::future::ready;
+use std::mem;
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -85,13 +86,21 @@ impl<F: Fs + 'static, R: 'static> Settling<F, R> {
         }
         // The writes that wait for room are in no log: the clients hear that the shard doesn't lead
         self.room.close();
-        self.state.borrow_mut().waiting.clear();
+        let downstreams = {
+            let mut state = self.state.borrow_mut();
+            state.waiting.clear();
+            mem::take(&mut state.downstreams)
+        };
+        for downstream in downstreams.into_values() {
+            downstream.close().await;
+        }
         self.in_flight.close();
         while let Some((oldest, appended)) =
             next_settled(&mut self.in_flight, &mut self.oldest).await
         {
             self.on_settled(oldest, appended);
         }
+        // The members say nothing more: this is all that they hold
         let mut state = self.state.borrow_mut();
         state.count();
         state.settled_log = state.log.take();
