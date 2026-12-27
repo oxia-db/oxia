@@ -76,7 +76,7 @@ The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
   then the trait has the full name and the type a short one, e.g. `Database` and `Db`. Without a trait, the docs
   of the `mod.rs` say what its main type does.
 - **Configuration**: it is in a file of its own, e.g. `config.rs`, apart from what is made of it. Its type is a
-  `Config`, e.g. `SlotConfig`, never `Options`.
+  `Config`, e.g. `DataSlotConfig`, never `Options`.
 
 ## Names of the API
 

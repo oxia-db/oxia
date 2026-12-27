@@ -681,7 +681,7 @@ TestProcessStreamSendsResponses = { not_applicable = "Go's ProcessStream can sen
 TestProcessStreamReturnsSendError = { not_applicable = "Go's ProcessStream can send a response to each message. Only ReadStream calls it, which sends none, for PushShardAssignments." }
 
 ["oxiad/dataserver/controller"]
-TestShardsDirectorGetOrCreateLeaderFailsWhenClosed = { ported = "oxia_server::slot::data::tests::test_data_slot_shuts_down" }
+TestShardsDirectorGetOrCreateLeaderFailsWhenClosed = { ported = "oxia_server::slot::data::data::tests::test_data_slot_shuts_down" }
 TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_shard::shard::tests::close::test_shards_director_get_or_create_follower_after_close" }
 TestShardsDirectorCommitOffsetFailsWhenClosed = { ported = "oxia_shard::shard::tests::close::test_shards_director_commit_offset_fails_when_closed" }
 TestShardsDirector_DeleteShardLeader = { ported = "oxia_shard::shard::tests::delete::test_shards_director_delete_shard_leader" }

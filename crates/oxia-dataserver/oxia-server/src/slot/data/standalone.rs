@@ -12,67 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What stands in for the coordinator of a standalone server, on the ctl slot and on the data
-//! slots. It is temporary: once the coordinator is written in Rust, a standalone server embeds
-//! it, and this goes, with [`ToCtl::Lead`](super::ToCtl::Lead) and [`ToData::Lead`].
+//! What stands in for the coordinator of a standalone server on a data slot, as `standalone.rs` of
+//! the ctl slot does on that one. It is temporary: once the coordinator is written in Rust, a
+//! standalone server embeds it, and both go, with [`ToCtl::Lead`](crate::slot::ToCtl::Lead) and
+//! [`ToData::Lead`](super::ToData::Lead).
 
-use grpc_compio::routing::SlotId;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_ctl::error::CtlError;
-use oxia_ctl::{Found, ServerCtl, generate_assignments};
 use oxia_proto::replication::Feature;
 use oxia_shard::error::ShardError;
 use oxia_shard::{Leadership, NewTermConfig, Shard, ShardDirector};
-use tokio::sync::oneshot;
 
-use super::ToData;
 use crate::config::StandaloneShards;
 use crate::error::DataServerError;
 
 #[cfg(test)]
-#[path = "../test/slot/standalone.rs"]
+#[path = "../../test/slot/data/standalone.rs"]
 mod tests;
-
-/// Places the `shards` on the `data_slots`, evenly, has each slot lead its part of them, and then
-/// gives the slots the assignments, which their public port waits for. `mail` goes on once
-/// the slot has the message, or has stopped.
-///
-/// # Errors
-///
-/// - [`DataServerError::Lead`]: a slot failed to lead one of its shards, the first that says so.
-/// - [`DataServerError::Stopped`]: a slot has stopped.
-/// - [`CtlError::Closing`]: the server closes.
-pub(super) async fn lead_standalone(
-    ctl: &impl ServerCtl,
-    data_slots: usize,
-    shards: StandaloneShards,
-    mail: impl AsyncFn(SlotId, ToData),
-) -> Result<(), DataServerError> {
-    let count = shards.count.max(1);
-    let mut placed = vec![Vec::new(); data_slots];
-    for shard in 0..i64::from(count) {
-        let Found::Slot { slot, .. } = ctl.place_shard(shard, None) else {
-            return Err(CtlError::Closing.into());
-        };
-        placed[slot.index()].push(shard);
-    }
-    let mut answers = Vec::with_capacity(data_slots);
-    for (data_slot, led) in (0..).map(SlotId::new).zip(placed) {
-        let (reply, answer) = oneshot::channel();
-        let lead = ToData::Lead {
-            shards: led,
-            standalone: shards,
-            reply,
-        };
-        mail(data_slot, lead).await;
-        answers.push(answer);
-    }
-    for answer in answers {
-        answer.await.unwrap_or(Err(DataServerError::Stopped))?;
-    }
-    ctl.assign(generate_assignments(count, shards.key_sorting))?;
-    Ok(())
-}
 
 /// The features that a standalone server enables on its shards, as Go's: those
 /// that are safe on one node, without those of a cluster, such as the

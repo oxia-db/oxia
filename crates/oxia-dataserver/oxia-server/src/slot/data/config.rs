@@ -26,12 +26,12 @@ use oxia_shard::replication::ReplicationProviderFactory;
 use crate::config::{Config, StorageConfig};
 
 #[cfg(test)]
-#[path = "../test/slot/config.rs"]
+#[path = "../../test/slot/data/config.rs"]
 mod tests;
 
 /// What each data slot of a server starts from. The slots share it: each makes what is its own
 /// from it, on its own thread.
-pub(crate) struct SlotConfig<F, R> {
+pub(crate) struct DataSlotConfig<F, R> {
     /// Where the data is kept, and for how long.
     pub(crate) storage: StorageConfig,
     /// How many data slots the server has: the cache of the databases is divided among them.
@@ -50,7 +50,7 @@ pub(crate) struct SlotConfig<F, R> {
     pub(crate) assignments: Watch<Arc<Assignments>>,
 }
 
-impl<F, R> SlotConfig<F, R> {
+impl<F, R> DataSlotConfig<F, R> {
     /// What the data slots of a server with `config` start from: its logs have the memory of
     /// `storage.wal.cacheSizeBytes`.
     pub(crate) fn new(
@@ -66,7 +66,7 @@ impl<F, R> SlotConfig<F, R> {
             ..
         } = config;
         let checksum_interval = scheduler.checksum.interval.to_duration();
-        SlotConfig {
+        DataSlotConfig {
             data_slots: server.cores(),
             checksum_interval: (!checksum_interval.is_zero()).then_some(checksum_interval),
             fs,

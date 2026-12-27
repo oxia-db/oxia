@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the ctl slot and the data slots tell each other.
+//! What the ctl slot is told.
 
 use oxia_ctl::error::CtlError;
 use oxia_ctl::{Binding, Found};
@@ -68,26 +68,5 @@ pub(crate) enum ToCtl {
         instance_id: String,
         /// Gets whether the handshake bound the server.
         reply: oneshot::Sender<Result<Binding, CtlError>>,
-    },
-}
-
-/// What a data slot is told by the ctl slot.
-#[derive(Debug)]
-pub(crate) enum ToData {
-    /// `shard` was deleted, and so left its slot: it may come back on another
-    /// one. It goes to every data slot, before the shard has a slot again.
-    Left {
-        /// The shard.
-        shard: i64,
-    },
-    /// Lead `shards`. Only in a standalone server, until its coordinator is
-    /// embedded in it.
-    Lead {
-        /// The shards that the ctl slot placed on the slot.
-        shards: Vec<i64>,
-        /// All the shards of the server, with what these start with.
-        standalone: StandaloneShards,
-        /// Gets the first failure, or that all of them lead.
-        reply: oneshot::Sender<Result<(), DataServerError>>,
     },
 }

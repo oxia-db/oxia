@@ -32,14 +32,15 @@ use oxia_ctl::{Assignments, Found};
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
+use oxia_proto::replication::KeySortingType;
 use oxia_shard::Director;
 use oxia_shard::replication::{GrpcReplicationProvider, ReplicationProviderFactory};
 use oxia_shard::tests::TempDir;
 use roble::sim::SimFs;
 use tokio::sync::{Barrier, oneshot};
 
-use crate::config::Config;
-use crate::slot::{CtlSlot, DataSlot, SlotConfig, ToCtl};
+use crate::config::{Config, StandaloneShards};
+use crate::slot::{CtlSlot, DataSlot, DataSlotConfig, ToCtl};
 
 /// The instance that the servers are bound to.
 pub(crate) const INSTANCE: &str = "cluster-a";
@@ -57,7 +58,7 @@ pub(crate) fn new_data_slot(wal_dir: &Path, assignments: Watch<Arc<Assignments>>
     config.fill_defaults();
     let replication_provider_factory =
         ReplicationProviderFactory::new(GrpcReplicationProvider::new);
-    let slot_config = SlotConfig::new(
+    let slot_config = DataSlotConfig::new(
         config,
         SimFs::new(),
         replication_provider_factory,
@@ -65,6 +66,13 @@ pub(crate) fn new_data_slot(wal_dir: &Path, assignments: Watch<Arc<Assignments>>
     );
     DataSlot::new(CancellationToken::new(), &slot_config)
 }
+
+/// The shards of a standalone server.
+pub(in crate::slot) const SHARDS: StandaloneShards = StandaloneShards {
+    count: 3,
+    key_sorting: KeySortingType::NATURAL,
+    notifications_enabled: true,
+};
 
 /// What a ctl slot starts with.
 #[derive(Debug, Clone, Copy)]

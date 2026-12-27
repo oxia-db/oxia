@@ -306,7 +306,8 @@ fn test_director_config_takes_the_interval_of_the_checksums() {
         config.scheduler.checksum.interval = oxia_config::Duration::from_secs(seconds);
         let replication_provider_factory =
             ReplicationProviderFactory::new(GrpcReplicationProvider::new);
-        let slot_config = SlotConfig::new(config, FileFs, replication_provider_factory, watch().1);
+        let slot_config =
+            DataSlotConfig::new(config, FileFs, replication_provider_factory, watch().1);
         let replication_provider = GrpcReplicationProvider::new(None, String::new);
         let director_config = director_config(&slot_config, replication_provider);
         assert_eq!(director_config.checksum_interval, expected);

@@ -12,27 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The slots of the server, threads of grpc-compio's: the data
-//! slots, which run the shards and serve the ports ([`DataSlot`]), and the ctl slot, which
-//! places the shards and changes the whole server ([`CtlSlot`]). The data slots start from one
-//! [`SlotConfig`], and watch the assignments that the ctl slot gives. The slots share nothing
-//! else: a bridge of grpc-compio passes their messages ([`ToCtl`], [`ToData`]). A data slot tells
-//! grpc-compio which one has the shard of a call ([`ShardPlacement`]).
+//! The slots of the server, threads of grpc-compio's: the data slots, which run the shards and
+//! serve the ports ([`DataSlot`]), and the ctl slot, which places the shards and changes the whole
+//! server ([`CtlSlot`]), with a directory for each. The data slots start from one
+//! [`DataSlotConfig`], and watch the assignments that the ctl slot gives. The slots share nothing
+//! else: a bridge of grpc-compio passes their messages ([`ToCtl`], [`ToData`]), each in the
+//! directory of the slot that receives it. A data slot tells grpc-compio which one has the shard of
+//! a call ([`ShardPlacement`]).
 
-mod config;
 mod ctl;
 mod data;
-mod messages;
-mod placement;
-mod standalone;
 
-pub(crate) use self::config::SlotConfig;
-pub(crate) use self::ctl::CtlSlot;
-pub(crate) use self::data::DataSlot;
+pub(crate) use self::ctl::{CtlSlot, ToCtl};
 #[cfg(test)]
 pub(crate) use self::data::SlotStatus;
-pub(crate) use self::messages::{ToCtl, ToData};
-pub(crate) use self::placement::ShardPlacement;
+pub(crate) use self::data::{DataSlot, DataSlotConfig, ShardPlacement, ToData};
 
 #[cfg(test)]
 #[path = "../test/slot/mod.rs"]

@@ -12,29 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! How the shards of a standalone server get to lead: what the ctl slot does, with data slots
-//! that only answer, and what a data slot does, on its shards.
+//! How the ctl slot has the shards of a standalone server lead, with data slots that only answer.
 
 use std::cell::RefCell;
 use std::task::Poll;
 
 use buffa::Message;
 use oxia_async::watch;
+use oxia_config::DEFAULT_NAMESPACE;
 use oxia_ctl::{Ctl, SlotAssignments};
 use oxia_db::tests::poll_now;
-use oxia_error::{ProtocolError, Status};
+use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
-use oxia_proto::replication::KeySortingType;
-use oxia_shard::tests::{NAMESPACE, simulate};
 use roble::sim::SimFs;
 
 use super::*;
-
-const SHARDS: StandaloneShards = StandaloneShards {
-    count: 3,
-    key_sorting: KeySortingType::NATURAL,
-    notifications_enabled: true,
-};
+use crate::slot::tests::fixtures::SHARDS;
 
 /// Each data slot leads its part of the shards of a standalone server, and only then do they
 /// get the assignments. The first failure ends the start.
@@ -105,35 +98,4 @@ async fn test_ctl_lead_standalone_as_the_server_stops() {
         matches!(refused, DataServerError::Ctl(CtlError::Closing)),
         "{refused}"
     );
-}
-
-/// Each shard leads in a new term, until one fails: here at the last term.
-#[compio::test]
-async fn test_data_slot_leads_the_shards_of_a_standalone_server() {
-    simulate(async |env| {
-        let director = &*env.director;
-        let lead = |shards| lead_shards(director, shards, SHARDS);
-        let shard = |id| director.get(id, None).unwrap();
-        let term_of = async |id| shard(id).get_status().await.unwrap().term;
-        lead(vec![1, 2]).await.unwrap();
-        let term = term_of(1).await;
-        assert_eq!(term_of(2).await, term);
-        lead(vec![1]).await.unwrap();
-        assert_eq!(term_of(1).await, term + 1);
-
-        let second = shard(2);
-        second.new_term(NAMESPACE, i64::MAX, None).await.unwrap();
-        let error = lead(vec![1, 2, 3]).await.unwrap_err();
-        let DataServerError::Lead { shard, source } = &error else {
-            panic!("{error}")
-        };
-        assert_eq!(*shard, 2);
-        let protocol = ProtocolError::from_status(source);
-        assert_eq!(protocol, Some(ProtocolError::InvalidTerm));
-        let message = error.to_string();
-        assert!(message.starts_with("failed to lead shard 2: "), "{message}");
-        assert_eq!(term_of(1).await, term + 2);
-        director.get(3, None).unwrap_err();
-    })
-    .await;
 }

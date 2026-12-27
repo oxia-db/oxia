@@ -43,7 +43,7 @@ use tokio::sync::oneshot;
 use crate::config::{DataServerConfig, StandaloneShards};
 use crate::error::DataServerError;
 use crate::grpc::{GrpcServer, internal_router, public_router};
-use crate::slot::{CtlSlot, DataSlot, SlotConfig, ToCtl};
+use crate::slot::{CtlSlot, DataSlot, DataSlotConfig, ToCtl};
 
 #[cfg(test)]
 #[path = "test/dataserver/mod.rs"]
@@ -267,7 +267,7 @@ where
 
         let bridge = SlotBridge::<CtlSlot<Director<F, R>>, DataSlot<Director<F, R>>>::new();
         let (assignments, latest) = oxia_async::watch();
-        let slot_config = SlotConfig::new(config, fs, replication_provider_factory, latest);
+        let slot_config = DataSlotConfig::new(config, fs, replication_provider_factory, latest);
         let (data_ctx, ctl_ctx) = (ctx.clone(), ctx.clone());
         let mut data = Slots::new("data", data_slots)
             .mailbox(move |_: SlotContext| DataSlot::new(data_ctx.clone(), &slot_config))

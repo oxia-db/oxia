@@ -23,11 +23,12 @@ use oxia_ctl::manifest::Manifest;
 use oxia_ctl::{Assignments, Ctl, ServerCtl};
 use oxia_shard::{ShardDirector, ShardReader};
 
+use super::ToCtl;
 use super::standalone::lead_standalone;
-use super::{DataSlot, ToCtl, ToData};
+use crate::slot::{DataSlot, ToData};
 
 #[cfg(test)]
-#[path = "../test/slot/ctl.rs"]
+#[path = "../../test/slot/ctl/ctl.rs"]
 mod tests;
 
 /// The file system of the shards of `D`, the directors of the data slots, which the `MANIFEST` is

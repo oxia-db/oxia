@@ -35,10 +35,11 @@ use roble::Fs;
 use tokio::sync::oneshot;
 
 use super::standalone::lead_shards;
-use super::{CtlSlot, SlotConfig, ToCtl, ToData};
+use super::{DataSlotConfig, ToData};
+use crate::slot::{CtlSlot, ToCtl};
 
 #[cfg(test)]
-#[path = "../test/slot/data.rs"]
+#[path = "../../test/slot/data/data.rs"]
 mod tests;
 
 /// What a data slot does with the calls that it gets.
@@ -88,7 +89,7 @@ pub(crate) struct DataSlot<D: ShardDirector> {
 impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Director<F, R>> {
     /// A data slot that starts from `config`, on its own thread, in the context `ctx` of the
     /// server: it has no shard, and follows the assignments from now on.
-    pub(crate) fn new(ctx: CancellationToken, config: &SlotConfig<F, R>) -> Self {
+    pub(crate) fn new(ctx: CancellationToken, config: &DataSlotConfig<F, R>) -> Self {
         let instance_id = InstanceId::default();
         let known = Rc::clone(&instance_id);
         let instance = Box::new(move || known.get().cloned().unwrap_or_default());
@@ -340,7 +341,7 @@ impl<D: ShardDirector + 'static> fmt::Debug for DataSlot<D> {
 /// What the director of a data slot is made from, whose leaders call their
 /// followers through `replication_provider`.
 fn director_config<F: Fs + Clone + 'static, R: ReplicationProvider + 'static>(
-    config: &SlotConfig<F, R>,
+    config: &DataSlotConfig<F, R>,
     replication_provider: Rc<R>,
 ) -> DirectorConfig<F, R> {
     let storage = &config.storage;

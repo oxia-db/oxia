@@ -126,8 +126,9 @@ a copy, and the accepting core's time goes to connections only.
 
 Each slot has a mailbox, and a `SlotBridge` joins that of the ctl slot to those of the
 data slots. A mailbox takes its messages in the order they went in, whoever sent them.
-The messages are the server's (`slot/messages.rs`), as they are how its slots talk:
-`oxia-ctl` has only operations, which the ctl slot calls for the messages that it gets.
+The messages are the server's (`slot/ctl/message.rs` and `slot/data/message.rs`, each
+with the slot that receives it), as they are how its slots talk: `oxia-ctl` has only
+operations, which the ctl slot calls for the messages that it gets.
 
 | To the ctl slot | |
 |---|---|

@@ -1,0 +1,72 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! What stands in for the coordinator of a standalone server on the ctl slot, as `standalone.rs` of
+//! the data slots does on each of them. It is temporary: once the coordinator is written in Rust, a
+//! standalone server embeds it, and both go, with [`ToCtl::Lead`](super::ToCtl::Lead) and
+//! [`ToData::Lead`].
+
+use grpc_compio::routing::SlotId;
+use oxia_ctl::error::CtlError;
+use oxia_ctl::{Found, ServerCtl, generate_assignments};
+use tokio::sync::oneshot;
+
+use crate::config::StandaloneShards;
+use crate::error::DataServerError;
+use crate::slot::ToData;
+
+#[cfg(test)]
+#[path = "../../test/slot/ctl/standalone.rs"]
+mod tests;
+
+/// Places the `shards` on the `data_slots`, evenly, has each slot lead its part of them, and then
+/// gives the slots the assignments, which their public port waits for. `mail` goes on once
+/// the slot has the message, or has stopped.
+///
+/// # Errors
+///
+/// - [`DataServerError::Lead`]: a slot failed to lead one of its shards, the first that says so.
+/// - [`DataServerError::Stopped`]: a slot has stopped.
+/// - [`CtlError::Closing`]: the server closes.
+pub(super) async fn lead_standalone(
+    ctl: &impl ServerCtl,
+    data_slots: usize,
+    shards: StandaloneShards,
+    mail: impl AsyncFn(SlotId, ToData),
+) -> Result<(), DataServerError> {
+    let count = shards.count.max(1);
+    let mut placed = vec![Vec::new(); data_slots];
+    for shard in 0..i64::from(count) {
+        let Found::Slot { slot, .. } = ctl.place_shard(shard, None) else {
+            return Err(CtlError::Closing.into());
+        };
+        placed[slot.index()].push(shard);
+    }
+    let mut answers = Vec::with_capacity(data_slots);
+    for (data_slot, led) in (0..).map(SlotId::new).zip(placed) {
+        let (reply, answer) = oneshot::channel();
+        let lead = ToData::Lead {
+            shards: led,
+            standalone: shards,
+            reply,
+        };
+        mail(data_slot, lead).await;
+        answers.push(answer);
+    }
+    for answer in answers {
+        answer.await.unwrap_or(Err(DataServerError::Stopped))?;
+    }
+    ctl.assign(generate_assignments(count, shards.key_sorting))?;
+    Ok(())
+}
