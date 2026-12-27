@@ -31,7 +31,7 @@ use oxia_metrics::{
 };
 use oxia_proto::replication::Feature;
 use roble::Fs;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 use crate::director::CountedLeader;
 use crate::error::ShardError;
@@ -211,8 +211,9 @@ struct Change {
 struct Turn<F: Fs + 'static, R: ReplicationProvider + 'static> {
     shard: Shard<F, R>,
     change: Rc<Change>,
-    /// The role that the shard had, while the change has its state: that is gone if the change panics.
-    took: Option<Role>,
+    /// The term and the role that the shard had, while the change has its state: that is gone if the change
+    /// panics.
+    took: Option<(i64, Role)>,
 }
 
 impl<F: Fs, R> Clone for Shard<F, R> {
@@ -287,15 +288,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// Closes the shard, as the server shuts down, and waits until its files are closed. One that fails
     /// to close is logged, and is closed all the same. Closing it again does nothing.
     pub async fn close(&self) {
+        let (tasks, shard) = (&self.inner.tasks, self.clone());
         // The change that runs ends, and those that wait hear that the shard is closed
-        self.inner.tasks.close().await;
-        // To its end, even if the caller goes away. A part that panicked took the files with it
-        let shard = self.clone();
-        let closed = self
-            .inner
-            .tasks
-            .run(async move { shard.close_files().await });
-        let _ = closed.await;
+        tasks.ctx().cancel();
+        // Behind the one that runs, and to its end, even if the caller goes away
+        tasks.spawn(async move { shard.close_files().await });
+        tasks.close().await;
     }
 
     /// Closes the files, if they are open, once every reader of the database is dropped, such as those of
@@ -376,12 +374,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             }
             // Apart: a task has room for the largest change otherwise, and moving it about would take most
             // of a stack
-            let (next, result) = Box::pin(make(*state, &shard, &ctx)).await;
-            *place = next.map(Box::new);
-            turn.end(term, place.as_deref(), &result);
-            // Before the next change has its turn
-            turn.answer(answer, result);
-            drop(place);
+            let outcome = Box::pin(make(*state, &shard, &ctx)).await;
+            turn.end(place, outcome, answer);
         });
         answered.await.unwrap_or(Err(ShardError::Closed))
     }
@@ -606,31 +600,36 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Turn<F, R> {
         }
         self.change.runs_in.set(Some(asked.term.max(term)));
         self.shard.end_void();
-        self.took = Some(self.shard.role());
+        self.took = Some((term, self.shard.role()));
         Ok(())
     }
 
-    /// The change, on a shard in `term`, ended with `result`, and leaves `next`, or none if the files are
-    /// closed. A deletion ends the shard.
+    /// Ends the change with its outcome: the next state is in its `place`, or none if the files are closed,
+    /// then the caller hears the answer, and only then the next change has its turn. A deletion ends the
+    /// shard.
     fn end<T>(
-        &mut self,
-        term: i64,
-        next: Option<&ShardState<F, R>>,
-        result: &Result<T, ShardError>,
+        mut self,
+        mut place: MutexGuard<'_, Option<Box<ShardState<F, R>>>>,
+        (next, result): Outcome<F, R, T>,
+        answer: Resolver<Result<T, ShardError>>,
     ) {
-        let (shard, asked, before) = (&self.shard, self.change.asked, self.took.take());
+        let (shard, asked, before) = (self.shard.clone(), self.change.asked, self.took.take());
         if next.is_none() {
             shard.become_closed();
         }
-        let after = next.map(|_| shard.role());
-        shard.count(before, after);
+        let after = next.as_ref().map(|next| (next.term(), shard.role()));
+        shard.count(before.map(|(_, role)| role), after.map(|(_, role)| role));
+        *place = next.map(Box::new);
         if asked.call == Call::DeleteShard && result.is_ok() {
             shard.inner.tasks.ctx().cancel();
         }
         // A leader of the later term calls this member only once the coordinator has had the answer: the
         // streams that wait and don't say their term are of earlier ones
-        let is_later = next.is_some_and(|next| next.term() > term);
-        let has_become_leader = before != after && after == Some(Role::Leader);
+        let is_later =
+            after.is_some_and(|(term, _)| before.is_some_and(|(before, _)| term > before));
+        let is_leader =
+            |shows: Option<(i64, Role)>| shows.is_some_and(|(_, role)| role == Role::Leader);
+        let has_become_leader = is_leader(after) && !is_leader(before);
         if asked.is_of_coordinator() && (is_later || has_become_leader) {
             let changes = shard.inner.changes.borrow();
             for waiting in changes.iter().filter(|c| c.asked.is_stream_without_term()) {
@@ -638,9 +637,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Turn<F, R> {
                 waiting.ctx.cancel();
             }
         }
+        self.answer(answer, result);
+        drop(place);
     }
 
-    /// Ends the turn, and gives `result` to the caller. A failure is logged if they are gone: nobody else
+    /// Leaves the list, and gives `result` to the caller. A failure is logged if they are gone: nobody else
     /// hears of it.
     fn answer<T>(self, answer: Resolver<Result<T, ShardError>>, result: Result<T, ShardError>) {
         let (id, Asked { call, term, .. }) = (self.shard.inner.id, self.change.asked);
@@ -657,9 +658,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for Turn<F, R> {
         changes.retain(|change| !Rc::ptr_eq(change, &self.change));
         drop(changes);
         // It panicked, and its state went with it
-        if self.took.is_some() {
+        if let Some((_, role)) = self.took {
             self.shard.become_closed();
-            self.shard.count(self.took, None);
+            self.shard.count(Some(role), None);
         }
     }
 }

@@ -24,7 +24,7 @@ use crate::state::Stream;
 use crate::{Shard, ShardReplication, SplitRange};
 use oxia_stream::{Replies, Requests};
 
-/// They are changes, which wait for their turn, after those of the coordinator.
+/// They are changes, which wait for their turn.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Shard<F, R> {
     async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
         let call = Call::Truncate;
