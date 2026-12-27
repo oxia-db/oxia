@@ -26,7 +26,7 @@ use super::fixtures::{
     DataDir, HEALTH_CHECK, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, are_free, bind, boot,
     config, connect, coordinate, health, new_server, new_term_request, ports, standalone, start,
 };
-use oxia_server_config::InitialShards;
+use oxia_config::InitialShards;
 
 /// The requests for the health of the server, of its readiness, and of what it doesn't know.
 const SERVICES: [&[u8]; 3] = [b"", b"\x0a\x0eoxia-readiness", b"\x0a\x05other"];

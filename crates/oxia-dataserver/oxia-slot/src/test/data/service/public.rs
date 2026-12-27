@@ -14,6 +14,7 @@
 
 use buffa::{EnumValue, Message};
 use bytes::Bytes;
+use oxia_config::InitialShards;
 use oxia_db::tests::{put, puts};
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{
@@ -27,7 +28,6 @@ use oxia_proto::replication::{
     BecomeLeaderRequest, KeySortingType, NewTermOptions, NewTermRequest,
 };
 use oxia_rpc::client::{Client, ClientStream};
-use oxia_server_config::InitialShards;
 use oxia_shard::tests::NAMESPACE;
 
 use crate::tests::server::{

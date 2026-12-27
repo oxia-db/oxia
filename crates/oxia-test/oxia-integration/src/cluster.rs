@@ -24,11 +24,11 @@ use compio_sim::fs::Disk;
 use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
 use http::HeaderMap;
+use oxia_config::Config;
 use oxia_rpc::client::ClientPool;
 use oxia_rt::{sleep, spawn, timeout};
 use oxia_server::error::DataServerError;
 use oxia_server::{CancellationToken, DataServer, Lifecycle};
-use oxia_server_config::Config;
 use oxia_shard::replication::ReplicationProviderFactory;
 use tokio::sync::oneshot;
 

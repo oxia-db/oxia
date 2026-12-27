@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use fanwal::Permits;
 use oxia_async::Watch;
-use oxia_server_config::{Config, StorageConfig};
+use oxia_config::{Config, StorageConfig};
 use oxia_shard::LeaderCount;
 use oxia_shard::replication::ReplicationProviderFactory;
 

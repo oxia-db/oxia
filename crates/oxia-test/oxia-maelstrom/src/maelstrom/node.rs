@@ -23,7 +23,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::thread;
 
-use oxia_server_config::Config;
+use oxia_config::Config;
 use oxia_shard::replication::ReplicationProviderFactory;
 use oxia_slot::Manifest;
 use roble::FileFs;

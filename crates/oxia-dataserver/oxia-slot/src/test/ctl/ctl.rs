@@ -23,12 +23,12 @@ use buffa::Message;
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::Slot;
 use oxia_async::{Watch, watch};
+use oxia_config::InitialShards;
 use oxia_db::tests::{Logs, poll_now};
 use oxia_proto::io::oxia::proto::v1::{
     KeySorting, NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
 use oxia_proto::replication::KeySortingType;
-use oxia_server_config::InitialShards;
 use oxia_shard::{Leadership, Role, ShardControl, ShardDirector};
 use tokio::sync::oneshot;
 

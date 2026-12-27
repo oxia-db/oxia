@@ -14,7 +14,7 @@
 
 //! What a data slot is told.
 
-use oxia_server_config::InitialShards;
+use oxia_config::InitialShards;
 use tokio::sync::oneshot;
 
 use crate::error::SlotError;

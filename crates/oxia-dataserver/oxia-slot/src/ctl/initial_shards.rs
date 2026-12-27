@@ -18,7 +18,7 @@
 //! [`ToData::Lead`].
 
 use grpc_compio::routing::SlotId;
-use oxia_server_config::InitialShards;
+use oxia_config::InitialShards;
 use oxia_shard::ShardDirector;
 use tokio::sync::oneshot;
 

@@ -18,11 +18,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use buffa::Message;
+use oxia_config::DataServerConfig;
 use oxia_db::tests::CapturedLogs;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{NewTermRequest, NewTermResponse};
 use oxia_rt::spawn;
-use oxia_server_config::DataServerConfig;
 use oxia_shard::replication::tests::FakeReplicationProvider;
 
 use super::fixtures::{

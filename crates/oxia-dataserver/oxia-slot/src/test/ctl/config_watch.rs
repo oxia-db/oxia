@@ -17,9 +17,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use oxia_config::DataServerConfig;
 use oxia_db::tests::CapturedLogs;
 use oxia_rt::spawn;
-use oxia_server_config::DataServerConfig;
 use tracing::Level;
 
 use super::*;

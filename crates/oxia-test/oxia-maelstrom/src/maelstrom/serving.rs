@@ -20,10 +20,10 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::HeaderMap;
+use oxia_config::Config;
 use oxia_rpc::client::ClientPool;
 use oxia_rt::{JoinHandle, sleep, spawn, timeout};
 use oxia_server::{CancellationToken, DataServer, Lifecycle};
-use oxia_server_config::Config;
 use oxia_shard::replication::{ReplicationProvider, ReplicationProviderFactory};
 use roble::FileFs;
 

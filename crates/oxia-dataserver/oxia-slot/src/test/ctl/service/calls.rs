@@ -25,12 +25,12 @@ use bytes::Bytes;
 use grpc_compio::server::{Slot, SlotContext};
 use grpc_compio::{BoxError, Request};
 use oxia_async::{CancellationToken, watch};
+use oxia_config::Config;
 use oxia_db::tests::poll_now;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::services::FromWire;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
-use oxia_server_config::Config;
 use oxia_shard::LeaderCount;
 use roble::sim::SimFs;
 

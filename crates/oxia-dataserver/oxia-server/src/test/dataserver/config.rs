@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_server_config::Config;
+use oxia_config::Config;
 
 use super::fixtures::new_server;
 

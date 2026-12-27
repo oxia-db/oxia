@@ -25,7 +25,7 @@ described as it is in `main` at `a804a440`.
 The data server is three crates (D51), each of which knows only those below it:
 `oxia-server` uses `oxia-slot`, which uses `oxia-shard`. The slots know the threads and
 serve the ports; the server starts them, and closes them. Its configuration is a crate
-below them all, `oxia-server-config`, which has no trait: the values of the file, and
+below them all, `oxia-config`, which has no trait: the values of the file, and
 `ConfigError`, why they can't be read or are refused. The
 [implementation plan](implementation-plan.md) §2 has all the crates, and what each
 directory of these holds.
@@ -797,7 +797,7 @@ too, `oxia_server_kv_*`, but for those named after Pebble.
 
 The data server is a library, `oxia-server`, and the `oxia-rs` binary (D14) is one user
 of it (D3). A `DataServer` is made from a context that the host gives it and its
-configuration (`oxia-server-config`), and with the shards that it leads by itself if it
+configuration (`oxia-config`), and with the shards that it leads by itself if it
 has no coordinator (`initial_shards`), and runs nothing until its `bootstrap`, which
 returns once the server has to end, or fails if it can't start. The `close`, which comes
 next, ends it, for good: another start takes a new server. The two are the trait

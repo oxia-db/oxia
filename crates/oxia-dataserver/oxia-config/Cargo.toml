@@ -13,7 +13,7 @@
 # limitations under the License.
 
 [package]
-name = "oxia-server-config"
+name = "oxia-config"
 description = "The configuration of the Oxia data server: the keys of its file, their defaults and their checks"
 version.workspace = true
 edition.workspace = true

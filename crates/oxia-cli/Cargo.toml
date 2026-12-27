@@ -42,7 +42,7 @@ clap_complete.workspace = true
 http.workspace = true
 # The logger, whose level follows the configuration of --sconfig, and the metrics
 oxia-server.workspace = true
-oxia-server-config.workspace = true
+oxia-config.workspace = true
 # SIGINT and SIGTERM, which shut the servers down
 oxia-signal.workspace = true
 # The key sorting of --key-sorting, and the messages of the health service

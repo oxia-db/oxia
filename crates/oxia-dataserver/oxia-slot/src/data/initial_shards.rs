@@ -17,9 +17,9 @@
 //! written in Rust, such a server embeds it, and both go, with [`ToCtl::Lead`](crate::ToCtl::Lead) and
 //! [`ToData::Lead`](super::ToData::Lead).
 
+use oxia_config::InitialShards;
 use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::replication::Feature;
-use oxia_server_config::InitialShards;
 use oxia_shard::error::ShardError;
 use oxia_shard::{Leadership, NewTermConfig, ShardControl, ShardDirector};
 

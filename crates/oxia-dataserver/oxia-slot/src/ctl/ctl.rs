@@ -22,8 +22,8 @@ use std::sync::Arc;
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_async::{CancellationToken, DropGuard, Publisher, Tasks};
+use oxia_config::DataServerConfig;
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
-use oxia_server_config::DataServerConfig;
 use oxia_shard::{LeaderCount, ShardDirector, ShardReader};
 use tokio::sync::Mutex;
 

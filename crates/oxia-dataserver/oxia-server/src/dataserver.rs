@@ -24,10 +24,10 @@ use std::sync::Arc;
 
 use grpc_compio::server::{ServerBridge, SlotHandle, SlotsHandle};
 use oxia_async::CancellationToken;
+use oxia_config::{DataServerConfig, InitialShards};
 use oxia_lifecycle::Lifecycle;
 use oxia_metrics::PrometheusMetrics;
 use oxia_net::resolve_bind_address;
-use oxia_server_config::{DataServerConfig, InitialShards};
 use oxia_shard::Director;
 use oxia_shard::replication::{
     GrpcReplicationProvider, ReplicationProvider, ReplicationProviderFactory,
@@ -86,7 +86,7 @@ impl DataServer {
     /// A member of a cluster, as Go's `New`, whose coordinator gives it its shards, unless it
     /// has [`initial_shards`](Self::initial_shards). Its files are on the disk.
     ///
-    /// The `config` is a [`Config`](oxia_server_config::Config), which never changes, or a
+    /// The `config` is a [`Config`](oxia_config::Config), which never changes, or a
     /// [`DataServerConfig`] of a file: the server watches it as it runs, and applies what it can of
     /// each version, the level of the logs.
     ///

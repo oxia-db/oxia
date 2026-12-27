@@ -2436,6 +2436,7 @@ dependencies = [
  "grpc-compio",
  "http",
  "oxia-banner",
+ "oxia-config",
  "oxia-error",
  "oxia-logging",
  "oxia-metrics",
@@ -2443,7 +2444,6 @@ dependencies = [
  "oxia-proto",
  "oxia-rpc",
  "oxia-server",
- "oxia-server-config",
  "oxia-signal",
  "oxia-slot",
  "oxia-tls",
@@ -2466,6 +2466,25 @@ dependencies = [
  "buffa",
  "oxia-proto",
  "oxia-rt",
+]
+
+[[package]]
+name = "oxia-config"
+version = "0.0.0-dev"
+dependencies = [
+ "num_cpus",
+ "oxia-auth",
+ "oxia-db",
+ "oxia-file",
+ "oxia-logging",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-tls",
+ "oxia-yaml",
+ "serde",
+ "serde-saphyr",
+ "thiserror",
+ "tracing",
 ]
 
 [[package]]
@@ -2541,6 +2560,7 @@ dependencies = [
  "http",
  "libc",
  "oxia-backoff",
+ "oxia-config",
  "oxia-error",
  "oxia-key",
  "oxia-metrics",
@@ -2548,7 +2568,6 @@ dependencies = [
  "oxia-rpc",
  "oxia-rt",
  "oxia-server",
- "oxia-server-config",
  "oxia-shard",
  "oxia-slot",
  "quanta",
@@ -2594,13 +2613,13 @@ dependencies = [
  "compio-dst",
  "grpc-compio",
  "http",
+ "oxia-config",
  "oxia-error",
  "oxia-panic",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
  "oxia-server",
- "oxia-server-config",
  "oxia-shard",
  "oxia-slot",
  "protox",
@@ -2726,6 +2745,7 @@ dependencies = [
  "jsonwebtoken",
  "oxia-async",
  "oxia-auth",
+ "oxia-config",
  "oxia-db",
  "oxia-error",
  "oxia-key",
@@ -2735,7 +2755,6 @@ dependencies = [
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
- "oxia-server-config",
  "oxia-shard",
  "oxia-slot",
  "oxia-tls",
@@ -2748,25 +2767,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "oxia-server-config"
-version = "0.0.0-dev"
-dependencies = [
- "num_cpus",
- "oxia-auth",
- "oxia-db",
- "oxia-file",
- "oxia-logging",
- "oxia-metrics",
- "oxia-proto",
- "oxia-tls",
- "oxia-yaml",
- "serde",
- "serde-saphyr",
- "thiserror",
- "tracing",
 ]
 
 [[package]]
@@ -2827,6 +2827,7 @@ dependencies = [
  "http",
  "oxia-async",
  "oxia-auth",
+ "oxia-config",
  "oxia-db",
  "oxia-error",
  "oxia-file",
@@ -2837,7 +2838,6 @@ dependencies = [
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
- "oxia-server-config",
  "oxia-shard",
  "oxia-tls",
  "oxia-yaml",

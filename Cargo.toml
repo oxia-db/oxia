@@ -19,7 +19,7 @@ members = [
     "crates/oxia-dataserver/oxia-db",
     "crates/oxia-dataserver/oxia-key",
     "crates/oxia-dataserver/oxia-server",
-    "crates/oxia-dataserver/oxia-server-config",
+    "crates/oxia-dataserver/oxia-config",
     "crates/oxia-dataserver/oxia-shard",
     "crates/oxia-dataserver/oxia-slot",
     "crates/oxia-share/oxia-async",
@@ -166,7 +166,7 @@ oxia-proto = { path = "crates/oxia-share/oxia-proto" }
 oxia-rpc = { path = "crates/oxia-share/oxia-rpc" }
 oxia-rt = { path = "crates/oxia-share/oxia-rt" }
 oxia-server = { path = "crates/oxia-dataserver/oxia-server" }
-oxia-server-config = { path = "crates/oxia-dataserver/oxia-server-config" }
+oxia-config = { path = "crates/oxia-dataserver/oxia-config" }
 oxia-shard = { path = "crates/oxia-dataserver/oxia-shard" }
 oxia-slot = { path = "crates/oxia-dataserver/oxia-slot" }
 oxia-signal = { path = "crates/oxia-share/oxia-signal" }

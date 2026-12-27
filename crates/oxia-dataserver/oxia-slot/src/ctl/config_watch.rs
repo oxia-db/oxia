@@ -15,9 +15,9 @@
 //! What the server does as the file of its configuration changes.
 
 use oxia_async::CancellationToken;
+use oxia_config::{Config, ConfigFile};
 use oxia_file::watch_file;
 use oxia_logging::reconfigure_logger;
-use oxia_server_config::{Config, ConfigFile};
 
 #[cfg(test)]
 #[path = "../test/ctl/config_watch.rs"]

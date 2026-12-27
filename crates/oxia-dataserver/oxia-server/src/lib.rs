@@ -14,7 +14,7 @@
 
 //! The Oxia data server, as `oxiad/dataserver` is in Go: its life, from its configuration to its
 //! close. Its slots, with the gRPC servers of its ports and their services, are in `oxia-slot`, its
-//! shards in `oxia-shard`, and its configuration in `oxia-server-config`.
+//! shards in `oxia-shard`, and its configuration in `oxia-config`.
 //!
 //! A [`DataServer`] is made in a context, from its configuration, and starts once it is told to. It is
 //! a member of a cluster, whose coordinator gives it its shards, unless it is given
@@ -24,7 +24,7 @@
 //! ```no_run
 //! # use oxia_server::error::DataServerError;
 //! # use oxia_server::{CancellationToken, DataServer, Lifecycle};
-//! # use oxia_server_config::Config;
+//! # use oxia_config::Config;
 //! # async fn run(config: Config, ctx: CancellationToken) -> Result<(), DataServerError> {
 //! let mut server = DataServer::new(ctx, config);
 //! server.bootstrap().await?;

@@ -30,12 +30,12 @@ use grpc_compio::server::{
 };
 use grpc_compio::{BoxError, Request};
 use oxia_async::{CancellationToken, Publisher, watch};
+use oxia_config::Config;
 use oxia_db::tests::Logs;
 use oxia_error::Status;
 use oxia_proto::replication::HandshakeRequest;
 use oxia_proto::services::BytesCodec;
 use oxia_rt::{JoinHandle, spawn};
-use oxia_server_config::Config;
 use oxia_shard::LeaderCount;
 use oxia_shard::tests::TempDir;
 use roble::sim::SimFs;

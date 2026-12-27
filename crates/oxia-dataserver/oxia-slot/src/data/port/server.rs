@@ -24,8 +24,8 @@ use grpc_compio::BoxError;
 use grpc_compio::server::Server;
 use oxia_auth::oidc::http::HttpClient;
 use oxia_auth::{AuthOptions, new_authentication_provider};
+use oxia_config::GrpcPortConfig;
 use oxia_net::resolve_bind_address;
-use oxia_server_config::GrpcPortConfig;
 
 use crate::error::SlotError;
 use crate::server::build_server;

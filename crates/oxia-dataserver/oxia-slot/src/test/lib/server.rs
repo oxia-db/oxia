@@ -25,6 +25,7 @@ use grpc_compio::server::{
 };
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_async::watch;
+use oxia_config::InitialShards;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::replication::HandshakeRequest;
@@ -33,7 +34,6 @@ use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinatio
 use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplicationServer;
 use oxia_proto::services::v1::oxia_client_server as v1;
 use oxia_rpc::client::{Client, build_endpoint};
-use oxia_server_config::InitialShards;
 use oxia_shard::tests::NAMESPACE;
 use oxia_shard::tests::TempDir;
 use oxia_shard::{LeaderCount, ShardControl, ShardDirector};
