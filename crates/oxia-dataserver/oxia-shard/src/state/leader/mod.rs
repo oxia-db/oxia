@@ -21,11 +21,13 @@
 //! it attaches the followers and the observers, and freezes the writes.
 
 mod become_leader;
+mod checksums;
 mod leader;
 pub(crate) mod quorum;
 mod reader;
 mod serving;
 pub(crate) mod session;
+mod split_filter;
 
 pub use self::become_leader::Leadership;
 pub(crate) use self::become_leader::become_leader;
