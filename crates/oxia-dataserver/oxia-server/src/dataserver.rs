@@ -28,10 +28,10 @@ use oxia_ctl::manifest::Manifest;
 use oxia_lifecycle::Lifecycle;
 use oxia_metrics::PrometheusMetrics;
 use oxia_net::resolve_bind_address;
+use oxia_shard::Director;
 use oxia_shard::replication::{
     GrpcReplicationProvider, ReplicationProvider, ReplicationProviderFactory,
 };
-use oxia_shard::{Director, ShardDirector};
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
 
@@ -253,7 +253,14 @@ where
             // First: a slot that fails counts before the context, which it cancels
             ready = async {
                 if let Some(shards) = initial_shards {
-                    ask_to_lead(ctl, shards).await?;
+                    let (reply, led) = oneshot::channel();
+                    // Fails, as the answer then does, if the ctl slot has stopped
+                    let _ = ctl.mailbox().mail(ToCtl::Lead { shards, reply }).await;
+                    match led.await {
+                        // Of a slot that stopped, the wait for the slots says why
+                        Ok(Err(DataServerError::SlotStopped)) | Err(_) => {}
+                        Ok(led) => led?,
+                    }
                 }
                 // Either set may fail while the other waits for it
                 tokio::try_join!(biased; data.ready(), ctl.ready())?;
@@ -358,21 +365,5 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> fmt::Debug for D
             .field("config", self.config.config())
             .field("initial_shards", &self.initial_shards)
             .finish_non_exhaustive()
-    }
-}
-
-/// Asks the ctl slot to have the data slots lead the initial `shards`, before the public port
-/// serves, and waits until they do.
-async fn ask_to_lead<D: ShardDirector + 'static>(
-    ctl: &SlotHandle<CtlSlot<D>>,
-    shards: InitialShards,
-) -> Result<(), DataServerError> {
-    let (reply, led) = oneshot::channel();
-    // Fails, as the answer then does, if the ctl slot has stopped
-    let _ = ctl.mailbox().mail(ToCtl::Lead { shards, reply }).await;
-    match led.await {
-        // Of a slot that stopped, the wait for the slots says why
-        Ok(Err(DataServerError::SlotStopped)) | Err(_) => Ok(()),
-        Ok(led) => led,
     }
 }
