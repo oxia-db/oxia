@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::notifications::TRIMMED_NOTIFICATIONS_KEY;
 use crate::split::filter::SplitFilter;
 
 #[test]
@@ -475,5 +476,39 @@ fn test_db_read_commit_offset() {
             .unwrap();
         assert_eq!(commit_offset(&db).await, 13);
         db.close().await.unwrap();
+    });
+}
+
+/// An open that fails waits for the merge that its store has started: the next one finds the store
+/// free. It is on disk, as the simulated one never waits, so nothing would run beside the open.
+#[test]
+fn test_new_db_failure_waits_for_the_tasks_of_its_store() {
+    on_disk("failed-open-merges", async |factory, _| {
+        let encoder = Some(Encoder::Natural);
+        let db = Db::open(&factory, NAMESPACE, 1, encoder).await.unwrap();
+        put_raw(&db, TRIMMED_NOTIFICATIONS_KEY, &entry_of("abc")).await;
+        db.close().await.unwrap();
+        // Two tables that overlap, which the next open merges
+        let options = Options::new()
+            .wal(Wal::Off)
+            .disable_automatic_compactions(true);
+        let dir = factory.dir(NAMESPACE, 1);
+        let store = roble::open_with(&factory.env, &dir, options).await;
+        let store = store.unwrap();
+        for _ in 0..2 {
+            let mut batch = store.indexed_batch();
+            for i in 0..5000 {
+                batch.put(format!("key-{i}").as_bytes(), b"").unwrap();
+            }
+            batch.commit().await.unwrap();
+            store.flush().await.unwrap();
+        }
+        store.close().await.unwrap();
+
+        let error = Db::open(&factory, NAMESPACE, 1, None).await.unwrap_err();
+
+        assert!(matches!(error, DbError::InvalidNumber { .. }), "{error}");
+        let kv = factory.new_kv(NAMESPACE, 1, None).await.unwrap();
+        kv.close().await.unwrap();
     });
 }
