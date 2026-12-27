@@ -17,7 +17,7 @@
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_async::CancellationToken;
-use oxia_db::{Database, DatabaseReader, DbError, INVALID_TERM, SnapshotLoader};
+use oxia_db::{Database, DatabaseReader, DbError, SnapshotLoader};
 use oxia_proto::replication::{SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
 
@@ -71,7 +71,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
         "Installing snapshot..."
     );
     // Before the first chunk, which may never come: the leader of an earlier term may be gone
-    if let Err(error) = check_snapshot_term(&state, term) {
+    if let Err(error) = state.check_stream_term(term) {
         return (Some(state), Err(error));
     }
     let first = match first_chunk(ctx, &state, &mut requests).await {
@@ -116,20 +116,8 @@ async fn first_chunk<F: Fs + 'static, R: ReplicationProvider + 'static>(
         return Ok(None);
     };
     let chunk = SnapshotChunkView::decode_view(&first).map_err(ShardError::MessageInvalid)?;
-    check_snapshot_term(state, chunk.term)?;
+    state.check_stream_term(chunk.term)?;
     Ok(Some(first))
-}
-
-/// Checks that a snapshot of the leader of `term`, or of one that doesn't say it, is for the shard,
-/// which is in `state`: one without a term takes any.
-fn check_snapshot_term<F: Fs + 'static, R: ReplicationProvider + 'static>(
-    state: &ShardState<F, R>,
-    term: i64,
-) -> Result<(), ShardError> {
-    if term == INVALID_TERM || state.term() == INVALID_TERM {
-        return Ok(());
-    }
-    state.check_term(term)
 }
 
 /// A snapshot that is on disk, whole, beside the log and the database of the shard.

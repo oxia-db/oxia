@@ -16,17 +16,21 @@
 
 use std::rc::Rc;
 
-use oxia_async::Promise;
-use oxia_db::{Database, DatabaseReader, DbReader};
+use oxia_async::{CancellationToken, Promise};
+use oxia_db::{Database, DatabaseReader, DbReader, INVALID_TERM};
 use roble::Fs;
 
+use super::snapshot;
 use super::take_entries::{EntriesWorker, LeaderStream};
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::messages::Stream;
+use crate::replication::ReplicationProvider;
 use crate::state::apply_committed::{ApplyWorker, Applying};
-use crate::state::{CommitOffset, OpenFiles};
-use crate::{Shard, SplitRange};
+use crate::state::fenced::truncate;
+use crate::state::state::check_term;
+use crate::state::{CommitOffset, OpenFiles, Outcome, ShardState};
+use crate::{Role, Shard, SplitRange};
 
 /// A shard that takes the entries of the leader of its term, and applies those that the
 /// leader committed.
@@ -80,6 +84,99 @@ impl<F: Fs + 'static> Follower<F> {
     /// The database, for everyone who reads it.
     pub(crate) fn reader(&self) -> &DbReader<F> {
         &self.worker.reader
+    }
+
+    /// Drops the entries of the log after `head_offset`, as [`truncate`] does, in the range that it has. No
+    /// stream may be open, and nothing of its leader may be here yet.
+    pub(in crate::state) async fn truncate<R: ReplicationProvider + 'static>(
+        self,
+        shard: &Shard<F, R>,
+        term: i64,
+        head_offset: i64,
+    ) -> Outcome<F, R, i64> {
+        let role = shard.role();
+        let refused = if self.is_streaming() {
+            Err(ShardError::StreamAlreadyOpen)
+        } else if role == Role::Follower {
+            Err(ShardError::RoleInvalid { role })
+        } else {
+            check_term(term, self.reader().term().number)
+        };
+        if let Err(error) = refused {
+            return ShardState::Follower(self).refuse(error);
+        }
+        let split = self.split.clone();
+        let mut files = self.stop().await;
+        let truncated = truncate(&mut files.0, shard, head_offset).await;
+        let follower = Follower::new(shard, files, split);
+        if truncated.is_ok() {
+            shard.become_follower();
+        }
+        (Some(ShardState::Follower(follower)), truncated)
+    }
+
+    /// Takes the entries of `stream`, of the leader of `term`, in place of the one before. One that names
+    /// no range keeps the one before.
+    pub(in crate::state) async fn replicate<R: ReplicationProvider + 'static>(
+        self,
+        shard: &Shard<F, R>,
+        term: i64,
+        split: Option<SplitRange>,
+        stream: Stream,
+    ) -> Outcome<F, R, Promise<Result<(), ShardError>>> {
+        let is_streaming = self.is_streaming();
+        let refused = if term != INVALID_TERM {
+            check_term(term, self.reader().term().number)
+        } else if is_streaming {
+            // It may be of an earlier leader than the one whose stream is open
+            Err(ShardError::StreamAlreadyOpen)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = refused {
+            return ShardState::Follower(self).refuse(error);
+        }
+        if is_streaming {
+            tracing::warn!(
+                namespace = shard.inner.namespace,
+                shard = shard.inner.id,
+                term,
+                "Replacing the replication stream of the leader"
+            );
+        }
+        let follower = if split.is_none() || split == self.split {
+            self
+        } else {
+            // Once its stream has ended, whose first entry makes it a follower
+            let files = self.stop().await;
+            let role = shard.role();
+            let follower = Follower::new(shard, files, split);
+            if role == Role::Follower {
+                shard.become_follower();
+            }
+            follower
+        };
+        let (follower, ended) = follower.follow(shard, stream).await;
+        (Some(ShardState::Follower(follower)), Ok(ended))
+    }
+
+    /// Replaces the log and the database with the snapshot of `stream`, in the range that it has if the
+    /// leader names none. No stream may be open.
+    pub(in crate::state) async fn install_snapshot<R: ReplicationProvider + 'static>(
+        self,
+        shard: &Shard<F, R>,
+        ctx: &CancellationToken,
+        term: i64,
+        split: Option<SplitRange>,
+        stream: Stream,
+    ) -> Outcome<F, R, ()> {
+        let split = split.or_else(|| self.split.clone());
+        let is_streaming = self.is_streaming();
+        let state = ShardState::Follower(self);
+        if is_streaming {
+            return state.refuse(ShardError::StreamAlreadyOpen);
+        }
+        snapshot::install(ctx, shard, state, term, split, stream).await
     }
 
     /// Takes the entries of `stream`, in place of the one before, which ends at once. It waits for the

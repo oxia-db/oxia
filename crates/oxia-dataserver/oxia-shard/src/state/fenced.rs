@@ -29,6 +29,7 @@ use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
 use crate::state::apply_committed::{ApplyWorker, Applying};
+use crate::state::follower::Follower;
 use crate::state::{CommitOffset, OpenFiles, Outcome, ShardState, now_millis};
 use crate::{NewTermConfig, Shard};
 
@@ -158,6 +159,22 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     let head = fenced.head().await;
     let head = head.map_err(|error| error.change_failed("get head entry failed"));
     (Some(ShardState::Fenced(fenced)), head)
+}
+
+/// [Drops](truncate) the entries of the shard of `files`, whose state ended, after `head_offset`, and has
+/// it follow the leader that asked. It is fenced again if it fails.
+pub(super) async fn truncate_to_follow<F: Fs + 'static, R: ReplicationProvider + 'static>(
+    shard: &Shard<F, R>,
+    mut files: OpenFiles<F>,
+    head_offset: i64,
+) -> Outcome<F, R, i64> {
+    let truncated = truncate(&mut files.0, shard, head_offset).await;
+    if truncated.is_err() {
+        return (Some(ShardState::new(shard, files)), truncated);
+    }
+    let follower = Follower::new(shard, files, None);
+    shard.become_follower();
+    (Some(ShardState::Follower(follower)), truncated)
 }
 
 /// Drops the entries of `log`, of `shard`, after `head_offset`, the last one that it has
