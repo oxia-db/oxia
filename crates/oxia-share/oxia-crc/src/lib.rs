@@ -16,7 +16,7 @@
 
 mod crc;
 
-pub use self::crc::{Checksum, MAGIC_NUMBER};
+pub use self::crc::Checksum;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();

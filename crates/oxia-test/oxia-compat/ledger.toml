@@ -385,7 +385,7 @@ TestSet = { not_applicable = "No Go code imports oxiad/common/collection: the Ru
 
 ["oxiad/common/crc"]
 TestChecksum_Update = { ported = "oxia_crc::crc::tests::test_checksum_update" }
-TestChecksum_Value = { ported = "oxia_crc::crc::tests::test_checksum_value" }
+TestChecksum_Value = { not_applicable = "Only Go's log stores the masked value of a checksum, and the database stores the checksum as it is. The log of the Rust server is fanwal's, which has its own: oxia_shard::log::log::tests::test_shard_log_writes_the_go_wal_bytes checks it against the bytes of a log that Go wrote." }
 TestChecksum_InitialValue = { ported = "oxia_crc::crc::tests::test_checksum_initial_value" }
 TestChecksum_EmptyData = { ported = "oxia_crc::crc::tests::test_checksum_empty_data" }
 TestChecksum_LargeData = { ported = "oxia_crc::crc::tests::test_checksum_large_data" }
