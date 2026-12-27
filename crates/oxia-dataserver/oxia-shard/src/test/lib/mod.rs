@@ -26,6 +26,8 @@ mod fixtures;
 mod roles;
 #[cfg(test)]
 mod snapshots;
+#[cfg(test)]
+mod unanswered;
 
 pub use self::fixtures::count_leader;
 pub use crate::director::tests::{
