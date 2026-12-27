@@ -80,7 +80,7 @@ async fn test_session_manager_through_the_leader() {
         oxia_rt::sleep(Duration::from_secs(3)).await;
         assert_eq!(session_metadata(&lc, ephemeral).await, None);
         assert_eq!(lc.value_of(b"a/b").await, None);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -102,7 +102,7 @@ async fn test_multiple_sessions_expiry() {
         oxia_rt::sleep(Duration::from_secs(2)).await;
         assert_eq!(session_metadata(&lc, first).await, None);
         assert_eq!(lc.value_of(b"/ephemeral-1").await, None);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -129,7 +129,7 @@ async fn test_session_manager_records_the_sessions() {
         assert_eq!(value("oxia_server_session_active_count"), Some(1.0));
         new_term(&lc, 2).await.unwrap();
         assert_eq!(value("oxia_server_session_active_count"), Some(0.0));
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -150,7 +150,7 @@ async fn test_session_manager_mass_expiry() {
             assert_eq!(session_metadata(&lc, id).await, None);
         }
         assert_eq!(lc.value_of(b"/mass-expiry-ephemeral").await, None);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -163,7 +163,7 @@ async fn test_session_manager_close_during_expiry() {
             create_session(&lc, 2000).await.unwrap();
         }
         oxia_rt::sleep(Duration::from_millis(2010)).await;
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -307,7 +307,7 @@ async fn test_session_manager_session_calls_during_new_terms() {
         client.await.unwrap();
         keeper.await.unwrap();
         assert!(created.get() > 0);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -340,7 +340,7 @@ async fn test_session_manager_session_calls_on_node_not_leading() {
             assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         }
 
-        lc.close().await.unwrap();
+        lc.close().await;
         drop(lc);
         let restarted = env.open().await;
         assert_not_leader(&restarted, id).await;
@@ -349,7 +349,7 @@ async fn test_session_manager_session_calls_on_node_not_leading() {
         become_leader(&restarted, 3, 1, &[]).await.unwrap();
         restarted.keep_alive(id).await.unwrap();
         close_session(&restarted, id).await.unwrap();
-        restarted.close().await.unwrap();
+        restarted.close().await;
     })
     .await;
 }
@@ -372,7 +372,7 @@ async fn test_session_manager_reopening() {
 
         let lc = reopen(&env, lc, Encoder::Hierarchical).await;
         assert_eq!(session_metadata(&lc, id).await.unwrap().timeout_ms, 5000);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -402,7 +402,7 @@ async fn test_session_manager_reopening_key_sorting() {
                 let key = format!("/ephemeral-{i}");
                 assert_eq!(lc.value_of(key.as_bytes()).await, None);
             }
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     }
@@ -434,7 +434,7 @@ async fn test_session_manager_initialize_skips_malformed_sessions() {
         for key in malformed_keys.drain(..) {
             assert!(lc.value_of(&key).await.is_some(), "{}", key.escape_ascii());
         }
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -451,7 +451,7 @@ async fn test_session_manager_initialize_fails_when_reads_fail() {
                 .await
                 .unwrap();
             lc.flush_db().await;
-            lc.close().await.unwrap();
+            lc.close().await;
             drop(lc);
 
             let mut failures = 0;
@@ -471,7 +471,7 @@ async fn test_session_manager_initialize_fails_when_reads_fail() {
                         failures += 1;
                     }
                 }
-                let _ = lc.close().await;
+                lc.close().await;
                 if !failed {
                     break;
                 }
@@ -503,7 +503,7 @@ async fn test_session_manager_expire_sessions_logs_a_failed_delete() {
             // The write of the deletion fails
             lc.close_log().await;
             env.eventually(async || sessions.ids().is_empty()).await;
-            let _ = lc.close().await;
+            lc.close().await;
         })
         .await;
     })
@@ -535,7 +535,7 @@ async fn test_leader_controller_duplicate_new_term_with_session() {
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         close_session(&lc, id).await.unwrap();
         assert_eq!(lc.value_of(key).await, None);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -565,7 +565,7 @@ async fn a_term_ends_with_a_creation_in_flight() {
         );
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         lc.keep_alive(0).await.unwrap();
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -716,7 +716,7 @@ async fn a_keep_alive_allocates_nothing() {
         let (n, kept) = allocated_bytes(|| poll_now(lc.keep_alive(id)).map(Result::unwrap));
         assert!(kept.is_ready());
         assert_eq!(n, 0);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }

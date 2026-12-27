@@ -66,7 +66,7 @@ async fn test_follower_handle_snapshot() {
             assert_eq!(value, Some(format!("value-{i}")));
         }
         assert_eq!(fc.log().await.last_offset(), INVALID_OFFSET);
-        fc.close().await.unwrap();
+        fc.close().await;
 
         let fc = env.open().await;
         let status = get_status(&fc).await.unwrap();
@@ -74,7 +74,7 @@ async fn test_follower_handle_snapshot() {
         assert_eq!(status.term, 1);
         assert_eq!(status.head_offset, 99);
         assert_eq!(status.commit_offset, 99);
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -104,7 +104,7 @@ async fn test_follower_recreates_its_log_in_the_go_format_after_a_snapshot() {
         while stream.get_response().await < 100 {}
         let names = assert_v1(&dir);
         assert!(names.iter().any(|name| name == "100.txnx"), "{names:?}");
-        fc.close().await.unwrap();
+        fc.close().await;
         stream.join().await.unwrap_err();
     })
     .await;
@@ -125,7 +125,7 @@ async fn test_follower_snapshot_recovery_from_not_member() {
         for i in 0..100 {
             assert!(read_value(&fc, &format!("key-{i}")).await.is_some());
         }
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -139,7 +139,7 @@ async fn test_follower_new_term_after_snapshot() {
         env.install_snapshot(&fc, &chunks).await.unwrap();
         let res = new_term(&fc, 2).await.unwrap();
         assert_eq!(head(&res), (INVALID_TERM, 99));
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -183,7 +183,7 @@ async fn test_follower_failed_snapshot_install() {
             .await;
         assert_eq!(read_value(&fc, "a").await.as_deref(), Some("100"));
         stream.end().await.unwrap();
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -245,7 +245,7 @@ async fn test_follower_failed_snapshot_install_leaves_what_the_member_acknowledg
             // It is the same database, and the files of the snapshot are gone
             assert!(db.upgrade().is_some());
             assert!(!is_loading(&env).await);
-            fc.close().await.unwrap();
+            fc.close().await;
         })
         .await;
     }
@@ -266,7 +266,7 @@ async fn test_follower_unfinished_snapshot_leaves_what_the_member_acknowledged()
             "{err}"
         );
         assert_eq!(head(&new_term(&fc, 2).await.unwrap()), (1, 2));
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -308,7 +308,7 @@ async fn test_follower_next_snapshot_of_its_leader_replaces_the_one_under_way() 
             (Role::Follower, 99)
         );
         assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -349,7 +349,7 @@ async fn test_follower_next_stream_of_its_leader_ends_the_install_under_way() {
                 let err = stream.join().await.unwrap_err();
                 assert!(matches!(err, ShardError::NotMember), "{err}");
             }
-            fc.close().await.unwrap();
+            fc.close().await;
         })
         .await;
     }
@@ -398,7 +398,7 @@ async fn test_follower_install_snapshot_of_an_earlier_term_does_not_wait_for_a_c
             "{err}"
         );
         assert_eq!(fc.settled_role().await, Role::Fenced);
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -433,7 +433,7 @@ async fn test_follower_new_term_of_an_earlier_term_waits_for_the_install() {
             (fc.settled_role().await, fc.applied_offset().await),
             (Role::Follower, 99)
         );
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -474,7 +474,7 @@ async fn test_follower_handle_snapshot_with_wrong_term() {
         new_term_with(&fc, 5, &config).await.unwrap();
         assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 5);
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -488,7 +488,7 @@ async fn test_follower_controller_install_snapshot_ends_on_empty_stream() {
         result.unwrap();
         assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 1);
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -509,7 +509,7 @@ async fn test_follower_controller_install_snapshot_rejects_an_invalid_chunk() {
         assert_eq!(err.status().code(), Code::Internal);
         assert!(caller.next().await.is_none());
         assert_eq!(fc.settled_role().await, Role::Fenced);
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -561,7 +561,7 @@ async fn test_follower_controller_install_snapshot_recovers_from_failures() {
                     assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
                     assert_eq!(read_value(&fc, "a").await, None);
                 }
-                fc.close().await.unwrap();
+                fc.close().await;
                 result.err()
             };
             match failed {
@@ -607,7 +607,7 @@ async fn test_follower_controller_install_snapshot_keeps_the_database_on_disk() 
         env.install_snapshot(&fc, &chunks).await.unwrap();
         assert_eq!(read_value(&fc, "a").await, None);
         assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -689,7 +689,7 @@ fn crash_as_it_installs(last: i64) {
             env.install_snapshot(&fc, &chunks).await.unwrap();
             assert_eq!(read_value(&fc, "key-3").await.as_deref(), Some("value-3"));
             assert_eq!(get_status(&fc).await.unwrap().head_offset, last);
-            fc.close().await.unwrap();
+            fc.close().await;
             new
         });
         installed.push(new);
@@ -718,7 +718,7 @@ async fn test_follower_keeps_the_log_that_it_wrote_after_a_snapshot() {
         let crashed = env.crash(fc);
         let fc = crashed.open().await;
         assert_eq!(head(&new_term(&fc, 2).await.unwrap()), (1, 100));
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -744,7 +744,7 @@ async fn test_follower_new_key_sorting_after_an_unfinished_install_drops_the_for
         let res = new_term_with(&fc, 2, &natural()).await.unwrap();
         assert_eq!((head(&res), res.commit_offset), ((INVALID_TERM, 4), 4));
         assert_eq!(read_value(&fc, "key-3").await.as_deref(), Some("value-3"));
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -772,7 +772,7 @@ async fn test_follower_controller_install_snapshot_fails_to_recover_database() {
         assert!(matches!(get_status(&fc).await, Err(ShardError::NotMember)));
         let err = new_term(&fc, 2).await.unwrap_err();
         assert!(matches!(err, ShardError::DatabaseFailed(_)), "{err}");
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -794,7 +794,7 @@ async fn test_follower_controller_install_snapshot_fails_when_first_chunk_fails(
             "{err}"
         );
         assert_eq!(fc.settled_role().await, Role::Fenced);
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }

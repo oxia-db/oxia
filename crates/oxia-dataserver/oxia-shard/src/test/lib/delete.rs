@@ -42,7 +42,7 @@ async fn test_shards_director_delete_shard_leader() {
         // Reopen
         let sd = env.shard(1);
         assert_eq!(sd.open(NAMESPACE, None).await.unwrap(), -1);
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -94,7 +94,7 @@ async fn test_shards_director_delete_shard_leader_error() {
         sd.write_and_wait(puts(vec![put("k1", "hello")]))
             .await
             .unwrap();
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -105,7 +105,7 @@ async fn test_shards_director_delete_shard_leader_error() {
 async fn test_shards_director_delete_shard_that_no_call_opened() {
     simulate(async |env| {
         let sd = lead(&env, 1, 2, None).await;
-        sd.close().await.unwrap();
+        sd.close().await;
 
         let sd = env.shard(1);
         let err = sd.delete(NAMESPACE, 1).await.unwrap_err();
@@ -150,11 +150,11 @@ async fn the_calls_that_wait_for_a_deletion_are_refused() {
         assert!(matches!(err, ShardError::Closed), "{err}");
         let err = truncating.await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-        sd.close().await.unwrap();
+        sd.close().await;
 
         let sd = env.shard(1);
         assert_eq!(sd.open(NAMESPACE, None).await.unwrap(), -1);
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -174,7 +174,7 @@ async fn a_later_term_goes_ahead_of_a_deletion_that_comes_with_it() {
             (sd.settled_role().await, sd.term().await),
             (Role::Fenced, 2)
         );
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -194,16 +194,16 @@ async fn a_close_waits_for_the_deletion_that_is_under_way() {
         }
         tokio::select! {
             biased;
-            closed = &mut closing => panic!("it doesn't wait for the deletion: {closed:?}"),
+            () = &mut closing => panic!("it doesn't wait for the deletion"),
             () = oxia_rt::sleep(Duration::from_millis(50)) => {}
         }
         drop(reading);
-        closing.await.unwrap();
+        closing.await;
         deleting.await.unwrap();
 
         let sd = env.shard(1);
         assert_eq!(sd.open(NAMESPACE, None).await.unwrap(), -1);
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -230,7 +230,7 @@ async fn test_shards_director_delete_shard_twice_at_once() {
             .write_and_wait(puts(vec![put("k1", "hello")]))
             .await;
         written.unwrap();
-        reopened.close().await.unwrap();
+        reopened.close().await;
 
         let err = second.await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
@@ -238,7 +238,7 @@ async fn test_shards_director_delete_shard_twice_at_once() {
         let reopened = env.shard(1);
         let response = reopened.new_term(NAMESPACE, Some(2), None).await.unwrap();
         assert_eq!(response.head_entry_id.offset, 0);
-        reopened.close().await.unwrap();
+        reopened.close().await;
     })
     .await;
 }
@@ -275,7 +275,7 @@ async fn test_shards_director_delete_shard_not_hosted() {
         sd.write_and_wait(puts(vec![put("k1", "hello")]))
             .await
             .unwrap();
-        sd.close().await.unwrap();
+        sd.close().await;
 
         let sd = env.shard(1);
         sd.delete(NAMESPACE, 1).await.unwrap();
@@ -284,7 +284,7 @@ async fn test_shards_director_delete_shard_not_hosted() {
         let sd = env.shard(1);
         let response = sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
         assert_eq!(response.head_entry_id.offset, INVALID_OFFSET);
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -296,7 +296,7 @@ async fn test_shards_director_delete_shard_not_hosted_invalid_namespace() {
         sd.delete(INVALID_NAMESPACE, 1).await.unwrap_err();
         let err = sd.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::NotMember), "{err}");
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }

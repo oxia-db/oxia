@@ -81,7 +81,7 @@ async fn test_internal_remove_observer() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        leader.close().await.unwrap();
+        leader.close().await;
     })
     .await;
 }
@@ -114,8 +114,8 @@ async fn test_internal_add_follower() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        follower.close().await.unwrap();
-        leader.close().await.unwrap();
+        follower.close().await;
+        leader.close().await;
     })
     .await;
 }
@@ -147,7 +147,7 @@ async fn test_internal_add_follower_to_the_leader() {
         let (response, status) = env.call(ADD_FOLLOWER, &request).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
-        shard.close().await.unwrap();
+        shard.close().await;
     })
     .await;
 }
@@ -186,7 +186,7 @@ async fn test_internal_calls_to_the_leader_of_an_earlier_term() {
                 assert_eq!(ProtocolError::from_status(&status), Some(expected));
             }
         }
-        shard.close().await.unwrap();
+        shard.close().await;
     })
     .await;
 }

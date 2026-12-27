@@ -64,7 +64,7 @@ async fn check_new_proposal(request: impl Fn() -> Proposal + Sync) {
             assert_ne!(entry.timestamp, 0);
             assert_eq!(entry.value, request().into_value().at(SHARD, offset));
         }
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }

@@ -56,7 +56,7 @@ async fn test_public_rpc_server_sessions_not_leader() {
                 ProtocolError::from_status(&status),
                 Some(ProtocolError::NodeIsNotLeader)
             );
-            led.close().await.unwrap();
+            led.close().await;
         })
         .await
     })
@@ -110,7 +110,7 @@ async fn test_public_rpc_server_sessions() {
                 ProtocolError::from_status(&status),
                 Some(ProtocolError::SessionNotFound)
             );
-            led.close().await.unwrap();
+            led.close().await;
         })
         .await
     })
@@ -155,7 +155,7 @@ async fn test_public_rpc_server_close_session_error() {
                 ProtocolError::from_status(&status),
                 Some(ProtocolError::NodeIsNotLeader)
             );
-            led.close().await.unwrap();
+            led.close().await;
         })
         .await
     })

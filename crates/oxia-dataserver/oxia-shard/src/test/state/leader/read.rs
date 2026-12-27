@@ -91,7 +91,7 @@ async fn test_leader_controller_read_allocations() {
         };
         assert_eq!(read(2), read(4));
         drop(db);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -109,7 +109,7 @@ async fn test_leader_controller_list() {
         assert_eq!(list(&lc, "/a", "/c", false).await, ["/a", "/b"]);
         assert!(list(&lc, "/y", "/z", false).await.is_empty());
         assert_eq!(list(&lc, "/a", "/c", true).await, ["/a", "/b", "/c"]);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -129,7 +129,7 @@ async fn test_leader_controller_range_scan() {
         assert!(range_scan(&lc, "/y", "/z", false).await.is_empty());
         let results = scanned_keys(range_scan(&lc, "/a", "/c", true).await);
         assert_eq!(results, ["/a", "/b", "/c"]);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -180,7 +180,7 @@ async fn test_leader_controller_range_scan_allocations() {
         };
         assert_eq!(scan("/c", 2), scan("/e", 4));
         drop(db);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -209,9 +209,8 @@ async fn test_leader_controller_close_waits_for_inflight_read() {
         let close = spawn({
             let (lc, closed) = (lc.clone(), Rc::clone(&closed));
             async move {
-                let result = lc.close().await;
+                lc.close().await;
                 closed.set(true);
-                result
             }
         });
         oxia_rt::sleep(Duration::from_secs(1)).await;
@@ -226,7 +225,7 @@ async fn test_leader_controller_close_waits_for_inflight_read() {
         assert!(!closed.get(), "close returned while a read was in flight");
 
         release_second.send(()).unwrap();
-        close.await.unwrap().unwrap();
+        close.await.unwrap();
         assert_eq!(second.await.unwrap().unwrap(), 2);
     })
     .await;
@@ -251,7 +250,7 @@ async fn test_leader_controller_read_does_not_wait_for_stalled_append() {
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 1));
         let _ = appended.unwrap().await;
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -293,7 +292,7 @@ async fn test_leader_controller_clients_do_not_wait_for_a_change() {
             );
         }
 
-        lc.close().await.unwrap();
+        lc.close().await;
         let err = leading.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
     })
@@ -328,7 +327,7 @@ async fn test_leader_controller_rejects_reads_when_not_leader() {
             .await
             .unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -362,7 +361,7 @@ async fn test_leader_controller_read_stops_on_error() {
             .unwrap_err();
         assert!(matches!(err, ShardError::Cancelled), "{err}");
         assert_eq!(keys, 1);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -397,7 +396,7 @@ async fn test_leader_controller_list_stops_on_error() {
             .unwrap_err();
         assert!(matches!(err, ShardError::Cancelled), "{err}");
         assert_eq!(keys, [b"a"]);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -432,7 +431,7 @@ async fn test_leader_controller_range_scan_stops_on_error() {
             .unwrap_err();
         assert!(matches!(err, ShardError::Cancelled), "{err}");
         assert_eq!(keys, [b"a"]);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -451,7 +450,7 @@ async fn test_leader_controller_logs_requests_at_debug_level() {
             list(&lc, "", "z", false).await;
             range_scan(&lc, "", "z", false).await;
             drop(subscription);
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     })
@@ -487,7 +486,7 @@ async fn fails_at_each_operation(read: impl AsyncFn(&Lc) -> Result<(), ShardErro
             } else {
                 result.unwrap();
             }
-            lc.close().await.unwrap();
+            lc.close().await;
             reached
         })
         .await;

@@ -79,7 +79,7 @@ async fn test_leader_hint_without_client() {
         let expected = [("shard", "2"), ("leader", "leader:6648")]
             .map(|(key, value)| (key.to_owned(), value.to_owned()));
         assert_eq!(hint, HashMap::from(expected));
-        followed.close().await.unwrap();
+        followed.close().await;
     })
     .await;
 }
@@ -128,7 +128,7 @@ async fn test_public_rpc_server_call_cancelled_after_its_request() {
         assert!(within(closed).await);
         let err = led.keep_alive(session_id).await.unwrap_err();
         assert!(matches!(err, ShardError::SessionNotFound), "{err}");
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -210,7 +210,7 @@ async fn test_public_rpc_server_call_without_its_shard() {
 async fn test_public_rpc_server_closed_director() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        led.close().await.unwrap();
+        led.close().await;
         let (_, status) = Calls::new(&env).call(&led, "Write", &puts(vec![])).await;
         assert_eq!(
             ProtocolError::from_status(&status),
@@ -233,7 +233,7 @@ async fn test_public_rpc_server_logs_the_failed_calls() {
             led.close_log().await;
             calls.call(&led, "Write", &write).await;
 
-            let _ = led.close().await;
+            led.close().await;
             calls.call(&led, "Write", &write).await;
             let (caller, served) = calls.write_stream(&led).await;
             write_on(&caller, &write).await;
@@ -243,7 +243,7 @@ async fn test_public_rpc_server_logs_the_failed_calls() {
             calls.call(&led, "List", &ListRequest::default()).await;
             let scan = RangeScanRequest::default();
             calls.call(&led, "RangeScan", &scan).await;
-            led.close().await.unwrap();
+            led.close().await;
         })
         .await;
     })

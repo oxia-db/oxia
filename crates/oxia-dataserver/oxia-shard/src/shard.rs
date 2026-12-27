@@ -15,7 +15,7 @@
 //! A shard on this server: what everyone holds of it, how it starts and closes, and the loop that alone
 //! changes its state.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 use std::{fmt, io};
 
@@ -78,9 +78,6 @@ pub(crate) struct ShardInner<F: Fs, R> {
     /// The leader's has a handle on the quorum, which has one on the shard: the event loop takes it down
     /// as it ends.
     pub(crate) view: RefCell<View<F, R>>,
-    /// How the files closed, for the first who closes the shard. The loop sets it as the last that it
-    /// does: until then, and if it panics, it is [`ShardError::Closed`].
-    pub(crate) closed: Cell<Result<(), ShardError>>,
     /// Empty until the files open for the first time. In a box, for a shard at rest to be small.
     pub(crate) opened: OnceCell<Box<Opened>>,
     /// Counts the shards of the slot that lead.
@@ -130,7 +127,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             config,
             tasks: Tasks::new(ctx),
             view: RefCell::new(View::Closed),
-            closed: Cell::new(Err(ShardError::Closed)),
             opened: OnceCell::new(),
             leaders,
             control,
@@ -151,15 +147,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         shard
     }
 
-    /// Closes the shard, as the server shuts down. Closing it again does nothing.
-    ///
-    /// # Errors
-    ///
-    /// Those of the log and of the database, which are logged too: both close even if one of them
-    /// fails to. [`ShardError::Closed`] if a task that had them panicked. It closes all the same.
-    pub async fn close(&self) -> Result<(), ShardError> {
+    /// Closes the shard, as the server shuts down, and waits until its files are closed. One that fails
+    /// to close is logged, and is closed all the same. Closing it again does nothing.
+    pub async fn close(&self) {
         self.inner.tasks.close().await;
-        self.inner.closed.replace(Ok(()))
     }
 
     /// Makes the changes that come, until the context of the shard is cancelled, by its director, by its
@@ -223,12 +214,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         }
         waiting.close();
         // Apart, as every shard has this future, and few of them close
-        let closed = Box::pin(self.close_files(state)).await;
+        Box::pin(self.close_files(state)).await;
         if let Some(count) = counted {
             count.dec();
         }
         self.become_closed();
-        self.inner.closed.set(closed);
     }
 
     /// Starts `change` on `state`, or the open of the files for it, without one. Nothing is under way
@@ -428,21 +418,20 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     }
 
     /// Closes the files, once `state`, which has them if they are open, has stopped, and every reader of
-    /// the database is dropped, such as those of the reads in progress. Both close even if one fails to.
-    async fn close_files(&self, state: Option<Box<ShardState<F, R>>>) -> Result<(), ShardError> {
+    /// the database is dropped, such as those of the reads in progress. Both close even if one fails to,
+    /// which nobody but the log hears of.
+    async fn close_files(&self, state: Option<Box<ShardState<F, R>>>) {
         let Some(state) = state else {
-            return Ok(());
+            return;
         };
         let (log, db, _) = state.stop().await;
         let log = log.close().await;
-        let closed = db.close().await.map_err(ShardError::from).and(log);
-        match &closed {
+        match db.close().await.map_err(ShardError::from).and(log) {
             Ok(()) => tracing::info!(shard = self.inner.id, "Closed the shard"),
             Err(error) => {
                 tracing::error!(shard = self.inner.id, %error, "Closed the shard with error");
             }
         }
-        closed
     }
 }
 

@@ -38,7 +38,7 @@ async fn test_secondary_indices_get() {
         let results = read_all(&lc, vec![get]).await.unwrap();
         assert_eq!(results[0].key.as_deref(), Some(&b"/c"[..]));
         assert_eq!(results[0].value.as_deref(), Some(&b"2"[..]));
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -89,7 +89,7 @@ async fn test_secondary_indices_get_bounded_to_requested_index() {
             let response = read_one(&lc, get_request(name, key, comparison)).await;
             assert_eq!(got(&response), expected, "{name} {comparison:?} {key}");
         }
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -146,7 +146,7 @@ async fn test_secondary_indices_get_follows_key_sorting() {
                     assert_eq!(&of_keys.key, secondary_key, "{context}");
                 }
             }
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     }
@@ -191,7 +191,7 @@ async fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
                 let context = format!("{key_sorting:?} {comparison:?} {key:?}");
                 assert_eq!(found_key.as_deref(), expected, "{context}");
             }
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     }
@@ -228,7 +228,7 @@ async fn test_secondary_indices_get_higher_skips_shared_secondary_key() {
                 let context = format!("{key_sorting:?} higher than {key:?}");
                 assert_eq!(got(&response), expected, "{context}");
             }
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     }
@@ -253,7 +253,7 @@ async fn test_secondary_index_get_higher_returns_longer_key_with_separator() {
             let get = get_request("idx", "a", KeyComparisonType::HIGHER);
             let response = read_one(&lc, get).await;
             assert_eq!(got(&response), found("/c", "a\x01x"), "{key_sorting:?}");
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     }

@@ -55,7 +55,7 @@ async fn test_leader_controller_add_observer_follower() {
         let members = lc.quorum().await.members();
         assert_eq!(members, ["f1", "f2", "observer-1:1", "observer-2:1"]);
 
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -99,7 +99,7 @@ async fn test_leader_controller_add_observer_follower_of_a_split_child() {
             ]
         );
 
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -117,7 +117,7 @@ async fn test_leader_controller_observer_closed_on_new_term() {
         assert_eq!(lc.term().await, 6);
         assert_eq!(lc.settled_role().await, Role::Fenced);
 
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -147,7 +147,7 @@ async fn test_leader_controller_remove_observer() {
             .unwrap_err();
         assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
 
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }

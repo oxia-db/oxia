@@ -74,7 +74,7 @@ async fn test_public_rpc_server_read() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -109,7 +109,7 @@ async fn test_public_rpc_server_list() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -151,7 +151,7 @@ async fn test_public_rpc_server_range_scan() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -269,7 +269,7 @@ async fn test_public_rpc_server_list_and_range_scan_end_inclusive() {
                 );
             }
             assert_eq!(scanned, expected_keys(case.responses));
-            led.close().await.unwrap();
+            led.close().await;
         })
         .await;
     }
@@ -380,7 +380,7 @@ async fn test_public_rpc_server_read_and_range_scan_messages() {
             assert!(responses == expected, "{start} to {end}");
         }
         drop(leader);
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -449,7 +449,7 @@ async fn test_public_rpc_server_list_messages() {
             assert!(responses == expected, "{counts:?}");
         }
         drop(leader);
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -489,7 +489,7 @@ async fn test_public_rpc_server_reads_fail_with_the_disk() {
                 assert_eq!(status.code(), expected, "{method} {n}: {status}");
                 let status = calls.end_of(&led, method, &request).await;
                 assert_eq!(status.code(), Code::Ok, "{method} {n}: {status}");
-                led.close().await.unwrap();
+                led.close().await;
             })
             .await;
             if !reached {
@@ -573,7 +573,7 @@ async fn test_public_rpc_server_reads_end_when_the_client_goes_away() {
         let (responses, status) = calls.call(&led, "List", &list(&keys[1])).await;
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         assert_eq!(responses.len(), 1);
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }

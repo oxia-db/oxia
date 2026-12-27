@@ -51,7 +51,7 @@ async fn test_leader_controller_not_initialized() {
         assert_eq!(err.to_string(), "oxia: node is not leader");
         let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -71,7 +71,7 @@ async fn test_leader_controller_become_leader_no_fencing() {
             "{err}"
         );
         assert_eq!(err.to_string(), "oxia: invalid status");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -115,7 +115,7 @@ async fn test_leader_controller_become_leader_rf1() {
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -128,12 +128,12 @@ async fn test_leader_controller_term_persistent() {
         assert_eq!(head(&response), (INVALID_TERM, INVALID_OFFSET));
         assert_eq!(lc.term().await, 5);
         assert_eq!(lc.settled_role().await, Role::Fenced);
-        lc.close().await.unwrap();
+        lc.close().await;
 
         let lc = env.open().await;
         assert_eq!(lc.term().await, 5);
         assert_eq!(lc.settled_role().await, Role::Fenced);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -162,7 +162,7 @@ async fn test_leader_controller_fence_term() {
 
         let response = new_term(&lc, 5).await.unwrap();
         assert_eq!(head(&response), (INVALID_TERM, INVALID_OFFSET));
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -178,7 +178,7 @@ async fn test_leader_controller_become_leader_term() {
         }
         become_leader(&lc, 5, 1, &[]).await.unwrap();
         assert_eq!(lc.settled_role().await, Role::Leader);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -196,7 +196,7 @@ async fn test_leader_controller_new_term_rejects_the_term_it_leads() {
             "{err}"
         );
         assert_eq!(lc.settled_role().await, Role::Leader);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -230,7 +230,7 @@ async fn test_leader_controller_new_term_rejects_unsupported_feature() {
         let response = lc.new_term(NAMESPACE, Some(1), Some(config)).await.unwrap();
         assert!(response.features_enabled.is_empty());
         assert_eq!(lc.settled_role().await, Role::Fenced);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -252,7 +252,7 @@ async fn test_leader_controller_new_term_records_its_config() {
             term.config.features,
             [EnumValue::from(Feature::FEATURE_DB_CHECKSUM)]
         );
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -282,7 +282,7 @@ async fn test_leader_controller_become_leader_rejects_missing_enabled_feature() 
 
         become_leader(&lc, 1, 1, &[feature]).await.unwrap();
         assert_eq!(lc.settled_role().await, Role::Leader);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -319,7 +319,7 @@ async fn test_leader_controller_become_leader_commits_earlier_terms_without_foll
         let response = new_term(&lc, 3).await.unwrap();
         assert_eq!(head(&response), (2, 3));
         assert_eq!(response.commit_offset, 3);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -347,7 +347,7 @@ async fn test_leader_controller_become_leader_applies_after_the_database_commit_
             assert_eq!(version.version_id, offset as i64, "{key}");
             assert_eq!(version.modifications_count, 0, "{key}");
         }
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -360,14 +360,14 @@ async fn test_leader_controller_become_leader_with_a_committed_wal() {
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        lc.close().await.unwrap();
+        lc.close().await;
 
         let lc = env.open().await;
         new_term(&lc, 3).await.unwrap();
         become_leader(&lc, 3, 1, &[]).await.unwrap();
         assert_eq!(lc.log().await.last_offset(), 3);
         assert_eq!(lc.log().await.next_offset(), 4);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -392,7 +392,7 @@ async fn test_leader_controller_become_leader_with_empty_wal_after_snapshot() {
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 10));
         assert_eq!(response.commit_offset, 10, "the entry of the term it led");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -415,7 +415,7 @@ async fn test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be
             "{err}"
         );
         assert_eq!(lc.settled_role().await, Role::Fenced);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -446,7 +446,7 @@ async fn test_leader_controller_become_leader_fails_when_the_last_entry_does_not
             (lc.settled_role().await, lc.term().await),
             (Role::Fenced, 1)
         );
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -471,7 +471,7 @@ async fn test_leader_controller_become_leader_fails_on_a_session_that_does_not_d
             "{err}"
         );
         assert_eq!(lc.settled_role().await, Role::Fenced);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -487,7 +487,7 @@ async fn test_leader_controller_become_leader_fails_when_canceled_before_the_wal
         give_up_on(become_leader_with(&lc, &leadership)).await;
         assert_eq!(lc.settled_role().await, Role::Fenced);
         assert_eq!(env.replication_provider.open.get(), 0);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -506,7 +506,7 @@ async fn test_leader_controller_become_leader_fails_when_canceled_before_a_follo
         give_up_on(become_leader_with(&lc, &leadership)).await;
         assert_eq!(env.replication_provider.truncates.borrow().len(), 1);
         assert_eq!(lc.settled_role().await, Role::Fenced);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -536,7 +536,7 @@ async fn test_leader_controller_new_term_waits_for_pending_syncs() {
         for key in ["a", "b", "c"] {
             assert_eq!(read_value(&lc, key).await, Some(key.as_bytes().to_vec()));
         }
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -553,7 +553,7 @@ async fn test_leader_controller_new_term_fails_when_the_term_cant_be_stored() {
                 // It doesn't lead the term before any more
                 assert_eq!(lc.settled_role().await, Role::Fenced);
             }
-            let _ = lc.close().await;
+            lc.close().await;
             failed
         })
         .await
@@ -582,11 +582,11 @@ async fn test_leader_controller_logs_a_failed_delete_of_orphaned_ephemerals() {
                 lc.write_and_wait(puts(records)).await.unwrap();
             }
             close_session(&lc, session).await.unwrap();
-            lc.close().await.unwrap();
+            lc.close().await;
             let lc = env.open_with(Encoder::Natural).await;
             new_term(&lc, 2).await.unwrap();
             become_leader(&lc, 2, 1, &[]).await.unwrap();
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     })

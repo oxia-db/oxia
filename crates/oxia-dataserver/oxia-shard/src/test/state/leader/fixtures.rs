@@ -149,7 +149,7 @@ impl Env {
             let request = puts(vec![put(format!("k{i:03}"), &value)]);
             lc.write_and_wait(request).await.unwrap();
         }
-        lc.close().await.unwrap();
+        lc.close().await;
         self.open_cold().await
     }
 

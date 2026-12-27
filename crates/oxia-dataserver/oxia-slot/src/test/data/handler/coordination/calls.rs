@@ -45,7 +45,7 @@ async fn test_internal_change_goes_on_without_its_call() {
             assert!(poll_now(env.answer(path, &request)).is_pending(), "{path}");
         }
         assert_eq!(shard.term().await, 2);
-        shard.close().await.unwrap();
+        shard.close().await;
     })
     .await;
 }
@@ -136,7 +136,7 @@ async fn test_internal_calls_log_their_requests() {
                 ..FreezeShardRequest::default()
             };
             env.call(FREEZE_SHARD, &request).await;
-            shard.close().await.unwrap();
+            shard.close().await;
         })
         .await;
         for message in [

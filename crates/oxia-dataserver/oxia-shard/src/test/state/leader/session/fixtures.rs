@@ -54,7 +54,7 @@ pub(in crate::state::leader::session) async fn reopen(
     lc: Lc,
     key_sorting: Encoder,
 ) -> Lc {
-    lc.close().await.unwrap();
+    lc.close().await;
     drop(lc);
     let lc = env.open_with(key_sorting).await;
     new_term(&lc, 1).await.unwrap();

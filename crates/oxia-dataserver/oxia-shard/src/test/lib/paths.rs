@@ -50,7 +50,7 @@ async fn a_stream_without_a_term_ends_with_the_term_that_it_came_in() {
         let err = sd.truncate(NAMESPACE, 2, INVALID_OFFSET).await.unwrap_err();
         assert!(matches!(err, ShardError::StreamAlreadyOpen), "{err}");
         assert!(poll_now(stream.as_mut()).is_pending());
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -73,7 +73,7 @@ async fn a_term_that_does_not_rise_ends_no_stream() {
             let err = sd.truncate(NAMESPACE, 2, INVALID_OFFSET).await.unwrap_err();
             assert!(matches!(err, ShardError::StreamAlreadyOpen), "{err}");
             assert!(poll_now(stream.as_mut()).is_pending());
-            sd.close().await.unwrap();
+            sd.close().await;
         })
         .await;
     }
@@ -96,7 +96,7 @@ async fn the_coordinator_goes_ahead_of_a_leader() {
             (sd.settled_role().await, sd.term().await),
             (Role::Follower, 2)
         );
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -116,7 +116,7 @@ async fn the_change_that_opens_the_files_hears_why_they_do_not_open() {
         let err = truncating.await.unwrap_err();
         assert!(err.to_string().contains("invalid path"), "{err}");
         fencing.await.unwrap();
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }

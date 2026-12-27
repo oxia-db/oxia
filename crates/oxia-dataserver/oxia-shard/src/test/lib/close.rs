@@ -24,7 +24,7 @@ use crate::{ShardControl, ShardReplication};
 async fn test_shards_director_get_or_create_follower_after_close() {
     simulate(async |env| {
         let sd = env.shard(1);
-        sd.close().await.unwrap();
+        sd.close().await;
 
         let err = sd.new_term(NAMESPACE, Some(1), None).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
@@ -38,7 +38,7 @@ async fn test_shards_director_get_or_create_follower_after_close() {
 #[compio::test]
 async fn test_shards_director_close_when_the_database_fails_to_close() {
     for leading in [true, false] {
-        let mut failures = 0;
+        let logs = CapturedLogs::new(tracing::Level::ERROR);
         for n in 1..=40 {
             simulate(async |env| {
                 let sd = if leading {
@@ -52,15 +52,15 @@ async fn test_shards_director_close_when_the_database_fails_to_close() {
                 };
                 let fs = env.fs.clone();
                 fs.fail_at(n);
-                let closed = sd.close().await;
+                sd.close().await;
                 fs.stop_failing();
-                failures += usize::from(closed.is_err());
                 let err = sd.get_status().await.unwrap_err();
                 assert!(matches!(err, ShardError::Closed), "{err}");
             })
             .await;
         }
-        assert!(failures > 0 || !leading, "no close failed");
+        let failures = logs.lines("Closed the shard with error");
+        assert!(!failures.is_empty() || !leading, "no close failed");
     }
 }
 
@@ -74,9 +74,9 @@ async fn test_shards_director_close_logs_the_shard_that_fails_to_close() {
         follow_with_entry(&sd).await;
         sd.close_log().await;
 
-        sd.close().await.unwrap_err();
+        sd.close().await;
         // It says so once
-        sd.close().await.unwrap();
+        sd.close().await;
         let err = sd.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
     })

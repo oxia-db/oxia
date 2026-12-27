@@ -46,7 +46,7 @@ async fn test_leader_records_its_checksum_every_interval_with_the_feature() {
         }
         assert_eq!(head(&without).await, without_head);
         for lc in [with, without] {
-            lc.close().await.unwrap();
+            lc.close().await;
         }
     })
     .await;
@@ -60,7 +60,7 @@ async fn test_leader_records_no_checksum_without_an_interval() {
         let start = head(&lc).await;
         oxia_rt::sleep(INTERVAL * 5).await;
         assert_eq!(head(&lc).await, start);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -79,7 +79,7 @@ async fn test_leader_drops_the_records_of_its_checksum_that_it_misses() {
         std::thread::sleep(interval * 5 / 2);
         oxia_rt::sleep(interval / 4).await;
         assert_eq!(head(&lc).await, start + 1);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -107,7 +107,7 @@ async fn test_leader_records_its_checksum_until_the_term_ends() {
         env.eventually(async || lc.applied_offset().await > start)
             .await;
         let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
-        closed.expect("the records didn't end").unwrap();
+        closed.expect("the records didn't end");
     })
     .await;
 }
@@ -141,7 +141,7 @@ async fn test_leader_controller_propose_record_checksum() {
         assert_eq!(commit_offset(&db).await, last.offset);
         assert_eq!(stored_checksum(&db).await, before);
         drop(db);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -157,7 +157,7 @@ async fn test_leader_controller_propose_record_checksum_logs_a_failure() {
             freeze(&lc, 1, true).await.unwrap();
             let quorum = lc.quorum().await;
             record(&quorum).await;
-            lc.close().await.unwrap();
+            lc.close().await;
             record(&quorum).await;
         })
         .await;

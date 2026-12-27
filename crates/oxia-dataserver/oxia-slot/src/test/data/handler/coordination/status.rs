@@ -27,7 +27,7 @@ use super::fixtures::{GET_STATUS, NAMESPACE, NEW_TERM, new_term, simulate};
 async fn test_internal_get_status_follower_error() {
     simulate(async |env| {
         let shard = env.shard(1);
-        shard.close().await.unwrap();
+        shard.close().await;
         let request = GetStatusRequest {
             shard: 1,
             ..GetStatusRequest::default()
@@ -66,7 +66,7 @@ async fn test_internal_get_status_while_the_shard_becomes_a_follower() {
         let (response, _) = env.call(GET_STATUS, &request).await;
         let response = GetStatusResponse::decode_from_slice(&response.unwrap()).unwrap();
         assert_eq!(response.term, 2);
-        shard.close().await.unwrap();
+        shard.close().await;
     })
     .await;
 }
@@ -85,7 +85,7 @@ async fn test_internal_get_status_director_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotMember)
         );
-        shard.close().await.unwrap();
+        shard.close().await;
     })
     .await;
 }
@@ -103,7 +103,7 @@ async fn test_internal_get_status_of_the_leader() {
         let response = GetStatusResponse::decode_from_slice(&response.unwrap()).unwrap();
         assert_eq!(response.term, 1);
         assert_eq!(response.status.as_known(), Some(ServingStatus::LEADER));
-        shard.close().await.unwrap();
+        shard.close().await;
     })
     .await;
 }
@@ -113,7 +113,7 @@ async fn test_internal_get_status_of_a_closed_follower() {
     simulate(async |env| {
         let shard = env.shard(1);
         shard.open(NAMESPACE, None).await.unwrap();
-        shard.close().await.unwrap();
+        shard.close().await;
         let request = GetStatusRequest {
             shard: 1,
             ..GetStatusRequest::default()
@@ -124,7 +124,7 @@ async fn test_internal_get_status_of_a_closed_follower() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceUnavailable)
         );
-        shard.close().await.unwrap();
+        shard.close().await;
     })
     .await;
 }

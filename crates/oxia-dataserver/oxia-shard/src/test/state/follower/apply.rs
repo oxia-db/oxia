@@ -53,7 +53,7 @@ async fn test_follower() {
         assert_eq!(fc.settled_role().await, Role::Follower);
         assert_eq!(fc.term().await, 1);
 
-        fc.close().await.unwrap();
+        fc.close().await;
         stream.join().await.unwrap_err();
 
         let fc = env.open().await;
@@ -83,7 +83,7 @@ async fn test_follower() {
         assert_eq!(read_value(&fc, "a").await, None);
         assert_eq!(read_value(&fc, "b").await, None);
 
-        fc.close().await.unwrap();
+        fc.close().await;
         assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
     })
     .await;
@@ -112,7 +112,7 @@ async fn test_reading_up_to_commit_offset() {
         assert_eq!(read_value(&fc, "a").await.as_deref(), Some("0"));
         assert_eq!(read_value(&fc, "b").await.as_deref(), Some("1"));
 
-        fc.close().await.unwrap();
+        fc.close().await;
         assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
     })
     .await;
@@ -130,7 +130,7 @@ async fn test_follower_advance_commit_offset_to_head() {
         assert_eq!(stream.get_response().await, 0);
         env.eventually(async || fc.applied_offset().await == 0)
             .await;
-        fc.close().await.unwrap();
+        fc.close().await;
         assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
     })
     .await;
@@ -151,7 +151,7 @@ async fn test_follower_commit_offset_last_entry() {
             .await;
         assert_eq!(read_value(&fc, "a").await.as_deref(), Some("0"));
         assert_eq!(read_value(&fc, "b").await.as_deref(), Some("1"));
-        fc.close().await.unwrap();
+        fc.close().await;
         stream.join().await.unwrap_err();
     })
     .await;
@@ -181,7 +181,7 @@ async fn test_follower_controller_new_term_wakes_the_state_applier() {
             env.eventually(async || fc.applied_offset().await == 1)
                 .await;
             assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
-            fc.close().await.unwrap();
+            fc.close().await;
         })
         .await;
     }
@@ -194,7 +194,7 @@ async fn test_follower_controller_state_applier_logs_a_log_that_starts_after_the
         let fc = env.open().await;
         fc.wal().await.reset(5, 0).await.unwrap();
         append(&fc, 1, 5..8).await;
-        fc.close().await.unwrap();
+        fc.close().await;
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
         truncate(&fc, 1, 7).await.unwrap();
@@ -206,7 +206,7 @@ async fn test_follower_controller_state_applier_logs_a_log_that_starts_after_the
             stream.cancel().await,
             Err(ShardError::StreamEnded)
         ));
-        fc.close().await.unwrap();
+        fc.close().await;
         let logs = logs.lines("oxia_shard");
         let failed = "Failed to apply a committed entry, retrying";
         assert!(logs.iter().any(|line| line.contains(failed)), "{logs:#?}");
@@ -263,11 +263,11 @@ async fn test_follower_rejected_write() {
                 ["a", "b", "s-00000000000000000001-00000000000000000001"]
             );
 
-            fc.close().await.unwrap();
+            fc.close().await;
             stream.join().await.unwrap_err();
             let fc = env.open().await;
             assert_eq!(fc.applied_offset().await, 2);
-            fc.close().await.unwrap();
+            fc.close().await;
         })
         .await;
     }
@@ -285,7 +285,7 @@ async fn test_follower_controller_state_applier_retries_entries_failing_to_apply
         assert_eq!(stream.get_response().await, 0);
         oxia_rt::sleep(Duration::from_secs(1)).await;
         assert_eq!(fc.applied_offset().await, INVALID_OFFSET);
-        fc.close().await.unwrap();
+        fc.close().await;
         stream.join().await.unwrap_err();
         let logs = logs.lines("oxia_shard");
         let retries = logs
@@ -342,7 +342,7 @@ async fn test_follower_crash_after_wal_trim() {
             let key = format!("key-{offset:04}");
             assert_eq!(read_value(&fc, &key).await, Some(value.clone()), "{key}");
         }
-        fc.close().await.unwrap();
+        fc.close().await;
         stream.join().await.unwrap_err();
     })
     .await;
@@ -382,7 +382,7 @@ async fn test_follower_applies_entries_replaced_after_truncate() {
             let value = read_value(&fc, &format!("k{offset}")).await;
             assert_eq!(value.as_deref(), Some(expected), "{offset}");
         }
-        fc.close().await.unwrap();
+        fc.close().await;
         stream.join().await.unwrap_err();
     })
     .await;
@@ -407,7 +407,7 @@ async fn test_follower_applies_what_is_committed_and_held() {
         env.eventually(async || fc.applied_offset().await == 1)
             .await;
         stream.end().await.unwrap();
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -426,7 +426,7 @@ async fn test_follower_does_not_apply_a_misplaced_entry() {
         oxia_rt::sleep(Duration::from_millis(500)).await;
         assert_eq!(fc.applied_offset().await, INVALID_OFFSET);
         stream.end().await.unwrap();
-        fc.close().await.unwrap();
+        fc.close().await;
         let logs = logs.lines("oxia_shard");
         let failed = "the entry of offset 7 was appended at offset 0";
         assert!(logs.iter().any(|line| line.contains(failed)), "{logs:#?}");
@@ -445,7 +445,7 @@ async fn test_follower_controller_state_applier_logs_at_debug_level() {
         env.eventually(async || fc.applied_offset().await == 0)
             .await;
         stream.end().await.unwrap();
-        fc.close().await.unwrap();
+        fc.close().await;
         let logs = logs.lines("oxia_shard::state::apply_committed");
         let applied = "Applying a committed entry";
         assert!(logs.iter().any(|line| line.contains(applied)), "{logs:#?}");

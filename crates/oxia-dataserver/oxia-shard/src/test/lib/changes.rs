@@ -266,7 +266,7 @@ async fn each_change_does_in_each_state_what_the_table_says() {
                     cell = format!("{cell} {after}");
                 }
                 write!(table, "|{cell:<11}").unwrap();
-                shard.sd.close().await.unwrap();
+                shard.sd.close().await;
                 env.shard(1).delete(NAMESPACE, i64::MAX).await.unwrap();
             }
             table.truncate(table.trim_end().len());
@@ -292,7 +292,7 @@ async fn a_leader_whose_truncation_is_refused_has_stepped_down() {
             "{err}"
         );
         assert_eq!(shard.shows().await, "Fe2");
-        shard.sd.close().await.unwrap();
+        shard.sd.close().await;
     })
     .await;
 }

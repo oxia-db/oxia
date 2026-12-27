@@ -51,8 +51,7 @@ async fn the_writes_fail_as_the_task_that_applies_them_panics() {
         assert_eq!(sd.applied_offset().await, applied);
 
         assert_eq!(sd.get_status().await.unwrap().role, Role::Leader);
-        let err = sd.close().await.unwrap_err();
-        assert!(matches!(err, ShardError::Closed), "{err}");
+        sd.close().await;
     })
     .await;
 }
@@ -90,7 +89,7 @@ async fn the_writes_fail_as_the_task_that_settles_them_panics() {
         let err = sd.new_term(NAMESPACE, Some(3), None).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         assert_not_applied(durable, last + 1).await;
-        let _ = sd.close().await;
+        sd.close().await;
     })
     .await;
 }
@@ -133,7 +132,7 @@ async fn an_election_fails_with_the_error_of_its_own_entry() {
             );
             assert_eq!(Status::from(err).code(), Code::Unknown);
             assert_fenced(&sd, 2).await;
-            let _ = sd.close().await;
+            sd.close().await;
         })
         .await;
     }
@@ -157,7 +156,7 @@ async fn an_election_that_fails_to_apply_can_be_made_again() {
         fs.heal();
         lead(&sd, 3, 1).await.unwrap();
         assert_eq!(sd.value_of(b"k100").await, Some(b"new".to_vec()));
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -180,7 +179,7 @@ async fn on_disk(name: &str, test: impl AsyncFnOnce(Sd, FaultFs)) {
         let record = put(format!("k{i:03}"), &value);
         sd.write_and_wait(puts(vec![record])).await.unwrap();
     }
-    sd.close().await.unwrap();
+    sd.close().await;
     let director = director();
     let sd = director.get_or_create(1).unwrap();
     sd.new_term(NAMESPACE, Some(2), None).await.unwrap();

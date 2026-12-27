@@ -55,7 +55,7 @@ async fn a_later_term_ends_an_election_that_waits_for_its_followers() {
             (Role::Fenced, 3)
         );
         assert_eq!(env.replication_provider.open.get(), 0);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -87,7 +87,7 @@ async fn a_later_term_ends_the_wait_for_a_new_follower() {
         new_term(&lc, 3).await.unwrap();
         let err = adding.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::Cancelled), "{err}");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -123,7 +123,7 @@ async fn a_term_that_is_not_later_waits_for_the_change() {
             "{earlier}"
         );
         assert_eq!(lc.settled_role().await, Role::Leader);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -163,7 +163,7 @@ async fn a_later_term_goes_ahead_of_the_calls_that_wait() {
             );
         }
         assert_eq!((lc.settled_role().await, lc.term().await), (Role::Fenced, 4));
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -191,7 +191,7 @@ async fn a_later_term_ends_the_calls_without_a_term_that_it_overtakes() {
             assert!(matches!(err, ShardError::StreamEnded), "{err}");
         }
         lc.truncate(NAMESPACE, 3, 1).await.unwrap();
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -235,7 +235,7 @@ async fn a_call_that_would_be_refused_ends_nothing() {
             (lc.settled_role().await, lc.term().await),
             (Role::Leader, 2)
         );
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -295,7 +295,7 @@ async fn the_calls_that_wait_start_in_their_order() {
         ];
         assert_eq!(*ended.borrow(), expected);
         assert_eq!(lc.settled_role().await, Role::Follower);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -321,7 +321,7 @@ async fn an_install_ends_for_the_next_one_that_waits_already() {
         // The leader ends the stream of the second without a chunk
         last.finish().await;
         second.await.unwrap();
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -344,7 +344,7 @@ async fn the_calls_that_wait_for_files_that_do_not_open_try_again() {
             matches!(err, ShardError::RoleInvalid { role: r } if r == role),
             "{err}"
         );
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -414,7 +414,7 @@ async fn a_change_that_is_refused_does_not_interrupt_the_clients() {
         };
         tokio::join!(changes, clients);
         write(&lc, "b").await.unwrap();
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -460,7 +460,7 @@ async fn the_status_does_not_wait_for_a_change() {
         assert_eq!(leading.term_features, Some(Vec::new()));
         assert!(leading.stats.is_some());
 
-        lc.close().await.unwrap();
+        lc.close().await;
         adding.await.unwrap().unwrap_err();
         let closed = poll_now(lc.get_status());
         assert!(matches!(closed, Poll::Ready(Err(ShardError::Closed))));
@@ -495,7 +495,7 @@ async fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
         // The disk of these tests renames no directory
         let err = fencing.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -521,7 +521,7 @@ async fn a_client_that_comes_right_after_the_answer_finds_the_next_role() {
         assert!(
             matches!(refused, Poll::Ready(Err(ShardError::NotLeader { role: r })) if r == role)
         );
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -543,7 +543,7 @@ async fn the_failure_of_a_change_whose_caller_is_gone_is_logged() {
         // It ends without its caller, and before the next one
         become_leader(&lc, 1, 1, &[]).await.unwrap_err();
         assert_eq!(lc.settled_role().await, Role::Fenced);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
     let logged = logs.lines("BecomeLeader failed");
@@ -572,7 +572,7 @@ async fn a_shard_that_no_call_opened_does_not_open_for_a_call_to_its_leader() {
         }
         let err = lc.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::NotMember), "{err}");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -603,7 +603,7 @@ async fn a_call_hears_why_the_files_of_the_shard_do_not_open() {
             assert!(err.to_string().contains("invalid path"), "{err}");
         }
         new_term(&lc, 1).await.unwrap();
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -632,7 +632,7 @@ async fn a_shard_closes_while_its_files_open() {
             for _ in 0..turns {
                 yield_now().await;
             }
-            lc.close().await.unwrap();
+            lc.close().await;
             match opening.await.unwrap() {
                 Err(ShardError::Closed) => refused += 1,
                 opened => assert_eq!(opened.is_err(), fails, "{opened:?}"),
@@ -668,11 +668,11 @@ async fn a_shard_closes_as_its_director_is_dropped() {
         let err = write(&lc, "b").await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         env.eventually(async || db.upgrade().is_none()).await;
-        lc.close().await.unwrap();
+        lc.close().await;
 
         let lc = env.open().await;
         assert_eq!((lc.term().await, lc.applied_offset().await), (1, 0));
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -695,16 +695,17 @@ async fn a_change_that_panics_does_not_hold_up_the_close() {
         let err = lc.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::NotMember), "{err}");
         let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
-        closed.expect("it waits for the change").unwrap();
+        closed.expect("it waits for the change");
     })
     .await;
 }
 
 /// A task of a state that panics takes what the state lent it, here the database: the shard doesn't
-/// say that it closed its files.
+/// say that it closed its files, and nobody waits for ever.
 #[compio::test]
-async fn a_shard_whose_worker_panicked_fails_to_close() {
+async fn a_shard_whose_worker_panicked_does_not_say_that_it_closed() {
     simulate(async |env| {
+        let logs = CapturedLogs::new(tracing::Level::INFO);
         let lc = env.leader(1).await;
         let mut written = pin!(lc.write(puts(vec![put("a", "a")])).await.unwrap());
         let waker = panicking_waker();
@@ -714,18 +715,18 @@ async fn a_shard_whose_worker_panicked_fails_to_close() {
             .await;
 
         let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
-        let err = closed.expect("it waits for the task").unwrap_err();
-        assert!(matches!(err, ShardError::Closed), "{err}");
-        lc.close().await.unwrap();
+        closed.expect("it waits for the task");
+        assert!(logs.lines("Closed the shard").is_empty());
+        lc.close().await;
     })
     .await;
 }
 
-/// A loop that panics doesn't say that it closed the files: the first close says so, and none waits
-/// for ever.
+/// A loop that panics doesn't say that it closed the files, and nobody waits for ever.
 #[compio::test]
-async fn a_shard_whose_event_loop_panicked_fails_to_close() {
+async fn a_shard_whose_event_loop_panicked_does_not_say_that_it_closed() {
     simulate(async |env| {
+        let logs = CapturedLogs::new(tracing::Level::INFO);
         let lc = env.leader(1).await;
         let mut fencing = pin!(new_term(&lc, 2));
         let waker = panicking_waker();
@@ -736,9 +737,9 @@ async fn a_shard_whose_event_loop_panicked_fails_to_close() {
             .await;
 
         let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
-        let err = closed.expect("it waits for the loop").unwrap_err();
-        assert!(matches!(err, ShardError::Closed), "{err}");
-        lc.close().await.unwrap();
+        closed.expect("it waits for the loop");
+        assert!(logs.lines("Closed the shard").is_empty());
+        lc.close().await;
     })
     .await;
 }

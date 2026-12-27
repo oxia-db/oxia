@@ -67,7 +67,7 @@ async fn test_leader_controller_write() {
         assert_eq!(lc.settled_role().await, Role::Fenced);
         let err = write(&lc, "c").await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -118,7 +118,7 @@ async fn test_leader_controller_rejected_write() {
         assert_eq!(commit_offset(&lc.db().await.unwrap()).await, 4);
         assert_eq!(lc.applied_offset().await, 4);
         write(&lc, "c").await.unwrap();
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -163,7 +163,7 @@ async fn test_leader_controller_write_larger_than_wal_segment() {
 
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 1));
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -213,7 +213,7 @@ async fn test_leader_controller_feature_enable_is_first_entry_of_term() {
             values[3].value,
             Some(log_entry_value::Value::Requests(_))
         ));
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -240,7 +240,7 @@ async fn test_leader_controller_concurrent_write() {
         versions.sort_unstable();
         assert_eq!(versions, (0..10).collect::<Vec<_>>());
         assert_eq!(lc.applied_offset().await, 9);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -256,7 +256,7 @@ async fn test_leader_controller_applies_a_write_whose_caller_left() {
         oxia_rt::sleep(Duration::from_secs(1)).await;
         assert_eq!(lc.applied_offset().await, 0);
         assert_eq!(lc.value_of(b"a").await.as_deref(), Some(&b"a"[..]));
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -274,7 +274,7 @@ async fn test_leader_controller_write_is_answered_during_a_later_sync() {
         let answered = oxia_rt::timeout(Duration::from_secs(1), second).await;
         assert!(matches!(answered, Ok(Ok(_))));
         third.await.unwrap();
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -294,7 +294,7 @@ async fn test_leader_controller_new_term_fails_the_entries_not_applied() {
             matches!(err, ShardError::EntryNotApplied { offset: 0 }),
             "{err}"
         );
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -419,7 +419,7 @@ async fn test_leader_controller_concurrent_proposals_and_state_changes() {
                 );
             }
         }
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -449,7 +449,7 @@ async fn test_leader_controller_writes_fail_when_the_wal_append_fails() {
             matches!(err, ShardError::LogFailed(fanwal::Error::Closed)),
             "{err}"
         );
-        let _ = lc.close().await;
+        lc.close().await;
     })
     .await;
 }

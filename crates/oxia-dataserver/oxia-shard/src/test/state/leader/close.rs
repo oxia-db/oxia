@@ -47,7 +47,7 @@ async fn test_leader_controller_close_waits_for_the_reads() {
         let closed = oxia_rt::timeout(Duration::from_millis(50), lc.close());
         assert!(closed.await.is_err(), "closed under a read");
         drop(db);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -263,7 +263,7 @@ async fn test_leader_controller_ends_for_its_clients_first() {
 async fn test_leader_controller_new_term_and_become_leader_fail_when_closed() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        lc.close().await.unwrap();
+        lc.close().await;
         assert_eq!(lc.settled_role().await, Role::NotMember);
         let err = new_term(&lc, 2).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
@@ -295,7 +295,7 @@ async fn test_leader_controller_delete_shard() {
             get(&lc.db().await.unwrap(), "a").await.status,
             Status::KEY_NOT_FOUND
         );
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -321,7 +321,7 @@ async fn test_leader_controller_delete_shard_of_an_earlier_term() {
         assert_eq!(lc.term().await, 2);
         assert_eq!(get(&lc.db().await.unwrap(), "a").await.status, Status::OK);
         write(&lc, "b").await.unwrap();
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -352,7 +352,7 @@ async fn test_leader_controller_closed() {
         let lc = env.open().await;
         assert_eq!(lc.term().await, INVALID_TERM);
         assert_eq!(lc.settled_role().await, Role::NotMember);
-        lc.close().await.unwrap();
+        lc.close().await;
 
         let err = new_term(&lc, 2).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
@@ -369,14 +369,14 @@ async fn test_new_leader_controller_fails_when_the_database_or_the_log_fail() {
         simulate(async |env| {
             let lc = env.leader(1).await;
             write(&lc, "a").await.unwrap();
-            lc.close().await.unwrap();
+            lc.close().await;
 
             let (opened, failed) = env.failing_at(n, async || env.try_open().await).await;
             match opened {
                 // A store change that failed after the open leaves a store that
                 // records no more: its close fails
                 Ok(lc) => {
-                    let _ = lc.close().await;
+                    lc.close().await;
                 }
                 Err(ShardError::DatabaseFailed(_)) => db_errors += 1,
                 Err(ShardError::SnapshotRemovalFailed(_)) => {}
@@ -385,7 +385,7 @@ async fn test_new_leader_controller_fails_when_the_database_or_the_log_fail() {
             // As after a restart: a store whose MANIFEST failed records no more
             let lc = env.cold().open().await;
             assert_eq!(lc.term().await, 1);
-            lc.close().await.unwrap();
+            lc.close().await;
             failed
         })
         .await
@@ -402,7 +402,7 @@ async fn test_leader_controller_is_feature_enabled_after_close() {
             .await;
         env.eventually(async || lc.has_feature(Feature::FEATURE_DB_CHECKSUM).await)
             .await;
-        lc.close().await.unwrap();
+        lc.close().await;
         assert!(!lc.has_feature(Feature::FEATURE_DB_CHECKSUM).await);
     })
     .await;
@@ -445,10 +445,10 @@ async fn the_log_of_a_term_that_ends_has_the_writes_in_flight() {
                 }
             }
             assert_eq!(lc.log().await.last_offset(), 2, "{change}");
-            lc.close().await.unwrap();
+            lc.close().await;
             let lc = env.open().await;
             assert_eq!(lc.log().await.last_offset(), 2, "{change}");
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     }
@@ -470,7 +470,7 @@ async fn a_term_whose_quorum_panicked_does_not_end_well() {
         assert!(matches!(err, ShardError::Closed), "{err}");
         let err = lc.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::NotMember), "{err}");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }

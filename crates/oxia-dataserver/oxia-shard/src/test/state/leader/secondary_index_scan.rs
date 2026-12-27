@@ -44,7 +44,7 @@ async fn test_secondary_indices_list() {
 
         lc.write_and_wait(delete_range("/a", "/d")).await.unwrap();
         assert_eq!(index_list(&lc, "my-idx", "0", "99999").await, ["/d", "/e"]);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -84,7 +84,7 @@ async fn test_secondary_indices_range_scan() {
         lc.write_and_wait(delete_range("/a", "/d")).await.unwrap();
         let keys = scanned_keys(index_range_scan(&lc, "my-idx", "0", "99999").await);
         assert_eq!(keys, ["/d", "/e"]);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -121,7 +121,7 @@ async fn test_secondary_index_range_scan_without_values() {
         ];
         assert_eq!(scanned(&records), expected);
         assert!(records.iter().all(|record| record.version.is_set()));
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -169,7 +169,7 @@ async fn test_secondary_index_range_scan_returns_records_as_of_start() {
         .await
         .unwrap();
         assert_eq!(keys, ["/a", "/b", "/c", "/d", "/e"]);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -204,7 +204,7 @@ async fn test_secondary_index_range_scan_skips_leaked_entries() {
         let expected = [scanned_record("/persistent", "1", Some("1"))];
         assert_eq!(scanned(&records), expected);
         assert_eq!(records[0].status, Status::OK);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -231,7 +231,7 @@ async fn test_secondary_indices_multiple_keys_for_same_idx() {
         lc.write_and_wait(delete("/b")).await.unwrap();
         let keys = index_list(&lc, "idx", "a", "z").await;
         assert_eq!(keys, ["/a", "/c", "/d", "/e"]);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -310,7 +310,7 @@ async fn test_secondary_indices_list_follows_key_sorting() {
                 assert!(list(start, "", Some("idx")).await.is_empty(), "{start:?}");
                 assert!(scan(start, "", Some("idx")).await.is_empty(), "{start:?}");
             }
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     }
@@ -475,7 +475,7 @@ async fn test_secondary_index_list_and_range_scan_end_inclusive() {
             // open end
             assert!(list(None, "", "", true).await.is_empty());
             assert!(scan(None, "", "", true).await.is_empty());
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     }
@@ -529,7 +529,7 @@ async fn test_secondary_indices_secondary_key_with_separator() {
             let expected = found(key, secondary_key);
             assert_eq!(got(&response), expected, "{secondary_key:?}");
         }
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -580,7 +580,7 @@ async fn test_secondary_indices_session_end() {
             assert_eq!(listed, expected_my_idx, "{features:?}");
             let listed = list_index("other-idx").await;
             assert_eq!(listed, expected_other_idx, "{features:?}");
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     }

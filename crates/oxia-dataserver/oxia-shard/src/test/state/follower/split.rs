@@ -77,7 +77,7 @@ async fn test_follower_split_hash_range_filtering() {
         )
         .await;
         let _ = stream.cancel().await;
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -103,7 +103,7 @@ async fn test_follower_split_snapshot_filter_survives_crash() {
             ],
         )
         .await;
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -137,11 +137,11 @@ async fn test_follower_split_replay_after_crash_keeps_filter() {
         let lc = crashed.open().await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        lc.close().await.unwrap();
+        lc.close().await;
 
         let fc = crashed.open().await;
         assert_split_test_keys(&fc, &expected).await;
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -198,7 +198,7 @@ async fn test_follower_split_hash_range_ends_at_new_term() {
             .await;
         assert_eq!(read_value(&fc, "d").await.as_deref(), Some("term-1"));
         stream.end().await.unwrap();
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -221,7 +221,7 @@ async fn test_follower_controller_install_snapshot_fails_when_split_filter_fails
                 .await;
             env.fs.stop_failing();
             let status = fc.get_status().await.unwrap();
-            let _ = fc.close().await;
+            fc.close().await;
             (result, status)
         };
         match result {
@@ -302,7 +302,7 @@ fn crash_as_a_child_installs(config: &TermConfig, n: u64) -> (bool, bool) {
             ]
         };
         assert_split_test_keys(&fc, records).await;
-        fc.close().await.unwrap();
+        fc.close().await;
         !records.is_empty()
     });
     (completed, has_snapshot)
@@ -345,7 +345,7 @@ async fn test_follower_split_snapshot_filters_batches_of_any_size() {
         let (first, batch) = batches.iter().next().unwrap();
         assert_eq!(first, offset);
         assert!(batch == kept, "the child kept other notifications");
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -412,7 +412,7 @@ async fn test_follower_split_deferred_filter() {
         let fc = crashed.open().await;
         assert!(fc.db().await.unwrap().is_split_pending());
         assert_split_test_keys(&fc, &snapshot).await;
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -453,7 +453,7 @@ async fn test_follower_split_deferred_filter_notifications() {
             let batches = read_notifications(&mut reader).await.unwrap().unwrap();
             let notified: Vec<String> = batches.iter().flat_map(notification_keys).collect();
             assert_eq!(notified, keys, "{parent_range:?}");
-            fc.close().await.unwrap();
+            fc.close().await;
         })
         .await;
     }
@@ -480,7 +480,7 @@ async fn test_follower_split_hash_range_outlives_a_truncation() {
             .await;
         assert_split_test_keys(&fc, &[("a", "wal-a")]).await;
         stream.end().await.unwrap();
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -516,7 +516,7 @@ async fn test_follower_split_hash_range_starts_with_the_stream() {
             .await;
         assert_split_test_keys(&fc, &[("a", "wal-a"), ("d", "wal-d")]).await;
         stream.end().await.unwrap();
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }

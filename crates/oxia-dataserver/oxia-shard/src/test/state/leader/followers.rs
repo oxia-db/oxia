@@ -68,7 +68,7 @@ async fn test_leader_controller_become_leader_rf2() {
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -96,7 +96,7 @@ async fn test_leader_controller_add_follower() {
             .unwrap_err();
         assert!(matches!(err, ShardError::AllFollowersAttached), "{err}");
         assert_eq!(err.to_string(), "all followers are already attached");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -127,7 +127,7 @@ async fn test_leader_controller_add_follower_repeated() {
                 .unwrap();
         }
         assert_eq!(lc.quorum().await.members(), ["f1", "f2"]);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -164,7 +164,7 @@ async fn test_leader_controller_add_follower_truncate() {
             (request.head_entry_id.term, request.head_entry_id.offset),
             (5, 9)
         );
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -186,7 +186,7 @@ async fn test_leader_controller_add_follower_check_term() {
                 .unwrap_err();
             assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
         }
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -219,7 +219,7 @@ async fn test_leader_controller_add_follower_rejects_unsupported_features() {
         add_follower_with_features(&lc, "f3", invalid, Some(&checksum))
             .await
             .unwrap();
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -252,7 +252,7 @@ async fn test_leader_controller_become_leader_with_follower_seeded_from_snapshot
                 "the empty wal of the follower got truncated"
             );
             env.check_first_append("f1", first_append).await;
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     }
@@ -281,7 +281,7 @@ async fn test_leader_controller_become_leader_with_empty_wal_and_follower_with_e
                 );
                 env.check_first_append("f1", INVALID_OFFSET).await;
             }
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     }
@@ -363,7 +363,7 @@ async fn test_leader_controller_become_leader_with_follower_behind_the_wal_of_th
                 None => assert!(truncates.is_empty(), "the follower got truncated"),
             }
             env.check_first_append("f1", test.first_append).await;
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     }
@@ -402,7 +402,7 @@ async fn test_leader_controller_refuses_a_follower_with_committed_entries_it_doe
                 env.replication_provider.truncates.borrow().is_empty(),
                 "the follower got truncated"
             );
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     }
@@ -417,7 +417,7 @@ async fn test_leader_controller_become_leader_rejects_a_follower_of_a_higher_ter
             .await
             .unwrap_err();
         assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -465,7 +465,7 @@ async fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entr
             get(&lc.db().await.unwrap(), "key-0").await.status,
             Status::OK
         );
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -484,7 +484,7 @@ async fn test_leader_controller_become_leader_rejects_more_followers_than_the_re
         let err = become_leader_with(&lc, &request).await.unwrap_err();
         assert!(matches!(err, ShardError::TooManyFollowers { .. }), "{err}");
         assert_eq!(lc.settled_role().await, Role::Fenced);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -498,7 +498,7 @@ async fn test_leader_controller_add_follower_rejects_when_not_leader() {
             .await
             .unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -510,7 +510,7 @@ async fn test_leader_controller_add_follower_of_an_earlier_term_without_truncati
         add_follower(&lc, 3, "f1", (1, 1), None).await.unwrap();
         env.check_first_append("f1", 2).await;
         assert!(env.replication_provider.truncates.borrow().is_empty());
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -541,7 +541,7 @@ async fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
                 ),
                 (INVALID_TERM, INVALID_OFFSET)
             );
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     }
@@ -622,7 +622,7 @@ async fn streams_opened(env: Env) -> Vec<String> {
     let lc = leader_with_followers(&env).await;
     env.eventually(async || env.replication_provider.open.get() == 8)
         .await;
-    lc.close().await.unwrap();
+    lc.close().await;
     let streams = env.replication_provider.streams.borrow();
     streams
         .iter()
@@ -637,6 +637,6 @@ async fn streams_ended(env: Env) -> Vec<String> {
     env.eventually(async || env.replication_provider.open.get() == 8)
         .await;
     env.replication_provider.ended.borrow_mut().clear();
-    lc.close().await.unwrap();
+    lc.close().await;
     env.replication_provider.ended.take()
 }

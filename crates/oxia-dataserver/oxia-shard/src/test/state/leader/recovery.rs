@@ -62,7 +62,7 @@ async fn test_leader_controller_crash_after_a_trim_past_rejected_writes() {
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         assert_eq!(read_value(&lc, "a").await, Some(b"a".to_vec()));
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -103,7 +103,7 @@ async fn test_leader_controller_crash_after_wal_trim() {
                 "{key}"
             );
         }
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -124,13 +124,13 @@ async fn test_leader_controller_wal_recovery_with_corrupted_entry() {
             ..LogEntry::default()
         };
         append(&lc.wal().await, &entry).await.unwrap();
-        lc.close().await.unwrap();
+        lc.close().await;
 
         env.corrupt_wal_entry(3).await;
         let lc = env.open().await;
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 2));
-        lc.close().await.unwrap();
+        lc.close().await;
 
         env.corrupt_wal_entry(1).await;
         let Err(err) = env.try_open().await else {
@@ -156,7 +156,7 @@ async fn test_leader_controller_become_leader_fails_when_the_database_cant_be_re
                 create_session(&lc, 60_000).await.unwrap();
             }
             new_term(&lc, 2).await.unwrap();
-            lc.close().await.unwrap();
+            lc.close().await;
             let env = env.cold();
             let lc = env.open().await;
 
@@ -171,7 +171,7 @@ async fn test_leader_controller_become_leader_fails_when_the_database_cant_be_re
             if lc.settled_role().await != Role::Leader {
                 assert_released(&env, &lc).await;
             }
-            let _ = lc.close().await;
+            lc.close().await;
             failed
         })
         .await
@@ -190,7 +190,7 @@ async fn test_leader_controller_become_leader_releases_the_term_it_fails_to_lead
         let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
         give_up_on(become_leader_with(&lc, &leadership)).await;
         assert_released(&env, &lc).await;
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -226,7 +226,7 @@ async fn test_leader_controller_become_leader_fails_on_a_misplaced_entry() {
             "{err}"
         );
         assert_eq!(lc.applied_offset().await, INVALID_OFFSET);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }

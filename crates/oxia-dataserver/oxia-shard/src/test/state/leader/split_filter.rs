@@ -84,7 +84,7 @@ async fn test_leader_controller_deferred_split_filter() {
         assert!(key_exists(&db, &session_of(5)).await);
         drop(db);
         lc.add_follower(observer_request()).await.unwrap();
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -121,7 +121,7 @@ async fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
         let responses = read_all(&lc, gets).await.unwrap();
         assert_eq!(responses[0].status.as_known(), Some(Status::OK));
         assert_eq!(responses[1].status.as_known(), Some(Status::KEY_NOT_FOUND));
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -148,7 +148,7 @@ async fn test_leader_controller_start_deferred_split_filter_stops_when_term_chan
             -1,
             "the leader proposed a step of the filter"
         );
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -168,7 +168,7 @@ async fn test_leader_controller_start_deferred_split_filter_without_feature() {
             -1,
             "the leader proposed a step of the filter"
         );
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -203,7 +203,7 @@ async fn test_leader_controller_apply_deferred_split_filter() {
 
             assert!(stopped.get());
             assert!(lc.db().await.unwrap().is_split_pending());
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     })
@@ -254,7 +254,7 @@ async fn test_leader_controller_apply_deferred_split_filter_frozen() {
                 "a step of the filter was proposed"
             );
             assert!(lc.db().await.unwrap().is_split_pending());
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     })
@@ -395,7 +395,7 @@ async fn test_leader_controller_split_child_copies_parent() {
 
         child.close().await.unwrap();
         drop(parent);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }

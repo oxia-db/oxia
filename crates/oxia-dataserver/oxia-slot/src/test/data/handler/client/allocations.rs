@@ -77,7 +77,7 @@ async fn test_public_rpc_server_read_allocations() {
         assert_eq!(messages.len(), 2);
         assert_eq!(two_n - one_n, buffer_of_last(messages));
         drop(leader);
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -126,7 +126,7 @@ async fn test_public_rpc_server_list_allocations() {
             last_n = n;
         }
         drop(leader);
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -173,7 +173,7 @@ async fn test_public_rpc_server_range_scan_allocations() {
             last_n = n;
         }
         drop(leader);
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }

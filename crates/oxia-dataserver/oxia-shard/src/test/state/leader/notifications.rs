@@ -56,7 +56,7 @@ async fn test_leader_controller_notifications() {
         oxia_rt::sleep(Duration::from_secs(1)).await;
         assert!(!subscription.is_finished());
         drop(subscription);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -87,7 +87,7 @@ async fn test_leader_controller_notifies_two_puts_of_a_new_key_once() {
         assert_eq!(notification.version_id, Some(version_id));
 
         drop(subscription);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -111,7 +111,7 @@ async fn test_leader_controller_read_ends_while_a_subscription_goes_on() {
         assert_eq!(batches.borrow()[1].offset, 0);
 
         drop(subscription);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -131,7 +131,7 @@ async fn test_leader_controller_notifications_resume_echoes_requested_offset() {
         assert_eq!(batches[1].offset, 2);
         assert_eq!(batches[1].notifications.len(), 1);
         assert_eq!(batches[1].notifications[0].key.as_deref(), Some(&b"c"[..]));
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -153,7 +153,7 @@ async fn test_leader_controller_notifications_resume_before_the_first_batch() {
         assert_eq!(batches[1].offset, 0);
         assert_eq!(batches[1].notifications[0].key.as_deref(), Some(&b"a"[..]));
         drop(subscription);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -171,7 +171,7 @@ async fn test_leader_controller_notifications_after_the_last_offset_wrap() {
         assert_eq!(batches[0].offset, i64::MAX);
         assert_eq!(batches[1].offset, 0);
         drop(subscription);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -208,7 +208,7 @@ async fn test_leader_controller_notifications_resume_after_trimmed() {
         assert_eq!(batches[1].offset, 3);
         assert_eq!(batches[1].notifications[0].key.as_deref(), Some(&b"d"[..]));
         drop(subscription);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -222,7 +222,7 @@ async fn test_leader_controller_notifications_close_leader() {
         assert_eq!(batches.borrow().len(), 1);
         assert!(!subscription.is_finished());
 
-        lc.close().await.unwrap();
+        lc.close().await;
         let err = subscription.join(&env).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         assert_eq!(
@@ -239,7 +239,7 @@ async fn test_leader_controller_notifications_end_with_the_database() {
         let lc = env.leader(1).await;
         let mut notifications = lc.notifications(None).await.unwrap();
         notifications.next().await.unwrap();
-        lc.close().await.unwrap();
+        lc.close().await;
         let err = notifications.next().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
     })
@@ -260,7 +260,7 @@ async fn test_leader_controller_notifications_end_as_a_term_disables_them() {
             ShardError::DatabaseFailed(DbError::NotificationsDisabled)
         );
         assert!(disabled, "{err}");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -283,7 +283,7 @@ async fn test_leader_controller_notifications_new_term() {
             Some(&b"a"[..])
         );
         drop(subscription);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -296,7 +296,7 @@ async fn test_leader_controller_notifications_when_not_ready() {
         let (subscription, _) = env.subscribe(&lc, Some(INVALID_OFFSET));
         let err = subscription.join(&env).await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -317,7 +317,7 @@ async fn test_leader_controller_notifications_disabled() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NotificationsNotEnabled)
         );
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -335,7 +335,7 @@ async fn test_leader_controller_get_notifications_starts_at_the_commit_offset() 
         write(&lc, "c").await.unwrap();
         env.eventually(async || batches.borrow().len() == 2).await;
         assert_eq!(batches.borrow()[1].offset, 2);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -363,7 +363,7 @@ async fn test_leader_controller_get_notifications_fails_when_the_confirmation_fa
             ),
             "{err}"
         );
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -393,7 +393,7 @@ async fn test_leader_controller_get_sequence_updates() {
             let last = keys.recv().await.unwrap();
             assert_eq!(last, format!("a-{:020}", 11).into_bytes());
             // Which ends the updates, without an error
-            lc.close().await.unwrap();
+            lc.close().await;
         };
         let (updated, ()) = tokio::join!(updates, writes);
         updated.unwrap();
@@ -414,7 +414,7 @@ async fn test_leader_controller_get_sequence_updates_not_leader() {
         let updates = lc.get_sequence_updates(&request, async |_: &[u8]| Ok(()));
         let err = updates.await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }

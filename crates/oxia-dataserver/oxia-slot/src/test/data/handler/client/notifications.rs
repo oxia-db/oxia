@@ -57,7 +57,7 @@ async fn test_public_rpc_server_get_notifications() {
         // The client goes away
         drop(caller);
         served.await.unwrap();
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -74,14 +74,14 @@ async fn test_public_rpc_server_get_notifications_leader_closed() {
         };
         let (caller, served) = calls.stream(&led, "GetNotifications", message(&request));
         oxia_rt::sleep(Duration::from_secs(1)).await;
-        led.close().await.unwrap();
+        led.close().await;
         let (_, status) = finish(&caller).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceUnavailable)
         );
         served.await.unwrap();
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -113,7 +113,7 @@ async fn test_public_rpc_server_get_notifications_not_enabled() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NotificationsNotEnabled)
         );
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -147,11 +147,11 @@ async fn test_public_rpc_server_get_sequence_updates() {
             );
 
             // The waiter ends with the leader
-            led.close().await.unwrap();
+            led.close().await;
             let (_, status) = finish(&caller).await;
             assert_eq!(status.code(), Code::Ok, "{}", status.message());
             served.await.unwrap();
-            led.close().await.unwrap();
+            led.close().await;
         })
         .await
     })
@@ -177,7 +177,7 @@ async fn test_public_rpc_server_get_sequence_updates_stream_done() {
         oxia_rt::sleep(Duration::from_secs(1)).await;
         drop(caller);
         served.await.unwrap();
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -199,7 +199,7 @@ async fn test_public_rpc_server_get_sequence_updates_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -219,7 +219,7 @@ async fn test_public_rpc_server_get_sequence_updates_fails_with_the_disk() {
         let status = calls.end_of(&led, "GetSequenceUpdates", &request).await;
         env.fs.stop_failing();
         assert_eq!(status.code(), Code::Unknown, "{status}");
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -250,7 +250,7 @@ async fn test_public_rpc_server_get_sequence_updates_client_gone() {
             drop(caller);
             served.await;
         }
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }

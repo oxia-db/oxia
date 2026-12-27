@@ -69,7 +69,7 @@ async fn test_session_manager_close_deletes_ephemeral_records() {
                 assert!(lc.value_of(b"other").await.is_some());
                 assert!(lc.value_of(&shadow_of(other, b"other")).await.is_some());
                 assert!(lc.value_of(b"regular").await.is_some());
-                lc.close().await.unwrap();
+                lc.close().await;
             })
             .await;
         }
@@ -105,7 +105,7 @@ async fn test_session_manager_delete_ephemeral_record() {
             .unwrap();
         close_session(&lc, id).await.unwrap();
         assert_eq!(lc.value_of(b"/a").await.as_deref(), Some(&b"regular"[..]));
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -162,7 +162,7 @@ async fn test_session_manager_delete_orphaned_ephemeral_records() {
         assert!(lc.value_of(&shadow_of(live, b"A")).await.is_some());
         assert_eq!(lc.value_of(b"live").await.as_deref(), Some(&b"live"[..]));
         assert!(lc.value_of(&shadow_of(live, b"live")).await.is_some());
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }

@@ -54,7 +54,7 @@ async fn test_leader_controller_reports_offset_gauges_while_leading() {
         become_leader(&lc, 3, 1, &[]).await.unwrap();
         assert_eq!(gauges(), (wal_last_offset(), wal_last_offset()));
 
-        lc.close().await.unwrap();
+        lc.close().await;
         assert_eq!(gauges(), (None, None));
     })
     .await;
@@ -79,7 +79,7 @@ async fn test_leader_controller_reports_the_observer_ack_offset_gauge() {
             metric("oxia_server_observer_ack_offset_count", &labels),
             None
         );
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -105,7 +105,7 @@ async fn test_leader_controller_reports_the_follower_ack_offset_gauge() {
             metric("oxia_server_follower_ack_offset_count", &labels),
             None
         );
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -129,7 +129,7 @@ async fn test_leader_controller_reports_its_checksums_and_write_latency() {
         assert!(kv_metric("oxia_dataserver_db_checksum_count", namespace).is_some());
         let writes = kv_metric("oxia_server_leader_write_latency_seconds_count", namespace);
         assert_eq!(writes, Some(2.0));
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -150,7 +150,7 @@ async fn test_leader_controller_reports_the_latency_of_a_write_that_its_term_end
         new_term(&lc, 2).await.unwrap();
         written.await.unwrap_err();
         assert_eq!(count(), Some(1.0));
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -174,7 +174,7 @@ async fn test_leader_controller_reports_the_checksums_of_the_entries_it_replays(
             Some(f64::from(entry_crc))
         );
         assert!(kv_metric("oxia_dataserver_db_checksum_count", namespace).is_some());
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }

@@ -141,8 +141,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
         self.ctx.cancel();
         let shards: Vec<_> = self.shards.borrow().values().cloned().collect();
         for shard in shards {
-            // It logs why, and is closed all the same
-            let _ = shard.close().await;
+            shard.close().await;
         }
         self.config.replication_provider.close().await;
     }

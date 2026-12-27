@@ -107,7 +107,7 @@ async fn test_shard_director_get_checks_the_role() {
         check(Role::Follower);
 
         // A closed one has no role, but is here for the late calls
-        shard.close().await.unwrap();
+        shard.close().await;
         for role in [Role::Fenced, Role::Follower, Role::Leader] {
             let error = director.get(1, Some(role)).unwrap_err();
             assert!(matches!(error, ShardError::Closed), "{error}");
@@ -204,7 +204,7 @@ async fn test_shard_director_close_ends_the_calls_of_every_shard_at_once() {
             assert!(matches!(err, ShardError::Closed), "{err}");
         }
         let closed = oxia_rt::timeout(Duration::from_secs(10), second.close()).await;
-        closed.expect("the first holds it up").unwrap();
+        closed.expect("the first holds it up");
         assert!(poll_now(closing.as_mut()).is_pending());
         drop(reading);
         closing.await;

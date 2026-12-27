@@ -49,7 +49,7 @@ async fn test_shards_director_removes_its_old_snapshots_once() {
         }
         assert_eq!(files(&other), ["a"]);
         snapshot.close().await.unwrap();
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -75,7 +75,7 @@ async fn test_shards_director_open_fails_when_its_old_snapshots_cannot_be_remove
 
         sd.open(NAMESPACE, None).await.unwrap();
         assert!(files(&own).is_empty());
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }

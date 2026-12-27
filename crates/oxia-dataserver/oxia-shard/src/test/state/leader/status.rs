@@ -45,7 +45,7 @@ async fn test_leader_controller_is_feature_enabled() {
         env.eventually(async || lc.has_feature(Feature::FEATURE_DB_CHECKSUM).await)
             .await;
         assert!(!lc.has_feature(Feature::FEATURE_UNKNOWN).await);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -56,7 +56,7 @@ async fn test_leader_controller_is_feature_enabled_no_features() {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
         assert!(!lc.has_feature(Feature::FEATURE_DB_CHECKSUM).await);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -83,7 +83,7 @@ async fn test_leader_controller_get_status() {
         let stats = status.stats.unwrap();
         assert!(stats.db_size_bytes > 0);
         assert_eq!(stats.write_ops_total, 2);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -103,7 +103,7 @@ async fn test_leader_controller_get_status_has_the_head_that_the_disk_holds() {
         assert_eq!(head_offset(), INVALID_OFFSET);
         written.await.unwrap();
         assert_eq!(head_offset(), 0);
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -113,7 +113,7 @@ async fn test_leader_controller_get_status_has_the_head_that_the_disk_holds() {
 async fn test_leader_controller_get_status_and_delete_shard_once_closed() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        lc.close().await.unwrap();
+        lc.close().await;
         let err = lc.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         let err = delete_shard(&lc, 1).await.unwrap_err();
@@ -140,7 +140,7 @@ async fn test_leader_controller_get_status_reports_term_features() {
             status.term_features,
             Some(vec![EnumValue::from(Feature::FEATURE_DB_CHECKSUM)])
         );
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -153,7 +153,7 @@ async fn test_leader_controller_error_messages() {
         assert_eq!(error.to_string(), "the offset is past the head 0");
         let err = ShardError::DatabaseFailed(DbError::Closed);
         assert_eq!(err.to_string(), "the database is closed");
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -265,7 +265,7 @@ async fn test_leader_controller_freeze() {
             "{err}"
         );
 
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -285,7 +285,7 @@ async fn test_leader_controller_freeze_covers_accepted_writes() {
         assert_eq!(head_offset, 0);
         written.await.unwrap();
 
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -310,7 +310,7 @@ async fn test_leader_controller_refuses_no_write_that_it_took_as_it_freezes_or_t
             }
             assert_eq!(write(&lc, "b").await.is_err(), frozen);
         }
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -319,7 +319,7 @@ async fn test_leader_controller_refuses_no_write_that_it_took_as_it_freezes_or_t
 async fn test_leader_controller_freeze_fails_when_closed() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        lc.close().await.unwrap();
+        lc.close().await;
         let err = freeze(&lc, 1, true).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
     })

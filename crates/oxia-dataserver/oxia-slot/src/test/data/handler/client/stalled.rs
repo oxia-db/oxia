@@ -94,7 +94,10 @@ impl Close {
                 fenced.await.map(drop)
             }
             Close::Deletion => led.delete(DEFAULT_NAMESPACE, term).await,
-            Close::Shutdown => led.close().await,
+            Close::Shutdown => {
+                led.close().await;
+                Ok(())
+            }
         }
     }
 }
@@ -303,7 +306,7 @@ async fn test_public_rpc_server_a_read_goes_on_across_a_change_of_role() {
             response.keys
         });
         assert!(listed.eq(keys));
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }

@@ -52,7 +52,7 @@ async fn it_answers_the_writes_in_their_order() {
         let versions: Vec<_> = versions.try_collect().await.unwrap();
         assert_eq!(versions, [0, 1, 2, 3, 4]);
         assert!(pin!(sd.write_stream(writes(0))).next().await.is_none());
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -77,7 +77,7 @@ async fn it_takes_a_write_that_waits_for_room_once() {
         let total = i64::try_from(5 * count).unwrap();
         assert!(all.into_iter().eq(0..total));
         assert_eq!(sd.applied_offset().await, total - 1);
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -107,7 +107,7 @@ async fn it_gives_way_between_the_writes() {
                 }
             }
         }
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -134,7 +134,7 @@ async fn it_ends_with_the_first_error() {
             "{ended:?}"
         );
         assert!(stream.next().await.is_none());
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -152,7 +152,7 @@ async fn it_ends_with_an_error_before_the_responses_that_wait() {
             matches!(ended, Some(Err(ShardError::SessionNotFound))),
             "{ended:?}"
         );
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -169,7 +169,7 @@ async fn it_leaves_its_writes_to_the_shard_as_it_is_dropped() {
         while sd.applied_offset().await < 4 {
             oxia_rt::sleep(Duration::from_millis(1)).await;
         }
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -203,7 +203,7 @@ async fn it_takes_the_writes_up_to_the_limit() {
             "{ended:?}"
         );
         assert!(stream.next().await.is_none());
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }

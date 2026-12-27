@@ -84,7 +84,7 @@ pub(super) async fn lead_cold(env: Env) -> (Env, Sd) {
         let request = puts(vec![put(format!("k{i:03}"), &value)]);
         led.write_and_wait(request).await.unwrap();
     }
-    led.close().await.unwrap();
+    led.close().await;
     let dir = Path::new("");
     let director = new_director(env.fs.clone(), dir, &env.wal_dir.0);
     let env = Env { director, ..env };

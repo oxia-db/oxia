@@ -45,7 +45,7 @@ async fn test_internal_freeze_shard_error() {
         assert_eq!(status.code(), Code::Ok, "{status}");
         let response = FreezeShardResponse::decode_from_slice(&response.unwrap()).unwrap();
         assert_eq!(response.head_offset, -1);
-        shard.close().await.unwrap();
+        shard.close().await;
     })
     .await;
 }
@@ -66,7 +66,7 @@ async fn test_internal_freeze_shard_not_leader() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        shard.close().await.unwrap();
+        shard.close().await;
     })
     .await;
 }
@@ -106,7 +106,7 @@ async fn test_internal_delete_shard_invalid_term() {
                 ProtocolError::from_status(&status),
                 Some(ProtocolError::InvalidTerm)
             );
-            shard.close().await.unwrap();
+            shard.close().await;
         })
         .await;
         let refused = logs.iter().filter(|line| line.contains("WARN"));

@@ -60,7 +60,7 @@ async fn test_public_rpc_server_write() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -84,7 +84,7 @@ async fn test_public_rpc_server_write_goes_on_without_its_client() {
         };
         let applied = oxia_rt::timeout(Duration::from_secs(10), applied).await;
         applied.expect("the write went with its client");
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -117,7 +117,7 @@ async fn test_write_rejects_key_that_is_not_valid_utf8() {
             let (_, status) = calls.call(&led, "Write", &request).await;
             assert_eq!(status.code(), Code::InvalidArgument, "{}", status.message());
         }
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -142,7 +142,7 @@ async fn test_write_client_close() {
         assert!(responses.is_empty());
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         served.await.unwrap();
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -194,7 +194,7 @@ async fn test_write_stream_rejects_key_that_is_not_valid_utf8() {
         let (_, status) = finish(&caller).await;
         assert_eq!(status.code(), Code::InvalidArgument, "{}", status.message());
         served.await.unwrap();
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -213,12 +213,12 @@ async fn test_write_stream_leader_controller_closed() {
         let ToCaller::Message(_) = caller.next().await else {
             panic!("the write got no response")
         };
-        led.close().await.unwrap();
+        led.close().await;
         let (_, status) = finish(&caller).await;
         let error = ProtocolError::from_status(&status);
         assert_eq!(error, Some(ProtocolError::NodeIsNotLeader), "{status:?}");
         served.await.unwrap();
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -233,7 +233,7 @@ async fn test_write_stream_ends_when_the_client_cancels() {
         write_on(&caller, &puts(vec![put("a", "v")])).await;
         drop(caller);
         served.await.unwrap();
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -250,7 +250,7 @@ async fn test_write_stream_ends_when_the_client_cancels_after_its_close() {
         caller.half_close();
         drop(caller);
         served.await.unwrap();
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -294,7 +294,7 @@ async fn test_write_stream_slow_client_does_not_block_write_callbacks() {
         assert!(responses.is_empty());
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         served.await.unwrap();
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -316,7 +316,7 @@ async fn test_write_stream_of_a_client_that_sends_all_before_it_reads() {
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         assert_eq!(responses.len(), MAX_WRITE_STREAM_PENDING_WRITES);
         served.await.unwrap();
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -350,7 +350,7 @@ async fn test_write_stream_sends_no_response_after_a_failed_write() {
             if led.applied_offset().await == 2 {
                 both_written += 1;
             }
-            led.close().await.unwrap();
+            led.close().await;
         })
         .await;
     }
@@ -379,7 +379,7 @@ async fn test_write_stream_ends_at_once_when_a_write_fails() {
         served.await.unwrap();
         let pending = leader.get_status().await.unwrap();
         assert_eq!((pending.head_offset, pending.commit_offset), (0, -1));
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -397,7 +397,7 @@ async fn test_write_stream_ends_while_waiting_for_a_response() {
 
         drop(caller);
         served.await.unwrap();
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -417,7 +417,7 @@ async fn test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write
 
         drop(caller);
         assert!(within(async { served.await.unwrap() }).await);
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -436,7 +436,7 @@ async fn test_write_stream_ends_when_cancelled_after_the_client_closed_its_side(
 
         drop(caller);
         assert!(within(async { served.await.unwrap() }).await);
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -459,7 +459,7 @@ async fn test_write_stream_client_closes_while_waiting_for_a_pending_write() {
         assert_eq!(responses.len(), sent + 1);
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         served.await.unwrap();
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }

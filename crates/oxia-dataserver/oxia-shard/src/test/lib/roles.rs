@@ -56,7 +56,7 @@ async fn a_new_term_without_a_number_is_the_next_one() {
             (sd.settled_role().await, sd.term().await),
             (Role::Fenced, i64::MAX)
         );
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -99,7 +99,7 @@ async fn test_shards_director_get_or_create_follower() {
         assert_eq!(sd.settled_role().await, Role::Leader);
         sd.write_and_wait(puts(vec![put("b", "v")])).await.unwrap();
         assert_eq!(sd.value_of(b"a").await.as_deref(), Some(&b"v"[..]));
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -152,7 +152,7 @@ async fn test_shards_director_get_or_create_follower_for_a_stream() {
             lead_again(&sd, 2).await.unwrap();
         }
         assert_eq!(sd.value_of(b"a").await.as_deref(), Some(&b"v"[..]));
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -201,8 +201,8 @@ async fn it_counts_the_shards_that_lead() {
             .await
             .unwrap();
         for shard in [stepped_down, sd] {
-            shard.close().await.unwrap();
-            shard.close().await.unwrap();
+            shard.close().await;
+            shard.close().await;
         }
         assert_eq!(director.leaders(), 0);
     })
@@ -294,7 +294,8 @@ async fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_cl
                 if is_deleted {
                     sd.delete(NAMESPACE, 2).await
                 } else {
-                    sd.close().await
+                    sd.close().await;
+                    Ok(())
                 }
             };
             let closed = oxia_rt::timeout(Duration::from_secs(10), closing).await;
@@ -338,7 +339,7 @@ async fn an_ended_stream_gives_nothing_that_was_left() {
             assert!(matches!(ended, Err(ShardError::Closed)), "{ended:?}");
             assert_eq!(updates.next().await, None);
         }
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -364,7 +365,8 @@ async fn it_ends_the_reads_of_the_clients_before_it_closes_its_database() {
                 if is_deleted {
                     sd.delete(NAMESPACE, 2).await
                 } else {
-                    sd.close().await
+                    sd.close().await;
+                    Ok(())
                 }
             };
             let closed = oxia_rt::timeout(Duration::from_secs(10), closing).await;
@@ -396,7 +398,7 @@ async fn test_shards_director_open_with_an_invalid_namespace() {
             matches!(err, ShardError::NotLeader { role: r } if r == role),
             "{err}"
         );
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -426,7 +428,7 @@ async fn test_shards_director_open_with_the_key_sorting_of_the_term() {
             .await
             .unwrap();
             assert_eq!(keys, expected, "{key_sorting:?}");
-            sd.close().await.unwrap();
+            sd.close().await;
         })
         .await;
     }
@@ -438,7 +440,7 @@ async fn test_shards_director_debug() {
         let sd = env.shard(1);
         let director = format!("{:?}", env.director);
         assert!(director.contains("Shard { id: 1, .. }"), "{director}");
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -473,7 +475,7 @@ async fn it_ends_a_stream_that_is_older_than_the_files() {
             matches!(ended, Poll::Ready(Some(Err(ShardError::NotLeader { .. })))),
             "{ended:?}"
         );
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
 }
@@ -492,7 +494,7 @@ async fn it_keeps_its_first_namespace() {
         env.fs.stop_failing();
         sd.new_term("other", Some(3), None).await.unwrap();
         assert!(!env.wal_dir.0.join("other").exists());
-        sd.close().await.unwrap();
+        sd.close().await;
     })
     .await;
     let logged = logs.lines("names another namespace");

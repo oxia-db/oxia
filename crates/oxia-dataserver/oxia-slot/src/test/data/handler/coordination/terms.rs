@@ -43,7 +43,7 @@ async fn test_internal_new_term_follower_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        shard.close().await.unwrap();
+        shard.close().await;
     })
     .await;
 }
@@ -57,7 +57,7 @@ async fn test_internal_new_term_leader_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        shard.close().await.unwrap();
+        shard.close().await;
     })
     .await;
 }
@@ -78,7 +78,7 @@ async fn test_internal_become_leader_error() {
         let (response, status) = env.call(BECOME_LEADER, &become_leader(1, 1)).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
-        shard.close().await.unwrap();
+        shard.close().await;
     })
     .await;
 }
@@ -87,7 +87,7 @@ async fn test_internal_become_leader_error() {
 async fn test_internal_new_term_get_or_create_leader_error() {
     simulate(async |env| {
         let shard = env.shard(1);
-        shard.close().await.unwrap();
+        shard.close().await;
         let (_, status) = env.call(NEW_TERM, &new_term(1, 1)).await;
         assert_eq!(
             ProtocolError::from_status(&status),
@@ -146,7 +146,7 @@ async fn test_internal_become_leader_cancelled_while_the_followers_commit() {
         drop(electing);
         assert_eq!(shard.settled_role().await, oxia_shard::Role::Fenced);
         assert_eq!(fake.open.get(), 0);
-        shard.close().await.unwrap();
+        shard.close().await;
     })
     .await;
 }
@@ -155,7 +155,7 @@ async fn test_internal_become_leader_cancelled_while_the_followers_commit() {
 async fn test_internal_become_leader_get_or_create_leader_error() {
     simulate(async |env| {
         let shard = env.shard(1);
-        shard.close().await.unwrap();
+        shard.close().await;
         let (_, status) = env.call(BECOME_LEADER, &become_leader(1, 1)).await;
         assert_eq!(
             ProtocolError::from_status(&status),
@@ -181,7 +181,7 @@ async fn test_internal_new_term_while_the_shard_becomes_a_follower() {
         assert_eq!(status.code(), Code::Ok, "{status}");
         earlier.await.unwrap();
         assert_eq!(shard.term().await, 3);
-        shard.close().await.unwrap();
+        shard.close().await;
     })
     .await;
 }
@@ -198,7 +198,7 @@ async fn test_internal_new_term_leader_open_error() {
         assert_ne!(status.code(), Code::Ok, "{status}");
         let error = shard.get_status().await.unwrap_err();
         assert!(matches!(error, ShardError::NotMember), "{error}");
-        shard.close().await.unwrap();
+        shard.close().await;
     })
     .await;
 }

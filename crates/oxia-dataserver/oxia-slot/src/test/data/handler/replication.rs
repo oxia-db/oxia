@@ -99,7 +99,7 @@ async fn test_internal_replication_invalid_split_metadata() {
                     status.message().contains(message),
                     "{method} {name}: {status}"
                 );
-                shard.close().await.unwrap();
+                shard.close().await;
             })
             .await;
         }
@@ -134,7 +134,7 @@ async fn test_internal_truncate() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidStatus)
         );
-        shard.close().await.unwrap();
+        shard.close().await;
 
         // The leader of another term can't become the follower
         let led = lead(&env, 3, 1).await;
@@ -147,7 +147,7 @@ async fn test_internal_truncate() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        led.close().await.unwrap();
+        led.close().await;
     })
     .await;
 }
@@ -164,7 +164,7 @@ async fn test_internal_replicate_follower_error() {
                 Some(ProtocolError::InvalidTerm),
                 "{method}"
             );
-            led.close().await.unwrap();
+            led.close().await;
         })
         .await;
     }
@@ -216,7 +216,7 @@ async fn test_internal_replicate_fails_in_the_follower() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        shard.close().await.unwrap();
+        shard.close().await;
     })
     .await;
 }
@@ -228,7 +228,7 @@ async fn test_internal_send_snapshot_fails_in_the_follower() {
     simulate(async |env| {
         let shard = env.shard(1);
         shard.open(NAMESPACE, None).await.unwrap();
-        shard.close().await.unwrap();
+        shard.close().await;
         let status = stream(&env, &shard, SEND_SNAPSHOT, &[]).await;
         assert_ne!(status.code(), Code::Ok, "{status:?}");
     })
@@ -283,7 +283,7 @@ async fn test_internal_replication_streams_that_the_leader_ends() {
                 (code, message),
                 "{method}"
             );
-            shard.close().await.unwrap();
+            shard.close().await;
         })
         .await;
     }

@@ -59,7 +59,7 @@ async fn test_follower_restore_commit_offset() {
         let res = new_term(&fc, 7).await.unwrap();
         assert_eq!(head(&res), (INVALID_TERM, 9));
         assert_eq!(res.commit_offset, 9);
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -108,12 +108,12 @@ async fn test_follower_controller_delete_shard() {
 
         delete(&fc, 1).await.unwrap();
         assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
-        fc.close().await.unwrap();
+        fc.close().await;
 
         let fc = env.open().await;
         assert_eq!(fc.settled_role().await, Role::NotMember);
         assert_eq!(fc.log().await.last_offset(), INVALID_OFFSET);
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -134,7 +134,7 @@ async fn test_follower_controller_delete_shard_wrong_term() {
             ),
             "{err}"
         );
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -145,14 +145,14 @@ async fn test_follower_controller_closed() {
         let fc = env.open().await;
         assert_eq!(fc.term().await, INVALID_TERM);
         assert_eq!(fc.settled_role().await, Role::NotMember);
-        fc.close().await.unwrap();
+        fc.close().await;
 
         let err = new_term(&fc, 2).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         assert_eq!(err.to_string(), "oxia: resource unavailable");
         let err = truncate(&fc, 2, 1).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -189,7 +189,7 @@ async fn test_follower_get_status() {
                 term_features: None,
             }
         );
-        fc.close().await.unwrap();
+        fc.close().await;
         stream.join().await.unwrap_err();
     })
     .await;
@@ -218,17 +218,17 @@ async fn test_follower_closes_database_on_wal_failure() {
         for n in 1..=60 {
             simulate(async move |env| {
                 if with_records {
-                    env.follower_with_records().await.close().await.unwrap();
+                    env.follower_with_records().await.close().await;
                 } else {
-                    env.open().await.close().await.unwrap();
+                    env.open().await.close().await;
                 }
                 env.fs.fail_at(n);
                 let fc = env.shard();
                 let opened = fc.open(NAMESPACE, None).await;
                 env.fs.stop_failing();
                 match opened {
-                    Ok(_) => fc.close().await.unwrap(),
-                    Err(_) => env.open().await.close().await.unwrap(),
+                    Ok(_) => fc.close().await,
+                    Err(_) => env.open().await.close().await,
                 }
             })
             .await;
@@ -251,7 +251,7 @@ async fn test_follower_controller_new_follower_controller_opens_database_with_te
             let fc = env.shard();
             new_term_with(&fc, 1, &config).await.unwrap();
             assert_eq!(fc.db().await.unwrap().key_sorting(), encoder);
-            fc.close().await.unwrap();
+            fc.close().await;
         })
         .await;
     }
@@ -283,7 +283,7 @@ async fn test_follower_controller_rejects_requests_once_closed() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
-        fc.close().await.unwrap();
+        fc.close().await;
 
         let stream = env.append_entries(&fc, 1);
         assert!(matches!(stream.end().await, Err(ShardError::Closed)));
@@ -334,7 +334,7 @@ async fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_
             assert!(matches!(result.await.unwrap(), Err(ShardError::Closed)));
             drop(using);
             converting.await.unwrap().unwrap();
-            close.await.unwrap().unwrap();
+            close.await.unwrap();
         })
         .await;
     }
@@ -384,7 +384,7 @@ async fn test_follower_reports_its_checksums() {
             namespace,
         );
         assert_eq!(appends, Some(3.0));
-        fc.close().await.unwrap();
+        fc.close().await;
         stream.join().await.unwrap_err();
     })
     .await;
@@ -397,7 +397,7 @@ async fn test_follower_controller_reports_the_features_and_the_checksum_of_the_d
         assert!(!fc.has_feature(Feature::FEATURE_DB_CHECKSUM).await);
         let checksum = stored_checksum(&fc.db().await.unwrap()).await;
         assert_eq!(checksum, Checksum(0));
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -407,7 +407,7 @@ async fn test_follower_controller_new_follower_controller_applies_new_term_optio
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
-        fc.close().await.unwrap();
+        fc.close().await;
 
         let config = NewTermConfig {
             notifications_enabled: false,
@@ -423,7 +423,7 @@ async fn test_follower_controller_new_follower_controller_applies_new_term_optio
             matches!(read, Err(DbError::NotificationsDisabled)),
             "{read:?}"
         );
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }
@@ -437,7 +437,7 @@ async fn test_follower_controller_new_follower_controller_fails_when_database_op
         env.fs.stop_failing();
         let err = opened.unwrap_err();
         assert!(matches!(err, ShardError::DatabaseFailed(_)), "{err}");
-        env.open().await.close().await.unwrap();
+        env.open().await.close().await;
     })
     .await;
 }
@@ -484,7 +484,7 @@ async fn test_follower_controller_delete_fails_when_the_log_cant_be_removed() {
         std::fs::set_permissions(&shards, writable).unwrap();
         let fenced = new_term(&fc, 2).await.unwrap();
         assert_eq!(head(&fenced), (INVALID_TERM, 99));
-        fc.close().await.unwrap();
+        fc.close().await;
     })
     .await;
 }

@@ -84,7 +84,7 @@ async fn test_leader_controller_failed_apply_until_new_term() {
                 "oxia: the term ended before applying the entry 1: oxia: resource unavailable"
             );
             assert_eq!(lc.applied_offset().await, INVALID_OFFSET);
-            lc.close().await.unwrap();
+            lc.close().await;
         })
         .await;
     }
@@ -96,7 +96,7 @@ async fn test_leader_controller_failed_apply_until_new_term() {
         let failure = append_value(&quorum, vec![0xff]).await;
         quorum.settle().await.unwrap();
         oxia_rt::sleep(Duration::from_secs(1)).await;
-        lc.close().await.unwrap();
+        lc.close().await;
         let err = failure.await.unwrap_err();
         assert!(
             matches!(err, ShardError::EntryNotApplied { offset: 0 }),
@@ -112,7 +112,7 @@ async fn test_leader_controller_failed_apply_until_new_term() {
                 .await
                 .unwrap();
         }
-        lc.close().await.unwrap();
+        lc.close().await;
         let env = env.cold();
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
@@ -147,7 +147,7 @@ async fn test_leader_controller_failed_apply_until_new_term() {
             commit_offset(&lc.db().await.unwrap()).await,
             lc.log().await.last_offset()
         );
-        lc.close().await.unwrap();
+        lc.close().await;
     })
     .await;
 }
@@ -163,7 +163,7 @@ async fn test_leader_controller_logs_a_failed_apply() {
             let failure = append_value(&quorum, LogEntryValue::default().encode_to_vec()).await;
             quorum.settle().await.unwrap();
             oxia_rt::sleep(Duration::from_secs(1)).await;
-            lc.close().await.unwrap();
+            lc.close().await;
             failure.await.unwrap_err();
         })
         .await;
@@ -211,7 +211,7 @@ async fn test_leader_controller_retries_failed_apply() {
             env.assert_same_as(&lc, &follower).await;
             follower.close().await.unwrap();
         }
-        let _ = lc.close().await;
+        lc.close().await;
         (failed, written.is_ok())
     })
     .await;
@@ -243,7 +243,7 @@ async fn test_leader_controller_retries_failed_apply_from_wal() {
                 Some(format!("k100-{:020}", 1).as_bytes())
             );
         }
-        let _ = lc.close().await;
+        lc.close().await;
         (failed, written.is_ok())
     })
     .await;
