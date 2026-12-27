@@ -197,7 +197,7 @@ async fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
     assert!(lines.iter().all(|line| *line == expected), "{lines:#?}");
 }
 
-/// The database says when the next trim is due, across the roles that have it. One that is due goes
+/// The database says when the next trim is due, across the states that have it. One that is due goes
 /// ahead of the entries that wait, however many they are. Here it fails, so that the log tells when
 /// it ran.
 #[compio::test]
@@ -246,7 +246,7 @@ async fn test_notifications_trimmer_goes_on_while_an_entry_fails() {
     .await;
 }
 
-/// A trim runs to its end, though the role ends meanwhile: the task then gives the database back.
+/// A trim runs to its end, though the state ends meanwhile: the task then gives the database back.
 /// Not in the Go tests.
 #[compio::test]
 async fn test_notifications_trimmer_close_waits_for_the_pass() {

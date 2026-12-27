@@ -18,7 +18,7 @@
 //! - it takes the entries of the leader into its log, from one
 //!   [`Stream`](crate::change::Stream) at a time, acknowledges them once they are durable, and
 //!   learns from it which are committed. Each stream has a worker that does so (`take_entries`);
-//! - it applies those that are, as every role does;
+//! - it applies those that are, as every state with a term does;
 //! - when the leader no longer has the entries that it misses, it goes on from a [`snapshot`] of the
 //!   leader, which takes the place of its log and of its database.
 

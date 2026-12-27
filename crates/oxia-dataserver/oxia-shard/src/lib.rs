@@ -21,8 +21,8 @@
 //! The state of a shard is the role that it has in its term, as Go's leader and follower controllers:
 //! `NotMember` before its first term, `Fenced` between two leaders, a `Follower` of the leader of its
 //! term, or its `Leader`, which has the `Quorum`, and sends the entries to the other members with the
-//! calls of [`replication`]. The `Log` and the [database](oxia_db) go from one role to the
-//! next, open (`log`, `storage`), and one worker applies the one to the other in every role with a term
+//! calls of [`replication`]. The `Log` and the [database](oxia_db) go from one state to the
+//! next, open (`log`, `storage`), and one worker applies the one to the other in every state with a term
 //! (`apply_committed`).
 //!
 //! There are three paths into a shard:

@@ -26,7 +26,7 @@ use roble::Fs;
 use crate::state::leader::quorum::{Proposal, ProposalWriter, Quorum};
 
 /// Records the checksum of `db` every `interval`, if it has the feature, while `quorum` leads.
-pub(super) async fn run<F: Fs + 'static, R: 'static>(
+pub(super) async fn record_checksums<F: Fs + 'static, R: 'static>(
     quorum: Rc<Quorum<F, R>>,
     db: DbReader<F>,
     interval: Duration,

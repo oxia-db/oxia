@@ -15,8 +15,8 @@
 //! What a shard has on the disk of this member: its [`Log`], and its database, which the log is
 //! applied to. The two [open](open()) and [close](close()) together.
 //!
-//! They go from one role of the shard to the next. A role that writes to the log takes the two apart:
-//! the log goes to its quorum, or to the worker of a stream, which gives it back as the role ends. Both
+//! They go from one state of the shard to the next. A state that writes to the log takes the two apart:
+//! the log goes to its quorum, or to the worker of a stream, which gives it back as the state ends. Both
 //! stay open meanwhile: only a snapshot, or another sorting of the keys, replaces them.
 //!
 //! The database opens first, and closes last. The log opens after the last entry that the database

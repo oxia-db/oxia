@@ -60,7 +60,7 @@ pub(crate) enum ShardState<F: Fs + 'static, R: ReplicationProvider + 'static> {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
-    /// The shard of `files`, which has no role: fenced in the term that its database recorded, or no
+    /// The shard of `files`, which are in no state yet: fenced in the term that its database recorded, or no
     /// member of it without one.
     pub(crate) fn new(shard: &Shard<F, R>, files: OpenFiles<F>) -> Self {
         let (log, db, _) = &files;

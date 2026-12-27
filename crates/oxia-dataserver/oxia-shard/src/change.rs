@@ -248,28 +248,28 @@ impl ReplicationChange {
 }
 
 /// The changes that wait for their turn, in the order in which they came: those of the coordinator, and
-/// those of the leaders on other servers, which come by a channel each.
+/// those of the leaders on other servers. The channels bring more of each.
 #[expect(
     clippy::vec_box,
     reason = "a channel keeps room for 32 changes, for every shard, and gives them in their boxes"
 )]
 pub(crate) struct Waiting {
-    pub(crate) control: UnboundedReceiver<Box<ControlChange>>,
-    pub(crate) control_waiting: Vec<Box<ControlChange>>,
-    pub(crate) replication: UnboundedReceiver<Box<ReplicationChange>>,
-    pub(crate) replication_waiting: Vec<Box<ReplicationChange>>,
+    pub(crate) from_coordinator: UnboundedReceiver<Box<ControlChange>>,
+    pub(crate) control: Vec<Box<ControlChange>>,
+    pub(crate) from_leaders: UnboundedReceiver<Box<ReplicationChange>>,
+    pub(crate) replication: Vec<Box<ReplicationChange>>,
 }
 
 impl Waiting {
     pub(crate) fn new(
-        control: UnboundedReceiver<Box<ControlChange>>,
-        replication: UnboundedReceiver<Box<ReplicationChange>>,
+        from_coordinator: UnboundedReceiver<Box<ControlChange>>,
+        from_leaders: UnboundedReceiver<Box<ReplicationChange>>,
     ) -> Self {
         Waiting {
-            control,
-            control_waiting: Vec::new(),
-            replication,
-            replication_waiting: Vec::new(),
+            from_coordinator,
+            control: Vec::new(),
+            from_leaders,
+            replication: Vec::new(),
         }
     }
 
@@ -279,32 +279,32 @@ impl Waiting {
     /// same turn of the loop too, such as a deletion before that term.
     pub(crate) fn next(&mut self, term: Option<i64>) -> Option<ShardChange> {
         let latest = term.and_then(|term| {
-            let waiting = self.control_waiting.iter().enumerate();
+            let waiting = self.control.iter().enumerate();
             let later = waiting.filter_map(|(i, c)| Some((c.new_term_after(term)?, Reverse(i))));
             later.max()
         });
-        if !self.control_waiting.is_empty() {
+        if !self.control.is_empty() {
             let i = latest.map_or(0, |(_, Reverse(i))| i);
-            return Some(ShardChange::Control(self.control_waiting.remove(i)));
+            return Some(ShardChange::Control(self.control.remove(i)));
         }
-        let has_any = !self.replication_waiting.is_empty();
-        has_any.then(|| ShardChange::Replication(self.replication_waiting.remove(0)))
+        let has_any = !self.replication.is_empty();
+        has_any.then(|| ShardChange::Replication(self.replication.remove(0)))
     }
 
     /// Has `change` go first of its own.
     pub(crate) fn put_back(&mut self, change: ShardChange) {
         match change {
-            ShardChange::Control(change) => self.control_waiting.insert(0, change),
-            ShardChange::Replication(change) => self.replication_waiting.insert(0, change),
+            ShardChange::Control(change) => self.control.insert(0, change),
+            ShardChange::Replication(change) => self.replication.insert(0, change),
         }
     }
 
     /// Takes out the streams and the snapshots of the leaders that don't say their term.
     pub(crate) fn take_streams_without_term(&mut self) -> Vec<ShardChange> {
-        while let Ok(change) = self.replication.try_recv() {
-            self.replication_waiting.push(change);
+        while let Ok(change) = self.from_leaders.try_recv() {
+            self.replication.push(change);
         }
-        let without_term = self.replication_waiting.extract_if(.., |change| {
+        let without_term = self.replication.extract_if(.., |change| {
             let is_stream = !matches!(**change, ReplicationChange::Truncate { .. });
             is_stream && change.term() == INVALID_TERM
         });
@@ -314,12 +314,12 @@ impl Waiting {
     /// Drops those that wait, and those that come from now on: their callers hear that the shard is
     /// closed.
     pub(crate) fn close(&mut self) {
-        self.control.close();
-        self.replication.close();
-        while self.control.try_recv().is_ok() {}
-        while self.replication.try_recv().is_ok() {}
-        self.control_waiting.clear();
-        self.replication_waiting.clear();
+        self.from_coordinator.close();
+        self.from_leaders.close();
+        while self.from_coordinator.try_recv().is_ok() {}
+        while self.from_leaders.try_recv().is_ok() {}
+        self.control.clear();
+        self.replication.clear();
     }
 }
 
@@ -374,14 +374,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> UnderWay<F, R> {
     ///   may be dead, which the server only notices after two hours. One that doesn't say its term
     ///   may be of an earlier leader.
     pub(crate) fn ends_for(&self, waiting: &Waiting) -> bool {
-        let is_for_control = waiting
-            .control_waiting
-            .iter()
-            .any(|change| match &**change {
-                ControlChange::NewTerm { .. } => change.new_term_after(self.term).is_some(),
-                ControlChange::Delete { term, .. } => *term >= self.term,
-                _ => false,
-            });
+        let is_for_control = waiting.control.iter().any(|change| match &**change {
+            ControlChange::NewTerm { .. } => change.new_term_after(self.term).is_some(),
+            ControlChange::Delete { term, .. } => *term >= self.term,
+            _ => false,
+        });
         let is_next_of_leader = |change: &ReplicationChange| {
             let is_stream = !matches!(change, ReplicationChange::Truncate { .. });
             is_stream && change.term() == self.term && self.term != INVALID_TERM
@@ -389,7 +386,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> UnderWay<F, R> {
         is_for_control
             || self.is_install
                 && waiting
-                    .replication_waiting
+                    .replication
                     .iter()
                     .any(|change| is_next_of_leader(change))
     }

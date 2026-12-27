@@ -35,7 +35,8 @@ use crate::state::apply_committed::PendingWrite;
 pub(super) enum InFlight {
     /// The entry of a write.
     Entry { append: Append, write: PendingWrite },
-    /// Who waits for those before it to be settled. The answer is the offset of the last durable one.
+    /// Who waits for those before it to be settled. The answer is the offset of the last durable one. It
+    /// is a place in the order of the appends, and asks the worker for nothing.
     Mark(Resolver<i64>),
 }
 

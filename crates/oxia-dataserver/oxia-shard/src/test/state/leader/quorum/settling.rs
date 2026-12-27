@@ -341,7 +341,7 @@ async fn what_is_in_flight_as_the_term_ends_counts() {
     .await;
 }
 
-/// The log goes back once nobody sends its entries any more: the next role can start it over.
+/// The log goes back once nobody sends its entries any more: the next state can start it over.
 #[compio::test]
 async fn the_term_ends_once_no_member_gets_its_entries() {
     simulate(async |env| {

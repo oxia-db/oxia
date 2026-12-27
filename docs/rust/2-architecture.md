@@ -227,7 +227,7 @@ and the mutexes go, because between two points where a task waits nothing else r
 |---|---|
 | `proposeMu` | None: whoever writes gives its proposal the next offset, and appends its entry, without a wait between the two (§3.3). |
 | The sync goroutine and its queue | fanwal's writer: one sync covers every entry appended before it started. A worker of the quorum takes what is durable, in the order of the offsets. |
-| The tracker's mutex and condition | Plain fields of the quorum, the last entry that each member holds. Its task counts them, and moves the quorum commit offset, a watch of fanwal's that who waits subscribes to. |
+| The tracker's mutex and condition | Plain fields of the quorum, the last entry that each member holds. Each vote counts them, and moves the quorum commit offset, a watch of fanwal's that who waits subscribes to. |
 | The goroutine that applies and answers | One task, the only one that applies entries to the database. It waits for the quorum commit offset to reach the next one, applies it, and answers whoever waits for it: the callbacks that Go queues in the tracker are its own. |
 | The goroutine that trims the old notifications | The task that applies, between two entries. |
 | A goroutine per stream, per follower, per subscription | A task each. |
@@ -266,10 +266,10 @@ looks for them in this order:
 It handles each in a plain function, which waits for nothing. What takes time runs beside
 the loop: a change is a task of its own, which takes the state by value, and comes back
 with the next one and with the answer to its caller. The loop takes the state first, so
-whoever hears the answer finds the shard in its next role. The changes that come meanwhile
+whoever hears the answer finds the shard in its next state. The changes that come meanwhile
 wait in the loop. Those of the coordinator start before those of the leaders, so that an election
 waits for no stream, and those of one path in the order in which they came. After the loop, those that
-wait hear that the shard is closed, the change under way ends, then the role, and the files
+wait hear that the shard is closed, the change under way ends, then the state, and the files
 close.
 
 What the director holds is the `Shard`, which has the trait of each caller. It is a handle, whose
@@ -293,7 +293,7 @@ refused. Only a leader that doesn't say its term could be taken for another: so 
 the coordinator has raised the term, or made this member its leader, the streams and the snapshots
 without a term that wait end, before the answer is given. They are of an earlier leader.
 
-**Who doesn't wait.** The clients and `GetStatus` don't go through the loop. Each role
+**Who doesn't wait.** The clients and `GetStatus` don't go through the loop. Each state
 shows itself as it starts: its term and a reader of its log, and a leader what its
 clients need, which is its quorum, its sessions and a reader of its database. The shard
 passes the call of a client on to them, and the call then goes on without the shard: so a
@@ -356,7 +356,7 @@ what already runs beside an apply in Go, and nothing more (D16):
 that waits can find the shard changed when it resumes: a trim that waited for a flush
 while the log was cleared, a read that began before a snapshot was installed. The Go
 code guards these with generation counters (the follower's `snapshotGeneration`). Here
-the tasks of a role end before anything replaces what they work on (§3.4). A database
+the tasks of a state end before anything replaces what they work on (§3.4). A database
 takes one write at a time (§5), and closes only once nothing reads it any more; fanwal
 orders its own trims, truncations and resets on its writer. The simulation exists to
 find the ones nobody has guarded ([testing](5-testing.md) §5).
@@ -406,7 +406,7 @@ it runs, which also trims the old notifications between two entries. As it stops
 the database back to the state, and the step to the next one records the term in it, if that
 is a new one. Everyone else gets a reader.
 
-Who appends to the log has nothing of the database: neither the quorum, nor the loop of
+Who appends to the log has nothing of the database: neither the quorum, nor
 the worker of a stream. A leader gives a reader of it to those of its parts that need one: each
 downstream, for the snapshot of a member behind the log, and two of its own tasks (below),
 the record of the checksums and the deferred filter of a split child.
@@ -424,7 +424,7 @@ A part closes in one way: it cancels its context, which ends those of its own pa
 then waits for its tasks. A task leaves only where it waits, so nothing cuts an apply
 halfway, and the appends in flight are durable, or dropped by the log, once the state
 has ended. The readers of the database that a task has go with it: those left are of the
-reads in progress of the clients, which go on in the next role, and end as the database
+reads in progress of the clients, which go on in the next state, and end as the database
 closes (§5).
 
 **A proposal, then an entry.** What a leader wants to change is a `Proposal`: a write of
@@ -502,7 +502,7 @@ then drops the live ones.
 for. They go through the quorum as the write of a client does, so every member does the
 same at the same offset:
 
-- **The expiry of the sessions.** One loop, for all of them, sleeps until the
+- **The expiry of the sessions.** One worker, for all of them, sleeps until the
   earliest deadline, then deletes the sessions that are due, with their ephemeral records,
   128 at a time. Each batch waits for the answer to the one before, and is checked again as
   it goes: a client may have kept its session alive meanwhile.
@@ -524,7 +524,7 @@ change consumes the old state, whose parts end, and builds the next one on its l
 and its database, all that is passed on. Its quorum or its worker of a stream gives back the log, which
 then ends where the member says it does, with the highest commit offset that the member
 heard of. Its worker gives back the database, as it has stopped too: the
-next state starts its own, with its own place in the log. So no task of the old role, and
+next state starts its own, with its own place in the log. So no task of the old state, and
 no piece of its state, is carried into the new one: the certainty that a close and reopen
 gave before (D16), without its cost.
 
@@ -535,7 +535,7 @@ applies them. It checks that the ensemble supports the features that its databas
 enabled, and reads the sessions from it. Only then is it a `Leader`, which serves the
 clients. If a step fails, the shard is fenced again.
 
-Two changes still replace the files, once the role has ended: the install of a snapshot,
+Two changes still replace the files, once the state has ended: the install of a snapshot,
 and a new term that sorts the keys in another way, which converts the database. When a
 change of the files fails, the shard opens what is on disk again, and goes on fenced; if
 that fails too, the next call of the coordinator or of a leader opens it.

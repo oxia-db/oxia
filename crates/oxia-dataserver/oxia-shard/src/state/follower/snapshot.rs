@@ -31,12 +31,12 @@ use crate::storage::OpenFiles;
 use crate::{Shard, SplitRange};
 use oxia_stream::Requests;
 
-/// Replaces the log and the database of the shard in `role` with the snapshot of `stream`, of the
+/// Replaces the log and the database of the shard in `state` with the snapshot of `stream`, of the
 /// leader of `term`, or of one that doesn't say it. The shard then follows the leader, which gets
 /// the offset of the last entry that the snapshot holds. The member of a split child, whose range
 /// is that of `split`, takes only this range of the snapshot, which is of the parent.
 ///
-/// The snapshot loads beside the log and the database of the shard, whose role has ended: until it
+/// The snapshot loads beside the log and the database of the shard, whose state has ended: until it
 /// is whole, and the one of the child, nothing that the shard has goes. An install that ends early,
 /// as the leader is gone or as `ctx` is cancelled, leaves the shard fenced with all that it had. An
 /// election counts on that: a member that answered with less than it acknowledged could cost the

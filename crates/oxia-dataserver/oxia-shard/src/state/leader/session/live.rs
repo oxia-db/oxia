@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The live sessions of a leader, and the queue of their expiries. A session is a passive record:
-//! it is queued by its deadline, and [one loop](super::expiry) expires those whose deadline has
+//! it is queued by its deadline, and [one worker](super::expiry) expires those whose deadline has
 //! passed, rather than a timer per session, as in Go.
 
 use std::cell::Cell;

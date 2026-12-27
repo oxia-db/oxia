@@ -500,7 +500,7 @@ async fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
     .await;
 }
 
-/// Whoever hears the answer of a change finds the shard in its next role, before any other task
+/// Whoever hears the answer of a change finds the shard in its next state, before any other task
 /// runs.
 #[compio::test]
 async fn a_client_that_comes_right_after_the_answer_finds_the_next_role() {
@@ -700,10 +700,10 @@ async fn a_change_that_panics_does_not_hold_up_the_close() {
     .await;
 }
 
-/// A task of a role that panics takes what the role lent it, here the database: the shard doesn't
+/// A task of a state that panics takes what the state lent it, here the database: the shard doesn't
 /// say that it closed its files.
 #[compio::test]
-async fn a_shard_whose_replica_panicked_fails_to_close() {
+async fn a_shard_whose_worker_panicked_fails_to_close() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let mut written = pin!(lc.write(puts(vec![put("a", "a")])).await.unwrap());
@@ -744,7 +744,7 @@ async fn a_shard_whose_event_loop_panicked_fails_to_close() {
 }
 
 /// Every shard of a server has the future of its event loop, all the time: those of the changes, that of
-/// its close, and what the shard has in its role, are apart.
+/// its close, and its state, are apart.
 #[compio::test]
 async fn the_future_of_the_event_loop_is_small() {
     simulate(async |env| {

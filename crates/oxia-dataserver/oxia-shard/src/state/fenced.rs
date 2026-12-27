@@ -60,7 +60,7 @@ pub(crate) struct Fenced<F: Fs, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
-    /// The shard of `files`, whose role ended, or that just opened.
+    /// The shard of `files`, whose state ended, or that just opened.
     pub(crate) fn new(shard: &Shard<F, R>, files: OpenFiles<F>) -> Self {
         let (log, db, commit) = files;
         let term = db.reader().term().number;
@@ -114,7 +114,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
     }
 }
 
-/// Fences the shard of `files`, whose role ended, in `term`, with `config`, once they
+/// Fences the shard of `files`, whose state ended, in `term`, with `config`, once they
 /// are [checked](check_new_term).
 ///
 /// The database takes the key sorting of the term: one that a stream of the leader

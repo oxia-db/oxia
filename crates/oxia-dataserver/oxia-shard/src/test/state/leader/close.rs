@@ -52,7 +52,7 @@ async fn test_leader_controller_close_waits_for_the_reads() {
     .await;
 }
 
-/// The handles of a leader on the database go with its role: those of its apply, of the streams to
+/// The handles of a leader on the database go with its state: those of its apply, of the streams to
 /// its members, one of which gets a snapshot, of its own tasks, and of what the clients see. The
 /// quorum has none: a call that still has it doesn't hold the files. Not in the Go tests.
 #[compio::test]

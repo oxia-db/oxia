@@ -76,7 +76,7 @@ pub(crate) struct Opened {
     pub(crate) write_latency: LatencyHistogram,
     /// The latency of the appends of a follower.
     pub(crate) append_latency: LatencyHistogram,
-    /// The checksum of the database, once it applied a control request. In every role, as Go's
+    /// The checksum of the database, once it applied a control request. In every state, as Go's
     /// controllers: a member that diverges shows in it.
     pub(crate) checksum: SyncGauge,
     /// The CRC of the record of that request in the log.

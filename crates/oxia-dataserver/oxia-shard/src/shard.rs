@@ -45,10 +45,11 @@ use crate::{DirectorConfig, LeaderCount, Role};
 /// changes for its event loop to make.
 ///
 /// The calls of the coordinator and of the leaders of other servers open it, and move it from one
-/// role to the next, one at a time, in the order in which they come. A call goes on to its end even
-/// if its caller goes away, but for [`become_leader`](crate::ShardControl::become_leader). A later
-/// [term](crate::ShardControl::new_term) goes ahead of the calls that wait. The one under way ends early
-/// for it, if it waits for another server, and so it does for the
+/// state to the next, one at a time. Those that wait start in the order in which they came, but the
+/// coordinator's go ahead of the leaders', and the latest [term](crate::ShardControl::new_term) after
+/// the shard's ahead of them all. A call goes on to its end even if its caller goes away, but for
+/// [`become_leader`](crate::ShardControl::become_leader). The one under way ends early for a later
+/// term, if it waits for another server, and so it does for the
 /// [deletion](crate::ShardControl::delete) of the shard, and for the next
 /// [snapshot](crate::ShardReplication::install_snapshot) of the same leader.
 ///
@@ -92,7 +93,7 @@ pub(crate) struct ShardInner<F: Fs, R> {
     pub(crate) control: UnboundedSender<Box<ControlChange>>,
     pub(crate) replication: UnboundedSender<Box<ReplicationChange>>,
     /// The database and the log since the files opened last, for the tests, which look at them in any
-    /// role.
+    /// state.
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) files: RefCell<Option<(WeakDbReader<F>, LogReader)>>,
 }
@@ -167,8 +168,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// close, or as it is deleted. Then it closes the files.
     ///
     /// It makes one change at a time, those of the coordinator first: an election waits for no stream.
-    /// A change runs in a task of its own, with the state of the shard, and gives it back in its next
-    /// role: the loop waits for nothing but the next changes, and the end of the one under way.
+    /// A change runs in a task of its own, with the state of the shard, and gives it back as its
+    /// next one: the loop waits for nothing but the next changes, and the end of the one under way.
     async fn run_event_loop(
         self,
         control: UnboundedReceiver<Box<ControlChange>>,
@@ -190,9 +191,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             tokio::select! {
                 biased;
                 // No change starts from now on, and the one under way ends
-                () = ctx.cancelled(), if !waiting.control.is_closed() => waiting.close(),
-                1.. = waiting.control.recv_many(&mut waiting.control_waiting, usize::MAX) => {}
-                1.. = waiting.replication.recv_many(&mut waiting.replication_waiting, usize::MAX) => {}
+                () = ctx.cancelled(), if !waiting.from_coordinator.is_closed() => waiting.close(),
+                1.. = waiting.from_coordinator.recv_many(&mut waiting.control, usize::MAX) => {}
+                1.. = waiting.from_leaders.recv_many(&mut waiting.replication, usize::MAX) => {}
                 event = ended(&mut under_way) => {
                     if let Some(under_way) = under_way.take() {
                         state = self.end(under_way, event, &mut waiting);
@@ -281,7 +282,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     }
 
     /// What was `under_way` ended with `event`, or its task panicked. Gives the answer, and gives back
-    /// the state, in its next role, or none without the files.
+    /// the next state, or none without the files.
     fn end(
         &self,
         under_way: UnderWay<F, R>,

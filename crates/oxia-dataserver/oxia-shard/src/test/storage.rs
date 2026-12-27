@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The log and the database that the tests of a shard's parts run on. Those of the roles have what
+//! The log and the database that the tests of a shard's parts run on. Those of the states have what
 //! becomes of them.
 
 use std::path::Path;
@@ -44,7 +44,7 @@ pub(crate) async fn record_term<F: Fs>(db: &mut Db<F>, term: i64) {
     db.set_term(&term, now_millis()).await.unwrap();
 }
 
-/// Those of `shard` in term 1, which no role has yet: a log in `log_config`, and a new database
+/// Those of `shard` in term 1, which no state has yet: a log in `log_config`, and a new database
 /// on `fs`. The member calls the others through `replication_provider`.
 pub(crate) async fn open_files(
     fs: SimFs,

@@ -54,7 +54,7 @@ pub struct Leadership {
     pub features_supported: Vec<EnumValue<Feature>>,
 }
 
-/// Leads the shard of `files`, whose role ended, in its term, as Go's `BecomeLeader`: it
+/// Leads the shard of `files`, whose state ended, in its term, as Go's `BecomeLeader`: it
 /// attaches the followers of `leadership`, commits the entries of the earlier terms, applies
 /// those that its database doesn't hold, and serves the clients from then on. On a failure, the
 /// shard is fenced again. It waits for the followers as long as `ctx` lasts, as Go's with the
@@ -234,10 +234,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         self.enable_features(&leadership.features_supported).await?;
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
         if let Some(interval) = shard.inner.config.checksum_interval {
-            let records = checksums::run(Rc::clone(&self.quorum), db.clone(), interval);
+            let records =
+                checksums::record_checksums(Rc::clone(&self.quorum), db.clone(), interval);
             self.tasks.spawn(records);
         }
-        let filter = split_filter::run(Rc::clone(&self.quorum), db.clone(), applied_offset);
+        let filter =
+            split_filter::filter_split_child(Rc::clone(&self.quorum), db.clone(), applied_offset);
         self.tasks.spawn(filter);
         Ok(())
     }

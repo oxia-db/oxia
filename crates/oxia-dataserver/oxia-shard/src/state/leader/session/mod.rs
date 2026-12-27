@@ -23,7 +23,7 @@
 //!
 //! The calls change the live ones directly, on the thread of the shard. What waits for the quorum
 //! is in a task of the sessions, which finishes what it starts though the client goes away
-//! meanwhile. The [expiry] is the only loop: it sleeps until the next deadline.
+//! meanwhile. The [expiry] is a worker, which sleeps until the next deadline.
 
 mod expiry;
 mod live;

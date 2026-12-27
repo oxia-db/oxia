@@ -161,7 +161,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
                 continue;
             };
             // Moving on would apply the next entries without this one: it stays on
-            // it, until the database takes it or the role ends
+            // it, until the database takes it or the state ends
             let waits = back_off.get_or_insert_with(new_back_off);
             let retry_after = waits.next().unwrap_or_default();
             tracing::error!(
@@ -175,7 +175,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
             );
             retry_at = Some(Instant::now() + retry_after);
         }
-        // The role ended before the entries left were applied: the next leader decides
+        // The state ended before the entries left were applied: the next leader decides
         let left = self.next_write.take();
         let queued = std::iter::from_fn(|| self.writes.as_mut()?.try_recv().ok());
         for write in left.into_iter().chain(queued) {

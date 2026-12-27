@@ -88,7 +88,7 @@ impl Env {
         new_shard(SHARD, self.config())
     }
 
-    /// The log and the database of the shard, for a test of a role that no shard runs.
+    /// The log and the database of the shard, for a test of a state that no shard has.
     pub(in crate::state::leader) async fn open_files(&self) -> Files {
         let shard = self.shard();
         shard.open_in(NAMESPACE);

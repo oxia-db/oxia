@@ -28,7 +28,7 @@ use crate::{Director, Leadership, Shard, ShardControl, ShardDirector};
 
 /// A shard removes the snapshots that a previous run left of it, and of no
 /// other shard, before it first opens, and leaves those that it makes later as it
-/// goes from one role to the next.
+/// goes from one state to the next.
 #[compio::test]
 async fn test_shards_director_removes_its_old_snapshots_once() {
     on_disk("old-snapshots", async |director, _, dir| {

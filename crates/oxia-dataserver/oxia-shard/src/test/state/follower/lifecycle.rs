@@ -64,7 +64,7 @@ async fn test_follower_restore_commit_offset() {
     .await;
 }
 
-/// The handle of a follower on the database, that of its apply, goes with its role. The stream of
+/// The handle of a follower on the database, that of its apply, goes with its state. The stream of
 /// its leader, which writes to the log, has none. Not in the Go tests.
 #[compio::test]
 async fn test_follower_stop_drops_its_handles_on_the_database() {

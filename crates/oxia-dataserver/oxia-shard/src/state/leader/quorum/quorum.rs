@@ -219,7 +219,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
 }
 
 impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
-    /// The environment of the shard.
+    /// The shard whose writes it takes.
     pub(crate) fn shard(&self) -> &Shard<F, R> {
         &self.shard
     }
