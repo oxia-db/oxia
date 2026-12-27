@@ -402,9 +402,8 @@ pub trait ShardDirector {
     ///   closed, for a call with a role.
     fn get(&self, id: i64, role: Option<Role>) -> Result<Self::Shard, ShardError>;
 
-    /// The slot has the shard `id`, which nobody has made yet, or which was deleted: from now on, a
-    /// call may make it here. The table of the server says so, once for each shard, as a shard
-    /// never runs on two slots.
+    /// The slot has the shard `id`: from now on, until it is [forgotten](Self::remove), a call may make it
+    /// here. The table of the server says so, as a shard never runs on two slots.
     fn assign(&self, id: i64);
 
     /// The shard `id` of `namespace`, which the slot runs from now on, if it didn't. The calls to it open
@@ -418,7 +417,9 @@ pub trait ShardDirector {
     /// - [`ShardError::Closed`] once the server closes.
     fn get_or_create(&self, id: i64, namespace: &str) -> Result<Self::Shard, ShardError>;
 
-    /// Forgets the shard `id`, once it is [deleted](ShardControl::delete).
+    /// Forgets the shard `id`, once it is [deleted](ShardControl::delete). It has to be
+    /// [assigned](Self::assign) again before a call makes the next one: a call that was routed to the
+    /// deleted one makes none.
     fn remove(&self, id: i64);
 
     /// Closes the shards, all together, then the calls to the followers. Every shard refuses its

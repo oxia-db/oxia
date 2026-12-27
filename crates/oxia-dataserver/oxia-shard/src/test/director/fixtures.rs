@@ -99,6 +99,7 @@ impl Env {
     /// The shard `id` of the slot: a new one each time, as after the last one was deleted.
     pub fn shard(&self, id: i64) -> Sd {
         self.director.remove(id);
+        self.director.assign(id);
         self.director.get_or_create(id, NAMESPACE).unwrap()
     }
 }

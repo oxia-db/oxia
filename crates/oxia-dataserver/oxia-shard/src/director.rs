@@ -36,7 +36,7 @@ use crate::{DirectorConfig, Role, Shard, ShardDirector};
 #[derive(Debug)]
 pub struct Director<F: Fs + 'static, R: ReplicationProvider + 'static> {
     shards: RefCell<BTreeMap<i64, Shard<F, R>>>,
-    /// The shards that may be made here. It only grows, by a few bytes for each.
+    /// The shards that may be made here, until they are deleted.
     assigned: RefCell<BTreeSet<i64>>,
     /// The context of the shards, cancelled by [`close`](ShardDirector::close), and as the director is
     /// dropped without it. It is no child of the server's, which would end the shards as soon as the
@@ -159,6 +159,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
 
     fn remove(&self, id: i64) {
         self.shards.borrow_mut().remove(&id);
+        self.assigned.borrow_mut().remove(&id);
     }
 
     async fn close(&self) {

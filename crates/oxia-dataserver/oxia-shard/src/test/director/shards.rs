@@ -70,8 +70,8 @@ async fn test_shard_director_get_says_why_a_shard_is_not_here() {
     .await;
 }
 
-/// A slot makes only the shards that it is assigned, also once they were deleted: another slot may have
-/// the others.
+/// A slot makes only the shards that it is assigned, as another slot may have the others, and a deleted
+/// one only once it is assigned again: a call that was routed to it before doesn't bring it back.
 #[compio::test]
 async fn test_shard_director_makes_only_the_shards_of_its_slot() {
     simulate(async |env| {
@@ -80,12 +80,14 @@ async fn test_shard_director_makes_only_the_shards_of_its_slot() {
         assert!(matches!(error, ShardError::NotMember), "{error}");
         director.get(ASSIGNED, None).unwrap_err();
 
-        director.assign(ASSIGNED);
-        director.get(ASSIGNED, None).unwrap_err();
         for _ in 0..2 {
+            director.assign(ASSIGNED);
+            director.get(ASSIGNED, None).unwrap_err();
             let shard = director.get_or_create(ASSIGNED, NAMESPACE).unwrap();
             shard.delete(1).await.unwrap();
             director.remove(ASSIGNED);
+            let error = director.get_or_create(ASSIGNED, NAMESPACE).unwrap_err();
+            assert!(matches!(error, ShardError::NotMember), "{error}");
         }
     })
     .await;
@@ -154,6 +156,7 @@ async fn test_shard_director_remove_forgets_a_deleted_shard() {
 
         director.remove(1);
         director.get(1, None).unwrap_err();
+        director.assign(1);
 
         let new = director.get_or_create(1, NAMESPACE).unwrap();
         new.open(None).await.unwrap();

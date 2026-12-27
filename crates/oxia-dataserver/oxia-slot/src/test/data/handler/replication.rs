@@ -202,6 +202,7 @@ async fn test_internal_replication_calls_make_the_shard() {
             }
             env.director.get(1, None).unwrap().close().await;
             env.director.remove(1);
+            env.director.assign(1);
         }
     })
     .await;

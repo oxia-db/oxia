@@ -106,6 +106,7 @@ pub(super) struct Env<R: ReplicationProvider + 'static = GrpcReplicationProvider
 impl<R: ReplicationProvider + 'static> Env<R> {
     /// The shard `id`, which the slot runs.
     pub(super) fn shard(&self, id: i64) -> Sd<R> {
+        self.director.assign(id);
         self.director.get_or_create(id, NAMESPACE).unwrap()
     }
 
