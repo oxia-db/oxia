@@ -21,7 +21,11 @@ use oxia_async::CancellationToken;
 use oxia_db::{DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM, Snapshot};
 use oxia_key::compare::Encoder;
 use oxia_metrics::{Unit, new_up_down_counter};
-use oxia_proto::io::oxia::proto::v1::{GetRequest, Status, WriteRequest, WriteResponse};
+use oxia_proto::io::oxia::proto::v1::{
+    GetRequest, GetResponse, GetSequenceUpdatesRequestView, ListRequestView,
+    NotificationsRequestView, RangeScanRequestView, ReadRequestView, Status, WriteRequest,
+    WriteResponse,
+};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
@@ -30,8 +34,79 @@ use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::Quorum;
 use crate::state::leader::session::Sessions;
-use crate::{DirectorConfig, LeaderCount, Shard};
-use crate::{NewTermConfig, Role, ShardControl, ShardWriter};
+use crate::{
+    DirectorConfig, Keys, LeaderCount, NewTermConfig, Role, Shard, ShardControl, ShardReader,
+    ShardWriter,
+};
+
+/// What a client reads goes to `on_next`, which ends the read as it fails.
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
+    pub async fn read_each(
+        &self,
+        request: &ReadRequestView<'_>,
+        mut on_next: impl AsyncFnMut(&GetResponse) -> Result<(), ShardError>,
+    ) -> Result<(), ShardError> {
+        let mut gets = self.read(request).await?;
+        while let Some(response) = gets.next().await? {
+            on_next(response).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn list_each(
+        &self,
+        request: &ListRequestView<'_>,
+        mut on_next: impl AsyncFnMut(&[u8]) -> Result<(), ShardError>,
+    ) -> Result<(), ShardError> {
+        let mut keys = self.list(request).await?;
+        while let Some(key) = keys.next().await? {
+            on_next(key).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn scan_each(
+        &self,
+        request: &RangeScanRequestView<'_>,
+        mut on_next: impl AsyncFnMut(&GetResponse) -> Result<(), ShardError>,
+    ) -> Result<(), ShardError> {
+        let mut records = self.range_scan(request).await?;
+        while let Some(record) = records.next().await? {
+            on_next(record).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn get_sequence_updates(
+        &self,
+        request: &GetSequenceUpdatesRequestView<'_>,
+        mut on_next: impl AsyncFnMut(&[u8]) -> Result<(), ShardError>,
+    ) -> Result<(), ShardError> {
+        let mut last_keys = self.sequence_updates(request.key).await?;
+        while let Some(key) = last_keys.next().await {
+            on_next(key).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn get_notifications(
+        &self,
+        request: &NotificationsRequestView<'_>,
+        mut on_next: impl AsyncFnMut(i64, &[u8]) -> Result<(), ShardError>,
+    ) -> Result<(), ShardError> {
+        let after = request.start_offset_exclusive;
+        let mut notifications = self.notifications(after).await?;
+        loop {
+            let (offset, batch) = notifications.next().await?;
+            on_next(offset, batch).await?;
+        }
+    }
+
+    /// A read in progress of a client, unless the shard refuses it, as it does any other.
+    pub async fn reading(&self) -> Result<Keys<F>, ShardError> {
+        self.list(&ListRequestView::default()).await
+    }
+}
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// Writes `request`, and waits for its answer.

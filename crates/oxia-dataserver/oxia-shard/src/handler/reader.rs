@@ -12,13 +12,42 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The reads of the clients from a shard: its [`ShardReader`].
+//! The reads of the clients of a shard: its [`ShardReader`].
 
+use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
 use roble::Fs;
 
+use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::{Shard, ShardReader};
+use crate::{Gets, Keys, Notifications, Records, SequenceUpdates, Shard, ShardReader};
 
+/// The reads of the clients go to the `LeaderReader` of the leader.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for Shard<F, R> {
     type Fs = F;
+
+    async fn read<'request>(
+        &self,
+        request: &'request ReadRequestView<'request>,
+    ) -> Result<Gets<'request, F>, ShardError> {
+        self.leader()?.reader.read(request).await
+    }
+
+    async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<F>, ShardError> {
+        self.leader()?.reader.list(request).await
+    }
+
+    async fn range_scan(
+        &self,
+        request: &RangeScanRequestView<'_>,
+    ) -> Result<Records<F>, ShardError> {
+        self.leader()?.reader.range_scan(request).await
+    }
+
+    async fn sequence_updates(&self, key: &[u8]) -> Result<SequenceUpdates, ShardError> {
+        self.leader()?.reader.sequence_updates(key).await
+    }
+
+    async fn notifications(&self, after: Option<i64>) -> Result<Notifications<F>, ShardError> {
+        self.leader()?.reader.notifications(after).await
+    }
 }
