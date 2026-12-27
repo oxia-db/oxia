@@ -32,7 +32,7 @@ use oxia_shard::Shard;
 use oxia_shard::tests::{Sd, simulate};
 
 use super::fixtures::{Calls, finish, lead, message, serve};
-use crate::data::service::client::{
+use crate::data::handler::client::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
 

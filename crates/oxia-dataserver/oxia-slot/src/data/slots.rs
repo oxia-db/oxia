@@ -56,7 +56,7 @@ use oxia_shard::provider::ReplicationProvider;
 use roble::Fs;
 
 use super::admission::AuthorityControl;
-use super::service::{ClientService, CoordinationService, ReplicationService};
+use super::handler::{ClientService, CoordinationService, ReplicationService};
 use super::{DataSlot, DataSlotConfig};
 use crate::Bridge;
 use crate::error::SlotError;

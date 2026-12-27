@@ -12,11 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The services of the two ports for the shards, one per file, with their logic: [`ClientService`]
-//! on the public one, [`CoordinationService`] and [`ReplicationService`] on the internal one. A call
-//! comes to its service on the slot of its shard, once it is admitted. The
-//! calls for the whole server, and the health checks, are the ctl slot's.
+//! What a data slot serves, by what comes to it:
+//!
+//! - the clients' calls for a shard, and for the assignments, on the public port: [`ClientService`];
+//! - the coordinator's calls for a shard, on the internal port: [`CoordinationService`];
+//! - the calls of the leaders on other servers, on the internal port: [`ReplicationService`];
+//! - the messages of the ctl slot, [`ToData`](super::ToData), over the bridge of the slots: `bridge`.
+//!
+//! A call comes to its service on the slot of its shard, once it is admitted. The calls for the whole
+//! server, and the health checks, are the ctl slot's.
 
+mod bridge;
 mod client;
 mod coordination;
 mod replication;
@@ -26,5 +32,5 @@ pub(crate) use self::coordination::CoordinationService;
 pub(crate) use self::replication::ReplicationService;
 
 #[cfg(test)]
-#[path = "../../test/data/service/mod.rs"]
+#[path = "../../test/data/handler/mod.rs"]
 mod tests;

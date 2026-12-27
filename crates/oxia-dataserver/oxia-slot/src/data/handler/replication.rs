@@ -220,5 +220,5 @@ async fn send_snapshot(
 }
 
 #[cfg(test)]
-#[path = "../../test/data/service/replication.rs"]
+#[path = "../../test/data/handler/replication.rs"]
 mod tests;

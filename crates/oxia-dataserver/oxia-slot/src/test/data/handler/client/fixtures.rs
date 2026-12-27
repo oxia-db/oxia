@@ -44,7 +44,7 @@ use roble::Fs;
 use roble::sim::SimFs;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::data::service::client::{ClientService, Handlers};
+use crate::data::handler::client::{ClientService, Handlers};
 
 pub(super) const SHARD: i64 = 1;
 
@@ -409,7 +409,7 @@ pub(super) async fn capture_logs(body: impl Future<Output = ()>) -> Vec<String> 
     body.await;
     logs.text()
         .lines()
-        .filter(|line| line.contains(" oxia_slot::data::service::client::handlers: "))
+        .filter(|line| line.contains(" oxia_slot::data::handler::client::handlers: "))
         .map(str::to_owned)
         .collect()
 }

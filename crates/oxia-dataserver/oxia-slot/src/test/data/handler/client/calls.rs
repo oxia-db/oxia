@@ -38,7 +38,7 @@ use super::fixtures::{
     within, write_on,
 };
 use crate::assignments::SlotAssignments;
-use crate::data::service::client::complain;
+use crate::data::handler::client::complain;
 use crate::tests::fixtures::assignments;
 
 /// The methods that stream their replies to a client that reads.

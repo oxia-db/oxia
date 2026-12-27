@@ -31,5 +31,5 @@ use self::handlers::{
 };
 
 #[cfg(test)]
-#[path = "../../../test/data/service/client/mod.rs"]
+#[path = "../../../test/data/handler/client/mod.rs"]
 mod tests;

@@ -27,7 +27,7 @@ use oxia_shard::Shard;
 use oxia_shard::tests::simulate;
 
 use super::fixtures::{Calls, ToCaller, expected_keys, fence, lead, lead_cold, many_keys, message};
-use crate::data::service::client::{
+use crate::data::handler::client::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
 

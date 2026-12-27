@@ -372,5 +372,5 @@ fn hash_range(view: &Int32HashRangeView<'_>) -> Int32HashRange {
 }
 
 #[cfg(test)]
-#[path = "../../test/data/service/coordination/mod.rs"]
+#[path = "../../test/data/handler/coordination/mod.rs"]
 mod tests;

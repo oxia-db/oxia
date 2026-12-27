@@ -11,7 +11,7 @@ phase 0 (§13).
 The code is in `oxia-slot` ([implementation plan](implementation-plan.md) §2): the
 shard of each call, and which slot runs it (`route`: §2, §3, §6); the gRPC servers of the ports
 (`data::slots`: §2) and the admission of a call (`data::admission` and `instance`: §3, §7); the services, which run
-each call on its shard (`data::service`: §8) and serve the requests with no shard (§9), those
+each call on its shard (`data::handler`: §8) and serve the requests with no shard (§9), those
 for the whole server on the ctl slot (`ctl`); and the messages that the slots send each other
 (§5). The table of the shards (§6) is the ctl slot's too, and the latest assignments (§9), which
 both kinds of slots use, are in `assignments`.

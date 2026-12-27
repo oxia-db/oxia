@@ -118,7 +118,8 @@ oxia-slot         the slots, which send each other messages, with what both use:
   data            the data slots, what they start from, how they start, what they are told, and
                   the gRPC server of each port,
                   with its services, and the check of the authority
-    service       a file per service of the protocol
+    handler       what it serves: a file per service of the protocol, and the messages of the
+                  ctl slot
 
 oxia-config
                   Config, its defaults and its checks; DataServerConfig, with the file that

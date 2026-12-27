@@ -28,7 +28,7 @@ use oxia_shard::{
 };
 use roble::sim::SimFs;
 
-use crate::data::service::coordination;
+use crate::data::handler::coordination;
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
@@ -80,7 +80,7 @@ pub(super) async fn capture_logs(body: impl Future<Output = ()>) -> Vec<String> 
     body.await;
     logs.text()
         .lines()
-        .filter(|line| line.contains(" oxia_slot::data::service::coordination"))
+        .filter(|line| line.contains(" oxia_slot::data::handler::coordination"))
         .map(str::to_owned)
         .collect()
 }

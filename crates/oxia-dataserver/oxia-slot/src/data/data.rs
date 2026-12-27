@@ -34,7 +34,6 @@ use tokio::sync::oneshot;
 use super::{DataSlotConfig, ToData};
 use crate::assignments::SlotAssignments;
 use crate::ctl::{FindOrAssign, Found, Left};
-use crate::initial::lead_shards;
 use crate::instance::ServerInstance;
 use crate::{CtlSlot, ToCtl};
 
@@ -77,7 +76,7 @@ pub struct DataSlot<D: ShardDirector> {
     instance_id: InstanceId,
     /// The slots of the shards that the ctl slot said to be on others, which
     /// saves the calls for them a question.
-    others: RefCell<BTreeMap<i64, SlotId>>,
+    pub(super) others: RefCell<BTreeMap<i64, SlotId>>,
     /// How many times the slot heard that a shard left its slot: as it forgets one of its own,
     /// and from the ctl slot, whichever slot had it. An answer of the ctl slot that waited
     /// meanwhile may be old.
@@ -263,7 +262,7 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
     }
 
     /// Notes that a shard left its slot.
-    fn count_left(&self) {
+    pub(super) fn count_left(&self) {
         self.left.set(self.left.get() + 1);
     }
 
@@ -283,25 +282,7 @@ impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
     type Message = ToData;
 
     async fn on_message(&self, _: &SlotContext<Self>, message: ToData) {
-        match message {
-            ToData::Left { shard } => {
-                self.count_left();
-                self.others.borrow_mut().remove(&shard);
-            }
-            ToData::Lead {
-                shards,
-                initial_shards,
-                reply,
-            } => {
-                let leading = lead_shards(&*self.director, shards, initial_shards);
-                // A start that is cancelled doesn't wait for the shards that still open: the
-                // stop of the slot closes them
-                if let Some(led) = self.tasks.ctx().run_until_cancelled(leading).await {
-                    // The ctl slot may have stopped
-                    let _ = reply.send(led);
-                }
-            }
-        }
+        self.handle_message(message).await;
     }
 
     /// Refuses the calls from now on, ends the streams of the assignments and

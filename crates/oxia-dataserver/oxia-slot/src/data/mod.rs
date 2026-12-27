@@ -13,20 +13,20 @@
 // limitations under the License.
 
 //! The [`DataSlot`]: what it starts from ([`DataSlotConfig`]), how all of them start with the ports
-//! ([`DataSlots`]), what it is told ([`ToData`]), and the services that run its calls (`service`).
+//! ([`DataSlots`]), what it is told ([`ToData`]), and what it serves (`handler`).
 //!
 //! A call comes through a port in this order (`docs/rust/3-routing.md` §3):
 //! - the server of the port, with its TLS, which checks the token of the call (`slots`);
 //! - [`route`](crate::route): which slot runs the call, where grpc-compio takes it;
 //! - `admission`, on the public port, or [`instance`](crate::instance), on the internal one: whether
 //!   the port admits the call there;
-//! - `service`: the service of the call, which runs it on the shard.
+//! - `handler`: the service of the call, which runs it on the shard.
 
 pub(crate) mod admission;
 mod config;
 mod data;
+pub(super) mod handler;
 mod message;
-pub(super) mod service;
 mod slots;
 
 pub use self::config::DataSlotConfig;
