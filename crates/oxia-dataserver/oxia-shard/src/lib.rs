@@ -31,6 +31,7 @@ mod config;
 mod director;
 pub mod error;
 mod handler;
+mod log;
 pub mod replication;
 mod shard;
 mod state;
