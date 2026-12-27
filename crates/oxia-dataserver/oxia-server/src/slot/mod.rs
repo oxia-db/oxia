@@ -19,7 +19,6 @@
 //! else: a bridge of grpc-compio passes their messages ([`ToCtl`], [`ToData`]). A data slot tells
 //! grpc-compio which one has the shard of a call ([`ShardPlacement`]).
 
-mod assignment;
 mod config;
 mod ctl;
 mod data;
@@ -27,7 +26,6 @@ mod messages;
 mod placement;
 mod standalone;
 
-pub(crate) use self::assignment::ShardAssignmentsDispatcher;
 pub(crate) use self::config::SlotConfig;
 pub(crate) use self::ctl::CtlSlot;
 pub(crate) use self::data::DataSlot;

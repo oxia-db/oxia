@@ -22,6 +22,7 @@ use std::time::Duration;
 use buffa::Message;
 use bytes::Bytes;
 use oxia_config::DEFAULT_NAMESPACE;
+use oxia_ctl::SlotAssignments;
 use oxia_db::kvstore::tests::{FaultFs, TempDir};
 use oxia_db::tests::{get_value, poll_now, put, puts};
 use oxia_error::ProtocolError;
@@ -38,7 +39,6 @@ use oxia_shard::{Director, Leadership, NewTermConfig, Role, Shard, ShardDirector
 use super::fixtures::{SHARD, handlers, lead, many_keys, message, next_reply, stream_of};
 use crate::grpc::service::client::{Handlers, MAX_TOTAL_READ_VALUE_SIZE};
 use crate::grpc::service::stream::ReplyStream;
-use crate::slot::ShardAssignmentsDispatcher;
 
 type DiskDirector = Director<FaultFs, GrpcReplicationProvider>;
 type DiskShard = ShardHandle<FaultFs, GrpcReplicationProvider>;
@@ -164,7 +164,7 @@ async fn on_disk(
     }
     let handlers = Rc::new(Handlers {
         director: Rc::clone(&director),
-        assignments: Rc::new(ShardAssignmentsDispatcher::new()),
+        assignments: Rc::new(SlotAssignments::new()),
     });
     test(handlers, led, term).await;
     director.close().await;
@@ -270,7 +270,7 @@ async fn test_public_rpc_server_a_read_goes_on_across_a_change_of_role() {
         let keys = many_keys();
         let records = keys.iter().map(|key| put(key, "v")).collect();
         led.write_and_wait(puts(records)).await.unwrap();
-        let handlers = handlers(&env, ShardAssignmentsDispatcher::new());
+        let handlers = handlers(&env, SlotAssignments::new());
         let (_, list) = &long_reads()[1];
         let mut stream = stream_of(&handlers, "List", list.clone()).await;
         let mut replies = vec![next_reply(&mut stream).await.unwrap().unwrap()];

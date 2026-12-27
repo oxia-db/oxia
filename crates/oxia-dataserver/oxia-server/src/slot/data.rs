@@ -24,8 +24,8 @@ use fanwal::{Buffer, Permits};
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_async::{CancellationToken, DropGuard};
-use oxia_ctl::Found;
 use oxia_ctl::error::CtlError;
+use oxia_ctl::{Found, SlotAssignments};
 use oxia_db::{Factory, FactoryConfig};
 use oxia_metrics as metric;
 use oxia_rt::spawn;
@@ -35,7 +35,7 @@ use roble::Fs;
 use tokio::sync::oneshot;
 
 use super::standalone::lead_shards;
-use super::{CtlSlot, ShardAssignmentsDispatcher, SlotConfig, ToCtl, ToData};
+use super::{CtlSlot, SlotConfig, ToCtl, ToData};
 
 #[cfg(test)]
 #[path = "../test/slot/data.rs"]
@@ -72,7 +72,7 @@ pub(crate) struct DataSlot<D: ShardDirector> {
     status: Cell<SlotStatus>,
     director: Rc<D>,
     /// The latest assignments that the slot has heard of.
-    assignments: Rc<ShardAssignmentsDispatcher>,
+    assignments: Rc<SlotAssignments>,
     /// The instance that the ctl slot named with its answers: a slot can't
     /// have a shard before it has asked.
     instance_id: InstanceId,
@@ -94,7 +94,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
         let instance = Box::new(move || known.get().cloned().unwrap_or_default());
         let replication_provider = config.replication_provider_factory.make(instance);
         let director = Rc::new(Director::new(director_config(config, replication_provider)));
-        let assignments = Rc::new(ShardAssignmentsDispatcher::new());
+        let assignments = Rc::new(SlotAssignments::new());
         let (followed, latest) = (Rc::clone(&assignments), config.assignments.clone());
         let follow = async move { followed.follow(latest).await };
         spawn(follow).detach();
@@ -118,7 +118,7 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
     }
 
     /// The latest assignments that the slot has heard of.
-    pub(crate) fn assignments(&self) -> &Rc<ShardAssignmentsDispatcher> {
+    pub(crate) fn assignments(&self) -> &Rc<SlotAssignments> {
         &self.assignments
     }
 

@@ -23,13 +23,14 @@ use std::rc::Rc;
 use grpc_compio::server::{Call, SlotContext};
 use grpc_compio::service::{Layer, Next};
 use http::HeaderMap;
+use oxia_ctl::SlotAssignments;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_rpc::authority::from_header;
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
 use oxia_shard::ShardDirector;
 
 use super::method::find_method;
-use crate::slot::{DataSlot, ShardAssignmentsDispatcher};
+use crate::slot::DataSlot;
 
 /// The authority that a call was sent to, if it names one, which the request of
 /// a `GetShardAssignments` carries: no other service needs it.
@@ -45,7 +46,7 @@ const GET_SHARD_ASSIGNMENTS: &str = "/GetShardAssignments";
 #[derive(Debug)]
 pub(crate) struct AuthorityCheck {
     /// The slot's assignments.
-    pub(crate) assignments: Rc<ShardAssignmentsDispatcher>,
+    pub(crate) assignments: Rc<SlotAssignments>,
     /// Whether the authority must be one that they allow.
     pub(crate) validate: bool,
 }
@@ -77,10 +78,7 @@ impl Layer for AuthorityCheck {
 /// `NotInitialized` before the assignments come; `InvalidArgument` when the
 /// call names no authority, or one that isn't a `host:port` pair; and
 /// `PermissionDenied` when the assignments don't allow it.
-fn check_authority(
-    assignments: &ShardAssignmentsDispatcher,
-    authority: Option<&str>,
-) -> Result<(), Status> {
+fn check_authority(assignments: &SlotAssignments, authority: Option<&str>) -> Result<(), Status> {
     if !assignments.initialized() {
         return Err(ProtocolError::NotInitialized.into());
     }

@@ -86,7 +86,7 @@ fn test_validate_authority_matches_the_allowed_authorities_exactly() {
 
 #[test]
 fn test_validate_authority_returns_not_initialized_before_assignments_ready() {
-    let assignments = ShardAssignmentsDispatcher::new();
+    let assignments = SlotAssignments::new();
 
     let status = check_authority(&assignments, Some(AUTHORITY)).unwrap_err();
 
@@ -252,12 +252,12 @@ fn assert_refused(refused: Result<(), Status>, code: Code, message: &str) {
 }
 
 /// The assignments of a slot, which allow `authorities`.
-fn assignments_allowing(authorities: &[&str]) -> ShardAssignmentsDispatcher {
+fn assignments_allowing(authorities: &[&str]) -> SlotAssignments {
     let message = ShardAssignments {
         allowed_authorities: authorities.iter().map(|a| a.as_bytes().to_vec()).collect(),
         ..Default::default()
     };
-    let assignments = ShardAssignmentsDispatcher::new();
+    let assignments = SlotAssignments::new();
     assignments.update(Arc::new(message.into()));
     assignments
 }

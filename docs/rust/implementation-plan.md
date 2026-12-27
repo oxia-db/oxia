@@ -96,8 +96,8 @@ and where a trait has the full name, its type has the short one, as `ServerCtl` 
 ```
 oxia-server       DataServer: what it starts from, how it starts, and how it closes; and
                   DataServerError
-  slot              the data slots and the ctl slot, their messages, the assignments of
-                    a data slot, and which slot has a shard
+  slot              the data slots and the ctl slot, their messages, and which
+                    slot has a shard
   grpc              the gRPC server of a port, which services it has, where a call to each
                     method has its shard, and whether a port admits a call
     service         a file per service of the protocol
@@ -107,7 +107,8 @@ oxia-server       DataServer: what it starts from, how it starts, and how it clo
 
 oxia-ctl          ServerCtl, CtlError
   ctl               the Ctl, and the table of the shards
-  assignments       a version of the assignments, and what the calls look up in it
+  assignments       a version of the assignments, with what the calls look up in it; what
+                    a data slot has of the latest, and its clients that follow them
   manifest          the MANIFEST, and its JSON
 
 oxia-shard        ShardDirector, Shard, ShardWriter, ShardReader, ShardError, and the

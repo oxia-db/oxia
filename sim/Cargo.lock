@@ -2494,6 +2494,7 @@ dependencies = [
 name = "oxia-ctl"
 version = "0.0.0-dev"
 dependencies = [
+ "buffa",
  "compio",
  "compio-dst",
  "grpc-compio",
@@ -2501,11 +2502,14 @@ dependencies = [
  "oxia-config",
  "oxia-db",
  "oxia-error",
+ "oxia-metrics",
  "oxia-proto",
+ "oxia-rt",
  "roble",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "tracing",
  "tracing-subscriber",
 ]

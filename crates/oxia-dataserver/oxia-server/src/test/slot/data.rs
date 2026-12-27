@@ -242,7 +242,9 @@ async fn test_data_slot_takes_the_assignments() {
     assignments.changed().await;
     assert_eq!(assignments.leader(1), Some(b"server2".to_vec()));
 
-    let mut client = assignments.register_for_updates(b"", None).unwrap();
+    let mut client = assignments
+        .register_for_updates(b"", || unreachable!())
+        .unwrap();
     assert_eq!(client.next().await, Some(leading("server2")));
     for leader in ["server3", "server4"] {
         publish(leader);

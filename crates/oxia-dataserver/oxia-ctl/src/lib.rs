@@ -17,6 +17,9 @@
 //! [`Assignments`] that every data slot watches, and the table of the shards, which says
 //! which data slot has each. A server has one [`ServerCtl`] of them, a [`Ctl`].
 //!
+//! The assignments belong to the ctl whole: a data slot has them as a [`SlotAssignments`], which
+//! follows the versions, and gives them to the clients of the slot as [`ClientUpdates`].
+//!
 //! It knows nothing of the shards, of the slots' threads and of gRPC. The server
 //! (`oxia-server`) runs it on a slot of its own, which tells the data slots what they need to
 //! hear of a change.
@@ -28,7 +31,7 @@ pub mod manifest;
 
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 
-pub use self::assignments::{Assignments, generate_assignments};
+pub use self::assignments::{Assignments, ClientUpdates, SlotAssignments, generate_assignments};
 pub use self::ctl::{Ctl, Found};
 use self::error::CtlError;
 pub use self::manifest::Binding;
@@ -85,3 +88,6 @@ pub trait ServerCtl {
     /// Changes nothing from now on: the server closes.
     fn close(&self);
 }
+
+// The allocator of the tests, whose counters `allocated_bytes` reads (D39)
+oxia_rt::test_global_allocator!();

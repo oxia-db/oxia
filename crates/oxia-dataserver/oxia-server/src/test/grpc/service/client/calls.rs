@@ -17,10 +17,10 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::slot::ShardAssignmentsDispatcher;
 use buffa::Message;
 use bytes::Bytes;
 use oxia_config::DEFAULT_NAMESPACE;
+use oxia_ctl::SlotAssignments;
 use oxia_db::tests::{poll_now, put, puts, session_of};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::google::rpc::{ErrorInfo, Status as RpcStatus};
@@ -54,7 +54,7 @@ const STREAMS: [&str; 5] = [
 async fn test_leader_hint_without_client() {
     simulate(async |env| {
         let version = assignments(&[(DEFAULT_NAMESPACE, &[(2, "leader:6648")])]);
-        let assignments = ShardAssignmentsDispatcher::new();
+        let assignments = SlotAssignments::new();
         assignments.update(Arc::new(version.into()));
         let followed = env.shard(2);
         followed.open(DEFAULT_NAMESPACE, None).await.unwrap();
@@ -138,7 +138,7 @@ async fn test_public_rpc_server_call_cancelled_after_its_request() {
 #[compio::test]
 async fn test_public_rpc_server_calls_for_a_shard_that_is_not_here() {
     simulate(async |env| {
-        let handlers = handlers(&env, ShardAssignmentsDispatcher::new());
+        let handlers = handlers(&env, SlotAssignments::new());
         // The shard is the field 1 of each request
         let request = Bytes::from_static(b"\x08\x01");
         let write = WriteRequest {
@@ -184,7 +184,7 @@ async fn test_public_rpc_server_calls_for_a_shard_that_is_not_here() {
 #[compio::test]
 async fn test_public_rpc_server_call_without_its_shard() {
     simulate(async |env| {
-        let handlers = handlers(&env, ShardAssignmentsDispatcher::new());
+        let handlers = handlers(&env, SlotAssignments::new());
         let mut answers = vec![handlers.write(WriteRequest::default()).await];
         for method in ["Read", "List", "RangeScan"] {
             let stream = stream_of(&handlers, method, Bytes::new()).await;

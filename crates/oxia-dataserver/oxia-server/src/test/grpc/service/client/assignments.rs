@@ -19,13 +19,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::task::Poll;
 
-use crate::slot::ShardAssignmentsDispatcher;
 use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::Request;
+use oxia_ctl::{Assignments, SlotAssignments, generate_assignments};
 use oxia_db::tests::poll_now;
-use oxia_error::{ProtocolError, Status};
+use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
+use oxia_proto::replication::KeySortingType;
 
 use super::fixtures::{next_reply, view};
 use crate::grpc::CalledAuthority;
@@ -43,18 +44,31 @@ struct Asking {
 }
 
 impl Asking {
-    fn start(dispatcher: &Rc<ShardAssignmentsDispatcher>, message: &'static [u8]) -> Self {
-        Self::start_with(dispatcher, Bytes::from_static(message))
+    fn start(slot_assignments: &Rc<SlotAssignments>, message: &'static [u8]) -> Self {
+        Self::start_from(slot_assignments, message, Some("a:1"))
     }
 
-    fn start_with(dispatcher: &Rc<ShardAssignmentsDispatcher>, message: Bytes) -> Self {
-        let dispatcher = Rc::clone(dispatcher);
+    /// One that names `authority`.
+    fn start_from(
+        slot_assignments: &Rc<SlotAssignments>,
+        message: &'static [u8],
+        authority: Option<&str>,
+    ) -> Self {
+        Self::start_with(slot_assignments, Bytes::from_static(message), authority)
+    }
+
+    fn start_with(
+        slot_assignments: &Rc<SlotAssignments>,
+        message: Bytes,
+        authority: Option<&str>,
+    ) -> Self {
+        let slot_assignments = Rc::clone(slot_assignments);
         let mut request = Request::new(view(message));
-        let authority = CalledAuthority(Some("a:1".to_owned()));
+        let authority = CalledAuthority(authority.map(str::to_owned));
         request.extensions_mut().insert(authority);
         let mut asking = Asking {
             stream: stream_replies(|replies| async move {
-                get_shard_assignments(&dispatcher, &request, &replies).await
+                get_shard_assignments(&slot_assignments, &request, &replies).await
             }),
             taken: None,
             ended: None,
@@ -64,12 +78,12 @@ impl Asking {
     }
 
     /// Asks for the assignments of `namespace`.
-    fn get(dispatcher: &Rc<ShardAssignmentsDispatcher>, namespace: &str) -> Self {
+    fn get(slot_assignments: &Rc<SlotAssignments>, namespace: &str) -> Self {
         let request = ShardAssignmentsRequest {
             namespace: namespace.as_bytes().to_vec(),
             ..Default::default()
         };
-        Self::start_with(dispatcher, request.encode_to_bytes())
+        Self::start_with(slot_assignments, request.encode_to_bytes(), Some("a:1"))
     }
 
     /// Has the transport take the next reply, if it has none.
@@ -106,27 +120,27 @@ impl Asking {
     }
 }
 
-fn update(dispatcher: &ShardAssignmentsDispatcher, version: &ShardAssignments) {
-    dispatcher.update(Arc::new(version.clone().into()));
+fn update(slot_assignments: &SlotAssignments, version: &ShardAssignments) {
+    slot_assignments.update(Arc::new(version.clone().into()));
 }
 
 #[test]
 fn test_get_shard_assignments_skips_authority_validation_when_disabled() {
-    let dispatcher = Rc::new(ShardAssignmentsDispatcher::new());
+    let slot_assignments = Rc::new(SlotAssignments::new());
     let version = ShardAssignments {
         allowed_authorities: vec![b"expected-host:6648".to_vec()],
         ..leading("server1")
     };
-    update(&dispatcher, &version);
-    let mut client = Asking::get(&dispatcher, "");
+    update(&slot_assignments, &version);
+    let mut client = Asking::get(&slot_assignments, "");
     assert_eq!(client.next(), Some(leading("server1")));
 }
 
 /// The errors of the registration.
 #[test]
 fn test_get_shard_assignments_converts_register_error() {
-    let dispatcher = Rc::new(ShardAssignmentsDispatcher::new());
-    let get = |message| Asking::start(&dispatcher, message).unwrap_error();
+    let slot_assignments = Rc::new(SlotAssignments::new());
+    let get = |message| Asking::start(&slot_assignments, message).unwrap_error();
     let expected = |error: ProtocolError| format!("{:?}", Status::from(error));
     let status = get(b"");
     assert_eq!(
@@ -138,7 +152,7 @@ fn test_get_shard_assignments_converts_register_error() {
         allowed_authorities: vec![b"a:1".to_vec()],
         ..leading("server1")
     };
-    update(&dispatcher, &version);
+    update(&slot_assignments, &version);
     // ShardAssignmentsRequest{Namespace: "x"}
     let status = get(b"\x0a\x01x");
     assert_eq!(
@@ -150,22 +164,22 @@ fn test_get_shard_assignments_converts_register_error() {
 /// Go's TestShardAssignmentDispatcher_AddClient.
 #[test]
 fn test_get_shard_assignments_sends_each_version() {
-    let dispatcher = Rc::new(ShardAssignmentsDispatcher::new());
+    let slot_assignments = Rc::new(SlotAssignments::new());
     let first = assignments(&[("default", &[(0, "server1"), (1, "server2")])]);
-    update(&dispatcher, &first);
+    update(&slot_assignments, &first);
 
     // Should get the whole assignment as they arrived from controller
-    let mut client = Asking::get(&dispatcher, "default");
+    let mut client = Asking::get(&slot_assignments, "default");
     assert_eq!(client.next(), Some(first));
 
     let second = assignments(&[("default", &[(0, "server1"), (1, "server3")])]);
-    update(&dispatcher, &second);
+    update(&slot_assignments, &second);
     // Should get the assignment update as they arrived from controller
     assert_eq!(client.next(), Some(second.clone()));
     drop(client);
 
     // Should get the whole assignment with the update applied
-    let mut client = Asking::get(&dispatcher, "default");
+    let mut client = Asking::get(&slot_assignments, "default");
     assert_eq!(client.next(), Some(second));
 }
 
@@ -173,7 +187,7 @@ fn test_get_shard_assignments_sends_each_version() {
 /// TestShardAssignmentDispatcher_ClientAssignmentsDoNotIncludeAuthorities.
 #[test]
 fn test_get_shard_assignments_of_a_namespace() {
-    let dispatcher = Rc::new(ShardAssignmentsDispatcher::new());
+    let slot_assignments = Rc::new(SlotAssignments::new());
     let default: &[_] = &[(0, "server0"), (1, "server1")];
     let test_ns_1: &[_] = &[(2, "server1"), (3, "server2")];
     let test_ns_2: &[_] = &[(4, "server3"), (5, "server4")];
@@ -185,17 +199,17 @@ fn test_get_shard_assignments_of_a_namespace() {
             ("test-ns-2", test_ns_2),
         ])
     };
-    update(&dispatcher, &version);
+    update(&slot_assignments, &version);
 
-    let mut client = Asking::get(&dispatcher, "test-ns-1");
+    let mut client = Asking::get(&slot_assignments, "test-ns-1");
     let assigned = assignments(&[("test-ns-1", test_ns_1)]);
     assert_eq!(client.next(), Some(assigned));
     // If namespace is not passed, it will use "default"
-    let mut client = Asking::get(&dispatcher, "");
+    let mut client = Asking::get(&slot_assignments, "");
     let assigned = assignments(&[("default", default)]);
     assert_eq!(client.next(), Some(assigned));
     // If the namespace is not valid, we'll get an error
-    let status = Asking::get(&dispatcher, "non-valid-namespace").unwrap_error();
+    let status = Asking::get(&slot_assignments, "non-valid-namespace").unwrap_error();
     let error = ProtocolError::from_status(&status);
     assert_eq!(error, Some(ProtocolError::NamespaceNotFound));
 }
@@ -204,11 +218,11 @@ fn test_get_shard_assignments_of_a_namespace() {
 /// that is busy with a version gets the latest one next, not those in between.
 #[test]
 fn test_get_shard_assignments_busy_client_gets_latest_assignments() {
-    let dispatcher = Rc::new(ShardAssignmentsDispatcher::new());
-    update(&dispatcher, &leading("server1"));
-    let mut client = Asking::get(&dispatcher, "default");
+    let slot_assignments = Rc::new(SlotAssignments::new());
+    update(&slot_assignments, &leading("server1"));
+    let mut client = Asking::get(&slot_assignments, "default");
     for leader in ["server2", "server3", "server4", "server5"] {
-        update(&dispatcher, &leading(leader));
+        update(&slot_assignments, &leading(leader));
         client.serve();
     }
 
@@ -223,31 +237,64 @@ fn test_get_shard_assignments_busy_client_gets_latest_assignments() {
 /// new version, and one that the slot is sending it.
 #[test]
 fn test_get_shard_assignments_client_gone() {
-    let dispatcher = Rc::new(ShardAssignmentsDispatcher::new());
-    update(&dispatcher, &leading("server1"));
-    let [mut waiting, mut busy, mut other] = [(); 3].map(|()| Asking::get(&dispatcher, ""));
+    let slot_assignments = Rc::new(SlotAssignments::new());
+    update(&slot_assignments, &leading("server1"));
+    let [mut waiting, mut busy, mut other] = [(); 3].map(|()| Asking::get(&slot_assignments, ""));
     assert_eq!(waiting.next(), Some(leading("server1")));
     assert_eq!(other.next(), Some(leading("server1")));
-    update(&dispatcher, &leading("server2"));
+    update(&slot_assignments, &leading("server2"));
     busy.serve();
     other.serve();
     drop((waiting, busy));
-    update(&dispatcher, &leading("server3"));
+    update(&slot_assignments, &leading("server3"));
     for leader in ["server2", "server3"] {
         assert_eq!(other.next(), Some(leading(leader)));
     }
+}
+
+/// The assignments of a standalone server, with one shard.
+fn standalone() -> Rc<SlotAssignments> {
+    let slot_assignments = Rc::new(SlotAssignments::new());
+    let message = generate_assignments(1, KeySortingType::UNKNOWN);
+    slot_assignments.update(Arc::new(Assignments::standalone(message)));
+    slot_assignments
+}
+
+/// A standalone server sends the client's own authority as the leader, so it refuses a client that
+/// carries none, once it has found the namespace.
+#[test]
+fn test_shard_assignment_dispatcher_standalone_register_without_authority() {
+    let ask = |message| Asking::start_from(&standalone(), message, None).unwrap_error();
+    let status = ask(b"");
+    assert_eq!(status.code(), Code::Internal);
+    assert_eq!(status.message(), "oxia: authority not identified");
+    assert_eq!(ProtocolError::from_status(&status), None);
+    let unknown = ProtocolError::from_status(&ask(b"\x0a\x05other"));
+    assert_eq!(unknown, Some(ProtocolError::NamespaceNotFound));
+}
+
+#[test]
+fn test_shard_assignment_dispatcher_register_for_updates_invalid_authority() {
+    let authority = Some("http://server1:6648");
+    let status = Asking::start_from(&standalone(), b"", authority).unwrap_error();
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        r#"oxia: invalid authority address: authority address "http://server1:6648" must not contain a scheme"#
+    );
+    assert_eq!(ProtocolError::from_status(&status), None);
 }
 
 /// The close of the server ends the streams, with `OK`. A client that comes
 /// later gets the assignments first. The bytes are those of Go's server.
 #[test]
 fn test_get_shard_assignments_ends_when_the_server_closes() {
-    let dispatcher = Rc::new(ShardAssignmentsDispatcher::new());
-    update(&dispatcher, &leading("server1"));
-    let before = Asking::start(&dispatcher, b"");
+    let slot_assignments = Rc::new(SlotAssignments::new());
+    update(&slot_assignments, &leading("server1"));
+    let before = Asking::start(&slot_assignments, b"");
     assert!(before.ended.is_none());
-    dispatcher.close();
-    let after = Asking::start(&dispatcher, b"");
+    slot_assignments.close();
+    let after = Asking::start(&slot_assignments, b"");
     let message = b"\x0a\x18\x0a\x07default\x12\x0d\x0a\x0b\x08\x01\x12\x07server1";
     for mut client in [before, after] {
         assert_eq!(client.next_message().as_deref(), Some(&message[..]));

@@ -21,6 +21,7 @@ use buffa::Message;
 use buffa::types::bytes_encoded_len;
 use bytes::Bytes;
 use grpc_compio::{Request, Status};
+use oxia_ctl::SlotAssignments;
 use oxia_error::{Code, LeaderHint, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CloseSessionResponse, CreateSessionRequest, CreateSessionResponse,
@@ -29,6 +30,8 @@ use oxia_proto::io::oxia::proto::v1::{
     ReadResponse, SessionHeartbeat, ShardAssignmentsRequest, WriteRequest, WriteResponse,
 };
 use oxia_proto::services::RequestView;
+use oxia_rpc::authority;
+use oxia_rpc::error::AuthorityError;
 use oxia_shard::error::ShardError;
 use oxia_shard::replication::{Replies, Requests};
 use oxia_shard::{Promise, Role, Shard, ShardDirector, ShardReader, ShardWriter};
@@ -36,7 +39,6 @@ use tokio::sync::mpsc;
 
 use crate::grpc::CalledAuthority;
 use crate::grpc::service::stream::{Batches, TaskReplies};
-use crate::slot::ShardAssignmentsDispatcher;
 
 /// The writes of a stream that wait for the client to take their responses.
 pub(super) const MAX_WRITE_STREAM_PENDING_WRITES: usize = 1024;
@@ -51,7 +53,7 @@ pub(super) const MAX_TOTAL_READ_VALUE_SIZE: usize = 2 << (10 * 2);
 pub(super) struct Handlers<D: ShardDirector + 'static> {
     pub(super) director: Rc<D>,
     /// They name the leaders of the shards that the slot doesn't lead.
-    pub(super) assignments: Rc<ShardAssignmentsDispatcher>,
+    pub(super) assignments: Rc<SlotAssignments>,
 }
 
 impl<D: ShardDirector + 'static> Handlers<D> {
@@ -322,7 +324,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
 /// Sends the client of `request` the `assignments` of the namespace that it asks for, then each
 /// new version of them, until the server closes.
 pub(super) async fn get_shard_assignments(
-    assignments: &ShardAssignmentsDispatcher,
+    assignments: &SlotAssignments,
     request: &Request<RequestView<ShardAssignmentsRequest>>,
     replies: &TaskReplies,
 ) -> Result<(), Status> {
@@ -331,7 +333,7 @@ pub(super) async fn get_shard_assignments(
     let authority = authority.and_then(|CalledAuthority(authority)| authority.as_deref());
     let namespace = request.get_ref().reborrow().namespace;
     tracing::debug!(peer, namespace = %namespace.escape_ascii(), "Shard assignments requests");
-    let updates = assignments.register_for_updates(namespace, authority);
+    let updates = assignments.register_for_updates(namespace, || standalone_leader(authority));
     let mut updates = updates.inspect_err(|error| {
         tracing::warn!(peer, %error, "Failed to add client for shards assignments notifications");
     })?;
@@ -339,6 +341,21 @@ pub(super) async fn get_shard_assignments(
         replies.send(assignments.encode_to_vec()).await;
     }
     Ok(())
+}
+
+/// The leader of every shard of a standalone server, as a client gets it: the `authority` that it
+/// connected to.
+///
+/// # Errors
+///
+/// As in Go, `Internal` for a request without an authority, and `InvalidArgument` for one that
+/// isn't a `host:port` pair.
+fn standalone_leader(authority: Option<&str>) -> Result<Vec<u8>, Status> {
+    let leader = authority::from_header(authority).map_err(|error| match error {
+        AuthorityError::NotIdentified => Status::internal("oxia: authority not identified"),
+        error => Status::invalid_argument(format!("oxia: invalid authority address: {error}")),
+    })?;
+    Ok(leader.as_bytes().to_vec())
 }
 
 /// The shard of a call that must name it.

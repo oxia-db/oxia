@@ -26,6 +26,7 @@ use std::rc::Rc;
 use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::{Request, Response};
+use oxia_ctl::SlotAssignments;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{
@@ -35,7 +36,6 @@ use oxia_proto::services::RequestView;
 use oxia_proto::services::health::health_server::Health;
 
 use super::stream::{ReplyStream, stream_replies};
-use crate::slot::ShardAssignmentsDispatcher;
 
 /// The service whose status says whether the server is ready for the clients,
 /// as Go's `ReadinessProbeService`.
@@ -48,13 +48,13 @@ mod tests;
 /// The health service of a data slot, told from its assignments.
 #[derive(Debug)]
 pub(crate) struct HealthService {
-    assignments: Rc<ShardAssignmentsDispatcher>,
+    assignments: Rc<SlotAssignments>,
 }
 
 impl HealthService {
     /// The health of the server whose slot has `assignments`.
     #[must_use]
-    pub(crate) fn new(assignments: Rc<ShardAssignmentsDispatcher>) -> Self {
+    pub(crate) fn new(assignments: Rc<SlotAssignments>) -> Self {
         HealthService { assignments }
     }
 }
@@ -92,17 +92,14 @@ impl Health for HealthService {
 }
 
 /// Serves `Check`: answers with the status of `service`.
-fn check(
-    service: &str,
-    assignments: &ShardAssignmentsDispatcher,
-) -> Result<HealthCheckResponse, Status> {
+fn check(service: &str, assignments: &SlotAssignments) -> Result<HealthCheckResponse, Status> {
     let status = serving_status(service, assignments);
     let status = status.ok_or_else(|| Status::new(Code::NotFound, "unknown service"))?;
     Ok(response(status))
 }
 
 /// Serves `List`: answers with the status of each service.
-fn list(assignments: &ShardAssignmentsDispatcher) -> HealthListResponse {
+fn list(assignments: &SlotAssignments) -> HealthListResponse {
     let statuses = ["", READINESS].into_iter().filter_map(|service| {
         let status = serving_status(service, assignments)?;
         Some((service.to_owned(), response(status)))
@@ -130,7 +127,7 @@ fn list(assignments: &ShardAssignmentsDispatcher) -> HealthListResponse {
 /// After one that gave it none, it waits longer each time.
 async fn watch(
     service: &str,
-    assignments: &ShardAssignmentsDispatcher,
+    assignments: &SlotAssignments,
     mut send: impl AsyncFnMut(Bytes),
 ) -> Result<(), Status> {
     if assignments.is_closed() {
@@ -155,10 +152,7 @@ async fn watch(
 /// readiness is known from the first assignments, which a standalone server
 /// has from the start. Once the server closes, neither serves: in Go, a
 /// readiness still unknown then stays so, even if the first assignments come.
-fn serving_status(
-    service: &str,
-    assignments: &ShardAssignmentsDispatcher,
-) -> Option<ServingStatus> {
+fn serving_status(service: &str, assignments: &SlotAssignments) -> Option<ServingStatus> {
     let known = service.is_empty() || service == READINESS && assignments.initialized();
     let status = if assignments.is_closed() {
         ServingStatus::NOT_SERVING

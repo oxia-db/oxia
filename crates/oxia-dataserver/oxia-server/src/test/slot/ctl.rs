@@ -233,7 +233,7 @@ async fn test_ctl_slot_assign() {
             }
             assert!(latest.has_authority("oxia:6648"));
             assert!(!latest.has_authority("other:6648"));
-            let mut client = latest.register_for_updates(b"", None).unwrap();
+            let mut client = latest.register_for_updates(b"", || unreachable!()).unwrap();
             assert_eq!(client.next().await, Some(leading("server1")));
             // Both slots have a client that waits
             steps.wait().await;
@@ -352,7 +352,7 @@ async fn test_ctl_slot_lead_standalone() {
             assert_eq!(TestData::find_slot(slot_ctx, 3, false, None).await, None);
 
             let updates = state.assignments();
-            let updates = updates.register_for_updates(b"", Some("localhost:6648"));
+            let updates = updates.register_for_updates(b"", || Ok(b"localhost:6648".to_vec()));
             let assignments = updates.unwrap().next().await.unwrap();
             let namespace = &assignments.namespaces["default"];
             assert_eq!(namespace.key_sorting, KeySorting::KEY_SORTING_NATURAL);

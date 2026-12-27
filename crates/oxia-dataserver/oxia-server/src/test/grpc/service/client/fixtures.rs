@@ -20,9 +20,9 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
+use oxia_ctl::SlotAssignments;
 use oxia_rt::spawn;
 
-use crate::slot::ShardAssignmentsDispatcher;
 use buffa::view::OwnedView;
 use buffa::{Message, MessageView};
 use bytes::Bytes;
@@ -276,7 +276,7 @@ pub(super) async fn serve(led: &Sd, end: CallEnd) {
 
 /// The handlers of the calls to the shards of the slot of `env`, and to those whose leaders
 /// the `assignments` name.
-pub(super) fn handlers(env: &Env, assignments: ShardAssignmentsDispatcher) -> Rc<TestHandlers> {
+pub(super) fn handlers(env: &Env, assignments: SlotAssignments) -> Rc<TestHandlers> {
     Rc::new(Handlers {
         director: Rc::clone(&env.director),
         assignments: Rc::new(assignments),
@@ -288,11 +288,11 @@ pub(super) struct Calls(Rc<TestHandlers>);
 
 impl Calls {
     pub(super) fn new(env: &Env) -> Self {
-        Self::with_assignments(env, ShardAssignmentsDispatcher::new())
+        Self::with_assignments(env, SlotAssignments::new())
     }
 
     /// As [`new`](Self::new), with the `assignments` that name the leaders on other servers.
-    pub(super) fn with_assignments(env: &Env, assignments: ShardAssignmentsDispatcher) -> Self {
+    pub(super) fn with_assignments(env: &Env, assignments: SlotAssignments) -> Self {
         Calls(handlers(env, assignments))
     }
 
