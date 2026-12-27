@@ -103,7 +103,7 @@ pub async fn run<W: Write + Send + 'static>(
     let dir = data_dir.join(&init.body.node_id);
     let (sender, mut received) = mpsc::unbounded_channel();
     thread::spawn(move || lines.into_iter().try_for_each(|line| sender.send(line)));
-    let server = start_data_server(&dir, &replication).await?;
+    let mut server = start_data_server(&dir, &replication).await?;
     let (internal, public) = (&server.internal, &server.public);
     let ctx = CancellationToken::new();
     let grpc_provider = GrpcProvider::new(ctx, Arc::clone(&output), internal, public, INSTANCE_ID);
@@ -115,9 +115,11 @@ pub async fn run<W: Write + Send + 'static>(
         }
         Ok(())
     };
-    // A data server that fails cancels its context, and its close says why
-    let served = server.ctx.run_until_cancelled(dispatching).await;
-    let served = served.unwrap_or(Ok(()));
+    let served = tokio::select! {
+        biased;
+        ended = server.ended() => return ended,
+        served = dispatching => served,
+    };
     // The server first: it ends the calls that it has, and the node answers them
     let closed = server.close().await;
     grpc_provider.close().await;

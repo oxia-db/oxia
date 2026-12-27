@@ -23,7 +23,7 @@ use std::sync::Arc;
 use fanwal::{Buffer, Permits};
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
-use oxia_async::{CancellationToken, DropGuard, Tasks};
+use oxia_async::{CancellationToken, Tasks};
 use oxia_db::{Factory, FactoryConfig};
 use oxia_metrics as metric;
 use oxia_shard::provider::ReplicationProvider;
@@ -68,9 +68,6 @@ type InstanceId = Rc<OnceCell<String>>;
 pub struct DataSlot<D: ShardDirector> {
     /// What the slot runs beside its calls, in a child of the context of the server.
     tasks: Rc<Tasks>,
-    /// Cancels the context of the server as the slot ends, whatever ends it. Not the one of the
-    /// tasks: a cancel doesn't reach the parent, and the end of a slot ends the whole server.
-    _guard: DropGuard,
     status: Cell<SlotStatus>,
     director: Rc<D>,
     /// The latest assignments that the slot has heard of.
@@ -114,7 +111,6 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
         });
         DataSlot {
             tasks,
-            _guard: server_ctx.drop_guard(),
             status: Cell::new(SlotStatus::Pending),
             director,
             assignments,

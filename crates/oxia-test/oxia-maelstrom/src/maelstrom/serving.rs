@@ -37,8 +37,7 @@ const START_LIMIT: Duration = Duration::from_secs(60);
 /// A data server that serves.
 #[derive(Debug)]
 pub(crate) struct Serving {
-    /// Cancelled once the server fails too, whose [`close`](Self::close) says why.
-    pub(crate) ctx: CancellationToken,
+    ctx: CancellationToken,
     /// The address of the port of the cluster.
     pub(crate) internal: String,
     /// The address of the port of the clients.
@@ -90,14 +89,25 @@ impl Serving {
         Ok(serving)
     }
 
-    /// Has the server end, unless it has already, and waits until it has closed.
+    /// Waits for the end of the server, which has none by itself but a panic, and goes on with it.
+    ///
+    /// # Panics
+    ///
+    /// With that of the server.
+    pub(crate) async fn ended(&mut self) -> Result<(), NodeError> {
+        (&mut self.ended)
+            .await
+            .expect("the data server doesn't panic")
+    }
+
+    /// Has the server end, and waits until it has closed.
     ///
     /// # Errors
     ///
-    /// Why it failed.
-    pub(crate) async fn close(self) -> Result<(), NodeError> {
+    /// Why it failed as it closed.
+    pub(crate) async fn close(mut self) -> Result<(), NodeError> {
         self.ctx.cancel();
-        self.ended.await.expect("the data server doesn't panic")
+        self.ended().await
     }
 }
 

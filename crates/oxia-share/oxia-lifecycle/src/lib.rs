@@ -18,37 +18,41 @@ use std::error::Error;
 
 /// The life of a server, which is made, in a context, before it starts.
 ///
-/// The context goes both ways. It comes from outside, such as from a signal, which ends the server,
-/// and the server cancels it once it fails. Whoever runs the server waits for its
-/// [`bootstrap`](Self::bootstrap), which lasts as long as the context, then closes it:
-/// `server.bootstrap().await?; server.close().await`.
+/// The context comes from outside, such as from a signal, which ends the server. The server never
+/// cancels it. Whoever runs the server waits for its [`bootstrap`](Self::bootstrap), which lasts as
+/// long as the context, then closes it: `server.bootstrap().await?; server.close().await`.
+///
+/// A server that runs ends in two ways only: it is closed, or it panics.
 #[allow(
     async_fn_in_trait,
     reason = "a server runs on the thread that started it: its futures are not sent"
 )]
 pub trait Lifecycle {
-    /// Why the server doesn't start, or failed.
+    /// Why the server doesn't start, or fails as it closes.
     type Error: Error;
 
-    /// Starts the server, and returns once it has to end: its context was cancelled, whoever did,
-    /// as it started or once it ran. Its [`close`](Self::close) comes next, which says why a server
-    /// that ran failed.
+    /// Starts the server, and returns once it has to end: its context was cancelled, as it started
+    /// or once it ran. Its [`close`](Self::close) comes next.
     ///
     /// One that is called again on a server that runs only waits for its end, and on a server that
-    /// has closed it returns at once, as the context is cancelled.
+    /// has closed it returns at once.
     ///
     /// # Errors
     ///
     /// Why the server can't start. What it had started has then ended, and nothing is left behind,
     /// such as a port.
+    ///
+    /// # Panics
+    ///
+    /// If a server that has started fails: a part of it panicked, or can't go on.
     async fn bootstrap(&mut self) -> Result<(), Self::Error>;
 
-    /// Cancels the context of the server, closes it in order, and returns once all that it runs has
-    /// ended: nothing of it is left. One that never started, that failed to start, or that has
-    /// closed already only has its context.
+    /// Closes the server in order, and returns once all that it runs has ended: nothing of it is left.
+    /// One that never started, that failed to start, or that has closed already has nothing to close.
+    /// It starts no more.
     ///
     /// # Errors
     ///
-    /// Why it failed, before the close or in the middle of it. It has ended all the same.
+    /// Why a part of it failed in the middle of the close. It has ended all the same.
     async fn close(&mut self) -> Result<(), Self::Error>;
 }

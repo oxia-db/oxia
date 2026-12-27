@@ -241,7 +241,7 @@ TestRunProcessClosesTheProcessWhenItsContextIsDone = { not_applicable = "Go's Ru
 TestRunProcessClosesTheProcessOnATerminationSignal = { ported = "oxia-cli tests/oxia_rs.rs::test_server_stops_on_sigterm" }
 TestRunProcessClosesTheProcessOnASignalDuringItsStart = { ported = "oxia_signal::context::tests::test_notify_context_keeps_the_signals_caught_during_the_start" }
 TestRunProcessFailsWhenTheProcessFailsToStart = { ported = "oxia-cli tests/oxia_rs.rs::test_server_returns_its_errors" }
-TestRunProcessFailsWhenTheProcessFailsToClose = { ported = "oxia_server::dataserver::tests::close::test_server_stops_when_a_slot_fails" }
+TestRunProcessFailsWhenTheProcessFailsToClose = { ported = "oxia_server::dataserver::tests::close::test_server_close_reports_a_slot_that_panics_meanwhile" }
 
 ["common/proto"]
 TestStoredMessagesGolden = { ported = "oxia_compat::tests::proto::test_stored_messages_golden" }

@@ -100,13 +100,10 @@ impl Cmd {
         let signalled = notify_context(&tasks)?;
         version::register_metric(&Info::current());
         tracing::info!(options = ?config, ?shards, "Starting Oxia standalone");
-        let mut server = DataServer::new(signalled.child_token(), config).initial_shards(shards);
+        let mut server = DataServer::new(signalled, config).initial_shards(shards);
         let served = async {
             server.bootstrap().await.map_err(io::Error::other)?;
-            // A server that fails ends its bootstrap too, and its close says why
-            if signalled.is_cancelled() {
-                tracing::info!("Shutting down the standalone server");
-            }
+            tracing::info!("Shutting down the standalone server");
             server.close().await.map_err(io::Error::other)
         };
         let served = served.await;

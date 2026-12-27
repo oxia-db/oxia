@@ -47,7 +47,7 @@ roble.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["macros", "sync"] }
 tracing.workspace = true
 # The logs of the node, which it writes to stderr: stdout is Maelstrom's
 tracing-subscriber.workspace = true

@@ -38,6 +38,9 @@ Every task has a context, an owner that tracks it, and a graceful end:
 - **Shutdown**: the owner cancels the context and waits for the tracker (`Tasks::close` does both), closes the
   resources that the tasks used, then returns.
 
+A component that runs ends in two ways only: its parent closes it, or it panics. It never ends by itself, and never
+cancels its parent: what can fail as it starts is an error of its start, and what it can't go on after is a panic.
+
 ## Crates
 
 The crates are small and named after their function; there is no `common` or `utils` crate. They form layers,

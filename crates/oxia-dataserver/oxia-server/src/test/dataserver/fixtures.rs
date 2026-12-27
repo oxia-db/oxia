@@ -31,6 +31,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use buffa::Message;
 use bytes::Bytes;
+use compio::runtime::JoinError;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_auth::{AuthOptions, PROVIDER_OIDC, TOKEN_PREFIX};
 use oxia_config::{Config, InitialShards};
@@ -148,12 +149,16 @@ impl Running {
     /// Has the server end, as its host does, and waits until it has closed.
     pub(super) async fn close(self) -> Result<(), DataServerError> {
         self.ctx.cancel();
-        self.end().await
+        self.serving.await.unwrap()
     }
 
-    /// Waits until the server has ended, whoever ends it, and has closed.
-    pub(super) async fn end(self) -> Result<(), DataServerError> {
-        self.serving.await.unwrap()
+    /// Waits until the server panics, and returns what it says.
+    pub(super) async fn panicked(self) -> String {
+        let ended = oxia_rt::timeout(LIMIT, self.serving).await;
+        match ended.expect("the server goes on") {
+            Err(JoinError::Panicked(panic)) => *panic.downcast::<String>().unwrap(),
+            ended => panic!("{ended:?}"),
+        }
     }
 }
 

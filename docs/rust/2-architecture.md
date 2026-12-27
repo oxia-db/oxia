@@ -110,17 +110,23 @@ things, the latest assignments, and how many shards of each slot lead
 
   The endpoint of the metrics, grpc-compio's `HttpServer`, has a slot of its own,
   `metrics`, so a scrape holds up no data slot ([compatibility](4-compatibility.md) §4).
-- **The context tells of the end of a server.** The server has no loop (D53), and no
-  task watches it: a `DataServer` is made from what it starts from, and its `bootstrap`
-  lasts as long as the context: it starts the two sets of slots, then the metrics, and
-  waits for the end of the context. Each slot has
-  the context of the server, and cancels it as the slot ends, as when a port can accept
-  no more. What the server runs has a child of that context, but for the shards, which
-  close in their turn. The `bootstrap` waits for that one context, which a signal
-  cancels too, and whoever runs the server then closes it, which says why it failed, if
-  it did.
-  Until then the other slots go on. The close cancels the context itself, and waits for
-  all that the server runs: nothing of it is left.
+- **A component that runs ends in two ways only: its parent closes it, or it panics.** It
+  never ends by itself, and never cancels its parent. So whoever starts a component has
+  one end to wait for, that which it asks for, and a failure that nothing foresaw has one
+  outcome, wherever it comes: the panic below. What can fail as a component starts is an
+  error of its start.
+- **The context ends a server.** The server has no loop (D53), and no task watches it: a
+  `DataServer` is made from what it starts from, and its `bootstrap` lasts as long as its
+  context: it starts the two sets of slots, then the metrics, and waits. The context is a
+  child of the host's, which a signal cancels, and what the server runs has a child of it
+  in its turn, but for the shards, which the close ends. Whoever runs the server then
+  closes it, which cancels the context of the server, and not the host's, and waits for all
+  that the server runs: nothing of it is left.
+- **A slot that ends by itself is a failure**: it panicked, or a port broke, such as one
+  that can accept no more. grpc-compio stops the other slots of its set, and the
+  `bootstrap`, which waits for the two sets beside the context, panics, and says which one
+  it was, and why. No close in order is tried: the logs of the shards are what makes that
+  safe. During the start, it is an error of the `bootstrap`.
 - **The server follows its configuration.** It is given a `Config`, which never changes,
   or a `DataServerConfig` of a file and of the flags under it. The ctl slot follows the
   file, as a change of it is one of the whole server: a task of that slot watches it
@@ -154,8 +160,8 @@ things, the latest assignments, and how many shards of each slot lead
   public port, and the internal one. The ctl slot stops after the data slots, whose calls it
   still serves. A port cuts the calls that are left after 5 s, those
   of the clients that stopped reading, where Go waits for ever ([routing](3-routing.md)
-  §8). The close of a server that failed logs why, and returns it. The binary exits with that
-  error.
+  §8). A slot that fails as it closes is an error of the close, which logs it, and the
+  binary exits with it.
 - **The driver of I/O.** compio's driver uses io_uring where the kernel allows it,
   and polls with epoll where it doesn't, such as under the default seccomp profile of
   Docker or of Kubernetes: the file system's operations then run on compio's pool of
@@ -833,11 +839,13 @@ it as a process does.
 - **Oxia owns its threads** (D9). Starting a server, on a compio runtime of the host's,
   starts its data slots and its ctl slot. The runtime has to last as long as the server.
   Dropped, the server closes too, but nothing waits.
-- **The context goes both ways** (§2). It is a `CancellationToken`, as Go's
-  `context.Context`, and each server has its own. The host cancels it to end the start,
-  or to close the server. The server cancels it if it fails, and as it closes. The host
-  has nothing else to watch than the `bootstrap`: once it returns, the host closes the
-  server, which says why.
+- **The context is the host's** (§2). It is a `CancellationToken`, as Go's
+  `context.Context`. The host cancels it to end the start, or to close the server, which
+  makes a child of it, and never cancels it. The host has nothing else to watch than the
+  `bootstrap`: once it returns, the host closes the server.
+- **A server that fails panics**, in the `bootstrap`. A host that sets no hook, as the
+  binaries do, and goes on has no server left to close: the panic drops it with the task
+  that runs it, and its slots end, which nothing waits for.
 - **The host talks through the services.** It opens streams to shards through the
   services, with the messages of the calls ([routing](3-routing.md) §11). It never
   touches a shard's state, which it couldn't: that state is `!Send`.

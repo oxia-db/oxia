@@ -137,11 +137,11 @@ async fn test_standalone_start_fails_when_a_shard_does_not_lead() {
     server.unwrap().close().await.unwrap();
 }
 
-/// One whose slot fails ends as a member of a cluster does, and its close says why.
+/// One whose slot fails panics, as a member of a cluster does.
 #[compio::test]
-async fn test_standalone_stops_when_a_slot_fails() {
+async fn test_standalone_panics_when_a_slot_does() {
     let dir = DataDir::for_child("slots-standalone-failed");
-    let test = "test_standalone_stops_when_a_slot_fails";
+    let test = "test_standalone_panics_when_a_slot_does";
     if run_alone(module_path!(), test, &dir) {
         return;
     }
@@ -154,8 +154,8 @@ async fn test_standalone_stops_when_a_slot_fails() {
     // Of the namespace `a`, which there isn't
     let _failed = start(&client, GET_SHARD_ASSIGNMENTS, &[], &[b"\x0a\x01a"]).await;
     panicked.recv().await.unwrap();
-    let error = server.end().await.unwrap_err().to_string();
-    assert!(error.contains("slot data-0 panicked"), "{error}");
+    let panic = server.panicked().await;
+    assert!(panic.contains("slot data-0 panicked"), "{panic}");
 }
 
 #[compio::test]

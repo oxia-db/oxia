@@ -455,7 +455,7 @@ async fn test_server_bootstrap_lasts_until_the_end_of_the_context() {
     serving.await.unwrap();
 }
 
-/// A server that never started only has its context to close. One that runs starts no more: another
+/// A server that never started has nothing to close, and doesn't start then. One that runs starts no more: another
 /// bootstrap waits for its end, as after one that was dropped. One that has closed doesn't start
 /// again, nor has anything left to close.
 #[compio::test]
@@ -466,7 +466,8 @@ async fn test_server_before_and_after_its_life() {
     let config = config(1, &dir);
     let mut server = DataServer::new(ctx.clone(), config.clone());
     server.close().await.unwrap();
-    assert!(ctx.is_cancelled());
+    assert!(!ctx.is_cancelled());
+    server.bootstrap().await.unwrap();
     assert!(!dir.0.exists());
 
     let mut server = new_server(config.clone());
@@ -485,8 +486,8 @@ async fn test_server_before_and_after_its_life() {
     assert!(server.data.is_none());
 }
 
-/// A start that fails has closed what it started, so the close of the server after it only has the
-/// context, and doesn't say again why a slot failed.
+/// A start that fails has closed what it started, so the close of the server after it has nothing to
+/// do, and doesn't say again why a slot failed.
 #[compio::test]
 async fn test_server_close_after_a_failed_start() {
     let _ports = ports();
@@ -505,7 +506,7 @@ async fn test_server_close_after_a_failed_start() {
     assert!(server.data.is_none());
     server.close().await.unwrap();
 
-    // Nothing starts for a configuration that is refused: only the close ends the context
+    // Neither ends the context of the host
     let ctx = CancellationToken::new();
     let mut refused = config(1, &dir);
     refused.storage.wal.dir.clone_from(&dir.0);
@@ -518,9 +519,8 @@ async fn test_server_close_after_a_failed_start() {
         ),
         "{error}"
     );
-    assert!(!ctx.is_cancelled());
     server.close().await.unwrap();
-    assert!(ctx.is_cancelled());
+    assert!(!ctx.is_cancelled());
 }
 
 /// The end of the context cuts the start of a slot: here of one that waits for the document of an

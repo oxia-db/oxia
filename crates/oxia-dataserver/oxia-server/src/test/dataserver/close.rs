@@ -19,7 +19,6 @@ use std::time::Duration;
 
 use buffa::Message;
 use oxia_config::DataServerConfig;
-use oxia_db::tests::CapturedLogs;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{NewTermRequest, NewTermResponse};
 use oxia_rt::spawn;
@@ -86,7 +85,7 @@ async fn test_server_close_as_soon_as_it_starts() {
     }
 }
 
-/// The close goes in order in a context that is cancelled already: the health checks say
+/// A host that cancels its context has the server close, in order all the same: the health checks say
 /// `NOT_SERVING` before their calls end, and the metrics stop last.
 #[compio::test]
 async fn test_server_close_goes_in_order_once_its_context_is_cancelled() {
@@ -108,7 +107,7 @@ async fn test_server_close_goes_in_order_once_its_context_is_cancelled() {
     assert!(are_free(ports));
 }
 
-/// A server that is dropped closes too, which nothing waits for, and cancels its context.
+/// A server that is dropped closes too, which nothing waits for, and leaves the context of its host.
 #[compio::test]
 async fn test_server_drop_closes() {
     let _ports = ports();
@@ -117,10 +116,9 @@ async fn test_server_drop_closes() {
     let server = DataServer::new(ctx.clone(), config(1, &dir));
     let server = boot(server).await.unwrap();
     let ports = [server.public_port(), server.internal_port()];
-    assert!(!ctx.is_cancelled());
     drop(server);
-    ctx.cancelled().await;
     wait_free(ports).await;
+    assert!(!ctx.is_cancelled());
 }
 
 /// The end of a server ends the follower of the file of its configuration, in a context that the
@@ -158,17 +156,14 @@ async fn test_server_end_ends_the_follower_of_its_file() {
         while changes() == before {
             oxia_rt::sleep(Duration::from_millis(10)).await;
         }
-        assert!(!ctx.is_cancelled());
-
         if closes {
             server.close().await.unwrap();
-            assert!(ctx.is_cancelled());
         } else {
             let ports = [server.public_port(), server.internal_port()];
             drop(server);
-            ctx.cancelled().await;
             wait_free(ports).await;
         }
+        assert!(!ctx.is_cancelled());
         write("error");
         // Longer than a change takes to be seen
         oxia_rt::sleep(Duration::from_millis(500)).await;
@@ -197,44 +192,86 @@ async fn test_server_close_reports_a_slot_that_panics_meanwhile() {
     assert!(are_free(ports));
 }
 
-/// A slot that ends ends the server, whose close stops the other slots and says why, and logs it:
-/// the ctl slot, or a data slot. Here they panic, as they log a line of a call, in a process that
-/// goes on, and that the test has to itself, for the logs of its threads.
+/// A server whose slot fails panics, and says which: the ctl slot, or a data slot. Its other slots end
+/// too, and the context of its host goes on. Here they panic, as they log a line of a call, in a process
+/// that goes on, and that the test has to itself, for the logs of its threads.
 #[compio::test]
-async fn test_server_stops_when_a_slot_fails() {
+async fn test_server_panics_when_a_slot_does() {
     const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
     let dir = DataDir::for_child("slots-failed");
-    if run_alone(module_path!(), "test_server_stops_when_a_slot_fails", &dir) {
+    if run_alone(module_path!(), "test_server_panics_when_a_slot_does", &dir) {
         return;
     }
     let mut panicked = panic_on_logs(&["Update shard assignments.", "Received Truncate request"]);
-    let logs = CapturedLogs::new(tracing::Level::ERROR);
-    for (path, name, closes) in [
-        (PUSH_SHARD_ASSIGNMENTS, "ctl", false),
-        (PUSH_SHARD_ASSIGNMENTS, "ctl", true),
-        (TRUNCATE, "data-0", false),
+    for (path, slots, slot) in [
+        (PUSH_SHARD_ASSIGNMENTS, "ctl slot", "ctl"),
+        (TRUNCATE, "data slots", "data-0"),
     ] {
-        let server = boot(new_server(config(2, &dir))).await.unwrap();
+        let ctx = CancellationToken::new();
+        let server = boot(DataServer::new(ctx.clone(), config(2, &dir))).await;
+        let server = server.unwrap();
         let ports = [server.public_port(), server.internal_port()];
         let client = connect(server.internal_port());
         bind(&client).await;
-        assert!(!server.ctx.is_cancelled());
         let _failed = start(&client, path, &INSTANCE, &[b""]).await;
         panicked.recv().await.unwrap();
-        // The close says so too if it comes first
-        let ended = if closes {
-            server.close().await
-        } else {
-            server.end().await
-        };
         // Either data slot has the shard
-        let error = ended.unwrap_err().to_string().replace("data-1", "data-0");
-        assert!(error.contains(&format!("slot {name} panicked")), "{error}");
-        // The sockets of a slot that panicked close as its thread ends
+        let panic = server.panicked().await.replace("data-1", "data-0");
+        let expected = format!("the {slots} of the data server failed: ");
+        assert!(panic.starts_with(&expected), "{panic}");
+        assert!(panic.contains(&format!("slot {slot} panicked")), "{panic}");
         wait_free(ports).await;
+        assert!(!ctx.is_cancelled());
     }
-    let logged = logs.lines("The data server stopped error=");
-    assert_eq!(logged.len(), 3, "{logged:?}");
+}
+
+/// So does one whose port breaks: here its sockets no longer listen. The test has a process to itself,
+/// whose sockets it looks through.
+#[cfg(target_os = "linux")]
+#[compio::test]
+async fn test_server_panics_when_a_port_breaks() {
+    let dir = DataDir::for_child("slots-port");
+    if run_alone(
+        module_path!(),
+        "test_server_panics_when_a_port_breaks",
+        &dir,
+    ) {
+        return;
+    }
+    let ctx = CancellationToken::new();
+    let server = boot(DataServer::new(ctx.clone(), config(2, &dir))).await;
+    let server = server.unwrap();
+    let ports = [server.public_port(), server.internal_port()];
+    assert_eq!(stop_listening(server.public_port()), 2);
+    let panic = server.panicked().await;
+    let expected = "the data slots of the data server failed: ";
+    assert!(panic.starts_with(expected), "{panic}");
+    assert!(!panic.contains("panicked"), "{panic}");
+    wait_free(ports).await;
+    assert!(!ctx.is_cancelled());
+}
+
+/// Has the sockets of this process that listen on `port` listen no more, and returns how many did.
+#[cfg(target_os = "linux")]
+fn stop_listening(port: u16) -> usize {
+    use rustix::net::{Shutdown, shutdown, sockopt::socket_acceptconn};
+    use rustix::process::{PidfdFlags, PidfdGetfdFlags, getpid, pidfd_getfd, pidfd_open};
+
+    let process = pidfd_open(getpid(), PidfdFlags::empty()).unwrap();
+    let files = std::fs::read_dir("/proc/self/fd").unwrap();
+    let files = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    let files: Vec<i32> = files.map(|file| file.parse().unwrap()).collect();
+    let copies = files.into_iter().filter_map(|file| {
+        // The one that read the directory is gone
+        pidfd_getfd(&process, file, PidfdGetfdFlags::empty()).ok()
+    });
+    let listeners = copies
+        .filter(|file| socket_acceptconn(file).is_ok_and(|listens| listens))
+        .map(std::net::TcpListener::from)
+        .filter(|listener| listener.local_addr().unwrap().port() == port);
+    listeners
+        .map(|listener| shutdown(&listener, Shutdown::Both).unwrap())
+        .count()
 }
 
 fn new_term(shard: i64, term: i64) -> NewTermRequest {

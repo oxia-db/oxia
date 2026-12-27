@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
-use oxia_async::{CancellationToken, DropGuard, Publisher, Tasks};
+use oxia_async::{CancellationToken, Publisher, Tasks};
 use oxia_config::DataServerConfig;
 use oxia_proto::io::oxia::proto::v1::{NamespaceShardsAssignment, ShardAssignments};
 use oxia_shard::{LeaderCount, ShardDirector, ShardReader};
@@ -57,9 +57,6 @@ pub struct CtlSlot<D: ShardDirector> {
     /// context ends, the server closes: it is bound no more, and its assignments stay. The slot stops
     /// only after the data slots, whose calls it still answers.
     tasks: Tasks,
-    /// Cancels the context of the server as the slot ends, whatever ends it. Not the one of the
-    /// tasks: a cancel doesn't reach the parent, and the end of a slot ends the whole server.
-    _guard: DropGuard,
     pub(crate) routes: RefCell<RouteTable>,
     /// The instance that the server is bound to. None if the server has initial shards.
     pub(super) manifest: Option<Manifest<FsOf<D>>>,
@@ -101,7 +98,6 @@ impl<D: ShardDirector> CtlSlot<D> {
         });
         CtlSlot {
             tasks,
-            _guard: server_ctx.drop_guard(),
             routes: RefCell::new(RouteTable::new(&leaders)),
             manifest,
             binding: Mutex::new(()),

@@ -22,6 +22,8 @@ use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 
 use oxia_server::error::SlotError;
 
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
 use super::*;
 
 #[test]
@@ -134,4 +136,39 @@ async fn health(address: &str) -> Result<(), Status> {
     let response = HealthCheckResponse::decode_from_slice(&response).unwrap();
     assert_eq!(response.status, ServingStatus::SERVING);
     Ok(())
+}
+
+/// A server that panics fails the seed: here its ctl slot does, as it logs a line of a call.
+#[test]
+#[should_panic(expected = "a server doesn't panic")]
+fn test_cluster_fails_with_a_server_that_panics() {
+    crate::test("test_cluster_fails_with_a_server_that_panics", || async {
+        let _logs = tracing::subscriber::set_default(tracing_subscriber::registry().with(ABug));
+        let cluster = Cluster::new(1, NonZeroUsize::MIN);
+        cluster.start(0).await.unwrap();
+        let pool = ClientPool::new(None, None);
+        let client = pool.connect(&cluster.internal_address(0)).unwrap();
+        let handshake = "/replication.OxiaCoordination/Handshake";
+        let message = Bytes::from_static(b"\x0a\x09cluster-a");
+        let _ = client
+            .invoke(handshake, message, HeaderMap::new(), None)
+            .await;
+        // The seed fails meanwhile
+        sleep(Duration::from_secs(60)).await;
+    });
+}
+
+/// Panics as a server logs that it received a handshake.
+struct ABug;
+
+impl<S: tracing::Subscriber> Layer<S> for ABug {
+    fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+        if event
+            .metadata()
+            .target()
+            .ends_with("ctl::handler::coordination")
+        {
+            panic!("a bug");
+        }
+    }
 }

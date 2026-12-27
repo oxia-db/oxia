@@ -179,13 +179,10 @@ impl Cmd {
         let tasks = Tasks::new(CancellationToken::new());
         let signalled = notify_context(&tasks)?;
         version::register_metric(&Info::current());
-        let mut server = DataServer::new(signalled.child_token(), config);
+        let mut server = DataServer::new(signalled, config);
         let served = async {
             server.bootstrap().await.map_err(io::Error::other)?;
-            // A server that fails ends its bootstrap too, and its close says why
-            if signalled.is_cancelled() {
-                tracing::info!("Shutting down the data server");
-            }
+            tracing::info!("Shutting down the data server");
             server.close().await.map_err(io::Error::other)
         };
         let served = served.await;

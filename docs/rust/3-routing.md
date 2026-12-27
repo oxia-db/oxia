@@ -332,7 +332,7 @@ coordinator has no internal port, and no such server.
 - The data slots stop first as the server closes, and then the ctl slot, so that the calls
   that crossed end on it. It takes no change any more once the context of the server has
   ended, and says so with `ErrResourceUnavailable`.
-- If the ctl slot failed, which ends the server, such a call gets the plain `Unavailable` of
+- If the ctl slot failed, which has the server panic, such a call gets the plain `Unavailable` of
   grpc-compio, without the details of Oxia's error.
 
 **One watch has the latest assignments** (D52), and the ctl slot owns it. The ctl slot makes a
