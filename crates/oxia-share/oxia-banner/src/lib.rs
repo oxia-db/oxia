@@ -12,4 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The banner that the Oxia servers print when they start.
+//! The banner that the Oxia servers print when they start, from Go's `cmd/common/banner`.
+
+mod banner;
+
+pub use self::banner::Banner;
