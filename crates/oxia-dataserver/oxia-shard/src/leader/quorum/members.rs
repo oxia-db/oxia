@@ -21,10 +21,12 @@ use oxia_metrics::{KeyValue, SyncGauge, Unit, new_sync_gauge};
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
+use std::collections::btree_map::Entry;
 
 use super::Quorum;
-use super::actor::{Actor, Call};
-use super::downstream::{Joining, Target, split_metadata};
+use super::downstream::{Downstream, Target, split_metadata};
+use super::quorum::State;
+use super::votes::Voter;
 use crate::error::ShardError;
 use crate::replica::Replica;
 use crate::replication::ReplicationProvider;
@@ -111,7 +113,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let env = &self.env;
         let (name, head) = (&follower.name, &follower.head_entry_id);
         let member = Member::Follower(name.clone());
-        if self.has_member(member.clone()).await? {
+        if self.has_member(&member)? {
             return Ok(());
         }
         let agreed = self.agree(ctx, name, env.shard, head, follower.commit_offset);
@@ -139,8 +141,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             env.shard,
             name.clone(),
         );
-        let attached = self.attach(member, name, target, ack_offset, gauge, replica);
-        attached.await?;
+        self.attach(member, name, target, ack_offset, gauge, replica)?;
         tracing::info!(
             namespace = env.namespace,
             shard = env.shard,
@@ -162,16 +163,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     ///
     /// [`ShardError::NotLeader`]: the term ended.
     pub(crate) async fn has_room_for(&self, name: &str) -> Result<bool, ShardError> {
+        let state = self.state()?;
         let member = Member::Follower(name.to_owned());
-        let look = move |actor: &Actor<F, R>| {
-            !actor.votes.is_full() || actor.downstreams.contains_key(&member)
-        };
-        self.look(look).await
+        Ok(!state.votes.is_full() || state.downstreams.contains_key(&member))
     }
 
-    async fn has_member(&self, member: Member) -> Result<bool, ShardError> {
-        self.look(move |actor| actor.downstreams.contains_key(&member))
-            .await
+    fn has_member(&self, member: &Member) -> Result<bool, ShardError> {
+        Ok(self.state()?.downstreams.contains_key(member))
     }
 
     /// Attaches `member`, which observes the shard for `observer`, once its log ends
@@ -196,7 +194,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             name: name.clone(),
             shard,
         };
-        if self.has_member(member.clone()).await? {
+        if self.has_member(&member)? {
             return Ok(());
         }
         // The commit offset of an observer is of the shard that it observes for, not of
@@ -226,8 +224,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             env.shard,
             format!("{name}:{shard}"),
         );
-        let attached = self.attach(member, name, target, ack_offset, gauge, replica);
-        attached.await?;
+        self.attach(member, name, target, ack_offset, gauge, replica)?;
         tracing::info!(
             namespace = env.namespace,
             shard = env.shard,
@@ -250,8 +247,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             name: name.to_owned(),
             shard,
         };
-        let detached = self.call(|answer| Call::Detach { member, answer }).await;
-        let Some(observer) = detached? else {
+        let detached = self.state()?.downstreams.remove(&member);
+        let Some(observer) = detached else {
             return Ok(());
         };
         observer.close().await;
@@ -266,9 +263,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         Ok(())
     }
 
-    /// Has the loop send the entries to `member`, called `name`, whose log now ends at `ack_offset`,
-    /// where it matches the one of the leader.
-    async fn attach(
+    /// Sends the entries to `member`, called `name`, whose log now ends at `ack_offset`, where it
+    /// matches the one of the leader. One that got them meanwhile is left as it is: a follower has
+    /// one vote. The acks of a follower are votes from now on.
+    fn attach(
         &self,
         member: Member,
         name: &str,
@@ -277,15 +275,23 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         gauge: SyncGauge,
         replica: &Replica<F, R>,
     ) -> Result<(), ShardError> {
-        let ctx = self.tasks.ctx().child_token();
-        let joining = Joining::new(ctx, replica, name.to_owned(), target, ack_offset, gauge);
-        let joining = Box::new(joining);
-        let attach = |answer| Call::Attach {
-            member,
-            joining,
-            answer,
+        let mut state = self.state()?;
+        let State {
+            votes, downstreams, ..
+        } = &mut *state;
+        let Entry::Vacant(place) = downstreams.entry(member) else {
+            return Ok(());
         };
-        self.call(attach).await?
+        let voter = match place.key() {
+            Member::Follower(_) => Some(Voter::new(votes.join(ack_offset)?, self.to_count.clone())),
+            Member::Observer { .. } => None,
+        };
+        let ctx = self.tasks.ctx().child_token();
+        let name = name.to_owned();
+        let downstream = Downstream::start(ctx, replica, name, target, ack_offset, gauge, voter);
+        place.insert(downstream);
+        state.count();
+        Ok(())
     }
 }
 

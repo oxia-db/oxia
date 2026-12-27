@@ -12,25 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the loop of a quorum, which here runs only when the test says so.
+//! The tests of a quorum, whose task here runs only when the test says so.
 
 use std::fmt::Debug;
 use std::pin::Pin;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use buffa::Message;
 use oxia_async::{Promise as Given, promise};
 use oxia_db::tests::{poll_now, put, puts, write_entry};
 use oxia_db::{Database, INVALID_OFFSET};
 use oxia_proto::proto::SessionMetadata;
+use oxia_proto::replication::{EntryId, LogEntry};
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::leader::quorum::quorum::{MAX_WAITING_PROPOSALS, Quorum, Started};
-use crate::leader::quorum::{FollowerHead, Observer, Proposal, ProposalWriter};
+use crate::leader::quorum::quorum::{MAX_APPENDS_IN_A_ROW, MAX_UNAPPLIED_WRITES, Quorum, Started};
+use crate::leader::quorum::{FollowerHead, Observer, Proposal, ProposalWriter, Voter};
 use crate::leader::tests::{Env, SHARD, simulate};
 use crate::log::Log;
 use crate::log::LogReader;
@@ -39,7 +40,7 @@ use crate::log::tests::open_log;
 use crate::replica::Answers;
 use crate::replica::Replica;
 use crate::replication::tests::FakeReplicationProvider;
-use crate::shard::storage;
+use crate::shard::{Committed, storage};
 use crate::{Promise, Role};
 
 /// The leader alone holds an entry once its disk does, and that commits it. The replica has its
@@ -127,60 +128,110 @@ async fn the_entries_of_an_earlier_term_wait_for_one_of_this_term() {
 #[compio::test]
 async fn a_restart_and_the_acks_around_it_count_in_their_order() {
     simulate(async |env| {
-        let (started, mut actor, replica) = parts(&env, 3).await;
-        let slot = actor.votes.join(INVALID_OFFSET).unwrap();
-        let voter = Voter::new(slot, actor.to_count.clone());
-        actor.votes.durable(9);
+        let (mut term, voter) = Term::with_voter(&env).await;
+        let quorum = Rc::clone(&term.quorum);
+        let members_with = |offset| quorum.state().unwrap().votes.members_with(offset);
+        quorum.state().unwrap().votes.durable(9);
         voter.ack(4);
         voter.restart(2);
         voter.ack(3);
-        let first = actor.acks.recv().await.unwrap();
-        actor.on_ack(&first);
-        assert_eq!(actor.votes.members_with(3), 2);
-        assert_eq!(actor.votes.members_with(4), 1);
+        term.run();
+        assert_eq!((members_with(3), members_with(4)), (2, 1));
         // Those that came together count once
-        assert_eq!(replica.log().quorum_commit_offset(), 3);
+        assert_eq!(term.committed(), 3);
 
         voter.restart(INVALID_OFFSET);
-        let restarted = actor.acks.recv().await.unwrap();
-        actor.on_ack(&restarted);
-        assert_eq!(actor.votes.members_with(0), 1);
-        assert_eq!(replica.log().quorum_commit_offset(), 3);
-        end(started, actor, replica).await;
+        term.run();
+        assert_eq!(members_with(0), 1);
+        assert_eq!(term.committed(), 3);
+        term.close().await;
     })
     .await;
 }
 
-/// A proposal that waits as the term ends, for the loop or for room, is in no log: whoever made it
-/// hears that the shard doesn't lead, and can make it again. One that is in the log never says so.
+/// A write that waits for room as the term ends is in no log: whoever made it hears that the shard
+/// doesn't lead, and can make it again. One that is in the log never says so.
 #[compio::test]
-async fn the_proposals_that_wait_as_the_term_ends_are_in_no_log() {
+async fn the_writes_that_wait_as_the_term_ends_are_in_no_log() {
     simulate(async |env| {
         let mut term = Term::new(&env, 1).await;
-        let in_the_log = term.propose();
-        term.run();
-        let waiting: Vec<_> = (0..MAX_WAITING_PROPOSALS).map(|_| term.propose()).collect();
         let quorum = Rc::clone(&term.quorum);
-        let mut without_room = Box::pin(quorum.write(Proposal::NoOp));
-        assert!(poll_now(without_room.as_mut()).is_pending());
-        let mut call = Box::pin(quorum.has_room_for("f1"));
-        assert!(poll_now(call.as_mut()).is_pending());
-
-        quorum.ctx().cancel();
-        // They hear it at once, though an entry is still on its way to the disk
-        term.run();
-        for written in waiting {
-            assert_not_leader(now(written));
+        let in_the_log: Vec<_> = (0..MAX_UNAPPLIED_WRITES).map(|_| term.propose()).collect();
+        let mut waiting = [(); 2].map(|()| Box::pin(quorum.write(Proposal::NoOp)));
+        for waiting in &mut waiting {
+            assert!(poll_now(waiting.as_mut()).is_pending());
         }
-        assert_not_leader(now(without_room));
-        assert_not_leader(now(call));
-        assert_not_leader(now(quorum.write(Proposal::NoOp)));
+        term.write_up_to(MAX_UNAPPLIED_WRITES as i64 - 1).await;
+        term.run();
+        let _in_flight = now(quorum.propose(Proposal::NoOp)).unwrap();
+        // The first that waits gets room as the term ends, and finds that it did
+        drop(term.answers.try_recv().unwrap());
+        quorum.ctx().cancel();
+        let [has_room, waits] = waiting;
+        assert_not_leader(now(has_room));
         assert_not_leader(now(quorum.has_room_for("f1")));
+        assert_not_leader(now(quorum.freeze(true)));
+        assert_not_leader(now(quorum.held(5000)));
+        assert_not_leader(now(quorum.settled()));
+
+        // The other hears it as the task sees that the term ended, though entries are in flight
+        term.run();
+        assert_not_leader(now(waits));
+        assert_not_leader(now(quorum.write(Proposal::NoOp)));
+        assert_not_leader(now(quorum.propose(Proposal::NoOp)));
 
         let log = term.close().await;
-        assert_eq!((log.last_offset(), log.next_offset()), (0, 1));
-        let err = in_the_log.await.unwrap_err();
-        assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
+        let last = MAX_UNAPPLIED_WRITES as i64;
+        assert_eq!((log.last_offset(), log.next_offset()), (last, last + 1));
+        for (offset, written) in (0..).zip(in_the_log) {
+            let err = written.await.unwrap_err();
+            assert!(
+                matches!(err, ShardError::NotApplied { offset: o } if o == offset),
+                "{err}"
+            );
+        }
+    })
+    .await;
+}
+
+/// The writes that aren't applied yet take the room, committed or not, and one more waits for it, in
+/// its turn. What becomes of an entry gives its room back. What a new leader proposes takes none.
+#[compio::test]
+async fn a_write_waits_for_room_until_another_is_applied() {
+    simulate(async |env| {
+        let mut term = Term::new(&env, 1).await;
+        let quorum = Rc::clone(&term.quorum);
+        let _written: Vec<_> = (0..MAX_UNAPPLIED_WRITES).map(|_| term.propose()).collect();
+        let last = MAX_UNAPPLIED_WRITES as i64 - 1;
+        let mut waiting = [(); 3].map(|()| Box::pin(quorum.write(Proposal::NoOp)));
+        for waiting in &mut waiting {
+            assert!(poll_now(waiting.as_mut()).is_pending());
+        }
+        term.write_up_to(last).await;
+        term.run();
+        assert_eq!(term.committed(), last);
+        let [mut first, mut second, mut third] = waiting;
+        assert!(poll_now(first.as_mut()).is_pending());
+
+        // Its shard waits for the new leader: it takes the next offset at once
+        let _of_the_leader = now(quorum.propose(Proposal::NoOp)).unwrap();
+        assert_eq!(term.reader.next_offset(), last + 2);
+
+        // One is applied: the replica gives its answer
+        drop(term.answers.try_recv().unwrap());
+        assert!(poll_now(second.as_mut()).is_pending());
+        let _first = now(first).unwrap();
+        assert_eq!(term.reader.next_offset(), last + 3);
+
+        // A freeze refuses those that wait too: they are in no log
+        let mut frozen = pin!(quorum.freeze(true));
+        assert!(poll_now(frozen.as_mut()).is_pending());
+        drop(term.answers.try_recv().unwrap());
+        assert_not_leader(now(second));
+        // Its room is free at once
+        assert_not_leader(poll_ready(third.as_mut()));
+        assert_eq!(term.reader.next_offset(), last + 3);
+        term.close().await;
     })
     .await;
 }
@@ -194,23 +245,23 @@ async fn a_member_that_joins_as_the_term_ends_is_not_attached() {
         ..Observer::default()
     };
     for observer in [None, Some(observer)] {
-        for agrees in [false, true] {
+        for has_started in [false, true] {
             simulate(async |env| {
-                let mut term = Term::new(&env, 3).await;
+                env.append_writes(0..3).await;
+                env.replication_provider.block_truncate.set(true);
+                let term = Term::new(&env, 3).await;
                 let _in_the_log = term.propose();
-                term.run();
                 let quorum = Rc::clone(&term.quorum);
-                let joins = attach(&quorum, &term.replica, "m1", observer.clone());
+                let head = EntryId::default();
+                let joins = attach(&quorum, &term.replica, "m1", head, observer.clone());
                 let mut joins = Box::pin(joins);
-                assert!(poll_now(joins.as_mut()).is_pending());
-                if agrees {
-                    // The loop says that it isn't attached, and it finds where the logs match
-                    assert!(poll_now(term.actor.as_mut()).is_pending());
+                if has_started {
+                    // It waits for the member, whose log diverges
                     assert!(poll_now(joins.as_mut()).is_pending());
                 }
                 quorum.ctx().cancel();
-                assert!(poll_now(term.actor.as_mut()).is_pending());
-                assert_not_leader(now(joins));
+                env.replication_provider.answer_truncates();
+                assert_not_leader(joins.await);
                 assert_not_leader(now(quorum.remove_observer("m1", 7)));
                 term.close().await;
                 assert!(env.replication_provider.streams.borrow().is_empty());
@@ -225,52 +276,51 @@ async fn a_member_that_joins_as_the_term_ends_is_not_attached() {
 #[compio::test]
 async fn a_member_that_joins_twice_at_once_is_attached_once() {
     simulate(async |env| {
-        let mut term = Term::new(&env, 3).await;
-        let quorum = Rc::clone(&term.quorum);
-        let replica = &term.replica;
-        let mut joins = [(); 2].map(|()| Box::pin(attach(&quorum, replica, "m1", None)));
-        // Both find that it isn't attached before the loop attaches it
-        while joins
-            .each_mut()
-            .map(|joins| poll_now(joins.as_mut()))
-            .iter()
-            .any(Poll::is_pending)
-        {
-            assert!(poll_now(term.actor.as_mut()).is_pending());
+        env.append_writes(0..3).await;
+        env.replication_provider.block_truncate.set(true);
+        let term = Term::new(&env, 3).await;
+        let (quorum, replica) = (Rc::clone(&term.quorum), &term.replica);
+        let mut joins =
+            [(); 2].map(|()| Box::pin(attach(&quorum, replica, "m1", EntryId::default(), None)));
+        for joins in &mut joins {
+            // It isn't attached yet, and its log diverges
+            assert!(poll_now(joins.as_mut()).is_pending());
         }
-        drop(joins);
+        env.replication_provider.answer_truncates();
+        for joins in joins {
+            joins.await.unwrap();
+        }
         term.attach("m2", None).await.unwrap();
-        let mut members = Box::pin(quorum.members());
-        assert!(poll_now(members.as_mut()).is_pending());
-        term.run();
-        assert_eq!(now(members), ["m1", "m2"]);
+        assert_eq!(quorum.members(), ["m1", "m2"]);
         term.close().await;
     })
     .await;
 }
 
-/// The clients can make many proposals at once. The loop takes a few, after what the disk and the
-/// members tell it, and gives way to the other tasks before it takes the next ones.
+/// A client can have many writes ready. It gives way to the other tasks after a few of them, those of
+/// the other shards, and the one that hears of the disk and of the members.
 #[compio::test]
-async fn many_proposals_hold_up_neither_the_disk_nor_the_members() {
+async fn many_writes_hold_up_no_other_task() {
     simulate(async |env| {
         let (mut term, voter) = Term::with_voter(&env).await;
-        let _first = term.propose();
-        term.run();
-        term.write_up_to(0).await;
-        let many = 2 * MAX_PROPOSALS_AT_ONCE;
-        let _many: Vec<_> = (0..many).map(|_| term.propose()).collect();
-        term.run();
-        let appended = 1 + MAX_PROPOSALS_AT_ONCE as i64;
-        assert_eq!(
-            (term.answers(), term.reader.next_offset()),
-            (vec![0], appended)
-        );
-
-        voter.ack(0);
-        term.run();
-        assert_eq!(term.committed(), 0);
-        assert_eq!(term.reader.next_offset(), 1 + many as i64);
+        let quorum = Rc::clone(&term.quorum);
+        let mut many = Box::pin(async {
+            let mut written = Vec::new();
+            for _ in 0..2 * MAX_APPENDS_IN_A_ROW + 1 {
+                written.push(quorum.write(Proposal::NoOp).await.unwrap());
+            }
+            written
+        });
+        let in_a_row = MAX_APPENDS_IN_A_ROW as i64;
+        for appended in [in_a_row, 2 * in_a_row] {
+            assert!(poll_now(many.as_mut()).is_pending());
+            assert_eq!(term.reader.next_offset(), appended);
+            term.write_up_to(appended - 1).await;
+            voter.ack(appended - 1);
+            term.run();
+            assert_eq!(term.committed(), appended - 1);
+        }
+        assert_eq!(now(many).len(), 2 * MAX_APPENDS_IN_A_ROW + 1);
         term.close().await;
     })
     .await;
@@ -316,83 +366,74 @@ async fn the_term_ends_once_no_member_gets_its_entries() {
 /// The log drops the entries in flight after the one that fails, and takes the next one at
 /// the same offset, which can fail too: only the first at each offset says why. Those that failed
 /// are no votes, and the replica gets no answer of them, which it would give for the entry that took
-/// their offset.
+/// their offset. They leave their room.
 #[compio::test]
 async fn the_entries_after_one_that_fails_are_rewound() {
     simulate(async |env| {
-        let (started, mut actor, replica) = parts(&env, 1).await;
-        let (quorum, mut answers, log) = started;
+        let mut term = Term::new(&env, 1).await;
+        let quorum = Rc::clone(&term.quorum);
+        let durable = || quorum.state().unwrap().votes.durable_offset();
         for round in 0..2 {
             let failed = [0, 1, 2, 0, 1].map(|after| {
                 // The log refuses any entry but the next one
-                let append = replica.log().wal().append(1000, b"entry");
+                let append = term.reader.wal().append(1000, b"entry");
+                let room = quorum.take_room();
                 let (resolver, committed) = promise();
-                let answer = Answer::new(round + after, Instant::now(), resolver);
-                actor
-                    .in_flight
-                    .push_back(InFlight::Entry { append, answer });
+                let answer = Answer::new(round + after, Instant::now(), resolver, Some(room));
+                quorum.in_flight(InFlight::Entry { append, answer });
                 (after, Promise::new(committed))
             });
-            // The loop takes the next one before it knows that they failed
-            let written = now(quorum.write(Proposal::NoOp)).unwrap();
-            actor.take_proposals();
-            actor.wait_for_the_disk().await;
+            // It is appended before the task knows that they failed
+            let _written = term.propose();
+            term.run();
             for (after, failed) in failed {
                 let error = now(failed).unwrap_err();
                 let rewound = matches!(error, ShardError::Rewound);
                 assert_eq!(rewound, after > 0, "{round}: {error}");
             }
-            assert_eq!(actor.votes.durable_offset(), round - 1);
-            assert_eq!(replica.log().quorum_commit_offset(), round - 1);
-            assert!(answers.try_recv().is_err());
+            assert_eq!((durable(), term.committed()), (round - 1, round - 1));
+            assert!(term.answers.is_empty());
+            assert_eq!(quorum.room(), MAX_UNAPPLIED_WRITES - 1);
 
-            actor.wait_for_the_disk().await;
-            assert_eq!(actor.votes.durable_offset(), round);
-            assert_eq!(replica.log().quorum_commit_offset(), round);
-            assert_eq!(answers.try_recv().unwrap().offset, round);
-            drop(written);
+            term.write_up_to(round).await;
+            term.run();
+            assert_eq!((durable(), term.committed()), (round, round));
+            assert_eq!(term.answers(), [round]);
+            assert_eq!(quorum.room(), MAX_UNAPPLIED_WRITES);
         }
-        end((quorum, answers, log), actor, replica).await;
+        term.close().await;
     })
     .await;
 }
 
-/// A freeze covers the proposals that the quorum took before it, also those that the loop didn't
-/// see yet, and refuses those after it until the quorum thaws.
+/// A freeze covers the writes made before it, also those on their way to the disk, and refuses those
+/// after it until the quorum thaws.
 #[compio::test]
-async fn a_freeze_covers_the_proposals_before_it() {
+async fn a_freeze_covers_the_writes_before_it() {
     simulate(async |env| {
         let mut term = Term::new(&env, 1).await;
         let quorum = Rc::clone(&term.quorum);
         let _before = [term.propose(), term.propose()];
         let mut frozen = Box::pin(quorum.freeze(true));
         assert!(poll_now(frozen.as_mut()).is_pending());
+        assert_not_leader(now(quorum.write(Proposal::NoOp)));
         term.run();
-        assert_eq!(term.reader.next_offset(), 2);
-        let after = term.propose();
-        term.run();
-        assert_not_leader(now(after));
         assert!(poll_now(frozen.as_mut()).is_pending());
         term.write_up_to(1).await;
         term.run();
         assert_eq!(now(frozen).unwrap(), 1);
 
-        let refused = term.propose();
-        let mut thawed = Box::pin(quorum.freeze(false));
-        assert!(poll_now(thawed.as_mut()).is_pending());
-        term.run();
-        assert_not_leader(now(refused));
-        assert_eq!(now(thawed).unwrap(), 1);
+        assert_not_leader(now(quorum.write(Proposal::NoOp)));
+        assert_eq!(term.reader.next_offset(), 2);
+        assert_eq!(now(quorum.freeze(false)).unwrap(), 1);
         let _taken = term.propose();
-        term.run();
         assert_eq!(term.reader.next_offset(), 3);
         term.close().await;
     })
     .await;
 }
 
-/// Whoever waits for a proposal to be durable does so though the loop didn't see it yet, and hears
-/// of it though no majority holds it. If the log drops it, it hears why.
+/// Whoever waits for a proposal to be durable hears of it though no majority holds it. If the log drops it, it hears why.
 #[compio::test]
 async fn a_proposal_is_durable_once_the_disk_has_it() {
     simulate(async |env| {
@@ -440,10 +481,7 @@ async fn a_majority_holds_an_entry_once_a_follower_does() {
         now(second).unwrap();
         assert!(poll_now(third.as_mut()).is_pending());
         // This one is held already
-        let mut held = Box::pin(quorum.held(1));
-        assert!(poll_now(held.as_mut()).is_pending());
-        term.run();
-        now(held).unwrap();
+        now(quorum.held(1)).unwrap();
 
         // With the entries that the leader started with
         term.attach("f2", None).await.unwrap();
@@ -456,8 +494,8 @@ async fn a_majority_holds_an_entry_once_a_follower_does() {
     .await;
 }
 
-/// An entry that a segment has no room for takes no offset. The quorum says so at once, unless only
-/// the loop can tell: the offset takes a byte more than it looked, or a session is made with it.
+/// An entry that a segment has no room for takes no offset. The offset counts too, as do the
+/// bytes that a session has beside its metadata.
 #[compio::test]
 async fn an_entry_that_is_too_large_takes_no_offset() {
     simulate(async |env| {
@@ -485,21 +523,19 @@ async fn an_entry_that_is_too_large_takes_no_offset() {
         let err = now(quorum.write(write(largest + 1))).unwrap_err();
         assert!(is_too_large(&err, max + 1, max), "{err}");
         let _first = term.propose();
-        let second = now(quorum.write(write(largest))).unwrap();
+        let err = now(quorum.write(write(largest))).unwrap_err();
+        assert!(is_too_large(&err, max + 1, max), "{err}");
         let session = Proposal::CreateSession(SessionMetadata {
             identity: vec![b'i'; max],
             ..SessionMetadata::default()
         });
-        let session = now(quorum.write(session)).unwrap();
-        term.run();
-        let err = now(second).unwrap_err();
-        assert!(is_too_large(&err, max + 1, max), "{err}");
-        let err = now(session).unwrap_err();
+        let err = now(quorum.write(session)).unwrap_err();
         assert!(matches!(err, ShardError::EntryTooLarge { .. }), "{err}");
         assert_eq!(term.reader.next_offset(), 128);
+        // They leave their room
+        assert_eq!(quorum.room(), MAX_UNAPPLIED_WRITES - 1);
 
         let third = now(quorum.write(write(largest - 1))).unwrap();
-        term.run();
         term.write_up_to(128).await;
         term.run();
         assert_eq!(term.answers(), [127, 128]);
@@ -510,10 +546,10 @@ async fn an_entry_that_is_too_large_takes_no_offset() {
 }
 
 /// A proposal allocates its value, its promise, and what the log takes for its entry: nothing more on
-/// its way through the loop (D39).
+/// its way (D39).
 #[compio::test]
 #[cfg(not(target_env = "msvc"))]
-async fn a_proposal_allocates_nothing_more_in_the_loop() {
+async fn a_proposal_allocates_nothing_more_in_the_quorum() {
     simulate(async |env| {
         let proposals = || {
             let proposal = |_| Proposal::Write(puts(vec![put("key", "value")]));
@@ -523,20 +559,20 @@ async fn a_proposal_allocates_nothing_more_in_the_loop() {
         let config = env.config().log_config;
         let opened = open_log(&config, "alone", SHARD, INVALID_OFFSET).await;
         let mut log = opened.unwrap();
-        let (mut in_loop, mut alone) = (0, 1);
+        let (mut in_quorum, mut alone) = (0, 1);
         // The first rounds grow the buffers
         for _ in 0..10 {
             let (made, mut promises) = (proposals(), Vec::with_capacity(40));
             let (proposed, ()) = allocated_bytes(|| {
                 for proposal in made {
-                    promises.push(now(term.quorum.write(proposal)).unwrap());
+                    promises.push(term.write(proposal));
                 }
                 term.run();
             });
             term.write_up_to(term.reader.next_offset() - 1).await;
             let (settled, ()) = allocated_bytes(|| term.run());
             assert_eq!(term.answers().len(), 40);
-            in_loop = proposed + settled;
+            in_quorum = proposed + settled;
 
             let (made, mut promises) = (proposals(), Vec::with_capacity(40));
             let mut appends = Vec::with_capacity(40);
@@ -560,19 +596,19 @@ async fn a_proposal_allocates_nothing_more_in_the_loop() {
             }
             alone = allocated;
         }
-        assert_eq!(in_loop, alone);
+        assert_eq!(in_quorum, alone);
         log.close().await.unwrap();
         term.close().await;
     })
     .await;
 }
 
-/// Every leader has the future of this loop.
+/// Every leader has the future of this task.
 #[compio::test]
-async fn the_future_of_the_loop_is_small() {
+async fn the_future_of_the_task_is_small() {
     simulate(async |env| {
-        let (started, actor, replica) = parts(&env, 1).await;
-        let size = size_of_val(&actor.run());
+        let (started, committing, replica) = parts(&env, 1).await;
+        let size = size_of_val(&committing.run());
         assert!(size <= 1536, "{size}");
         drop(started);
         replica.into_db().await.close().await.unwrap();
@@ -581,46 +617,28 @@ async fn the_future_of_the_loop_is_small() {
 }
 
 /// The files of a shard in term 1, whose log may have entries of an earlier term, with its quorum of
-/// `replication_factor` members, whose loop doesn't run yet.
+/// `replication_factor` members, whose task doesn't run yet.
 async fn parts(env: &Env, replication_factor: u32) -> Parts {
     let (log, mut replica) = env.open_files().await;
     replica.set_term(1, None).await.unwrap();
     let head = log.reader().last_entry_id().await.unwrap();
     let ctx = CancellationToken::new();
-    let (started, actor) = Quorum::new(ctx, &replica, log, head, replication_factor);
-    (started, actor, replica)
+    let (started, committing) = Quorum::new(ctx, &replica, log, head, replication_factor);
+    (started, committing, replica)
 }
 
 type Fake = FakeReplicationProvider;
 type Parts = (
     Started<SimFs, Fake>,
-    Actor<SimFs, Fake>,
+    Committing<SimFs, Fake>,
     Replica<SimFs, Fake>,
 );
 
-/// Ends the term of `actor`, which didn't run, and closes the files.
-async fn end(
-    (quorum, _answers, log): Started<SimFs, Fake>,
-    actor: Actor<SimFs, Fake>,
-    replica: Replica<SimFs, Fake>,
-) {
-    let ((), log) = tokio::join!(actor.run(), quorum.close(log));
-    storage::close(log, replica).await.unwrap();
-}
-
-impl Actor<SimFs, Fake> {
-    /// Handles what the disk settles next, as the loop does.
-    async fn wait_for_the_disk(&mut self) {
-        let (oldest, appended) = next_settled(&mut self.in_flight).await.unwrap();
-        self.on_settled(oldest, appended).await;
-    }
-}
-
-/// The quorum of a term, whose loop runs only when the test says so. The disk goes on only while the
-/// test waits: until then, what the loop appends is in flight. No replica applies anything.
+/// The quorum of a term, whose task runs only when the test says so. The disk goes on only while the
+/// test waits: until then, what is appended is in flight. No replica applies anything.
 struct Term {
     quorum: Rc<Quorum<SimFs, Fake>>,
-    actor: Pin<Box<dyn Future<Output = ()>>>,
+    committing: Pin<Box<dyn Future<Output = ()>>>,
     answers: Answers,
     log: Given<Log>,
     reader: LogReader,
@@ -630,23 +648,11 @@ struct Term {
 impl Term {
     /// The leader, alone until the test attaches others, of an ensemble of `replication_factor`.
     async fn new(env: &Env, replication_factor: u32) -> Self {
-        Self::of(parts(env, replication_factor).await)
-    }
-
-    /// The leader of an ensemble of three, with the vote of a follower that holds nothing yet, for
-    /// the test to cast.
-    async fn with_voter(env: &Env) -> (Self, Voter) {
-        let (started, mut actor, replica) = parts(env, 3).await;
-        let slot = actor.votes.join(INVALID_OFFSET).unwrap();
-        let voter = Voter::new(slot, actor.to_count.clone());
-        (Self::of((started, actor, replica)), voter)
-    }
-
-    fn of((started, actor, replica): Parts) -> Self {
+        let (started, committing, replica) = parts(env, replication_factor).await;
         let (quorum, answers, log) = started;
         Term {
             quorum: Rc::new(quorum),
-            actor: Box::pin(actor.run()),
+            committing: Box::pin(committing.run()),
             answers,
             log,
             reader: replica.log().clone(),
@@ -654,12 +660,21 @@ impl Term {
         }
     }
 
-    /// Runs the loop until it waits.
-    fn run(&mut self) {
-        assert!(poll_now(self.actor.as_mut()).is_pending());
+    /// The leader of an ensemble of three, with the vote of a follower that holds nothing yet, for
+    /// the test to cast.
+    async fn with_voter(env: &Env) -> (Self, Voter) {
+        let term = Self::new(env, 3).await;
+        let slot = term.quorum.state().unwrap().votes.join(INVALID_OFFSET);
+        let voter = Voter::new(slot.unwrap(), term.quorum.to_count.clone());
+        (term, voter)
     }
 
-    /// Waits until the disk has the entries up to `offset`, of which the loop learns as it runs.
+    /// Runs the task until it waits.
+    fn run(&mut self) {
+        assert!(poll_now(self.committing.as_mut()).is_pending());
+    }
+
+    /// Waits until the disk has the entries up to `offset`, of which the task learns as it runs.
     async fn write_up_to(&self, offset: i64) {
         for _ in 0..1000 {
             if self.reader.durable_offset() == offset {
@@ -670,22 +685,24 @@ impl Term {
         panic!("the entry {offset} is not durable");
     }
 
-    /// A proposal that the quorum took, and that the loop finds as it runs.
+    /// Writes a proposal, for which there is room.
     fn propose(&self) -> Promise<Committed> {
-        now(self.quorum.write(Proposal::NoOp)).unwrap()
+        self.write(Proposal::NoOp)
     }
 
-    /// [Attaches](attach) the member `name`.
-    async fn attach(&mut self, name: &str, observer: Option<Observer>) -> Result<(), ShardError> {
-        let quorum = Rc::clone(&self.quorum);
-        let mut attached = pin!(attach(&quorum, &self.replica, name, observer));
-        loop {
-            if let Poll::Ready(attached) = poll_now(attached.as_mut()) {
-                return attached;
-            }
-            assert!(poll_now(self.actor.as_mut()).is_pending());
-            oxia_rt::sleep(Duration::from_millis(1)).await;
+    fn write(&self, proposal: Proposal) -> Promise<Committed> {
+        let mut written = pin!(self.quorum.write(proposal));
+        match poll_now(written.as_mut()) {
+            Poll::Ready(written) => written.unwrap(),
+            // It gave way, once
+            Poll::Pending => poll_ready(written).unwrap(),
         }
+    }
+
+    /// [Attaches](attach) the member `name`, which has the last entry of the log as the term began.
+    async fn attach(&self, name: &str, observer: Option<Observer>) -> Result<(), ShardError> {
+        let head = self.quorum.leader_head.clone();
+        attach(&self.quorum, &self.replica, name, head, observer).await
     }
 
     fn committed(&self) -> i64 {
@@ -700,7 +717,7 @@ impl Term {
 
     /// Ends the term, and closes its files. Returns what still tells how far the log went.
     async fn close(self) -> LogReader {
-        let ((), log) = tokio::join!(self.actor, self.quorum.close(self.log));
+        let ((), log) = tokio::join!(self.committing, self.quorum.close(self.log));
         let replica = self.replica;
         // The test may have closed the log
         let _ = storage::close(log, replica).await;
@@ -708,18 +725,19 @@ impl Term {
     }
 }
 
-/// Has `quorum` attach the member `name`, which has the last entry of the log as the term began: an
-/// observer if it is one, or else a follower.
+/// Has `quorum` attach the member `name`, whose log ends at `head`: an observer if it is one, or else
+/// a follower.
 async fn attach(
     quorum: &Quorum<SimFs, Fake>,
     replica: &Replica<SimFs, Fake>,
     name: &str,
+    head_entry_id: EntryId,
     observer: Option<Observer>,
 ) -> Result<(), ShardError> {
     let ctx = CancellationToken::new();
     let head = FollowerHead {
         name: name.to_owned(),
-        head_entry_id: quorum.leader_head.clone(),
+        head_entry_id,
         commit_offset: None,
     };
     match observer {
@@ -730,6 +748,10 @@ async fn attach(
 
 /// What `future` gives, which it has already.
 fn now<T>(future: impl Future<Output = T>) -> T {
+    poll_ready(pin!(future))
+}
+
+fn poll_ready<T>(future: Pin<&mut impl Future<Output = T>>) -> T {
     match poll_now(future) {
         Poll::Ready(value) => value,
         Poll::Pending => panic!("it waits"),

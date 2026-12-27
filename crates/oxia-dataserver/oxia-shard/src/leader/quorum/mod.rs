@@ -23,15 +23,15 @@
 //!   the two logs have in common on (`agree`);
 //! - it [freezes](Quorum::freeze) the writes, for a split.
 //!
-//! One task has all of it, the loop of its `actor`, and the `Quorum` is the handle on that. What waits
-//! for another member runs in the task of the caller: the loop only gets a member whose log agrees
-//! with the leader's.
+//! Its calls change its state directly. One task counts what comes later, from the disk and from the
+//! followers, and commits (`committing`). What waits for another member runs in the task of the
+//! caller: the quorum only gets a member whose log agrees with the leader's.
 //!
 //! It has the log until it [closes](Quorum::close), and nothing of the database: the leader gives a
 //! reader of that one to each `Downstream`, which sends a snapshot of it to a member behind the log.
 
-mod actor;
 mod agree;
+mod committing;
 mod downstream;
 mod majority;
 mod members;
@@ -47,4 +47,6 @@ use self::votes::Voter;
 
 // What the tests of the leader look for in its log, or append to it
 #[cfg(test)]
-pub(in crate::leader) use self::{proposal::NO_OP_VALUE, quorum::tests::append_value};
+pub(in crate::leader) use self::{
+    proposal::NO_OP_VALUE, quorum::MAX_UNAPPLIED_WRITES, quorum::tests::append_value,
+};

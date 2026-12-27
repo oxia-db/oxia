@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::leader::quorum::downstream::{Downstream, Joining, Target, split_metadata};
+use crate::leader::quorum::downstream::{Downstream, Target, split_metadata};
 use crate::leader::quorum::votes::{Ack, Voter, Votes};
 use crate::log::Log;
 use crate::log::tests::{TempDir, append_all, databases, log_config_with};
@@ -216,15 +216,15 @@ impl Env {
         static MEMBERS: AtomicUsize = AtomicUsize::new(0);
         let id = MEMBERS.fetch_add(1, Ordering::Relaxed).to_string();
         let labels = [KeyValue::new("id", id.clone())];
-        let joining = Joining::new(
+        let downstream = Downstream::start(
             CancellationToken::new(),
             &self.replica,
             name.to_owned(),
             target,
             ack_offset,
             new_sync_gauge(ACK_OFFSET, "", Unit::NONE, &labels),
+            voter,
         );
-        let downstream = joining.start(voter);
         Member { downstream, id }
     }
 

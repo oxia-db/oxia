@@ -70,6 +70,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         target: Target,
         ack_offset: i64,
         ack_offset_gauge: SyncGauge,
+        voter: Option<Voter>,
     ) -> Self {
         let env = replica.env();
         let shard = match &target {
@@ -86,24 +87,13 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             db: replica.reader().clone(),
             member,
             target,
-            voter: None,
+            voter,
             shard,
             ack_offset: Cell::new(ack_offset),
             ack_offset_gauge,
             acknowledged: Cell::new(false),
             metrics,
         }
-    }
-
-    /// The last entry that the member holds, for all that the leader knows.
-    pub(super) fn ack_offset(&self) -> i64 {
-        self.ack_offset.get()
-    }
-
-    /// The acks go to `voter`, if they are votes, and are reported, from now on.
-    pub(super) fn join(&mut self, voter: Option<Voter>) {
-        self.voter = voter;
-        self.ack_offset_gauge.record(self.ack_offset());
     }
 
     /// Sends a stream after another, until it is cancelled.

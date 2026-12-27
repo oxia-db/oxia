@@ -27,7 +27,25 @@ pub(crate) async fn append_value<F: Fs + 'static, R: 'static>(
     quorum: &Quorum<F, R>,
     value: Vec<u8>,
 ) -> Promise<Committed> {
-    quorum.propose(Value::Encoded(value)).await.unwrap()
+    let value = Value::Encoded(value);
+    quorum.append(value, Instant::now(), None).unwrap()
+}
+
+impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
+    /// How many writes it has room for.
+    pub(in crate::leader::quorum) fn room(&self) -> usize {
+        self.room.available_permits()
+    }
+
+    /// Takes the room of a write.
+    pub(in crate::leader::quorum) fn take_room(&self) -> OwnedSemaphorePermit {
+        Arc::clone(&self.room).try_acquire_owned().unwrap()
+    }
+
+    /// Has its task wait for `appended`, behind those in flight.
+    pub(in crate::leader::quorum) fn in_flight(&self, appended: InFlight) {
+        assert!(self.in_flight.send(appended).is_ok());
+    }
 }
 
 /// Checks that the entry of the proposal of `request` has the next offset of the log, the term

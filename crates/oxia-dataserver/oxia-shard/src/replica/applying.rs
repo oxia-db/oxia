@@ -27,7 +27,7 @@ use oxia_db::{Applied, Database, DatabaseReader, Db};
 use oxia_proto::io::oxia::proto::v1::{HashRange, WriteResponse};
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, mpsc};
 
 use super::Replica;
 use crate::error::ShardError;
@@ -44,20 +44,25 @@ pub(crate) struct Answer {
     proposed_at: Instant,
     /// None once the answer is given.
     resolver: Option<Resolver<Result<Committed, ShardError>>>,
+    /// The room that the write takes among those that aren't applied yet, unless it needs none. It
+    /// is free again once the answer is given, or dropped.
+    _room: Option<OwnedSemaphorePermit>,
 }
 
 impl Answer {
     /// The answer of the proposal made at `proposed_at`, whose entry is at `offset`, to who waits
-    /// for the promise of `resolver`.
+    /// for the promise of `resolver`. The write takes `room` until then.
     pub(crate) fn new(
         offset: i64,
         proposed_at: Instant,
         resolver: Resolver<Result<Committed, ShardError>>,
+        room: Option<OwnedSemaphorePermit>,
     ) -> Self {
         Answer {
             offset,
             proposed_at,
             resolver: Some(resolver),
+            _room: room,
         }
     }
 

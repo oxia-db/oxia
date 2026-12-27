@@ -163,6 +163,10 @@ async fn commit_log<F: Fs + 'static, R: 'static>(
     if head_offset <= log.applied_offset() {
         return Ok(());
     }
+    if ctx.is_cancelled() {
+        // The quorum may have ended too: it would only say that the member doesn't lead
+        return Err(replica.env().interrupted());
+    }
     let no_op = quorum.write(Proposal::NoOp).await?;
     let mut commit = log.subscribe_quorum_commit();
     tokio::select! {
@@ -269,7 +273,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
                     deletes: deletes.collect(),
                     ..WriteRequest::default()
                 };
-                last = Some(self.quorum.write(Proposal::Write(request)).await?);
+                last = Some(self.quorum.propose(Proposal::Write(request)).await?);
             }
             if let Some(last) = last {
                 // The log drops it with any before it

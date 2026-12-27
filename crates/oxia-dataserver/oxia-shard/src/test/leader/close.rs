@@ -23,7 +23,7 @@ use super::requests::{
     become_leader, become_leader_request, delete_shard, follower_head, get, new_term, write,
 };
 use crate::error::ShardError;
-use crate::leader::quorum::{Proposal, ProposalWriter};
+use crate::leader::quorum::{MAX_UNAPPLIED_WRITES, Proposal, ProposalWriter};
 use crate::shard::storage;
 use crate::shard::{ShardRole, ShardState};
 use crate::{Leadership, NewFollower, Observer, Role, Shard};
@@ -168,6 +168,53 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
         })
         .await;
     }
+}
+
+/// A leader without a majority ends all the same: a session whose creation waits for room, behind the
+/// writes that nothing commits, is in no log, and one whose creation is in the log isn't applied. The
+/// quorum and the replica say so, before the sessions wait for both.
+#[compio::test]
+async fn test_leader_controller_closes_with_sessions_that_wait_for_room() {
+    simulate(async |env| {
+        let (log, replica) = env.open_files().await;
+        let (state, fenced) = ShardState::new(log, replica).new_term(1, None).await;
+        fenced.unwrap();
+        // No other member holds its entries
+        let (leadership, ctx) = (become_leader_request(1, 2, &[]), CancellationToken::new());
+        let (state, led) = state.unwrap().become_leader(&ctx, &leadership).await;
+        led.unwrap();
+        let state = state.unwrap();
+        let leader = state.leader().unwrap();
+        let quorum = Rc::clone(leader.quorum());
+        let mut in_the_log = Vec::new();
+        for _ in 1..MAX_UNAPPLIED_WRITES {
+            in_the_log.push(quorum.write(Proposal::NoOp).await.unwrap());
+        }
+        let created = [(); 3].map(|()| {
+            let sessions = Rc::clone(&leader.sessions);
+            spawn(async move { sessions.create_session(5000, b"client").await })
+        });
+        for _ in 0..10 {
+            yield_now().await;
+        }
+
+        let stopped = oxia_rt::timeout(Duration::from_secs(10), state.stop()).await;
+        let (log, replica) = stopped.expect("the leader waits for room");
+        let last = MAX_UNAPPLIED_WRITES as i64 - 1;
+        assert_eq!(log.reader().last_offset(), last);
+        let [first, second, third] = created;
+        let err = first.await.unwrap().unwrap_err();
+        assert!(
+            matches!(err, ShardError::NotApplied { offset } if offset == last),
+            "{err}"
+        );
+        for waited in [second, third] {
+            let err = waited.await.unwrap().unwrap_err();
+            assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        }
+        storage::close(log, replica).await.unwrap();
+    })
+    .await;
 }
 
 /// The clients of a leader that ends hear at once that it doesn't lead any more, while it still

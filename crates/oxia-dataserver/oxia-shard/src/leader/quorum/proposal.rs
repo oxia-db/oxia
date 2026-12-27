@@ -40,10 +40,14 @@ pub(crate) enum Proposal {
     NoOp,
 }
 
-/// What takes the proposals of a leader, in the order in which they come: the quorum of its term.
+/// What takes the proposals of a leader: the quorum of its term.
 pub(crate) trait ProposalWriter {
-    /// Takes `proposal`, after those of the calls before it, and promises what its apply does. It
-    /// waits for nothing but room to take it: never for the disk, nor for another proposal.
+    /// Takes `proposal`, after those that it took before the call, and promises what its apply does.
+    /// It waits for nothing but room to take it, in its turn: never for the disk.
+    ///
+    /// Of two calls that wait at once, either can be taken first, as can one that comes while another
+    /// was just given its room. Whoever needs an order waits for a call before it makes the next, as
+    /// the stream of a client does; two callers have none between them.
     ///
     /// # Errors
     ///

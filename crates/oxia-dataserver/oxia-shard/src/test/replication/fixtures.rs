@@ -164,6 +164,12 @@ impl FakeReplicationProvider {
         self.reply(follower, Ok(Some(ack)));
     }
 
+    /// Lets the followers answer the truncations that wait, and the next ones.
+    pub fn answer_truncates(&self) {
+        self.block_truncate.set(false);
+        self.changed.notify_waiters();
+    }
+
     /// Queues `reply` for the stream of `follower`, whether open or not yet.
     pub fn reply(&self, follower: &str, reply: Result<Option<Ack>, Status>) {
         self.acks_of(follower).borrow_mut().push_back(reply);
@@ -275,9 +281,7 @@ impl ReplicationProvider for FakeReplicationProvider {
         self.truncates
             .borrow_mut()
             .push((follower.to_owned(), request.clone()));
-        if self.block_truncate.get() {
-            std::future::pending::<()>().await;
-        }
+        until(&self.changed, || (!self.block_truncate.get()).then_some(())).await;
         (self.truncate.borrow_mut())(follower, request)
     }
 

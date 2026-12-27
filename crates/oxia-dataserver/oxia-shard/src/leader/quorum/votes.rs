@@ -24,8 +24,8 @@ use crate::error::ShardError;
 /// holds an entry holds those before it, so one offset per member tells which entries a
 /// majority holds.
 ///
-/// The [loop](super::actor) of the quorum has them. It votes for the leader, as the log makes its
-/// entries durable, and takes the [acks](Ack) of the followers.
+/// The task of the quorum ([`Committing`](super::committing::Committing)) votes for the leader, as the
+/// log makes its entries durable, and takes the [acks](Ack) of the followers.
 #[derive(Debug)]
 pub(super) struct Votes {
     replication_factor: u32,

@@ -72,47 +72,41 @@ pub(in crate::leader::quorum) struct Downstream {
 }
 
 impl Downstream {
-    /// Ends the stream, and waits until the files of a snapshot that it sends are gone.
-    pub(in crate::leader::quorum) async fn close(self) {
-        self.tasks.close().await;
-    }
-}
-
-/// A [`Downstream`] that sends nothing yet: a follower first gets its slot in the votes.
-pub(in crate::leader::quorum) struct Joining<F: Fs, R> {
-    tasks: Tasks,
-    sending: Sending<F, R>,
-}
-
-impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Joining<F, R> {
-    /// To send the entries of the log of `replica`, the leader's, to `member`, which holds those up
-    /// to `ack_offset`. Its acks will be reported to `ack_offset_gauge`.
-    pub(in crate::leader::quorum) fn new(
+    /// Sends the entries of the log of `replica`, the leader's, to `member`, which holds those up to
+    /// `ack_offset`. Its acks are reported to `ack_offset_gauge`, and go to `voter`, unless there is
+    /// none: those of an observer are no votes.
+    pub(in crate::leader::quorum) fn start<F, R>(
         ctx: CancellationToken,
         replica: &Replica<F, R>,
         member: String,
         target: Target,
         ack_offset: i64,
         ack_offset_gauge: SyncGauge,
-    ) -> Self {
+        voter: Option<Voter>,
+    ) -> Self
+    where
+        F: Fs + 'static,
+        R: ReplicateStreamProvider + 'static,
+    {
+        ack_offset_gauge.record(ack_offset);
         let tasks = Tasks::new(ctx);
         let ctx = tasks.ctx().clone();
-        let sending = Sending::new(ctx, replica, member, target, ack_offset, ack_offset_gauge);
-        Joining { tasks, sending }
-    }
-
-    /// The last entry that the member holds.
-    pub(in crate::leader::quorum) fn ack_offset(&self) -> i64 {
-        self.sending.ack_offset()
-    }
-
-    /// Starts to send. The acks go to `voter`, unless there is none: those of an observer are no
-    /// votes.
-    pub(in crate::leader::quorum) fn start(self, voter: Option<Voter>) -> Downstream {
-        let Joining { tasks, mut sending } = self;
-        sending.join(voter);
+        let sending = Sending::new(
+            ctx,
+            replica,
+            member,
+            target,
+            ack_offset,
+            ack_offset_gauge,
+            voter,
+        );
         tasks.spawn(sending.run());
         Downstream { tasks }
+    }
+
+    /// Ends the stream, and waits until the files of a snapshot that it sends are gone.
+    pub(in crate::leader::quorum) async fn close(self) {
+        self.tasks.close().await;
     }
 }
 

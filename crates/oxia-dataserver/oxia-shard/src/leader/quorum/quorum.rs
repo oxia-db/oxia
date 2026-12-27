@@ -12,36 +12,54 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The handle on the quorum of the term that this member leads.
+//! The quorum of the term that this member leads, which appends the entries.
 
+use std::cell::{Cell, RefCell, RefMut};
+use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use buffa::Message;
 use oxia_async::{CancellationToken, Promise as Given, Resolver, Tasks, promise};
+use oxia_metrics::{SyncGauge, Unit, labels_for_shard, new_sync_gauge};
 use oxia_proto::replication::{EntryId, LogEntry};
+use oxia_rt::yield_now;
 use roble::Fs;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
-use super::actor::{Actor, Call, Channels, Proposed};
+use super::committing::{Committing, InFlight};
+use super::downstream::Downstream;
+use super::members::Member;
 use super::proposal::Value;
+use super::votes::{Ack, Votes};
 use super::{Proposal, ProposalWriter};
 use crate::error::ShardError;
 use crate::log::{Log, LogReader};
-use crate::replica::{Answers, Replica};
+use crate::replica::{Answer, Answers, Replica};
 use crate::replication::ReplicateStreamProvider;
 use crate::shard::{Committed, ShardEnv};
 use crate::{LogConfig, Promise, Role};
 
-/// How many proposals wait for the loop at most. Whoever makes one more waits for room.
-pub(super) const MAX_WAITING_PROPOSALS: usize = 1024;
+/// How many writes the quorum takes at most that aren't applied yet. Whoever makes one more waits:
+/// the clients, and the leader's own tasks as well, whose wait ends with the term at the latest.
+///
+/// A change of the shard must not wait for room: without a majority none may ever come, and the
+/// change holds up the next term. So what a member writes while it becomes the leader never does. The
+/// no-op and the features are the first writes of the term, which find room. The deletions of the
+/// ephemeral records without a session can be many: they go past the limit ([`Quorum::propose`]), and
+/// are bounded by the records that its database holds as the term begins, 1,000 of them to an entry.
+pub(in crate::leader) const MAX_UNAPPLIED_WRITES: usize = 1024;
 
-/// The quorum of the term that this member leads: the handle on its [loop](super::actor), which has
-/// the log while the term lasts, and alone writes it.
+/// How many entries are appended in a row at most, before the other tasks of the slot get their turn:
+/// a client can have many writes ready, and nothing makes it wait.
+pub(super) const MAX_APPENDS_IN_A_ROW: usize = 64;
+
+/// The quorum of the term that this member leads. It has the log while the term lasts, and alone
+/// writes it: a call appends the entry of its proposal itself, without a queue. What comes later, from the disk and from the followers, is for [`Committing`].
 ///
 /// A proposal is answered by the [`Replica`] of the leader, which applies its entry once it is
-/// committed. The leader has the quorum, and ends it. Whoever proposes needs it until the loop has
-/// the proposal: the promise of its answer goes on alone.
+/// committed. The leader has the quorum, and ends it.
 pub(crate) struct Quorum<F: Fs, R> {
     pub(super) env: Rc<ShardEnv<F, R>>,
     pub(super) term: i64,
@@ -51,13 +69,59 @@ pub(crate) struct Quorum<F: Fs, R> {
     /// followers compares theirs with.
     pub(super) leader_head: EntryId,
     max_entry_size: usize,
-    proposals: mpsc::Sender<Proposed>,
-    calls: mpsc::UnboundedSender<Call<F, R>>,
-    /// The loop, in the context of the term.
+    state: Rc<RefCell<State>>,
+    /// The appends that aren't settled yet, in the order of the log.
+    in_flight: mpsc::UnboundedSender<InFlight>,
+    /// For the voters of the followers.
+    pub(super) to_count: mpsc::UnboundedSender<Ack>,
+    /// The room for the writes that aren't applied yet. It closes with the term.
+    room: Arc<Semaphore>,
+    /// How many entries were appended since a caller last gave way.
+    appends_in_a_row: Cell<usize>,
+    /// The task of [`Committing`], in the context of the term.
     pub(super) tasks: Tasks,
 }
 
-/// What a quorum starts with, for the leader: the handle on it, the answers of its proposals, for
+/// What changes in a quorum while its term lasts.
+///
+/// Whoever borrows it waits for nothing meanwhile. To resolve a promise, to start a task or to
+/// cancel one inside a borrow is fine: that only wakes tasks, which run later.
+pub(super) struct State {
+    /// None once it went back, at the end of the term.
+    pub(super) log: Option<Log>,
+    pub(super) votes: Votes,
+    /// Whether it refuses the writes, for a split.
+    is_frozen: bool,
+    /// Who waits for a majority to hold an entry, with its offset.
+    pub(super) waiting: Vec<(i64, Resolver<()>)>,
+    /// The members that get the entries.
+    pub(super) downstreams: BTreeMap<Member, Downstream>,
+    head_offset_gauge: SyncGauge,
+    commit_offset_gauge: SyncGauge,
+}
+
+impl State {
+    /// Commits the entries of the term that a majority holds, and tells those who wait for a
+    /// majority.
+    pub(super) fn count(&mut self) {
+        let Some(log) = &mut self.log else {
+            return;
+        };
+        if let Some(offset) = self.votes.committed() {
+            log.commit_up_to(offset);
+        }
+        self.head_offset_gauge.record(self.votes.durable_offset());
+        let quorum_commit_offset = log.reader().quorum_commit_offset();
+        self.commit_offset_gauge.record(quorum_commit_offset);
+        let votes = &self.votes;
+        let is_held = |(offset, _): &mut (i64, _)| votes.majority_holds(*offset);
+        for (_, answer) in self.waiting.extract_if(.., is_held) {
+            answer.resolve(());
+        }
+    }
+}
+
+/// What a quorum starts with, for the leader: the quorum, the answers of its proposals, for
 /// the replica to give, and the log, which it gives back as it [closes](Quorum::close).
 pub(crate) type Started<F, R> = (Quorum<F, R>, Answers, Given<Log>);
 
@@ -72,44 +136,69 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
         leader_head: EntryId,
         replication_factor: u32,
     ) -> Started<F, R> {
-        let (started, actor) = Self::new(ctx, replica, log, leader_head, replication_factor);
-        started.0.tasks.spawn(actor.run());
+        let (started, committing) = Self::new(ctx, replica, log, leader_head, replication_factor);
+        started.0.tasks.spawn(committing.run());
         started
     }
 
-    /// The quorum of [`start`](Self::start), and its loop, which doesn't run yet.
+    /// The quorum of [`start`](Self::start), and its task, which doesn't run yet.
     pub(super) fn new(
         ctx: CancellationToken,
         replica: &Replica<F, R>,
         log: Log,
         leader_head: EntryId,
         replication_factor: u32,
-    ) -> (Started<F, R>, Actor<F, R>) {
+    ) -> (Started<F, R>, Committing<F, R>) {
         let env = Rc::clone(replica.env());
+        let labels = labels_for_shard(&env.namespace, env.shard);
+        let gauge = |name, description| new_sync_gauge(name, description, Unit::NONE, &labels);
         let tasks = Tasks::new(ctx);
-        let (calls, to_answer) = mpsc::unbounded_channel();
-        let (proposals, to_append) = mpsc::channel(MAX_WAITING_PROPOSALS);
+        let (in_flight, to_settle) = mpsc::unbounded_channel();
+        let (to_count, acks) = mpsc::unbounded_channel();
         let (to_apply, answers) = mpsc::unbounded_channel();
         let (give_back, given_back) = promise();
+        let reader = log.reader().clone();
+        let mut state = State {
+            votes: Votes::new(replication_factor, reader.durable_offset()),
+            log: Some(log),
+            is_frozen: false,
+            waiting: Vec::new(),
+            downstreams: BTreeMap::new(),
+            head_offset_gauge: gauge("oxia_server_leader_head_offset", "The current head offset"),
+            commit_offset_gauge: gauge(
+                "oxia_server_leader_commit_offset",
+                "The current commit offset",
+            ),
+        };
+        state.count();
+        let state = Rc::new(RefCell::new(state));
+        let room = Arc::new(Semaphore::new(MAX_UNAPPLIED_WRITES));
+        let committing = Committing {
+            ctx: tasks.ctx().clone(),
+            env: Rc::clone(&env),
+            state: Rc::clone(&state),
+            room: Arc::clone(&room),
+            in_flight: to_settle,
+            oldest: None,
+            failed_offset: None,
+            to_apply,
+            acks,
+            give_back,
+        };
         let quorum = Quorum {
             term: replica.term().number,
-            reader: log.reader().clone(),
+            reader,
             leader_head,
             max_entry_size: max_entry_size(&env.config.log_config),
-            proposals,
-            calls,
+            state,
+            in_flight,
+            to_count,
+            room,
+            appends_in_a_row: Cell::new(0),
             tasks,
             env,
         };
-        let channels = Channels {
-            calls: to_answer,
-            proposals: to_append,
-            to_apply,
-            give_back,
-        };
-        let ctx = quorum.tasks.ctx().clone();
-        let actor = Actor::new(ctx, replica, log, replication_factor, channels);
-        ((quorum, answers, given_back), actor)
+        ((quorum, answers, given_back), committing)
     }
 }
 
@@ -129,72 +218,91 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         self.tasks.ctx()
     }
 
-    /// Has the loop append the entry of `value`.
+    /// The state, to look at or to change, but not across an await.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`]: the term ended. From then on, only its task changes it.
+    pub(super) fn state(&self) -> Result<RefMut<'_, State>, ShardError> {
+        if self.ctx().is_cancelled() {
+            return Err(NOT_LEADER);
+        }
+        Ok(self.state.borrow_mut())
+    }
+
+    /// As [`write`](ProposalWriter::write), without a wait for room: for the many deletions that a
+    /// member may have to propose while it becomes the leader. Its shard takes no other change
+    /// meanwhile, not even the next term, so they must not wait for a majority, which may never come.
     ///
     /// # Errors
     ///
     /// Those of [`write`](ProposalWriter::write).
-    async fn propose(&self, value: Value) -> Result<Promise<Committed>, ShardError> {
-        let value = self.check_size(value)?;
-        let (resolver, committed) = promise();
-        let proposed = Proposed {
-            value,
-            proposed_at: Instant::now(),
-            resolver,
-        };
-        let role = Role::Leader;
-        let taken = self.proposals.send(proposed).await;
-        taken.map_err(|_| ShardError::NotLeader { role })?;
-        Ok(Promise::new(committed))
+    pub(crate) async fn propose(
+        &self,
+        proposal: Proposal,
+    ) -> Result<Promise<Committed>, ShardError> {
+        let committed = self.append(proposal.into_value(), Instant::now(), None)?;
+        self.give_way().await;
+        Ok(committed)
     }
 
-    /// `value`, if its entry fits in a segment of the log. The loop checks it again, at the offset
-    /// that it gives the entry: it can be a little larger there, and that of a session is made there.
-    fn check_size(&self, value: Value) -> Result<Value, ShardError> {
-        let Value::Encoded(value) = value else {
-            return Ok(value);
-        };
+    /// Appends the entry of `value`, proposed at `proposed_at`, at the next offset of the log. It
+    /// keeps `room` until it is applied, or fails.
+    fn append(
+        &self,
+        value: Value,
+        proposed_at: Instant,
+        room: Option<OwnedSemaphorePermit>,
+    ) -> Result<Promise<Committed>, ShardError> {
+        let mut state = self.state()?;
+        if state.is_frozen {
+            // The clients route their writes again, to the split children once the split completes
+            return Err(NOT_LEADER);
+        }
+        let log = state.log.as_mut().ok_or(NOT_LEADER)?;
+        let env = &self.env;
+        // It goes back once an append fails: the log drops the entries after that one
+        let offset = log.reader().next_offset();
         let entry = LogEntry {
             term: self.term,
-            offset: self.reader.next_offset(),
-            value,
-            timestamp: u64::MAX,
+            offset,
+            value: value.at(env.shard, offset),
+            timestamp: env.now_millis(),
             ..LogEntry::default()
         };
         check_entry_size(&entry, self.max_entry_size)?;
-        Ok(Value::Encoded(entry.value))
+        tracing::debug!(
+            namespace = env.namespace,
+            shard = env.shard,
+            term = entry.term,
+            offset = entry.offset,
+            timestamp = entry.timestamp,
+            "Appending proposal to WAL"
+        );
+        let append = log.append(&entry);
+        let (resolver, committed) = promise();
+        let answer = Answer::new(offset, proposed_at, resolver, room);
+        // Its task takes them as long as the term lasts
+        let _ = self.in_flight.send(InFlight::Entry { append, answer });
+        Ok(Promise::new(committed))
     }
 
-    /// Has the loop answer the call that `call` makes.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::NotLeader`]: the term ended.
-    pub(super) async fn call<T>(
-        &self,
-        call: impl FnOnce(Resolver<T>) -> Call<F, R>,
-    ) -> Result<T, ShardError> {
-        let (answer, answered) = promise();
-        // A loop that has ended, or that ends, drops the call, and its answer with it
-        let _ = self.calls.send(call(answer));
-        let role = Role::Leader;
-        answered.await.map_err(|_| ShardError::NotLeader { role })
+    /// Gives way to the other tasks of the slot, once enough entries were appended in a row.
+    async fn give_way(&self) {
+        let appends = self.appends_in_a_row.get() + 1;
+        self.appends_in_a_row.set(appends % MAX_APPENDS_IN_A_ROW);
+        if appends == MAX_APPENDS_IN_A_ROW {
+            yield_now().await;
+        }
     }
 
-    /// What `look` finds in the loop, between two messages.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`call`](Self::call).
-    pub(super) async fn look<T: 'static>(
-        &self,
-        look: impl FnOnce(&Actor<F, R>) -> T + 'static,
-    ) -> Result<T, ShardError> {
-        let look = |answer: Resolver<T>| {
-            let look = move |actor: &Actor<F, R>| answer.resolve(look(actor));
-            Call::Look(Box::new(look))
-        };
-        self.call(look).await
+    /// Waits until the entries proposed so far are durable, or dropped by the log. Returns the
+    /// offset of the last durable one.
+    async fn settle(&self) -> Result<i64, ShardError> {
+        drop(self.state()?);
+        let (reached, settled) = promise();
+        let _ = self.in_flight.send(InFlight::Mark(reached));
+        settled.await.map_err(|_| NOT_LEADER)
     }
 
     /// Waits until the entries proposed so far are durable, or dropped by the log.
@@ -203,7 +311,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     ///
     /// [`ShardError::NotLeader`]: the term ended.
     pub(crate) async fn settled(&self) -> Result<(), ShardError> {
-        self.call(Call::Settle).await.map(drop)
+        self.settle().await.map(drop)
     }
 
     /// Waits until the write that `written` promises the answer of is durable.
@@ -228,7 +336,11 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     ///
     /// [`ShardError::NotLeader`]: the term ended.
     pub(crate) async fn freeze(&self, frozen: bool) -> Result<i64, ShardError> {
-        self.call(|answer| Call::Freeze { frozen, answer }).await
+        self.state()?.is_frozen = frozen;
+        if !frozen {
+            return Ok(self.state()?.votes.durable_offset());
+        }
+        self.settle().await
     }
 
     /// Waits until a majority of the members holds the entry at `offset`.
@@ -237,7 +349,15 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     ///
     /// [`ShardError::NotLeader`]: the term ended.
     pub(crate) async fn held(&self, offset: i64) -> Result<(), ShardError> {
-        self.call(|answer| Call::Hold { offset, answer }).await
+        let (answer, held) = promise();
+        {
+            let mut state = self.state()?;
+            if state.votes.majority_holds(offset) {
+                return Ok(());
+            }
+            state.waiting.push((offset, answer));
+        }
+        held.await.map_err(|_| NOT_LEADER)
     }
 
     /// Ends the term: takes no more proposals, stops sending the entries, and waits for
@@ -246,23 +366,31 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     pub(crate) async fn close(&self, log: Given<Log>) -> Log {
         self.tasks.close().await;
         let log = log.await;
-        log.expect("the loop that had the log panicked")
+        log.expect("the task that gives the log back panicked")
     }
 }
 
 impl<F: Fs + 'static, R: 'static> ProposalWriter for Quorum<F, R> {
-    /// Appends the entry of `proposal`, and sends it to the followers once it is durable. The
-    /// promise is what its apply does. A quorum that is frozen breaks it, as one whose term ends
-    /// before it takes the proposal: the entry is in no log.
+    /// Appends the entry of `proposal`, once there is room among the writes that aren't applied
+    /// yet, and sends it to the followers once it is durable. The promise is what its apply does.
+    /// On an error, the entry is in no log.
     ///
     /// # Errors
     ///
-    /// - [`ShardError::NotLeader`]: the term ended.
+    /// - [`ShardError::NotLeader`]: the term ended, or the quorum is frozen.
     /// - [`ShardError::EntryTooLarge`]: the entry doesn't fit in a segment of the log.
     async fn write(&self, proposal: Proposal) -> Result<Promise<Committed>, ShardError> {
-        self.propose(proposal.into_value()).await
+        let proposed_at = Instant::now();
+        let room = Arc::clone(&self.room).acquire_owned().await;
+        let room = room.map_err(|_| NOT_LEADER)?;
+        let committed = self.append(proposal.into_value(), proposed_at, Some(room))?;
+        self.give_way().await;
+        Ok(committed)
     }
 }
+
+/// What whoever asks a quorum hears once its term ended, or while it is frozen.
+const NOT_LEADER: ShardError = ShardError::NotLeader { role: Role::Leader };
 
 /// What an entry takes in a segment of the log beyond its bytes: the header of its record, in
 /// the format of the Go WAL.
@@ -270,7 +398,7 @@ const ENTRY_OVERHEAD: u64 = 12;
 
 /// The size of the largest entry, encoded, that a log of `config` takes: a segment, less what
 /// the entry takes there beyond its bytes.
-pub(super) fn max_entry_size(config: &LogConfig) -> usize {
+fn max_entry_size(config: &LogConfig) -> usize {
     let size = config.segment_size - ENTRY_OVERHEAD;
     usize::try_from(size).unwrap_or(usize::MAX)
 }
@@ -280,7 +408,7 @@ pub(super) fn max_entry_size(config: &LogConfig) -> usize {
 /// # Errors
 ///
 /// [`ShardError::EntryTooLarge`]: it isn't.
-pub(super) fn check_entry_size(entry: &LogEntry, max: usize) -> Result<(), ShardError> {
+fn check_entry_size(entry: &LogEntry, max: usize) -> Result<(), ShardError> {
     let size = entry.encoded_len() as usize;
     if size > max {
         return Err(ShardError::EntryTooLarge { size, max });
