@@ -320,9 +320,9 @@ others of its connection.
 **The calls for the whole server cross to the ctl slot** (D54), whole and unread. The router
 of the internal port sends every call of `OxiaCoordination` that is for no shard, these
 three, over a `ServerBridge` of grpc-compio's to a server of the ctl slot that has no port,
-and whose service (`ctl/service.rs`) has it make the change. The accepting core has checked the
-token by then, and keeps the connection; the ctl slot checks the instance. The service of
-the data slots has the other methods of `OxiaCoordination`: each of the two answers
+and whose service (`ctl/service/coordination.rs`) has it make the change. The accepting core
+has checked the token by then, and keeps the connection; the ctl slot checks the instance.
+The service of the data slots has the other methods of `OxiaCoordination`: each of the two answers
 `Unimplemented` to those of the other, which never come to it. A server without a
 coordinator has no internal port, and no such server.
 

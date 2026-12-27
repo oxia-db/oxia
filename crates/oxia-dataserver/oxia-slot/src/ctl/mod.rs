@@ -12,13 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The [`CtlSlot`], how it starts ([`CtlSlots`]), what it is told ([`ToCtl`]), and how it follows the
-//! file of the configuration. It has the table of the shards (`route_table`), and the
-//! [`MANIFEST`](Manifest), which a `Handshake` binds to an instance.
+//! The [`CtlSlot`], how it starts ([`CtlSlots`]), what it is told ([`ToCtl`]), how it follows the file
+//! of the configuration (`config`), and the services that it serves (`service`). It has the table of
+//! the shards (`route_table`), and the [`MANIFEST`](Manifest), which a `Handshake` binds to an instance.
 
-mod config_watch;
+mod config;
 mod ctl;
-mod health;
 mod initial_shards;
 pub(crate) mod manifest;
 mod message;

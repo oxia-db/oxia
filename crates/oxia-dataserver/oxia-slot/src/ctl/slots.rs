@@ -29,9 +29,8 @@ use oxia_shard::{LeaderCount, ShardDirector};
 
 use super::CtlSlot;
 use super::ctl::FsOf;
-use super::health::HealthService;
 use super::manifest::Manifest;
-use super::service::CtlService;
+use super::service::{CtlService, HealthService};
 use crate::Bridge;
 use crate::assignments::Assignments;
 use crate::instance::InstanceCheck;

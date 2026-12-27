@@ -107,10 +107,11 @@ oxia-slot         the slots, which send each other messages, with what both use:
                   that shard
   assignments     a version of the assignments, with what the calls look up in it; what a slot
                   has of the latest, and its clients that follow them
-  ctl             the ctl slot, how it starts, what it is told, the calls for the whole server
-                  and the health checks, which it serves, and how it watches the file of the
-                  configuration; it changes the whole server, and has the table of the shards
+  ctl             the ctl slot, how it starts, what it is told, and the changes of the whole
+                  server, with the table of the shards
+    config        how the server follows the file of its configuration
     manifest      the MANIFEST, and its JSON
+    service       a file per service: the calls for the whole server, and the health checks
   data            the data slots, what they start from, how they start, what they are told, and
                   which services a port has
     port          how a call gets in: the gRPC server of a port, and the check of the authority

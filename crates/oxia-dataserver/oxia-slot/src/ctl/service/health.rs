@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! `Health`, the health service of gRPC, on both ports, as Go's `ClosableHealthServer`
-//! ([routing](../../../../../docs/rust/3-routing.md) §9): the coordinator
+//! ([routing](../../../../../../docs/rust/3-routing.md) §9): the coordinator
 //! watches it, and the probes of Kubernetes check it.
 //!
 //! It knows two services: the whole server, whose name is empty, and its
@@ -42,19 +42,19 @@ use crate::stream::{ReplyStream, stream_replies};
 const READINESS: &str = "oxia-readiness";
 
 #[cfg(test)]
-#[path = "../test/ctl/health.rs"]
+#[path = "../../test/ctl/service/health.rs"]
 mod tests;
 
 /// The health service of the server, told from the assignments of its ctl.
 #[derive(Debug)]
-pub(super) struct HealthService {
+pub(in crate::ctl) struct HealthService {
     assignments: Rc<SlotAssignments>,
 }
 
 impl HealthService {
     /// The health of the server whose ctl has `assignments`.
     #[must_use]
-    pub(super) fn new(assignments: Rc<SlotAssignments>) -> Self {
+    pub(in crate::ctl) fn new(assignments: Rc<SlotAssignments>) -> Self {
         HealthService { assignments }
     }
 }

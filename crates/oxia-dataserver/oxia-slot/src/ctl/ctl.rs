@@ -27,7 +27,7 @@ use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_shard::{LeaderCount, ShardDirector, ShardReader};
 use tokio::sync::Mutex;
 
-use super::config_watch::watch_config;
+use super::config::watch_config;
 use super::initial_shards::lead_initial_shards;
 use super::manifest::{Binding, Manifest};
 use super::route_table::RouteTable;

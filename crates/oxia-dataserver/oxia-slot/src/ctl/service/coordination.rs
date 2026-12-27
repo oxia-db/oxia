@@ -14,7 +14,7 @@
 
 //! The service of the ctl slot: the calls of `OxiaCoordination` for the whole server, from
 //! `internal_rpc_server.go`, which cross from the internal port of the data slots
-//! ([routing](../../../../../docs/rust/3-routing.md) §9).
+//! ([routing](../../../../../../docs/rust/3-routing.md) §9).
 //!
 //! What they log names their client (`peer`), as in Go: at info, the logger leaves out the spans of
 //! the calls, which name it too.
@@ -34,12 +34,12 @@ use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinatio
 use oxia_shard::{ShardDirector, feature};
 use tracing::field::display;
 
-use super::CtlSlot;
-use super::manifest::Binding;
+use crate::ctl::CtlSlot;
+use crate::ctl::manifest::Binding;
 use crate::error::SlotError;
 
 #[cfg(test)]
-#[path = "../test/ctl/service/mod.rs"]
+#[path = "../../test/ctl/service/coordination/mod.rs"]
 mod tests;
 
 /// The answer to a call: the encoding of its response, or the status that it ends with.
@@ -48,12 +48,12 @@ type Answer = Result<Response<Bytes>, Status>;
 /// The service of the ctl slot. It answers `Unimplemented` to the calls of a shard, which the data
 /// slots serve.
 #[derive(Debug)]
-pub(super) struct CtlService<D: ShardDirector + 'static> {
+pub(in crate::ctl) struct CtlService<D: ShardDirector + 'static> {
     slot_ctx: SlotContext<CtlSlot<D>>,
 }
 
 impl<D: ShardDirector + 'static> CtlService<D> {
-    pub(super) fn new(slot_ctx: SlotContext<CtlSlot<D>>) -> Self {
+    pub(in crate::ctl) fn new(slot_ctx: SlotContext<CtlSlot<D>>) -> Self {
         CtlService { slot_ctx }
     }
 }
