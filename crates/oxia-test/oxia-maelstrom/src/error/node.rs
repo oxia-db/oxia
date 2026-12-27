@@ -16,8 +16,8 @@
 
 use std::io;
 
-use oxia_ctl::error::CtlError;
-use oxia_server_old::error::DataServerError;
+use oxia_server::error::DataServerError;
+use oxia_slot::error::SlotError;
 
 use crate::error::{DispatchError, MessageError};
 
@@ -41,7 +41,7 @@ pub enum NodeError {
     Coordinator(std::process::ExitStatus),
     /// The data server couldn't be bound to its instance.
     #[error("failed to create dataserver manifest: {0}")]
-    Manifest(#[from] CtlError),
+    Manifest(#[from] SlotError),
     /// The data server couldn't start.
     #[error("failed to start dataserver: {0}")]
     Start(#[source] DataServerError),

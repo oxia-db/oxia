@@ -65,20 +65,22 @@ fn test_send_error_replies_with_generic_code() {
     assert_eq!(res.body.text, "write failed");
 }
 
-#[test]
-fn test_send_error_with_code_logs_write_failure() {
+#[compio::test]
+async fn test_send_error_with_code_logs_write_failure() {
     let output = Output::new("n2", Closed);
 
-    let logs = capture_logs(|| output.send_error_with_code(7, "c1", 11, "temporarily-unavailable"));
+    let logs =
+        capture_logs(async { output.send_error_with_code(7, "c1", 11, "temporarily-unavailable") })
+            .await;
 
     assert!(logs.contains("Failed to send the error"), "{logs}");
 }
 
-#[test]
-fn test_send_stream_error_logs_write_failure() {
+#[compio::test]
+async fn test_send_stream_error_logs_write_failure() {
     let output = Output::new("n2", Closed);
 
-    let logs = capture_logs(|| output.send_stream_error("n3", 9));
+    let logs = capture_logs(async { output.send_stream_error("n3", 9) }).await;
 
     assert!(logs.contains("Failed to send the stream error"), "{logs}");
 }
