@@ -79,12 +79,12 @@ How each thing a Go test relies on converts:
 | In Go | In Rust |
 |---|---|
 | Mock gRPC streams (`MockServerReplicateStream`, `MockRpcClient`, …) | The frames of [routing](3-routing.md) §4, exchanged in memory. A shard's entry takes frames, so a test drives a shard with no network and no mock of one. |
-| Fakes of the director, dispatcher and controllers | The real ones, on a disk of the test's: a service gets its shard from a director, as in a server. Only the other servers are fakes: the followers of a leader, behind `ReplicationRpc`. |
+| Fakes of the director, dispatcher and controllers | The real ones, on a disk of the test's: a service gets its shard from a director, as in a server. Only the other servers are fakes: the followers of a leader, behind `ReplicationProvider`. |
 | `MockedClock`, and waits in real time | A unit test runs on compio and its real clock (D48). Logic that depends on time takes the time as an argument, or is a function of durations, and is tested as such; a loop is tested by its effect, with a short interval, never by asserting an exact time or that something hasn't happened yet. A test that needs an exact deadline, or a fixed timeout too long to wait out, is a scenario of the simulation (§5), in virtual time. |
 | A Pebble store and a log in a temporary directory | roble and the log on roble's simulated filesystem, or on a temporary directory where the test is about real files. |
 | `errorfs`, the crashable filesystem, `os.Chmod` | The simulated filesystem, which fails any single operation and crashes on command. It renames files only: a test that renames directories, as the installation of a snapshot does, runs on `DirFs`, a layer over it in the tests of `oxia-db`. |
 | Failpoints | The same names (§4). |
-| A server on `localhost:0` | The same, on compio. |
+| A server on `localhost:0` | The same, on compio, on a task of its own, and on ports that the test picks: it waits until their health service answers. |
 | Unexported constructors and struct literals in white-box tests | Tests inside the module they test. |
 | `t.TempDir`, `t.Cleanup`, `t.Context` | Their equivalents in a small test-support crate. |
 
@@ -202,11 +202,11 @@ itself: its scheduler, its clock, its random numbers, and machines, processes wi
 cores, disks and networks. Built with `RUSTFLAGS="--cfg compio_sim"`, compio is the
 compio-dst crates, the same release with compio-sim's hooks and the same library names,
 so the code is the same in both builds; the workspace's `Cargo.toml` picks one or the
-other. roble, from crates.io, takes compio itself: the simulated builds load
-`crates/oxia-test/oxia-sim/config.toml`, which patches its compio with compio-dst and keeps a lockfile of its
-own, `Cargo.lock` ([its README](../../crates/oxia-test/oxia-sim/README.md)), so roble's files are on
-the simulated disk too. The simulated build has its own target directory, `target/sim`,
-and compiles on Linux only.
+other. roble, from crates.io, takes compio itself, so its files would be on the real
+disk. [`crates/oxia-test/oxia-sim`](../../crates/oxia-test/oxia-sim/README.md) works
+around it until roble takes compio-dst too: the simulated builds load its `config.toml`,
+which patches roble's compio with compio-dst and keeps a lockfile of its own. The
+simulated build has its own target directory, `target/sim`, and compiles on Linux only.
 
 compio-sim replaces libc's clocks and its random numbers too. So the servers read time
 with std's `Instant` and `SystemTime`, sleep on compio's timers, and draw their random
@@ -220,7 +220,7 @@ the real compio. It appears in no test of theirs.
 ### 5.2 `oxia-integration`
 
 - **The cluster.** Each data server runs as a process of compio-sim on a machine of its
-  own, whose `ServerConfig` puts roble's real filesystem over its machine's disk
+  own, whose `DataServer` puts roble's real filesystem over its machine's disk
   of compio-sim, which keeps what the server synced across a crash (`Cluster::disk`). A
   crash kills the process, which ends every task of the server and closes its sockets at
   once, and its disk loses power: what it didn't sync is lost, kept or torn, as the seed
@@ -295,7 +295,7 @@ the real compio. It appears in no test of theirs.
 - **Scenarios of one component**, through its public API, where only explored schedules
   find the bug: the log under crashes at each disk operation, the handshakes of the
   coordinator and of a leader with its followers, the expiry of sessions at their exact
-  deadline, and the routing while shards come and go on other slots.
+  deadline, and the routing while shards are deleted and made again, as clients call them.
 
 ### 5.3 Running it
 

@@ -190,7 +190,7 @@ part of the protocol:
 | `ErrSessionNotFound`, `ErrNamespaceNotFound`, `ErrShardNotFound` | `NOT_FOUND` | `SESSION_NOT_FOUND`, `NAMESPACE_NOT_FOUND`, `SHARD_NOT_FOUND` |
 | `ErrInvalidTerm`, `ErrInvalidStatus`, `ErrNotificationsNotEnabled`, `ErrResourceConflict`, `ErrUnsupportedFeatures` | `FAILED_PRECONDITION` | `INVALID_TERM`, `INVALID_STATUS`, `NOTIFICATIONS_NOT_ENABLED`, `RESOURCE_CONFLICT`, `UNSUPPORTED_FEATURES` |
 | `ErrNotInitialized`, `ErrResourceUnavailable` | `UNAVAILABLE` | `NOT_INITIALIZED`, `RESOURCE_UNAVAILABLE` |
-| A status that a call passes on, such as the error of a stream | Its own | `UNKNOWN` |
+| A status that a call passes on, such as the error of a stream | Its own | `UNKNOWN`, which the Rust data server leaves out: it names no error |
 | A request that the server's checks refuse, such as one without a shard id | Its own | none |
 | Anything else | `UNKNOWN` | none |
 
@@ -204,11 +204,11 @@ then the authority, on the public port. Where it differs:
 
 - The request message is decoded last, as its service gets it: a call that also names another
   instance, or an authority that isn't allowed, gets that refusal, where Go answers
-  `INTERNAL`. But for the calls whose shard Go checks before their authority, `Write`,
-  `Read`, `List` and `RangeScan`, whose shard is optional, and `WriteStream`: the port
-  leaves the refusal of their authority to their service, which answers it once the call
-  names its shard, as Go, so that one that doesn't, or whose message doesn't decode, gets
-  Go's answer.
+  `INTERNAL`.
+- The authority is checked before the shard, whatever the method. Go checks the shard first
+  for `Write`, `Read`, `List` and `RangeScan`, whose shard is optional, and `WriteStream`,
+  so a call of theirs that names no shard, with an authority that isn't allowed, is told of
+  its shard there, and of its authority here. The same calls are refused.
 - A message of a `WriteStream` that doesn't decode ends the call at once, as one over the
   size limit does: the writes before it that still wait for the shard are dropped,
   unanswered, where Go proposes them first. And if it is the first message, the call may
@@ -371,11 +371,11 @@ integers are 32 bits, big-endian.
 and syncs the mapping; fanwal doesn't map files, which would stop the shard's thread
 on a page fault, and writes with direct I/O where the file system supports it.
 
-**Memory.** The logs cache their entries in `storage.wal.cacheSizeMB`, 256 MiB by
-default, one budget for the process. The key is the Rust server's only: the Go
-server's YAML parser ignores a key it doesn't know, so a file that sets it still
-loads there, but `conf/schema/dataserver.json`, which the Go options generate,
-doesn't list it, and an editor that checks the file against it flags it.
+**Memory.** `storage.wal.cacheSizeBytes`, 268435456 (256 MiB) by default, is the limit
+of the memory that all the logs of the server cache their entries in. The key is the
+Rust server's only: the Go server's YAML parser ignores a key it doesn't know, so a file
+that sets it still loads there, but `conf/schema/dataserver.json`, which the Go options
+generate, doesn't list it, and an editor that checks the file against it flags it.
 
 ### 2.3 Snapshots
 
@@ -485,6 +485,11 @@ The files are Pebble's, moved as they are from one node to another. So a snapsho
 a Go leader is what a Rust follower opens, and the reverse, which is why roble's
 compatibility with Pebble's files is a matter of correctness in a mixed cluster and not
 of convenience.
+
+A shard of the Go server has two more methods, for a backup: `Checkpoint` takes a snapshot of
+its database, whose offset and term `ReadCheckpoint` reads, and `WithDatabase` runs a function
+on the directory of the database that a checkpoint was taken from. The Rust server has no
+counterpart of them yet, for lack of a caller: in Go too, only the tests call them.
 
 ## 3. Bytes that two nodes must agree on
 

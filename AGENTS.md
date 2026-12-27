@@ -34,10 +34,11 @@ just docker           # Build Docker image (oxia:latest)
 just license-check    # Verify copyright headers
 just license-format   # Auto-format copyright headers
 just rust-fmt         # Format the Rust workspace (rust-fmt-check checks it)
-just rust-lint        # Run clippy on the Rust workspace with -D warnings, rust-module-files, rust-source-files and rust-shard-boundary
+just rust-lint        # Run clippy on the Rust workspace with -D warnings, rust-module-files, rust-source-files, rust-shard-boundary and rust-detached-tasks
 just rust-module-files # Check that lib.rs and mod.rs hold declarations only, and that the tests are in src/test/
 just rust-source-files # Check the size of the Rust files, and where their tests and test data are
-just rust-shard-boundary # Check that the shards (oxia-shard, oxia-db, oxia-key, oxia-crc) name no message of the coordinator
+just rust-shard-boundary # Check that the shards (oxia-shard, oxia-db, oxia-key, oxia-crc, oxia-stream) name no message of the coordinator
+just rust-detached-tasks # Check that no code detaches a task, which nothing would wait for: its owner's `Tasks` starts it
 just rust-sim-ignores  # Check that no new test is ignored under compio-sim (sim-ignore-allowlist.txt; --update shrinks it)
 just rust-ledger      # Check that the tests' ledger has an entry for each Go test of the baseline
 just rust-doc         # Build the Rust docs with -D warnings, so a broken doc link fails
