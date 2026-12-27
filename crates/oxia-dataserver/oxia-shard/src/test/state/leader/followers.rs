@@ -14,17 +14,178 @@
 
 //! The tests of the followers.
 
+use oxia_error::Status as GrpcStatus;
 use oxia_proto::io::oxia::proto::v1::Status;
+use oxia_proto::replication::TruncateResponse;
 use oxia_rt::spawn;
 use std::time::Duration;
 
-use crate::Role;
+use crate::replication::tests::FakeReplicationProvider;
+use crate::{NewFollower, Role, ShardControl};
+use oxia_db::tests::{put, puts, write_entry};
 
-use super::fixtures::{Env, Lc, simulate};
-use super::requests::{become_leader_request, become_leader_with, get, new_term, write};
+use super::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
+use super::requests::{
+    add_follower, add_observer, become_leader_request, become_leader_with, follower_head, get,
+    new_term, new_term_with_features, write,
+};
 use crate::error::ShardError;
 use crate::state::leader::quorum::NO_OP_VALUE;
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_error::Code;
+use oxia_error::ProtocolError;
+use oxia_proto::replication::{EntryId, Feature};
+
+#[compio::test]
+async fn test_leader_controller_add_follower() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 5).await.unwrap();
+        become_leader_with(
+            &lc,
+            &become_leader_request(5, 3, &[("f1", INVALID_TERM, INVALID_OFFSET)]),
+        )
+        .await
+        .unwrap();
+
+        add_follower(&lc, 5, "f1", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap();
+        add_follower(&lc, 5, "f2", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap();
+        let err = add_follower(&lc, 5, "f3", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ShardError::AllFollowersAttached), "{err}");
+        assert_eq!(err.to_string(), "all followers are already attached");
+        lc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_leader_controller_add_follower_repeated() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 5).await.unwrap();
+        become_leader_with(
+            &lc,
+            &become_leader_request(5, 3, &[("f1", INVALID_TERM, INVALID_OFFSET)]),
+        )
+        .await
+        .unwrap();
+
+        add_follower(&lc, 5, "f1", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap();
+        add_follower(&lc, 5, "f1", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap();
+        assert_eq!(lc.quorum().await.members(), ["f1"]);
+        // Even once the replication factor has no room for another
+        for follower in ["f2", "f1"] {
+            add_follower(&lc, 5, follower, (INVALID_TERM, INVALID_OFFSET), None)
+                .await
+                .unwrap();
+        }
+        assert_eq!(lc.quorum().await.members(), ["f1", "f2"]);
+        lc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_leader_controller_add_follower_truncate() {
+    simulate(async |env| {
+        for offset in 0..10 {
+            let mut entry = write_entry(offset, puts(vec![put("my-key", "")]));
+            entry.term = 5;
+            env.append(&entry).await;
+        }
+        env.update_term(5).await;
+        let lc = env.open().await;
+        new_term(&lc, 6).await.unwrap();
+        become_leader_with(&lc, &become_leader_request(6, 3, &[("f1", 5, 9)]))
+            .await
+            .unwrap();
+        for _ in 10..20 {
+            let response = write(&lc, "my-key").await.unwrap();
+            assert_eq!(response.puts[0].status, Status::OK);
+        }
+
+        truncate_to(&env.replication_provider, 5, 9);
+        add_follower(&lc, 6, "f2", (5, 12), None).await.unwrap();
+        let truncates = env.replication_provider.truncates.borrow().clone();
+        assert_eq!(truncates.len(), 1);
+        let (follower, request) = &truncates[0];
+        assert_eq!(follower, "f2");
+        assert_eq!(request.namespace, NAMESPACE.as_bytes());
+        assert_eq!(request.term, 6);
+        assert_eq!(request.shard, SHARD);
+        assert_eq!(
+            (request.head_entry_id.term, request.head_entry_id.offset),
+            (5, 9)
+        );
+        lc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_leader_controller_add_follower_check_term() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 5).await.unwrap();
+        become_leader_with(
+            &lc,
+            &become_leader_request(5, 3, &[("f1", INVALID_TERM, INVALID_OFFSET)]),
+        )
+        .await
+        .unwrap();
+        for term in [4, 6] {
+            let err = add_follower(&lc, term, "f2", (INVALID_TERM, INVALID_OFFSET), None)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
+        }
+        lc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_leader_controller_add_follower_rejects_unsupported_features() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let checksum = [Feature::FEATURE_DB_CHECKSUM];
+        new_term_with_features(&lc, 5, &checksum).await;
+        let mut request = become_leader_request(5, 4, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
+        request.features_supported = vec![Feature::FEATURE_DB_CHECKSUM.into()];
+        become_leader_with(&lc, &request).await.unwrap();
+
+        let invalid = (INVALID_TERM, INVALID_OFFSET);
+        let err = add_follower_with_features(&lc, "f2", invalid, Some(&[]))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ShardError::FollowerFeaturesMissing { .. }),
+            "{err}"
+        );
+        assert_eq!(
+            ProtocolError::from_status(&GrpcStatus::from(err)),
+            Some(ProtocolError::UnsupportedFeatures)
+        );
+        add_follower_with_features(&lc, "f2", invalid, None)
+            .await
+            .unwrap();
+        add_follower_with_features(&lc, "f3", invalid, Some(&checksum))
+            .await
+            .unwrap();
+        lc.close().await;
+    })
+    .await;
+}
 
 #[compio::test]
 async fn test_leader_controller_become_leader_with_follower_seeded_from_snapshot() {
@@ -83,6 +244,127 @@ async fn test_leader_controller_become_leader_with_empty_wal_and_follower_with_e
                 );
                 env.check_first_append("f1", INVALID_OFFSET).await;
             }
+            lc.close().await;
+        })
+        .await;
+    }
+}
+
+#[compio::test]
+async fn test_leader_controller_become_leader_with_follower_behind_the_wal_of_the_leader() {
+    struct Case {
+        wal_first_offset: i64,
+        wal_term_two_offset: i64,
+        follower_offset: i64,
+        follower_commit_offset: Option<i64>,
+        late: bool,
+        truncate_offset: Option<i64>,
+        first_append: i64,
+    }
+    let case = |wal_first_offset,
+                follower_offset,
+                follower_commit_offset,
+                late,
+                truncate_offset,
+                first_append| Case {
+        wal_first_offset,
+        wal_term_two_offset: 0,
+        follower_offset,
+        follower_commit_offset,
+        late,
+        truncate_offset,
+        first_append,
+    };
+    let cases = [
+        case(6, 5, Some(5), false, None, 6),
+        case(6, 5, Some(5), true, None, 6),
+        case(6, 5, Some(7), false, None, 6),
+        case(6, 7, Some(5), false, Some(5), 6),
+        case(6, 7, Some(5), true, Some(5), 6),
+        Case {
+            wal_term_two_offset: 6,
+            ..case(0, 7, Some(3), false, Some(5), 6)
+        },
+        case(8, 5, Some(5), false, None, INVALID_OFFSET),
+        case(0, 5, None, false, Some(INVALID_OFFSET), 0),
+        case(6, 5, None, false, None, INVALID_OFFSET),
+    ];
+    for test in cases {
+        simulate(async |env| {
+            let lc = env
+                .leader_with_wal_after(test.wal_first_offset, test.wal_term_two_offset)
+                .await;
+            truncate_to(
+                &env.replication_provider,
+                3,
+                test.truncate_offset.unwrap_or(INVALID_OFFSET),
+            );
+            let mut request = become_leader_request(3, 3, &[]);
+            if !test.late {
+                request = become_leader_request(3, 3, &[("f1", 1, test.follower_offset)]);
+                request.followers[0].commit_offset = test.follower_commit_offset;
+            }
+            become_leader_with(&lc, &request).await.unwrap();
+            if test.late {
+                add_follower(
+                    &lc,
+                    3,
+                    "f1",
+                    (1, test.follower_offset),
+                    test.follower_commit_offset,
+                )
+                .await
+                .unwrap();
+            }
+
+            let truncates = env.replication_provider.truncates.borrow().clone();
+            match test.truncate_offset {
+                Some(offset) => {
+                    assert_eq!(truncates.len(), 1);
+                    assert_eq!(truncates[0].1.head_entry_id.offset, offset);
+                }
+                None => assert!(truncates.is_empty(), "the follower got truncated"),
+            }
+            env.check_first_append("f1", test.first_append).await;
+            lc.close().await;
+        })
+        .await;
+    }
+}
+
+#[compio::test]
+async fn test_leader_controller_refuses_a_follower_with_committed_entries_it_doesnt_have() {
+    for late in [false, true] {
+        simulate(async |env| {
+            let lc = env.leader_with_wal_after(0, 0).await;
+            let err = if late {
+                become_leader_with(&lc, &become_leader_request(3, 3, &[]))
+                    .await
+                    .unwrap();
+                add_follower(&lc, 3, "f1", (2, 12), Some(12))
+                    .await
+                    .unwrap_err()
+            } else {
+                let mut request = become_leader_request(3, 3, &[("f1", 2, 12)]);
+                request.followers[0].commit_offset = Some(12);
+                let err = become_leader_with(&lc, &request).await.unwrap_err();
+                assert_eq!(lc.settled_role().await, Role::Fenced);
+                err
+            };
+            assert!(matches!(err, ShardError::FollowerAhead { .. }), "{err}");
+            assert_eq!(
+                err.to_string(),
+                "the follower has committed entries the leader doesn't have. follower-commit-offset: 12 - \
+                 leader-head-offset: 9: oxia: resource conflict"
+            );
+            assert_eq!(
+                ProtocolError::from_status(&GrpcStatus::from(err)),
+                Some(ProtocolError::ResourceConflict)
+            );
+            assert!(
+                env.replication_provider.truncates.borrow().is_empty(),
+                "the follower got truncated"
+            );
             lc.close().await;
         })
         .await;
@@ -170,6 +452,64 @@ async fn test_leader_controller_become_leader_rejects_more_followers_than_the_re
     .await;
 }
 
+#[compio::test]
+async fn test_leader_controller_add_follower_rejects_when_not_leader() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let err = add_follower(&lc, 1, "f1", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        lc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_leader_controller_add_follower_of_an_earlier_term_without_truncation() {
+    simulate(async |env| {
+        let lc = env.leader_with_term_history().await;
+        add_follower(&lc, 3, "f1", (1, 1), None).await.unwrap();
+        env.check_first_append("f1", 2).await;
+        assert!(env.replication_provider.truncates.borrow().is_empty());
+        lc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
+    for observer in [false, true] {
+        simulate(async |env| {
+            let lc = env.leader_with_term_history().await;
+            *env.replication_provider.truncate.borrow_mut() =
+                Box::new(|_, _| Err(GrpcStatus::new(Code::Unknown, "injected")));
+            let err = if observer {
+                add_observer(&lc, 3, "f1", (0, 0), None).await
+            } else {
+                add_follower(&lc, 3, "f1", (0, 0), None).await
+            }
+            .unwrap_err();
+            assert!(
+                matches!(&err, ShardError::FollowerCallFailed(status) if status.message() == "injected"),
+                "{err}"
+            );
+            assert_eq!(GrpcStatus::from(err).message(), "injected");
+            let truncates = env.replication_provider.truncates.borrow().clone();
+            assert_eq!(
+                (
+                    truncates[0].1.head_entry_id.term,
+                    truncates[0].1.head_entry_id.offset
+                ),
+                (INVALID_TERM, INVALID_OFFSET)
+            );
+            lc.close().await;
+        })
+        .await;
+    }
+}
+
 /// A new leader opens the streams of its followers in the same order on each
 /// run, as `BecomeLeader` encodes them in the order of their names: in the
 /// order of a hash map, which differs between two runs of a process, a seed of
@@ -190,6 +530,36 @@ async fn test_leader_controller_close_ends_the_streams_in_the_same_order() {
     let first = simulate(streams_ended).await;
     assert_eq!(first.len(), FOLLOWERS.len());
     assert_eq!(simulate(streams_ended).await, first);
+}
+
+async fn add_follower_with_features(
+    lc: &Lc,
+    follower: &str,
+    (head_term, head_offset): (i64, i64),
+    features: Option<&[Feature]>,
+) -> Result<(), ShardError> {
+    lc.add_follower(NewFollower {
+        term: lc.term().await,
+        head: follower_head(follower, (head_term, head_offset), None),
+        features_supported: features.map(|features| features.iter().map(|f| (*f).into()).collect()),
+        ..NewFollower::default()
+    })
+    .await
+}
+
+/// Makes the followers answer a truncation with the head `(term, offset)`.
+fn truncate_to(replication_provider: &FakeReplicationProvider, term: i64, offset: i64) {
+    *replication_provider.truncate.borrow_mut() = Box::new(move |_, _| {
+        let head = EntryId {
+            term,
+            offset,
+            ..EntryId::default()
+        };
+        Ok(TruncateResponse {
+            head_entry_id: head.into(),
+            ..TruncateResponse::default()
+        })
+    });
 }
 
 /// The followers of [`leader_with_followers`], in no order.

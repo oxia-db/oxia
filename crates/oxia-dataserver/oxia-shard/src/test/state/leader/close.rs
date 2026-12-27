@@ -19,11 +19,15 @@ use std::pin::pin;
 use std::task::Context;
 
 use super::fixtures::{for_each_failing_op, panicking_waker, simulate};
-use super::requests::{become_leader, become_leader_request, delete_shard, get, new_term, write};
+use super::requests::{
+    become_leader, become_leader_request, delete_shard, follower_head, get, new_term, write,
+};
 use crate::error::ShardError;
 use crate::state::ShardState;
+use crate::state::leader::tests::fixtures::leader_of;
 use crate::tests::files::close_files;
-use crate::{Role, ShardControl, ShardReplication, ShardWriter};
+use crate::{NewFollower, Role, ShardControl, ShardReplication, ShardWriter};
+use oxia_async::CancellationToken;
 use oxia_db::tests::{CapturedLogs, poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
@@ -42,6 +46,41 @@ async fn test_leader_controller_close_waits_for_the_reads() {
         assert!(closed.await.is_err(), "closed under a read");
         drop(db);
         lc.close().await;
+    })
+    .await;
+}
+
+/// A leader whose quorum has ended, as its shard closes, does nothing more for the coordinator.
+#[compio::test]
+async fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
+    simulate(async |env| {
+        let (shard, files) = env.open_files().await;
+        let (state, ctx) = (ShardState::new(&shard, files), CancellationToken::new());
+        let (state, fenced) = state.new_term(&shard, Some(1), None).await;
+        fenced.unwrap();
+        let leadership = become_leader_request(1, 2, &[]);
+        let (state, led) = state
+            .unwrap()
+            .become_leader(&shard, &ctx, &leadership)
+            .await;
+        led.unwrap();
+        let state = state.unwrap();
+        let leader = leader_of(&state);
+        leader.quorum().ctx().cancel();
+        let follower = NewFollower {
+            term: 1,
+            head: follower_head("f1", (INVALID_TERM, INVALID_OFFSET), None),
+            ..NewFollower::default()
+        };
+        for refused in [
+            leader.add_follower(&ctx, &follower).await,
+            leader.freeze(true).await.map(drop),
+        ] {
+            let err = refused.unwrap_err();
+            assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        }
+        let (log, db, _) = state.stop().await;
+        close_files(log, db).await.unwrap();
     })
     .await;
 }

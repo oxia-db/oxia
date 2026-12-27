@@ -19,7 +19,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::{FencedHead, Leadership, NewTermConfig, Shard, ShardControl, ShardStatus};
+use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Shard, ShardControl, ShardStatus};
 
 /// They change the shard, in their turn, but for the status, which doesn't wait for the changes.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F, R> {
@@ -58,6 +58,38 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
             state.become_leader(shard, &ctx, &leadership).await
         });
         led.await
+    }
+
+    async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
+        let ctx = self.inner.waits.borrow().child_token();
+        let turn = self.turn().await?;
+        let term = new_follower.term;
+        let added = self.with_leader(turn, "AddFollower", term, async move |leader| {
+            leader.add_follower(&ctx, &new_follower).await
+        });
+        added.await
+    }
+
+    async fn remove_observer(
+        &self,
+        term: i64,
+        follower: &str,
+        target_shard: i64,
+    ) -> Result<(), ShardError> {
+        let (turn, follower) = (self.turn().await?, follower.to_owned());
+        let removed = self.with_leader(turn, "RemoveObserver", term, async move |leader| {
+            let quorum = leader.quorum();
+            quorum.remove_observer(&follower, target_shard).await
+        });
+        removed.await
+    }
+
+    async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError> {
+        let turn = self.turn().await?;
+        let head_offset = self.with_leader(turn, "FreezeShard", term, async move |leader| {
+            leader.freeze(frozen).await
+        });
+        head_offset.await
     }
 
     /// As Go's follower, it doesn't wait for a change. A coordinator that takes over gives a member

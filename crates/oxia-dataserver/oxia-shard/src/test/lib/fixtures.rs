@@ -52,9 +52,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         self.inner.id
     }
 
-    /// Waits for the changes asked for before. Returns whether the files of the shard are open.
+    /// Waits for the changes asked for before, with one that every shard refuses, and that opens none.
+    /// Returns whether the files of the shard are open.
     pub(crate) async fn settle(&self) -> bool {
-        drop(self.turn().await);
+        let _ = self.remove_observer(i64::MIN, "", 0).await;
         self.status().is_ok()
     }
 

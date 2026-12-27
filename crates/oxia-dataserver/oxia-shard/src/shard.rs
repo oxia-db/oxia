@@ -37,7 +37,7 @@ use crate::director::CountedLeader;
 use crate::error::ShardError;
 use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
-use crate::state::leader::Serving;
+use crate::state::leader::{Leader, Serving};
 use crate::state::{Outcome, ShardState};
 use crate::{DirectorConfig, LeaderCount, Role, ShardStatus};
 
@@ -288,6 +288,29 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         changed.await
     }
 
+    /// Has the call `name`, in its `turn`, use the leader of the shard in `term`, by `make`. The files don't
+    /// open for it: the shard wouldn't lead.
+    ///
+    /// # Errors
+    ///
+    /// Those of `make`, and of [`ShardState::leader_in`], and [`ShardError::Closed`]: `make` panicked.
+    pub(crate) async fn with_leader<T: 'static>(
+        &self,
+        turn: OwnedMutexGuard<StatePlace<F, R>>,
+        name: &'static str,
+        term: i64,
+        make: impl AsyncFnOnce(&Leader<F, R>) -> Result<T, ShardError> + 'static,
+    ) -> Result<T, ShardError> {
+        let used = self.run(turn, name, term, async move |shard, place| {
+            let Some(state) = place else {
+                let role = Role::NotMember;
+                return Err(ShardError::NotLeader { role });
+            };
+            make(state.leader_in(shard, term)?).await
+        });
+        used.await
+    }
+
     /// Runs `make` on the place of the state in a task of the shard, to its end even if the caller goes away:
     /// its failure is then logged, with `name` and `term`, as nobody else hears of it.
     pub(crate) async fn run<T: 'static>(
@@ -390,6 +413,14 @@ impl<F: Fs, R> Shard<F, R> {
             serving: Rc::new(serving),
             _counted: self.inner.leaders.count_one(),
         });
+    }
+
+    /// The leader refuses the writes of its clients from now on if `frozen`, for a split, or takes
+    /// them again.
+    pub(crate) fn set_frozen(&self, frozen: bool) {
+        if let View::Leader { serving, .. } = &*self.inner.view.borrow() {
+            serving.is_frozen.set(frozen);
+        }
     }
 }
 

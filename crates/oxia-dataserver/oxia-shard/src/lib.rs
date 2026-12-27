@@ -109,7 +109,8 @@ pub trait ShardReader {
 }
 
 /// What the coordinator calls a shard with, whatever its role: it moves the shard between terms and
-/// roles.
+/// roles. The leader alone takes [`add_follower`](Self::add_follower),
+/// [`remove_observer`](Self::remove_observer) and [`freeze`](Self::freeze).
 pub trait ShardControl {
     /// Fences the shard in `term`, as Go's `NewTerm`: it stops leading or following the term
     /// before, records the term, with `config`, if the call has one, and returns where its log ends
@@ -150,6 +151,45 @@ pub trait ShardControl {
     /// - [`ShardError::Cancelled`]: a later term or a deletion came as it waited for its followers.
     /// - Those of the database and of the log, and of the entries that don't apply.
     async fn become_leader(&self, leadership: Leadership) -> Result<(), ShardError>;
+
+    /// Attaches `new_follower` to the shard, which leads its term, as Go's `AddFollower`: once the
+    /// leader truncates the follower's log where it diverges from its own, it sends the follower
+    /// the entries it misses. A follower already attached is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::NotLeader`]: the shard doesn't lead.
+    /// - [`ShardError::FollowerFeaturesMissing`]: the follower doesn't support the features that
+    ///   the shard requires.
+    /// - [`ShardError::AllFollowersAttached`]: the replication factor has no room for another one.
+    /// - [`ShardError::SplitFilterPending`]: the shard can't split yet.
+    /// - Those of a follower that [`become_leader`](Self::become_leader) attaches.
+    async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError>;
+
+    /// Detaches from the shard, which leads `term`, the observer `follower` of `target_shard`, as
+    /// Go's `RemoveObserver`. One not attached is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`], and [`ShardError::TermInvalid`]: the term isn't the shard's.
+    async fn remove_observer(
+        &self,
+        term: i64,
+        follower: &str,
+        target_shard: i64,
+    ) -> Result<(), ShardError>;
+
+    /// Freezes the writes of the shard, which leads `term`, or ends the freeze, as Go's `Freeze`. A
+    /// frozen leader refuses them with [`ShardError::NotLeader`], so that the clients route them
+    /// again, while its followers and observers still get its log. A new term ends the freeze.
+    ///
+    /// Returns the head offset. A freeze waits until the writes before it are durable, for this to
+    /// be the last: a split has the children reach it before their parent is fenced.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`], and [`ShardError::TermInvalid`]: the term isn't the shard's.
+    async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError>;
 
     /// The status of the shard, as Go's `GetStatus`. While a change is under way, it is the one
     /// from before it, but that a leader that ends doesn't say that it leads.

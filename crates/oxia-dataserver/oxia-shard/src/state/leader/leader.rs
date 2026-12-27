@@ -16,15 +16,19 @@
 
 use std::rc::Rc;
 
-use oxia_async::Tasks;
+use buffa::EnumValue;
+use oxia_async::{CancellationToken, Tasks};
+use oxia_db::{DatabaseReader, feature};
+use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::session::Sessions;
-use crate::Shard;
+use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::state::OpenFiles;
 use crate::state::apply_committed::ApplyWorker;
 use crate::state::leader::quorum::Quorum;
+use crate::{NewFollower, Shard};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their
 /// writes to its quorum, which its worker answers once it applied them, and reads from the
@@ -40,6 +44,101 @@ pub(crate) struct Leader<F: Fs, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
+    pub(crate) fn quorum(&self) -> &Rc<Quorum<F, R>> {
+        &self.quorum
+    }
+
+    /// Attaches a follower, or an observer, to the shard that leads its term, and waits for it as
+    /// long as `ctx` lasts.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::FollowerFeaturesMissing`]: the follower doesn't support the features
+    ///   that the shard requires.
+    /// - [`ShardError::AllFollowersAttached`]: the replication factor has no room for
+    ///   another follower.
+    /// - [`ShardError::SplitFilterPending`]: the shard can't split yet.
+    /// - Those of [`Quorum::add_follower`].
+    pub(crate) async fn add_follower(
+        &self,
+        ctx: &CancellationToken,
+        new_follower: &NewFollower,
+    ) -> Result<(), ShardError> {
+        let (quorum, head) = (&self.quorum, &new_follower.head);
+        if let Some(supported) = &new_follower.features_supported {
+            self.check_features(&head.name, supported)?;
+        }
+        if let Some(observer) = &new_follower.observer {
+            if observer.split_hash_range.is_some() && self.worker.reader.is_split_pending() {
+                return Err(ShardError::SplitFilterPending);
+            }
+            return quorum
+                .add_observer(ctx, observer, head, &self.worker.reader)
+                .await;
+        }
+        if !quorum.has_room_for(&head.name).await? {
+            return Err(ShardError::AllFollowersAttached);
+        }
+        quorum.add_follower(ctx, head, &self.worker.reader).await
+    }
+
+    /// Checks that `follower`, which supports the features `supported`, supports those that
+    /// the shard requires: those that its term pins, and those that its database enabled.
+    fn check_features(
+        &self,
+        follower: &str,
+        supported: &[EnumValue<Feature>],
+    ) -> Result<(), ShardError> {
+        let (shard, term) = (&self.shard, self.worker.reader.term());
+        let mut required = term.config.features;
+        let enabled = self.worker.reader.features();
+        required.extend(enabled.iter().map(EnumValue::from));
+        required.sort_by_key(EnumValue::to_i32);
+        required.dedup();
+        let missing = feature::missing(required, supported);
+        if missing.is_empty() {
+            return Ok(());
+        }
+        tracing::warn!(
+            namespace = shard.inner.namespace,
+            shard = shard.inner.id,
+            follower,
+            term = term.number,
+            ?missing,
+            "Rejecting follower: it does not support features required by the shard"
+        );
+        Err(ShardError::FollowerFeaturesMissing {
+            follower: follower.to_owned(),
+            features: missing,
+        })
+    }
+
+    /// Freezes the writes, for a split, or unfreezes them. Returns the head offset: once
+    /// frozen, the last one that the split children must reach.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`]: the term ended.
+    pub(crate) async fn freeze(&self, frozen: bool) -> Result<i64, ShardError> {
+        let shard = &self.shard;
+        if frozen {
+            shard.set_frozen(true);
+        }
+        let head_offset = self.quorum.freeze(frozen).await?;
+        if !frozen {
+            shard.set_frozen(false);
+        }
+        tracing::info!(
+            namespace = shard.inner.namespace,
+            shard = shard.inner.id,
+            frozen,
+            term = self.quorum.term(),
+            head_offset,
+            "Set shard write-freeze"
+        );
+        Ok(head_offset)
+    }
+
     /// As [`close`](Self::close), of a leader that led: it forgets what the leaders before told it.
     pub(crate) async fn stop(self) -> OpenFiles<F> {
         let (log, db, mut commit) = self.close().await;

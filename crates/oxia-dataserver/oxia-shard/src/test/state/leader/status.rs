@@ -14,13 +14,15 @@
 
 //! The tests of the status of the shard, its features, its logs and its freeze.
 
+use std::pin::pin;
+
 use crate::{NewTermConfig, Role, ShardControl, ShardWriter};
 
-use oxia_db::tests::{control_entry, feature_enable, put, puts};
+use oxia_db::tests::{control_entry, feature_enable, poll_now, put, puts};
 
 use super::fixtures::simulate;
 use super::requests::{
-    become_leader, capture_logs, delete_shard, new_term, new_term_with_features, write,
+    become_leader, capture_logs, delete_shard, freeze, new_term, new_term_with_features, write,
 };
 use crate::error::ShardError;
 use buffa::EnumValue;
@@ -215,4 +217,60 @@ async fn test_leader_controller_logs() {
              term=2",
         ]
     );
+}
+
+/// As Go's `TestLeaderController_FreezeCoversAcceptedWrites`: the write is
+/// appended, and not synced, when the freeze comes, whose head offset covers
+/// it.
+#[compio::test]
+async fn test_leader_controller_freeze_covers_accepted_writes() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let log = lc.log().await;
+        let written = lc.write(puts(vec![put("a", "a")])).await.unwrap();
+        assert_eq!(log.last_offset(), INVALID_OFFSET);
+
+        let head_offset = freeze(&lc, 1, true).await.unwrap();
+        assert_eq!(head_offset, 0);
+        written.await.unwrap();
+
+        lc.close().await;
+    })
+    .await;
+}
+
+/// A leader refuses the writes at once before its quorum does, for a split, and until its quorum takes
+/// them again: it refuses none that it took.
+#[compio::test]
+async fn test_leader_controller_refuses_no_write_that_it_took_as_it_freezes_or_thaws() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        for frozen in [true, false] {
+            let mut changed = pin!(freeze(&lc, 1, frozen));
+            let mut taken = Vec::new();
+            while poll_now(changed.as_mut()).is_pending() {
+                if let Ok(written) = lc.write(puts(vec![put("a", "a")])).await {
+                    taken.push(written);
+                }
+                yield_now().await;
+            }
+            for written in taken {
+                written.await.unwrap();
+            }
+            assert_eq!(write(&lc, "b").await.is_err(), frozen);
+        }
+        lc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_leader_controller_freeze_fails_when_closed() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.close().await;
+        let err = freeze(&lc, 1, true).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+    })
+    .await;
 }
