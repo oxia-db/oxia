@@ -16,6 +16,7 @@
 
 use oxia_proto::io::oxia::proto::v1::Status;
 use std::pin::pin;
+use std::rc::Rc;
 use std::task::Context;
 
 use super::fixtures::{for_each_failing_op, panicking_waker, simulate};
@@ -24,15 +25,16 @@ use super::requests::{
 };
 use crate::error::ShardError;
 use crate::state::ShardState;
+use crate::state::leader::quorum::{MAX_UNAPPLIED_WRITES, Proposal, ProposalWriter};
 use crate::state::leader::tests::fixtures::leader_of;
 use crate::tests::files::close_files;
-use crate::{NewFollower, Role, ShardControl, ShardReplication, ShardWriter};
+use crate::{Leadership, NewFollower, Observer, Role, ShardControl, ShardReplication, ShardWriter};
 use oxia_async::CancellationToken;
 use oxia_db::tests::{CapturedLogs, poll_now, put, puts};
-use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
-use oxia_rt::yield_now;
+use oxia_rt::{spawn, yield_now};
 use oxia_stream::LocalClient;
 use std::time::Duration;
 
@@ -46,6 +48,62 @@ async fn test_leader_controller_close_waits_for_the_reads() {
         assert!(closed.await.is_err(), "closed under a read");
         drop(db);
         lc.close().await;
+    })
+    .await;
+}
+
+/// The handles of a leader on the database go with its state: those of its apply, of the streams to
+/// its members, one of which gets a snapshot, of its own tasks, and of what the clients see. The
+/// quorum has none: a call that still has it doesn't hold the files. Not in the Go tests.
+#[compio::test]
+async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
+    simulate(async |env| {
+        let env = env.with_checksum_interval(Duration::from_millis(10));
+        *env.replication_provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
+        env.replication_provider.block_snapshot.set(true);
+        let (shard, files) = env.open_files().await;
+        let (state, ctx) = (ShardState::new(&shard, files), CancellationToken::new());
+        let (state, fenced) = state.new_term(&shard, Some(1), None).await;
+        fenced.unwrap();
+        let invalid = (INVALID_TERM, INVALID_OFFSET);
+        let leadership = Leadership {
+            features_supported: vec![Feature::FEATURE_DB_CHECKSUM.into()],
+            ..become_leader_request(1, 2, &[("f1", invalid.0, invalid.1)])
+        };
+        let (state, led) = state
+            .unwrap()
+            .become_leader(&shard, &ctx, &leadership)
+            .await;
+        led.unwrap();
+        let state = state.unwrap();
+        let leader = leader_of(&state);
+        let quorum = Rc::clone(leader.quorum());
+        let write = Proposal::Write(puts(vec![put("a", "a")]));
+        quorum.write(write).await.unwrap().await.unwrap();
+        let observer = NewFollower {
+            term: 1,
+            head: follower_head("observer-1", invalid, None),
+            observer: Some(Observer {
+                target_shard: Some(7),
+                ..Observer::default()
+            }),
+            ..NewFollower::default()
+        };
+        leader.add_follower(&ctx, &observer).await.unwrap();
+        env.eventually(async || env.replication_provider.snapshot_sends.get() == 1)
+            .await;
+        // The leader, its worker, what the clients see, the records of the checksum, and the two
+        // members
+        let db = format!("{:?}", state.reader());
+        assert_eq!(db, "DbReader { handles: 6, .. }");
+
+        let (log, db, _) = state.stop().await;
+        assert_eq!(format!("{:?}", db.reader()), "DbReader { handles: 1, .. }");
+        assert_eq!(env.replication_provider.open.get(), 0);
+        let closed = oxia_rt::timeout(Duration::from_secs(10), close_files(log, db)).await;
+        closed.expect("the quorum holds the database").unwrap();
+        let err = quorum.write(Proposal::NoOp).await.unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
     })
     .await;
 }
@@ -117,6 +175,86 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
         })
         .await;
     }
+}
+
+/// A leader without a majority ends all the same: a session whose creation waits for room, behind the
+/// writes that nothing commits, is in no log, and one whose creation is in the log isn't applied. The
+/// quorum and the worker say so, before the sessions wait for both.
+#[compio::test]
+async fn test_leader_controller_closes_with_sessions_that_wait_for_room() {
+    simulate(async |env| {
+        let (shard, files) = env.open_files().await;
+        let (state, fenced) = ShardState::new(&shard, files)
+            .new_term(&shard, Some(1), None)
+            .await;
+        fenced.unwrap();
+        // No other member holds its entries
+        let (leadership, ctx) = (become_leader_request(1, 2, &[]), CancellationToken::new());
+        let (state, led) = state
+            .unwrap()
+            .become_leader(&shard, &ctx, &leadership)
+            .await;
+        led.unwrap();
+        let state = state.unwrap();
+        let leader = leader_of(&state);
+        let quorum = Rc::clone(leader.quorum());
+        let mut in_the_log = Vec::new();
+        for _ in 1..MAX_UNAPPLIED_WRITES {
+            in_the_log.push(quorum.write(Proposal::NoOp).await.unwrap());
+        }
+        let created = [(); 3].map(|()| {
+            let sessions = Rc::clone(&leader.sessions);
+            spawn(async move { sessions.create_session(5000, b"client").await })
+        });
+        for _ in 0..10 {
+            yield_now().await;
+        }
+
+        let stopped = oxia_rt::timeout(Duration::from_secs(10), state.stop()).await;
+        let (log, db, _) = stopped.expect("the leader waits for room");
+        let last = MAX_UNAPPLIED_WRITES as i64 - 1;
+        assert_eq!(log.reader().last_offset(), last);
+        let [first, second, third] = created;
+        let err = first.await.unwrap().unwrap_err();
+        assert!(
+            matches!(err, ShardError::EntryNotApplied { offset } if offset == last),
+            "{err}"
+        );
+        for waited in [second, third] {
+            let err = waited.await.unwrap().unwrap_err();
+            assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        }
+        close_files(log, db).await.unwrap();
+    })
+    .await;
+}
+
+/// The clients of a leader that ends hear at once that it doesn't lead any more, while it still
+/// waits for the reads in progress. Not in the Go tests.
+#[compio::test]
+async fn test_leader_controller_ends_for_its_clients_first() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let reading = lc.reading().await.unwrap();
+        let deleting = spawn({
+            let lc = lc.clone();
+            async move { delete_shard(&lc, 1).await }
+        });
+        env.eventually(async || lc.reading().await.is_err()).await;
+        let err = write(&lc, "a").await.unwrap_err();
+        // Its files are going
+        let role = Role::NotMember;
+        assert!(
+            matches!(err, ShardError::NotLeader { role: r } if r == role),
+            "{err}"
+        );
+
+        drop(reading);
+        deleting.await.unwrap().unwrap();
+        let err = write(&lc, "a").await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+    })
+    .await;
 }
 
 /// A closed leader rejects the calls of the election, as Go's

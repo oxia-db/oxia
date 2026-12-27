@@ -51,7 +51,6 @@ use self::votes::Voter;
 
 // What the tests of the leader look for in its log, or append to it
 #[cfg(test)]
-#[allow(unused_imports, reason = "the tests of the next parts use the rest")]
 pub(in crate::state::leader) use self::{
     proposal::NO_OP_VALUE, quorum::MAX_UNAPPLIED_WRITES, quorum::tests::append_value,
 };

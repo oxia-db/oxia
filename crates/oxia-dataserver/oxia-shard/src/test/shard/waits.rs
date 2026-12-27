@@ -19,13 +19,16 @@ use std::time::Duration;
 
 use buffa::EnumValue;
 use oxia_db::INVALID_TERM;
-use oxia_db::tests::poll_now;
+use oxia_db::tests::{get_value, poll_now};
 use oxia_rt::{spawn, yield_now};
 
 use crate::shard::*;
 
-use crate::state::leader::tests::{become_leader, new_term, simulate};
-use crate::{NewTermConfig, ShardControl, ShardReplication};
+use crate::state::leader::tests::{
+    add_follower, become_leader, become_leader_request, become_leader_with, new_term, read_all,
+    simulate, write,
+};
+use crate::{NewTermConfig, ShardControl, ShardReplication, ShardSession};
 use oxia_stream::LocalClient;
 
 use super::changes::{commit, elect, uncommitted};
@@ -48,6 +51,38 @@ async fn a_later_term_ends_an_election_that_waits_for_its_followers() {
             (Role::Fenced, 3)
         );
         assert_eq!(env.replication_provider.open.get(), 0);
+        lc.close().await;
+    })
+    .await;
+}
+
+/// A new term ends the wait for a follower that joins too. Until then, the clients of the leader
+/// go on.
+#[compio::test]
+async fn a_later_term_ends_the_wait_for_a_new_follower() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        new_term(&lc, 2).await.unwrap();
+        let leadership = become_leader_request(2, 3, &[("f1", 1, 0)]);
+        become_leader_with(&lc, &leadership).await.unwrap();
+        env.replication_provider.block_truncate.set(true);
+        let adding = spawn({
+            let lc = lc.clone();
+            async move { add_follower(&lc, 2, "f2", (0, 5), None).await }
+        });
+        env.eventually(async || !env.replication_provider.truncates.borrow().is_empty())
+            .await;
+
+        write(&lc, "b").await.unwrap();
+        assert_eq!(read_all(&lc, vec![get_value("b")]).await.unwrap().len(), 1);
+        let session = lc.create_session(60_000, b"").await.unwrap();
+        lc.keep_alive(session).await.unwrap();
+        lc.close_session(session).await.unwrap();
+
+        new_term(&lc, 3).await.unwrap();
+        let err = adding.await.unwrap().unwrap_err();
+        assert!(matches!(err, ShardError::Cancelled), "{err}");
         lc.close().await;
     })
     .await;

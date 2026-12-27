@@ -15,16 +15,29 @@
 use std::cell::Cell;
 use std::time::Duration;
 
+use oxia_db::Database;
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::tests::{poll_now, put, puts, session_of, shadow_of};
 use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::Status;
+use oxia_proto::io::oxia::proto::v1::{GetRequest, Status};
+use oxia_proto::proto::SessionMetadata;
 use oxia_rt::spawn;
+use roble::sim::SimFs;
 
 use super::*;
+use crate::replication::tests::FakeReplicationProvider;
+use crate::state::ShardState;
+use crate::state::leader::quorum::Proposal;
+use crate::state::leader::session::MIN_SESSION_TIMEOUT;
 use crate::state::leader::session::tests::*;
-use crate::state::leader::tests::{become_leader, capture_logs, new_term, simulate};
+use crate::state::leader::tests::leader_of;
+use crate::state::leader::tests::{
+    become_leader, become_leader_request, capture_logs, new_term, simulate,
+};
+use crate::tests::files::close_files;
 use crate::{Role, ShardSession};
+
+type State = ShardState<SimFs, FakeReplicationProvider>;
 
 #[compio::test]
 async fn test_session_manager_through_the_leader() {
@@ -151,6 +164,77 @@ async fn test_session_manager_close_during_expiry() {
         }
         oxia_rt::sleep(Duration::from_millis(2010)).await;
         lc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_session_manager_stop_during_expiry_proposal() {
+    for stop in ["new term", "close", "delete shard"] {
+        simulate(async |env| {
+            // No client can ask for a timeout that is as short
+            let metadata = SessionMetadata {
+                timeout_ms: 1,
+                ..SessionMetadata::default()
+            };
+            let state = env.lead_files().await;
+            let quorum = leader_of(&state).quorum();
+            let created = quorum.write(Proposal::CreateSession(metadata)).await;
+            let id = created.unwrap().await.unwrap().offset;
+            let state = lead_again(state, 2).await;
+            let sessions = Rc::clone(&leader_of(&state).sessions);
+            assert_eq!(sessions.ids(), [id]);
+            // It is due, and nothing else runs before the term ends
+            std::thread::sleep(Duration::from_millis(2));
+            let state = match stop {
+                "new term" => {
+                    let shard = leader_of(&state).shard.clone();
+                    let (state, fenced) = state.new_term(&shard, Some(3), None).await;
+                    fenced.unwrap();
+                    state
+                }
+                "close" => {
+                    let (log, db, _) = state.stop().await;
+                    close_files(log, db).await.unwrap();
+                    None
+                }
+                _ => {
+                    let (log, db, _) = state.stop().await;
+                    log.delete().await.unwrap();
+                    db.delete().await.unwrap();
+                    None
+                }
+            };
+            let err = sessions.keep_alive(id).unwrap_err();
+            assert!(matches!(err, ShardError::NotLeader { .. }), "{stop}: {err}");
+            oxia_rt::sleep(Duration::from_secs(1)).await;
+            if let Some(state) = state {
+                assert!(is_stored(&state, id).await);
+                let (log, db, _) = state.stop().await;
+                close_files(log, db).await.unwrap();
+            }
+        })
+        .await;
+    }
+}
+
+#[compio::test]
+async fn test_session_manager_stopped_manager_does_not_write() {
+    simulate(async |env| {
+        let state = env.lead_files().await;
+        let stopped = Rc::clone(&leader_of(&state).sessions);
+        let id = stopped.create_session(2_000, b"").await.unwrap();
+        // It is due, and nothing else runs before the term ends
+        std::thread::sleep(MIN_SESSION_TIMEOUT);
+        let state = lead_again(state, 2).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
+
+        assert!(is_stored(&state, id).await);
+        leader_of(&state).sessions.keep_alive(id).unwrap();
+        let err = stopped.keep_alive(id).unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        let (log, db, _) = state.stop().await;
+        close_files(log, db).await.unwrap();
     })
     .await;
 }
@@ -650,4 +734,31 @@ impl Sessions {
     fn next_deadline(&self) -> Option<Instant> {
         self.state.live.borrow().next_deadline()
     }
+}
+
+/// Has the shard that is in `state`, which leads, lead `term`, before anything else runs.
+async fn lead_again(state: State, term: i64) -> State {
+    let shard = leader_of(&state).shard.clone();
+    let (state, fenced) = state.new_term(&shard, Some(term), None).await;
+    fenced.unwrap();
+    let (leadership, ctx) = (
+        become_leader_request(term, 1, &[]),
+        CancellationToken::new(),
+    );
+    let (state, led) = state
+        .unwrap()
+        .become_leader(&shard, &ctx, &leadership)
+        .await;
+    led.unwrap();
+    state.unwrap()
+}
+
+/// Whether the database of the shard that is in `state` has the session `id`.
+async fn is_stored(state: &State, id: i64) -> bool {
+    let request = GetRequest {
+        key: session_of(id),
+        ..GetRequest::default()
+    };
+    let response = oxia_db::tests::get(state.reader(), &request).await;
+    response.unwrap().status == Status::OK
 }

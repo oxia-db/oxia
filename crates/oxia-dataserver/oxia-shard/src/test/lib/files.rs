@@ -164,27 +164,3 @@ async fn test_files_close_the_database_while_the_log_is_open() {
     })
     .await;
 }
-
-/// A log that can't open leaves the database closed: it opens again.
-#[compio::test]
-async fn test_files_close_the_database_when_the_log_cant_open() {
-    run("fails", async |dir| {
-        let shards = dir.join(NAMESPACE);
-        std::fs::create_dir_all(&shards).unwrap();
-        // A file where the directory of the shard's log goes
-        std::fs::write(shards.join("shard-0"), b"").unwrap();
-        let config = DirectorConfig {
-            databases: databases(SimFs::new(), "data"),
-            log_config: log_config_with(&dir, SEGMENT_SIZE),
-            log_buffer: log_buffer(),
-            replication_provider: Rc::<FakeReplicationProvider>::default(),
-            checksum_interval: None,
-        };
-        let shard = new_shard(0, NAMESPACE, config);
-        let err = shard.open_files(None).await.map(drop).unwrap_err();
-        assert!(matches!(err, ShardError::LogFailed(_)), "{err}");
-        let db = shard.inner.config.databases.open(NAMESPACE, 0, None).await;
-        db.unwrap().close().await.unwrap();
-    })
-    .await;
-}

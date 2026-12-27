@@ -16,16 +16,97 @@
 
 use crate::Role;
 use crate::log::tests::append;
+use crate::state::leader::session::tests::create_session;
 use oxia_db::tests::{put, puts, write_entry};
 
-use super::fixtures::{Env, Lc, NAMESPACE, simulate};
+use super::fixtures::{Env, Lc, NAMESPACE, for_each_failing_op, simulate};
 use super::requests::{
-    become_leader, become_leader_request, become_leader_with, give_up_on, head, new_term, write,
+    become_leader, become_leader_request, become_leader_with, give_up_on, head, new_term,
+    read_value, write,
 };
 use crate::error::ShardError;
 use buffa::Message;
 use oxia_db::{Database, DbError, INVALID_OFFSET, INVALID_TERM};
+use oxia_proto::io::oxia::proto::v1::PutRequest;
 use oxia_proto::replication::LogEntry;
+
+/// The log keeps the entries whose writes the database hasn't flushed: puts
+/// that their version check rejects fill the log and not the memtable, and a
+/// crash after the log trims loses no acknowledged write. Not in the Go tests.
+#[compio::test]
+async fn test_leader_controller_crash_after_a_trim_past_rejected_writes() {
+    // A few segments of 1 MiB
+    let count = 64;
+    simulate(async |env| {
+        let env = env.with_segment_size(1 << 20);
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        let value = "r".repeat(64 * 1024);
+        for _ in 0..count {
+            let rejected = PutRequest {
+                expected_version_id: Some(999),
+                ..put("r", &value)
+            };
+            lc.write_and_wait(puts(vec![rejected])).await.unwrap();
+        }
+        env.eventually(async || lc.wal().await.first_offset() > 0)
+            .await;
+
+        // The log is on the disk, which the crash of the store doesn't reach
+        lc.wal().await.clone().close().await.unwrap();
+        env.fs.crash();
+        std::mem::forget(lc);
+        let env = env.cold();
+        let env = env.with_segment_size(1 << 20);
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        assert_eq!(read_value(&lc, "a").await, Some(b"a".to_vec()));
+        lc.close().await;
+    })
+    .await;
+}
+
+/// The log trims the segments that the database applied once it flushed it:
+/// a crash of the database after the trim loses none of their entries.
+#[compio::test]
+async fn test_leader_controller_crash_after_wal_trim() {
+    // A few segments of 1 MiB
+    let count = 64;
+    simulate(async |env| {
+        let env = env.with_segment_size(1 << 20);
+        let lc = env.leader(1).await;
+        let value = "v".repeat(64 * 1024);
+        for i in 0..count {
+            lc.write_and_wait(puts(vec![put(format!("key-{i:04}"), &value)]))
+                .await
+                .unwrap();
+        }
+        env.eventually(async || lc.wal().await.first_offset() > 0)
+            .await;
+
+        // The log is on the disk, which the crash of the store doesn't reach
+        lc.wal().await.clone().close().await.unwrap();
+        env.fs.crash();
+        std::mem::forget(lc);
+        let env = env.cold();
+        let env = env.with_segment_size(1 << 20);
+        let lc = env.open().await;
+        assert!(lc.wal().await.first_offset() > 0);
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        for i in 0..count {
+            let key = format!("key-{i:04}");
+            assert_eq!(
+                read_value(&lc, &key).await,
+                Some(value.as_bytes().to_vec()),
+                "{key}"
+            );
+        }
+        lc.close().await;
+    })
+    .await;
+}
 
 /// A damaged entry past the commit offset of the database is a write that a
 /// crash cut short: the recovery discards it. One up to it fails the open.
@@ -62,6 +143,41 @@ async fn test_leader_controller_wal_recovery_with_corrupted_entry() {
         env.open_db().await.close().await.unwrap();
     })
     .await;
+}
+
+#[compio::test]
+async fn test_leader_controller_become_leader_fails_when_the_database_cant_be_read() {
+    let mut db_errors = 0;
+    for_each_failing_op(async |n| {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            write(&lc, "a").await.unwrap();
+            for _ in 0..300 {
+                create_session(&lc, 60_000).await.unwrap();
+            }
+            new_term(&lc, 2).await.unwrap();
+            lc.close().await;
+            let env = env.cold();
+            let lc = env.open().await;
+
+            let (led, failed) = env
+                .failing_at(n, async || become_leader(&lc, 2, 1, &[]).await)
+                .await;
+            match led {
+                Ok(()) => assert_eq!(lc.settled_role().await, Role::Leader),
+                Err(ShardError::DatabaseFailed(_)) => db_errors += 1,
+                Err(err) => panic!("{err}"),
+            }
+            if lc.settled_role().await != Role::Leader {
+                assert_released(&env, &lc).await;
+            }
+            lc.close().await;
+            failed
+        })
+        .await
+    })
+    .await;
+    assert!(db_errors > 0);
 }
 
 #[compio::test]

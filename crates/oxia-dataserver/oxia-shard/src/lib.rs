@@ -39,10 +39,6 @@
     async_fn_in_trait,
     reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
 )]
-#![allow(
-    dead_code,
-    reason = "the parts of a shard come one after the other, and nothing uses the first ones yet"
-)]
 
 mod config;
 mod director;

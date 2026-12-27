@@ -23,7 +23,7 @@ use roble::Fs;
 
 use crate::LogConfig;
 
-/// What the director of a data slot is made from, which its shards run with.
+/// What a [`Director`](crate::Director) is made from, which its shards run with.
 #[derive(Debug)]
 pub struct DirectorConfig<F: Fs, R> {
     /// Opens the databases of the shards.

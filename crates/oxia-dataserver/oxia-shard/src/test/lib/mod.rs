@@ -16,6 +16,8 @@
 //! director that they run on.
 
 #[cfg(test)]
+mod changes;
+#[cfg(test)]
 mod close;
 #[cfg(test)]
 mod delete;

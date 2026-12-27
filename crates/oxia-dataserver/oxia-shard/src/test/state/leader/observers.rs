@@ -22,16 +22,11 @@ use oxia_rpc::headers::{
 
 use super::fixtures::simulate;
 use super::requests::{
-    add_follower, add_observer, become_leader, become_leader_request, become_leader_with,
-    follower_head, new_term, remove_observer, write,
+    add_follower, add_observer, become_leader_request, become_leader_with, follower_head, new_term,
+    remove_observer, write,
 };
-use crate::SplitRange;
 use crate::error::ShardError;
-use oxia_db::tests::{control_entry, feature_enable, follow, record_term, split};
-use oxia_db::{Database, TermConfig};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
-use oxia_proto::io::oxia::proto::v1::HashRange;
-use oxia_proto::replication::Feature;
 
 #[compio::test]
 async fn test_leader_controller_add_observer_follower() {
@@ -152,51 +147,6 @@ async fn test_leader_controller_remove_observer() {
             .unwrap_err();
         assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
 
-        lc.close().await;
-    })
-    .await;
-}
-
-/// The child of a split can't split before it deleted the records that it doesn't keep.
-#[compio::test]
-async fn a_child_that_holds_records_of_the_other_one_cannot_split() {
-    simulate(async |env| {
-        let deferred = Feature::FEATURE_SPLIT_DEFERRED_FILTER;
-        let mut db = env.open_db().await;
-        follow(&mut db, &control_entry(0, feature_enable(&[deferred])))
-            .await
-            .unwrap();
-        let config = TermConfig {
-            features: vec![deferred.into()],
-            ..TermConfig::default()
-        };
-        record_term(&mut db, 1, &config, 0).await.unwrap();
-        let range = SplitRange {
-            hash_range: HashRange {
-                max: 10,
-                ..HashRange::default()
-            },
-            parent_hash_range: None,
-        };
-        split(&mut db, &range).await.unwrap();
-        db.close().await.unwrap();
-
-        let lc = env.open().await;
-        new_term(&lc, 2).await.unwrap();
-        // Without a majority, it deletes none
-        become_leader(&lc, 2, 3, &[deferred]).await.unwrap();
-        let new_follower = NewFollower {
-            term: 2,
-            head: follower_head("child", (INVALID_TERM, INVALID_OFFSET), None),
-            observer: Some(Observer {
-                target_shard: Some(3),
-                split_hash_range: Some(oxia_proto::io::oxia::proto::v1::Int32HashRange::default()),
-                split_parent_hash_range: None,
-            }),
-            ..NewFollower::default()
-        };
-        let err = lc.add_follower(new_follower).await.unwrap_err();
-        assert!(matches!(err, ShardError::SplitFilterPending), "{err}");
         lc.close().await;
     })
     .await;

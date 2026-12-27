@@ -34,10 +34,8 @@ use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::Quorum;
 use crate::state::leader::session::Sessions;
-use crate::{
-    DirectorConfig, Keys, LeaderCount, NewTermConfig, Role, Shard, ShardControl, ShardReader,
-    ShardWriter,
-};
+use crate::{DirectorConfig, LeaderCount, Shard};
+use crate::{Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardWriter};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
@@ -106,9 +104,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     pub async fn reading(&self) -> Result<Keys<F>, ShardError> {
         self.list(&ListRequestView::default()).await
     }
-}
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// Writes `request`, and waits for its answer.
     pub async fn write_and_wait(&self, request: WriteRequest) -> Result<WriteResponse, ShardError> {
         self.write(request).await?.await

@@ -14,8 +14,9 @@
 
 //! The tests of the gets through the secondary indexes.
 
-use oxia_proto::io::oxia::proto::v1::{GetRequest, KeyComparisonType, PutRequest};
+use oxia_proto::io::oxia::proto::v1::{GetRequest, GetResponse, KeyComparisonType, PutRequest};
 
+use crate::state::leader::session::tests::create_session;
 use oxia_db::tests::sec_indexes::{found, get_request, got};
 use oxia_db::tests::{index, put, puts};
 
@@ -91,6 +92,64 @@ async fn test_secondary_indices_get_bounded_to_requested_index() {
         lc.close().await;
     })
     .await;
+}
+
+/// Every record is indexed by its own key, so a get through the index finds
+/// the same record as the same get of the keys, in either key sorting. The
+/// keys mix '/' with the bytes right below and above it, and "/" right after
+/// the '/' that ends the prefix of the index makes a "//". The hierarchical
+/// sorting groups the entries of an index by level, and other internal keys
+/// sort between the groups: here, the entries of a second index, and the
+/// shadow key of the ephemeral record.
+#[compio::test]
+async fn test_secondary_indices_get_follows_key_sorting() {
+    let keys = ["a.c", "a0", "b/x", "a/y/z", "/"];
+    let ephemeral = "a0";
+    let queries = [
+        "/", "a", "a.c", "a/", "a/y/y", "a/y/z", "a/z", "a0", "b", "b/x", "b/y", "c/d/e/f",
+    ];
+    let comparisons = [
+        KeyComparisonType::FLOOR,
+        KeyComparisonType::LOWER,
+        KeyComparisonType::CEILING,
+        KeyComparisonType::HIGHER,
+    ];
+    for key_sorting in [Encoder::Natural, Encoder::Hierarchical] {
+        simulate(async |env| {
+            let lc = env.leader_with(key_sorting, &[]).await;
+            let session_id = create_session(&lc, 60_000).await.unwrap();
+            let records = keys.map(|key| PutRequest {
+                session_id: (key == ephemeral).then_some(session_id),
+                secondary_indexes: vec![index("idx", key), index("other", key)],
+                ..put(key, key)
+            });
+            lc.write_and_wait(puts(records.into())).await.unwrap();
+
+            for key in keys {
+                let get = get_request("idx", key, KeyComparisonType::EQUAL);
+                let response = read_one(&lc, get).await;
+                assert_eq!(got(&response), found(key, key), "{key_sorting:?} {key:?}");
+            }
+            for comparison in comparisons {
+                for query in queries {
+                    let context = format!("{key_sorting:?} {comparison:?} {query:?}");
+                    let of_keys = GetRequest {
+                        secondary_index_name: None,
+                        ..get_request("", query, comparison)
+                    };
+                    let gets = vec![of_keys, get_request("idx", query, comparison)];
+                    let responses = read_all(&lc, gets).await.unwrap();
+                    let [of_keys, through_index]: [GetResponse; 2] = responses.try_into().unwrap();
+                    assert_eq!(of_keys.status, through_index.status, "{context}");
+                    assert_eq!(of_keys.key, through_index.key, "{context}");
+                    let secondary_key = &through_index.secondary_index_key;
+                    assert_eq!(&of_keys.key, secondary_key, "{context}");
+                }
+            }
+            lc.close().await;
+        })
+        .await;
+    }
 }
 
 /// A get through an index skips the entries of the secondary keys that extend

@@ -18,7 +18,9 @@
 //! It serves the clients, who take what they need of what it [serves](Serving) them with: it proposes their
 //! writes to the [`quorum`] of the term, which has what a majority of its members holds, keeps their
 //! sessions ([`session`]), and has them read its database ([`LeaderReader`]). For the coordinator,
-//! it attaches the followers and the observers, and freezes the writes.
+//! it attaches the followers and the observers, and freezes the writes. On its own, it has the
+//! members record the [checksums] of their databases, and deletes the records that a split child
+//! holds of the other one ([`split_filter`]).
 
 mod become_leader;
 mod checksums;

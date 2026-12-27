@@ -14,9 +14,18 @@
 
 //! The tests of the shards that a director holds.
 
-use super::fixtures::{ASSIGNED, NAMESPACE, simulate};
+use std::pin::pin;
+use std::time::Duration;
+
+use futures_util::{StreamExt, stream};
+use oxia_db::tests::poll_now;
+
+use super::fixtures::{ASSIGNED, NAMESPACE, lead, simulate};
 use crate::error::ShardError;
-use crate::{INVALID_OFFSET, Leadership, Role, ShardControl, ShardDirector, ShardReplication};
+use crate::{
+    INVALID_OFFSET, Leadership, Role, ShardControl, ShardDirector, ShardReplication, ShardSession,
+    ShardWriter,
+};
 
 /// The slot runs a shard once: it stays as its calls left it.
 #[compio::test]
@@ -158,13 +167,71 @@ async fn test_shard_director_remove_forgets_a_deleted_shard() {
     .await;
 }
 
-/// A closed director makes no shard.
+/// The shards stay, closed, for the calls that come late, and no other comes.
 #[compio::test]
-async fn a_closed_director_makes_no_shard() {
+async fn test_shard_director_close_closes_the_shards() {
     simulate(async |env| {
-        env.director.close().await;
-        let err = env.director.get_or_create(1, NAMESPACE).unwrap_err();
-        assert!(matches!(err, ShardError::Closed), "{err}");
+        let director = &env.director;
+        let leading = lead(&env, 1, 1, None).await;
+        let following = director.get_or_create(2, NAMESPACE).unwrap();
+        following.open(None).await.unwrap();
+        // No call opened it
+        let unopened = director.get_or_create(3, NAMESPACE).unwrap();
+
+        // The second time does nothing
+        for _ in 0..2 {
+            director.close().await;
+            for shard in [&leading, &following, &unopened] {
+                let here = director.get(shard.id(), None).unwrap();
+                for err in [
+                    here.get_status().await.unwrap_err(),
+                    here.open(None).await.unwrap_err(),
+                    here.freeze(1, true).await.unwrap_err(),
+                    here.reading().await.unwrap_err(),
+                ] {
+                    assert!(matches!(err, ShardError::Closed), "{err}");
+                }
+            }
+            for id in 1..=4 {
+                let err = director.get_or_create(id, NAMESPACE).unwrap_err();
+                assert!(matches!(err, ShardError::Closed), "{err}");
+            }
+        }
+    })
+    .await;
+}
+
+/// The shards close together: a client that reads from one holds that one up, and no other. All of
+/// them refuse their calls from the start, and end the streams of their clients: another member may
+/// lead them already.
+#[compio::test]
+async fn test_shard_director_close_ends_the_calls_of_every_shard_at_once() {
+    simulate(async |env| {
+        let first = lead(&env, 1, 1, None).await;
+        let second = lead(&env, 2, 1, None).await;
+        let reading = first.reading().await.unwrap();
+        let mut streaming = pin!(second.write_stream(stream::pending::<Result<_, ShardError>>()));
+        assert!(poll_now(streaming.next()).is_pending());
+        let mut closing = pin!(env.director.close());
+        assert!(poll_now(closing.as_mut()).is_pending());
+        let ended = streaming.next().await;
+        assert!(
+            matches!(ended, Some(Err(ShardError::NotLeader { .. }))),
+            "{ended:?}"
+        );
+        for err in [
+            second.new_term(Some(2), None).await.unwrap_err(),
+            second.reading().await.unwrap_err(),
+            second.keep_alive(0).await.unwrap_err(),
+            second.get_status().await.unwrap_err(),
+        ] {
+            assert!(matches!(err, ShardError::Closed), "{err}");
+        }
+        let closed = oxia_rt::timeout(Duration::from_secs(10), second.close()).await;
+        closed.expect("the first holds it up");
+        assert!(poll_now(closing.as_mut()).is_pending());
+        drop(reading);
+        closing.await;
     })
     .await;
 }

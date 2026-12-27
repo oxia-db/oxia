@@ -20,29 +20,22 @@ mod close;
 mod fixtures;
 mod followers;
 mod metrics;
+mod notifications;
 mod observers;
+mod read;
 mod recovery;
 mod requests;
+mod secondary_index_get;
+mod secondary_index_scan;
 mod status;
 mod term;
 mod write;
 
-mod notifications;
-mod read;
-mod secondary_index_get;
-mod secondary_index_scan;
-
-#[allow(unused_imports, reason = "the tests of the next parts use the rest")]
 pub(super) use self::fixtures::leader_of;
-#[allow(unused_imports, reason = "the tests of the next parts use the rest")]
 pub(crate) use self::fixtures::{Env, Lc, NAMESPACE, SHARD, panicking_waker, simulate};
-#[allow(unused_imports, reason = "the tests of the next parts use the rest")]
 pub(super) use self::requests::entries;
-#[allow(unused_imports, reason = "the tests of the next parts use it")]
-pub(crate) use self::requests::read_all;
-#[allow(unused_imports, reason = "the tests of the next parts use the rest")]
 pub(crate) use self::requests::{
     add_follower, add_observer, become_leader, become_leader_request, become_leader_with,
     capture_logs, capture_logs_at, follower_head, freeze, get, new_term, new_term_with_features,
-    write,
+    read_all, write,
 };
