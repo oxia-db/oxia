@@ -13,31 +13,45 @@
 // limitations under the License.
 
 use std::path::Path;
+use std::time::Duration;
 
-use oxia_proto::replication::LogEntry;
+use buffa::Message;
+use oxia_proto::replication::{Ack, Append, LogEntry};
+use oxia_rt::{JoinHandle, spawn};
 
 use std::rc::Rc;
 
 use oxia_key::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::HashRange;
 use roble::Fs;
 
 use crate::director::tests::closing_well;
 use crate::error::ShardError;
-use crate::log::tests::{TempDir as WalDir, append_all, databases, log_buffer, log_config_with};
+use crate::log::tests::{
+    TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
+};
 use crate::replication::tests::FakeReplicationProvider;
+use crate::state::OpenFiles;
 use crate::tests::new_shard;
 use crate::{
-    DirectorConfig, FencedHead, LogConfig, NewTermConfig, Shard, ShardControl, ShardStatus,
+    DirectorConfig, FencedHead, LogConfig, NewTermConfig, Shard, ShardControl, ShardReplication,
+    ShardStatus, SplitRange,
 };
 use fanwal::Buffer;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
-use oxia_db::tests::{get, get_value, put, puts, write_entry};
-use oxia_db::{Db, Factory};
+pub(super) use oxia_db::tests::log_to_nowhere;
+use oxia_db::tests::{CapturedLogs, get, get_value, put, puts, record_term, write_entry};
+use oxia_db::{Database, Db, Factory, INVALID_OFFSET, TermConfig};
+use oxia_stream::LocalClient;
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 0;
 
 pub(super) type Fc<F = DirFs> = Shard<F, FakeReplicationProvider>;
+
+/// The messages that wait for either end of a call: those of a test that reads the acks
+/// once it has sent every entry.
+pub(super) const AHEAD: usize = 256;
 
 pub(super) struct Env<F: Fs = DirFs> {
     pub(super) databases: Rc<Factory<F>>,
@@ -88,8 +102,128 @@ impl<F: Fs + 'static> Env<F> {
         new_shard(SHARD, namespace, config)
     }
 
+    /// The log and the database of the shard, for a test of a state that no shard has.
+    pub(super) async fn open_files(&self) -> (Shard<F, FakeReplicationProvider>, OpenFiles<F>) {
+        let shard = self.shard();
+        let opened = shard.open_files(None).await;
+        (shard, opened.unwrap())
+    }
+
     pub(super) async fn open_db(&self) -> Db<F> {
         open_db(&self.databases).await
+    }
+
+    pub(super) async fn write_db(&self, term: i64, offsets: std::ops::Range<i64>) {
+        let mut db = self.open_db().await;
+        for offset in offsets {
+            apply(&mut db, &entry(term, offset)).await;
+        }
+        record_term(&mut db, term, &TermConfig::default(), 0)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+    }
+
+    pub(super) async fn replicating_follower(&self) -> Fc<F> {
+        let fc = self.open().await;
+        new_term(&fc, 1).await.unwrap();
+        truncate(&fc, 1, INVALID_OFFSET).await.unwrap();
+        fc
+    }
+
+    pub(super) async fn append_uncommitted_entries(&self, fc: &Fc<F>, count: i64) {
+        let stream = self.append_entries(fc, 1);
+        for offset in 0..count {
+            stream
+                .add_request(add_request(
+                    1,
+                    offset,
+                    &[("a", &offset.to_string())],
+                    INVALID_OFFSET,
+                ))
+                .await;
+        }
+        for offset in 0..count {
+            assert_eq!(stream.get_response().await, offset);
+        }
+        assert!(matches!(
+            stream.cancel().await,
+            Err(ShardError::StreamEnded)
+        ));
+    }
+
+    /// Writes the entries of `offsets` in the log, before the database holds any.
+    pub(super) async fn write_log(&self, term: i64, offsets: std::ops::Range<i64>) {
+        let opened = open_log(&self.wal, NAMESPACE, SHARD, INVALID_OFFSET).await;
+        let wal = opened.unwrap().wal().clone();
+        append_all(&wal, offsets.map(|offset| entry(term, offset))).await;
+        wal.close().await.unwrap();
+    }
+
+    pub(super) async fn follower_with_records(&self) -> Fc<F> {
+        self.write_log(1, 0..2).await;
+        self.write_db(1, 0..2).await;
+        self.open().await
+    }
+
+    pub(super) fn append_entries(&self, fc: &Fc<F>, term: i64) -> ReplicateStream {
+        self.append_entries_of(fc, term, None)
+    }
+
+    /// Opens the stream of a leader of `term`, which `split` observes.
+    pub(super) fn append_entries_of(
+        &self,
+        fc: &Fc<F>,
+        term: i64,
+        split: Option<SplitRange>,
+    ) -> ReplicateStream {
+        let (caller, requests, replies) = LocalClient::open(AHEAD);
+        let fc = fc.clone();
+        let handler = spawn(async move {
+            let ended = fc.append_entries(term, split, requests, replies);
+            ended.await
+        });
+        ReplicateStream { caller, handler }
+    }
+
+    pub(super) async fn eventually(&self, condition: impl AsyncFn() -> bool) {
+        for _ in 0..1000 {
+            if condition().await {
+                return;
+            }
+            oxia_rt::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the condition never held");
+    }
+}
+
+pub(super) struct ReplicateStream {
+    pub(super) caller: LocalClient,
+    pub(super) handler: JoinHandle<Result<(), ShardError>>,
+}
+
+impl ReplicateStream {
+    pub(super) async fn add_request(&self, append: Append) {
+        self.caller.send(append.encode_to_vec()).await;
+    }
+
+    pub(super) async fn get_response(&self) -> i64 {
+        let message = self.caller.next().await.expect("an ack");
+        Ack::decode_from_slice(&message).unwrap().offset
+    }
+
+    pub(super) async fn join(self) -> Result<(), ShardError> {
+        self.handler.await.unwrap()
+    }
+
+    pub(super) async fn end(self) -> Result<(), ShardError> {
+        self.caller.finish().await;
+        self.handler.await.unwrap()
+    }
+
+    pub(super) async fn cancel(self) -> Result<(), ShardError> {
+        drop(self.caller);
+        self.handler.await.unwrap()
     }
 }
 
@@ -113,10 +247,50 @@ pub(super) async fn run_on<F: Fs + 'static, T>(
     closing_well(async { test(Env::with_log(fs, base_dir, wal_dir)).await }).await
 }
 
+/// As [`run_on`], as one life of the process, on a runtime of its own: none of its tasks outlives
+/// it. The logs are in `wal_dir`, where the next life finds them: a crash of `fs` loses nothing of
+/// them.
+pub(super) fn run_a_life<F: Fs + 'static, T>(
+    fs: F,
+    base_dir: &Path,
+    wal_dir: &Rc<WalDir>,
+    test: impl AsyncFnOnce(Env<F>) -> T,
+) -> T {
+    let _logged = log_to_nowhere();
+    let life = async { test(Env::with_log(fs, base_dir, Rc::clone(wal_dir))).await };
+    let runtime = compio::runtime::Runtime::new().unwrap();
+    runtime.block_on(life)
+}
+
 pub(super) fn entry(term: i64, offset: i64) -> LogEntry {
     let mut entry = write_entry(offset, puts(vec![put("a", offset.to_string())]));
     entry.term = term;
     entry
+}
+
+pub(super) fn add_request(
+    term: i64,
+    offset: i64,
+    kvs: &[(&str, &str)],
+    commit_offset: i64,
+) -> Append {
+    let request = puts(kvs.iter().map(|(k, v)| put(k, v)).collect());
+    let mut entry = write_entry(offset, request);
+    entry.term = term;
+    Append {
+        term,
+        entry: entry.into(),
+        commit_offset,
+        ..Append::default()
+    }
+}
+
+pub(super) fn advertisement(commit_offset: i64) -> Append {
+    Append {
+        term: 1,
+        commit_offset,
+        ..Append::default()
+    }
 }
 
 pub(super) async fn append<F: Fs + 'static>(fc: &Fc<F>, term: i64, offsets: std::ops::Range<i64>) {
@@ -147,8 +321,23 @@ pub(super) async fn new_term_with<F: Fs + 'static>(
     fc.new_term(Some(term), Some(config.clone())).await
 }
 
+pub(super) async fn truncate<F: Fs + 'static>(
+    fc: &Fc<F>,
+    term: i64,
+    head_offset: i64,
+) -> Result<i64, ShardError> {
+    fc.truncate(term, head_offset).await
+}
+
 pub(super) async fn get_status<F: Fs + 'static>(fc: &Fc<F>) -> Result<ShardStatus, ShardError> {
     fc.get_status().await
+}
+
+/// Whether a stream of the leader is open.
+pub(super) async fn is_streaming<F: Fs + 'static>(fc: &Fc<F>) -> bool {
+    // It refuses this for the stream first
+    let refused = fc.truncate(i64::MIN, 0).await;
+    matches!(refused, Err(ShardError::StreamAlreadyOpen))
 }
 
 pub(super) async fn delete<F: Fs + 'static>(fc: &Fc<F>, term: i64) -> Result<(), ShardError> {
@@ -171,9 +360,63 @@ pub(super) fn natural() -> NewTermConfig {
     }
 }
 
+pub(super) fn capture_logs() -> CapturedLogs {
+    CapturedLogs::new(tracing::Level::DEBUG)
+}
+
+pub(super) const SPLIT_TEST_KEYS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+
+pub(super) fn split_test_hash_range() -> HashRange {
+    HashRange {
+        min: 0,
+        max: 0x7fff_ffff,
+        ..HashRange::default()
+    }
+}
+
+pub(super) async fn assert_split_test_keys<F: Fs + 'static>(fc: &Fc<F>, expected: &[(&str, &str)]) {
+    for key in SPLIT_TEST_KEYS {
+        let value = expected.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+        assert_eq!(read_value(fc, key).await.as_deref(), value, "{key}");
+    }
+}
+
 impl Env<DirFs> {
     pub(super) fn sim() -> Self {
         Env::new(DirFs::default(), Path::new(""))
+    }
+
+    pub(super) fn crash(&self, fc: Fc) -> Crashed {
+        self.fs.crash();
+        // It goes on without its handle, as nothing closes it
+        drop(fc);
+        Crashed {
+            databases: databases(self.fs.clone(), "data"),
+            wal: log_config_with(&self.wal_dir.0, 128 * 1024),
+            log_buffer: log_buffer(),
+            _wal_dir: Rc::clone(&self.wal_dir),
+        }
+    }
+}
+
+pub(super) struct Crashed {
+    pub(super) databases: Rc<Factory<DirFs>>,
+    pub(super) wal: LogConfig,
+    pub(super) log_buffer: Buffer,
+    pub(super) _wal_dir: Rc<WalDir>,
+}
+
+impl Crashed {
+    pub(super) async fn open(&self) -> Fc {
+        let fc = self.shard();
+        fc.open(None).await.unwrap();
+        fc
+    }
+
+    /// The shard on what is on disk, which no call opened yet.
+    pub(super) fn shard(&self) -> Fc {
+        let config = config(&self.databases, &self.wal, &self.log_buffer);
+        new_shard(SHARD, NAMESPACE, config)
     }
 }
 
@@ -190,4 +433,12 @@ fn config<F: Fs + 'static>(
         replication_provider: Rc::default(),
         checksum_interval: None,
     }
+}
+
+/// The range that the split child keeps of the parent's.
+pub(super) fn split_test_range() -> Option<SplitRange> {
+    Some(SplitRange {
+        hash_range: split_test_hash_range(),
+        parent_hash_range: None,
+    })
 }

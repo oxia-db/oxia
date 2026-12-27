@@ -37,6 +37,7 @@ mod shard;
 mod state;
 mod status;
 
+use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
@@ -99,11 +100,55 @@ pub trait ShardControl {
     async fn delete(&self, term: i64) -> Result<(), ShardError>;
 }
 
+/// What the leader of a shard, on another server, calls this member with: a fenced shard, or a
+/// follower.
+///
+/// It is what a follower takes from its leader. What a leader calls its followers with is a
+/// [`ReplicationProvider`](replication::ReplicationProvider).
+pub trait ShardReplication {
+    /// Truncates the log after `head_offset`, which the leader of `term` chose, as Go's `Truncate`,
+    /// and makes the fenced shard a follower. Returns the offset of the last entry left.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::StreamAlreadyOpen`]: a replication stream is open.
+    /// - [`ShardError::RoleInvalid`]: the shard isn't fenced.
+    /// - [`ShardError::TermInvalid`]: the term isn't the shard's.
+    /// - [`ShardError::TruncateBelowCommitOffset`]: the head is before the entries applied to the
+    ///   database.
+    /// - [`ShardError::ChangeFailed`]: the log failed.
+    async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError>;
+
+    /// Serves the replication stream of the leader of the shard in `term`, or of a leader that
+    /// doesn't send its term when it is -1, as Go's `AppendEntries`: the shard appends the entries
+    /// that the leader sends, and acks them once durable, until the stream ends. A stream of the
+    /// leader of the term replaces the one it opened before. A leader of the term steps down first.
+    /// A stream of the parent of a split has the range of the child, `split`: the shard keeps what
+    /// is in it of the entries that it applies, until its next term.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::NotMember`]: the shard has no term yet.
+    /// - [`ShardError::TermInvalid`]: the term isn't the shard's, or an entry's is not.
+    /// - [`ShardError::StreamAlreadyOpen`]: a leader without a term opens a stream while another is open.
+    /// - [`ShardError::EntryOffsetInvalid`]: an entry doesn't follow the last one.
+    /// - [`ShardError::StreamEnded`]: the stream was replaced, or the shard got a new term or
+    ///   closed, or the leader is gone.
+    /// - Those of the log.
+    async fn append_entries(
+        &self,
+        term: i64,
+        split: Option<SplitRange>,
+        requests: Requests,
+        replies: Replies,
+    ) -> Result<(), ShardError>;
+}
+
 /// The shards of a data slot, by their id, as Go's `ShardsDirector`. It only holds them: a call
 /// gets its shard here, and then calls it.
 pub trait ShardDirector {
     /// What it holds: a handle, whose clones are the same shard.
-    type Shard: ShardReader + ShardControl + Clone;
+    type Shard: ShardReader + ShardControl + ShardReplication + Clone;
 
     /// The shard `id`, which must have the role `role`, if one is given.
     ///

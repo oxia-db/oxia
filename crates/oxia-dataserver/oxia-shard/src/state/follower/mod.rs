@@ -12,7 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A shard that follows the leader of its term.
+//! A shard that follows the leader of its term, the [`Follower`], from
+//! `oxiad/dataserver/controller/follow`:
+//!
+//! - it takes the entries of the leader into its log, from one
+//!   [`Stream`](crate::state::Stream) at a time, acknowledges them once they are durable, and
+//!   learns from it which are committed. Each stream has a worker that does so (`take_entries`);
+//! - it applies those that are, as every state with a term does.
+
+mod follower;
+mod take_entries;
+
+pub(crate) use self::follower::Follower;
 
 #[cfg(test)]
 #[path = "../../test/state/follower/mod.rs"]
