@@ -42,6 +42,7 @@ mod replication;
 mod state;
 mod status;
 pub(crate) mod storage;
+mod write_stream;
 
 use oxia_async::CancellationToken;
 use roble::Fs;
@@ -56,6 +57,7 @@ pub(crate) use self::published::Published;
 pub use self::replication::ShardReplication;
 pub(crate) use self::state::ShardState;
 pub use self::status::{Role, ShardStatus};
+pub use self::write_stream::MAX_WRITE_STREAM_PENDING_WRITES;
 use crate::error::ShardError;
 use crate::leader::Leader;
 use crate::log::Log;
@@ -95,19 +97,6 @@ pub trait Shard:
     /// Those of the log and of the database, which are logged too: both close even if one of them
     /// fails to. [`ShardError::Closed`] if a task that had them panicked. It closes all the same.
     async fn close(&self) -> Result<(), ShardError>;
-
-    /// Runs `stream`, of a client, while the shard leads, and returns what it ends with, or none if
-    /// the shard ends it first: as it follows another leader, which the client is to ask, or as it
-    /// closes. It goes on across the terms that the shard leads, as Go's calls that monitor the
-    /// context of the leader. The shard doesn't wait for it, but for the cursors that it has.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::NotLeader`]: the shard doesn't lead as the stream comes.
-    async fn while_leading<T>(
-        &self,
-        stream: impl Future<Output = T>,
-    ) -> Result<Option<T>, ShardError>;
 }
 
 /// What a change of a shard gives back: the shard in its next role, or as it was if it

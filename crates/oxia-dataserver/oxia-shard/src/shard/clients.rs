@@ -17,19 +17,19 @@
 
 use std::rc::Rc;
 
-use oxia_db::{Gets, Keys, Records, SequenceUpdates};
+use oxia_db::{Gets, Keys, Records};
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
 };
 use roble::Fs;
 
-use super::{Promise, ShardHandle};
-use crate::Notifications;
+use super::{Promise, ShardHandle, write_stream};
 use crate::error::ShardError;
 use crate::leader::quorum::{Proposal, ProposalWriter};
 use crate::leader::session::Sessions;
 use crate::leader::{ReplicaReader, Serving};
 use crate::replication::ReplicationProvider;
+use crate::{Notifications, Role, SequenceUpdates};
 
 /// The writes of the clients of a shard, which its leader takes in the order in which they come.
 pub trait ShardWriter {
@@ -44,6 +44,25 @@ pub trait ShardWriter {
     /// - [`ShardError::Closed`]: the shard is closed.
     /// - [`ShardError::EntryTooLarge`]: the write doesn't fit in a segment of the log.
     async fn write(&self, request: WriteRequest) -> Result<Promise<WriteResponse>, ShardError>;
+
+    /// Writes the requests of a stream, which `next` gives until there is none, and has `answer` take
+    /// the response to each, in their order. It writes on while `answer` waits for the client, up to
+    /// [`MAX_WRITE_STREAM_PENDING_WRITES`](crate::MAX_WRITE_STREAM_PENDING_WRITES) writes without
+    /// their answer: a client that doesn't take the responses has to stop sending.
+    ///
+    /// It ends after the last response. The shard ends it, wherever it waits, as it follows another
+    /// leader, or closes, but not as it leads again in a later term. Dropping it ends it too: the
+    /// shard goes on with the writes that it took.
+    ///
+    /// # Errors
+    ///
+    /// The first of `next`, of `answer`, and of the writes, as [`write`](Self::write) and its promise
+    /// give them. [`ShardError::NotLeader`] if the shard ends it.
+    async fn write_stream<E: From<ShardError>>(
+        &self,
+        next: impl AsyncFnMut() -> Result<Option<WriteRequest>, E>,
+        answer: impl AsyncFnMut(WriteResponse) -> Result<(), E>,
+    ) -> Result<(), E>;
 }
 
 /// What the clients of a shard read it with: the replica of its leader, and the shard itself, which
@@ -55,6 +74,10 @@ pub trait ShardWriter {
 /// The shard ends it too, with [`DbError::Closed`](oxia_db::DbError::Closed), if it lasts a few
 /// seconds after the shard has to close its database, whether its client takes the results or not:
 /// for a snapshot, for another sorting of the keys, with the shard or with its server.
+///
+/// [`sequence_updates`](Self::sequence_updates) and [`notifications`](Self::notifications) go on
+/// across the terms that the shard leads. They end at once as it follows another leader, which the
+/// client is to ask, or as it closes.
 ///
 /// The shard refuses every read with [`ShardError::NotLeader`] if it doesn't lead, and with
 /// [`ShardError::Closed`] once it is closed.
@@ -94,7 +117,7 @@ pub trait ShardReader {
 
     /// The last key of the sequence `key`, as Go's `GetSequenceUpdates`: first the one that the
     /// database holds, if any, then the key of every write that commits one, of those that came
-    /// meanwhile only the last. It ends as the database closes, which doesn't wait for it.
+    /// meanwhile only the last.
     ///
     /// # Errors
     ///
@@ -103,8 +126,7 @@ pub trait ShardReader {
 
     /// The notifications of the writes after the offset `after`, as Go's `GetNotifications`, but
     /// for those that the retention deleted already, or of the writes to come, without an offset.
-    /// They go on across the terms that this member leads, and keep the database open through a
-    /// read only, not while they wait for the next write.
+    /// They keep the database open through a read only, not while they wait for the next write.
     ///
     /// # Errors
     ///
@@ -188,6 +210,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for ShardHan
         let quorum = self.ask_writer(|leader| Rc::clone(&leader.quorum))?;
         let written = quorum.write(Proposal::Write(request)).await?;
         Ok(written.response())
+    }
+
+    async fn write_stream<E: From<ShardError>>(
+        &self,
+        next: impl AsyncFnMut() -> Result<Option<WriteRequest>, E>,
+        answer: impl AsyncFnMut(WriteResponse) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let streams = self.ask_leader(|leader| Rc::clone(leader.replica.streams()))?;
+        let writing = write_stream::run(self, next, answer);
+        let ended = streams.run_until_cancelled(writing).await;
+        let role = Role::Leader;
+        ended.unwrap_or_else(|| Err(ShardError::NotLeader { role }.into()))
     }
 }
 

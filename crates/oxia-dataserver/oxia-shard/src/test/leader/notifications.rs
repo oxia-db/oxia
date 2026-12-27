@@ -238,7 +238,7 @@ async fn test_leader_controller_notifications_end_with_the_database() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let mut notifications = lc.notifications(None).await.unwrap();
-        assert_eq!(notifications.next().await.unwrap().len(), 1);
+        notifications.next().await.unwrap();
         lc.close().await.unwrap();
         let err = notifications.next().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
@@ -251,7 +251,7 @@ async fn test_leader_controller_notifications_end_as_a_term_disables_them() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let mut notifications = lc.notifications(None).await.unwrap();
-        assert_eq!(notifications.next().await.unwrap().len(), 1);
+        notifications.next().await.unwrap();
         let config = NewTermConfig::default();
         lc.new_term(NAMESPACE, Some(2), Some(config)).await.unwrap();
         let err = notifications.next().await.unwrap_err();

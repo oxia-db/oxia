@@ -35,8 +35,8 @@ pub use self::become_leader::Leadership;
 pub(crate) use self::become_leader::become_leader;
 pub(crate) use self::leader::Leader;
 pub use self::quorum::{FollowerHead, NewFollower, Observer};
-pub use self::reader::Notifications;
 pub(crate) use self::reader::ReplicaReader;
+pub use self::reader::{Notifications, SequenceUpdates};
 pub(crate) use self::serving::Serving;
 
 #[cfg(test)]

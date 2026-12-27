@@ -43,14 +43,19 @@ impl NotificationBatches {
         self.batches.is_empty()
     }
 
+    /// The offset and the bytes of the batch at `index`, if there are as many.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<(i64, &[u8])> {
+        let &(offset, end) = self.batches.get(index)?;
+        let start = index
+            .checked_sub(1)
+            .map_or(0, |before| self.batches[before].1);
+        Some((offset, &self.bytes[start..end]))
+    }
+
     /// The offset and the bytes of each batch.
     pub fn iter(&self) -> impl Iterator<Item = (i64, &[u8])> {
-        let mut start = 0;
-        self.batches.iter().map(move |&(offset, end)| {
-            let bytes = &self.bytes[start..end];
-            start = end;
-            (offset, bytes)
-        })
+        (0..self.len()).map_while(|index| self.get(index))
     }
 
     /// The number of notifications that the batches carry.

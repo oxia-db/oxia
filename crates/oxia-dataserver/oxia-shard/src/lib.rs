@@ -60,16 +60,18 @@ use std::rc::Rc;
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::Director;
 pub use self::fenced::FencedHead;
-pub use self::leader::{FollowerHead, Leadership, NewFollower, Notifications, Observer};
+pub use self::leader::{
+    FollowerHead, Leadership, NewFollower, Notifications, Observer, SequenceUpdates,
+};
 pub use self::metrics::LeaderCount;
 pub use self::shard::{
-    Promise, Role, Shard, ShardControl, ShardHandle, ShardReader, ShardReplication, ShardSession,
-    ShardStatus, ShardWriter,
+    MAX_WRITE_STREAM_PENDING_WRITES, Promise, Role, Shard, ShardControl, ShardHandle, ShardReader,
+    ShardReplication, ShardSession, ShardStatus, ShardWriter,
 };
 /// The features that the shards support, which the server announces to the coordinator.
 pub use oxia_db::feature;
 /// What the reads of a shard give.
-pub use oxia_db::{Gets, Keys, Records, SequenceUpdates};
+pub use oxia_db::{Gets, Keys, Records};
 /// What the coordinator sets for a new term, beyond its number, the range of a split child, the
 /// statistics of the database of a shard, and the offset of no entry.
 pub use oxia_db::{INVALID_OFFSET, NewTermConfig, SplitRange, Stats};

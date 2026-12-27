@@ -15,11 +15,12 @@
 //! The reads of the clients from the replica of a leader.
 
 use std::mem;
+use std::rc::Rc;
 
 use buffa::Message;
+use oxia_async::CancellationToken;
 use oxia_db::{
-    DatabaseReader, DbReader, Gets, INVALID_OFFSET, Keys, NotificationBatches, NotificationsReader,
-    Records, SequenceUpdates, Stats,
+    DatabaseReader, DbReader, Gets, INVALID_OFFSET, Keys, NotificationsReader, Records, Stats,
 };
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, NotificationBatch, RangeScanRequestView, ReadRequestView,
@@ -40,6 +41,8 @@ pub(crate) struct ReplicaReader<F: Fs> {
     log: LogReader,
     /// Whether the term has notifications.
     notifications_enabled: bool,
+    /// The context of the streams of the clients, which outlasts the term.
+    streams: Rc<CancellationToken>,
 }
 
 impl<F: Fs> ReplicaReader<F> {
@@ -50,7 +53,13 @@ impl<F: Fs> ReplicaReader<F> {
             db: replica.reader().clone(),
             log: replica.log().clone(),
             notifications_enabled: replica.term().config.notifications_enabled,
+            streams: replica.env().streams(),
         }
+    }
+
+    /// The context of the streams of the clients.
+    pub(crate) fn streams(&self) -> &Rc<CancellationToken> {
+        &self.streams
     }
 
     /// The statistics of the database.
@@ -99,7 +108,10 @@ impl<F: Fs + 'static> ShardReader for ReplicaReader<F> {
             key = %key.escape_ascii(),
             "Received get sequence updates request"
         );
-        Ok(self.db.sequence_updates(key).await?)
+        Ok(SequenceUpdates {
+            streams: Rc::clone(&self.streams),
+            updates: self.db.sequence_updates(key).await?,
+        })
     }
 
     async fn notifications(&self, after: Option<i64>) -> Result<Notifications<F>, ShardError> {
@@ -117,56 +129,91 @@ impl<F: Fs + 'static> ShardReader for ReplicaReader<F> {
         tracing::debug!(shard, offset, "Sending first dummy notification");
         Ok(Notifications {
             shard,
-            first: confirmation(shard, offset),
-            confirmed: false,
+            streams: Rc::clone(&self.streams),
+            first: (offset, confirmation(shard, offset)),
+            is_confirmed: false,
             reader: self.db.notifications(offset),
+            given: 0,
         })
     }
 }
 
 /// The batch that tells a client that it gets the notifications of `shard` after `offset`: an
 /// empty one.
-fn confirmation(shard: i64, offset: i64) -> NotificationBatches {
+fn confirmation(shard: i64, offset: i64) -> Vec<u8> {
     let batch = NotificationBatch {
         shard,
         offset,
         ..NotificationBatch::default()
     };
-    let mut batches = NotificationBatches::default();
-    batches.push(offset, batch.encode_to_vec(), 0);
-    batches
+    batch.encode_to_vec()
 }
 
-/// The notifications of a shard, as a client gets them. They keep the database open through a
-/// read only, not while they wait for the next write.
+/// The last keys of a sequence, as a client gets them. They end as the shard follows another leader,
+/// or closes. They hold nothing of it while they wait for the next write.
+#[derive(Debug)]
+pub struct SequenceUpdates {
+    streams: Rc<CancellationToken>,
+    updates: oxia_db::SequenceUpdates,
+}
+
+impl SequenceUpdates {
+    /// The last key of the sequence, once a write commits another, or none once they have ended.
+    pub async fn next(&mut self) -> Option<&[u8]> {
+        // Even if a write committed one
+        if self.streams.is_cancelled() {
+            return None;
+        }
+        let next = self.streams.run_until_cancelled(self.updates.next());
+        next.await.flatten()
+    }
+}
+
+/// The notifications of a shard, as a client gets them. They end as the shard follows another
+/// leader, or closes. They keep the database open through a read only, not while they wait for the
+/// next write.
 #[derive(Debug)]
 pub struct Notifications<F: Fs> {
     shard: i64,
-    /// The batch that `next` gives first.
-    first: NotificationBatches,
+    streams: Rc<CancellationToken>,
+    /// The batch that `next` gives first, with its offset.
+    first: (i64, Vec<u8>),
     /// Whether it gave it.
-    confirmed: bool,
+    is_confirmed: bool,
     reader: NotificationsReader<F>,
+    /// How many `next` gave of the batches that the reader read last.
+    given: usize,
 }
 
 impl<F: Fs> Notifications<F> {
-    /// The next batches, encoded, each with its offset, once the writes commit some. The
-    /// first one is empty, at the offset that they start after.
+    /// The next batch, encoded, with its offset, once the writes commit one. The first one is empty,
+    /// at the offset that they start after.
     ///
     /// # Errors
     ///
-    /// - [`ShardError::Closed`]: the shard closed the database.
+    /// - [`ShardError::Closed`]: they have ended.
     /// - Those of the database, as when a term disables the notifications.
-    pub async fn next(&mut self) -> Result<&NotificationBatches, ShardError> {
-        if !mem::replace(&mut self.confirmed, true) {
-            return Ok(&self.first);
+    pub async fn next(&mut self) -> Result<(i64, &[u8]), ShardError> {
+        // Even if there are more to give
+        if self.streams.is_cancelled() {
+            return Err(ShardError::Closed);
         }
-        let batches = self.reader.next().await?;
-        tracing::debug!(
-            shard = self.shard,
-            list_size = batches.len(),
-            "Got a new list of notification batches"
-        );
-        Ok(batches)
+        if !mem::replace(&mut self.is_confirmed, true) {
+            let (offset, batch) = &self.first;
+            return Ok((*offset, batch));
+        }
+        if self.given == self.reader.batches().len() {
+            let next = self.streams.run_until_cancelled(self.reader.next());
+            let batches = next.await.ok_or(ShardError::Closed)??;
+            tracing::debug!(
+                shard = self.shard,
+                list_size = batches.len(),
+                "Got a new list of notification batches"
+            );
+            self.given = 0;
+        }
+        let batch = self.reader.batches().get(self.given);
+        self.given += 1;
+        Ok(batch.expect("the reader gives one at least"))
     }
 }

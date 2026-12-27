@@ -33,15 +33,11 @@ use oxia_rpc::authority;
 use oxia_rpc::error::AuthorityError;
 use oxia_shard::error::ShardError;
 use oxia_shard::replication::{Replies, Requests};
-use oxia_shard::{Promise, Role, Shard, ShardDirector, ShardReader, ShardSession, ShardWriter};
-use tokio::sync::mpsc;
+use oxia_shard::{Role, ShardDirector, ShardReader, ShardSession, ShardWriter};
 
 use crate::assignments::SlotAssignments;
 use crate::data::port::CalledAuthority;
 use crate::stream::{Batches, TaskReplies};
-
-/// The writes of a stream that wait for the client to take their responses.
-pub(super) const MAX_WRITE_STREAM_PENDING_WRITES: usize = 1024;
 
 /// How many records, or how many bytes, fill a message of a read.
 pub(super) const MAX_TOTAL_SCAN_BATCH_COUNT: usize = 1000;
@@ -71,9 +67,6 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         Ok(written.await.map_err(failed)?.encode_to_bytes())
     }
 
-    /// The writes of a stream are answered in their order. A client that doesn't take the
-    /// responses has to stop sending, as Go's write stream takes a slot for a response before
-    /// it writes.
     pub(super) async fn write_stream(
         &self,
         shard: i64,
@@ -81,46 +74,24 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         replies: Replies,
     ) -> Result<(), Status> {
         let failed = "Failed to perform write operation";
-        let refused = |error| self.complain(failed, shard, error);
-        let leader = &self.leader(shard).map_err(refused)?;
-        // The writes that the shard took, in their order
-        let (slots, mut written) =
-            mpsc::channel::<Promise<WriteResponse>>(MAX_WRITE_STREAM_PENDING_WRITES);
-        let receiving = async move {
-            loop {
-                let slot = slots.reserve().await;
-                let slot = slot.expect("the responses are sent while the requests are received");
-                let Some(request) = requests.next().await? else {
-                    break;
-                };
-                check_keys(&request)?;
-                slot.send(leader.write(request).await?);
-            }
-            // The stream ends with the last response
-            drop(slots);
-            Ok::<(), Status>(())
+        let leader = self.leader(shard);
+        let leader = leader.map_err(|error| self.complain(failed, shard, error))?;
+        let next = async || {
+            let request = requests.next().await?;
+            request.as_ref().map_or(Ok(()), check_keys)?;
+            Ok(request)
         };
-        let sending = async {
-            while let Some(response) = written.recv().await {
-                replies.send(response.await?.encode_to_vec()).await?;
-            }
-            Ok::<(), Status>(())
+        let answer = async |response: WriteResponse| {
+            let sent = replies.send(response.encode_to_vec()).await;
+            sent.map_err(Status::from)
         };
-        let streaming = async {
-            tokio::select! {
-                biased;
-                // The others may wait for a write that no follower takes
-                () = replies.client_gone() => Err(ShardError::Cancelled.into()),
-                Err(status) = receiving => Err(status),
-                sent = sending => sent,
-            }
+        let written = tokio::select! {
+            biased;
+            // The others may wait for a write that no follower takes
+            () = replies.client_gone() => Err(ShardError::Cancelled.into()),
+            written = leader.write_stream(next, answer) => written,
         };
-        // As Go's, a stream ends once the leader closes, with a status that the client
-        // retries on the shard's next leader
-        let ended = leader.while_leading(streaming).await.map_err(refused)?;
-        let role = Role::Leader;
-        let ended = ended.unwrap_or_else(|| Err(ShardError::NotLeader { role }.into()));
-        ended.map_err(|error| complain(failed, error))
+        written.map_err(|error: Status| complain(failed, error))
     }
 
     pub(super) async fn read(
@@ -213,15 +184,13 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let served: Result<(), ShardError> = async {
             let leader = self.leader(shard)?;
             let mut last_keys = leader.sequence_updates(request.key).await?;
-            let updates = async {
-                let mut response = GetSequenceUpdatesResponse::default();
-                while let Some(key) = last_keys.next().await {
-                    response.highest_sequence_key.clear();
-                    response.highest_sequence_key.extend_from_slice(key);
-                    replies.send(response.encode_to_vec()).await;
-                }
-            };
-            leader.while_leading(updates).await.map(drop)
+            let mut response = GetSequenceUpdatesResponse::default();
+            while let Some(key) = last_keys.next().await {
+                response.highest_sequence_key.clear();
+                response.highest_sequence_key.extend_from_slice(key);
+                replies.send(response.encode_to_vec()).await;
+            }
+            Ok(())
         }
         .await;
         served.map_err(|error| {
@@ -242,16 +211,11 @@ impl<D: ShardDirector + 'static> Handlers<D> {
             let leader = self.leader(shard)?;
             let after = request.start_offset_exclusive;
             let mut notifications = leader.notifications(after).await?;
-            let notified = async {
-                loop {
-                    // The codec sends the encoded batches as they are
-                    for (_, batch) in notifications.next().await?.iter() {
-                        replies.send(batch.to_vec()).await;
-                    }
-                }
-            };
-            let ended = leader.while_leading(notified).await?;
-            ended.unwrap_or(Err(ShardError::Closed))
+            loop {
+                // The codec sends the encoded batches as they are
+                let (_, batch) = notifications.next().await?;
+                replies.send(batch.to_vec()).await;
+            }
         }
         .await;
         served

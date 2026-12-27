@@ -16,6 +16,7 @@
 //! those that it serves in each.
 
 use std::future::pending;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
@@ -24,11 +25,14 @@ use crate::replication::LocalClient;
 use oxia_db::tests::{poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::ListRequestView;
+use oxia_proto::io::oxia::proto::v1::{ListRequestView, PutRequest};
 
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, Sd, lead, simulate};
 use crate::error::ShardError;
-use crate::{Leadership, Role, Shard, ShardControl, ShardDirector, ShardReader, ShardReplication};
+use crate::{
+    Leadership, NewTermConfig, Role, Shard, ShardControl, ShardDirector, ShardReader,
+    ShardReplication, ShardWriter,
+};
 
 /// A new term without a number is the one after the shard's, for a server without a coordinator: also
 /// the first one, which opens it, those of calls that wait for each other, and none after the last.
@@ -192,34 +196,84 @@ async fn it_counts_the_shards_that_lead() {
     .await;
 }
 
+type Stream<'a> = Pin<Box<dyn Future<Output = Result<(), ShardError>> + 'a>>;
+
+/// The streams of the clients of `sd`: the notifications, the updates of a sequence, and the writes
+/// of a client that sends none.
+fn streams(sd: &Sd) -> [Stream<'_>; 3] {
+    let notifications = async {
+        let mut notifications = sd.notifications(None).await?;
+        loop {
+            notifications.next().await?;
+        }
+    };
+    let updates = async {
+        let mut updates = sd.sequence_updates(b"s").await?;
+        while updates.next().await.is_some() {}
+        Ok(())
+    };
+    let writes = sd.write_stream(pending, async |_| Ok(()));
+    [Box::pin(notifications), Box::pin(updates), Box::pin(writes)]
+}
+
+fn assert_wait(streams: &mut [Stream<'_>; 3]) {
+    for stream in streams {
+        assert!(poll_now(stream.as_mut()).is_pending());
+    }
+}
+
+/// Checks that `streams` have ended, each as its client hears it.
+fn assert_ended(streams: [Stream<'_>; 3]) {
+    let [notifications, updates, writes] = streams.map(poll_now);
+    let closed = matches!(notifications, Poll::Ready(Err(ShardError::Closed)));
+    assert!(closed, "{notifications:?}");
+    assert!(matches!(updates, Poll::Ready(Ok(()))), "{updates:?}");
+    let role = Role::Leader;
+    assert!(
+        matches!(&writes, Poll::Ready(Err(ShardError::NotLeader { role: r })) if *r == role),
+        "{writes:?}"
+    );
+}
+
 /// The streams of the clients go on across the terms that the shard leads, and end as it follows
-/// another leader, which refuses those that come, as it closes, and as it is deleted.
+/// another leader, which refuses those that come, as it closes, and as it is deleted. Those that ended
+/// don't go on as it leads again.
 #[compio::test]
 async fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_closes() {
     simulate(async |env| {
         for (id, is_deleted) in [(1, false), (2, true)] {
             let sd = lead(&env, id, 1, None).await;
-            assert_eq!(sd.while_leading(async { 7 }).await.unwrap(), Some(7));
-            let mut stream = Box::pin(sd.while_leading(pending::<()>()));
-            assert!(poll_now(stream.as_mut()).is_pending());
-            sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
+            let mut before = streams(&sd);
+            let mut unheard = streams(&sd);
+            assert_wait(&mut before);
+            assert_wait(&mut unheard);
+            let config = NewTermConfig {
+                notifications_enabled: true,
+                ..NewTermConfig::default()
+            };
+            let fenced = sd.new_term(NAMESPACE, Some(2), Some(config)).await;
+            fenced.unwrap();
+            assert_wait(&mut before);
             lead_again(&sd, 2).await.unwrap();
-            assert!(poll_now(stream.as_mut()).is_pending());
+            assert_wait(&mut before);
 
             sd.truncate(NAMESPACE, 2, INVALID_OFFSET).await.unwrap();
-            assert!(matches!(poll_now(stream), Poll::Ready(Ok(None))));
-            let err = sd.while_leading(pending::<()>()).await.unwrap_err();
-            let role = Role::Follower;
-            assert!(
-                matches!(err, ShardError::NotLeader { role: r } if r == role),
-                "{err}"
-            );
+            assert_ended(before);
+            for refused in streams(&sd) {
+                let err = refused.await.unwrap_err();
+                let role = Role::Follower;
+                assert!(
+                    matches!(err, ShardError::NotLeader { role: r } if r == role),
+                    "{err}"
+                );
+            }
 
-            // One that comes now goes on until the shard closes, which doesn't wait for the
-            // stream of a client that stops reading, as nothing runs it
+            // Those that come now go on until the shard closes, which doesn't wait for the streams
+            // of a client that stops reading, as nothing runs them
             lead_again(&sd, 2).await.unwrap();
-            let mut stream = Box::pin(sd.while_leading(pending::<()>()));
-            assert!(poll_now(stream.as_mut()).is_pending());
+            assert_ended(unheard);
+            let mut after = streams(&sd);
+            assert_wait(&mut after);
             let closing = async {
                 if is_deleted {
                     sd.delete(NAMESPACE, 2).await
@@ -228,11 +282,47 @@ async fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_cl
                 }
             };
             let closed = oxia_rt::timeout(Duration::from_secs(10), closing).await;
-            closed.expect("the stream holds the shard").unwrap();
-            assert!(matches!(poll_now(stream), Poll::Ready(Ok(None))));
-            let err = sd.while_leading(pending::<()>()).await.unwrap_err();
-            assert!(matches!(err, ShardError::Closed), "{err}");
+            closed.expect("a stream holds the shard").unwrap();
+            assert_ended(after);
+            for refused in streams(&sd) {
+                let err = refused.await.unwrap_err();
+                assert!(matches!(err, ShardError::Closed), "{err}");
+            }
         }
+    })
+    .await;
+}
+
+/// A stream that ended gives nothing more, though a write committed something for it before.
+#[compio::test]
+async fn an_ended_stream_gives_nothing_that_was_left() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        let mut notifications = sd.notifications(None).await.unwrap();
+        notifications.next().await.unwrap();
+        let mut updates = sd.sequence_updates(b"s").await.unwrap();
+        let sequential = PutRequest {
+            sequence_key_delta: vec![1],
+            partition_key: Some("p".into()),
+            ..put("s", "v")
+        };
+        for _ in 0..3 {
+            let request = puts(vec![sequential.clone()]);
+            sd.write_and_wait(request).await.unwrap();
+        }
+        let (first, _) = notifications.next().await.unwrap();
+        assert_eq!(first, 0);
+        assert!(updates.next().await.is_some());
+        sd.write_and_wait(puts(vec![sequential])).await.unwrap();
+
+        sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
+        sd.truncate(NAMESPACE, 2, 3).await.unwrap();
+        for _ in 0..2 {
+            let ended = notifications.next().await;
+            assert!(matches!(ended, Err(ShardError::Closed)), "{ended:?}");
+            assert_eq!(updates.next().await, None);
+        }
+        sd.close().await.unwrap();
     })
     .await;
 }

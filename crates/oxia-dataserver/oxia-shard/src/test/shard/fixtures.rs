@@ -33,7 +33,7 @@ use crate::leader::session::Sessions;
 use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
 use crate::shard::ShardHandle;
-use crate::{Keys, NewTermConfig, Role, Shard, ShardControl, ShardReader, ShardWriter};
+use crate::{Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardWriter};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
@@ -79,13 +79,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
         mut on_next: impl AsyncFnMut(&[u8]) -> Result<(), ShardError>,
     ) -> Result<(), ShardError> {
         let mut last_keys = self.sequence_updates(request.key).await?;
-        let updates = async {
-            while let Some(key) = last_keys.next().await {
-                on_next(key).await?;
-            }
-            Ok(())
-        };
-        self.while_leading(updates).await?.unwrap_or(Ok(()))
+        while let Some(key) = last_keys.next().await {
+            on_next(key).await?;
+        }
+        Ok(())
     }
 
     pub async fn get_notifications(
@@ -95,15 +92,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
     ) -> Result<(), ShardError> {
         let after = request.start_offset_exclusive;
         let mut notifications = self.notifications(after).await?;
-        let notified = async {
-            loop {
-                for (offset, batch) in notifications.next().await?.iter() {
-                    on_next(offset, batch).await?;
-                }
-            }
-        };
-        let ended = self.while_leading(notified).await?;
-        ended.unwrap_or(Err(ShardError::Closed))
+        loop {
+            let (offset, batch) = notifications.next().await?;
+            on_next(offset, batch).await?;
+        }
     }
 
     /// A read in progress of a client, unless the shard refuses it, as it does any other.

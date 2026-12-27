@@ -25,7 +25,7 @@ use super::fixtures::{NAMESPACE, lead, simulate};
 use crate::error::ShardError;
 use crate::{
     INVALID_OFFSET, Leadership, Role, Shard, ShardControl, ShardDirector, ShardReplication,
-    ShardSession,
+    ShardSession, ShardWriter,
 };
 
 /// The slot runs a shard once: it stays as its calls left it.
@@ -187,11 +187,15 @@ async fn test_shard_director_close_ends_the_calls_of_every_shard_at_once() {
         let first = lead(&env, 1, 1, None).await;
         let second = lead(&env, 2, 1, None).await;
         let reading = first.reading().await.unwrap();
-        let mut streaming = pin!(second.while_leading(pending::<()>()));
+        let mut streaming = pin!(second.write_stream(pending, async |_| Ok(())));
         assert!(poll_now(streaming.as_mut()).is_pending());
         let mut closing = pin!(env.director.close());
         assert!(poll_now(closing.as_mut()).is_pending());
-        assert!(matches!(streaming.await, Ok(None)));
+        let ended = streaming.await;
+        assert!(
+            matches!(ended, Err(ShardError::NotLeader { .. })),
+            "{ended:?}"
+        );
         for err in [
             second.new_term(NAMESPACE, Some(2), None).await.unwrap_err(),
             second.reading().await.unwrap_err(),

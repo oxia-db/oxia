@@ -140,14 +140,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard for ShardHandle<F,
         self.id
     }
 
-    async fn while_leading<T>(
-        &self,
-        stream: impl Future<Output = T>,
-    ) -> Result<Option<T>, ShardError> {
-        let streams = self.ask_leader(|leader| leader.quorum.env().streams())?;
-        Ok(streams.run_until_cancelled(stream).await)
-    }
-
     async fn close(&self) -> Result<(), ShardError> {
         self.actor.close().await;
         match self.closed.take() {

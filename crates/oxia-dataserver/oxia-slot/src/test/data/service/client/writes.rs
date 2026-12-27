@@ -30,7 +30,8 @@ use super::fixtures::{
     AHEAD, Calls, ToCaller, fence, finish, lead, lead_with, message, serve, settle, within,
     write_on,
 };
-use crate::data::service::client::{MAX_WRITE_STREAM_PENDING_WRITES, write_stream_shard};
+use crate::data::service::client::write_stream_shard;
+use oxia_shard::MAX_WRITE_STREAM_PENDING_WRITES;
 
 #[compio::test]
 async fn test_public_rpc_server_write() {

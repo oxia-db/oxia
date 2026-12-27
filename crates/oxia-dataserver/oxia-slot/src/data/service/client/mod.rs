@@ -27,7 +27,7 @@ use self::client::write_stream_shard;
 #[cfg(test)]
 use self::handlers::{
     Handlers, MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
-    MAX_WRITE_STREAM_PENDING_WRITES, complain, get_shard_assignments,
+    complain, get_shard_assignments,
 };
 
 #[cfg(test)]
