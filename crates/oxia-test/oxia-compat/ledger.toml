@@ -169,10 +169,10 @@ TestWithLeaderHintEmptyLeader = { ported = "oxia_error::errors::tests::test_stat
 TestWithCoordinatorLeaderHintEmptyLeader = { not_applicable = "As TestWithCoordinatorLeaderHint: the hint of the coordinator's leader is the coordinator's and the clients'." }
 TestIntoGrpcStatusError = { ported = "oxia_error::errors::tests::test_status_of_each_error" }
 TestIntoGrpcStatusUnknown = { not_applicable = "Go's IntoGrpcStatusError takes any error, and gives the code UNKNOWN and no details to one that is neither a status nor one of Oxia's. A Rust error has a type, and the RPCs build the statuses of their own. test_from_status_as_go_reads_it checks that a status without details is none of Oxia's errors." }
-TestIntoGrpcStatusNil = { not_applicable = "Rust has no nil error to convert: a call that succeeds ends with a status of the code OK, which with_unknown_reason leaves as it is (test_with_unknown_reason_leaves_an_ok_status)." }
-TestIntoGrpcStatusReturnsUnknownGrpcStatusError = { ported = "oxia_error::errors::tests::test_with_unknown_reason_keeps_the_code_and_the_message" }
-TestIntoGrpcStatusAddsErrorInfoToGrpcStatusError = { ported = "oxia_error::errors::tests::test_with_unknown_reason_adds_error_info" }
-TestIntoGrpcStatusErrorOkStatus = { ported = "oxia_error::errors::tests::test_with_unknown_reason_leaves_an_ok_status" }
+TestIntoGrpcStatusNil = { not_applicable = "Rust has no nil error to convert: a call that succeeds ends with a status of the code OK." }
+TestIntoGrpcStatusReturnsUnknownGrpcStatusError = { not_applicable = "Go gives a gRPC status that a call passes on an ErrorInfo of the reason UNKNOWN. The Rust data server doesn't add it: that reason names none of Oxia's errors, so that a client reads the status as one without details, which test_from_status_as_go_reads_it checks." }
+TestIntoGrpcStatusAddsErrorInfoToGrpcStatusError = { not_applicable = "As TestIntoGrpcStatusReturnsUnknownGrpcStatusError: the Rust data server adds no ErrorInfo of the reason UNKNOWN to a status." }
+TestIntoGrpcStatusErrorOkStatus = { not_applicable = "Go leaves a status of the code OK as it is. In Rust, only one of Oxia's errors makes a status with an ErrorInfo, and none has the code OK (test_status_of_each_error)." }
 TestFromGrpcErrorIgnoresForeignErrorInfo = { ported = "oxia_error::errors::tests::test_from_status_skips_foreign_error_info" }
 TestIsRetryable = { not_applicable = "The clients and Go's coordinator retry by it. No code of the data server calls it." }
 
@@ -353,7 +353,7 @@ TestTryIntoServerTLSConf_ClientAuthTrust = { ported = "oxia_tls::tls_options::te
 ["common/time"]
 TestConcurrentBackOff_RetryNotifyStopsWaitingOnCancel = { not_applicable = "Go shares a backoff between goroutines behind a mutex, and RetryNotify stops its wait through the context. The Rust backoff belongs to the task of a single-threaded core, which stops by being dropped, its wait with it." }
 TestConcurrentBackOff_Context = { not_applicable = "Go exposes the context of the shared backoff to RetryNotify. The Rust backoff has no context: its task stops by being dropped." }
-TestJitter = { ported = "oxia_backoff::jitter::tests::test_jitter" }
+TestJitter = { not_applicable = "Coordinator-side, phase 5: the interval of the periodic tasks of the coordinator's shard controller has a jitter, and nothing of the data server's does; the coordinator ports it with its test." }
 
 ["common/validation"]
 TestValidateNamespace = { ported = "oxia_key::encoding::validation::tests::test_validate_namespace" }
@@ -672,7 +672,7 @@ TestShardAssignmentDispatcherRegisterForUpdatesUpdateSendError = { not_applicabl
 TestShardAssignmentDispatcherRegisterForUpdatesReturnsOnClose = { ported = "oxia_server::slot::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_returns_on_close" }
 TestShardAssignmentDispatcherUpdateShardAssignmentDebugLog = { ported = "oxia_ctl::ctl::ctl::tests::test_ctl_assign_logs" }
 TestValidateAuthorityAddress = { ported = "oxia_rpc::authority::tests::test_validate_authority_address" }
-TestStripAuthorityScheme = { ported = "oxia_rpc::authority::tests::test_strip_authority_scheme" }
+TestStripAuthorityScheme = { not_applicable = "Coordinator-side, phase 5: the coordinator strips the schemes of the addresses that it allows as authorities, and the data server gets them without; the coordinator ports it with its test." }
 TestStreamReaderRunHandlesMessagesUntilEOF = { ported = "oxia_server::service::coordination::tests::server_calls::test_push_shard_assignments" }
 TestStreamReaderRunReturnsRecvError = { ported = "oxia_server::service::coordination::tests::server_calls::test_push_shard_assignments_error" }
 TestStreamReaderRunReturnsHandlerError = { ported = "oxia_server::service::coordination::tests::server_calls::test_push_shard_assignments_error" }

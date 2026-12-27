@@ -27,19 +27,10 @@ pub fn from_header(header: Option<&str>) -> Result<&str, AuthorityError> {
     Ok(authority)
 }
 
-/// `authority` without the scheme it starts with, if any, as Go's
-/// `StripAuthorityScheme`.
-#[must_use]
-pub fn strip_authority_scheme(authority: &str) -> &str {
-    authority
-        .split_once("://")
-        .map_or(authority, |(_, address)| address)
-}
-
 /// Checks that `address` is a `host:port` pair and nothing more, as Go's
 /// `ValidateAuthorityAddress`: a scheme, a path, a query or a fragment would
 /// be one that a client sends an address with.
-pub fn validate_authority_address(address: &str) -> Result<(), AuthorityError> {
+fn validate_authority_address(address: &str) -> Result<(), AuthorityError> {
     let problem = if address.contains("://") {
         Problem::Scheme
     } else if address.contains('/') {

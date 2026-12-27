@@ -206,19 +206,3 @@ fn test_validate_authority_address_gives_go_messages() {
         assert_eq!(result.err().as_deref(), message, "{address:?}");
     }
 }
-
-#[test]
-fn test_strip_authority_scheme() {
-    assert_eq!(
-        strip_authority_scheme("tls://example.com:6648"),
-        "example.com:6648"
-    );
-    assert_eq!(
-        strip_authority_scheme("example.com:6648"),
-        "example.com:6648"
-    );
-    // Only the first scheme goes, as the run of Go's showed
-    assert_eq!(strip_authority_scheme("a://b://c"), "b://c");
-    assert_eq!(strip_authority_scheme("://x"), "x");
-    assert_eq!(strip_authority_scheme(""), "");
-}
