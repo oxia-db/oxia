@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::io::Write;
 use std::os::unix::fs::symlink;
+use std::sync::{Arc, Mutex};
 
 use notify::EventKind;
 use notify::event::Flag;
@@ -55,6 +57,40 @@ async fn test_watch_file_closes_when_the_watch_fails() {
     assert_eq!(next_change(&mut events).await, None);
     // The events that follow are too late
     filter.handle(Ok(Event::new(EventKind::Any).set_flag(Flag::Rescan)));
+}
+
+/// Whoever watches goes on without the changes, and the log says so. The end of the context is no
+/// failure.
+#[compio::test]
+async fn test_watch_file_warns_once_the_watch_fails() {
+    let path = Path::new("/nonexistent/config.yaml");
+    for is_cancelled in [false, true] {
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _logged = tracing::subscriber::set_default(subscriber);
+        let (mut filter, mut events) = filter(path);
+        let ctx = CancellationToken::new();
+        let on_change = || unreachable!("nothing tells of a change");
+        let end = async {
+            if is_cancelled {
+                ctx.cancel();
+            } else {
+                filter.handle(Err(notify::Error::generic("a failure")));
+            }
+        };
+        let telling = tell_changes(&ctx, path, &mut events, on_change);
+        timeout(LONG, async { tokio::join!(telling, end) })
+            .await
+            .expect("it returns");
+        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let warned = logs.contains("WARN") && logs.contains("The file is watched no more");
+        assert_eq!(warned, !is_cancelled, "{logs}");
+        assert_eq!(logs.is_empty(), is_cancelled, "{logs}");
+    }
 }
 
 /// The events that the system dropped may be the file's.
@@ -173,6 +209,21 @@ async fn next(calls: &mut UnboundedReceiver<()>) -> Option<()> {
 fn filter(path: &Path) -> (EventFilter, Receiver<()>) {
     let (sender, events) = channel(1);
     (EventFilter::new(path, sender), events)
+}
+
+/// What is logged.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// A directory of the test's, removed after it.

@@ -40,6 +40,8 @@ Every task has a context, an owner that tracks it, and a graceful end:
 
 A component that runs ends in two ways only: its parent closes it, or it panics. It never ends by itself, and never
 cancels its parent: what can fail as it starts is an error of its start, and what it can't go on after is a panic.
+Except what only helps the server, and which it can serve its data without, as `/metrics` and `watch_file`: that may
+fail with a warning, and the server goes on ([docs/rust/2-architecture.md](../../../docs/rust/2-architecture.md) §2).
 
 ## Crates
 

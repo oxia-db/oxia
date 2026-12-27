@@ -42,15 +42,16 @@ const QUIET: Duration = Duration::from_millis(100);
 /// file changes again while it reads, it is called again.
 ///
 /// It returns early, with a warning, if the directory of the file can't be watched, as when there is
-/// none or when the system gives no more watches, or once the watch has failed. A caller that would
-/// rather wait for the changes, as in a `select!`, sends to a channel from `on_change`.
+/// none or when the system gives no more watches, or once the watch has failed: whoever watches goes on
+/// without the changes. A caller that would rather wait for the changes, as in a `select!`, sends to a
+/// channel from `on_change`.
 ///
 /// It is the directory of the file that is watched, for the file to be replaced, or removed and
 /// made again. If the path is a symbolic link, what it leads to counts too, as in viper: the files
 /// of a Kubernetes `ConfigMap` change by a link of their directory, `..data`, which all of them go
 /// through. What changes in place in the directory that a link leads to is not seen, nor is, on a
 /// network file system, what another machine changes.
-pub async fn watch_file(ctx: CancellationToken, path: &Path, mut on_change: impl FnMut()) {
+pub async fn watch_file(ctx: CancellationToken, path: &Path, on_change: impl FnMut()) {
     let (sender, mut events) = channel(1);
     // For the first call
     let _ = sender.try_send(());
@@ -61,8 +62,24 @@ pub async fn watch_file(ctx: CancellationToken, path: &Path, mut on_change: impl
             return;
         }
     };
+    tell_changes(&ctx, path, &mut events, on_change).await;
+}
+
+/// Calls `on_change` as the file at `path` changes, which `events` tells of, until `ctx` is cancelled,
+/// or, with a warning, until the watch fails.
+async fn tell_changes(
+    ctx: &CancellationToken,
+    path: &Path,
+    events: &mut Receiver<()>,
+    mut on_change: impl FnMut(),
+) {
     let mut content = None;
-    while let Some(Some(())) = ctx.run_until_cancelled(next_change(&mut events)).await {
+    while let Some(change) = ctx.run_until_cancelled(next_change(events)).await {
+        if change.is_none() {
+            // Here, and not where an error comes: the thread of the watcher may end without one
+            tracing::warn!(path = %path.display(), "The file is watched no more: its changes won't be seen");
+            return;
+        }
         let read = Some(fs::read(path).ok());
         if read != content {
             content = read;

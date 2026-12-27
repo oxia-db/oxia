@@ -36,6 +36,7 @@ tracing.workspace = true
 [dev-dependencies]
 roble = { workspace = true, features = ["sim"] }
 tokio = { workspace = true, features = ["macros", "sync"] }
+tracing-subscriber.workspace = true
 
 # The macro of the tests. compio, or under `--cfg compio_sim` the same release with
 # compio-sim's hooks (compio-dst, whose library is still `compio`).

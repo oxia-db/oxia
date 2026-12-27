@@ -115,6 +115,13 @@ things, the latest assignments, and how many shards of each slot lead
   one end to wait for, that which it asks for, and a failure that nothing foresaw has one
   outcome, wherever it comes: the panic below. What can fail as a component starts is an
   error of its start.
+
+  The rule is for what the server needs to serve its data. What only helps may fail while
+  the server runs, with a warning, and the server goes on without it. There are two:
+  - **The server of `/metrics`**: once its slot has failed, which grpc-compio logs as an
+    error, the server has no metrics to scrape, and still serves.
+  - **The watch of the configuration's file** (`watch_file`, `oxia-file`): once it has
+    failed, or if it can't start, the server keeps the configuration that it has.
 - **The context ends a server.** The server has no loop (D53), and no task watches it: a
   `DataServer` is made from what it starts from, and its `bootstrap` lasts as long as its
   context: it starts the two sets of slots, then the metrics, and waits. The context is a
