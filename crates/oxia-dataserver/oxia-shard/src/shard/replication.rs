@@ -17,7 +17,7 @@
 use roble::Fs;
 
 use super::ShardHandle;
-use super::call::Change;
+use super::message::ShardMessage;
 use crate::SplitRange;
 use crate::error::ShardError;
 use crate::replication::{ReplicationProvider, Replies, Requests, Stream};
@@ -94,7 +94,7 @@ pub trait ShardReplication {
     ) -> Result<(), ShardError>;
 }
 
-/// They are changes, which the actor makes.
+/// They are messages to the actor.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for ShardHandle<F, R> {
     async fn truncate(
         &self,
@@ -102,7 +102,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         term: i64,
         head_offset: i64,
     ) -> Result<i64, ShardError> {
-        self.change("Truncate", term, |answer| Change::Truncate {
+        self.tell("Truncate", term, |answer| ShardMessage::Truncate {
             namespace: namespace.to_owned(),
             term,
             head_offset,
@@ -119,7 +119,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        let replicated = self.change("Replicate", term, |answer| Change::Replicate {
+        let replicated = self.tell("Replicate", term, |answer| ShardMessage::Replicate {
             namespace: namespace.to_owned(),
             term,
             split,
@@ -139,12 +139,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        self.change("SendSnapshot", term, |answer| Change::InstallSnapshot {
-            namespace: namespace.to_owned(),
-            term,
-            split,
-            stream: Stream { requests, replies },
-            answer,
+        self.tell("SendSnapshot", term, |answer| {
+            ShardMessage::InstallSnapshot {
+                namespace: namespace.to_owned(),
+                term,
+                split,
+                stream: Stream { requests, replies },
+                answer,
+            }
         })
         .await
     }

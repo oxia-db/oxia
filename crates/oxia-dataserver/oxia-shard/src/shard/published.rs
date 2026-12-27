@@ -16,6 +16,8 @@
 
 use std::cell::RefCell;
 
+#[cfg(any(test, feature = "test-util"))]
+use oxia_db::WeakDbReader;
 use roble::Fs;
 
 use crate::error::ShardError;
@@ -32,7 +34,13 @@ use crate::{Role, ShardStatus};
 /// anything else as it stops, for its clients, and for a coordinator that checks that the shard
 /// has one. A shard that is deleted says so before its files go. The
 /// [`ShardHandle`](super::ShardHandle) reads it, and closes it with the last handle.
-pub(crate) struct Published<F: Fs, R>(RefCell<Seen<F, R>>);
+pub(crate) struct Published<F: Fs, R> {
+    seen: RefCell<Seen<F, R>>,
+    /// The database and the log of the last role that started, for the tests, which look at them in
+    /// any role.
+    #[cfg(any(test, feature = "test-util"))]
+    pub(crate) replica: RefCell<Option<(WeakDbReader<F>, LogReader)>>,
+}
 
 /// What the calls see.
 enum Seen<F: Fs, R> {
@@ -51,24 +59,28 @@ enum Seen<F: Fs, R> {
 impl<F: Fs, R> Default for Published<F, R> {
     /// Of a shard that no call opened.
     fn default() -> Self {
-        Published(RefCell::new(Seen::Closed))
+        Published {
+            seen: RefCell::new(Seen::Closed),
+            #[cfg(any(test, feature = "test-util"))]
+            replica: RefCell::default(),
+        }
     }
 }
 
 impl<F: Fs, R> Published<F, R> {
     /// The shard leads, and serves its clients with `serving` from now on.
     pub(crate) fn lead(&self, serving: Serving<F, R>) {
-        self.0.replace(Seen::Leader(serving));
+        self.seen.replace(Seen::Leader(serving));
     }
 
     /// The shard has `role` in `term`, which isn't the leader's, with `log`.
     pub(crate) fn join(&self, role: Role, term: i64, log: LogReader) {
-        self.0.replace(Seen::Member { role, term, log });
+        self.seen.replace(Seen::Member { role, term, log });
     }
 
     /// The member has something of the leader of its term, which it follows from now on.
     pub(crate) fn follow(&self) {
-        if let Seen::Member { role, .. } = &mut *self.0.borrow_mut() {
+        if let Seen::Member { role, .. } = &mut *self.seen.borrow_mut() {
             *role = Role::Follower;
         }
     }
@@ -76,18 +88,18 @@ impl<F: Fs, R> Published<F, R> {
     /// The leader refuses the writes of its clients from now on if `frozen`, for a split, or takes
     /// them again.
     pub(crate) fn freeze(&self, frozen: bool) {
-        if let Seen::Leader(serving) = &mut *self.0.borrow_mut() {
+        if let Seen::Leader(serving) = &mut *self.seen.borrow_mut() {
             serving.is_frozen = frozen;
         }
     }
 
     /// The files of the shard are closed.
     pub(crate) fn close(&self) {
-        self.0.replace(Seen::Closed);
+        self.seen.replace(Seen::Closed);
     }
 
     pub(crate) fn role(&self) -> Role {
-        match *self.0.borrow() {
+        match *self.seen.borrow() {
             Seen::Closed => Role::NotMember,
             Seen::Member { role, .. } => role,
             Seen::Leader(_) => Role::Leader,
@@ -104,7 +116,7 @@ impl<F: Fs, R> Published<F, R> {
         &self,
         take: impl FnOnce(&Serving<F, R>) -> T,
     ) -> Result<T, ShardError> {
-        if let Seen::Leader(serving) = &*self.0.borrow() {
+        if let Seen::Leader(serving) = &*self.seen.borrow() {
             return Ok(take(serving));
         }
         Err(ShardError::NotLeader { role: self.role() })
@@ -133,7 +145,7 @@ impl<F: Fs + 'static, R: 'static> Published<F, R> {
     ///
     /// [`ShardError::NotMember`]: the files of the shard aren't open.
     pub(crate) fn status(&self) -> Result<ShardStatus, ShardError> {
-        match &*self.0.borrow() {
+        match &*self.seen.borrow() {
             Seen::Closed => Err(ShardError::NotMember),
             Seen::Member { role, term, log } => Ok(ShardStatus {
                 term: *term,

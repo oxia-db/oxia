@@ -131,6 +131,9 @@ impl<F: Fs, R> Replica<F, R> {
     /// Publishes that the shard has `role`, which isn't the leader's, with this copy of it.
     pub(crate) fn publish(&self, role: Role) {
         let (term, log) = (self.term.number, self.log.clone());
+        #[cfg(any(test, feature = "test-util"))]
+        let _ =
+            (self.env.published.replica).replace(Some((self.reader().downgrade(), log.clone())));
         self.env.published.join(role, term, log);
     }
 }

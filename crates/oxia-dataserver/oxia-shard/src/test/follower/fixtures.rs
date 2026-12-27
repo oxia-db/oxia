@@ -36,8 +36,8 @@ use crate::log::tests::{
 use crate::replica::Replica;
 use crate::replication::tests::FakeReplicationProvider;
 use crate::replication::{LocalClient, Replies, Requests};
+use crate::shard::ShardEnv;
 use crate::shard::storage;
-use crate::shard::{ShardEnv, ShardState};
 use crate::{
     Director, DirectorConfig, FencedHead, LeaderCount, LogConfig, NewTermConfig, ShardControl,
     ShardDirector, ShardHandle, ShardReplication, ShardStatus, SplitRange,
@@ -472,8 +472,9 @@ pub(super) async fn get_status<F: Fs + 'static>(fc: &Fc<F>) -> Result<ShardStatu
 
 /// Whether a stream of the leader is open.
 pub(super) async fn is_streaming<F: Fs + 'static>(fc: &Fc<F>) -> bool {
-    let streaming = fc.ask(|state| matches!(state, ShardState::Follower(f) if f.is_streaming()));
-    streaming.await.unwrap_or(false)
+    // It refuses this for the stream first
+    let refused = fc.truncate(NAMESPACE, i64::MIN, 0).await;
+    matches!(refused, Err(ShardError::Replicating))
 }
 
 /// Installs the snapshot of `requests`, of a leader that doesn't say its term.

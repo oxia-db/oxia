@@ -296,6 +296,55 @@ async fn the_calls_that_wait_start_in_their_order() {
     .await;
 }
 
+/// An install that starts with the next one of its leader behind it ends at once: they waited
+/// together, and the leader gave up on the first, which would wait for ever for its chunk.
+#[compio::test]
+async fn an_install_ends_for_the_next_one_that_waits_already() {
+    simulate(async |env| {
+        let lc = uncommitted(&env).await;
+        let electing = elect(&env, &lc).await;
+        let (_dead, requests, replies) = LocalClient::open(1);
+        let mut first = pin!(lc.install_snapshot(NAMESPACE, 2, None, requests, replies));
+        assert!(poll_now(first.as_mut()).is_pending());
+        let (last, requests, replies) = LocalClient::open(1);
+        let mut second = pin!(lc.install_snapshot(NAMESPACE, 2, None, requests, replies));
+        assert!(poll_now(second.as_mut()).is_pending());
+        commit(&env);
+        electing.await.unwrap().unwrap();
+
+        let err = first.await.unwrap_err();
+        assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+        // The leader ends the stream of the second without a chunk
+        last.finish().await;
+        second.await.unwrap();
+        lc.close().await.unwrap();
+    })
+    .await;
+}
+
+/// The messages that wait while the files of the shard open aren't lost if those don't: each tries
+/// again.
+#[compio::test]
+async fn the_calls_that_wait_for_files_that_do_not_open_try_again() {
+    simulate(async |env| {
+        let lc = env.shard();
+        let mut leading = pin!(lc.become_leader("../escaped", become_leader_request(1, 1, &[])));
+        assert!(poll_now(leading.as_mut()).is_pending());
+        let mut truncating = pin!(lc.truncate(NAMESPACE, 1, 0));
+        assert!(poll_now(truncating.as_mut()).is_pending());
+        let err = leading.await.unwrap_err();
+        assert!(err.to_string().contains("invalid path"), "{err}");
+        let err = truncating.await.unwrap_err();
+        let role = Role::NotMember;
+        assert!(
+            matches!(err, ShardError::InvalidStatus { role: r } if r == role),
+            "{err}"
+        );
+        lc.close().await.unwrap();
+    })
+    .await;
+}
+
 /// A change goes on to its end without its caller, and so does one that waits for its turn.
 #[compio::test]
 async fn a_change_goes_on_without_its_caller() {
@@ -317,7 +366,7 @@ async fn a_change_goes_on_without_its_caller() {
         }
         drop(deleting);
         drop(reading);
-        let err = lc.look(|_| ()).await.unwrap_err();
+        let err = lc.truncate(NAMESPACE, 3, 0).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         assert_eq!(env.open().await.term().await, INVALID_TERM);
     })

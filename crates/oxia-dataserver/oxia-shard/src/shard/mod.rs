@@ -19,10 +19,10 @@
 //! - The [`ShardHandle`] is the handle on it, that its [director](crate::ShardDirector) holds:
 //!   every call to the shard is a method of it. The traits that have them are by who calls:
 //!   [`Shard`] is all of them.
-//! - Those that move the shard from one role to the next (`control` and `replication`) are
-//!   messages (`call`) to its main loop (`actor`), which takes them one at a time, in the order in which they come, but for a later
-//!   term, which goes ahead. A change runs in a task of its
-//!   own, with the state of the shard, and gives it back in its next role: the loop never waits for
+//! - Those that move the shard from one role to the next (`control` and `replication`) are messages
+//!   (`message`) to its main loop (`actor`), which takes them one at a time, in the order in which
+//!   they come, but for a later term, which goes ahead. A change runs in a task of its own, with the
+//!   state of the shard (`state`), and gives it back in its next role: the loop never waits for
 //!   anything but the next message.
 //! - Those of the clients (`clients`), and the status, don't go through the loop, nor wait for a
 //!   change: they take what the shard [publishes](Published).
@@ -31,11 +31,11 @@
 //! ends, then the role, and then the files close.
 
 mod actor;
-mod call;
 mod clients;
 mod control;
 mod env;
 mod handle;
+mod message;
 mod promise;
 mod published;
 mod replication;

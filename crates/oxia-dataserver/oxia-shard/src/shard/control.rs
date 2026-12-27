@@ -20,7 +20,7 @@ use oxia_db::INVALID_TERM;
 use roble::Fs;
 
 use super::ShardHandle;
-use super::call::Change;
+use super::message::ShardMessage;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, ShardStatus};
@@ -131,7 +131,7 @@ pub trait ShardControl {
     async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError>;
 }
 
-/// They are changes, which the actor makes, but for the status, which doesn't wait for them.
+/// They are messages to the actor, but for the status, which doesn't wait for the changes.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for ShardHandle<F, R> {
     async fn new_term(
         &self,
@@ -139,8 +139,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for ShardHa
         term: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
-        self.change("NewTerm", term.unwrap_or(INVALID_TERM), |answer| {
-            Change::NewTerm {
+        self.tell("NewTerm", term.unwrap_or(INVALID_TERM), |answer| {
+            ShardMessage::NewTerm {
                 namespace: namespace.to_owned(),
                 term,
                 config,
@@ -155,8 +155,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for ShardHa
         namespace: &str,
         leadership: Leadership,
     ) -> Result<(), ShardError> {
-        self.change("BecomeLeader", leadership.term, |answer| {
-            Change::BecomeLeader {
+        self.tell("BecomeLeader", leadership.term, |answer| {
+            ShardMessage::BecomeLeader {
                 namespace: namespace.to_owned(),
                 leadership,
                 answer,
@@ -166,8 +166,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for ShardHa
     }
 
     async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
-        self.change("AddFollower", new_follower.term, |answer| {
-            Change::AddFollower {
+        self.tell("AddFollower", new_follower.term, |answer| {
+            ShardMessage::AddFollower {
                 new_follower,
                 answer,
             }
@@ -181,17 +181,19 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for ShardHa
         follower: &str,
         target_shard: i64,
     ) -> Result<(), ShardError> {
-        self.change("RemoveObserver", term, |answer| Change::RemoveObserver {
-            term,
-            follower: follower.to_owned(),
-            target_shard,
-            answer,
+        self.tell("RemoveObserver", term, |answer| {
+            ShardMessage::RemoveObserver {
+                term,
+                follower: follower.to_owned(),
+                target_shard,
+                answer,
+            }
         })
         .await
     }
 
     async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError> {
-        self.change("FreezeShard", term, |answer| Change::Freeze {
+        self.tell("FreezeShard", term, |answer| ShardMessage::Freeze {
             term,
             frozen,
             answer,
@@ -215,7 +217,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for ShardHa
     }
 
     async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError> {
-        self.change("DeleteShard", term, |answer| Change::Delete {
+        self.tell("DeleteShard", term, |answer| ShardMessage::Delete {
             namespace: namespace.to_owned(),
             term,
             answer,

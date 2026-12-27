@@ -126,7 +126,7 @@ oxia-config
 oxia-shard        ShardDirector, ShardError, and the Director with its configuration
   shard             Shard, and a trait for each of its callers: ShardWriter, ShardReader,
                     ShardSession, ShardControl and ShardReplication; the ShardHandle, which
-                    implements them; its actor, with the calls that it takes and the state
+                    implements them; its actor, with the messages that it takes and the state
                     that it has; what it publishes; and how its log and its replica open and
                     close
   notmember         NotMember

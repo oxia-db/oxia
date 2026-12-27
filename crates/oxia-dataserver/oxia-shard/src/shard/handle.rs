@@ -23,9 +23,9 @@ use oxia_async::{CancellationToken, Promise, Tasks, promise};
 use roble::Fs;
 use tokio::sync::mpsc;
 
+use super::Published;
 use super::actor::Actor;
-use super::call::{Answer, Call, Change};
-use super::{Published, ShardState};
+use super::message::{Answer, ShardMessage};
 use crate::error::ShardError;
 use crate::metrics::DirectorMetrics;
 use crate::replication::ReplicationProvider;
@@ -35,8 +35,8 @@ use crate::{DirectorConfig, Role, Shard};
 /// changes it. The shard closes as its last handle is dropped too.
 pub struct ShardHandle<F: Fs + 'static, R: ReplicationProvider + 'static> {
     id: i64,
-    /// The calls to the actor, which takes them in their order.
-    calls: mpsc::UnboundedSender<Call<F, R>>,
+    /// The channel to the actor, which takes the messages in their order.
+    messages: mpsc::UnboundedSender<Box<ShardMessage>>,
     /// What the calls that don't wait for the actor take.
     pub(super) published: Rc<Published<F, R>>,
     /// The task of the actor, in the context of the shard: once it is cancelled, the shard is
@@ -72,7 +72,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
         config: Rc<DirectorConfig<F, R>>,
         metrics: Rc<DirectorMetrics>,
     ) -> Self {
-        let (calls, to_take) = mpsc::unbounded_channel();
+        let (messages, to_take) = mpsc::unbounded_channel();
         let published = Rc::default();
         let tasks = Tasks::new(ctx.clone());
         let actor = Actor::new(ctx, id, config, metrics, Rc::clone(&published), to_take);
@@ -80,54 +80,24 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
         tasks.spawn(async move { resolver.resolve(actor.run().await) });
         ShardHandle {
             id,
-            calls,
+            messages,
             published,
             actor: tasks,
             closed: Cell::new(Some(closed)),
         }
     }
 
-    /// Has the actor make the change that `change` makes with what gives its answer, which this
+    /// Sends the actor the message that `message` makes with what gives its answer, which this
     /// returns. It is for `call`, as the server names it, of `term`.
-    pub(super) async fn change<T>(
+    pub(super) async fn tell<T>(
         &self,
         call: &'static str,
         term: i64,
-        change: impl FnOnce(Answer<T>) -> Change,
+        message: impl FnOnce(Answer<T>) -> ShardMessage,
     ) -> Result<T, ShardError> {
         let (answer, answered) = Answer::new(call, self.id, term);
-        self.answer_to(Call::Change(Box::new(change(answer))), answered)
-            .await
-    }
-
-    /// What `look` finds in the shard, between two changes: for the tests, as nothing else asks.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::Closed`], and [`ShardError::NotMember`]: no call opened the shard.
-    #[cfg_attr(
-        not(any(test, feature = "test-util")),
-        expect(dead_code, reason = "only the tests look at a shard")
-    )]
-    pub(super) async fn look<T: 'static>(
-        &self,
-        look: impl FnOnce(&ShardState<F, R>) -> T + 'static,
-    ) -> Result<T, ShardError> {
-        let (answer, answered) = promise();
-        let look = move |state: Option<&ShardState<F, R>>| {
-            answer.resolve(state.map(look).ok_or(ShardError::NotMember));
-        };
-        self.answer_to(Call::Look(Box::new(look)), answered).await
-    }
-
-    /// Sends `call` to the actor, and waits for what it answers, which comes with `answered`.
-    async fn answer_to<T>(
-        &self,
-        call: Call<F, R>,
-        answered: Promise<Result<T, ShardError>>,
-    ) -> Result<T, ShardError> {
-        // An actor that has ended, or that ends, drops the call, and its answer with it
-        let _ = self.calls.send(call);
+        // An actor that has ended, or that ends, drops the message, and its answer with it
+        let _ = self.messages.send(Box::new(message(answer)));
         answered.await.unwrap_or(Err(ShardError::Closed))
     }
 

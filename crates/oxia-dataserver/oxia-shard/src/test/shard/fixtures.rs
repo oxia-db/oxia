@@ -32,7 +32,7 @@ use crate::leader::quorum::Quorum;
 use crate::leader::session::Sessions;
 use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
-use crate::shard::{ShardHandle, ShardRole, ShardState};
+use crate::shard::ShardHandle;
 use crate::{Keys, NewTermConfig, Role, Shard, ShardControl, ShardReader, ShardWriter};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
@@ -117,14 +117,23 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
     }
 }
 
-/// What the tests ask a shard, which it answers between two changes. One that no call opened, or
-/// that is closed, looks like one that is no member.
+/// What the tests ask a shard, which answers once the changes sent before have ended. One that no
+/// call opened, or that is closed, looks like one that is no member.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
-    pub(crate) async fn ask<T: 'static>(
-        &self,
-        look: impl FnOnce(&ShardState<F, R>) -> T + 'static,
-    ) -> Option<T> {
-        self.look(look).await.ok()
+    /// Waits for the changes sent before, with a message that every shard refuses, and that opens
+    /// none. Returns whether the files of the shard are open.
+    async fn settle(&self) -> bool {
+        let _ = self.remove_observer(i64::MIN, "", 0).await;
+        self.published.status().is_ok()
+    }
+
+    /// The database and the log.
+    async fn storage(&self) -> Option<(DbReader<F>, LogReader)> {
+        if !self.settle().await {
+            return None;
+        }
+        let (db, log) = self.published.replica.borrow().clone()?;
+        Some((db.upgrade()?, log))
     }
 
     /// Opens the shard, if no call did yet, with `key_sorting` if its database is new, and returns
@@ -147,17 +156,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
     }
 
     pub async fn role(&self) -> Role {
-        self.ask(ShardRole::role).await.unwrap_or(Role::NotMember)
+        self.settle().await;
+        self.published.role()
     }
 
     pub async fn term(&self) -> i64 {
-        let term = self.ask(|state| state.replica().term().number);
-        term.await.unwrap_or(INVALID_TERM)
+        self.settle().await;
+        (self.published.status()).map_or(INVALID_TERM, |status| status.term)
     }
 
     /// A reader of the database, which the shard then waits for as it closes it.
     pub(crate) async fn db(&self) -> Option<DbReader<F>> {
-        self.ask(|state| state.replica().reader().clone()).await
+        self.storage().await.map(|(db, _)| db)
     }
 
     /// A snapshot of the database, as a leader takes one for a follower.
@@ -166,8 +176,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
     }
 
     pub(crate) async fn log(&self) -> LogReader {
-        let log = self.ask(|state| state.replica().log().clone());
-        log.await.expect("the shard is open")
+        self.storage().await.expect("the shard is open").1
     }
 
     /// fanwal's own handle on the log.
@@ -177,8 +186,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
 
     /// The offset of the last entry applied.
     pub async fn applied_offset(&self) -> i64 {
-        let applied = self.ask(|state| state.replica().log().applied_offset());
-        applied.await.unwrap_or(INVALID_OFFSET)
+        let storage = self.storage().await;
+        storage.map_or(INVALID_OFFSET, |(_, log)| log.applied_offset())
     }
 
     pub async fn has_feature(&self, feature: Feature) -> bool {
@@ -188,18 +197,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
 
     /// The quorum of the term that the shard leads.
     pub(crate) async fn quorum(&self) -> Rc<Quorum<F, R>> {
-        let quorum = self.ask(|state| state.leader().map(|leader| Rc::clone(leader.quorum())));
-        let quorum = quorum.await.expect("the shard is open");
+        self.settle().await;
+        let quorum = self
+            .published
+            .ask_leader(|leader| Rc::clone(&leader.quorum));
         quorum.expect("the shard leads")
     }
 
     /// The sessions of the term that the shard leads.
     pub(crate) async fn leading_sessions(&self) -> Rc<Sessions> {
-        let sessions = self.ask(|state| {
-            let published = &state.replica().env().published;
-            published.ask_leader(|leader| Rc::clone(&leader.sessions))
-        });
-        let sessions = sessions.await.expect("the shard is open");
+        self.settle().await;
+        let sessions = (self.published).ask_leader(|leader| Rc::clone(&leader.sessions));
         sessions.expect("the shard leads")
     }
 

@@ -1,0 +1,211 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! What a shard is told.
+
+use oxia_async::{Promise, Resolver, promise};
+use oxia_db::{INVALID_TERM, feature};
+use oxia_key::compare::Encoder;
+
+use crate::error::ShardError;
+use crate::replication::Stream;
+use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, SplitRange};
+
+/// What a shard is told, by the coordinator or by the leader on another server: each message is a
+/// change, which its [actor](super::actor) makes with nothing else beside it. The queue of the actor
+/// gives them one order.
+pub(super) enum ShardMessage {
+    /// Be fenced in `term`, for an election.
+    NewTerm {
+        namespace: String,
+        /// The one after the shard's, without one.
+        term: Option<i64>,
+        config: Option<NewTermConfig>,
+        /// Told where the log ends, once the shard is fenced.
+        answer: Answer<FencedHead>,
+    },
+    /// Lead your term.
+    BecomeLeader {
+        namespace: String,
+        leadership: Leadership,
+        /// Told once the shard serves its clients. If its caller goes away, the election ends.
+        answer: Answer<()>,
+    },
+    /// Drop the entries after `head_offset`, and follow the leader of `term`, which sends this.
+    Truncate {
+        namespace: String,
+        term: i64,
+        head_offset: i64,
+        /// Told the offset of the last entry left.
+        answer: Answer<i64>,
+    },
+    /// Take the entries of `stream`, of the leader of `term`.
+    Replicate {
+        namespace: String,
+        term: i64,
+        split: Option<SplitRange>,
+        stream: Stream,
+        /// Told as the stream starts, with the promise of how it ends.
+        answer: Answer<Promise<Result<(), ShardError>>>,
+    },
+    /// Put the snapshot of `stream`, of the leader of `term`, in the place of your log and of your
+    /// database.
+    InstallSnapshot {
+        namespace: String,
+        term: i64,
+        split: Option<SplitRange>,
+        stream: Stream,
+        /// Told once the shard follows with the snapshot, and has told the leader so.
+        answer: Answer<()>,
+    },
+    /// Send your log to one more member. Only a leader takes it, and the two after it.
+    AddFollower {
+        new_follower: NewFollower,
+        /// Told once the log of the member ends where it matches the leader's.
+        answer: Answer<()>,
+    },
+    /// Stop sending your log to the observer `follower` of `target_shard`.
+    RemoveObserver {
+        term: i64,
+        follower: String,
+        target_shard: i64,
+        /// Told once its stream has ended.
+        answer: Answer<()>,
+    },
+    /// Refuse the writes of the clients, or take them again.
+    Freeze {
+        term: i64,
+        frozen: bool,
+        /// Told the offset of the last entry, once it is durable.
+        answer: Answer<i64>,
+    },
+    /// Go, with your files, unless `term` is before yours.
+    Delete {
+        namespace: String,
+        term: i64,
+        /// Told once the files are gone.
+        answer: Answer<()>,
+    },
+}
+
+/// What gives the answer to a message to its caller. Dropped without one, it tells them that the
+/// shard is closed.
+pub(super) struct Answer<T> {
+    /// The call, as the server names it, with its shard and its term.
+    call: &'static str,
+    shard: i64,
+    term: i64,
+    resolver: Resolver<Result<T, ShardError>>,
+}
+
+impl<T> Answer<T> {
+    /// What gives the answer of `call`, for `shard` in `term`, and the promise of it.
+    pub(super) fn new(
+        call: &'static str,
+        shard: i64,
+        term: i64,
+    ) -> (Self, Promise<Result<T, ShardError>>) {
+        let (resolver, answered) = promise();
+        let answer = Answer {
+            call,
+            shard,
+            term,
+            resolver,
+        };
+        (answer, answered)
+    }
+
+    /// Gives `result` to the caller, who logs a failure. This logs it if they are gone: the change
+    /// went on without them, and nobody else would hear of it.
+    pub(super) fn resolve(self, result: Result<T, ShardError>) {
+        if let Err(Err(error)) = self.resolver.try_resolve(result) {
+            tracing::warn!(shard = self.shard, term = self.term, %error, "{} failed", self.call);
+        }
+    }
+
+    /// Waits until the caller is gone.
+    pub(super) async fn abandoned(&mut self) {
+        self.resolver.abandoned().await;
+    }
+}
+
+impl ShardMessage {
+    /// The term that the caller says, or [`INVALID_TERM`].
+    pub(super) fn term(&self) -> i64 {
+        match self {
+            ShardMessage::BecomeLeader { leadership, .. } => leadership.term,
+            ShardMessage::AddFollower { new_follower, .. } => new_follower.term,
+            ShardMessage::NewTerm { term, .. } => term.unwrap_or(INVALID_TERM),
+            ShardMessage::Truncate { term, .. }
+            | ShardMessage::Replicate { term, .. }
+            | ShardMessage::InstallSnapshot { term, .. }
+            | ShardMessage::RemoveObserver { term, .. }
+            | ShardMessage::Freeze { term, .. }
+            | ShardMessage::Delete { term, .. } => *term,
+        }
+    }
+
+    /// The term that it fences the shard in, if it is after `term`, and if this binary supports the
+    /// features that it pins: the shard refuses it otherwise.
+    pub(super) fn new_term_after(&self, term: i64) -> Option<i64> {
+        let ShardMessage::NewTerm {
+            term: Some(new),
+            config,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let pinned = config.iter().flat_map(|config| &config.features);
+        let is_taken = *new > term && feature::unsupported(pinned.copied()).is_empty();
+        is_taken.then_some(*new)
+    }
+
+    /// The namespace, and the key sorting if any, that a shard whose files aren't open opens them
+    /// with first. None for a change that only a leader takes.
+    pub(super) fn opens_with(&self) -> Option<(&str, Option<Encoder>)> {
+        match self {
+            ShardMessage::NewTerm {
+                namespace, config, ..
+            } => {
+                let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
+                Some((namespace, key_sorting))
+            }
+            ShardMessage::BecomeLeader { namespace, .. }
+            | ShardMessage::Truncate { namespace, .. }
+            | ShardMessage::Replicate { namespace, .. }
+            | ShardMessage::InstallSnapshot { namespace, .. }
+            | ShardMessage::Delete { namespace, .. } => Some((namespace, None)),
+            ShardMessage::AddFollower { .. }
+            | ShardMessage::RemoveObserver { .. }
+            | ShardMessage::Freeze { .. } => None,
+        }
+    }
+
+    /// Answers with `error`, without a change.
+    pub(super) fn refuse(self, error: ShardError) {
+        match self {
+            ShardMessage::NewTerm { answer, .. } => answer.resolve(Err(error)),
+            ShardMessage::Replicate { answer, .. } => answer.resolve(Err(error)),
+            ShardMessage::Truncate { answer, .. } | ShardMessage::Freeze { answer, .. } => {
+                answer.resolve(Err(error))
+            }
+            ShardMessage::BecomeLeader { answer, .. }
+            | ShardMessage::InstallSnapshot { answer, .. }
+            | ShardMessage::AddFollower { answer, .. }
+            | ShardMessage::RemoveObserver { answer, .. }
+            | ShardMessage::Delete { answer, .. } => answer.resolve(Err(error)),
+        }
+    }
+}
