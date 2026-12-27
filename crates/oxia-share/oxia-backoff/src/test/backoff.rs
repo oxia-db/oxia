@@ -34,8 +34,7 @@ fn test_new_back_off_never_ends() {
 
 #[test]
 fn test_new_back_off_with_initial_interval() {
-    let wait = new_back_off_with_initial_interval(SLOW_INITIAL_INTERVAL)
-        .next()
-        .unwrap();
-    assert!(wait >= SLOW_INITIAL_INTERVAL && wait <= SLOW_INITIAL_INTERVAL * 2);
+    let initial = Duration::from_secs(10);
+    let wait = new_back_off_with_initial_interval(initial).next().unwrap();
+    assert!(wait >= initial && wait <= initial * 2);
 }

@@ -34,9 +34,6 @@ mod tests;
 /// The domain of the `ErrorInfo` of Oxia's errors.
 const DOMAIN: &str = "oxia.io";
 
-/// The reason that Go gives a gRPC status that a call passes on.
-const REASON_UNKNOWN: &str = "UNKNOWN";
-
 /// One of Oxia's protocol errors, as Go's `ErrXxx` of `common/constant`: the
 /// errors that a client tells apart, by the reason in the status of a call.
 /// Their text, and the code and the reason of their status, are Go's.
@@ -108,11 +105,23 @@ impl ProtocolError {
     /// `message`, as Go's `IntoGrpcStatusError` gives it: this error's code,
     /// and an `ErrorInfo` with its reason and the leader's hint, if any.
     pub fn status(self, message: impl Into<String>, leader_hint: Option<LeaderHint<'_>>) -> Status {
-        with_error_info(
-            Status::new(self.code(), message),
-            self.reason(),
-            leader_hint,
-        )
+        let mut info = ErrorInfo {
+            reason: self.reason().to_owned(),
+            domain: DOMAIN.to_owned(),
+            ..Default::default()
+        };
+        if let Some(LeaderHint { shard, leader }) = leader_hint
+            && !leader.is_empty()
+        {
+            info.metadata.insert("shard".to_owned(), shard.to_string());
+            info.metadata.insert("leader".to_owned(), leader.to_owned());
+        }
+        let detail = Any {
+            type_url: ErrorInfo::TYPE_URL.to_owned(),
+            value: info.encode_to_bytes(),
+            ..Default::default()
+        };
+        write_details(self.code(), &message.into(), vec![detail])
     }
 
     /// The error that `status` is, as Go's `FromGrpcError` reads it: the reason
@@ -181,43 +190,6 @@ pub struct LeaderHint<'a> {
     /// The address of its leader, as the assignments name it. The status
     /// carries no hint when it is empty, as when they name none.
     pub leader: &'a str,
-}
-
-/// `status` as Go's `IntoGrpcStatusError` gives a gRPC status that a call
-/// passes on, such as the error of a stream: with an `ErrorInfo` of the reason
-/// `UNKNOWN` after its details, unless its code is `Code::Ok`. The statuses of
-/// the server's own checks, such as of a request without a shard id, have no
-/// details: Go doesn't pass them through it.
-#[must_use]
-pub fn with_unknown_reason(status: Status) -> Status {
-    with_error_info(status, REASON_UNKNOWN, None)
-}
-
-/// `status` with an `ErrorInfo` of Oxia's after its details, as Go's
-/// `withErrorInfoDetails` adds it: `reason`, and the leader's hint, if any.
-fn with_error_info(status: Status, reason: &str, leader_hint: Option<LeaderHint<'_>>) -> Status {
-    // grpc-go's WithDetails refuses to detail one
-    if status.code() == Code::Ok {
-        return status;
-    }
-    let mut info = ErrorInfo {
-        reason: reason.to_owned(),
-        domain: DOMAIN.to_owned(),
-        ..Default::default()
-    };
-    if let Some(LeaderHint { shard, leader }) = leader_hint
-        && !leader.is_empty()
-    {
-        info.metadata.insert("shard".to_owned(), shard.to_string());
-        info.metadata.insert("leader".to_owned(), leader.to_owned());
-    }
-    let mut details = read_details(&status);
-    details.push(Any {
-        type_url: ErrorInfo::TYPE_URL.to_owned(),
-        value: info.encode_to_bytes(),
-        ..Default::default()
-    });
-    write_details(status.code(), status.message(), details)
 }
 
 /// The details of `status`, from the `google.rpc.Status` of the same code that

@@ -22,17 +22,12 @@ use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
 use crate::random::random_u64;
 
 /// The first interval of [`new_back_off`], as Go's `DefaultInitialInterval`.
-pub const DEFAULT_INITIAL_INTERVAL: Duration = Duration::from_millis(100);
-
-/// The first interval for retrying a remote server that is likely down, as
-/// Go's `SlowInitialInterval`.
-pub const SLOW_INITIAL_INTERVAL: Duration = Duration::from_secs(10);
+const DEFAULT_INITIAL_INTERVAL: Duration = Duration::from_millis(100);
 
 const MULTIPLIER: f32 = 1.5;
 const MAX_INTERVAL: Duration = Duration::from_secs(60);
 
-/// The waits before each retry, from [`DEFAULT_INITIAL_INTERVAL`], as Go's
-/// `NewBackOff`. See [`new_back_off_with_initial_interval`].
+/// The waits before each retry, from 100 ms, as Go's `NewBackOff`. See [`new_back_off_with_initial_interval`].
 #[must_use]
 pub fn new_back_off() -> ExponentialBackoff {
     new_back_off_with_initial_interval(DEFAULT_INITIAL_INTERVAL)
