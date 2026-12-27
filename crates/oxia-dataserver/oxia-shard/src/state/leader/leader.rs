@@ -55,7 +55,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
     ///
     /// # Errors
     ///
-    /// - [`ShardError::FollowerMissingFeatures`]: the follower doesn't support the features
+    /// - [`ShardError::FollowerFeaturesMissing`]: the follower doesn't support the features
     ///   that the shard requires.
     /// - [`ShardError::AllFollowersAttached`]: the replication factor has no room for
     ///   another follower.
@@ -109,7 +109,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
             ?missing,
             "Rejecting follower: it does not support features required by the shard"
         );
-        Err(ShardError::FollowerMissingFeatures {
+        Err(ShardError::FollowerFeaturesMissing {
             follower: follower.to_owned(),
             features: missing,
         })
@@ -201,7 +201,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Lead
         if term == self.replica.term().number {
             // It left the fence of its term
             let role = Role::Leader;
-            return (Some(self.into()), Err(ShardError::InvalidStatus { role }));
+            return (Some(self.into()), Err(ShardError::RoleInvalid { role }));
         }
         let (log, replica) = self.stop().await;
         fence(log, replica, term, config).await
@@ -209,7 +209,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Lead
 
     async fn become_leader(self, _: &CancellationToken, _: &Leadership) -> Changed<F, R, ()> {
         let role = Role::Leader;
-        (Some(self.into()), Err(ShardError::InvalidStatus { role }))
+        (Some(self.into()), Err(ShardError::RoleInvalid { role }))
     }
 
     async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {

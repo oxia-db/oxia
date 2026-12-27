@@ -145,7 +145,7 @@ async fn test_leader_controller_remove_observer() {
         let err = remove_observer(&lc, 4, "observer-1", target_shard)
             .await
             .unwrap_err();
-        assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
+        assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
 
         lc.close().await.unwrap();
     })

@@ -248,12 +248,12 @@ impl<F: Fs + 'static, R: 'static> Following<F, R> {
     /// Takes the commit offset of `message`, and its entry, if it has one. An entry that the member
     /// holds already gets its ack again.
     async fn take(&mut self, message: &[u8]) -> Result<(), ShardError> {
-        let request = AppendView::decode_view(message).map_err(ShardError::InvalidMessage)?;
+        let request = AppendView::decode_view(message).map_err(ShardError::MessageInvalid)?;
         let env = Rc::clone(&self.env);
         let _timer = env.append_latency.timer();
         if request.term != INVALID_TERM && request.term != self.term {
             let (term, current) = (request.term, self.term);
-            return Err(ShardError::InvalidTerm { term, current });
+            return Err(ShardError::TermInvalid { term, current });
         }
         self.takes_cumulative_acks = request.cumulative_acks_supported;
         self.log.hear(request.commit_offset);
@@ -301,7 +301,7 @@ impl<F: Fs + 'static, R: 'static> Following<F, R> {
             return Ok(());
         }
         if entry.offset > next {
-            return Err(ShardError::InvalidNextOffset {
+            return Err(ShardError::EntryOffsetInvalid {
                 offset: entry.offset,
                 last: next - 1,
             });

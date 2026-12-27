@@ -186,7 +186,7 @@ async fn the_writes_that_wait_as_the_term_ends_are_in_no_log() {
         for (offset, written) in (0..).zip(in_the_log) {
             let err = written.await.unwrap_err();
             assert!(
-                matches!(err, ShardError::NotApplied { offset: o } if o == offset),
+                matches!(err, ShardError::EntryNotApplied { offset: o } if o == offset),
                 "{err}"
             );
         }
@@ -388,7 +388,7 @@ async fn the_entries_after_one_that_fails_are_rewound() {
             term.run();
             for (after, failed) in failed {
                 let error = now(failed).unwrap_err();
-                let rewound = matches!(error, ShardError::Rewound);
+                let rewound = matches!(error, ShardError::LogRewound);
                 assert_eq!(rewound, after > 0, "{round}: {error}");
             }
             assert_eq!((durable(), term.committed()), (round - 1, round - 1));
@@ -454,7 +454,7 @@ async fn a_proposal_is_durable_once_the_disk_has_it() {
         assert!(poll_now(durable.as_mut()).is_pending());
         term.run();
         let err = now(durable).unwrap_err();
-        let closed = ShardError::Log(fanwal::Error::Closed);
+        let closed = ShardError::LogFailed(fanwal::Error::Closed);
         assert_eq!(err.to_string(), closed.to_string());
         term.close().await;
     })

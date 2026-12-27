@@ -120,7 +120,7 @@ async fn test_follower_controller_reject_entries_with_different_term() {
         assert!(
             matches!(
                 err,
-                ShardError::InvalidTerm {
+                ShardError::TermInvalid {
                     term: 1,
                     current: 5
                 }
@@ -148,7 +148,7 @@ async fn test_follower_controller_reject_entries_with_different_term() {
         assert!(
             matches!(
                 err,
-                ShardError::InvalidTerm {
+                ShardError::TermInvalid {
                     term: 6,
                     current: 5
                 }
@@ -239,9 +239,9 @@ async fn test_follower_controller_append_entries_keeps_stream_of_current_term() 
             let stale = env.append_entries(&fc, stream_term);
             let err = stale.join().await.unwrap_err();
             if stream_term == 1 {
-                assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
+                assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
             } else {
-                assert!(matches!(err, ShardError::Replicating), "{err}");
+                assert!(matches!(err, ShardError::StreamAlreadyOpen), "{err}");
             }
 
             current
@@ -268,7 +268,7 @@ async fn test_follower_reject_gap_on_empty_wal() {
         assert!(
             matches!(
                 err,
-                ShardError::InvalidNextOffset {
+                ShardError::EntryOffsetInvalid {
                     offset: 5,
                     last: -1
                 }
@@ -347,9 +347,9 @@ async fn test_follower_controller_rejects_truncate_and_snapshot_while_replicatin
         env.eventually(async || is_streaming(&fc).await).await;
 
         let err = truncate(&fc, 1, 0).await.unwrap_err();
-        assert!(matches!(err, ShardError::Replicating), "{err}");
+        assert!(matches!(err, ShardError::StreamAlreadyOpen), "{err}");
         let err = env.install_snapshot(&fc, &[]).await;
-        assert!(matches!(err, Err(ShardError::Replicating)), "{err:?}");
+        assert!(matches!(err, Err(ShardError::StreamAlreadyOpen)), "{err:?}");
         assert!(matches!(
             stream.cancel().await,
             Err(ShardError::StreamEnded)
@@ -374,7 +374,7 @@ async fn test_follower_controller_install_snapshot_fails_when_response_fails() {
         let err = install(&fc, None, requests, replies).await.unwrap_err();
         let context = "failed to send snapshot response";
         assert!(
-            matches!(&err, ShardError::Unavailable { context: c, .. } if c == context),
+            matches!(&err, ShardError::ChangeFailed { context: c, .. } if c == context),
             "{err}"
         );
         assert_eq!(fc.role().await, Role::Fenced);

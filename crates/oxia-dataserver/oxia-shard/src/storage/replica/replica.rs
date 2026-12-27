@@ -124,7 +124,7 @@ impl<F: Fs, R> Replica<F, R> {
         if term == current {
             Ok(())
         } else {
-            Err(ShardError::InvalidTerm { term, current })
+            Err(ShardError::TermInvalid { term, current })
         }
     }
 

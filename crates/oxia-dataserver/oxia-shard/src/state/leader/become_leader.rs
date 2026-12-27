@@ -64,7 +64,7 @@ pub struct Leadership {
 /// - [`ShardError::Cancelled`]: `ctx` was cancelled while the leader waited for its followers to
 ///   commit its entries.
 /// - [`ShardError::Closed`]: the shard closed meanwhile.
-/// - [`ShardError::MissingFeatures`]: the database enabled features that the ensemble
+/// - [`ShardError::EnsembleFeaturesMissing`]: the database enabled features that the ensemble
 ///   doesn't support.
 /// - Those of the database and of the log, and of an entry that doesn't apply.
 pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'static>(
@@ -199,7 +199,7 @@ fn check_features<F: Fs + 'static, R>(
         missing = ?features,
         "Refusing to lead: the ensemble does not support features already enabled on the shard"
     );
-    Err(ShardError::MissingFeatures { term, features })
+    Err(ShardError::EnsembleFeaturesMissing { term, features })
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {

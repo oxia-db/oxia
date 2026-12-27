@@ -474,7 +474,7 @@ pub(super) async fn get_status<F: Fs + 'static>(fc: &Fc<F>) -> Result<ShardStatu
 pub(super) async fn is_streaming<F: Fs + 'static>(fc: &Fc<F>) -> bool {
     // It refuses this for the stream first
     let refused = fc.truncate(NAMESPACE, i64::MIN, 0).await;
-    matches!(refused, Err(ShardError::Replicating))
+    matches!(refused, Err(ShardError::StreamAlreadyOpen))
 }
 
 /// Installs the snapshot of `requests`, of a leader that doesn't say its term.

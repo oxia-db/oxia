@@ -88,7 +88,7 @@ async fn test_shard_director_get_checks_the_role() {
                 let error = director.get(1, Some(other)).unwrap_err();
                 let refused = match error {
                     ShardError::NotLeader { role: r } => r == role && other == Role::Leader,
-                    ShardError::InvalidStatus { role: r } => r == role && other != Role::Leader,
+                    ShardError::RoleInvalid { role: r } => r == role && other != Role::Leader,
                     _ => false,
                 };
                 assert!(refused, "{other:?} of a {role:?}: {error}");

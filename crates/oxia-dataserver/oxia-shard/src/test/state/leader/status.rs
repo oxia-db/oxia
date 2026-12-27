@@ -151,7 +151,7 @@ async fn test_leader_controller_error_messages() {
         let lc = env.open().await;
         let error = ShardError::from(lc.wal().await.truncate(6).await.unwrap_err());
         assert_eq!(error.to_string(), "the offset is past the head 0");
-        let err = ShardError::Db(DbError::Closed);
+        let err = ShardError::DatabaseFailed(DbError::Closed);
         assert_eq!(err.to_string(), "the database is closed");
         lc.close().await.unwrap();
     })
@@ -250,7 +250,7 @@ async fn test_leader_controller_freeze() {
         assert_eq!(read_value(&lc, "a").await, Some(b"a".to_vec()));
 
         let err = freeze(&lc, 99, false).await.unwrap_err();
-        assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
+        assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
 
         freeze(&lc, 1, false).await.unwrap();
         let response = write(&lc, "b").await.unwrap();

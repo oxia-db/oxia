@@ -54,8 +54,8 @@ use oxia_stream::Requests;
 ///
 /// # Errors
 ///
-/// - [`ShardError::InvalidTerm`]: the snapshot isn't of the term of the shard.
-/// - [`ShardError::Unavailable`]: the stream, the log, the database, or the files of the
+/// - [`ShardError::TermInvalid`]: the snapshot isn't of the term of the shard.
+/// - [`ShardError::ChangeFailed`]: the stream, the log, the database, or the files of the
 ///   snapshot failed.
 pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
@@ -103,7 +103,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
         ..SnapshotResponse::default()
     };
     if replies.send(response.encode_to_vec()).await.is_err() {
-        let error = ShardError::StreamEnded.unavailable("failed to send snapshot response");
+        let error = ShardError::StreamEnded.change_failed("failed to send snapshot response");
         return (Some(ShardState::new(log, replica)), Err(error));
     }
     let follower = Follower::new(log, replica, split);
@@ -122,7 +122,7 @@ async fn first_chunk<F: Fs, R>(
     let Some(first) = first.await? else {
         return Ok(None);
     };
-    let chunk = SnapshotChunkView::decode_view(&first).map_err(ShardError::InvalidMessage)?;
+    let chunk = SnapshotChunkView::decode_view(&first).map_err(ShardError::MessageInvalid)?;
     check_snapshot_term(replica, chunk.term)?;
     Ok(Some(first))
 }
@@ -187,7 +187,7 @@ async fn load<F: Fs, R>(
 ///
 /// # Errors
 ///
-/// [`ShardError::Unavailable`]: the database, the files of the snapshot, or the new log failed. A
+/// [`ShardError::ChangeFailed`]: the database, the files of the snapshot, or the new log failed. A
 /// failure of the former log doesn't count, as it goes.
 async fn replace<F: Fs + 'static, R: 'static>(
     log: Log,
@@ -208,7 +208,7 @@ async fn replace<F: Fs + 'static, R: 'static>(
     let _ = loader.close().await;
     installed?;
     let opened = storage::open(Rc::clone(&env), None).await;
-    let opened = opened.map_err(|error| error.unavailable("failed to initialize database"));
+    let opened = opened.map_err(|error| error.change_failed("failed to initialize database"));
     let (log, replica) = opened?;
     tracing::info!(
         namespace = env.namespace,
@@ -226,7 +226,7 @@ async fn load_chunk<F: Fs, R>(
     loader: &mut SnapshotLoader<F>,
     chunk: &Bytes,
 ) -> Result<usize, ShardError> {
-    let chunk = SnapshotChunkView::decode_view(chunk).map_err(ShardError::InvalidMessage)?;
+    let chunk = SnapshotChunkView::decode_view(chunk).map_err(ShardError::MessageInvalid)?;
     let name = String::from_utf8_lossy(chunk.name);
     tracing::info!(
         namespace = env.namespace,
@@ -251,11 +251,11 @@ async fn next_chunk(
 ) -> Result<Option<Bytes>, ShardError> {
     match ctx.run_until_cancelled(requests.next()).await {
         Some(Ok(next)) => Ok(next),
-        Some(Err(_)) | None => Err(ShardError::StreamEnded.unavailable(context)),
+        Some(Err(_)) | None => Err(ShardError::StreamEnded.change_failed(context)),
     }
 }
 
 /// An error of the database, which failed `context`.
 fn failed(context: &'static str) -> impl Fn(DbError) -> ShardError {
-    move |error| ShardError::from(error).unavailable(context)
+    move |error| ShardError::from(error).change_failed(context)
 }

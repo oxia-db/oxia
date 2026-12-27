@@ -199,7 +199,7 @@ async fn test_leader_controller_apply_deferred_split_filter() {
             new_term(&lc, 3).await.unwrap();
             deletion.await.unwrap();
             let err = failure.await.unwrap_err();
-            assert!(matches!(err, ShardError::NotApplied { .. }), "{err}");
+            assert!(matches!(err, ShardError::EntryNotApplied { .. }), "{err}");
 
             assert!(stopped.get());
             assert!(lc.db().await.unwrap().is_split_pending());

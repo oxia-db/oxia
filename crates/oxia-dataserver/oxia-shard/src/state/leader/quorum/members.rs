@@ -96,9 +96,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     ///
     /// # Errors
     ///
-    /// - [`ShardError::InvalidTerm`]: its head entry has a later term than the leader's.
+    /// - [`ShardError::TermInvalid`]: its head entry has a later term than the leader's.
     /// - [`ShardError::FollowerAhead`]: it committed entries that the leader doesn't have.
-    /// - [`ShardError::Rpc`]: its truncation failed.
+    /// - [`ShardError::FollowerCallFailed`]: its truncation failed.
     /// - [`ShardError::Cancelled`], or [`ShardError::Closed`] if the shard closes: `ctx` was
     ///   cancelled before its answer.
     /// - [`ShardError::TooManyFollowers`]: the replication factor has no room for it.

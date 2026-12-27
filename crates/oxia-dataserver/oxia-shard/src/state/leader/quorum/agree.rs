@@ -75,7 +75,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             return Ok(head.offset);
         }
         if head.term > leader_head.term {
-            return Err(ShardError::InvalidTerm {
+            return Err(ShardError::TermInvalid {
                 term: head.term,
                 current: leader_head.term,
             });

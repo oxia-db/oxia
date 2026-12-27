@@ -314,7 +314,7 @@ async fn delete<F: Fs + 'static, R: ReplicationProvider + 'static>(
             new_term = term,
             "Invalid term when deleting shard"
         );
-        return (Some(state), Err(ShardError::InvalidTerm { term, current }));
+        return (Some(state), Err(ShardError::TermInvalid { term, current }));
     }
     tracing::info!(
         namespace,
@@ -337,7 +337,7 @@ async fn delete<F: Fs + 'static, R: ReplicationProvider + 'static>(
     let deleted = deleted.await;
     (
         None,
-        deleted.map_err(|error| error.unavailable("delete shard failed")),
+        deleted.map_err(|error| error.change_failed("delete shard failed")),
     )
 }
 

@@ -61,7 +61,7 @@ async fn test_highest_entry_of_term_fails_on_an_undecodable_entry() {
         log.wal().append(0, &[0xff]).await.unwrap();
         let error = highest_entry_of_term(log.reader(), 1).await.unwrap_err();
         assert!(
-            matches!(error, ShardError::InvalidEntry { offset: 0, .. }),
+            matches!(error, ShardError::EntryInvalid { offset: 0, .. }),
             "{error}"
         );
         log.close().await.unwrap();

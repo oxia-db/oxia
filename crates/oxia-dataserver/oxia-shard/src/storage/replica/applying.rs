@@ -87,7 +87,7 @@ impl Answer {
 impl Drop for Answer {
     fn drop(&mut self) {
         let offset = self.offset;
-        self.resolve(Err(ShardError::NotApplied { offset }));
+        self.resolve(Err(ShardError::EntryNotApplied { offset }));
     }
 }
 
@@ -209,7 +209,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         let queued = std::iter::from_fn(|| answers.as_mut()?.try_recv().ok());
         for answer in left.into_iter().chain(queued) {
             let offset = answer.offset;
-            answer.give(&self.env, Err(ShardError::NotApplied { offset }));
+            answer.give(&self.env, Err(ShardError::EntryNotApplied { offset }));
         }
         db
     }
@@ -273,7 +273,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         };
         let read = cursor.next().await?.ok_or(fanwal::Error::Closed)?;
         let entry = LogEntryView::decode_view(&read);
-        let entry = entry.map_err(|source| ShardError::InvalidEntry { offset, source })?;
+        let entry = entry.map_err(|source| ShardError::EntryInvalid { offset, source })?;
         let range = self.split_hash_range.as_ref();
         let applied = db.apply(&entry, range, response).await?;
         if let Applied::Control(checksum) = &applied {

@@ -142,7 +142,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
         };
         let refused = self.new_term(namespace, Some(i64::MIN), Some(config)).await;
         match refused.expect_err("no shard takes this term") {
-            ShardError::InvalidTerm { current, .. } => Ok(current),
+            ShardError::TermInvalid { current, .. } => Ok(current),
             error => Err(error),
         }
     }

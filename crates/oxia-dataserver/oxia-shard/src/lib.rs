@@ -191,7 +191,7 @@ pub trait ShardSession {
     ///
     /// # Errors
     ///
-    /// - [`ShardError::InvalidSessionTimeout`]: the timeout is out of bounds.
+    /// - [`ShardError::SessionTimeoutInvalid`]: the timeout is out of bounds.
     /// - Those of [`write`](ShardWriter::write).
     async fn create_session(&self, timeout_ms: u32, identity: &[u8]) -> Result<i64, ShardError>;
 
@@ -222,11 +222,11 @@ pub trait ShardControl {
     ///
     /// # Errors
     ///
-    /// - [`ShardError::InvalidTerm`]: the term is before the shard's.
-    /// - [`ShardError::InvalidStatus`]: the shard leads the term already.
-    /// - [`ShardError::UnsupportedFeatures`]: the term pins features that this binary doesn't
+    /// - [`ShardError::TermInvalid`]: the term is before the shard's.
+    /// - [`ShardError::RoleInvalid`]: the shard leads the term already.
+    /// - [`ShardError::TermFeaturesUnsupported`]: the term pins features that this binary doesn't
     ///   support.
-    /// - [`ShardError::Unavailable`]: the database didn't take the key sorting of the term, which
+    /// - [`ShardError::ChangeFailed`]: the database didn't take the key sorting of the term, which
     ///   leaves it as it was, or the database or the log failed.
     /// - Those of the database and of the log, which the first call to a shard opens.
     async fn new_term(
@@ -244,13 +244,13 @@ pub trait ShardControl {
     ///
     /// # Errors
     ///
-    /// - [`ShardError::InvalidStatus`]: the shard has no term, or leads it already.
-    /// - [`ShardError::InvalidTerm`]: the term isn't the shard's, or a follower's head entry has a
+    /// - [`ShardError::RoleInvalid`]: the shard has no term, or leads it already.
+    /// - [`ShardError::TermInvalid`]: the term isn't the shard's, or a follower's head entry has a
     ///   later term than the leader's.
     /// - [`ShardError::FollowerAhead`]: a follower committed entries that the leader doesn't have.
-    /// - [`ShardError::Rpc`]: the truncation of a follower failed.
+    /// - [`ShardError::FollowerCallFailed`]: the truncation of a follower failed.
     /// - [`ShardError::TooManyFollowers`]: the replication factor has no room for all of them.
-    /// - [`ShardError::MissingFeatures`]: the database enabled features that the ensemble doesn't
+    /// - [`ShardError::EnsembleFeaturesMissing`]: the database enabled features that the ensemble doesn't
     ///   support.
     /// - [`ShardError::Cancelled`]: a later term or a deletion came as it waited for its followers.
     /// - Those of the database and of the log, and of the entries that don't apply.
@@ -267,7 +267,7 @@ pub trait ShardControl {
     /// # Errors
     ///
     /// - [`ShardError::NotLeader`]: the shard doesn't lead.
-    /// - [`ShardError::FollowerMissingFeatures`]: the follower doesn't support the features that
+    /// - [`ShardError::FollowerFeaturesMissing`]: the follower doesn't support the features that
     ///   the shard requires.
     /// - [`ShardError::AllFollowersAttached`]: the replication factor has no room for another one.
     /// - [`ShardError::SplitFilterPending`]: the shard can't split yet.
@@ -279,7 +279,7 @@ pub trait ShardControl {
     ///
     /// # Errors
     ///
-    /// [`ShardError::NotLeader`], and [`ShardError::InvalidTerm`]: the term isn't the shard's.
+    /// [`ShardError::NotLeader`], and [`ShardError::TermInvalid`]: the term isn't the shard's.
     async fn remove_observer(
         &self,
         term: i64,
@@ -296,7 +296,7 @@ pub trait ShardControl {
     ///
     /// # Errors
     ///
-    /// [`ShardError::NotLeader`], and [`ShardError::InvalidTerm`]: the term isn't the shard's.
+    /// [`ShardError::NotLeader`], and [`ShardError::TermInvalid`]: the term isn't the shard's.
     async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError>;
 
     /// The status of the shard, as Go's `GetStatus`. While a change is under way, it is the one
@@ -312,7 +312,7 @@ pub trait ShardControl {
     ///
     /// # Errors
     ///
-    /// - [`ShardError::InvalidTerm`]: the term is before the shard's.
+    /// - [`ShardError::TermInvalid`]: the term is before the shard's.
     /// - Those of the log and of the database. What is left opens again for the next call.
     async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError>;
 }
@@ -329,12 +329,12 @@ pub trait ShardReplication {
     ///
     /// # Errors
     ///
-    /// - [`ShardError::Replicating`]: a replication stream is open.
-    /// - [`ShardError::InvalidStatus`]: the shard isn't fenced.
-    /// - [`ShardError::InvalidTerm`]: the term isn't the shard's.
+    /// - [`ShardError::StreamAlreadyOpen`]: a replication stream is open.
+    /// - [`ShardError::RoleInvalid`]: the shard isn't fenced.
+    /// - [`ShardError::TermInvalid`]: the term isn't the shard's.
     /// - [`ShardError::TruncateBelowCommitOffset`]: the head is before the entries applied to the
     ///   database.
-    /// - [`ShardError::Unavailable`]: the log failed.
+    /// - [`ShardError::ChangeFailed`]: the log failed.
     async fn truncate(
         &self,
         namespace: &str,
@@ -352,9 +352,9 @@ pub trait ShardReplication {
     /// # Errors
     ///
     /// - [`ShardError::NotMember`]: the shard has no term yet.
-    /// - [`ShardError::InvalidTerm`]: the term isn't the shard's, or an entry's is not.
-    /// - [`ShardError::Replicating`]: a leader without a term opens a stream while another is open.
-    /// - [`ShardError::InvalidNextOffset`]: an entry doesn't follow the last one.
+    /// - [`ShardError::TermInvalid`]: the term isn't the shard's, or an entry's is not.
+    /// - [`ShardError::StreamAlreadyOpen`]: a leader without a term opens a stream while another is open.
+    /// - [`ShardError::EntryOffsetInvalid`]: an entry doesn't follow the last one.
     /// - [`ShardError::StreamEnded`]: the stream was replaced, or the shard got a new term or
     ///   closed, or the leader is gone.
     /// - Those of the log.
@@ -375,9 +375,9 @@ pub trait ShardReplication {
     ///
     /// # Errors
     ///
-    /// - [`ShardError::Replicating`]: a replication stream is open.
-    /// - [`ShardError::InvalidTerm`]: the snapshot's term isn't the shard's.
-    /// - [`ShardError::Unavailable`]: the stream, the log, the database, or the snapshot's files
+    /// - [`ShardError::StreamAlreadyOpen`]: a replication stream is open.
+    /// - [`ShardError::TermInvalid`]: the snapshot's term isn't the shard's.
+    /// - [`ShardError::ChangeFailed`]: the stream, the log, the database, or the snapshot's files
     ///   failed, or a later term, a deletion or the next snapshot came as it waited for a chunk.
     async fn install_snapshot(
         &self,
@@ -434,7 +434,7 @@ pub trait ShardDirector {
     ///
     /// - [`ShardError::NotMember`]: the slot doesn't run the shard.
     /// - [`ShardError::NotLeader`]: `role` is the leader's: the shard has another, or isn't here.
-    /// - [`ShardError::InvalidStatus`]: `role` is another one, which the shard doesn't have.
+    /// - [`ShardError::RoleInvalid`]: `role` is another one, which the shard doesn't have.
     /// - [`ShardError::Closed`]: the server closes, and the shard isn't here; or the shard is
     ///   closed, for a call with a role.
     fn get(&self, id: i64, role: Option<Role>) -> Result<Rc<Self::Shard>, ShardError>;

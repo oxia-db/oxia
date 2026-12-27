@@ -130,7 +130,7 @@ async fn test_follower_controller_delete_shard_wrong_term() {
         assert!(
             matches!(
                 err,
-                ShardError::InvalidTerm {
+                ShardError::TermInvalid {
                     term: 1,
                     current: 2
                 }
@@ -272,7 +272,7 @@ async fn test_follower_controller_new_follower_controller_fails_on_corrupt_state
             for _ in 0..2 {
                 let err = env.shard().open(NAMESPACE, None).await.unwrap_err();
                 assert!(
-                    matches!(&err, ShardError::Db(DbError::CorruptedRecord { key: k, .. }) if k == key),
+                    matches!(&err, ShardError::DatabaseFailed(DbError::CorruptedRecord { key: k, .. }) if k == key),
                     "{err}"
                 );
             }
@@ -439,7 +439,7 @@ async fn test_follower_controller_new_follower_controller_fails_when_database_op
         let opened = env.shard().open(NAMESPACE, None).await;
         env.fs.stop_failing();
         let err = opened.unwrap_err();
-        assert!(matches!(err, ShardError::Db(_)), "{err}");
+        assert!(matches!(err, ShardError::DatabaseFailed(_)), "{err}");
         env.open().await.close().await.unwrap();
     })
     .await;
@@ -455,7 +455,7 @@ async fn test_follower_controller_new_fails_when_the_log_cant_open() {
         std::fs::write(shards.join(format!("shard-{SHARD}")), b"").unwrap();
         let opened = env.shard().open(NAMESPACE, None).await;
         let err = opened.unwrap_err();
-        assert!(matches!(err, ShardError::Log(_)), "{err}");
+        assert!(matches!(err, ShardError::LogFailed(_)), "{err}");
         // The database is closed: it opens again
         env.open_db().await.close().await.unwrap();
     })

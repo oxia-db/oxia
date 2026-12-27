@@ -49,7 +49,7 @@ async fn a_new_term_without_a_number_is_the_next_one() {
         assert_eq!(last.unwrap().term, i64::MAX);
         let err = next().await.unwrap_err();
         assert!(
-            matches!(err, ShardError::InvalidTerm { current, .. } if current == i64::MAX),
+            matches!(err, ShardError::TermInvalid { current, .. } if current == i64::MAX),
             "{err}"
         );
         assert_eq!((sd.role().await, sd.term().await), (Role::Fenced, i64::MAX));
@@ -69,7 +69,7 @@ async fn test_shards_director_get_or_create_follower() {
 
         // Should fail if the term is wrong
         let err = sd.truncate(NAMESPACE, 1, 0).await.unwrap_err();
-        assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
+        assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
         assert_eq!(sd.role().await, Role::Leader);
 
         // Will step down if the term is correct
@@ -118,12 +118,12 @@ async fn test_shards_director_get_or_create_follower_for_a_stream() {
 
         for err in [replicate(1).await, install(1).await] {
             let err = err.unwrap_err();
-            assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
+            assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
         }
         let err = lead_again(&sd, 2).await.unwrap_err();
         let role = Role::Leader;
         assert!(
-            matches!(err, ShardError::InvalidStatus { role: r } if r == role),
+            matches!(err, ShardError::RoleInvalid { role: r } if r == role),
             "{err}"
         );
         assert_eq!(sd.role().await, Role::Leader);

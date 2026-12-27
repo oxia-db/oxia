@@ -93,7 +93,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
         }
         Err(match role {
             Some(Role::Leader) => ShardError::NotLeader { role: current },
-            _ => ShardError::InvalidStatus { role: current },
+            _ => ShardError::RoleInvalid { role: current },
         })
     }
 

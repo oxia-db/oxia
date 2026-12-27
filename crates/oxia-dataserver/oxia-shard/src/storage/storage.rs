@@ -43,7 +43,7 @@ pub(crate) async fn open<F: Fs + 'static, R: 'static>(
             "Removing the wal of the replaced database"
         );
         let removed = Log::remove(log_config, namespace, shard).await;
-        removed.map_err(|error| error.unavailable("failed to delete WAL"))
+        removed.map_err(|error| error.change_failed("failed to delete WAL"))
     };
     let finished = databases.finish_install(namespace, shard, remove_log);
     finished.await?;

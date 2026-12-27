@@ -77,7 +77,7 @@ async fn test_shard_log_entry_id_fails_on_an_undecodable_entry() {
         log.wal().append(0, &[0xff]).await.unwrap();
         let error = log.reader().last_entry_id().await.unwrap_err();
         assert!(
-            matches!(error, ShardError::InvalidEntry { offset: 0, .. }),
+            matches!(error, ShardError::EntryInvalid { offset: 0, .. }),
             "{error}"
         );
         log.close().await.unwrap();

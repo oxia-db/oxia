@@ -132,7 +132,7 @@ impl<F: Fs + 'static, R: 'static> Committing<F, R> {
         // The log drops the entries appended after it too, and takes the next one at the
         // same offset
         if self.failed_offset.is_some_and(|failed| offset > failed) {
-            return answer.give(&self.env, Err(ShardError::Rewound));
+            return answer.give(&self.env, Err(ShardError::LogRewound));
         }
         self.failed_offset = Some(offset);
         tracing::warn!(

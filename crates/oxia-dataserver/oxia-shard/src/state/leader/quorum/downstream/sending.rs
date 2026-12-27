@@ -109,7 +109,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             let Err(error) = result else { continue };
             // The log trimmed the entries that the member needs: it gets a snapshot at
             // once
-            needs_snapshot = matches!(error, ShardError::Log(fanwal::Error::Trimmed { .. }));
+            needs_snapshot = matches!(error, ShardError::LogFailed(fanwal::Error::Trimmed { .. }));
             if needs_snapshot {
                 tracing::info!(
                     namespace = env.namespace,
@@ -122,7 +122,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 continue;
             }
             // It lost its files, or never had any
-            if let ShardError::Rpc(status) = &error
+            if let ShardError::FollowerCallFailed(status) = &error
                 && ProtocolError::from_status(status) == Some(ProtocolError::NodeIsNotMember)
             {
                 tracing::warn!(
@@ -379,7 +379,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         };
         if let Some(read) = read {
             let entry = LogEntry::decode_from_slice(&read);
-            let entry = entry.map_err(|source| ShardError::InvalidEntry {
+            let entry = entry.map_err(|source| ShardError::EntryInvalid {
                 offset: to_offset(read.offset()),
                 source,
             })?;

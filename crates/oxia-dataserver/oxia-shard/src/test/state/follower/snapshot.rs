@@ -166,7 +166,7 @@ async fn test_follower_failed_snapshot_install() {
         a_chunk_is_loaded(&env).await;
         drop(caller);
         let err = install.await.unwrap().unwrap_err();
-        assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+        assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
 
         let status = get_status(&fc).await.unwrap();
         assert_eq!((status.head_offset, status.commit_offset), (99, 99));
@@ -230,7 +230,7 @@ async fn test_follower_failed_snapshot_install_leaves_what_the_member_acknowledg
             assert!(
                 matches!(
                     &err,
-                    ShardError::Unavailable { context, .. }
+                    ShardError::ChangeFailed { context, .. }
                         if context == "failed to read snapshot chunk"
                 ),
                 "{err}"
@@ -298,7 +298,7 @@ async fn test_follower_next_snapshot_of_its_leader_replaces_the_one_under_way() 
         install_of(1, requests, replies).await.unwrap().unwrap();
         for replaced in [first, last] {
             let err = replaced.await.unwrap().unwrap_err();
-            assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+            assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
         }
         assert_eq!(
             (fc.role().await, fc.applied_offset().await),
@@ -338,7 +338,7 @@ async fn test_follower_next_stream_of_its_leader_ends_the_install_under_way() {
                 .add_request(add_request(1, 0, &[("a", "0")], INVALID_OFFSET))
                 .await;
             let err = installing.await.unwrap().unwrap_err();
-            assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+            assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
             if has_term {
                 assert_eq!(stream.get_response().await, 0);
                 stream.end().await.unwrap();
@@ -368,7 +368,7 @@ async fn test_follower_delete_ends_the_install_of_a_snapshot() {
 
         delete(&fc, 1).await.unwrap();
         let err = installing.await.unwrap().unwrap_err();
-        assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+        assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
     })
     .await;
 }
@@ -387,7 +387,7 @@ async fn test_follower_install_snapshot_of_an_earlier_term_does_not_wait_for_a_c
         assert!(
             matches!(
                 err,
-                ShardError::InvalidTerm {
+                ShardError::TermInvalid {
                     term: 1,
                     current: 2
                 }
@@ -419,7 +419,7 @@ async fn test_follower_new_term_of_an_earlier_term_waits_for_the_install() {
         assert!(
             matches!(
                 err,
-                ShardError::InvalidTerm {
+                ShardError::TermInvalid {
                     term: 4,
                     current: 5
                 }
@@ -454,7 +454,7 @@ async fn test_follower_handle_snapshot_with_wrong_term() {
         assert!(
             matches!(
                 err,
-                ShardError::InvalidTerm {
+                ShardError::TermInvalid {
                     term: 2,
                     current: 1
                 }
@@ -502,7 +502,7 @@ async fn test_follower_controller_install_snapshot_rejects_an_invalid_chunk() {
         };
         caller.send(Bytes::from_static(&[0xff])).await;
         let err = install.await.unwrap().unwrap_err();
-        assert!(matches!(err, ShardError::InvalidMessage(_)), "{err}");
+        assert!(matches!(err, ShardError::MessageInvalid(_)), "{err}");
         assert_eq!(err.status().code(), Code::Internal);
         assert!(caller.next().await.is_none());
         assert_eq!(fc.role().await, Role::Fenced);
@@ -562,7 +562,7 @@ async fn test_follower_controller_install_snapshot_recovers_from_failures() {
                 result.err()
             };
             match failed {
-                Some(ShardError::Unavailable { context, .. }) => contexts.push(context),
+                Some(ShardError::ChangeFailed { context, .. }) => contexts.push(context),
                 Some(err) => panic!("{n}: {err}"),
                 None => break,
             }
@@ -758,13 +758,13 @@ async fn test_follower_controller_install_snapshot_fails_to_recover_database() {
 
         let err = env.install_snapshot(&fc, &chunks).await.unwrap_err();
         assert!(
-            matches!(&err, ShardError::Unavailable { context, .. } if context == "failed to initialize database"),
+            matches!(&err, ShardError::ChangeFailed { context, .. } if context == "failed to initialize database"),
             "{err}"
         );
         // The next call that opens the shard tries again
         assert!(matches!(get_status(&fc).await, Err(ShardError::NotMember)));
         let err = new_term(&fc, 2).await.unwrap_err();
-        assert!(matches!(err, ShardError::Db(_)), "{err}");
+        assert!(matches!(err, ShardError::DatabaseFailed(_)), "{err}");
         fc.close().await.unwrap();
     })
     .await;
@@ -781,7 +781,7 @@ async fn test_follower_controller_install_snapshot_fails_when_first_chunk_fails(
         assert!(
             matches!(
                 &err,
-                ShardError::Unavailable { context, .. }
+                ShardError::ChangeFailed { context, .. }
                     if context == "failed to read first snapshot chunk"
             ),
             "{err}"

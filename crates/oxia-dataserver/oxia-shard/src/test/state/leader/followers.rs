@@ -185,7 +185,7 @@ async fn test_leader_controller_add_follower_check_term() {
             let err = add_follower(&lc, term, "f2", (INVALID_TERM, INVALID_OFFSET), None)
                 .await
                 .unwrap_err();
-            assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
+            assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
         }
         lc.close().await.unwrap();
     })
@@ -207,7 +207,7 @@ async fn test_leader_controller_add_follower_rejects_unsupported_features() {
             .await
             .unwrap_err();
         assert!(
-            matches!(err, ShardError::FollowerMissingFeatures { .. }),
+            matches!(err, ShardError::FollowerFeaturesMissing { .. }),
             "{err}"
         );
         assert_eq!(
@@ -273,7 +273,7 @@ async fn test_leader_controller_become_leader_with_empty_wal_and_follower_with_e
             .await;
             if follower_offset == 12 {
                 let err = result.unwrap_err();
-                assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
+                assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
             } else {
                 result.unwrap();
                 assert!(
@@ -417,7 +417,7 @@ async fn test_leader_controller_become_leader_rejects_a_follower_of_a_higher_ter
         let err = become_leader_with(&lc, &become_leader_request(1, 2, &[("f1", 0, 0)]))
             .await
             .unwrap_err();
-        assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
+        assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
         lc.close().await.unwrap();
     })
     .await;
@@ -530,7 +530,7 @@ async fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
             }
             .unwrap_err();
             assert!(
-                matches!(&err, ShardError::Rpc(status) if status.message() == "injected"),
+                matches!(&err, ShardError::FollowerCallFailed(status) if status.message() == "injected"),
                 "{err}"
             );
             assert_eq!(GrpcStatus::from(err).message(), "injected");

@@ -41,7 +41,7 @@ async fn test_follower_new_term() {
         assert!(
             matches!(
                 err,
-                ShardError::InvalidTerm {
+                ShardError::TermInvalid {
                     term: 0,
                     current: 1
                 }
@@ -86,7 +86,7 @@ async fn test_follower_truncate_after_restart() {
         assert!(
             matches!(
                 err,
-                ShardError::InvalidStatus {
+                ShardError::RoleInvalid {
                     role: Role::NotMember
                 }
             ),
@@ -136,7 +136,7 @@ async fn test_follower_reject_truncate_invalid_term() {
         assert_eq!(head(&fence_res), (INVALID_TERM, INVALID_OFFSET));
         for term in [4, 6] {
             let err = truncate(&fc, term, 0).await.unwrap_err();
-            assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
+            assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
             assert_eq!(fc.role().await, Role::Fenced);
             assert_eq!(fc.term().await, 5);
         }
@@ -158,7 +158,7 @@ async fn test_follower_new_term_rejects_unsupported_feature() {
             .await
             .unwrap_err();
         assert!(
-            matches!(err, ShardError::UnsupportedFeatures { term: 1, .. }),
+            matches!(err, ShardError::TermFeaturesUnsupported { term: 1, .. }),
             "{err}"
         );
         assert_eq!(
@@ -241,7 +241,7 @@ async fn test_follower_controller_new_term_recovers_from_failed_conversion() {
             }
 
             let err = new_term_with(&fc, 2, &natural()).await.unwrap_err();
-            assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+            assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
             assert!(
                 err.to_string().starts_with("database conversion failed: ")
                     && err.to_string().contains("injected"),
@@ -267,7 +267,7 @@ async fn test_follower_controller_new_term_fails_to_recover_database() {
 
             env.fs.fail_when(|op, _| op == Op::Lock);
             let err = new_term_with(&fc, 1, &natural()).await.unwrap_err();
-            assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+            assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
             assert!(err.to_string().contains("injected (Lock)"), "{err}");
             assert!(matches!(get_status(&fc).await, Err(ShardError::NotMember)));
 
@@ -330,7 +330,7 @@ async fn test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fa
             result.err()
         };
         match failed {
-            Some(ShardError::Unavailable { context, .. }) => contexts.push(context),
+            Some(ShardError::ChangeFailed { context, .. }) => contexts.push(context),
             Some(err) => panic!("{n}: {err}"),
             None => {}
         }
@@ -358,7 +358,7 @@ async fn test_follower_controller_new_term_rejects_term_fenced_while_waiting_for
         assert!(
             matches!(
                 err,
-                ShardError::InvalidTerm {
+                ShardError::TermInvalid {
                     term: 2,
                     current: 3
                 }
@@ -648,7 +648,7 @@ async fn test_follower_refuses_the_calls_of_another_term() {
         }
         for err in refused {
             assert!(
-                matches!(err, ShardError::InvalidTerm { current: 2, .. }),
+                matches!(err, ShardError::TermInvalid { current: 2, .. }),
                 "{err}"
             );
         }
@@ -675,7 +675,7 @@ async fn test_follower_refuses_a_truncate_once_it_has_an_entry_of_the_leader() {
         let err = truncate(&fc, 1, INVALID_OFFSET).await.unwrap_err();
         let role = Role::Follower;
         assert!(
-            matches!(err, ShardError::InvalidStatus { role: r } if r == role),
+            matches!(err, ShardError::RoleInvalid { role: r } if r == role),
             "{err}"
         );
         assert_eq!(fc.log().await.last_offset(), 0);
@@ -701,7 +701,7 @@ async fn test_follower_truncate_after_a_stream_without_entries() {
         assert!(
             matches!(
                 err,
-                ShardError::InvalidTerm {
+                ShardError::TermInvalid {
                     term: 3,
                     current: 2
                 }

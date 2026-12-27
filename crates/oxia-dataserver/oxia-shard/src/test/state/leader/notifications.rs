@@ -255,7 +255,10 @@ async fn test_leader_controller_notifications_end_as_a_term_disables_them() {
         let config = NewTermConfig::default();
         lc.new_term(NAMESPACE, Some(2), Some(config)).await.unwrap();
         let err = notifications.next().await.unwrap_err();
-        let disabled = matches!(err, ShardError::Db(DbError::NotificationsDisabled));
+        let disabled = matches!(
+            err,
+            ShardError::DatabaseFailed(DbError::NotificationsDisabled)
+        );
         assert!(disabled, "{err}");
         lc.close().await.unwrap();
     })
@@ -347,12 +350,17 @@ async fn test_leader_controller_get_notifications_fails_when_the_confirmation_fa
         };
         let err = lc
             .get_notifications(&request, async |_, _: &[u8]| {
-                Err(ShardError::Db(DbError::UnsupportedControlRequest))
+                Err(ShardError::DatabaseFailed(
+                    DbError::UnsupportedControlRequest,
+                ))
             })
             .await
             .unwrap_err();
         assert!(
-            matches!(err, ShardError::Db(DbError::UnsupportedControlRequest)),
+            matches!(
+                err,
+                ShardError::DatabaseFailed(DbError::UnsupportedControlRequest)
+            ),
             "{err}"
         );
         lc.close().await.unwrap();

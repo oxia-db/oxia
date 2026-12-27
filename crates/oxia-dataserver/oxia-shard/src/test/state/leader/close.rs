@@ -209,7 +209,7 @@ async fn test_leader_controller_closes_with_sessions_that_wait_for_room() {
         let [first, second, third] = created;
         let err = first.await.unwrap().unwrap_err();
         assert!(
-            matches!(err, ShardError::NotApplied { offset } if offset == last),
+            matches!(err, ShardError::EntryNotApplied { offset } if offset == last),
             "{err}"
         );
         for waited in [second, third] {
@@ -302,7 +302,7 @@ async fn test_leader_controller_delete_shard_of_an_earlier_term() {
         assert!(
             matches!(
                 err,
-                ShardError::InvalidTerm {
+                ShardError::TermInvalid {
                     term: 1,
                     current: 2
                 }
@@ -370,8 +370,8 @@ async fn test_new_leader_controller_fails_when_the_database_or_the_log_fail() {
                 Ok(lc) => {
                     let _ = lc.close().await;
                 }
-                Err(ShardError::Db(_)) => db_errors += 1,
-                Err(ShardError::Snapshots(_)) => {}
+                Err(ShardError::DatabaseFailed(_)) => db_errors += 1,
+                Err(ShardError::SnapshotRemovalFailed(_)) => {}
                 Err(err) => panic!("{err}"),
             }
             // As after a restart: a store whose MANIFEST failed records no more
@@ -432,7 +432,7 @@ async fn the_log_of_a_term_that_ends_has_the_writes_in_flight() {
             for (answer, offset) in written.into_iter().zip(0..) {
                 match answer.await {
                     Ok(_) => {}
-                    Err(ShardError::NotApplied { offset: of }) => assert_eq!(of, offset),
+                    Err(ShardError::EntryNotApplied { offset: of }) => assert_eq!(of, offset),
                     Err(err) => panic!("{change}: {err}"),
                 }
             }

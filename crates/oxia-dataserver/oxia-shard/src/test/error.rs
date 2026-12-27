@@ -20,7 +20,7 @@ use super::*;
 
 #[test]
 fn a_shard_error_has_the_status_that_go_gives_it() {
-    let closed = || ShardError::Log(fanwal::Error::Closed);
+    let closed = || ShardError::LogFailed(fanwal::Error::Closed);
     let undecoded = LogEntryView::decode_view(&[0xff]).unwrap_err();
     let protocol = [
         (ShardError::Closed, ProtocolError::ResourceUnavailable),
@@ -30,18 +30,18 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
             ProtocolError::NodeIsNotLeader,
         ),
         (
-            ShardError::InvalidTerm {
+            ShardError::TermInvalid {
                 term: 1,
                 current: 2,
             },
             ProtocolError::InvalidTerm,
         ),
         (
-            ShardError::InvalidStatus { role: Role::Fenced },
+            ShardError::RoleInvalid { role: Role::Fenced },
             ProtocolError::InvalidStatus,
         ),
         (
-            ShardError::UnsupportedFeatures {
+            ShardError::TermFeaturesUnsupported {
                 term: 1,
                 features: vec![EnumValue::from(999)],
             },
@@ -54,18 +54,21 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
             },
             ProtocolError::ResourceConflict,
         ),
-        (ShardError::Replicating, ProtocolError::ResourceConflict),
-        (ShardError::Rewound, ProtocolError::ResourceUnavailable),
         (
-            ShardError::NotApplied { offset: 1 },
+            ShardError::StreamAlreadyOpen,
+            ProtocolError::ResourceConflict,
+        ),
+        (ShardError::LogRewound, ProtocolError::ResourceUnavailable),
+        (
+            ShardError::EntryNotApplied { offset: 1 },
             ProtocolError::ResourceUnavailable,
         ),
         (
-            closed().unavailable("x"),
+            closed().change_failed("x"),
             ProtocolError::ResourceUnavailable,
         ),
         (
-            ShardError::InvalidSessionTimeout { timeout_ms: 1 },
+            ShardError::SessionTimeoutInvalid { timeout_ms: 1 },
             ProtocolError::InvalidSessionTimeout,
         ),
         (ShardError::SessionNotFound, ProtocolError::SessionNotFound),
@@ -86,13 +89,13 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
         (ClientGone.into(), Code::Cancelled),
         (ShardError::StreamEnded, Code::Unknown),
         (
-            ShardError::InvalidNextOffset { offset: 5, last: 3 },
+            ShardError::EntryOffsetInvalid { offset: 5, last: 3 },
             Code::Unknown,
         ),
-        (ShardError::InvalidMessage(undecoded), Code::Internal),
+        (ShardError::MessageInvalid(undecoded), Code::Internal),
         (closed(), Code::Unknown),
         (
-            ShardError::Db(DbError::UnsupportedComparison(9)),
+            ShardError::DatabaseFailed(DbError::UnsupportedComparison(9)),
             Code::Unknown,
         ),
         (
@@ -110,7 +113,7 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
 
 #[test]
 fn an_unavailable_shard_says_what_failed_and_why() {
-    let error = ShardError::Db(DbError::UnsupportedComparison(9)).unavailable("x");
+    let error = ShardError::DatabaseFailed(DbError::UnsupportedComparison(9)).change_failed("x");
     let expected = format!(
         "x: oxia: resource unavailable; {}",
         DbError::UnsupportedComparison(9)
@@ -126,7 +129,7 @@ fn the_status_of_a_follower_goes_on_without_its_metadata() {
     let mut status = expected.clone();
     let value = "v".parse().unwrap();
     status.metadata_mut().insert("x-test", value);
-    let status = Status::from(ShardError::Rpc(status));
+    let status = Status::from(ShardError::FollowerCallFailed(status));
     assert_eq!(format!("{status:?}"), format!("{expected:?}"));
 }
 

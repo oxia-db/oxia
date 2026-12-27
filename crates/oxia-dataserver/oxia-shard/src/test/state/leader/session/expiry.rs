@@ -211,8 +211,8 @@ async fn a_term_that_ends_answers_what_is_in_flight() {
         for answer in [
             Ok(5),
             Ok(6),
-            Err(ShardError::NotApplied { offset: 7 }),
-            Err(ShardError::NotApplied { offset: 8 }),
+            Err(ShardError::EntryNotApplied { offset: 7 }),
+            Err(ShardError::EntryNotApplied { offset: 8 }),
         ] {
             assert!(poll_now(ending.as_mut()).is_pending());
             term.quorum.answer(answer);
@@ -222,9 +222,15 @@ async fn a_term_that_ends_answers_what_is_in_flight() {
         let [created, not_applied] = creating.map(answer);
         assert_eq!(created.unwrap(), 6);
         let err = not_applied.unwrap_err();
-        assert!(matches!(err, ShardError::NotApplied { offset: 7 }), "{err}");
+        assert!(
+            matches!(err, ShardError::EntryNotApplied { offset: 7 }),
+            "{err}"
+        );
         let err = answer(closing).unwrap_err();
-        assert!(matches!(err, ShardError::NotApplied { offset: 8 }), "{err}");
+        assert!(
+            matches!(err, ShardError::EntryNotApplied { offset: 8 }),
+            "{err}"
+        );
         assert_eq!(term.quorum.asked(), NOTHING);
     })
     .await;

@@ -158,7 +158,7 @@ async fn test_follower_split_hash_range_ends_at_new_term() {
         // A late stream of the parent, which the child refuses with its range
         let late = env.append_entries_of(&fc, 1, split_test_range());
         let err = late.end().await.unwrap_err();
-        assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
+        assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
         let stream = env.append_entries(&fc, 2);
         stream
             .add_request(add_request(2, 6, &[("a", "child-a"), ("d", "child-d")], 6))
@@ -225,7 +225,7 @@ async fn test_follower_controller_install_snapshot_fails_when_split_filter_fails
             (result, status)
         };
         match result {
-            (Err(ShardError::Unavailable { context, .. }), status)
+            (Err(ShardError::ChangeFailed { context, .. }), status)
                 if context == "failed to filter snapshot for split" =>
             {
                 // Not in the Go tests: it has what it had, and none of the snapshot

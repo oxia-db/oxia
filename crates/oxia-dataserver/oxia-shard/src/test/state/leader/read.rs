@@ -482,7 +482,7 @@ async fn fails_at_each_operation(read: impl AsyncFn(&Lc) -> Result<(), ShardErro
             let reached = env.fs.ops() - ops >= n;
             if reached {
                 let err = result.unwrap_err();
-                assert!(matches!(err, ShardError::Db(_)), "{n}: {err}");
+                assert!(matches!(err, ShardError::DatabaseFailed(_)), "{n}: {err}");
                 failed += 1;
             } else {
                 result.unwrap();

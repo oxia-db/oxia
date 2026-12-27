@@ -290,7 +290,10 @@ async fn test_leader_controller_new_term_fails_the_entries_not_applied() {
         let proposed = lc.write(puts(vec![put("a", "0")])).await.unwrap();
         new_term(&lc, 2).await.unwrap();
         let err = proposed.await.unwrap_err();
-        assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
+        assert!(
+            matches!(err, ShardError::EntryNotApplied { offset: 0 }),
+            "{err}"
+        );
         lc.close().await.unwrap();
     })
     .await;
@@ -425,7 +428,7 @@ fn assert_proposal_error(err: &ShardError) {
     assert!(
         matches!(
             err,
-            ShardError::NotLeader { .. } | ShardError::NotApplied { .. }
+            ShardError::NotLeader { .. } | ShardError::EntryNotApplied { .. }
         ),
         "{err}"
     );
@@ -443,7 +446,7 @@ async fn test_leader_controller_writes_fail_when_the_wal_append_fails() {
         let first = propose("a").await.unwrap();
         let err = first.await.unwrap_err();
         assert!(
-            matches!(err, ShardError::Log(fanwal::Error::Closed)),
+            matches!(err, ShardError::LogFailed(fanwal::Error::Closed)),
             "{err}"
         );
         let _ = lc.close().await;

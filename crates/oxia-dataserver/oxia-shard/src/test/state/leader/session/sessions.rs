@@ -315,7 +315,7 @@ fn check_session_call_error(err: ShardError) {
     assert!(
         matches!(
             err,
-            ShardError::NotLeader { .. } | ShardError::NotApplied { .. }
+            ShardError::NotLeader { .. } | ShardError::EntryNotApplied { .. }
         ),
         "{err}"
     );
@@ -558,7 +558,10 @@ async fn a_term_ends_with_a_creation_in_flight() {
         let ended = oxia_rt::timeout(Duration::from_secs(10), new_term(&lc, 2)).await;
         ended.expect("it waits for the majority").unwrap();
         let err = creating.await.unwrap().unwrap_err();
-        assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
+        assert!(
+            matches!(err, ShardError::EntryNotApplied { offset: 0 }),
+            "{err}"
+        );
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         lc.keep_alive(0).await.unwrap();
         lc.close().await.unwrap();
@@ -582,7 +585,7 @@ async fn several_creations_are_in_flight_at_once() {
         assert_eq!(term.live(), NO_SESSION);
 
         // The log drops the second, and gives its offset to the third
-        for answer in [Ok(5), Err(ShardError::Rewound), Ok(6)] {
+        for answer in [Ok(5), Err(ShardError::LogRewound), Ok(6)] {
             term.quorum.answer(answer);
         }
         term.run().await;
@@ -591,7 +594,7 @@ async fn several_creations_are_in_flight_at_once() {
         assert_eq!(created, Some(2.0));
         let answers = calls.map(answer);
         assert!(
-            matches!(answers, [Ok(5), Err(ShardError::Rewound), Ok(6)]),
+            matches!(answers, [Ok(5), Err(ShardError::LogRewound), Ok(6)]),
             "{answers:?}"
         );
     })

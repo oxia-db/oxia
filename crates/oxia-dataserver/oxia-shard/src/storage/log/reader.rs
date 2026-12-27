@@ -129,7 +129,7 @@ impl LogReader {
     ///
     /// # Errors
     ///
-    /// The failures of the log, and [`ShardError::InvalidEntry`].
+    /// The failures of the log, and [`ShardError::EntryInvalid`].
     pub(crate) async fn entry_id(&self, offset: i64) -> Result<EntryId, ShardError> {
         let entry_id = |term| EntryId {
             term,
@@ -142,7 +142,7 @@ impl LogReader {
         let mut cursor = self.cursor(offset)?;
         let entry = cursor.next().await?.ok_or(fanwal::Error::Closed)?;
         let entry = LogEntryView::decode_view(&entry);
-        let entry = entry.map_err(|source| ShardError::InvalidEntry { offset, source })?;
+        let entry = entry.map_err(|source| ShardError::EntryInvalid { offset, source })?;
         Ok(entry_id(entry.term))
     }
 }

@@ -58,7 +58,7 @@ impl Log {
     ///
     /// # Errors
     ///
-    /// [`ShardError::InvalidNamespace`], and the failures of the log.
+    /// [`ShardError::NamespaceInvalid`], and the failures of the log.
     pub(crate) async fn open<F: Fs>(
         config: &LogConfig,
         buffer: &Buffer,
@@ -106,7 +106,7 @@ impl Log {
     ///
     /// # Errors
     ///
-    /// [`ShardError::InvalidNamespace`], and the failures of the file system.
+    /// [`ShardError::NamespaceInvalid`], and the failures of the file system.
     pub(crate) async fn remove(
         config: &LogConfig,
         namespace: &str,
@@ -212,7 +212,7 @@ impl Log {
 ///
 /// # Errors
 ///
-/// [`ShardError::InvalidNamespace`]: `namespace` can't name a directory.
+/// [`ShardError::NamespaceInvalid`]: `namespace` can't name a directory.
 fn shard_dir(config: &LogConfig, namespace: &str, shard: i64) -> Result<PathBuf, ShardError> {
     validate_namespace(namespace)?;
     Ok(config

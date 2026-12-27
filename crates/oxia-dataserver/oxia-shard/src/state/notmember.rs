@@ -65,12 +65,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for NotM
 
     async fn become_leader(self, _: &CancellationToken, _: &Leadership) -> Changed<F, R, ()> {
         let role = Role::NotMember;
-        (Some(self.into()), Err(ShardError::InvalidStatus { role }))
+        (Some(self.into()), Err(ShardError::RoleInvalid { role }))
     }
 
     async fn truncate(self, _: i64, _: i64) -> Changed<F, R, i64> {
         let role = Role::NotMember;
-        (Some(self.into()), Err(ShardError::InvalidStatus { role }))
+        (Some(self.into()), Err(ShardError::RoleInvalid { role }))
     }
 
     // The leader then sends it a snapshot

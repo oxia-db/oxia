@@ -504,7 +504,10 @@ async fn test_wal_open_discards_a_damaged_tail_past_the_commit_offset() {
 
         let corrupt = open(&dir, 0, 9).await.unwrap_err();
         assert!(
-            matches!(corrupt, ShardError::Log(fanwal::Error::Corrupt { .. })),
+            matches!(
+                corrupt,
+                ShardError::LogFailed(fanwal::Error::Corrupt { .. })
+            ),
             "{corrupt}"
         );
 
@@ -520,7 +523,7 @@ fn test_shard_dir_rejects_an_invalid_namespace() {
     let dir = TempDir::new("namespace");
     let config = log_config(&dir.0);
     let error = super::shard_dir(&config, "../escape", 0).unwrap_err();
-    assert!(matches!(error, ShardError::InvalidNamespace(_)), "{error}");
+    assert!(matches!(error, ShardError::NamespaceInvalid(_)), "{error}");
     assert_eq!(
         super::shard_dir(&config, NAMESPACE, 3).unwrap(),
         dir.0.join("default/shard-3")
@@ -587,7 +590,7 @@ async fn test_remove_log_removes_its_files() {
         wal.close().await.unwrap();
 
         let err = Log::remove(&config, "../other", 0).await.unwrap_err();
-        assert!(matches!(err, ShardError::InvalidNamespace(_)), "{err}");
+        assert!(matches!(err, ShardError::NamespaceInvalid(_)), "{err}");
     })
     .await;
 }

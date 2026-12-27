@@ -205,7 +205,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
         (log, replica) = match converted.await {
             Ok(converted) => converted,
             Err(error) => {
-                let error = error.unavailable("database conversion failed");
+                let error = error.change_failed("database conversion failed");
                 let recovered = storage::recover(env, heard).await;
                 let recovered = recovered.map(|(log, replica)| ShardState::new(log, replica));
                 return (recovered, Err(error));
@@ -215,12 +215,12 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
         log.hear(heard);
     }
     if let Err(error) = replica.set_term(term, config).await {
-        let error = error.unavailable("persistent term failed");
+        let error = error.change_failed("persistent term failed");
         return (Some(ShardState::new(log, replica)), Err(error));
     }
     let fenced = Fenced::new(log, replica);
     let head = fenced.head().await;
-    let head = head.map_err(|error| error.unavailable("get head entry failed"));
+    let head = head.map_err(|error| error.change_failed("get head entry failed"));
     (Some(fenced.into()), head)
 }
 
@@ -231,7 +231,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
 ///
 /// - [`ShardError::TruncateBelowCommitOffset`]: that drops entries that the database
 ///   applied.
-/// - [`ShardError::Unavailable`]: the log failed, or refused to drop an entry that a
+/// - [`ShardError::ChangeFailed`]: the log failed, or refused to drop an entry that a
 ///   majority committed.
 pub(crate) async fn truncate<F: Fs, R>(
     log: &mut Log,
@@ -260,7 +260,7 @@ pub(crate) async fn truncate<F: Fs, R>(
         );
     }
     truncated.map_err(|error| {
-        ShardError::from(error).unavailable(format!(
+        ShardError::from(error).change_failed(format!(
             "failed to truncate wal. truncate-offset: {head_offset} - wal-last-offset: {last_offset}"
         ))
     })?;
@@ -272,8 +272,8 @@ pub(crate) async fn truncate<F: Fs, R>(
 ///
 /// # Errors
 ///
-/// - [`ShardError::InvalidTerm`]: the term is before the shard's.
-/// - [`ShardError::UnsupportedFeatures`]: it pins features that this binary doesn't
+/// - [`ShardError::TermInvalid`]: the term is before the shard's.
+/// - [`ShardError::TermFeaturesUnsupported`]: it pins features that this binary doesn't
 ///   support.
 pub(crate) fn check_new_term<F: Fs, R>(
     replica: &Replica<F, R>,
@@ -289,7 +289,7 @@ pub(crate) fn check_new_term<F: Fs, R>(
             new_term = term,
             "Failed to fence with invalid term"
         );
-        return Err(ShardError::InvalidTerm { term, current });
+        return Err(ShardError::TermInvalid { term, current });
     }
     let pinned = config.into_iter().flat_map(|config| &config.features);
     let features = feature::unsupported(pinned.copied());
@@ -303,5 +303,5 @@ pub(crate) fn check_new_term<F: Fs, R>(
         unsupported = ?features,
         "Rejecting new term: it pins features not supported by this binary"
     );
-    Err(ShardError::UnsupportedFeatures { term, features })
+    Err(ShardError::TermFeaturesUnsupported { term, features })
 }

@@ -137,7 +137,7 @@ async fn test_leader_controller_wal_recovery_with_corrupted_entry() {
             panic!("the open succeeded");
         };
         assert!(
-            matches!(err, ShardError::Log(fanwal::Error::Corrupt { .. })),
+            matches!(err, ShardError::LogFailed(fanwal::Error::Corrupt { .. })),
             "{err}"
         );
         env.open_db().await.close().await.unwrap();
@@ -165,7 +165,7 @@ async fn test_leader_controller_become_leader_fails_when_the_database_cant_be_re
                 .await;
             match led {
                 Ok(()) => assert_eq!(lc.role().await, Role::Leader),
-                Err(ShardError::Db(_)) => db_errors += 1,
+                Err(ShardError::DatabaseFailed(_)) => db_errors += 1,
                 Err(err) => panic!("{err}"),
             }
             if lc.role().await != Role::Leader {
@@ -218,7 +218,7 @@ async fn test_leader_controller_become_leader_fails_on_a_misplaced_entry() {
         assert!(
             matches!(
                 err,
-                ShardError::Db(DbError::OutOfOrder {
+                ShardError::DatabaseFailed(DbError::OutOfOrder {
                     expected: 0,
                     actual: 7
                 })

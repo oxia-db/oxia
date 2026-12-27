@@ -86,7 +86,7 @@ impl Sessions {
     ///
     /// # Errors
     ///
-    /// - [`ShardError::InvalidSessionTimeout`]: the timeout is out of bounds.
+    /// - [`ShardError::SessionTimeoutInvalid`]: the timeout is out of bounds.
     /// - [`ShardError::NotLeader`]: the term has ended.
     /// - Those of the [write](ProposalWriter::write) of the quorum, and of the apply of the write.
     pub(crate) async fn create_session(
@@ -96,7 +96,7 @@ impl Sessions {
     ) -> Result<i64, ShardError> {
         let timeout = Duration::from_millis(u64::from(timeout_ms));
         if !(MIN_SESSION_TIMEOUT..=MAX_SESSION_TIMEOUT).contains(&timeout) {
-            return Err(ShardError::InvalidSessionTimeout { timeout_ms });
+            return Err(ShardError::SessionTimeoutInvalid { timeout_ms });
         }
         self.check_leading()?;
         let state = Rc::clone(&self.state);

@@ -103,14 +103,14 @@ async fn a_term_that_is_not_later_waits_for_the_change() {
         electing.await.unwrap().unwrap();
         let (same, role) = (same.await.unwrap(), Role::Leader);
         assert!(
-            matches!(same, ShardError::InvalidStatus { role: r } if r == role),
+            matches!(same, ShardError::RoleInvalid { role: r } if r == role),
             "{same}"
         );
         let earlier = earlier.await.unwrap();
         assert!(
             matches!(
                 earlier,
-                ShardError::InvalidTerm {
+                ShardError::TermInvalid {
                     term: 1,
                     current: 2
                 }
@@ -153,7 +153,7 @@ async fn a_later_term_goes_ahead_of_the_calls_that_wait() {
             let err = refused.unwrap_err();
             let (of, now) = (term, 4);
             assert!(
-                matches!(err, ShardError::InvalidTerm { term: t, current: c } if (t, c) == (of, now)),
+                matches!(err, ShardError::TermInvalid { term: t, current: c } if (t, c) == (of, now)),
                 "{err}"
             );
         }
@@ -212,14 +212,14 @@ async fn a_call_that_would_be_refused_ends_nothing() {
         electing.await.unwrap().unwrap();
         let err = fencing.await.unwrap_err();
         assert!(
-            matches!(err, ShardError::UnsupportedFeatures { term: 3, .. }),
+            matches!(err, ShardError::TermFeaturesUnsupported { term: 3, .. }),
             "{err}"
         );
         let err = deleting.await.unwrap_err();
         assert!(
             matches!(
                 err,
-                ShardError::InvalidTerm {
+                ShardError::TermInvalid {
                     term: 1,
                     current: 2
                 }
@@ -313,7 +313,7 @@ async fn an_install_ends_for_the_next_one_that_waits_already() {
         electing.await.unwrap().unwrap();
 
         let err = first.await.unwrap_err();
-        assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+        assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
         // The leader ends the stream of the second without a chunk
         last.finish().await;
         second.await.unwrap();
@@ -337,7 +337,7 @@ async fn the_calls_that_wait_for_files_that_do_not_open_try_again() {
         let err = truncating.await.unwrap_err();
         let role = Role::NotMember;
         assert!(
-            matches!(err, ShardError::InvalidStatus { role: r } if r == role),
+            matches!(err, ShardError::RoleInvalid { role: r } if r == role),
             "{err}"
         );
         lc.close().await.unwrap();
@@ -487,7 +487,7 @@ async fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
         drop(reading);
         // The disk of these tests renames no directory
         let err = fencing.await.unwrap().unwrap_err();
-        assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+        assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
         lc.close().await.unwrap();
     })
     .await;
@@ -750,7 +750,10 @@ async fn uncommitted(env: &Env) -> Rc<Lc> {
     let written = lc.write(puts(vec![put("a", "a")])).await.unwrap();
     new_term(&lc, 2).await.unwrap();
     let err = written.await.unwrap_err();
-    assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
+    assert!(
+        matches!(err, ShardError::EntryNotApplied { offset: 0 }),
+        "{err}"
+    );
     lc
 }
 

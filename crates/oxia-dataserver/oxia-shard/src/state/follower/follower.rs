@@ -108,9 +108,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
     async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
         let role = self.role();
         let refused = if self.is_streaming() {
-            Some(ShardError::Replicating)
+            Some(ShardError::StreamAlreadyOpen)
         } else if role == Role::Follower {
-            Some(ShardError::InvalidStatus { role })
+            Some(ShardError::RoleInvalid { role })
         } else {
             self.replica().check_term(term).err()
         };
@@ -137,7 +137,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
     ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
         let is_streaming = self.is_streaming();
         if term == INVALID_TERM && is_streaming {
-            return (Some(self.into()), Err(ShardError::Replicating));
+            return (Some(self.into()), Err(ShardError::StreamAlreadyOpen));
         }
         if term != INVALID_TERM
             && let Err(error) = self.replica().check_term(term)
@@ -174,7 +174,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
         stream: Stream,
     ) -> Changed<F, R, ()> {
         if self.is_streaming() {
-            return (Some(self.into()), Err(ShardError::Replicating));
+            return (Some(self.into()), Err(ShardError::StreamAlreadyOpen));
         }
         let split = split.or_else(|| self.split.clone());
         snapshot::install(ctx, self, term, split, stream).await

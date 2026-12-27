@@ -70,9 +70,15 @@ async fn test_leader_controller_failed_apply_until_new_term() {
 
             new_term(&lc, 2).await.unwrap();
             let err = failure.await.unwrap_err();
-            assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
+            assert!(
+                matches!(err, ShardError::EntryNotApplied { offset: 0 }),
+                "{err}"
+            );
             let err = next_failure.await.unwrap_err();
-            assert!(matches!(err, ShardError::NotApplied { offset: 1 }), "{err}");
+            assert!(
+                matches!(err, ShardError::EntryNotApplied { offset: 1 }),
+                "{err}"
+            );
             assert_eq!(
                 err.to_string(),
                 "oxia: the term ended before applying the entry 1: oxia: resource unavailable"
@@ -92,7 +98,10 @@ async fn test_leader_controller_failed_apply_until_new_term() {
         oxia_rt::sleep(Duration::from_secs(1)).await;
         lc.close().await.unwrap();
         let err = failure.await.unwrap_err();
-        assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
+        assert!(
+            matches!(err, ShardError::EntryNotApplied { offset: 0 }),
+            "{err}"
+        );
     })
     .await;
     simulate(async |env| {
@@ -127,9 +136,9 @@ async fn test_leader_controller_failed_apply_until_new_term() {
 
         new_term(&lc, 3).await.unwrap();
         let err = b_failure.await.unwrap_err();
-        assert!(matches!(err, ShardError::NotApplied { .. }), "{err}");
+        assert!(matches!(err, ShardError::EntryNotApplied { .. }), "{err}");
         let err = c_failure.await.unwrap_err();
-        assert!(matches!(err, ShardError::NotApplied { .. }), "{err}");
+        assert!(matches!(err, ShardError::EntryNotApplied { .. }), "{err}");
         become_leader(&lc, 3, 1, &[]).await.unwrap();
         assert_eq!(read_value(&lc, "k100").await, Some(b"b".to_vec()));
         assert_eq!(read_value(&lc, "c").await, Some(b"c".to_vec()));

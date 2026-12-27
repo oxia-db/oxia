@@ -474,7 +474,7 @@ async fn open<F: Fs + 'static, R: ReplicationProvider + 'static>(
 ) -> Result<Box<ShardState<F, R>>, ShardError> {
     if !has_opened {
         let removed = env.config.databases.remove_snapshots(env.shard).await;
-        removed.map_err(ShardError::Snapshots)?;
+        removed.map_err(ShardError::SnapshotRemovalFailed)?;
     }
     let env = Rc::new(env);
     let (log, replica) = storage::open(Rc::clone(&env), key_sorting).await?;

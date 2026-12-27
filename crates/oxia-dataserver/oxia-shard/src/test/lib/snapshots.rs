@@ -64,7 +64,7 @@ async fn test_shards_director_open_fails_when_its_old_snapshots_cannot_be_remove
         fs.fail_when(|op, _| op == Op::Remove);
         let err = sd.open(NAMESPACE, None).await.unwrap_err();
         fs.heal();
-        assert!(matches!(err, ShardError::Snapshots(_)), "{err}");
+        assert!(matches!(err, ShardError::SnapshotRemovalFailed(_)), "{err}");
         let status = Status::from(err);
         assert_eq!(status.code(), oxia_error::Code::Unknown);
         let failed = "failed to delete the database snapshots: ";
