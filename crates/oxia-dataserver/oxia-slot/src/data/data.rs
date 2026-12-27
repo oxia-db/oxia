@@ -162,8 +162,8 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
     }
 
     /// Asks the ctl slot which slot has `shard`, for a call on the slot
-    /// of `slot_ctx`. A call that opens the shard (`may_assign`), of the
-    /// instance `instance_id`, has the shard assigned to a slot, and made here
+    /// of `slot_ctx`. For a call that `may_assign` it, of the
+    /// instance `instance_id`, the shard is assigned to a slot, and made here
     /// if it is this one.
     ///
     /// None if no slot has the shard, or if nothing can say, as the server

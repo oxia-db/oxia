@@ -20,7 +20,10 @@
 use grpc_compio::routing::{Route, RouteKey, RouteRequest};
 use oxia_rpc::headers::{METADATA_SHARD_ID, read_header_int64};
 
-use super::method::{COORDINATION, ShardIn, find_method};
+use super::method::{ShardIn, find_method};
+
+/// The service of the coordinator, for the shards and for the whole server.
+pub(super) const COORDINATION: &str = "replication.OxiaCoordination";
 
 /// The service of the health checks.
 const HEALTH: &str = "grpc.health.v1.Health";

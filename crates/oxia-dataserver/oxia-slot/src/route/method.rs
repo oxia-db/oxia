@@ -23,6 +23,8 @@ use buffa::types::decode_int64;
 use http::HeaderMap;
 use oxia_rpc::headers::{METADATA_SHARD_ID, read_header_int64};
 
+use super::route::COORDINATION;
+
 /// Where the shard of a call to a method is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShardIn {
@@ -47,8 +49,6 @@ pub(crate) struct ShardMethod {
     pub(crate) name: &'static str,
     /// Where the shard of a call to it is.
     pub(crate) shard: ShardIn,
-    /// Whether a call to it opens the shard, if no slot runs it.
-    pub(crate) opens: bool,
 }
 
 impl ShardMethod {
@@ -77,17 +77,11 @@ pub(crate) fn find_method(path: &str) -> Option<ShardMethod> {
     };
     let mut methods = METHODS.iter();
     let method = methods.find(|method| (method.0, method.1) == (service, name));
-    method.map(|&(service, name, shard, opens)| ShardMethod {
+    method.map(|&(service, name, shard)| ShardMethod {
         service,
         name,
         shard,
-        opens,
     })
-}
-
-/// Whether a call to the method that `path` names opens its shard, if no slot runs it.
-pub(crate) fn opens_shard(path: &str) -> bool {
-    find_method(path).is_some_and(|method| method.opens)
 }
 
 /// The value of the `int64` field `number` of `message`, or None if the
@@ -112,7 +106,6 @@ fn read_int64_field(mut message: &[u8], number: u32) -> Result<Option<i64>, Deco
 }
 
 const CLIENT: &str = "io.oxia.proto.v1.OxiaClient";
-pub(super) const COORDINATION: &str = "replication.OxiaCoordination";
 const REPLICATION: &str = "replication.OxiaLogReplication";
 
 const OPTIONAL_FIELD_1: ShardIn = ShardIn::Field {
@@ -129,27 +122,27 @@ const FIELD_2: ShardIn = ShardIn::Field {
 };
 
 /// The fields of each [`ShardMethod`], in their order.
-static METHODS: [(&str, &str, ShardIn, bool); 20] = [
-    (CLIENT, "Write", OPTIONAL_FIELD_1, false),
-    (CLIENT, "WriteStream", ShardIn::Header, false),
-    (CLIENT, "Read", OPTIONAL_FIELD_1, false),
-    (CLIENT, "List", OPTIONAL_FIELD_1, false),
-    (CLIENT, "RangeScan", OPTIONAL_FIELD_1, false),
-    (CLIENT, "GetSequenceUpdates", FIELD_1, false),
-    (CLIENT, "GetNotifications", FIELD_1, false),
-    (CLIENT, "CreateSession", FIELD_1, false),
-    (CLIENT, "KeepAlive", FIELD_1, false),
-    (CLIENT, "CloseSession", FIELD_1, false),
-    (COORDINATION, "NewTerm", FIELD_2, true),
-    (COORDINATION, "BecomeLeader", FIELD_2, true),
-    (COORDINATION, "DeleteShard", FIELD_2, true),
-    (COORDINATION, "AddFollower", FIELD_2, false),
-    (COORDINATION, "RemoveObserver", FIELD_2, false),
-    (COORDINATION, "FreezeShard", FIELD_2, false),
-    (COORDINATION, "GetStatus", FIELD_1, false),
-    (REPLICATION, "Truncate", FIELD_2, true),
-    (REPLICATION, "Replicate", ShardIn::Header, true),
-    (REPLICATION, "SendSnapshot", ShardIn::Header, true),
+static METHODS: [(&str, &str, ShardIn); 20] = [
+    (CLIENT, "Write", OPTIONAL_FIELD_1),
+    (CLIENT, "WriteStream", ShardIn::Header),
+    (CLIENT, "Read", OPTIONAL_FIELD_1),
+    (CLIENT, "List", OPTIONAL_FIELD_1),
+    (CLIENT, "RangeScan", OPTIONAL_FIELD_1),
+    (CLIENT, "GetSequenceUpdates", FIELD_1),
+    (CLIENT, "GetNotifications", FIELD_1),
+    (CLIENT, "CreateSession", FIELD_1),
+    (CLIENT, "KeepAlive", FIELD_1),
+    (CLIENT, "CloseSession", FIELD_1),
+    (COORDINATION, "NewTerm", FIELD_2),
+    (COORDINATION, "BecomeLeader", FIELD_2),
+    (COORDINATION, "DeleteShard", FIELD_2),
+    (COORDINATION, "AddFollower", FIELD_2),
+    (COORDINATION, "RemoveObserver", FIELD_2),
+    (COORDINATION, "FreezeShard", FIELD_2),
+    (COORDINATION, "GetStatus", FIELD_1),
+    (REPLICATION, "Truncate", FIELD_2),
+    (REPLICATION, "Replicate", ShardIn::Header),
+    (REPLICATION, "SendSnapshot", ShardIn::Header),
 ];
 
 #[cfg(test)]

@@ -21,15 +21,10 @@ use super::*;
 #[test]
 fn test_find_method() {
     let method = find_method("/io.oxia.proto.v1.OxiaClient/Write").unwrap();
-    assert_eq!((method.name, method.opens), ("Write", false));
+    assert_eq!(method.name, "Write");
     // Under the former name of the service, the same one
     let former = find_method("/io.streamnative.oxia.proto.OxiaClient/Write").unwrap();
     assert_eq!(method, former);
-    assert!(
-        find_method("/replication.OxiaLogReplication/Truncate")
-            .unwrap()
-            .opens
-    );
 
     for path in [
         "",
@@ -79,7 +74,7 @@ fn test_methods_match_the_protos() {
     }
     let methods = METHODS
         .iter()
-        .map(|&(service, name, shard, _)| (service.to_owned(), name.to_owned(), shard));
+        .map(|&(service, name, shard)| (service.to_owned(), name.to_owned(), shard));
     let mut methods: Vec<_> = methods.collect();
     methods.sort_by_key(|(service, name, _)| (service.clone(), name.clone()));
     declared.sort_by_key(|(service, name, _)| (service.clone(), name.clone()));

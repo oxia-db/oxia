@@ -25,29 +25,18 @@ use oxia_shard::ShardDirector;
 
 use crate::DataSlot;
 
+#[cfg(test)]
+#[path = "../test/route/placement.rs"]
+mod tests;
+
 /// Which slot has each shard, for grpc-compio, as the data slot of the context knows it, or hears it
 /// from the ctl slot.
 #[derive(Debug, Clone)]
-pub(crate) struct ShardPlacement<C> {
-    slot_ctx: C,
-    /// Whether a call to the method of this path opens its shard, if no slot has it.
-    opens_shard: fn(&str) -> bool,
-}
-
-impl<C> ShardPlacement<C> {
-    /// The placement of the shards as the slot of `slot_ctx` knows it, where `opens_shard` says of
-    /// the path of a call whether it opens its shard: a slot knows no method.
-    pub(crate) fn new(slot_ctx: C, opens_shard: fn(&str) -> bool) -> Self {
-        ShardPlacement {
-            slot_ctx,
-            opens_shard,
-        }
-    }
-}
+pub(crate) struct ShardPlacement<C>(pub(crate) C);
 
 impl<D: ShardDirector + 'static> Placement for ShardPlacement<SlotContext<DataSlot<D>>> {
     fn lookup(&self, key: RouteKey) -> Lookup {
-        let slot = DataSlot::recall_slot(&self.slot_ctx, key.get().cast_signed());
+        let slot = DataSlot::recall_slot(&self.0, key.get().cast_signed());
         slot.map_or(Lookup::Miss, Lookup::Slot)
     }
 
@@ -57,15 +46,32 @@ impl<D: ShardDirector + 'static> Placement for ShardPlacement<SlotContext<DataSl
         request: &RouteRequest<'_>,
     ) -> Pin<Box<dyn Future<Output = Option<SlotId>>>> {
         let shard = key.get().cast_signed();
-        // The ctl slot opens a shard for a call of the server's own instance
-        // only
-        let opens = (self.opens_shard)(request.path());
-        let instance_id = opens.then(|| request.metadata().get(METADATA_INSTANCE_ID));
+        // The ctl slot assigns a shard for a call of the server's own instance only
+        let may_assign = may_assign_shard(request.path());
+        let instance_id = may_assign.then(|| request.metadata().get(METADATA_INSTANCE_ID));
         let instance_id = instance_id.flatten().and_then(|id| id.to_str().ok());
         let instance_id = instance_id.map(str::to_owned);
-        let slot_ctx = self.slot_ctx.clone();
+        let slot_ctx = self.0.clone();
         Box::pin(async move {
-            DataSlot::find_or_assign_slot(&slot_ctx, shard, opens, instance_id).await
+            DataSlot::find_or_assign_slot(&slot_ctx, shard, may_assign, instance_id).await
         })
     }
+}
+
+/// Whether a call to the method of `path` may have the ctl slot assign the shard that it names to a
+/// slot, if none has it yet.
+///
+/// Only some of a cluster's own: a client with a wrong shard, or an old one, must not make the server
+/// create it. `DeleteShard` may, as the files of the shard may still be on the disk after a restart, and
+/// it has to be opened to delete them.
+fn may_assign_shard(path: &str) -> bool {
+    matches!(
+        path,
+        "/replication.OxiaCoordination/NewTerm"
+            | "/replication.OxiaCoordination/BecomeLeader"
+            | "/replication.OxiaCoordination/DeleteShard"
+            | "/replication.OxiaLogReplication/Truncate"
+            | "/replication.OxiaLogReplication/Replicate"
+            | "/replication.OxiaLogReplication/SendSnapshot"
+    )
 }

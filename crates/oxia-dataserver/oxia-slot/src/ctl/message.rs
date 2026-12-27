@@ -49,8 +49,8 @@ pub enum ToCtl {
     FindOrAssign {
         /// The shard of a call.
         shard: i64,
-        /// Whether the call opens the shard: if no slot has it, the ctl
-        /// slot assigns it one. A read opens none: its client may have come to the
+        /// Whether the ctl slot assigns the shard to a slot if none has it. Not
+        /// for a read: its client may have come to the
         /// wrong server.
         may_assign: bool,
         /// The instance that a call of the internal port names, which must be

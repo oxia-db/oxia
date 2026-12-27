@@ -19,6 +19,6 @@ mod method;
 mod placement;
 mod route;
 
-pub(super) use self::method::{find_method, opens_shard};
+pub(super) use self::method::find_method;
 pub(super) use self::placement::ShardPlacement;
 pub(super) use self::route::{find_internal_route, find_route};

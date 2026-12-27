@@ -74,7 +74,7 @@ for the rest, they send messages and hand calls over.
 
 The shard is found without decoding the request. Where it is, in `main` today:
 
-| Service | RPC | Kind | The shard is in | Opens the shard if absent |
+| Service | RPC | Kind | The shard is in | May have it assigned to a slot |
 |---|---|---|---|---|
 | `OxiaClient` | `GetShardAssignments` | server stream | none (§9) | |
 | | `Write` | unary | field 1 of the request, optional | |
@@ -89,6 +89,9 @@ The shard is found without decoding the request. Where it is, in `main` today:
 | | `DeleteShard` | unary | field 2 | yes, to delete what it left on disk |
 | `OxiaLogReplication` | `Truncate` | unary | field 2 | yes |
 | | `Replicate`, `SendSnapshot` | streams | the `shard-id` header | yes |
+
+The last column: a client with a wrong shard, or an old one, must not make the server create
+it.
 
 - **From a header**, the routing has the shard as soon as the stream opens.
 - **From a field**, it has to wait for the request message, which for these RPCs is the
@@ -142,7 +145,7 @@ of the whole server is no message: the call itself goes to the ctl slot (§9).
 
 | To the ctl slot | |
 |---|---|
-| `FindOrAssign` | Where is this shard? With whether it may be assigned a slot if it has none, as the call opens it, and the instance that the call names. The answer is the shard's slot, or none, and the instance that the server is bound to; or that no handshake has bound the server yet. |
+| `FindOrAssign` | Where is this shard? With whether the call may have it assigned to a slot, if none has it, and the instance that the call names. The answer is the shard's slot, or none, and the instance that the server is bound to; or that no handshake has bound the server yet. |
 | `Left` | The shard was deleted on its slot. |
 | `Lead` | Have the data slots lead the initial shards of a server without a coordinator, until it embeds one. |
 
@@ -167,8 +170,8 @@ by shard id behind a read-write lock.
   only through a deletion: the ctl slot then has every data slot forget it (`Left`),
   before it can have a slot again, and a slot doesn't keep an answer that waited
   meanwhile. A slot that hasn't read the message yet costs a call a detour, not an error.
-- **Placement.** A shard gets its slot on the first RPC that opens it (the last column of
-  §3), not at startup: a data server doesn't scan its disk. The ctl slot picks the
+- **Placement.** A shard gets its slot on the first RPC that may have it assigned (the last
+  column of §3), not at startup: a data server doesn't scan its disk. The ctl slot picks the
   slot with the least load, and calls that race for a new shard all get the one answer.
   The shard keeps its slot until it is deleted or the process stops (D11), through every
   change of role. The ctl slot spreads the initial shards of a server without a
@@ -187,7 +190,7 @@ by shard id behind a read-write lock.
 - **Later, the coordinator can assign the slots**, once it is in Rust: it sees the load of
   all servers, and picks the leaders. It is a proposal
   ([the coordinator](6-coordinator.md) §5.1).
-- **Only a call of the server's own instance opens a shard**: the ctl slot checks it
+- **Only a call of the server's own instance has a shard assigned**: the ctl slot checks it
   before it assigns anything, and the token of the call is checked before that.
 - **Making.** The ctl slot tells no slot that a shard is its own. The slot that the call
   reaches doesn't have the shard, asks too, hears its own number, and has its director

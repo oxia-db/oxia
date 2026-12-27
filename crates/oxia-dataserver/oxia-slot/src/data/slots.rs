@@ -40,7 +40,7 @@ use super::service::{ClientService, CoordinationService, ReplicationService};
 use super::{DataSlot, DataSlotConfig};
 use crate::Bridge;
 use crate::instance::InstanceCheck;
-use crate::route::{ShardPlacement, find_internal_route, find_route, opens_shard};
+use crate::route::{ShardPlacement, find_internal_route, find_route};
 
 /// The data slots of a server, before they start.
 pub struct DataSlots<'a, F, R>
@@ -136,7 +136,7 @@ where
                         assignments,
                         validate: validate_authority,
                     };
-                    let placement = ShardPlacement::new(slot_ctx.clone(), opens_shard);
+                    let placement = ShardPlacement(slot_ctx.clone());
                     let client = v1::OxiaClientServer::new(ClientService::new(&slot_ctx))
                         .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
                     register(v1::SERVICE_NAME);
@@ -171,7 +171,7 @@ where
                     register(oxia_log_replication_server::SERVICE_NAME);
                     // The ctl slot's
                     register(health_server::SERVICE_NAME);
-                    let placement = ShardPlacement::new(slot_ctx.clone(), opens_shard);
+                    let placement = ShardPlacement(slot_ctx.clone());
                     Ok::<_, BoxError>(
                         server
                             .route_by(placement, find_internal_route)

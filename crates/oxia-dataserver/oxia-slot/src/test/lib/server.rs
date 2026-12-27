@@ -43,7 +43,7 @@ use super::fixtures::{self, HeldCtl, INSTANCE, TestCtl, TestData, new_ctl_slot, 
 use crate::data::service::{ClientService, CoordinationService, ReplicationService};
 use crate::data::{AuthorityCheck, CalledAuthority};
 use crate::instance::InstanceCheck;
-use crate::route::{ShardPlacement, find_internal_route, find_method, find_route, opens_shard};
+use crate::route::{ShardPlacement, find_internal_route, find_method, find_route};
 use crate::{ToCtl, serve_calls, serve_health};
 
 pub(crate) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
@@ -325,7 +325,7 @@ async fn serve(
     let server = Server::builder()
         .handler_panics(HandlerPanics::Propagate)
         .listener(listener);
-    let placement = ShardPlacement::new(slot_ctx.clone(), opens_shard);
+    let placement = ShardPlacement(slot_ctx.clone());
     let server = match port {
         Port::Public => server.route_by(placement, find_route),
         Port::Internal => server.route_by(placement, find_internal_route),
