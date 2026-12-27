@@ -16,10 +16,13 @@
 
 use std::sync::Arc;
 use std::task::Poll;
+use std::time::Duration;
 
 use grpc_compio::server::Slot;
 use oxia_async::{Watch, watch};
+use oxia_config::Config;
 use oxia_db::tests::{Logs, poll_now};
+use oxia_logging::configure_logger;
 use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
@@ -27,11 +30,12 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::KeySortingType;
 use oxia_shard::tests::TempDir;
 use oxia_sharding::generate_assignments;
+use tracing::Level;
 
 use super::*;
 use crate::error::SlotError;
 use crate::tests::fixtures::{
-    INSTANCE, Start, TestCtl, leading, new_ctl_slot, new_manifest, no_routes,
+    INSTANCE, Start, TestCtl, leading, new_ctl_slot, new_manifest, no_routes, run_alone,
 };
 
 /// The ctl slot refuses what a coordinator still changes as the server closes: the data slots keep
@@ -230,4 +234,43 @@ fn test_logged_debug() {
         format!("{:?}", Logged(&message)),
         r#"Assignments { leaders: {"default": {}, "ns": {2: "", 3: "s3:1"}}, allowed_authorities: {"a\\xff:1", "b:1"}, .. }"#
     );
+}
+
+/// The ctl slot knows the data slots of the server, which it places the shards on.
+#[compio::test]
+async fn test_ctl_slot_knows_the_data_slots() {
+    let env = Env::new(Start::InitialShards).await;
+    let slots: Vec<_> = env.ctl.data_slots().collect();
+    assert_eq!(slots, [SlotId::new(0), SlotId::new(1)]);
+}
+
+/// The ctl slot follows the file of the configuration: a change of the level of the logs applies while
+/// it runs. The logger is the process's, so the test runs in one of its own.
+#[compio::test]
+async fn test_ctl_slot_follows_the_file_of_the_configuration() {
+    if run_alone(
+        module_path!(),
+        "test_ctl_slot_follows_the_file_of_the_configuration",
+    ) {
+        return;
+    }
+    configure_logger(Level::INFO, false);
+    let files = TempDir::new("ctl-config");
+    std::fs::create_dir_all(&files.0).unwrap();
+    let path = files.0.join("dataserver.yaml");
+    let level = |level| format!("observability: {{ log: {{ level: {level} }} }}\n");
+    std::fs::write(&path, level("info")).unwrap();
+    let config = DataServerConfig::read(&path, Config::default()).unwrap();
+    let leaders = Arc::<[LeaderCount; 2]>::default();
+    let ctl = TestCtl::new(CancellationToken::new(), &config, leaders, None, watch().0);
+
+    std::fs::write(&path, level("debug")).unwrap();
+    let applied = async {
+        while !tracing::enabled!(Level::DEBUG) {
+            oxia_rt::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let applied = oxia_rt::timeout(Duration::from_secs(10), applied).await;
+    applied.expect("the logs take the new level");
+    ctl.tasks.close().await;
 }
