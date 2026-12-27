@@ -18,8 +18,8 @@ use oxia_error::{Code, ProtocolError};
 
 use super::server::{
     AUTHORITY, CREATE_SESSION, GET_INFO, GET_SHARD_ASSIGNMENTS, GET_STATUS, HANDSHAKE,
-    HEALTH_CHECK, ID, NEW_TERM, PUSH, Port, REPLICATE, SEND_SNAPSHOT, Start, TRUNCATE, invoke,
-    with_server,
+    HEALTH_CHECK, ID, NEW_TERM, PUSH, Port, REPLICATE, SEND_SNAPSHOT, Start, TOKEN, TRUNCATE,
+    invoke, with_server,
 };
 
 /// The shard that such a call would open has no slot after it.
@@ -52,6 +52,56 @@ async fn test_calls_of_another_instance_open_nothing() {
         assert_eq!(server.open(1, 5).await.unwrap(), "slot 0 runs [5]");
         let refused = server.call(1, GET_STATUS, &[other], b"\x08\x05").await;
         assert_eq!(refused.unwrap_err(), Code::PermissionDenied);
+    })
+    .await;
+}
+
+/// The slot that accepts a call checks its token, and nothing does again: not the slot of the shard,
+/// nor the ctl slot, across the bridge of either port.
+#[compio::test]
+async fn test_the_token_of_a_call_is_checked_once() {
+    with_server(Start::Checking, async |server| {
+        for accepting in [0, 1] {
+            let opened = server.call(accepting, NEW_TERM, &[ID, TOKEN], b"\x10\x05");
+            assert_eq!(opened.await.unwrap(), "slot 0 runs [5]");
+            assert_eq!(server.take_checks(), 1, "by the slot {accepting}");
+            for path in [GET_INFO, HEALTH_CHECK] {
+                let answered = server.call(accepting, path, &[ID, TOKEN], b"").await;
+                answered.unwrap();
+                assert_eq!(server.take_checks(), 1, "{path}");
+            }
+            let client = server.client(accepting, Port::Public, AUTHORITY);
+            let checked = invoke(&client, HEALTH_CHECK, &[TOKEN], b"").await;
+            checked.unwrap();
+            assert_eq!(server.take_checks(), 1);
+        }
+    })
+    .await;
+}
+
+/// The ctl slot, which is held, hears nothing of such a call: the shard has no slot after it.
+#[compio::test]
+async fn test_calls_without_a_valid_token_reach_no_ctl_slot() {
+    with_server(Start::Checking, async |server| {
+        let other = (TOKEN.0, "another");
+        let shard = ("shard-id", "5");
+        let held = server.hold_ctl_slot().await;
+        for fields in [&[ID, shard][..], &[ID, shard, other]] {
+            for path in [NEW_TERM, REPLICATE, TRUNCATE, SEND_SNAPSHOT, PUSH, GET_INFO] {
+                for accepting in [0, 1] {
+                    let refused = server.call(accepting, path, fields, b"\x10\x05");
+                    let refused = oxia_rt::timeout(Duration::from_secs(10), refused).await;
+                    let refused = refused.expect("it waits for no slot").unwrap_err();
+                    assert_eq!(refused, Code::Unauthenticated, "{path}");
+                }
+            }
+        }
+        drop(held);
+        for accepting in [0, 1] {
+            let answered = server.call(accepting, GET_STATUS, &[ID, TOKEN], b"\x08\x05");
+            let expected = format!("slot {accepting} runs []");
+            assert_eq!(answered.await.unwrap(), expected);
+        }
     })
     .await;
 }

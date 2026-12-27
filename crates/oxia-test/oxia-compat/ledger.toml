@@ -509,9 +509,9 @@ TestNewAuthenticationProviderRejectsUnsupportedProvider = { ported = "oxia_auth:
 TestTokenCache = { ported = "oxia_auth::token_cache::tests::test_token_cache" }
 TestGrpcAuthenticationDelegatorGetUnaryInterceptorCallsHandlerWithValidToken = { ported = "oxia_server::dataserver::tests::coordinator::test_server_checks_the_token_of_a_call_for_the_whole_server" }
 TestGrpcAuthenticationDelegatorGetUnaryInterceptorRejectsMissingToken = { ported = "oxia_server::dataserver::tests::coordinator::test_server_checks_the_token_of_a_call_for_the_whole_server" }
-TestValidateTokenWithContext = { ported = "oxia_auth::interceptor::tests::test_validate_token_with_context" }
-TestValidateTokenWithContextRejectsMissingPeer = { ported = "oxia_auth::interceptor::tests::test_validate_token_with_context_rejects_missing_peer" }
-TestRedactToken = { ported = "oxia_auth::interceptor::tests::test_redact_token" }
+TestValidateTokenWithContext = { ported = "oxia_auth::delegator::tests::test_validate_token_with_context" }
+TestValidateTokenWithContextRejectsMissingPeer = { ported = "oxia_auth::delegator::tests::test_validate_token_with_context_rejects_missing_peer" }
+TestRedactToken = { ported = "oxia_auth::delegator::tests::test_redact_token" }
 TestOIDCOptions_Validate = { ported = "oxia_auth::oidc::oidc::tests::test_oidc_options_validate" }
 TestOIDCOptionsValidateRejectsEmptyIssuerKey = { ported = "oxia_auth::oidc::oidc::tests::test_oidc_options_validate" }
 TestOIDCOptions_WithDefault = { ported = "oxia_auth::oidc::oidc::tests::test_new_oidc_provider_new_configuration" }

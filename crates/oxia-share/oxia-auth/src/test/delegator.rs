@@ -18,7 +18,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use grpc_compio::Code;
-use http::{HeaderMap, HeaderValue};
+use http::HeaderValue;
 
 use super::*;
 use crate::Authenticated;
@@ -33,13 +33,14 @@ async fn test_grpc_authentication_delegator_debug() {
 }
 
 #[compio::test]
-async fn test_grpc_authentication_delegator_call_rejects_a_call_without_peer() {
+async fn test_grpc_authentication_delegator_rejects_a_call_without_peer() {
     let provider = Rc::new(RecordingProvider::default());
     let delegator = GrpcAuthenticationDelegator::new(provider.clone());
-    let mut request = Request::new(());
-    *request.metadata_mut() = bearer("token");
+    let (mut parts, ()) = http::Request::new(()).into_parts();
+    parts.headers = bearer("token");
 
-    let status = delegator.call(request).await.unwrap_err();
+    let mut request = RequestHead::new(&mut parts);
+    let status = delegator.authenticate(&mut request).await.unwrap_err();
 
     assert_eq!(status.code(), Code::Unauthenticated);
     assert_eq!(status.message(), "unauthenticated: metadata fetch failed");
@@ -49,16 +50,14 @@ async fn test_grpc_authentication_delegator_call_rejects_a_call_without_peer() {
 #[compio::test]
 async fn test_validate_token_with_context() {
     let provider = RecordingProvider::default();
-    let mut metadata = bearer_headers("token");
+    let mut metadata = bearer("token");
     metadata.insert("host", HeaderValue::from_static("localhost:6648"));
-    let metadata = MetadataMap::from_headers(metadata);
     let validated = validate_token_with_context(&metadata, Some(peer()), &provider);
     assert_eq!(validated.await.unwrap(), "user", "token");
     assert_eq!(*provider.token.borrow(), "token", "token");
 
     let mut metadata = HeaderMap::new();
     metadata.insert("host", HeaderValue::from_static("localhost:6648"));
-    let metadata = MetadataMap::from_headers(metadata);
     let validated = validate_token_with_context(&metadata, Some(peer()), &provider);
     let error = validated.await.unwrap_err();
     assert!(
@@ -66,7 +65,7 @@ async fn test_validate_token_with_context() {
         "missing header: {error}"
     );
 
-    let metadata = MetadataMap::new();
+    let metadata = HeaderMap::new();
     let validated = validate_token_with_context(&metadata, Some(peer()), &provider);
     let error = validated.await.unwrap_err();
     assert!(
@@ -96,7 +95,6 @@ async fn test_validate_token_with_context_takes_a_token_without_prefix() {
         METADATA_AUTHORIZATION_KEY,
         HeaderValue::from_static("token"),
     );
-    let metadata = MetadataMap::from_headers(metadata);
 
     let validated = validate_token_with_context(&metadata, Some(peer()), &provider);
     validated.await.unwrap();
@@ -125,7 +123,7 @@ async fn test_validate_token_with_context_logs_the_peer_of_a_refused_call() {
 
     assert!(matches!(error, AuthError::Unauthenticated(_)), "{error}");
     assert_eq!(error.to_string(), "refused: unauthenticated");
-    let no_token = MetadataMap::new();
+    let no_token = HeaderMap::new();
     let validated = validate_token_with_context(&no_token, Some(peer()), &RefusingProvider);
     let error = validated.await.unwrap_err();
     assert_eq!(error.to_string(), "unauthenticated: empty token");
@@ -181,11 +179,7 @@ impl AuthenticationProvider for RecordingProvider {
     }
 }
 
-fn bearer(token: &str) -> MetadataMap {
-    MetadataMap::from_headers(bearer_headers(token))
-}
-
-fn bearer_headers(token: &str) -> HeaderMap {
+fn bearer(token: &str) -> HeaderMap {
     let mut metadata = HeaderMap::new();
     let value = HeaderValue::try_from(format!("{TOKEN_PREFIX}{token}")).unwrap();
     metadata.insert(METADATA_AUTHORIZATION_KEY, value);

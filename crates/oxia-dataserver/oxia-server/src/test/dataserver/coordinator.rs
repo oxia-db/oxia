@@ -20,12 +20,16 @@ use std::time::{Duration, Instant};
 use buffa::Message;
 use oxia_auth::METADATA_AUTHORIZATION_KEY;
 use oxia_error::Code;
-use oxia_proto::replication::{HandshakeRequest, HandshakeResponse, HandshakeStatus};
+use oxia_proto::replication::{
+    GetStatusRequest, GetStatusResponse, HandshakeRequest, HandshakeResponse, HandshakeStatus,
+    NewTermRequest, NewTermResponse,
+};
 use oxia_rpc::client::Client;
 
 use super::fixtures::{
-    DataDir, HANDSHAKE, INSTANCE, PUSH_SHARD_ASSIGNMENTS, WATCH, authenticate, bind, boot, call,
-    config, connect, get_metrics, new_server, ports, run_alone, start, value,
+    DataDir, GET_STATUS, HANDSHAKE, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, WRITE,
+    authenticate, bind, boot, call, config, connect, get_metrics, new_server, ports, run_alone,
+    start, value,
 };
 
 const GET_INFO: &str = "/replication.OxiaCoordination/GetInfo";
@@ -95,6 +99,54 @@ async fn test_server_is_bound_to_one_of_two_instances() {
         );
         server.close().await.unwrap();
     }
+}
+
+/// Each port checks the token of a call before it routes it: it refuses one whose message, which
+/// would name the shard, never comes, and has no shard assigned for one that would open it.
+#[compio::test]
+async fn test_server_checks_the_token_of_a_call_before_its_route() {
+    let _ports = ports();
+    let dir = DataDir::new("token-route");
+    let mut config = config(2, &dir);
+    let token = authenticate(&mut config, &dir);
+    config.server.internal.auth = config.server.public.auth.clone();
+    let server = boot(new_server(config)).await.unwrap();
+    let client = connect(server.internal_port());
+    let token = (METADATA_AUTHORIZATION_KEY, token.as_str());
+    shake(&client, INSTANCE[0].1, &[token]).await;
+
+    let public = connect(server.public_port());
+    for (client, path) in [(&public, WRITE), (&client, NEW_TERM)] {
+        let [(name, id)] = INSTANCE;
+        let headers = http::HeaderMap::from_iter([(
+            http::HeaderName::from_static(name),
+            id.parse().unwrap(),
+        )]);
+        let waiting = client.open(path, headers, None).await.unwrap();
+        let refused = oxia_rt::timeout(Duration::from_secs(10), waiting.message()).await;
+        let refused = refused.expect("it waits for no message").unwrap_err();
+        assert_eq!(refused.code(), Code::Unauthenticated, "{path}: {refused}");
+    }
+    let new_term = NewTermRequest {
+        namespace: b"default".to_vec(),
+        shard: 5,
+        term: 1,
+        ..NewTermRequest::default()
+    };
+    let status = GetStatusRequest {
+        shard: 5,
+        ..GetStatusRequest::default()
+    };
+    let with_token = [INSTANCE[0], token];
+    let refused = call::<NewTermResponse>(&client, NEW_TERM, &INSTANCE, &new_term).await;
+    assert_eq!(refused.unwrap_err().code(), Code::Unauthenticated);
+    let unknown = call::<GetStatusResponse>(&client, GET_STATUS, &with_token, &status).await;
+    unknown.unwrap_err();
+    let opened = call::<NewTermResponse>(&client, NEW_TERM, &with_token, &new_term).await;
+    opened.unwrap();
+    let known = call::<GetStatusResponse>(&client, GET_STATUS, &with_token, &status).await;
+    known.unwrap();
+    server.close().await.unwrap();
 }
 
 /// The stream of a coordinator that keeps it open ends with `OK` as the server closes, which

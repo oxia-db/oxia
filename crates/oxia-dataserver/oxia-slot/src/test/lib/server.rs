@@ -14,6 +14,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use buffa::Message;
@@ -25,6 +26,10 @@ use grpc_compio::server::{
 };
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_async::{CancellationToken, watch};
+use oxia_auth::{
+    AuthError, Authenticated, AuthenticationProvider, GrpcAuthenticationDelegator,
+    METADATA_AUTHORIZATION_KEY,
+};
 use oxia_config::{Config, InitialShards};
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
@@ -69,6 +74,9 @@ pub(crate) const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 /// The header with the instance that the server is bound to.
 pub(crate) const ID: (&str, &str) = ("instance-id", INSTANCE);
 
+/// The header with the token that the ports take, if they check it.
+pub(crate) const TOKEN: (&str, &str) = (METADATA_AUTHORIZATION_KEY, "a-token");
+
 /// The authority that the calls name.
 pub(crate) const AUTHORITY: &str = "a:1";
 
@@ -79,6 +87,8 @@ pub(crate) enum Start {
     Unbound,
     /// It is bound to the instance of [`ID`], and checks no authority.
     Bound,
+    /// As [`Bound`](Self::Bound), and it checks that the token of each call is [`TOKEN`].
+    Checking,
     /// As [`Bound`](Self::Bound), with the services of the two ports, which
     /// answer in place of [`Whereabouts`].
     Serving,
@@ -96,7 +106,7 @@ impl Start {
     fn of_ctl_slot(self) -> fixtures::Start {
         match self {
             Start::Unbound => fixtures::Start::Unbound,
-            Start::Bound | Start::Serving => fixtures::Start::Bound,
+            Start::Bound | Start::Checking | Start::Serving => fixtures::Start::Bound,
             Start::InitialShards => fixtures::Start::InitialShards,
         }
     }
@@ -116,6 +126,8 @@ pub(crate) struct TestServer {
     ctl: Option<SlotHandle<TestCtl>>,
     /// The public and the internal port of each slot.
     ports: [[u16; 2]; 2],
+    /// How many tokens the ports have checked.
+    checks: Arc<AtomicUsize>,
     _files: TempDir,
 }
 
@@ -131,6 +143,9 @@ impl TestServer {
         let dir = files.0.clone();
         let (public, internal) = (Arc::clone(&ports), Arc::clone(&ports));
         let validate = matches!(start, Start::Unbound);
+        let checks = Arc::new(AtomicUsize::new(0));
+        let checked = matches!(start, Start::Checking).then(|| Arc::clone(&checks));
+        let checked_too = checked.clone();
         let data = Slots::new("data", 2)
             .mailbox(move |_: SlotContext| {
                 new_data_slot(&dir, latest.clone(), LeaderCount::default())
@@ -138,12 +153,14 @@ impl TestServer {
             .bridge(&mail)
             .add_server(move |slot_ctx: SlotContext<TestData>| {
                 let (ports, health) = (Arc::clone(&public), health_to_ctl.clone());
+                let checks = checked.clone();
                 async move {
                     let check = AuthorityControl {
                         assignments: Rc::clone(slot_ctx.local().assignments()),
                         validate,
                     };
-                    let mut router = serve(&slot_ctx, Port::Public, &health, &ports).await?;
+                    let mut router =
+                        serve(&slot_ctx, Port::Public, &health, &ports, checks).await?;
                     if start.has_services() {
                         router = add_public_services(router, &slot_ctx);
                     }
@@ -152,8 +169,10 @@ impl TestServer {
             })
             .add_server(move |slot_ctx: SlotContext<TestData>| {
                 let (ports, calls) = (Arc::clone(&internal), to_ctl.clone());
+                let checks = checked_too.clone();
                 async move {
-                    let mut router = serve(&slot_ctx, Port::Internal, &calls, &ports).await?;
+                    let mut router =
+                        serve(&slot_ctx, Port::Internal, &calls, &ports, checks).await?;
                     if start.has_services() {
                         router = add_internal_services(router, &slot_ctx);
                     }
@@ -179,6 +198,7 @@ impl TestServer {
             data,
             ctl: Some(ctl),
             ports,
+            checks,
             _files: files,
         }
     }
@@ -190,6 +210,11 @@ impl TestServer {
         let endpoint = build_endpoint(&target, None).unwrap();
         let endpoint = endpoint.origin(authority.parse().unwrap());
         Client::new(endpoint.connect_lazy())
+    }
+
+    /// How many tokens the ports have checked since the last time.
+    pub(crate) fn take_checks(&self) -> usize {
+        self.checks.swap(0, Ordering::Relaxed)
     }
 
     /// The answer to a call of the internal port that the data slot `slot`
@@ -329,25 +354,45 @@ fn add_internal_services(router: Router, slot_ctx: &SlotContext<TestData>) -> Ro
 }
 
 /// The server of `port` on a data slot, whose number it adds to `ports`, with the bridge `calls` to
-/// the ctl slot. It isn't made of a `GrpcServer`, which has one port for all the slots.
+/// the ctl slot, which counts the tokens that it checks in `checks`, if it does. It isn't made of a
+/// `GrpcServer`, which has one port for all the slots.
 async fn serve(
     slot_ctx: &SlotContext<TestData>,
     port: Port,
     calls: &ServerBridge,
     ports: &Mutex<[[u16; 2]; 2]>,
+    checks: Option<Arc<AtomicUsize>>,
 ) -> Result<Router, BoxError> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let listener = Listener::bind(address, ListenerOptions::new()).await?;
     ports.lock().unwrap()[slot_ctx.id().index()][port as usize] = listener.local_addr()?.port();
-    let server = Server::builder()
+    let mut server = Server::builder()
         .handler_panics(HandlerPanics::Propagate)
         .listener(listener);
+    if let Some(checks) = checks {
+        let provider = Rc::new(CountingProvider(checks));
+        server = server.authenticate(GrpcAuthenticationDelegator::new(provider));
+    }
     let placement = ShardPlacement(slot_ctx.clone());
     let server = match port {
         Port::Public => server.route_by(placement, find_route),
         Port::Internal => server.route_by(placement, find_internal_route),
     };
     Ok(server.bridge(calls).fallback(Whereabouts(slot_ctx.clone())))
+}
+
+/// Takes [`TOKEN`] alone, and counts the tokens that it checks.
+struct CountingProvider(Arc<AtomicUsize>);
+
+impl AuthenticationProvider for CountingProvider {
+    fn authenticate<'a>(&'a self, token: &'a str) -> Authenticated<'a> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move {
+            let is_valid = token == TOKEN.1;
+            let refused = || AuthError::Unauthenticated("refused".to_owned());
+            is_valid.then(|| "user".to_owned()).ok_or_else(refused)
+        })
+    }
 }
 
 /// Answers each call with its slot, the shards that the slot runs, and the

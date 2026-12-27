@@ -33,7 +33,6 @@ use grpc_compio::BoxError;
 use grpc_compio::server::{
     HandlerPanics, Listener, Routes, Server, ServerBridge, SlotContext, Slots, SlotsHandle,
 };
-use grpc_compio::service::InterceptorLayer;
 use grpc_compio::transport::ServerTlsConfig;
 use oxia_async::CancellationToken;
 use oxia_auth::oidc::http::HttpClient;
@@ -240,7 +239,7 @@ where
                             tracing::error!(?options, %error, "Failed to init authentication provider");
                         })?;
                         let delegator = GrpcAuthenticationDelegator::new(provider);
-                        server = server.authenticate(InterceptorLayer::new(delegator));
+                        server = server.authenticate(delegator);
                     }
                     if let Some(tls) = port.tls {
                         server = server
@@ -297,7 +296,7 @@ where
                             tracing::error!(?options, %error, "Failed to init authentication provider");
                         })?;
                         let delegator = GrpcAuthenticationDelegator::new(provider);
-                        server = server.authenticate(InterceptorLayer::new(delegator));
+                        server = server.authenticate(delegator);
                     }
                     if let Some(tls) = port.tls {
                         server = server
