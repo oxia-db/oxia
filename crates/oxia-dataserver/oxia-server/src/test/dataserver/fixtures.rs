@@ -454,6 +454,20 @@ pub(super) async fn assert_ready(client: &Client) {
     assert_eq!(ready.end().await.unwrap(), [health(ServingStatus::SERVING)]);
 }
 
+/// Waits until the server of `client` is ready: it has its first assignments.
+pub(super) async fn wait_ready(client: &Client) {
+    let ready = async {
+        loop {
+            let asked = start(client, HEALTH_CHECK, &[], &[b"\x0a\x0eoxia-readiness"]).await;
+            match asked.end().await {
+                Ok(answer) if answer == [health(ServingStatus::SERVING)] => return,
+                _ => oxia_rt::sleep(Duration::from_millis(1)).await,
+            }
+        }
+    };
+    oxia_rt::timeout(LIMIT, ready).await.unwrap();
+}
+
 /// The message of the health service that says `status`.
 pub(super) fn health(status: ServingStatus) -> Bytes {
     let response = HealthCheckResponse {

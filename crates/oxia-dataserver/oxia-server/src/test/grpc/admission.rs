@@ -20,6 +20,16 @@ use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 
 use super::*;
 
+/// Checks a call to `method` of `service`, as [`check_instance_id`] its path.
+fn check_method(
+    service: &str,
+    method: &str,
+    bound: Option<&str>,
+    metadata: &HeaderMap,
+) -> Result<(), Status> {
+    check_instance_id(&format!("/{service}/{method}"), bound, metadata)
+}
+
 /// The checks of the calls that go on allocate nothing.
 #[test]
 #[cfg(not(target_env = "msvc"))]
@@ -30,11 +40,10 @@ fn test_checks_allocate_nothing() {
     let mut headers = HeaderMap::new();
     headers.insert("instance-id", "cluster-a".parse().unwrap());
     let path = "/replication.OxiaLogReplication/Replicate";
-    let (service, method) = split_path(path);
 
     let (allocated, checked) = allocated_bytes(|| {
         check_authority(&assignments, Some(AUTHORITY))
-            .and_then(|()| check_instance_id(service, method, Some("cluster-a"), &headers))
+            .and_then(|()| check_instance_id(path, Some("cluster-a"), &headers))
     });
 
     checked.unwrap();
@@ -138,7 +147,7 @@ fn test_new_grpc_ins_id_verify_interceptors_unary_checks_instance_id() {
         ),
     ];
     for (name, metadata, expected) in cases {
-        let code = match check_instance_id(SERVICE, METHOD, Some("instance-1"), &metadata) {
+        let code = match check_method(SERVICE, METHOD, Some("instance-1"), &metadata) {
             Ok(()) => Code::Ok,
             Err(status) => status.code(),
         };
@@ -152,14 +161,14 @@ fn test_new_grpc_ins_id_verify_interceptors_unary_skips_whitelisted_methods() {
         ("replication.OxiaCoordination", "Handshake"),
         ("grpc.health.v1.Health", "Check"),
     ] {
-        check_instance_id(service, method, None, &HeaderMap::new()).unwrap();
+        check_method(service, method, None, &HeaderMap::new()).unwrap();
     }
 }
 
 #[test]
 fn test_new_grpc_ins_id_verify_interceptors_unary_rejects_uninitialized_server() {
     let status =
-        check_instance_id(SERVICE, METHOD, None, &with_instance_ids(&["instance-1"])).unwrap_err();
+        check_method(SERVICE, METHOD, None, &with_instance_ids(&["instance-1"])).unwrap_err();
 
     assert_eq!(
         format!("{status:?}"),
@@ -187,8 +196,7 @@ fn test_check_instance_id_messages() {
         ),
     ];
     for (ids, message) in cases {
-        let status =
-            check_instance_id(SERVICE, METHOD, Some("instance-1"), &with_instance_ids(ids));
+        let status = check_method(SERVICE, METHOD, Some("instance-1"), &with_instance_ids(ids));
         assert_eq!(status.unwrap_err().message(), message, "{ids:?}");
     }
 }
@@ -198,7 +206,7 @@ fn test_check_instance_id_messages() {
 #[test]
 fn test_check_instance_id_skips_health_watch() {
     let health = |method, bound| {
-        let checked = check_instance_id("grpc.health.v1.Health", method, bound, &HeaderMap::new());
+        let checked = check_method("grpc.health.v1.Health", method, bound, &HeaderMap::new());
         checked.map_err(|status| status.code())
     };
     assert_eq!(health("Watch", None), Ok(()));
@@ -209,8 +217,7 @@ fn test_check_instance_id_skips_health_watch() {
 #[test]
 fn test_check_instance_id_binds_nothing_to_an_empty_one() {
     // An empty id in the MANIFEST, which Go never writes, is no instance
-    let status =
-        check_instance_id(SERVICE, METHOD, Some(""), &with_instance_ids(&[""])).unwrap_err();
+    let status = check_method(SERVICE, METHOD, Some(""), &with_instance_ids(&[""])).unwrap_err();
 
     assert_eq!(
         format!("{status:?}"),
@@ -226,7 +233,7 @@ fn test_check_instance_id_quotes_an_unexpected_one() {
         HeaderValue::from_bytes(b"\xffa\"b").unwrap(),
     );
 
-    let status = check_instance_id(SERVICE, METHOD, Some("a"), &metadata).unwrap_err();
+    let status = check_method(SERVICE, METHOD, Some("a"), &metadata).unwrap_err();
 
     // Go's `%q` writes the byte that isn't UTF-8 as `\xff`
     assert_eq!(status.code(), Code::PermissionDenied);

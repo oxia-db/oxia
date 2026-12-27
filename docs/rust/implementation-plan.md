@@ -97,8 +97,8 @@ and where a trait has the full name, its type has the short one, as `ServerCtl` 
 oxia-server       DataServer: what it starts from, how it starts, and how it closes; and
                   DataServerError
   slot              the slots, which send each other messages
-    ctl             the ctl slot, how it starts, what it is told, and how it follows the file
-                    of the configuration
+    ctl             the ctl slot, how it starts, what it is told, the calls for the whole
+                    server, which it serves, and how it watches the file of the configuration
     data            the data slots, what they start from, how they start, with the servers
                     of the ports, what they are told, and which slot has a shard
   grpc              the gRPC server of a port, which services it has, where a call to each

@@ -64,8 +64,9 @@ shard's core is an optimization on top (§12).
 In the code, a core is a *data slot* of grpc-compio's `Slots`: a thread with a compio
 runtime of its own, which accepts connections, with `SO_REUSEPORT`, and runs shards. One
 more slot, the *ctl slot*, places the shards (§6) and makes the changes of the whole
-server (§9). It listens on no port. Slots share nothing but the latest assignments,
-which the data slots watch (§9): for the rest, they send messages.
+server, whose calls it serves (§9). It listens on no port: these calls come from the internal port
+of the data slots. Slots share nothing but the latest assignments, which the data slots
+watch (§9): for the rest, they send messages and hand calls over.
 
 ## 3. Finding the shard
 
@@ -105,7 +106,8 @@ answered by grpc-compio, on the accepting core.
 
 On the internal port, every call except `Handshake`, and `Check` and `Watch` of the health
 service, carries the `instance-id` header, which is checked against the server's
-`MANIFEST` first, on the core that serves the call. gRPC-go decodes the request message
+`MANIFEST` first, on the core that serves the call, the ctl slot's for a call for the whole
+server (§9). gRPC-go decodes the request message
 before that check, and so answers a call that fails both with `Internal`, where this
 server refuses its instance. The check of the authority on the public port is the same, and
 comes before the check of the shard ([compatibility](4-compatibility.md) §1).
@@ -129,14 +131,13 @@ Each slot has a mailbox, and a `SlotBridge` joins that of the ctl slot to those 
 data slots. A mailbox takes its messages in the order they went in, whoever sent them.
 The messages are the server's (`slot/ctl/message.rs` and `slot/data/message.rs`, each
 with the slot that receives it), as they are how its slots talk: `oxia-ctl` has only
-operations, which the ctl slot calls for the messages that it gets.
+operations, which the ctl slot calls for the messages that it gets. What a coordinator asks
+of the whole server is no message: the call itself goes to the ctl slot (§9).
 
 | To the ctl slot | |
 |---|---|
 | `Find` | Where is this shard? With whether the call may open it, and the instance that the call names. The answer is the shard's slot, or none, and the instance that the server is bound to; or that no handshake has bound the server yet. |
 | `Left` | The shard was deleted on its slot. |
-| `Assign` | From `PushShardAssignments`: a new version of the assignments. The answer comes once the data slots can take it (§9). |
-| `Bind` | From `Handshake`: bind the server to an instance. |
 | `Lead` | Have the data slots lead the initial shards of a server without a coordinator, until it embeds one. |
 
 | To a data slot | |
@@ -275,12 +276,29 @@ others of its connection.
 
 | RPC | Where it is served |
 |---|---|
-| `PushShardAssignments` | The accepting core, which mails each update to the ctl slot: the ctl stores it, for every data slot (below). |
+| `PushShardAssignments` | The ctl slot, whose ctl stores each update, for every data slot (below). |
 | `GetShardAssignments` | The accepting core, from its reference to the latest assignments: the stream of each client sends each new version. Nothing hops. |
 | The authority check, and the leader hint | The core that serves the call (§3), from its own reference. |
-| `Handshake` | The accepting core, which mails the instance to the ctl slot, the owner of the server's `MANIFEST`. |
-| `GetInfo` | The accepting core. |
+| `Handshake` | The ctl slot, the owner of the server's `MANIFEST`. |
+| `GetInfo` | The ctl slot. |
 | `grpc.health.v1` | The accepting core, from the same reference. |
+
+**The calls for the whole server cross to the ctl slot** (D54), whole and unread. The router of
+the internal port sends these three over a `ServerBridge` of grpc-compio's to a server of the
+ctl slot that has no port, and whose service (`slot/ctl/service.rs`) calls the ctl. The
+accepting core has checked the token by then, and keeps the connection; the ctl slot checks
+the instance. The service of the data slots has the other methods of `OxiaCoordination`:
+each of the two answers `Unimplemented` to those of the other, which never come to it. A
+server without a coordinator has no internal port, and no such server.
+
+- A call that crosses before the ctl slot serves waits for it, 1 s at most, and then fails
+  with `Unavailable`, which the coordinator tries again. The data slots take calls as soon as
+  they are ready themselves.
+- The data slots stop first as the server closes, and then the ctl slot, so that the calls
+  that crossed end on it. It takes no change any more once the context of the server has
+  ended, and says so with `ErrResourceUnavailable`.
+- If the ctl slot failed, which ends the server, such a call gets the plain `Unavailable` of
+  grpc-compio, without the details of Oxia's error.
 
 **One watch has the latest assignments** (D52), and the ctl owns it. The ctl makes a
 version of each update, with what the calls look up in it, the leader of each shard and
@@ -296,8 +314,8 @@ reference of their slot, which no other core touches ([architecture](2-architect
 §2). The last that has a version frees it, whichever slot that is.
 
 **The updates get one order.** A coordinator that was deposed and doesn't know it yet
-can push while the new one does, each through a slot of its own. The updates go through
-the ctl slot's mailbox, which it handles one message at a time, and the watch only has
+can push while the new one does, each on a connection of its own. Both streams end on the ctl
+slot, which stores one update at a time, without waiting in between, and the watch only has
 the last one: so the slots all end up with the same assignments. In the Go server, the
 dispatcher's lock does it.
 
@@ -308,8 +326,10 @@ leader of the version before as the hint, and with `PermissionDenied` for an aut
 that only the new version allows. A client of `GetShardAssignments` gets the version
 before, then the new one.
 
-**A handshake is answered once the `MANIFEST` has the id.** It goes through the
-same mailbox, as two coordinators can call at once. The data slots hear of the instance with
+**A handshake is answered once the `MANIFEST` has the id.** Two coordinators can call at once,
+and the write waits for the disk: a lock of the ctl slot has one handshake bind the server at
+a time, and the other finds it bound. The write goes on if the coordinator leaves. The data
+slots hear of the instance with
 the answer to their first question (§5): a slot can't have a shard before it has asked, and
 until then it asks for every call that names an instance. The id that the `MANIFEST` has
 when the server starts counts as a handshake.

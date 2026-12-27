@@ -16,8 +16,9 @@
 //! serve the ports ([`DataSlot`]), and the ctl slot, which places the shards and changes the whole
 //! server ([`CtlSlot`]), with a directory for each. The data slots start from one
 //! [`DataSlotConfig`], and watch the assignments that the ctl slot gives. The slots share nothing
-//! else: a bridge of grpc-compio passes their messages ([`ToCtl`], [`ToData`]), each in the
-//! directory of the slot that receives it. A data slot tells grpc-compio which one has the shard of
+//! else. A bridge of grpc-compio passes their messages ([`ToCtl`], [`ToData`]), each in the
+//! directory of the slot that receives it. Another takes the calls for the whole server from the
+//! internal port of the data slots to the ctl slot, which serves them. A data slot tells grpc-compio which one has the shard of
 //! a call ([`ShardPlacement`](data::ShardPlacement)).
 
 mod ctl;
@@ -25,6 +26,8 @@ mod data;
 
 use grpc_compio::server::SlotBridge;
 
+#[cfg(test)]
+pub(crate) use self::ctl::serve_calls;
 pub(crate) use self::ctl::{CtlSlot, CtlSlots, ToCtl};
 pub(crate) use self::data::{DataSlot, DataSlotConfig, DataSlots, ToData};
 #[cfg(test)]

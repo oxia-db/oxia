@@ -13,12 +13,30 @@
 // limitations under the License.
 
 //! `Handshake`, `GetInfo` and `PushShardAssignments`, from a client to the ctl
-//! slot.
+//! slot, and what its service does with a call that ends too soon.
 
+use std::path::Path;
+use std::pin::pin;
+use std::time::Duration;
+
+use buffa::Message;
 use bytes::Bytes;
+use grpc_compio::server::{Slot, SlotContext};
+use grpc_compio::{BoxError, Request};
+use oxia_async::{CancellationToken, watch};
+use oxia_ctl::error::CtlError;
+use oxia_ctl::manifest::Manifest;
+use oxia_db::tests::poll_now;
 use oxia_error::{Code, ProtocolError, Status};
+use oxia_proto::io::oxia::proto::v1::ShardAssignments;
+use oxia_proto::services::FromWire;
+use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
+use roble::sim::SimFs;
 
+use super::super::CtlService;
 use super::test_server::run;
+use crate::config::Config;
+use crate::slot::tests::fixtures::{TestCtl, leading, no_routes};
 
 /// The features that the server announces, as their encoding lists them.
 const FEATURES: [u8; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
@@ -53,7 +71,7 @@ fn not_decoded() -> Status {
 #[compio::test]
 async fn test_handshake() {
     run(|server| async move {
-        let ctl = server.start_ctl(None).await;
+        let ctl = server.start_ctl(|_| {}).await;
         assert_eq!(server.shake("cluster-a").await.unwrap(), shaken(BOUND));
         let again = server.shake("cluster-a").await;
         assert_eq!(again.unwrap(), shaken(ALREADY_BOUND));
@@ -80,7 +98,7 @@ async fn test_handshake() {
 #[compio::test]
 async fn test_handshake_refuses_an_invalid_id() {
     run(|server| async move {
-        let _ctl = server.start_ctl(None).await;
+        let _ctl = server.start_ctl(|_| {}).await;
         for (message, error) in [
             (
                 &b""[..],
@@ -114,7 +132,7 @@ async fn test_handshake_refuses_an_invalid_id() {
 #[compio::test]
 async fn test_handshake_fails_to_write_the_manifest() {
     run(|server| async move {
-        let _ctl = server.start_ctl(Some(1)).await;
+        let _ctl = server.start_ctl(|fs| fs.fail_at(1)).await;
         let status = server.shake("cluster-a").await.unwrap_err();
         assert_eq!(status.code(), Code::Unknown);
         let failed = "failed to write db/MANIFEST: ";
@@ -133,11 +151,13 @@ async fn test_handshake_fails_to_write_the_manifest() {
 #[compio::test]
 async fn test_get_info() {
     run(|server| async move {
+        let _ctl = server.start_ctl(|_| {}).await;
+        server.shake("cluster-a").await.unwrap();
         let response = server.call("GetInfo", &b""[..]).await;
         assert_eq!(response.unwrap(), [&b"\x0a\x0d"[..], &FEATURES].concat());
         assert_refused(server.call("GetInfo", &b"\xff"[..]).await, &not_decoded());
         assert_eq!(
-            server.logs(),
+            server.logs()[1..],
             ["INFO Received GetInfo request peer=127.0.0.1"]
         );
         server.stop().await;
@@ -149,7 +169,8 @@ async fn test_get_info() {
 #[compio::test]
 async fn test_push_shard_assignments() {
     run(|mut server| async move {
-        let _ctl = server.start_ctl(None).await;
+        let _ctl = server.start_ctl(|_| {}).await;
+        server.shake("cluster-a").await.unwrap();
         let push = server.push();
         for leader in ["server1", "server2"] {
             push.send_leader(leader);
@@ -159,7 +180,7 @@ async fn test_push_shard_assignments() {
         assert_eq!(push.finish().await.unwrap(), "");
         assert!(server.wait_for_leader("server3").await.is_empty());
         assert_eq!(
-            server.logs(),
+            server.logs()[1..],
             ["INFO Received shard assignment request from coordinator peer=127.0.0.1"]
         );
         server.stop().await;
@@ -173,7 +194,8 @@ async fn test_push_shard_assignments() {
 #[compio::test]
 async fn test_push_shard_assignments_error() {
     run(|mut server| async move {
-        let _ctl = server.start_ctl(None).await;
+        let _ctl = server.start_ctl(|_| {}).await;
+        server.shake("cluster-a").await.unwrap();
         let push = server.push();
         push.send_leader("server1");
         push.send(&b"\xff"[..]);
@@ -184,7 +206,7 @@ async fn test_push_shard_assignments_error() {
         let warning = "WARN Failed to provide shards assignments updates peer=127.0.0.1 error=status Internal \
                        (internal error): error decoding the request message: \
                        unexpected end of buffer";
-        assert_eq!(logs[1..], [warning]);
+        assert_eq!(logs[2..], [warning]);
 
         let gone = server.push();
         gone.send_leader("server3");
@@ -200,52 +222,139 @@ async fn test_push_shard_assignments_error() {
 }
 
 /// The coordinator keeps its stream open: the close of the server ends it, with
-/// `OK`, as it waits for a message.
+/// `OK`, as it waits for a message. The ctl slot then takes no change, though it still runs.
 #[compio::test]
 async fn test_push_shard_assignments_ends_when_the_server_closes() {
     run(|mut server| async move {
-        let _ctl = server.start_ctl(None).await;
+        let _ctl = server.start_ctl(|_| {}).await;
+        server.shake("cluster-a").await.unwrap();
         let push = server.push();
         push.send_leader("server1");
         server.wait_for_leader("server1").await;
-        server.data.shutdown();
+        server.ctx.cancel();
         assert_eq!(push.answer().await.unwrap(), "");
+        let closing = ProtocolError::ResourceUnavailable.into();
+        assert_refused(server.shake("cluster-a").await, &closing);
+        server.call("GetInfo", &b""[..]).await.unwrap();
         server.stop().await;
     })
     .await;
 }
 
-/// The close ends it too as it waits for the ctl slot, which here never starts.
+/// A version of the assignments is as large as a cluster needs.
 #[compio::test]
-async fn test_push_shard_assignments_ends_as_it_waits_for_the_ctl_slot() {
-    run(|server| async move {
+async fn test_push_shard_assignments_takes_a_large_message() {
+    run(|mut server| async move {
+        let _ctl = server.start_ctl(|_| {}).await;
+        server.shake("cluster-a").await.unwrap();
         let push = server.push();
-        push.send_leader("server1");
-        // The slot has read the message by the time it has answered these
-        for _ in 0..3 {
-            server.call("GetInfo", &b""[..]).await.unwrap();
-        }
-        server.data.shutdown();
-        assert_eq!(push.answer().await.unwrap(), "");
+        let large = ShardAssignments {
+            allowed_authorities: vec![vec![b'a'; 8 * 1024 * 1024]],
+            ..leading("server1")
+        };
+        push.send(large.encode_to_bytes());
+        assert!(server.wait_for_leader("server1").await.is_empty());
+        assert_eq!(push.finish().await.unwrap(), "");
         server.stop().await;
     })
     .await;
 }
 
-/// Without a ctl slot, which stops with the server, the calls that it serves
-/// end with `ErrResourceUnavailable`.
+/// A call that comes before the ctl slot serves waits for it, a second at most.
+#[compio::test]
+async fn test_calls_wait_for_the_ctl_slot() {
+    run(|server| async move {
+        let late = server.shake("cluster-a").await.unwrap_err();
+        assert_eq!(late.code(), Code::Unavailable, "{late}");
+        let _ctl = {
+            let mut early = pin!(server.shake("cluster-a"));
+            let waited = oxia_rt::timeout(Duration::from_millis(100), early.as_mut()).await;
+            waited.unwrap_err();
+            let ctl = server.start_ctl(|_| {}).await;
+            assert_eq!(early.await.unwrap(), shaken(BOUND));
+            ctl
+        };
+        server.stop().await;
+    })
+    .await;
+}
+
+/// A ctl slot that has stopped, which only a failure has it do before the data slots.
 #[compio::test]
 async fn test_calls_once_the_ctl_slot_has_stopped() {
     run(|server| async move {
-        let ctl = server.start_ctl(None).await;
+        let ctl = server.start_ctl(|_| {}).await;
         ctl.shutdown();
         ctl.await.unwrap();
-        let unavailable = ProtocolError::ResourceUnavailable.into();
-        assert_refused(server.shake("cluster-a").await, &unavailable);
-        let push = server.push();
-        push.send_leader("server1");
-        assert_refused(push.answer().await, &unavailable);
+        for method in ["Handshake", "GetInfo"] {
+            let refused = server.call(method, &b""[..]).await.unwrap_err();
+            assert_eq!(refused.code(), Code::Unavailable, "{refused}");
+        }
         server.stop().await;
     })
     .await;
+}
+
+/// The calls of a shard are the data slots'.
+#[compio::test]
+async fn test_calls_of_a_shard_are_not_implemented() {
+    run(|server| async move {
+        let _ctl = server.start_ctl(|_| {}).await;
+        server.shake("cluster-a").await.unwrap();
+        for method in ["NewTerm", "GetStatus", "Unknown"] {
+            let refused = server.call(method, &b""[..]).await.unwrap_err();
+            assert_eq!(refused.code(), Code::Unimplemented, "{method}: {refused}");
+        }
+        server.stop().await;
+    })
+    .await;
+}
+
+/// Two coordinators that bind the server to an instance of their own at once: the write of the
+/// `MANIFEST` of the first waits for the disk as the second comes.
+#[compio::test]
+async fn test_handshakes_bind_the_server_one_at_a_time() {
+    run(|server| async move {
+        let _ctl = server.start_ctl(|fs| fs.pause_at(1)).await;
+        let shaking = tokio::join!(server.shake("cluster-a"), server.shake("cluster-b"));
+        let mut answers = [shaking.0.unwrap(), shaking.1.unwrap()];
+        answers.sort();
+        assert_eq!(answers, [shaken(BOUND), shaken(MISMATCH)]);
+        server.stop().await;
+    })
+    .await;
+}
+
+/// A coordinator that goes away doesn't cut the write of the `MANIFEST`: the server is bound.
+#[compio::test]
+async fn test_handshake_binds_the_server_once_its_coordinator_is_gone() {
+    let (assignments, _latest) = watch();
+    let ctl = Slot::new("ctl")
+        .mailbox(move |_: SlotContext| async move {
+            let fs = SimFs::new();
+            let manifest = Manifest::open(fs.clone(), Path::new("db")).await?;
+            fs.pause_at(1);
+            let (ctx, config) = (CancellationToken::new(), Config::default().into());
+            let slot = TestCtl::new(ctx, &config, 1, Some(manifest), assignments);
+            Ok::<_, BoxError>(slot)
+        })
+        .add_server(|slot_ctx: SlotContext<TestCtl>| async move {
+            let service = CtlService::new(slot_ctx.clone());
+            let request = FromWire::from_wire(Bytes::from_static(b"\x0a\x09cluster-a")).unwrap();
+            let mut shaking = Box::pin(service.handshake(Request::new(request)));
+            assert!(poll_now(shaking.as_mut()).is_pending());
+            // The task has begun to write
+            oxia_rt::yield_now().await;
+            drop(shaking);
+            let refused = slot_ctx.local().bind("cluster-b").await.unwrap_err();
+            assert!(
+                matches!(refused, CtlError::OtherInstanceId { .. }),
+                "{refused}"
+            );
+            no_routes()
+        })
+        .serve();
+    ctl.ready().await.unwrap();
+    ctl.shutdown();
+    ctl.await.unwrap();
 }

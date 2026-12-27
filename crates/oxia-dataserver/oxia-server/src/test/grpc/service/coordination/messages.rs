@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use buffa::{Message, MessageView};
+use buffa::{EnumValue, Message, MessageView};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::{
     AddFollowerRequest, BecomeLeaderRequest, Feature, FollowerFeatures, KeySortingType,

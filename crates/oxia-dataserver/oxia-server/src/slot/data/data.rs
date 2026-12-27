@@ -24,7 +24,6 @@ use fanwal::{Buffer, Permits};
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_async::{CancellationToken, DropGuard, Tasks};
-use oxia_ctl::error::CtlError;
 use oxia_ctl::{Found, SlotAssignments};
 use oxia_db::{Factory, FactoryConfig};
 use oxia_metrics as metric;
@@ -216,12 +215,15 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
         may_open: bool,
         instance_id: Option<String>,
     ) -> Option<SlotId> {
-        let found = Self::ask_ctl(slot_ctx, |reply| ToCtl::Find {
+        let (reply, found) = oneshot::channel();
+        let find = ToCtl::Find {
             shard,
             may_open,
             instance_id,
             reply,
-        });
+        };
+        // Fails, as the answer then does, if the ctl slot has stopped
+        let _ = slot_ctx.bridge().mailbox(CTL_SLOT).mail(find).await;
         let found = found.await;
         let state = slot_ctx.local();
         match found {
@@ -240,22 +242,6 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
                 None
             }
         }
-    }
-
-    /// The answer of the ctl slot to the message that `ask` makes, with what takes the answer.
-    ///
-    /// # Errors
-    ///
-    /// [`CtlError::Closing`] once the ctl slot has stopped, and so the server.
-    pub(crate) async fn ask_ctl<T>(
-        slot_ctx: &SlotContext<Self>,
-        ask: impl FnOnce(oneshot::Sender<T>) -> ToCtl,
-    ) -> Result<T, CtlError> {
-        let (reply, answer) = oneshot::channel();
-        let ctl = slot_ctx.bridge().mailbox(CTL_SLOT);
-        // Fails, as the answer then does, if the ctl slot has stopped
-        let _ = ctl.mail(ask(reply)).await;
-        answer.await.map_err(|_| CtlError::Closing)
     }
 
     /// Takes `shard`, whose files are deleted, off its slot, once the ctl

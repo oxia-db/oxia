@@ -81,6 +81,11 @@ impl<F: Fs> Ctl<F> {
         }
     }
 
+    /// The instance that the server is bound to, if it is.
+    pub fn instance_id(&self) -> Option<&str> {
+        self.manifest.as_ref().and_then(Manifest::instance_id)
+    }
+
     fn check_open(&self) -> Result<(), CtlError> {
         if self.closing.get() {
             return Err(CtlError::Closing);
@@ -94,7 +99,7 @@ impl<F: Fs> Ctl<F> {
         &self,
         look_up: impl FnOnce(&mut RouteTable, Option<&str>) -> Option<SlotId>,
     ) -> Found {
-        let bound = self.manifest.as_ref().and_then(Manifest::instance_id);
+        let bound = self.instance_id();
         if bound.is_none() && self.manifest.is_some() {
             return Found::NotInitialized;
         }

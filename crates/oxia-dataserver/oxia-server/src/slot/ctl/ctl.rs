@@ -19,9 +19,12 @@ use std::sync::Arc;
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_async::{CancellationToken, DropGuard, Publisher, Tasks};
+use oxia_ctl::error::CtlError;
 use oxia_ctl::manifest::Manifest;
-use oxia_ctl::{Assignments, Ctl, ServerCtl};
+use oxia_ctl::{Assignments, Binding, Ctl, ServerCtl};
+use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_shard::{ShardDirector, ShardReader};
+use tokio::sync::Mutex;
 
 use super::ToCtl;
 use super::config_watch::watch_config;
@@ -38,7 +41,8 @@ mod tests;
 pub(super) type FsOf<D> = <<D as ShardDirector>::Shard as ShardReader>::Fs;
 
 /// The slot that runs the [`Ctl`] of the server, and tells the data slots what they need to hear
-/// of its changes. They expect it to be the slot 0 of its set. It follows the file of the
+/// of its changes. It serves the calls for the whole server too
+/// ([`CtlService`](super::service::CtlService)). The data slots expect it to be the slot 0 of its set. It follows the file of the
 /// configuration too, whose changes are those of the whole server.
 pub(crate) struct CtlSlot<D: ShardDirector> {
     /// What the slot runs beside its messages, in a child of the context of the server.
@@ -47,6 +51,9 @@ pub(crate) struct CtlSlot<D: ShardDirector> {
     /// tasks: a cancel doesn't reach the parent, and the end of a slot ends the whole server.
     _guard: DropGuard,
     ctl: Ctl<FsOf<D>>,
+    /// Held by a handshake as it binds the server: two coordinators may call at once, as one takes
+    /// over from the other, and the write of the `MANIFEST` waits for the disk.
+    binding: Mutex<()>,
     data_slots: usize,
 }
 
@@ -70,16 +77,49 @@ impl<D: ShardDirector> CtlSlot<D> {
             tasks,
             _guard: server_ctx.drop_guard(),
             ctl: Ctl::new(data_slots, manifest, assignments),
+            binding: Mutex::new(()),
             data_slots,
         }
+    }
+
+    /// What the slot runs beside its messages, whose context ends with that of the server.
+    pub(super) fn tasks(&self) -> &Tasks {
+        &self.tasks
+    }
+
+    /// The instance that the server is bound to, if it is.
+    pub(super) fn instance_id(&self) -> Option<&str> {
+        self.ctl.instance_id()
+    }
+
+    /// Binds the server to `instance_id`, as [`ServerCtl::bind`], one handshake at a time.
+    pub(super) async fn bind(&self, instance_id: &str) -> Result<Binding, CtlError> {
+        let _binding = self.binding.lock().await;
+        self.check_open()?;
+        self.ctl.bind(instance_id).await
+    }
+
+    /// Gives the data slots the `assignments`, as [`ServerCtl::assign`].
+    pub(super) fn assign(&self, assignments: ShardAssignments) -> Result<(), CtlError> {
+        self.check_open()?;
+        self.ctl.assign(assignments)
+    }
+
+    /// Whether the server takes changes: not once its context has ended, though the slot stops only
+    /// after the data slots, whose calls it still answers.
+    fn check_open(&self) -> Result<(), CtlError> {
+        if self.tasks.ctx().is_cancelled() {
+            return Err(CtlError::Closing);
+        }
+        Ok(())
     }
 }
 
 impl<D: ShardDirector + 'static> Mailbox for CtlSlot<D> {
     type Message = ToCtl;
 
-    /// The changes of the server wait here, for the disk or for the mailbox of
-    /// a data slot, and so have one order. No data slot waits for this one as
+    /// The changes of the table of shards wait here for the mailbox of a data slot,
+    /// and so have one order. No data slot waits for this one as
     /// it handles a message.
     async fn on_message(&self, slot_ctx: &SlotContext<Self>, message: ToCtl) {
         let mail = async |data_slot: SlotId, message| {
@@ -109,15 +149,9 @@ impl<D: ShardDirector + 'static> Mailbox for CtlSlot<D> {
                     mail(data_slot, ToData::Left { shard }).await;
                 }
             }
-            ToCtl::Assign { assignments, reply } => {
-                let _ = reply.send(self.ctl.assign(*assignments));
-            }
             ToCtl::Lead { shards, reply } => {
                 let led = lead_initial_shards(&self.ctl, self.data_slots, shards, mail);
                 let _ = reply.send(led.await);
-            }
-            ToCtl::Bind { instance_id, reply } => {
-                let _ = reply.send(self.ctl.bind(&instance_id).await);
             }
         }
     }

@@ -33,10 +33,11 @@ use oxia_rt::spawn;
 use oxia_shard::tests::NAMESPACE;
 
 use crate::grpc::tests::fixtures::{
-    ADD_FOLLOWER, AUTHORITY, BECOME_LEADER, DELETE_SHARD, FREEZE_SHARD, GET_INFO, GET_STATUS,
-    HANDSHAKE, ID, NEW_TERM, PUSH, Port, REMOVE_OBSERVER, REPLICATE, SEND_SNAPSHOT, Start,
-    TRUNCATE, TestServer, headers, with_server,
+    ADD_FOLLOWER, AUTHORITY, BECOME_LEADER, DELETE_SHARD, FREEZE_SHARD, GET_INFO,
+    GET_SHARD_ASSIGNMENTS, GET_STATUS, HANDSHAKE, ID, NEW_TERM, PUSH, Port, REMOVE_OBSERVER,
+    REPLICATE, SEND_SNAPSHOT, Start, TRUNCATE, TestServer, headers, with_server,
 };
+use crate::slot::tests::fixtures::leading;
 
 /// Each handler refuses a message that isn't its own, and a stream without its
 /// headers, on the slot that accepts it.
@@ -145,6 +146,42 @@ async fn test_coordination_service_answers_for_the_whole_server() {
         let push = open(&client, PUSH, &[ID]).await;
         let assignments = ShardAssignments::default().encode_to_bytes();
         push.send_last_message(assignments).await.unwrap();
+        assert_eq!(push.single().await.unwrap(), "");
+    })
+    .await;
+}
+
+/// Each version of the assignments comes to the clients of every slot, whichever one accepts the
+/// stream of the coordinator.
+#[compio::test]
+async fn test_push_shard_assignments_reaches_every_slot() {
+    with_server(Start::Serving, async |server| {
+        let push = open(&internal(server, 1), PUSH, &[ID]).await;
+        let mut updates = Vec::new();
+        for leader in ["server1", "server2"] {
+            let assignments = leading(leader).encode_to_bytes();
+            push.send_message(assignments.clone()).await.unwrap();
+            if updates.is_empty() {
+                for accepting in [0, 1] {
+                    let client = server.client(accepting, Port::Public, AUTHORITY);
+                    // The slot may not have them yet, and the call then ends
+                    let (stream, first) = loop {
+                        let stream = open(&client, GET_SHARD_ASSIGNMENTS, &[]).await;
+                        stream.send_last_message(Bytes::new()).await.unwrap();
+                        if let Ok(first) = stream.message().await {
+                            break (stream, first);
+                        }
+                    };
+                    assert_eq!(first, Some(assignments.clone()));
+                    updates.push(stream);
+                }
+            } else {
+                for stream in &updates {
+                    assert_eq!(stream.message().await.unwrap(), Some(assignments.clone()));
+                }
+            }
+        }
+        push.close_send();
         assert_eq!(push.single().await.unwrap(), "");
     })
     .await;

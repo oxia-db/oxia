@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A data slot and a ctl slot, with a client of the coordinator's service.
+//! A data slot whose port sends every call to the ctl slot, with a client of the port.
 
 use std::cell::Cell;
 use std::future::pending;
@@ -24,7 +24,10 @@ use buffa::Message;
 use bytes::Bytes;
 use futures_util::stream::poll_fn;
 use grpc_compio::client::{Channel, Endpoint, Grpc};
-use grpc_compio::server::{Server, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
+use grpc_compio::routing::{Route, RouteRequest};
+use grpc_compio::server::{
+    Routes, ServerBridge, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
+};
 use grpc_compio::{BoxError, Request};
 use oxia_async::{CancellationToken, Publisher, watch};
 use oxia_ctl::Assignments;
@@ -33,7 +36,6 @@ use oxia_db::tests::Logs;
 use oxia_error::Status;
 use oxia_proto::replication::HandshakeRequest;
 use oxia_proto::services::BytesCodec;
-use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
 use oxia_rt::{JoinHandle, spawn};
 use oxia_shard::tests::TempDir;
 use roble::sim::SimFs;
@@ -41,7 +43,8 @@ use tokio::sync::mpsc;
 use tracing::subscriber::{DefaultGuard, NoSubscriber};
 
 use crate::config::Config;
-use crate::grpc::service::CoordinationService;
+use crate::grpc::build_server;
+use crate::slot::serve_calls;
 use crate::slot::tests::fixtures::{TestCtl, TestData, leading, new_data_slot};
 
 /// Runs `test` with a server that no handshake has bound yet.
@@ -50,10 +53,13 @@ pub(super) async fn run<F: Future<Output = ()>>(test: impl FnOnce(TestServer) ->
 }
 
 /// A server of one data slot. Its ctl slot starts with
-/// [`start_ctl`](Self::start_ctl): until then, what is mailed to it waits.
+/// [`start_ctl`](Self::start_ctl): until then, the calls that cross to it wait.
 pub(super) struct TestServer {
-    pub(super) data: SlotsHandle<TestData>,
+    data: SlotsHandle<TestData>,
     bridge: SlotBridge<TestCtl, TestData>,
+    calls: ServerBridge,
+    /// The context of the ctl slot, which the close of the server cancels.
+    pub(super) ctx: CancellationToken,
     /// For the ctl slot, until it starts.
     assignments: Cell<Option<Publisher<Arc<Assignments>>>>,
     client: Grpc<Channel>,
@@ -69,8 +75,8 @@ impl TestServer {
         let bridge = SlotBridge::new();
         let (assignments, latest) = watch();
         let (seen, leaders) = mpsc::unbounded_channel();
-        let logs = Logs::default();
-        let slot_logs = logs.clone();
+        let calls = ServerBridge::new();
+        let to_ctl = calls.clone();
         let wal_dir = TempDir::new("coordination");
         let dir = wal_dir.0.clone();
         let data = Slots::new("data", 1)
@@ -79,15 +85,9 @@ impl TestServer {
             .add_server(move |slot_ctx: SlotContext<TestData>| {
                 let watch = watch_leaders(slot_ctx.clone(), seen.clone());
                 spawn(watch).detach();
-                let logs = slot_logs.clone();
-                let logged = async move {
-                    let _logged = capture_logs(&logs);
-                    pending::<()>().await;
-                };
-                spawn(logged).detach();
-                let service = CoordinationService::new(slot_ctx);
-                let mut server = Server::builder().listen((Ipv4Addr::LOCALHOST, 0).into());
-                async move { Ok(server.add_service(OxiaCoordinationServer::new(service))) }
+                let server = build_server(None, None).listen((Ipv4Addr::LOCALHOST, 0).into());
+                let server = server.route(|_: &RouteRequest<'_>| Route::Bridge);
+                server.bridge(&to_ctl).add_routes(Routes::default())
             })
             .serve();
         data.ready().await.unwrap();
@@ -96,27 +96,30 @@ impl TestServer {
         TestServer {
             data,
             bridge,
+            calls,
+            ctx: CancellationToken::new(),
             assignments: Cell::new(Some(assignments)),
             client: Grpc::new(endpoint.connect().await.unwrap()),
             leaders,
-            logs,
+            logs: Logs::default(),
             _wal_dir: wal_dir,
         }
     }
 
-    /// Starts the ctl slot. The `failed_op`th operation on the disk from then
-    /// on fails, if there is one.
-    pub(super) async fn start_ctl(&self, failed_op: Option<u64>) -> SlotHandle<TestCtl> {
+    /// Starts the ctl slot, which has `start` prepare its disk once it has its `MANIFEST`.
+    pub(super) async fn start_ctl(
+        &self,
+        start: impl FnOnce(&SimFs) + Send + 'static,
+    ) -> SlotHandle<TestCtl> {
         let assignments = self.assignments.take().expect("a server has one ctl slot");
+        let (ctx, calls, logs) = (self.ctx.clone(), self.calls.clone(), self.logs.clone());
         let ctl = Slot::new("ctl")
             .mailbox(move |_: SlotContext| async move {
                 let fs = SimFs::new();
                 let manifest = Manifest::open(fs.clone(), Path::new("db")).await?;
-                if let Some(op) = failed_op {
-                    fs.fail_at(op);
-                }
+                start(&fs);
                 Ok::<_, BoxError>(TestCtl::new(
-                    CancellationToken::new(),
+                    ctx,
                     &Config::default().into(),
                     1,
                     Some(manifest),
@@ -124,6 +127,15 @@ impl TestServer {
                 ))
             })
             .bridge(&self.bridge)
+            .add_server(move |slot_ctx| {
+                let logs = logs.clone();
+                let logged = async move {
+                    let _logged = capture_logs(&logs);
+                    pending::<()>().await;
+                };
+                spawn(logged).detach();
+                serve_calls(slot_ctx, &calls)
+            })
             .serve();
         ctl.ready().await.unwrap();
         ctl
@@ -136,7 +148,7 @@ impl TestServer {
         message: impl Into<Bytes>,
     ) -> Result<Bytes, Status> {
         let path = format!("/replication.OxiaCoordination/{method}");
-        let request = Request::new(message.into());
+        let request = of_instance(message.into());
         let response = self.client.unary(request, &path, BytesCodec).await?;
         Ok(response.into_inner())
     }
@@ -155,7 +167,7 @@ impl TestServer {
         let (requests, mut sent) = mpsc::unbounded_channel();
         let client = self.client.clone();
         let answer = spawn(async move {
-            let requests = Request::new(poll_fn(move |cx| sent.poll_recv(cx)));
+            let requests = of_instance(poll_fn(move |cx| sent.poll_recv(cx)));
             let path = "/replication.OxiaCoordination/PushShardAssignments";
             let response = client.client_streaming(requests, path, BytesCodec).await?;
             Ok(response.into_inner())
@@ -176,16 +188,17 @@ impl TestServer {
         }
     }
 
-    /// What the data slot has logged: the level and the message of each line,
+    /// What the ctl slot has logged: the level and the message of each line,
     /// without the span of its call, or the port of its client.
     pub(super) fn logs(&self) -> Vec<String> {
         let logs = self.logs.text();
-        let lines = logs.lines().map(|line| {
+        let lines = logs.lines().filter_map(|line| {
             let (level, _) = line.trim_start().split_once(' ').unwrap();
             let (_, message) = line.split_once("}: ").unwrap();
-            let (before, port) = message.split_once("peer=127.0.0.1:").unwrap();
+            // Not those of the ctl, which name no client
+            let (before, port) = message.split_once("peer=127.0.0.1:")?;
             let after = port.trim_start_matches(|c: char| c.is_ascii_digit());
-            format!("{level} {before}peer=127.0.0.1{after}")
+            Some(format!("{level} {before}peer=127.0.0.1{after}"))
         });
         lines.collect()
     }
@@ -195,6 +208,14 @@ impl TestServer {
         self.data.shutdown();
         self.data.await.unwrap();
     }
+}
+
+/// A request that names the instance `cluster-a`.
+fn of_instance<T>(message: T) -> Request<T> {
+    let mut request = Request::new(message);
+    let instance_id = "cluster-a".parse().unwrap();
+    request.metadata_mut().insert("instance-id", instance_id);
+    request
 }
 
 /// A coordinator's stream of assignments, which ends once it is dropped.

@@ -17,7 +17,9 @@
 use std::rc::Rc;
 
 use grpc_compio::BoxError;
-use grpc_compio::server::{Listener, Routes, Server, SlotContext, Slots, SlotsHandle};
+use grpc_compio::server::{
+    Listener, Routes, Server, ServerBridge, SlotContext, Slots, SlotsHandle,
+};
 use oxia_async::CancellationToken;
 use oxia_shard::Director;
 use oxia_shard::replication::ReplicationProvider;
@@ -26,7 +28,7 @@ use roble::Fs;
 use super::{DataSlot, DataSlotConfig, ShardPlacement};
 use crate::grpc::{
     AuthorityCheck, GrpcServer, InstanceCheck, internal_routes, opens_shard, public_routes,
-    route_call,
+    route_call, route_internal_call,
 };
 use crate::slot::Bridge;
 
@@ -41,7 +43,7 @@ where
     bridge: &'a Bridge<Director<F, R>>,
     public: GrpcServer,
     /// None if the server has initial shards.
-    internal: Option<GrpcServer>,
+    internal: Option<(GrpcServer, ServerBridge)>,
 }
 
 impl<'a, F, R> DataSlots<'a, F, R>
@@ -50,14 +52,15 @@ where
     R: ReplicationProvider + 'static,
 {
     /// The data slots of a server in the context `ctx`, each of which starts from `config`, is joined
-    /// to the ctl slot by `bridge`, and serves the `public` port and the `internal` one. Without an
+    /// to the ctl slot by `bridge`, and serves the `public` port and the `internal` one, with the
+    /// [`ServerBridge`] that takes the calls for the whole server to the ctl slot. Without an
     /// internal port, the server has initial shards: the public one serves once they lead.
     pub(crate) fn new(
         ctx: CancellationToken,
         config: DataSlotConfig<F, R>,
         bridge: &'a Bridge<Director<F, R>>,
         public: GrpcServer,
-        internal: Option<GrpcServer>,
+        internal: Option<(GrpcServer, ServerBridge)>,
     ) -> Self {
         DataSlots {
             ctx,
@@ -116,16 +119,17 @@ where
                     )
                 }
             });
-        if let Some(internal) = internal {
+        if let Some((internal, calls)) = internal {
             slots = slots.add_server(move |slot_ctx: SlotContext<DataSlot<Director<F, R>>>| {
-                let server = internal.clone();
+                let (server, calls) = (internal.clone(), calls.clone());
                 async move {
                     let server = server.build().await?;
                     let routes = internal_routes(&slot_ctx);
                     let placement = ShardPlacement::new(slot_ctx.clone(), opens_shard);
                     Ok::<_, BoxError>(
                         server
-                            .route_by(placement, route_call)
+                            .route_by(placement, route_internal_call)
+                            .bridge(&calls)
                             .layer(InstanceCheck { slot_ctx })
                             .add_routes(routes),
                     )

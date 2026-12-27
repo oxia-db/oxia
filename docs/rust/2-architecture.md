@@ -5,7 +5,7 @@
 
 What a Rust data server is made of, which thread runs what, and how a shard that the Go
 server guards with locks becomes a shard owned by one event loop. Everything here is a
-proposal except what D1, D2, D3, D9, D11, D15, D16, and D51 to D53 fix. The Go code is
+proposal except what D1, D2, D3, D9, D11, D15, D16, and D51 to D54 fix. The Go code is
 described as it is in `main` at `a804a440`.
 
 ## 1. Components
@@ -74,8 +74,8 @@ and `ShardError` give theirs, as Go's `IntoGrpcStatusError` does.
 - **`oxia-ctl` knows no shard**, and of the slots only their numbers. Its operations are
   what a whole server is asked for: bind it to an instance, store the assignments, find
   a shard, place it on a slot, forget it. The ctl slot calls them for the messages that
-  it gets, and tells the data slots what they have to hear of ([routing](3-routing.md)
-  §5).
+  it gets and for the calls that it serves, and tells the data slots what they have to hear
+  of ([routing](3-routing.md) §5, §9).
 
 ## 2. Threads
 
@@ -102,6 +102,9 @@ thing, the latest assignments. For the rest, they send each other the messages o
   | The table of shards and their cores | The shards director's maps, behind its lock. |
   | The latest assignments, in one watch that the data slots subscribe to | The assignment dispatcher. |
   | The instance id and the `MANIFEST` | `manifest.Manifest`. |
+
+  It serves the coordinator's calls for the whole server, which the internal port of the
+  data slots hands over to it (D54, [routing](3-routing.md) §9).
 
   The endpoint of the metrics, grpc-compio's `HttpServer`, has a slot of its own,
   `metrics`, so a scrape holds up no data slot ([compatibility](4-compatibility.md) §4).
@@ -145,7 +148,8 @@ thing, the latest assignments. For the rest, they send each other the messages o
   the Go server's order on each data slot: the dispatcher, which
   ends the health checks and the coordinator's streams of assignments; the shards, which
   end their calls, while new ones are refused; then, once every slot has done it, the
-  public port, and the internal one. A port cuts the calls that are left after 5 s, those
+  public port, and the internal one. The ctl slot stops after the data slots, whose calls it
+  still serves. A port cuts the calls that are left after 5 s, those
   of the clients that stopped reading, where Go waits for ever ([routing](3-routing.md)
   §8). The close of a server that failed logs why, and returns it. The binary exits with that
   error.

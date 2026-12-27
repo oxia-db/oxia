@@ -22,6 +22,7 @@
 
 mod close;
 mod config;
+mod coordinator;
 mod fixtures;
 mod metrics;
 mod replication;

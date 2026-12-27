@@ -16,30 +16,33 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::BoxError;
 use grpc_compio::server::{
-    Call, Listener, ListenerOptions, Router, Service, Slot, SlotBridge, SlotContext, SlotHandle,
-    Slots, SlotsHandle,
+    Call, Listener, ListenerOptions, Router, ServerBridge, Service, Slot, SlotBridge, SlotContext,
+    SlotHandle, Slots, SlotsHandle,
 };
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_async::watch;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
+use oxia_proto::replication::HandshakeRequest;
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_shard::tests::NAMESPACE;
 use oxia_shard::tests::TempDir;
 use oxia_shard::{Shard, ShardDirector};
 use tokio::sync::oneshot;
 
+use crate::config::InitialShards;
 use crate::grpc::{
     AuthorityCheck, CalledAuthority, InstanceCheck, build_server, find_method, internal_routes,
-    opens_shard, public_routes, route_call,
+    opens_shard, public_routes, route_call, route_internal_call,
 };
 use crate::slot::tests::fixtures::{
     self, HeldCtl, INSTANCE, TestCtl, TestData, new_ctl_slot, new_data_slot,
 };
-use crate::slot::{ShardPlacement, ToCtl};
+use crate::slot::{ShardPlacement, ToCtl, serve_calls};
 
 pub(crate) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 pub(crate) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
@@ -117,6 +120,8 @@ impl TestServer {
     async fn start(start: Start) -> Self {
         let ports = Arc::new(Mutex::new([[0; 2]; 2]));
         let mail = SlotBridge::<TestCtl, TestData>::new();
+        let calls = ServerBridge::new();
+        let to_ctl = calls.clone();
         let (assignments, latest) = watch();
         let wal_dir = TempDir::new("routes");
         let dir = wal_dir.0.clone();
@@ -132,7 +137,7 @@ impl TestServer {
                         assignments: Rc::clone(slot_ctx.local().assignments()),
                         validate,
                     };
-                    let mut router = serve(&slot_ctx, Port::Public, &ports).await?;
+                    let mut router = serve(&slot_ctx, None, &ports).await?;
                     if start.has_services() {
                         router = router.add_routes(public_routes(&slot_ctx));
                     }
@@ -140,9 +145,9 @@ impl TestServer {
                 }
             })
             .add_server(move |slot_ctx: SlotContext<TestData>| {
-                let ports = Arc::clone(&internal);
+                let (ports, calls) = (Arc::clone(&internal), to_ctl.clone());
                 async move {
-                    let mut router = serve(&slot_ctx, Port::Internal, &ports).await?;
+                    let mut router = serve(&slot_ctx, Some(&calls), &ports).await?;
                     if start.has_services() {
                         router = router.add_routes(internal_routes(&slot_ctx));
                     }
@@ -153,6 +158,7 @@ impl TestServer {
         let ctl = Slot::new("ctl")
             .mailbox(move |_: SlotContext| new_ctl_slot(start.of_ctl_slot(), assignments))
             .bridge(&mail)
+            .add_server(move |slot_ctx| serve_calls(slot_ctx, &calls))
             .serve();
         data.ready().await.unwrap();
         ctl.ready().await.unwrap();
@@ -199,23 +205,39 @@ impl TestServer {
         self.call(slot, GET_STATUS, &[ID], &[0x08, shard]).await
     }
 
-    /// Gives the data slots assignments that allow `authority`.
+    /// Gives the data slots assignments that allow `authority`, which they may not have read yet, once
+    /// it has bound the server.
     pub(crate) async fn allow(&self, authority: &str) {
+        self.bind().await;
         let assignments = ShardAssignments {
             allowed_authorities: vec![authority.into()],
             ..Default::default()
         };
-        self.assign(assignments).await;
+        let pushed = self
+            .call(0, PUSH, &[ID], &assignments.encode_to_vec())
+            .await;
+        pushed.unwrap();
     }
 
-    /// Gives the data slots `assignments`, which they may not have read yet.
-    pub(crate) async fn assign(&self, assignments: ShardAssignments) {
-        let assignments = Box::new(assignments);
-        let (reply, assigned) = oneshot::channel();
+    /// Binds the server to the instance of [`ID`].
+    pub(crate) async fn bind(&self) {
+        let handshake = HandshakeRequest {
+            instance_id: INSTANCE.into(),
+            ..Default::default()
+        };
+        let shook = self
+            .call(0, HANDSHAKE, &[], &handshake.encode_to_vec())
+            .await;
+        shook.unwrap();
+    }
+
+    /// Has the data slots lead `shards`, the initial ones, whose assignments they may not have read
+    /// yet.
+    pub(crate) async fn lead(&self, shards: InitialShards) {
+        let (reply, led) = oneshot::channel();
         let ctl = self.ctl.as_ref().unwrap().mailbox();
-        let message = ToCtl::Assign { assignments, reply };
-        ctl.mail(message).await.unwrap();
-        assigned.await.unwrap().unwrap();
+        ctl.mail(ToCtl::Lead { shards, reply }).await.unwrap();
+        led.await.unwrap().unwrap();
     }
 
     /// Stops the ctl slot in the middle of a message, and fills its mailbox: the
@@ -264,23 +286,26 @@ pub(crate) fn headers(fields: &[(&'static str, &str)]) -> HeaderMap {
     fields.collect()
 }
 
-/// The server of `port` on a data slot, whose number it adds to `ports`.
+/// The server of a port on a data slot, whose number it adds to `ports`: the internal one, with the
+/// bridge `calls` to the ctl slot, or the public one.
 async fn serve(
     slot_ctx: &SlotContext<TestData>,
-    port: Port,
+    calls: Option<&ServerBridge>,
     ports: &Mutex<[[u16; 2]; 2]>,
 ) -> Result<Router, BoxError> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let listener = Listener::bind(address, ListenerOptions::new()).await?;
-    let number = listener.local_addr()?.port();
-    ports.lock().unwrap()[slot_ctx.id().index()][port as usize] = number;
-    Ok(build_server(None, None)
-        .listener(listener)
-        .route_by(
-            ShardPlacement::new(slot_ctx.clone(), opens_shard),
-            route_call,
-        )
-        .fallback(Whereabouts(slot_ctx.clone())))
+    let port = calls.map_or(Port::Public, |_| Port::Internal);
+    ports.lock().unwrap()[slot_ctx.id().index()][port as usize] = listener.local_addr()?.port();
+    let server = build_server(None, None).listener(listener);
+    let placement = ShardPlacement::new(slot_ctx.clone(), opens_shard);
+    let mut server = match calls {
+        Some(calls) => server
+            .route_by(placement, route_internal_call)
+            .bridge(calls),
+        None => server.route_by(placement, route_call),
+    };
+    Ok(server.fallback(Whereabouts(slot_ctx.clone())))
 }
 
 /// Answers each call with its slot, the shards that the slot runs, and the

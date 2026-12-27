@@ -12,19 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The start of the ctl slot.
+//! The start of the ctl slot, with its server.
 
 use std::sync::Arc;
 
-use grpc_compio::server::{Slot, SlotContext, SlotHandle};
+use grpc_compio::server::{Router, ServerBridge, Slot, SlotContext, SlotHandle};
 use oxia_async::{CancellationToken, Publisher};
 use oxia_ctl::Assignments;
 use oxia_ctl::manifest::Manifest;
+use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
+use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_shard::ShardDirector;
 
 use super::CtlSlot;
 use super::ctl::FsOf;
+use super::service::{CtlInstanceCheck, CtlService};
 use crate::config::DataServerConfig;
+use crate::grpc::build_server;
 use crate::slot::Bridge;
 
 /// The ctl slot of a server, the only one of its set, before it starts.
@@ -35,20 +39,22 @@ pub(crate) struct CtlSlots<'a, D: ShardDirector + 'static> {
     assignments: Publisher<Arc<Assignments>>,
     bridge: &'a Bridge<D>,
     /// None if the server has initial shards.
-    manifest: Option<Manifest<FsOf<D>>>,
+    member: Option<(Manifest<FsOf<D>>, ServerBridge)>,
 }
 
 impl<'a, D: ShardDirector + 'static> CtlSlots<'a, D> {
     /// The ctl slot of a server in the context `ctx`, which is joined to its `data_slots` by
-    /// `bridge`, gives them the `assignments`, and follows the file of `config`. The `manifest` binds
-    /// the server to its instance: one that has initial shards has none.
+    /// `bridge`, gives them the `assignments`, and follows the file of `config`. For a `member` of a
+    /// cluster, the `MANIFEST` binds the server to its instance, and the calls for the whole server
+    /// come from the internal port over the [`ServerBridge`]: a server that has initial shards has
+    /// neither.
     pub(crate) fn new(
         ctx: CancellationToken,
         config: DataServerConfig,
         data_slots: usize,
         assignments: Publisher<Arc<Assignments>>,
         bridge: &'a Bridge<D>,
-        manifest: Option<Manifest<FsOf<D>>>,
+        member: Option<(Manifest<FsOf<D>>, ServerBridge)>,
     ) -> Self {
         CtlSlots {
             ctx,
@@ -56,7 +62,7 @@ impl<'a, D: ShardDirector + 'static> CtlSlots<'a, D> {
             data_slots,
             assignments,
             bridge,
-            manifest,
+            member,
         }
     }
 }
@@ -73,13 +79,31 @@ where
             data_slots,
             assignments,
             bridge,
-            manifest,
+            member,
         } = self;
-        Slot::new("ctl")
+        let (manifest, calls) = member.unzip();
+        let mut slot = Slot::new("ctl")
             .mailbox(move |_: SlotContext| {
                 CtlSlot::new(ctx, &config, data_slots, manifest, assignments)
             })
-            .bridge(bridge)
-            .serve()
+            .bridge(bridge);
+        if let Some(calls) = calls {
+            slot = slot.add_server(move |slot_ctx| serve_calls(slot_ctx, &calls));
+        }
+        slot.serve()
     }
+}
+
+/// The server of the ctl slot, of the slot of `slot_ctx`. It has no port: it takes the calls that come
+/// over the bridge `calls`, whose token the port that accepted them has checked.
+pub(crate) fn serve_calls<D: ShardDirector + 'static>(
+    slot_ctx: SlotContext<CtlSlot<D>>,
+    calls: &ServerBridge,
+) -> Router {
+    let service = OxiaCoordinationServer::new(CtlService::new(slot_ctx.clone()))
+        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+    build_server(None, None)
+        .bridge(calls)
+        .layer(CtlInstanceCheck { slot_ctx })
+        .add_service(service)
 }

@@ -341,33 +341,6 @@ fn test_shard_assignment_dispatcher_changed() {
     }
 }
 
-/// Each task that waits for the close is woken by it, and one that comes later
-/// doesn't wait.
-#[test]
-fn test_shard_assignment_dispatcher_closed() {
-    let slot_assignments = SlotAssignments::new();
-    let wakes = Arc::new(WakeCounter::default());
-    let waker = Waker::from(Arc::clone(&wakes));
-    let mut cx = Context::from_waker(&waker);
-    let (mut first, mut second) = (
-        pin!(slot_assignments.closed()),
-        pin!(slot_assignments.closed()),
-    );
-    assert!(first.as_mut().poll(&mut cx).is_pending());
-    assert!(second.as_mut().poll(&mut cx).is_pending());
-    // A new version isn't the close
-    update(&slot_assignments, single_shard_assignments("server1"));
-    assert!(first.as_mut().poll(&mut cx).is_pending());
-    assert!(second.as_mut().poll(&mut cx).is_pending());
-
-    let before = wakes.count();
-    slot_assignments.close();
-    assert_eq!(wakes.count(), before + 2);
-    assert!(first.as_mut().poll(&mut cx).is_ready());
-    assert!(second.as_mut().poll(&mut cx).is_ready());
-    assert!(poll_now(slot_assignments.closed()).is_ready());
-}
-
 /// Dropping the assignments of a slot closes them: the streams that wait end.
 #[test]
 fn test_shard_assignment_dispatcher_drop_ends_the_streams() {

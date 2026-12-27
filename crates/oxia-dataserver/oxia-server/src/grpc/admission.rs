@@ -102,8 +102,7 @@ pub(crate) struct InstanceCheck<D: ShardDirector + 'static> {
 impl<D: ShardDirector + 'static> Layer for InstanceCheck<D> {
     async fn call(&self, call: Call, next: Next<'_>) -> Status {
         let bound = DataSlot::fetch_instance_id(&self.slot_ctx).await;
-        let (service, method) = split_path(call.path());
-        if let Err(status) = check_instance_id(service, method, bound, call.headers()) {
+        if let Err(status) = check_instance_id(call.path(), bound, call.headers()) {
             return status;
         }
         // Nothing opens a shard any more. One that no call opened before must not look like one
@@ -133,7 +132,7 @@ const UNCHECKED: [(&str, &str); 3] = [
     ("grpc.health.v1.Health", "Watch"),
 ];
 
-/// Checks the instance id of a call to `method` of `service`: its `metadata`
+/// Checks the instance id of a call to the method of `path`: its `metadata`
 /// must name `bound`, the instance that the server is bound to, in the
 /// `instance-id` header. It is None, or empty as Go has it, until a handshake
 /// binds it.
@@ -142,13 +141,12 @@ const UNCHECKED: [(&str, &str); 3] = [
 /// `ErrNotInitialized`, with its details, which the coordinator retries.
 /// The id is quoted with `{:?}` where Go uses `%q`: the two quote a printable
 /// id alike, and escape the others each their own way.
-fn check_instance_id(
-    service: &str,
-    method: &str,
+pub(crate) fn check_instance_id(
+    path: &str,
     bound: Option<&str>,
     metadata: &HeaderMap,
 ) -> Result<(), Status> {
-    if UNCHECKED.contains(&(service, method)) {
+    if UNCHECKED.contains(&split_path(path)) {
         return Ok(());
     }
     let Some(bound) = bound.filter(|bound| !bound.is_empty()) else {

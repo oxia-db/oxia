@@ -22,8 +22,8 @@ use buffa::Message;
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::Slot;
 use oxia_async::watch;
+use oxia_ctl::Found;
 use oxia_ctl::error::CtlError;
-use oxia_ctl::{Binding, Found};
 use oxia_db::tests::poll_now;
 use oxia_proto::io::oxia::proto::v1::{KeySorting, ShardAssignments};
 use oxia_proto::replication::KeySortingType;
@@ -38,33 +38,10 @@ use crate::slot::tests::fixtures::{
     INSTANCE, Start, TestCtl, TestData, leading, new_ctl_slot, no_routes, on_data_slots, stop,
 };
 
-/// The answer of the ctl slot, which runs, to a message that a data slot sends.
-async fn ask<T>(
-    slot_ctx: &SlotContext<TestData>,
-    message: impl FnOnce(oneshot::Sender<T>) -> ToCtl,
-) -> T {
-    TestData::ask_ctl(slot_ctx, message).await.unwrap()
-}
-
 /// Opens `shard`, as a call of the server's instance does.
 async fn open(slot_ctx: &SlotContext<TestData>, shard: i64) -> Option<u32> {
     let slot = TestData::find_slot(slot_ctx, shard, true, Some(INSTANCE.to_owned())).await;
     slot.map(|slot| slot.index() as u32)
-}
-
-/// The assignments in which `leader` leads the shard 1, and which allow one authority.
-fn assignments(leader: &str) -> Box<ShardAssignments> {
-    Box::new(ShardAssignments {
-        allowed_authorities: vec![b"oxia:6648".to_vec()],
-        ..leading(leader)
-    })
-}
-
-/// Pushes the [`assignments`] of `leader`, and returns once the ctl slot has them.
-async fn assign(slot_ctx: &SlotContext<TestData>, leader: &str) {
-    let assignments = assignments(leader);
-    let assigned = ask(slot_ctx, |reply| ToCtl::Assign { assignments, reply });
-    assigned.await.unwrap();
 }
 
 /// Two data slots that ask for the same new shard at once get the same slot,
@@ -182,80 +159,7 @@ async fn test_ctl_slot_left_places_the_shard_again() {
     .await;
 }
 
-/// Before a handshake, nothing is placed. The first instance stays.
-#[compio::test]
-async fn test_ctl_slot_bind() {
-    on_data_slots(
-        Start::Unbound,
-        async |slot_ctx, steps| {
-            let bind = |instance_id: &'static str| {
-                ask(slot_ctx, move |reply| ToCtl::Bind {
-                    instance_id: instance_id.to_owned(),
-                    reply,
-                })
-            };
-            let state = slot_ctx.local();
-            assert_eq!(open(slot_ctx, 1).await, None);
-            assert_eq!(state.status(), SlotStatus::Pending);
-            steps.wait().await;
-            if slot_ctx.id() == SlotId::new(0) {
-                let refused = bind("").await.unwrap_err();
-                assert!(matches!(refused, CtlError::EmptyInstanceId));
-                assert_eq!(open(slot_ctx, 1).await, None);
-                assert_eq!(bind(INSTANCE).await.unwrap(), Binding::Bound);
-                assert_eq!(bind(INSTANCE).await.unwrap(), Binding::AlreadyBound);
-                let refused = bind("cluster-b").await.unwrap_err();
-                assert!(matches!(refused, CtlError::OtherInstanceId { .. }));
-            }
-            steps.wait().await;
-            assert_eq!(open(slot_ctx, 1).await, Some(0));
-            assert_eq!(state.status(), SlotStatus::Serving);
-            assert_eq!(state.instance_id(), Some(INSTANCE));
-        },
-        stop,
-    )
-    .await;
-}
-
-/// Each data slot gets the assignments, whichever one a coordinator pushed them to, and then
-/// each new version of them, for its clients too.
-#[compio::test]
-async fn test_ctl_slot_assign() {
-    on_data_slots(
-        Start::Unbound,
-        async |slot_ctx, steps| {
-            let is_pushed_to = slot_ctx.id() == SlotId::new(1);
-            if is_pushed_to {
-                assign(slot_ctx, "server1").await;
-            }
-            let latest = slot_ctx.local().assignments();
-            while !latest.initialized() {
-                latest.changed().await;
-            }
-            assert!(latest.has_authority("oxia:6648"));
-            assert!(!latest.has_authority("other:6648"));
-            let mut client = latest.register_for_updates(b"", || unreachable!()).unwrap();
-            assert_eq!(
-                client.next().await,
-                Some(leading("server1").encode_to_bytes())
-            );
-            // Both slots have a client that waits
-            steps.wait().await;
-            if is_pushed_to {
-                assign(slot_ctx, "server2").await;
-            }
-            assert_eq!(
-                client.next().await,
-                Some(leading("server2").encode_to_bytes())
-            );
-            assert_eq!(latest.leader(1), Some(b"server2".to_vec()));
-        },
-        stop,
-    )
-    .await;
-}
-
-/// The ctl slot refuses what a coordinator still pushes as the server closes: the data slots keep
+/// The ctl slot refuses what a coordinator still changes as the server closes: the data slots keep
 /// the assignments that they have.
 #[compio::test]
 async fn test_ctl_slot_refuses_the_changes_once_the_server_closes() {
@@ -263,17 +167,12 @@ async fn test_ctl_slot_refuses_the_changes_once_the_server_closes() {
     let ctl = Slot::new("ctl")
         .mailbox(move |_: SlotContext| new_ctl_slot(Start::Bound, assignments))
         .add_server(|slot_ctx: SlotContext<TestCtl>| async move {
-            let state = slot_ctx.local();
-            let assign = async |leader| {
-                let (reply, assigned) = oneshot::channel();
-                let assignments = self::assignments(leader);
-                let message = ToCtl::Assign { assignments, reply };
-                state.on_message(&slot_ctx, message).await;
-                assigned.await.unwrap()
-            };
-            assign("server1").await.unwrap();
-            state.on_shutdown(&slot_ctx).await;
-            let refused = assign("server2").await.unwrap_err();
+            let slot = slot_ctx.local();
+            slot.assign(leading("server1")).unwrap();
+            slot.tasks().ctx().cancel();
+            let refused = slot.assign(leading("server2")).unwrap_err();
+            assert!(matches!(refused, CtlError::Closing), "{refused}");
+            let refused = slot.bind(INSTANCE).await.unwrap_err();
             assert!(matches!(refused, CtlError::Closing), "{refused}");
             no_routes()
         })
@@ -302,11 +201,6 @@ async fn test_ctl_slot_without_its_data_slots() {
             let (gone, _) = oneshot::channel();
             ctl.mail(find(gone)).await.unwrap();
             ctl.mail(ToCtl::Left { shard: 1 }).await.unwrap();
-            let (reply, assigned) = oneshot::channel();
-            let assignments = assignments("server1");
-            let assign = ToCtl::Assign { assignments, reply };
-            ctl.mail(assign).await.unwrap();
-            assigned.await.unwrap().unwrap();
             let (reply, found) = oneshot::channel();
             ctl.mail(find(reply)).await.unwrap();
             let expected = Found::Slot {
@@ -330,7 +224,10 @@ fn shards(count: u32) -> InitialShards {
 
 async fn lead(slot_ctx: &SlotContext<TestData>, count: u32) -> Result<(), DataServerError> {
     let shards = shards(count);
-    ask(slot_ctx, |reply| ToCtl::Lead { shards, reply }).await
+    let (reply, led) = oneshot::channel();
+    let ctl = slot_ctx.bridge().mailbox(SlotId::new(0));
+    ctl.mail(ToCtl::Lead { shards, reply }).await.unwrap();
+    led.await.unwrap()
 }
 
 /// The data slots lead the shards, and then have their assignments, which name

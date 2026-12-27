@@ -15,8 +15,8 @@
 use oxia_error::Code;
 
 use super::fixtures::{
-    AUTHORITY, DELETE_SHARD, GET_INFO, GET_STATUS, ID, NEW_TERM, Port, REPLICATE, Start, WRITE,
-    WRITE_STREAM, headers, invoke, with_server,
+    AUTHORITY, DELETE_SHARD, GET_STATUS, ID, NEW_TERM, Port, REPLICATE, Start, WRITE, WRITE_STREAM,
+    headers, invoke, with_server,
 };
 
 /// Whichever slot accepts a call, the slot of its shard serves it. A shard
@@ -68,8 +68,7 @@ async fn test_calls_that_find_no_shard_stay() {
         server.open(0, 1).await.unwrap();
         for (path, fields, message) in [
             // Not a method of a shard
-            (GET_INFO, &[ID][..], &b"\x08\x01"[..]),
-            ("/unknown", &[ID], b"\x08\x01"),
+            ("/unknown", &[ID][..], &b"\x08\x01"[..]),
             // No shard, where it is optional
             (WRITE, &[ID], b""),
             // Not decoded

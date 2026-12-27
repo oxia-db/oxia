@@ -26,6 +26,16 @@ use grpc_compio::routing::{Route, RouteKey, RouteRequest};
 use http::HeaderMap;
 use oxia_rpc::headers::{METADATA_SHARD_ID, read_header_int64};
 
+/// Routes a call of the internal port: one for the whole server to the ctl slot, across the bridge
+/// of the port, and any other as [`route_call`].
+#[must_use]
+pub(crate) fn route_internal_call(request: &RouteRequest<'_>) -> Route {
+    if SERVER_METHODS.contains(&request.path()) {
+        return Route::Bridge;
+    }
+    route_call(request)
+}
+
 /// Routes a call to its shard, from its headers or from its message.
 #[must_use]
 pub(crate) fn route_call(request: &RouteRequest<'_>) -> Route {
@@ -155,6 +165,13 @@ const FIELD_2: ShardIn = ShardIn::Field {
     number: 2,
     optional: false,
 };
+
+/// The paths of the methods for the whole server.
+const SERVER_METHODS: [&str; 3] = [
+    "/replication.OxiaCoordination/Handshake",
+    "/replication.OxiaCoordination/PushShardAssignments",
+    "/replication.OxiaCoordination/GetInfo",
+];
 
 /// The fields of each [`ShardMethod`], in their order.
 static METHODS: [(&str, &str, ShardIn, bool); 20] = [

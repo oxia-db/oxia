@@ -46,6 +46,23 @@ fn test_find_method() {
     }
 }
 
+/// The calls of the coordinator that name no shard are for the whole server, and only on the internal
+/// port.
+#[test]
+fn test_server_methods_match_the_protos() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../common/proto");
+    let files = protox::compile(["replication.proto"], [dir]).unwrap();
+    let services = files.file.iter().flat_map(|file| &file.service);
+    let coordination = services.filter(|service| service.name() == "OxiaCoordination");
+    let paths = coordination.flat_map(|service| &service.method);
+    let paths = paths.map(|method| format!("/{COORDINATION}/{}", method.name()));
+    let mut unsharded: Vec<_> = paths.filter(|path| find_method(path).is_none()).collect();
+    unsharded.sort_unstable();
+    let mut expected = SERVER_METHODS;
+    expected.sort_unstable();
+    assert_eq!(unsharded, expected);
+}
+
 /// The table has every method of `common/proto` whose request, or whose
 /// stream's headers, name a shard, and the field that names it.
 #[test]

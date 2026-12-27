@@ -13,50 +13,36 @@
 // limitations under the License.
 
 //! `OxiaCoordination`, the service of the coordinator, on the internal port, from
-//! `internal_rpc_server.go`: the calls that move a shard between terms and roles, and those
-//! for the whole server ([routing](../../../../../../docs/rust/3-routing.md) §9).
-//!
-//! The data slot that accepts a call for the whole server serves it. `Handshake` and
-//! `PushShardAssignments` change the whole server: the slot mails the change to the ctl slot,
-//! which does one at a time, as Go does under the locks of its manifest and of its dispatcher.
-//! What the calls for the whole server log names their client (`peer`), as in Go: at info, the
-//! logger leaves out the spans of the calls, which name it too.
+//! `internal_rpc_server.go`: the calls that move a shard between terms and roles. Those for the whole
+//! server are the ctl slot's ([routing](../../../../../../docs/rust/3-routing.md) §9): they never come
+//! here, and would get `Unimplemented`.
 
-use std::future::poll_fn;
-use std::pin::pin;
 use std::rc::Rc;
-use std::task::Poll;
 
-use buffa::{EnumValue, Message};
+use buffa::Message;
 use bytes::Bytes;
-use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
-use oxia_ctl::Binding;
-use oxia_ctl::error::CtlError;
 use oxia_proto::io::oxia::proto::v1::__buffa::view::Int32HashRangeView;
-use oxia_proto::io::oxia::proto::v1::{Int32HashRange, ShardAssignments};
+use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::__buffa::view::EntryIdView;
 use oxia_proto::replication::{
     AddFollowerRequest, AddFollowerRequestView, AddFollowerResponse, BecomeLeaderRequest,
-    BecomeLeaderRequestView, BecomeLeaderResponse, CoordinationShardAssignmentsResponse,
-    DeleteShardRequest, DeleteShardResponse, EntryId, Feature, FreezeShardRequest,
-    FreezeShardResponse, GetInfoRequest, GetInfoResponse, GetStatusRequest, GetStatusResponse,
-    HandshakeRequest, HandshakeResponse, HandshakeStatus, NewTermOptionsView, NewTermRequest,
-    NewTermResponse, RemoveObserverRequest, RemoveObserverResponse, ServingStatus, ShardStats,
-    TermFeatures,
+    BecomeLeaderRequestView, BecomeLeaderResponse, DeleteShardRequest, DeleteShardResponse,
+    EntryId, FreezeShardRequest, FreezeShardResponse, GetStatusRequest, GetStatusResponse,
+    NewTermOptionsView, NewTermRequest, NewTermResponse, RemoveObserverRequest,
+    RemoveObserverResponse, ServingStatus, ShardStats, TermFeatures,
 };
 use oxia_proto::services::RequestView;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
 use oxia_shard::error::ShardError;
 use oxia_shard::{
     FencedHead, FollowerHead, Leadership, NewFollower, NewTermConfig, Observer, Role, Shard,
-    ShardDirector, ShardStatus, Stats, feature,
+    ShardDirector, ShardStatus, Stats,
 };
-use tracing::field::display;
 
 use super::stream::run_to_end;
-use crate::slot::{DataSlot, ToCtl};
+use crate::slot::DataSlot;
 
 /// The answer to a call: the encoding of its response, or the status that it ends with.
 type Answer = Result<Response<Bytes>, Status>;
@@ -88,90 +74,6 @@ impl<D: ShardDirector + 'static> CoordinationService<D> {
 }
 
 impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
-    /// Binds the server to the instance that the request names, and answers with the features
-    /// of the binary.
-    ///
-    /// An id that isn't UTF-8 is refused. Go binds the server to it, but writes it
-    /// in the `MANIFEST` with U+FFFD in place of the bad bytes, and so belongs to
-    /// another instance once it restarts.
-    async fn handshake(&self, request: Request<RequestView<HandshakeRequest>>) -> Answer {
-        let peer = request.remote_addr().map(display);
-        let instance_id = request.get_ref().reborrow().instance_id;
-        tracing::info!(
-            peer,
-            instance_id = %instance_id.escape_ascii(),
-            "Received Handshake request"
-        );
-        let instance_id = String::from_utf8(instance_id.to_vec())
-            .map_err(|_| Status::invalid_argument("instance id must be UTF-8"))?;
-        let bind = |reply| ToCtl::Bind { instance_id, reply };
-        let bound = DataSlot::ask_ctl(&self.slot_ctx, bind).await;
-        let status = match bound.flatten() {
-            Ok(Binding::Bound) => HandshakeStatus::HANDSHAKE_STATUS_BOUND,
-            Ok(Binding::AlreadyBound) => HandshakeStatus::HANDSHAKE_STATUS_ALREADY_BOUND,
-            Err(CtlError::OtherInstanceId { .. }) => HandshakeStatus::HANDSHAKE_STATUS_MISMATCH,
-            Err(error @ (CtlError::Closing | CtlError::EmptyInstanceId)) => {
-                return Err(error.into());
-            }
-            Err(error) => {
-                tracing::warn!(peer, %error, "Failed to bind instance id");
-                return Err(error.into());
-            }
-        };
-        let response = HandshakeResponse {
-            status: status.into(),
-            features_supported: list_features(),
-            ..HandshakeResponse::default()
-        };
-        Ok(Response::new(response.encode_to_bytes()))
-    }
-
-    /// Answers with the features of the binary: `Handshake` has replaced it.
-    async fn get_info(&self, request: Request<RequestView<GetInfoRequest>>) -> Answer {
-        let peer = request.remote_addr().map(display);
-        tracing::info!(peer, "Received GetInfo request");
-        let response = GetInfoResponse {
-            features_supported: list_features(),
-            ..GetInfoResponse::default()
-        };
-        Ok(Response::new(response.encode_to_bytes()))
-    }
-
-    /// Gives every data slot the assignments that the requests hold, each version once the one
-    /// before it is applied, until the coordinator ends its request, or the server closes.
-    ///
-    /// The coordinator keeps the stream open, and opens another whenever it ends.
-    /// So the close ends it at once, whatever it waits for.
-    ///
-    /// The answer is an empty message, as the generated service sends one with
-    /// `OK`. Go sends none, and its coordinator reads the stream only for its end.
-    async fn push_shard_assignments(
-        &self,
-        request: Request<Streaming<ShardAssignments>>,
-    ) -> Answer {
-        let peer = request.remote_addr().map(display);
-        tracing::info!(peer, "Received shard assignment request from coordinator");
-        let mut requests = request.into_inner();
-        let mut closed = pin!(self.slot_ctx.local().assignments().closed());
-        let mut pushed = pin!(async {
-            while let Some(assignments) = requests.message().await? {
-                let assignments = Box::new(assignments);
-                let assign = |reply| ToCtl::Assign { assignments, reply };
-                DataSlot::ask_ctl(&self.slot_ctx, assign).await??;
-            }
-            Ok(())
-        });
-        let ended = poll_fn(|cx| match closed.as_mut().poll(cx) {
-            Poll::Ready(()) => Poll::Ready(Ok(())),
-            Poll::Pending => pushed.as_mut().poll(cx),
-        });
-        ended.await.inspect_err(|error: &Status| {
-            tracing::warn!(peer, %error, "Failed to provide shards assignments updates");
-        })?;
-        let response = CoordinationShardAssignmentsResponse::default();
-        Ok(Response::new(response.encode_to_bytes()))
-    }
-
     async fn new_term(&self, request: Request<RequestView<NewTermRequest>>) -> Answer {
         self.answer(request, new_term).await
     }
@@ -210,12 +112,6 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
     async fn get_status(&self, request: Request<RequestView<GetStatusRequest>>) -> Answer {
         self.answer(request, get_status).await
     }
-}
-
-/// The features that the server announces to the coordinator: those that the
-/// binary supports.
-fn list_features() -> Vec<EnumValue<Feature>> {
-    feature::SUPPORTED.map(EnumValue::from).into()
 }
 
 /// The shard, which it opens if no call did, takes the term.

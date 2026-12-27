@@ -21,7 +21,7 @@
 
 use std::fmt;
 
-use grpc_compio::server::{SlotHandle, SlotsHandle};
+use grpc_compio::server::{ServerBridge, SlotHandle, SlotsHandle};
 use oxia_async::CancellationToken;
 use oxia_ctl::manifest::Manifest;
 use oxia_lifecycle::Lifecycle;
@@ -219,8 +219,12 @@ where
             return Ok(());
         };
         let (member, public, metrics) = opened?;
-        // Neither if the server has initial shards
-        let (manifest, internal) = member.unzip();
+        // The calls for the whole server cross from the internal port to the ctl slot. Neither end is
+        // there if the server has initial shards
+        let calls = ServerBridge::new().label("internal-to-ctl");
+        let member =
+            member.map(|(manifest, internal)| ((manifest, calls.clone()), (internal, calls)));
+        let (ctl_member, internal) = member.unzip();
         let data_slots = config.server.cores().get();
 
         let bridge = Bridge::new();
@@ -234,7 +238,7 @@ where
             data_slots,
             assignments,
             &bridge,
-            manifest,
+            ctl_member,
         );
         let (data, ctl) = (data.bootstrap(), ctl.bootstrap());
         let (data, ctl) = (self.data.insert(data), self.ctl.insert(ctl));
@@ -290,23 +294,24 @@ where
     ///
     /// Each data slot closes its assignments and its shards, then each port gives the calls left
     /// 5 s to end, and cuts those that still wait for their client. The ctl slot refuses every
-    /// change meanwhile. The metrics stop last, as they tell of the close too.
+    /// change meanwhile, and stops next. The metrics stop last, as they tell of the close too.
     async fn close(&mut self) -> Result<(), DataServerError> {
         self.ctx.cancel();
-        // The slots of grpc-compio know no context: they are told
-        if let Some(data) = &self.data {
-            data.shutdown();
-        }
-        if let Some(ctl) = &self.ctl {
-            ctl.shutdown();
-        }
-        // Both, whatever the result of each, and whether the server started or not
+        // The slots of grpc-compio know no context: they are told. The data slots first: their calls
+        // that crossed to the ctl slot end before it stops. Both, whatever the result of each, and
+        // whether the server started or not
         let data = match self.data.take() {
-            Some(data) => data.await,
+            Some(data) => {
+                data.shutdown();
+                data.await
+            }
             None => Ok(()),
         };
         let ctl = match self.ctl.take() {
-            Some(ctl) => ctl.await,
+            Some(ctl) => {
+                ctl.shutdown();
+                ctl.await
+            }
             None => Ok(()),
         };
         // Why the slots failed: the data slots first

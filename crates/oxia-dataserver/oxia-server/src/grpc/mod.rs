@@ -24,6 +24,9 @@
 //! - `routes`: which services the port has;
 //! - `service`: the service of the call, which runs it on the shard.
 //!
+//! A call for the whole server leaves the internal port after `method`, for the ctl slot, which
+//! serves it (`slot::ctl`).
+//!
 //! The Go server leaves gRPC to grpc-go 1.85, and grpc-compio does what
 //! grpc-go does where a client can tell: it checks the head of a request in
 //! grpc-go's order, refuses it with the same HTTP status and code (D46), and
@@ -37,13 +40,16 @@ mod routes;
 mod server;
 mod service;
 
-pub(crate) use self::admission::{AuthorityCheck, CalledAuthority, InstanceCheck};
+pub(crate) use self::admission::{
+    AuthorityCheck, CalledAuthority, InstanceCheck, check_instance_id,
+};
 #[cfg(test)]
 pub(crate) use self::method::find_method;
-pub(crate) use self::method::{opens_shard, route_call};
+pub(crate) use self::method::{opens_shard, route_call, route_internal_call};
 pub(crate) use self::routes::{internal_routes, public_routes};
 pub(crate) use self::server::GrpcServer;
 pub use self::server::build_server;
+pub(crate) use self::service::run_to_end;
 
 #[cfg(test)]
 #[path = "../test/grpc/mod.rs"]

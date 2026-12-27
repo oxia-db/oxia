@@ -15,7 +15,7 @@
 //! The services of the two ports, one per file, with their logic: [`ClientService`] on the
 //! public one, [`CoordinationService`] and [`ReplicationService`] on the internal one, and
 //! [`HealthService`] on both. A call comes to its service on the slot of its shard, once it
-//! is checked ([`grpc`](crate::grpc)).
+//! is checked ([`grpc`](crate::grpc)). The calls for the whole server are the ctl slot's.
 
 mod client;
 mod coordination;
@@ -27,6 +27,7 @@ pub(crate) use self::client::ClientService;
 pub(crate) use self::coordination::CoordinationService;
 pub(crate) use self::health::HealthService;
 pub(crate) use self::replication::ReplicationService;
+pub(crate) use self::stream::run_to_end;
 
 #[cfg(test)]
 #[path = "../../test/grpc/service/mod.rs"]

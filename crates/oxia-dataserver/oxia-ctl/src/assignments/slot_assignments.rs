@@ -195,16 +195,7 @@ impl SlotAssignments {
         self.shared.closed.get()
     }
 
-    /// Waits for the close: the streams of the coordinator, which keeps them
-    /// open, end then.
-    pub async fn closed(&self) {
-        while !self.is_closed() {
-            self.changed().await;
-        }
-    }
-
-    /// Closes them, as Go's `Close`: the streams of the clients end, and those
-    /// of the coordinator.
+    /// Closes them, as Go's `Close`: the streams of the clients end.
     pub fn close(&self) {
         self.shared.closed.set(true);
         self.shared.changed.notify_waiters();

@@ -24,7 +24,7 @@ use std::time::Duration;
 use buffa::Message;
 use grpc_compio::server::SlotHandle;
 use oxia_async::watch;
-use oxia_ctl::{Assignments, Binding};
+use oxia_ctl::Assignments;
 use oxia_db::tests::poll_now;
 use oxia_error::Code;
 use oxia_proto::replication::KeySortingType;
@@ -161,15 +161,15 @@ async fn test_data_slot_find_slot_remembers_the_other_slots() {
 
 #[compio::test]
 async fn test_data_slot_find_slot_without_a_slot() {
-    let check = async |slot_ctx: &SlotContext<TestData>| {
-        let state = slot_ctx.local();
+    let unbound = async |slot_ctx: &SlotContext<TestData>| {
         // The slot goes on asking until the server is bound
         assert_eq!(open(slot_ctx, 1).await, None);
-        assert_eq!(state.status(), SlotStatus::Pending);
-        let instance_id = INSTANCE.to_owned();
-        let bind = |reply| ToCtl::Bind { instance_id, reply };
-        let bound = TestData::ask_ctl(slot_ctx, bind).await.unwrap();
-        assert_eq!(bound.unwrap(), Binding::Bound);
+        assert_eq!(slot_ctx.local().status(), SlotStatus::Pending);
+    };
+    on_data_slot(Start::Unbound, unbound, stop).await;
+
+    let check = async |slot_ctx: &SlotContext<TestData>| {
+        let state = slot_ctx.local();
         // A call of another instance opens nothing
         let other = Some("cluster-b".to_owned());
         assert_eq!(TestData::find_slot(slot_ctx, 1, true, other).await, None);
@@ -184,7 +184,7 @@ async fn test_data_slot_find_slot_without_a_slot() {
         assert_eq!(call.await, None);
         assert_eq!(state.status(), SlotStatus::Closing);
     };
-    on_data_slot(Start::Unbound, check, async |ctl| {
+    on_data_slot(Start::Bound, check, async |ctl| {
         let failed = ctl.await.unwrap_err().to_string();
         assert!(failed.contains("slot ctl panicked"), "{failed}");
     })
@@ -374,13 +374,16 @@ async fn open(slot_ctx: &SlotContext<TestData>, shard: i64) -> Option<SlotId> {
 /// The answer of the ctl slot to a question of the server's instance about `shard`, which the
 /// data slot learns nothing of.
 async fn ask(slot_ctx: &SlotContext<TestData>, shard: i64, may_open: bool) -> Found {
-    let find = |reply| ToCtl::Find {
+    let (reply, found) = oneshot::channel();
+    let find = ToCtl::Find {
         shard,
         may_open,
         instance_id: Some(INSTANCE.to_owned()),
         reply,
     };
-    TestData::ask_ctl(slot_ctx, find).await.unwrap()
+    let ctl = slot_ctx.bridge().mailbox(CTL_SLOT);
+    ctl.mail(find).await.unwrap();
+    found.await.unwrap()
 }
 
 /// The answer for a shard on `slot`.

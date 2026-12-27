@@ -12,15 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the coordinator's calls, by behavior: those to a shard, on the shards of a
-//! slot, and those for the whole server, on a data slot and a ctl slot.
+//! The tests of the coordinator's calls to a shard, by behavior, on the shards of a slot.
 
 mod calls;
 mod fixtures;
 mod followers;
 mod messages;
-mod server_calls;
 mod shards;
 mod status;
 mod terms;
-mod test_server;

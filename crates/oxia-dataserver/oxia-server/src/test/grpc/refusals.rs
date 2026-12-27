@@ -18,7 +18,7 @@ use oxia_error::{Code, ProtocolError};
 
 use super::fixtures::{
     AUTHORITY, CREATE_SESSION, GET_INFO, GET_SHARD_ASSIGNMENTS, GET_STATUS, HANDSHAKE,
-    HEALTH_CHECK, ID, NEW_TERM, Port, REPLICATE, SEND_SNAPSHOT, Start, TRUNCATE, invoke,
+    HEALTH_CHECK, ID, NEW_TERM, PUSH, Port, REPLICATE, SEND_SNAPSHOT, Start, TRUNCATE, invoke,
     with_server,
 };
 
@@ -33,6 +33,11 @@ async fn test_calls_of_another_instance_open_nothing() {
             (NEW_TERM, &[], Code::Unauthenticated),
             (REPLICATE, &[other, shard], Code::PermissionDenied),
             (REPLICATE, &[shard], Code::Unauthenticated),
+            // The ctl slot refuses these
+            (PUSH, &[other], Code::PermissionDenied),
+            (PUSH, &[], Code::Unauthenticated),
+            (GET_INFO, &[other], Code::PermissionDenied),
+            (GET_INFO, &[], Code::Unauthenticated),
         ] {
             for accepting in [0, 1] {
                 let refused = server.call(accepting, path, fields, b"\x10\x05").await;
@@ -52,17 +57,25 @@ async fn test_calls_of_another_instance_open_nothing() {
 }
 
 /// Before a handshake, the internal port takes the handshake and the probes
-/// only.
+/// only. The first one binds the server, for every slot.
 #[compio::test]
 async fn test_internal_calls_are_refused_before_a_handshake() {
     with_server(Start::Unbound, async |server| {
-        for path in [NEW_TERM, GET_INFO, "/unknown"] {
+        for path in [NEW_TERM, PUSH, GET_INFO, "/unknown"] {
             let refused = server.call(0, path, &[ID], b"\x10\x01").await;
             assert_eq!(refused.unwrap_err(), Code::Unavailable, "{path}");
         }
-        for path in [HANDSHAKE, HEALTH_CHECK] {
-            let answered = server.call(0, path, &[], b"").await;
-            assert_eq!(answered.unwrap(), "slot 0 runs []", "{path}");
+        let probed = server.call(0, HEALTH_CHECK, &[], b"").await;
+        assert_eq!(probed.unwrap(), "slot 0 runs []");
+        // It comes to the ctl slot, which refuses that it names no instance
+        let empty = server.call(0, HANDSHAKE, &[], b"").await;
+        assert_eq!(empty.unwrap_err(), Code::InvalidArgument);
+        server.open(0, 1).await.unwrap_err();
+
+        server.bind().await;
+        for accepting in [0, 1] {
+            let opened = server.open(accepting, 1).await;
+            assert_eq!(opened.unwrap(), "slot 0 runs [1]");
         }
     })
     .await;
@@ -81,7 +94,7 @@ async fn test_internal_calls_that_open_a_shard_are_refused_as_the_server_closes(
     ] {
         with_server(Start::Bound, async |server| {
             // The slot learns the instance of the server from the ctl slot
-            server.call(0, GET_INFO, &[ID], b"").await.unwrap();
+            server.call(0, "/unknown", &[ID], b"").await.unwrap();
             server.stop_ctl_slot().await;
             let client = server.client(0, Port::Internal, AUTHORITY);
             // The slot knows that the server closes when the second one comes
@@ -91,7 +104,7 @@ async fn test_internal_calls_that_open_a_shard_are_refused_as_the_server_closes(
                 assert_eq!(refused, Some(ProtocolError::ResourceUnavailable), "{path}");
             }
             // It still answers what no shard has a part in
-            server.call(0, GET_INFO, &[ID], b"").await.unwrap();
+            server.call(0, "/unknown", &[ID], b"").await.unwrap();
         })
         .await;
     }
