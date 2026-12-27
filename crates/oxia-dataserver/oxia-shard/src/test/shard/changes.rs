@@ -625,10 +625,12 @@ async fn a_shard_closes_while_its_files_open() {
             for _ in 0..turns {
                 yield_now().await;
             }
+            let is_open = lc.status().is_ok();
             lc.close().await;
             match opening.await.unwrap() {
                 Err(ShardError::Closed) => refused += 1,
-                opened => assert_eq!(opened.is_err(), fails, "{opened:?}"),
+                Err(_) => assert!(fails),
+                Ok(_) => assert!(is_open, "it starts on a shard that closes"),
             }
         })
         .await;

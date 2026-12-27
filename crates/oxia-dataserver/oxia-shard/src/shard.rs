@@ -352,8 +352,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             let ctx = turn.change.ctx.clone();
             let place = ctx.run_until_cancelled(shard.inner.state.lock()).await;
             let Some(mut place) = place.filter(|_| !ctx.is_cancelled()) else {
-                let refused = turn.change.refused.take();
-                let error = refused.unwrap_or_else(|| shard.interrupted());
+                let error = turn.refusal();
                 return turn.answer(answer, Err(error));
             };
             if place.is_none() && asked.opens_files() {
@@ -380,14 +379,24 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
-    /// Ends the change that runs early, if one that was asked for since makes it void.
+    /// Ends the change that runs early, if another one makes it void. That can have been asked for
+    /// before: the changes wait for their turn in the order in which their tasks start, which
+    /// needn't be this one's.
     fn end_void(&self) {
         let changes = self.inner.changes.borrow();
-        let mut changes = changes
+        let Some(at) = changes
             .iter()
-            .skip_while(|change| change.runs_in.get().is_none());
-        if let Some(running) = changes.next()
-            && changes.any(|later| later.asked.makes_void(running))
+            .position(|change| change.runs_in.get().is_some())
+        else {
+            return;
+        };
+        let (before, running, after) = (&changes[..at], &changes[at], &changes[at + 1..]);
+        if before
+            .iter()
+            .any(|other| other.asked.makes_void(running, false))
+            || after
+                .iter()
+                .any(|other| other.asked.makes_void(running, true))
         {
             running.ctx.cancel();
         }
@@ -524,8 +533,9 @@ impl Asked {
         is_taken.then_some(self.term)
     }
 
-    /// Whether the change that is `running` ends for this one, rather than wait for another server that
-    /// may be gone. One that the shard would refuse ends nothing.
+    /// Whether the change that is `running` ends for this one, which was asked for later or not,
+    /// rather than wait for another server that may be gone. One that the shard would refuse ends
+    /// nothing.
     ///
     /// - A later term: the member has to take part in the election.
     /// - The deletion of the shard: a split that starts over deletes members that may still be
@@ -534,7 +544,7 @@ impl Asked {
     ///   next stream takes the place of the one before: it gave up on the first, whose connection
     ///   may be dead, which the server only notices after two hours. One that doesn't say its term
     ///   may be of an earlier leader.
-    fn makes_void(self, running: &Change) -> bool {
+    fn makes_void(self, running: &Change, is_later: bool) -> bool {
         let Some(term) = running.runs_in.get() else {
             return false;
         };
@@ -543,7 +553,7 @@ impl Asked {
             Call::DeleteShard => self.term >= term,
             Call::Replicate | Call::SendSnapshot => {
                 let is_install = running.asked.call == Call::SendSnapshot;
-                is_install && self.term == term && self.term != INVALID_TERM
+                is_later && is_install && self.term == term && self.term != INVALID_TERM
             }
             _ => false,
         }
@@ -580,9 +590,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Turn<F, R> {
         }
     }
 
-    /// The change has its turn, on a shard in `term`, unless a later term waits: the election needs this
-    /// member, and the others are of earlier terms.
+    /// Why the change is refused, whose context is cancelled before it has started.
+    fn refusal(&self) -> ShardError {
+        let refused = self.change.refused.take();
+        refused.unwrap_or_else(|| self.shard.interrupted())
+    }
+
+    /// The change has its turn, on a shard in `term`, unless nobody wants it any more since the files
+    /// opened, or a later term waits: the election needs this member, and the others are of earlier terms.
     fn start(&mut self, term: i64) -> Result<(), ShardError> {
+        if self.change.ctx.is_cancelled() {
+            return Err(self.refusal());
+        }
         let (asked, changes) = (self.change.asked, &self.shard.inner.changes);
         let later = changes
             .borrow()
