@@ -130,7 +130,8 @@ oxia-config
 
 oxia-shard        ShardDirector, and a trait for each of the callers of a shard: ShardWriter,
                   ShardReader, ShardSession, ShardControl and ShardReplication; ShardError; the
-                  Director; and the shard: the Shard, with what it shows, and how it changes
+                  Director; and the shard: the Shard, with what it shows (status), and how it
+                  changes (change)
   config            the configuration of the Director, and that of the logs
   log               the Log, for the one who writes it, its LogReaders, and its offsets
   handler           what the Shard does with each call, in a file for each trait of its

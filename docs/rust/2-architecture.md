@@ -599,7 +599,7 @@ truncates nothing that is committed.
 
 - **Appending.** A proposal or a replicated entry is appended without waiting: fanwal
   writes the entries appended meanwhile together, and each append resolves once its
-  entry is durable, in the order of the offsets. The loop of the owner awaits them in
+  entry is durable, in the order of the offsets. A worker of the owner awaits them in
   order: a durable entry is the leader's vote for it, or what a follower acks. Every
   write waits for the disk; `storage.wal.sync` is ignored, with a warning.
 - **A failed append.** An entry holds its own offset, and is appended there: the log

@@ -40,6 +40,7 @@
     reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
 )]
 
+mod change;
 mod config;
 mod director;
 pub mod error;
@@ -48,6 +49,7 @@ mod log;
 pub mod replication;
 mod shard;
 mod state;
+mod status;
 
 use futures_util::Stream;
 use oxia_proto::io::oxia::proto::v1::{
@@ -59,11 +61,12 @@ use roble::Fs;
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::{Director, LeaderCount};
 pub use self::handler::MAX_WRITE_STREAM_PENDING_WRITES;
-pub use self::shard::{Role, Shard, ShardStatus};
+pub use self::shard::Shard;
 pub use self::state::fenced::FencedHead;
 pub use self::state::leader::{
     FollowerHead, Leadership, NewFollower, Notifications, Observer, Promise, SequenceUpdates,
 };
+pub use self::status::{Role, ShardStatus};
 /// The features that the shards support, which the server announces to the coordinator.
 pub use oxia_db::feature;
 /// What the reads of a shard give.
