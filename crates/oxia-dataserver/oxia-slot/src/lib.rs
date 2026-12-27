@@ -28,5 +28,9 @@ mod data;
 mod initial;
 mod route;
 
+#[cfg(test)]
+#[path = "test/lib/mod.rs"]
+pub(crate) mod tests;
+
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();

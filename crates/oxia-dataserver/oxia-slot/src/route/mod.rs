@@ -12,4 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Which slot runs a call.
+//! Which slot runs a call: that is all that "route" means here. Which services a port has is in the
+//! start of the data slots.
+
+mod nasty_method;
+mod route;
+
+pub(super) use self::nasty_method::find_method;

@@ -12,4 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What lets a call in before its handler.
+//! What lets a call in before its handler, by one question on each server:
+//! - `authority`, on the public port: was it sent to an authority that the assignments allow
+//!   ([`AuthorityControl`])?
+//! - `instance`, on the internal port and on the server of the ctl slot that its calls cross to: does
+//!   it come from the cluster that the server is bound to ([`InstanceControl`])?
+//!
+//! Both are layers of grpc-compio's, so they run on the slot that serves the call. The token of the
+//! call is checked before that, at the port, by grpc-compio's `Authenticate` (`oxia-auth`).
+
+mod authority;
+mod instance;
+
+pub(crate) use self::authority::AuthorityControl;
+pub(crate) use self::instance::{InstanceControl, ServerInstance};
