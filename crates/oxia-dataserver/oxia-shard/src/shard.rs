@@ -139,28 +139,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
         let _ = self.messages.send(Box::new(message(answer)));
         answered.await.unwrap_or(Err(ShardError::Closed))
     }
-
-    /// Checks that the shard has the role `role`, as the calls that don't wait for its changes
-    /// see it.
-    ///
-    /// # Errors
-    ///
-    /// - [`ShardError::Closed`]: the shard is closed, or closes.
-    /// - [`ShardError::NotLeader`]: `role` is the leader's, and the shard has another.
-    /// - [`ShardError::InvalidStatus`]: `role` is another one, which the shard doesn't have.
-    pub(crate) fn check_role(&self, role: Role) -> Result<(), ShardError> {
-        let current = self.fields.published.role();
-        if role == current {
-            return Ok(());
-        }
-        if self.tasks.is_closing() {
-            return Err(ShardError::Closed);
-        }
-        Err(match role {
-            Role::Leader => ShardError::NotLeader { role: current },
-            _ => ShardError::InvalidStatus { role: current },
-        })
-    }
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard for LocalShard<F, R> {

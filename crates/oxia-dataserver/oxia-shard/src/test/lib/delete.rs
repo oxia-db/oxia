@@ -24,7 +24,7 @@ use oxia_db::tests::{put, puts};
 
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, follow_with_entry, lead, simulate};
 use crate::error::ShardError;
-use crate::{Role, Shard, ShardControl, ShardReplication};
+use crate::{Role, Shard, ShardControl, ShardDirector, ShardReplication};
 
 #[compio::test]
 async fn test_shards_director_delete_shard_leader() {
@@ -137,7 +137,7 @@ async fn the_calls_that_wait_for_a_deletion_are_refused() {
         .await;
         drop(reading);
         deleting.await.unwrap();
-        let err = sd.check_role(Role::Leader).unwrap_err();
+        let err = env.director.get(1, Some(Role::Leader)).unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         let err = fencing.await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");

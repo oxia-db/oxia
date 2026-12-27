@@ -68,10 +68,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
                 _ => ShardError::NotMember,
             });
         };
-        if let Some(role) = role {
-            shard.check_role(role)?;
+        let current = shard.fields.published.role();
+        if role.is_none_or(|role| role == current) {
+            return Ok(shard);
         }
-        Ok(shard)
+        if shard.tasks.is_closing() {
+            return Err(ShardError::Closed);
+        }
+        Err(match role {
+            Some(Role::Leader) => ShardError::NotLeader { role: current },
+            _ => ShardError::InvalidStatus { role: current },
+        })
     }
 
     fn get_or_create(&self, id: i64) -> Result<Rc<LocalShard<F, R>>, ShardError> {
