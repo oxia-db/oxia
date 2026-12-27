@@ -25,11 +25,11 @@ use roble::Fs;
 
 use super::Follower;
 use crate::SplitRange;
+use crate::change::Stream;
 use crate::env::ShardEnv;
 use crate::error::ShardError;
-use crate::message::Stream;
 use crate::replication::ReplicationProvider;
-use crate::state::{Changed, ShardRole, ShardState};
+use crate::state::{Outcome, ShardRole, ShardState};
 use crate::storage;
 use crate::storage::log::Log;
 use crate::storage::replica::Replica;
@@ -63,7 +63,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     term: i64,
     split: Option<SplitRange>,
     stream: Stream,
-) -> Changed<F, R, ()> {
+) -> Outcome<F, R, ()> {
     let Stream {
         mut requests,
         replies,

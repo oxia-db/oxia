@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A shard, in whatever role it has, and what each message does to it.
+//! A shard, in whatever role it has, and what each change does to it.
 
 use std::rc::Rc;
 
@@ -20,9 +20,9 @@ use oxia_async::{CancellationToken, Promise};
 use oxia_db::{Database, INVALID_TERM};
 use roble::Fs;
 
+use crate::change::Stream;
+use crate::change::{Answer, ShardChange};
 use crate::error::ShardError;
-use crate::message::Stream;
-use crate::message::{Answer, ShardMessage};
 use crate::replication::ReplicationProvider;
 use crate::state::fenced::Fenced;
 use crate::state::follower::Follower;
@@ -34,7 +34,7 @@ use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// What a change of a shard gives back: the shard in its next role, or as it was if it
 /// refused the change, or none if its files are closed; and the answer to the call.
-pub(crate) type Changed<F, R, T> = (Option<ShardState<F, R>>, Result<T, ShardError>);
+pub(crate) type Outcome<F, R, T> = (Option<ShardState<F, R>>, Result<T, ShardError>);
 
 /// What a shard does in a role. A change consumes the role, and gives the next one.
 ///
@@ -72,18 +72,18 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationProvider + 'static>:
     /// Fences the shard in `term`, with `config`, if the call has one, and returns where its
     /// log ends, for the election.
     async fn new_term(self, term: i64, config: Option<&NewTermConfig>)
-    -> Changed<F, R, FencedHead>;
+    -> Outcome<F, R, FencedHead>;
 
     /// Leads the shard in the term of `leadership`, once its followers agree.
     async fn become_leader(
         self,
         ctx: &CancellationToken,
         leadership: &Leadership,
-    ) -> Changed<F, R, ()>;
+    ) -> Outcome<F, R, ()>;
 
     /// Drops the entries of the log after `head_offset`, the last one in common with the
     /// leader of `term`, and returns the offset of the last one left.
-    async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64>;
+    async fn truncate(self, term: i64, head_offset: i64) -> Outcome<F, R, i64>;
 
     /// Takes the entries of `stream`, of the leader of `term`, or of one that doesn't say
     /// it. The promise is kept once the stream ends.
@@ -92,7 +92,7 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationProvider + 'static>:
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Changed<F, R, oxia_async::Promise<Result<(), ShardError>>>;
+    ) -> Outcome<F, R, oxia_async::Promise<Result<(), ShardError>>>;
 
     /// Replaces the log and the database with the snapshot of `stream`, of the leader of
     /// `term`, or of one that doesn't say it.
@@ -102,7 +102,7 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationProvider + 'static>:
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Changed<F, R, ()>;
+    ) -> Outcome<F, R, ()>;
 }
 
 /// A shard whose files are open, in the role that it has in its term.
@@ -142,19 +142,19 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
-    /// Changes the shard as `message` says. What waits for another server does so in `ctx`, the
-    /// context of the change.
+    /// Makes `change`, and gives back what it ended with. What waits for another server does so in
+    /// `ctx`, the context of the change.
     ///
     /// The large changes are in boxes of their own: a task has room for the largest, and moving it
     /// about would take most of a stack.
-    pub(crate) async fn change(
+    pub(crate) async fn make_change(
         self,
         ctx: &CancellationToken,
-        message: ShardMessage,
-    ) -> Ended<F, R> {
+        change: ShardChange,
+    ) -> EndedChange<F, R> {
         let state = self;
-        match message {
-            ShardMessage::NewTerm {
+        match change {
+            ShardChange::NewTerm {
                 term,
                 config,
                 answer,
@@ -164,9 +164,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 let next = || state.replica().term().number.wrapping_add(1);
                 let term = term.unwrap_or_else(next);
                 let fenced = Box::pin(state.new_term(term, config.as_ref())).await;
-                Ended::new(fenced, answer)
+                EndedChange::new(fenced, answer)
             }
-            ShardMessage::BecomeLeader {
+            ShardChange::BecomeLeader {
                 leadership,
                 mut answer,
                 ..
@@ -181,22 +181,22 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                         led.await
                     }
                 };
-                Ended::new(changed, answer)
+                EndedChange::new(changed, answer)
             }
-            ShardMessage::Truncate {
+            ShardChange::Truncate {
                 term,
                 head_offset,
                 answer,
                 ..
-            } => Ended::new(Box::pin(state.truncate(term, head_offset)).await, answer),
-            ShardMessage::Replicate {
+            } => EndedChange::new(Box::pin(state.truncate(term, head_offset)).await, answer),
+            ShardChange::Replicate {
                 term,
                 split,
                 stream,
                 answer,
                 ..
-            } => Ended::new(Box::pin(state.replicate(term, split, stream)).await, answer),
-            ShardMessage::InstallSnapshot {
+            } => EndedChange::new(Box::pin(state.replicate(term, split, stream)).await, answer),
+            ShardChange::InstallSnapshot {
                 term,
                 split,
                 stream,
@@ -204,9 +204,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 ..
             } => {
                 let installed = Box::pin(state.install_snapshot(ctx, term, split, stream)).await;
-                Ended::new(installed, answer)
+                EndedChange::new(installed, answer)
             }
-            ShardMessage::AddFollower {
+            ShardChange::AddFollower {
                 new_follower,
                 answer,
             } => {
@@ -214,9 +214,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                     Ok(leader) => leader.add_follower(ctx, &new_follower).await,
                     Err(error) => Err(error),
                 };
-                Ended::new((Some(state), added), answer)
+                EndedChange::new((Some(state), added), answer)
             }
-            ShardMessage::RemoveObserver {
+            ShardChange::RemoveObserver {
                 term,
                 follower,
                 target_shard,
@@ -229,9 +229,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                     }
                     Err(error) => Err(error),
                 };
-                Ended::new((Some(state), removed), answer)
+                EndedChange::new((Some(state), removed), answer)
             }
-            ShardMessage::Freeze {
+            ShardChange::Freeze {
                 term,
                 frozen,
                 answer,
@@ -240,18 +240,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                     Ok(leader) => leader.freeze(frozen).await,
                     Err(error) => Err(error),
                 };
-                Ended::new((Some(state), head_offset), answer)
+                EndedChange::new((Some(state), head_offset), answer)
             }
-            ShardMessage::Delete {
+            ShardChange::Delete {
                 namespace,
                 term,
                 answer,
             } => {
                 let deleted = Box::pin(delete(state, &namespace, term)).await;
                 let is_deleted = deleted.1.is_ok();
-                Ended {
+                EndedChange {
                     is_deleted,
-                    ..Ended::new(deleted, answer)
+                    ..EndedChange::new(deleted, answer)
                 }
             }
         }
@@ -259,22 +259,22 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
 }
 
 /// A change that ended.
-pub(crate) struct Ended<F: Fs + 'static, R: ReplicationProvider + 'static> {
+pub(crate) struct EndedChange<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// The shard in its next role, or none if its files are closed.
     pub(crate) state: Option<Box<ShardState<F, R>>>,
     /// Whether the files of the shard are gone, so that the loop has to end it. Without them for
-    /// another reason, as after a deletion that failed, the next message opens them again.
+    /// another reason, as after a deletion that failed, the next change opens them again.
     pub(crate) is_deleted: bool,
     /// Gives the answer, once the loop has the shard back: whoever hears it finds the shard in
     /// its next role.
     pub(crate) answer: Box<dyn FnOnce()>,
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> Ended<F, R> {
-    fn new<T: 'static>((state, result): Changed<F, R, T>, answer: Answer<T>) -> Self {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> EndedChange<F, R> {
+    fn new<T: 'static>((state, result): Outcome<F, R, T>, answer: Answer<T>) -> Self {
         let state = state.map(Box::new);
         let answer = Box::new(move || answer.resolve(result));
-        Ended {
+        EndedChange {
             state,
             is_deleted: false,
             answer,
@@ -303,7 +303,7 @@ async fn delete<F: Fs + 'static, R: ReplicationProvider + 'static>(
     state: ShardState<F, R>,
     namespace: &str,
     term: i64,
-) -> Changed<F, R, ()> {
+) -> Outcome<F, R, ()> {
     let env = Rc::clone(state.replica().env());
     let current = state.replica().term().number;
     if term < current {
@@ -370,7 +370,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Shar
         self,
         term: i64,
         config: Option<&NewTermConfig>,
-    ) -> Changed<F, R, FencedHead> {
+    ) -> Outcome<F, R, FencedHead> {
         in_role!(self, role => role.new_term(term, config).await)
     }
 
@@ -378,11 +378,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Shar
         self,
         ctx: &CancellationToken,
         leadership: &Leadership,
-    ) -> Changed<F, R, ()> {
+    ) -> Outcome<F, R, ()> {
         in_role!(self, role => role.become_leader(ctx, leadership).await)
     }
 
-    async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
+    async fn truncate(self, term: i64, head_offset: i64) -> Outcome<F, R, i64> {
         in_role!(self, role => role.truncate(term, head_offset).await)
     }
 
@@ -391,7 +391,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Shar
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
+    ) -> Outcome<F, R, Promise<Result<(), ShardError>>> {
         in_role!(self, role => role.replicate(term, split, stream).await)
     }
 
@@ -401,7 +401,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Shar
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Changed<F, R, ()> {
+    ) -> Outcome<F, R, ()> {
         in_role!(self, role => role.install_snapshot(ctx, term, split, stream).await)
     }
 }

@@ -15,10 +15,10 @@
 //! A shard on this server: what the traits of its callers are implemented for, and the loop that
 //! alone changes its state.
 //!
-//! What moves the shard from one role to the next comes as messages (`message`), which the loop takes
-//! one at a time, in the order in which they come, but for a later term, which goes ahead. A change
+//! What moves the shard from one role to the next is a [`ShardChange`], which the loop takes
+//! one at a time, in the order in which they come, but for a later term, which goes ahead. It
 //! runs in a task of its own, with the state of the shard (`state`), and gives it back in its next
-//! role: the loop never waits for anything but the next message, and the end of the change.
+//! role: the loop never waits for anything but the next change, and the end of the one under way.
 
 use std::cell::Cell;
 use std::cmp::Reverse;
@@ -35,24 +35,25 @@ use oxia_metrics::UpDownCounter;
 use roble::Fs;
 use tokio::sync::mpsc;
 
+use crate::change::{Answer, ShardChange};
 use crate::env::ShardEnv;
 use crate::error::ShardError;
-use crate::message::{Answer, ShardMessage};
 use crate::published::Published;
 use crate::replication::ReplicationProvider;
 use crate::state::leader::Serving;
-use crate::state::{Ended, ShardRole, ShardState};
+use crate::state::{EndedChange, ShardRole, ShardState};
 use crate::storage;
 use crate::{DirectorConfig, Role, Shard};
 
 /// The [`Shard`] of a [`Director`](crate::Director), on this server, beside its other members on
-/// theirs. Its clients take what it publishes, and the other calls are messages to its event loop.
+/// theirs. Its clients take what it publishes, and the other calls are changes for its event loop to
+/// make.
 ///
 /// It closes once its last holder drops it too.
 pub struct LocalShard<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(crate) fields: Rc<Fields<F, R>>,
-    /// The messages to the event loop, which takes them in their order.
-    messages: mpsc::UnboundedSender<Box<ShardMessage>>,
+    /// To the event loop, which takes them in their order.
+    changes: mpsc::UnboundedSender<Box<ShardChange>>,
     /// The event loop, in the context of the shard: once it is cancelled, the shard is closed, or
     /// closes. It answers no call from then on: another member may lead it since, and what this one
     /// has is then old.
@@ -107,7 +108,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
             published: Rc::default(),
             closed: Cell::new(Err(ShardError::Closed)),
         });
-        let (messages, to_take) = mpsc::unbounded_channel();
+        let (changes, to_take) = mpsc::unbounded_channel();
         let shard = Rc::clone(&fields);
         tasks.spawn(run_event_loop(
             shard,
@@ -117,22 +118,22 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
         ));
         LocalShard {
             fields,
-            messages,
+            changes,
             tasks,
         }
     }
 
-    /// Sends the event loop the message that `message` makes with what gives its answer, which this
+    /// Sends the event loop the change that `change` makes with what gives its answer, which this
     /// returns. It is for `call`, as the server names it, of `term`.
     pub(crate) async fn tell<T>(
         &self,
         call: &'static str,
         term: i64,
-        message: impl FnOnce(Answer<T>) -> ShardMessage,
+        change: impl FnOnce(Answer<T>) -> ShardChange,
     ) -> Result<T, ShardError> {
         let (answer, answered) = Answer::new(call, self.fields.id, term);
-        // A loop that has ended, or that ends, drops the message, and its answer with it
-        let _ = self.messages.send(Box::new(message(answer)));
+        // A loop that has ended, or that ends, drops the change, and its answer with it
+        let _ = self.changes.send(Box::new(change(answer)));
         answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
@@ -178,13 +179,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard for LocalShard<F, 
     }
 }
 
-/// Changes `shard` as the `messages` say, until its context is cancelled, by its holder or as it is
+/// Makes the `changes` of `shard`, until its context is cancelled, by its holder or as it is
 /// deleted, then closes it. It counts it in `leaders_count` or in `followers_count`.
 async fn run_event_loop<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: Rc<Fields<F, R>>,
     leaders_count: Rc<UpDownCounter>,
     followers_count: Rc<UpDownCounter>,
-    mut messages: mpsc::UnboundedReceiver<Box<ShardMessage>>,
+    mut changes: mpsc::UnboundedReceiver<Box<ShardChange>>,
 ) {
     let mut event_loop = EventLoop {
         shard,
@@ -201,27 +202,27 @@ async fn run_event_loop<F: Fs + 'static, R: ReplicationProvider + 'static>(
             biased;
             // The last holder of the shard cancels it as it goes
             () = event_loop.shard.ctx.cancelled() => break,
-            Some(message) = messages.recv() => event_loop.waiting.push_back(message),
+            Some(change) = changes.recv() => event_loop.waiting.push_back(change),
             event = ended(&mut event_loop.under_way) => event_loop.on_event(event),
         }
         // A shard that was just deleted opens for none of those that wait
         while !event_loop.shard.ctx.is_cancelled()
             && event_loop.under_way.is_none()
-            && let Some(message) = event_loop.next()
+            && let Some(change) = event_loop.next()
         {
-            event_loop.start(message);
+            event_loop.start(change);
         }
         if let Some(under_way) = &event_loop.under_way
             && event_loop
                 .waiting
                 .iter()
-                .any(|message| under_way.ends_for(message))
+                .any(|change| under_way.ends_for(change))
         {
             under_way.tasks.ctx().cancel();
         }
     }
     // The callers that wait hear that the shard is closed, and so do those that come
-    drop(messages);
+    drop(changes);
     event_loop.waiting.clear();
     // Apart, as every shard has this future, and few of them close
     let closed = Box::pin(event_loop.close()).await;
@@ -235,8 +236,8 @@ struct EventLoop<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// or they didn't open again after a failure. It is boxed for a shard at rest to be small.
     state: Option<Box<ShardState<F, R>>>,
     under_way: Option<UnderWay<F, R>>,
-    /// The messages that wait for what is under way, in the order in which they came.
-    waiting: VecDeque<Box<ShardMessage>>,
+    /// The changes that wait for what is under way, in the order in which they came.
+    waiting: VecDeque<Box<ShardChange>>,
     /// Whether the files opened once: the snapshots that a previous run left are gone.
     has_opened: bool,
     /// Where the shard counts itself, in the role `counted`: one that is open and doesn't lead is a
@@ -251,16 +252,16 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> EventLoop<F, R> {
     fn on_event(&mut self, event: Option<Event<F, R>>) {
         self.under_way = None;
         match event {
-            Some(Event::Opened(Ok(state))) => {
+            Some(Event::FilesOpened(Ok(state))) => {
                 self.has_opened = true;
                 self.put(Some(state));
             }
-            Some(Event::Opened(Err(error))) => {
-                if let Some(message) = self.waiting.pop_front() {
-                    message.refuse(error);
+            Some(Event::FilesOpened(Err(error))) => {
+                if let Some(change) = self.waiting.pop_front() {
+                    change.refuse(error);
                 }
             }
-            Some(Event::Changed(Ended {
+            Some(Event::ChangeEnded(EndedChange {
                 state,
                 is_deleted,
                 answer,
@@ -276,10 +277,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> EventLoop<F, R> {
         }
     }
 
-    /// The message to start next: the first that came, but for a new term after the shard's, the
+    /// The change to start next: the first that came, but for a new term after the shard's, the
     /// latest of them, which goes ahead of the others. They are of earlier terms, and hear so once
     /// they start: an election doesn't wait for them, and needs this member.
-    fn next(&mut self) -> Option<Box<ShardMessage>> {
+    fn next(&mut self) -> Option<Box<ShardChange>> {
         // It opens the files first, if it can: the term of the shard isn't known until then
         if let Some(state) = &self.state {
             let term = state.replica().term().number;
@@ -287,7 +288,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> EventLoop<F, R> {
                 .waiting
                 .iter()
                 .enumerate()
-                .filter_map(|(i, message)| Some((message.new_term_after(term)?, Reverse(i))));
+                .filter_map(|(i, change)| Some((change.new_term_after(term)?, Reverse(i))));
             if let Some((_, Reverse(i))) = new_terms.max() {
                 overtake(&mut self.waiting, i);
             }
@@ -295,32 +296,32 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> EventLoop<F, R> {
         self.waiting.pop_front()
     }
 
-    /// Starts the change that `message` asks for, or the open of the files for it, which then
+    /// Starts the change that `change` asks for, or the open of the files for it, which then
     /// waits ahead of the others. Nothing is under way then if it is refused: only a leader takes it.
-    fn start(&mut self, message: Box<ShardMessage>) {
+    fn start(&mut self, change: Box<ShardChange>) {
         let ctx = self.shard.ctx.child_token();
         if let Some(state) = self.state.take() {
-            let term = message.term().max(state.replica().term().number);
-            let is_install = matches!(*message, ShardMessage::InstallSnapshot { .. });
+            let term = change.term().max(state.replica().term().number);
+            let is_install = matches!(*change, ShardChange::InstallSnapshot { .. });
             let work = {
                 let ctx = ctx.clone();
-                async move { Event::Changed(state.change(&ctx, *message).await) }
+                async move { Event::ChangeEnded(state.make_change(&ctx, *change).await) }
             };
             self.under_way = Some(UnderWay::new(ctx, term, is_install, work));
             return;
         }
-        let Some((namespace, key_sorting)) = message.opens_with() else {
+        let Some((namespace, key_sorting)) = change.opens_with() else {
             let role = Role::NotMember;
-            message.refuse(ShardError::NotLeader { role });
+            change.refuse(ShardError::NotLeader { role });
             return;
         };
         let shard = &self.shard;
         let (config, published) = (Rc::clone(&shard.config), Rc::clone(&shard.published));
         let env = ShardEnv::new(shard.ctx.clone(), namespace, shard.id, config, published);
-        self.waiting.push_front(message);
+        self.waiting.push_front(change);
         let opened = Box::pin(open(env, key_sorting, self.has_opened));
-        // No message ends it early: the term of the shard isn't known until then
-        let work = async move { Event::Opened(opened.await) };
+        // No change ends it early: the term of the shard isn't known until then
+        let work = async move { Event::FilesOpened(opened.await) };
         self.under_way = Some(UnderWay::new(ctx, i64::MAX, false, work));
     }
 
@@ -397,7 +398,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> UnderWay<F, R> {
         }
     }
 
-    /// Whether it ends for `message`, which waits for it, rather than wait for another server that
+    /// Whether it ends for `change`, which waits for it, rather than wait for another server that
     /// may be gone. A change that the shard would refuse ends nothing.
     ///
     /// - A later term: the member has to take part in the election.
@@ -407,11 +408,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> UnderWay<F, R> {
     ///   next stream takes the place of the one before: it gave up on the first, whose connection
     ///   may be dead, which the server only notices after two hours. One that doesn't say its term
     ///   may be of an earlier leader.
-    fn ends_for(&self, message: &ShardMessage) -> bool {
-        match message {
-            ShardMessage::NewTerm { .. } => message.new_term_after(self.term).is_some(),
-            ShardMessage::Delete { term, .. } => *term >= self.term,
-            ShardMessage::InstallSnapshot { term, .. } | ShardMessage::Replicate { term, .. } => {
+    fn ends_for(&self, change: &ShardChange) -> bool {
+        match change {
+            ShardChange::NewTerm { .. } => change.new_term_after(self.term).is_some(),
+            ShardChange::Delete { term, .. } => *term >= self.term,
+            ShardChange::InstallSnapshot { term, .. } | ShardChange::Replicate { term, .. } => {
                 self.is_install && *term == self.term && *term != INVALID_TERM
             }
             _ => false,
@@ -422,31 +423,31 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> UnderWay<F, R> {
 /// What a task that is under way ends with.
 enum Event<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// The files are open, for the change that waits ahead of the others, or don't open.
-    Opened(Result<Box<ShardState<F, R>>, ShardError>),
-    Changed(Ended<F, R>),
+    FilesOpened(Result<Box<ShardState<F, R>>, ShardError>),
+    ChangeEnded(EndedChange<F, R>),
 }
 
-/// Puts the new term at `i` ahead of the messages that wait before it. A stream or a snapshot among
+/// Puts the new term at `i` ahead of the changes that wait before it. A stream or a snapshot among
 /// them whose leader doesn't say its term ends, as it would once it had started: it is of an earlier
 /// term, and would be taken for one of the new term.
-fn overtake(waiting: &mut VecDeque<Box<ShardMessage>>, i: usize) {
+fn overtake(waiting: &mut VecDeque<Box<ShardChange>>, i: usize) {
     let overtaken: Vec<_> = waiting.drain(..i).collect();
     let new_term = waiting.pop_front();
-    for message in overtaken.into_iter().rev() {
+    for change in overtaken.into_iter().rev() {
         let is_without_term = matches!(
-            *message,
-            ShardMessage::Replicate {
+            *change,
+            ShardChange::Replicate {
                 term: INVALID_TERM,
                 ..
-            } | ShardMessage::InstallSnapshot {
+            } | ShardChange::InstallSnapshot {
                 term: INVALID_TERM,
                 ..
             }
         );
         if is_without_term {
-            message.refuse(ShardError::StreamEnded);
+            change.refuse(ShardError::StreamEnded);
         } else {
-            waiting.push_front(message);
+            waiting.push_front(change);
         }
     }
     if let Some(new_term) = new_term {

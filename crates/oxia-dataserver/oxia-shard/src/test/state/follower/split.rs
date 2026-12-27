@@ -30,8 +30,8 @@ use oxia_proto::replication::{Append, Feature};
 use roble::sim::SimFs;
 
 use super::fixtures::*;
+use crate::change::Stream;
 use crate::error::ShardError;
-use crate::message::Stream;
 use crate::state::leader::tests::become_leader;
 use crate::state::{ShardRole, ShardState};
 use crate::storage::log::tests::TempDir;

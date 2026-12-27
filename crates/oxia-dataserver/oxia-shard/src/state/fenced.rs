@@ -28,13 +28,13 @@ use oxia_db::{DatabaseReader, INVALID_OFFSET, INVALID_TERM, feature};
 use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
+use crate::change::Stream;
 use crate::env::ShardEnv;
 use crate::error::ShardError;
-use crate::message::Stream;
 use crate::replication::ReplicationProvider;
 use crate::state::follower::{Follower, snapshot};
 use crate::state::leader;
-use crate::state::{Changed, ShardRole, ShardState};
+use crate::state::{Outcome, ShardRole, ShardState};
 use crate::storage;
 use crate::storage::log::Log;
 use crate::storage::replica::{Applying, Replica};
@@ -118,7 +118,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Fenc
         self,
         term: i64,
         config: Option<&NewTermConfig>,
-    ) -> Changed<F, R, FencedHead> {
+    ) -> Outcome<F, R, FencedHead> {
         if let Err(error) = check_new_term(&self.replica, term, config) {
             return (Some(self.into()), Err(error));
         }
@@ -130,7 +130,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Fenc
         self,
         ctx: &CancellationToken,
         leadership: &Leadership,
-    ) -> Changed<F, R, ()> {
+    ) -> Outcome<F, R, ()> {
         if let Err(error) = self.replica.check_term(leadership.term) {
             return (Some(self.into()), Err(error));
         }
@@ -138,7 +138,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Fenc
         leader::become_leader(ctx, log, replica, leadership).await
     }
 
-    async fn truncate(mut self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
+    async fn truncate(mut self, term: i64, head_offset: i64) -> Outcome<F, R, i64> {
         if let Err(error) = self.replica.check_term(term) {
             return (Some(self.into()), Err(error));
         }
@@ -158,7 +158,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Fenc
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
+    ) -> Outcome<F, R, Promise<Result<(), ShardError>>> {
         if term != INVALID_TERM
             && let Err(error) = self.replica.check_term(term)
         {
@@ -176,7 +176,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Fenc
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Changed<F, R, ()> {
+    ) -> Outcome<F, R, ()> {
         snapshot::install(ctx, self, term, split, stream).await
     }
 }
@@ -192,7 +192,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     mut replica: Replica<F, R>,
     term: i64,
     config: Option<&NewTermConfig>,
-) -> Changed<F, R, FencedHead> {
+) -> Outcome<F, R, FencedHead> {
     let current = replica.reader().key_sorting();
     let key_sorting = config.and_then(|config| config.key_sorting);
     if let Some(key_sorting) = key_sorting.filter(|wanted| *wanted != current) {

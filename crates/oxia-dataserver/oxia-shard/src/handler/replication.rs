@@ -17,13 +17,13 @@
 
 use roble::Fs;
 
+use crate::change::{REPLICATE, SEND_SNAPSHOT, ShardChange, Stream, TRUNCATE};
 use crate::error::ShardError;
-use crate::message::{REPLICATE, SEND_SNAPSHOT, ShardMessage, Stream, TRUNCATE};
 use crate::replication::ReplicationProvider;
 use crate::{LocalShard, ShardReplication, SplitRange};
 use oxia_stream::{Replies, Requests};
 
-/// They are messages to the event loop.
+/// They are changes, which the event loop makes.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for LocalShard<F, R> {
     async fn truncate(
         &self,
@@ -31,7 +31,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Loc
         term: i64,
         head_offset: i64,
     ) -> Result<i64, ShardError> {
-        self.tell(TRUNCATE, term, |answer| ShardMessage::Truncate {
+        self.tell(TRUNCATE, term, |answer| ShardChange::Truncate {
             namespace: namespace.to_owned(),
             term,
             head_offset,
@@ -48,7 +48,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Loc
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        let replicated = self.tell(REPLICATE, term, |answer| ShardMessage::Replicate {
+        let replicated = self.tell(REPLICATE, term, |answer| ShardChange::Replicate {
             namespace: namespace.to_owned(),
             term,
             split,
@@ -68,14 +68,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Loc
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        self.tell(SEND_SNAPSHOT, term, |answer| {
-            ShardMessage::InstallSnapshot {
-                namespace: namespace.to_owned(),
-                term,
-                split,
-                stream: Stream { requests, replies },
-                answer,
-            }
+        self.tell(SEND_SNAPSHOT, term, |answer| ShardChange::InstallSnapshot {
+            namespace: namespace.to_owned(),
+            term,
+            split,
+            stream: Stream { requests, replies },
+            answer,
         })
         .await
     }

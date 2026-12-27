@@ -22,7 +22,8 @@
 //! | [`ShardControl`](crate::ShardControl) (`control`) | the coordinator | through the event loop, but for the status |
 //! | [`ShardReplication`](crate::ShardReplication) (`replication`) | the leader of the shard, on another server | through the event loop |
 //!
-//! A call through the event loop is a message to it, and waits for its turn. A direct one never
+//! A call through the event loop is a [`ShardChange`](crate::change::ShardChange), which waits for its
+//! turn. A direct one never
 //! reaches the loop: it takes what the shard [publishes](crate::published), and goes on with that while
 //! the shard changes.
 

@@ -24,9 +24,9 @@
 //! calls of [`replication`]. The `Log` and the `Replica`, this member's copy of the shard with its
 //! [database](oxia_db), go from one role to the next, open (`storage`).
 //!
-//! One loop alone changes the state (`shard`), by the messages of the coordinator and of the leaders
-//! of other servers, one at a time. The clients, and the status, don't wait for it: they take what the
-//! shard publishes (`published`).
+//! One loop alone changes the state (`shard`), by the changes that the coordinator and the leaders
+//! of other servers ask for, one at a time. The clients, and the status, don't wait for it: they take
+//! what the shard publishes (`published`).
 //!
 //! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data server
 //! (`oxia-slot`) runs their calls on the shards.
@@ -36,12 +36,12 @@
     reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
 )]
 
+mod change;
 mod config;
 mod director;
 mod env;
 pub mod error;
 mod handler;
-mod message;
 mod published;
 pub mod replication;
 mod shard;

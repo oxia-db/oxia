@@ -22,12 +22,12 @@ use roble::Fs;
 
 use super::snapshot;
 use super::upstream::Upstream;
+use crate::change::Stream;
 use crate::error::ShardError;
-use crate::message::Stream;
 use crate::replication::ReplicationProvider;
 use crate::state::fenced::{check_new_term, fence, truncate};
 use crate::state::leader;
-use crate::state::{Changed, ShardRole};
+use crate::state::{Outcome, ShardRole};
 use crate::storage::log::Log;
 use crate::storage::replica::Replica;
 use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
@@ -85,7 +85,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
         self,
         term: i64,
         config: Option<&NewTermConfig>,
-    ) -> Changed<F, R, FencedHead> {
+    ) -> Outcome<F, R, FencedHead> {
         if let Err(error) = check_new_term(self.replica(), term, config) {
             return (Some(self.into()), Err(error));
         }
@@ -97,7 +97,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
         self,
         ctx: &CancellationToken,
         leadership: &Leadership,
-    ) -> Changed<F, R, ()> {
+    ) -> Outcome<F, R, ()> {
         if let Err(error) = self.replica().check_term(leadership.term) {
             return (Some(self.into()), Err(error));
         }
@@ -105,7 +105,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
         leader::become_leader(ctx, log, replica, leadership).await
     }
 
-    async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
+    async fn truncate(self, term: i64, head_offset: i64) -> Outcome<F, R, i64> {
         let role = self.role();
         let refused = if self.is_streaming() {
             Some(ShardError::StreamAlreadyOpen)
@@ -134,7 +134,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
+    ) -> Outcome<F, R, Promise<Result<(), ShardError>>> {
         let is_streaming = self.is_streaming();
         if term == INVALID_TERM && is_streaming {
             return (Some(self.into()), Err(ShardError::StreamAlreadyOpen));
@@ -172,7 +172,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Changed<F, R, ()> {
+    ) -> Outcome<F, R, ()> {
         if self.is_streaming() {
             return (Some(self.into()), Err(ShardError::StreamAlreadyOpen));
         }

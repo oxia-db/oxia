@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The state of a shard, [`ShardState`]: the role that it has in its term. Each message consumes the
+//! The state of a shard, [`ShardState`]: the role that it has in its term. Each change consumes the
 //! one, and gives the next:
 //!
 //! - [`NotMember`](notmember::NotMember), before its first term. A new term fences it, and the
@@ -23,7 +23,7 @@
 //! - [`Leader`](leader::Leader), which steps down for another leader of its term, and follows it.
 //!
 //! A later term fences any of them, and a deletion ends any of them. The [event loop](crate::shard)
-//! has the state, and passes the messages on, one at a time.
+//! has the state, and makes the changes, one at a time.
 
 pub(crate) mod fenced;
 pub(crate) mod follower;
@@ -31,4 +31,4 @@ pub(crate) mod leader;
 mod notmember;
 mod state;
 
-pub(crate) use self::state::{Changed, Ended, ShardRole, ShardState};
+pub(crate) use self::state::{EndedChange, Outcome, ShardRole, ShardState};

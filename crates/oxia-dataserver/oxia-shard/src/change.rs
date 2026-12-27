@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What a shard is told.
+//! What a shard is asked to change.
 
 use oxia_async::{Promise, Resolver, promise};
 use oxia_db::{INVALID_TERM, feature};
@@ -22,7 +22,7 @@ use oxia_stream::{Replies, Requests};
 use crate::error::ShardError;
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, SplitRange};
 
-// The call of each message, in their order, as the server names it, for the logs
+// The call of each change, in their order, as the server names it, for the logs
 pub(crate) const NEW_TERM: &str = "NewTerm";
 pub(crate) const BECOME_LEADER: &str = "BecomeLeader";
 pub(crate) const TRUNCATE: &str = "Truncate";
@@ -33,10 +33,10 @@ pub(crate) const REMOVE_OBSERVER: &str = "RemoveObserver";
 pub(crate) const FREEZE_SHARD: &str = "FreezeShard";
 pub(crate) const DELETE_SHARD: &str = "DeleteShard";
 
-/// What a shard is told, by the coordinator or by the leader on another server: each message is a
-/// change, which its [event loop](crate::shard) makes with nothing else beside it, in the order in
-/// which they come.
-pub(crate) enum ShardMessage {
+/// What the coordinator, or a leader on another server, asks a shard to change. Its
+/// [event loop](crate::shard) makes one at a time, in the order in which they come. The reads, the
+/// writes and the status change no state, and never go through the loop.
+pub(crate) enum ShardChange {
     /// Be fenced in `term`, for an election.
     NewTerm {
         namespace: String,
@@ -117,7 +117,7 @@ pub(crate) struct Stream {
     pub(crate) replies: Replies,
 }
 
-/// What gives the answer to a message to its caller. Dropped without one, it tells them that the
+/// What gives the answer to a change to its caller. Dropped without one, it tells them that the
 /// shard is closed.
 pub(crate) struct Answer<T> {
     /// The call, as the server names it, with its shard and its term.
@@ -158,26 +158,26 @@ impl<T> Answer<T> {
     }
 }
 
-impl ShardMessage {
+impl ShardChange {
     /// The term that the caller says, or [`INVALID_TERM`].
     pub(crate) fn term(&self) -> i64 {
         match self {
-            ShardMessage::BecomeLeader { leadership, .. } => leadership.term,
-            ShardMessage::AddFollower { new_follower, .. } => new_follower.term,
-            ShardMessage::NewTerm { term, .. } => term.unwrap_or(INVALID_TERM),
-            ShardMessage::Truncate { term, .. }
-            | ShardMessage::Replicate { term, .. }
-            | ShardMessage::InstallSnapshot { term, .. }
-            | ShardMessage::RemoveObserver { term, .. }
-            | ShardMessage::Freeze { term, .. }
-            | ShardMessage::Delete { term, .. } => *term,
+            ShardChange::BecomeLeader { leadership, .. } => leadership.term,
+            ShardChange::AddFollower { new_follower, .. } => new_follower.term,
+            ShardChange::NewTerm { term, .. } => term.unwrap_or(INVALID_TERM),
+            ShardChange::Truncate { term, .. }
+            | ShardChange::Replicate { term, .. }
+            | ShardChange::InstallSnapshot { term, .. }
+            | ShardChange::RemoveObserver { term, .. }
+            | ShardChange::Freeze { term, .. }
+            | ShardChange::Delete { term, .. } => *term,
         }
     }
 
     /// The term that it fences the shard in, if it is after `term`, and if this binary supports the
     /// features that it pins: the shard refuses it otherwise.
     pub(crate) fn new_term_after(&self, term: i64) -> Option<i64> {
-        let ShardMessage::NewTerm {
+        let ShardChange::NewTerm {
             term: Some(new),
             config,
             ..
@@ -194,36 +194,36 @@ impl ShardMessage {
     /// with first. None for a change that only a leader takes.
     pub(crate) fn opens_with(&self) -> Option<(&str, Option<Encoder>)> {
         match self {
-            ShardMessage::NewTerm {
+            ShardChange::NewTerm {
                 namespace, config, ..
             } => {
                 let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
                 Some((namespace, key_sorting))
             }
-            ShardMessage::BecomeLeader { namespace, .. }
-            | ShardMessage::Truncate { namespace, .. }
-            | ShardMessage::Replicate { namespace, .. }
-            | ShardMessage::InstallSnapshot { namespace, .. }
-            | ShardMessage::Delete { namespace, .. } => Some((namespace, None)),
-            ShardMessage::AddFollower { .. }
-            | ShardMessage::RemoveObserver { .. }
-            | ShardMessage::Freeze { .. } => None,
+            ShardChange::BecomeLeader { namespace, .. }
+            | ShardChange::Truncate { namespace, .. }
+            | ShardChange::Replicate { namespace, .. }
+            | ShardChange::InstallSnapshot { namespace, .. }
+            | ShardChange::Delete { namespace, .. } => Some((namespace, None)),
+            ShardChange::AddFollower { .. }
+            | ShardChange::RemoveObserver { .. }
+            | ShardChange::Freeze { .. } => None,
         }
     }
 
     /// Answers with `error`, without a change.
     pub(crate) fn refuse(self, error: ShardError) {
         match self {
-            ShardMessage::NewTerm { answer, .. } => answer.resolve(Err(error)),
-            ShardMessage::Replicate { answer, .. } => answer.resolve(Err(error)),
-            ShardMessage::Truncate { answer, .. } | ShardMessage::Freeze { answer, .. } => {
+            ShardChange::NewTerm { answer, .. } => answer.resolve(Err(error)),
+            ShardChange::Replicate { answer, .. } => answer.resolve(Err(error)),
+            ShardChange::Truncate { answer, .. } | ShardChange::Freeze { answer, .. } => {
                 answer.resolve(Err(error))
             }
-            ShardMessage::BecomeLeader { answer, .. }
-            | ShardMessage::InstallSnapshot { answer, .. }
-            | ShardMessage::AddFollower { answer, .. }
-            | ShardMessage::RemoveObserver { answer, .. }
-            | ShardMessage::Delete { answer, .. } => answer.resolve(Err(error)),
+            ShardChange::BecomeLeader { answer, .. }
+            | ShardChange::InstallSnapshot { answer, .. }
+            | ShardChange::AddFollower { answer, .. }
+            | ShardChange::RemoveObserver { answer, .. }
+            | ShardChange::Delete { answer, .. } => answer.resolve(Err(error)),
         }
     }
 }

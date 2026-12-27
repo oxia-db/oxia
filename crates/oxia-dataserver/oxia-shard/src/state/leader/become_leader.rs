@@ -31,7 +31,7 @@ use super::{checksums, split_filter};
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::{FollowerHead, Proposal, ProposalWriter, Quorum};
-use crate::state::{Changed, ShardState};
+use crate::state::{Outcome, ShardState};
 use crate::storage::log::Log;
 use crate::storage::replica::{Applying, Replica};
 
@@ -72,7 +72,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     log: Log,
     mut replica: Replica<F, R>,
     leadership: &Leadership,
-) -> Changed<F, R, ()> {
+) -> Outcome<F, R, ()> {
     let head = match log.reader().last_entry_id().await {
         Ok(head) => head,
         Err(error) => return (Some(ShardState::new(log, replica)), Err(error)),

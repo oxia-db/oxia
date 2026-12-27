@@ -19,12 +19,12 @@
 use oxia_async::{CancellationToken, Promise};
 use roble::Fs;
 
+use crate::change::Stream;
 use crate::error::ShardError;
-use crate::message::Stream;
 use crate::replication::ReplicationProvider;
 use crate::state::fenced::{check_new_term, fence};
 use crate::state::follower::snapshot;
-use crate::state::{Changed, ShardRole};
+use crate::state::{Outcome, ShardRole};
 use crate::storage::log::Log;
 use crate::storage::replica::Replica;
 use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
@@ -56,19 +56,19 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for NotM
         self,
         term: i64,
         config: Option<&NewTermConfig>,
-    ) -> Changed<F, R, FencedHead> {
+    ) -> Outcome<F, R, FencedHead> {
         if let Err(error) = check_new_term(&self.replica, term, config) {
             return (Some(self.into()), Err(error));
         }
         fence(self.log, self.replica, term, config).await
     }
 
-    async fn become_leader(self, _: &CancellationToken, _: &Leadership) -> Changed<F, R, ()> {
+    async fn become_leader(self, _: &CancellationToken, _: &Leadership) -> Outcome<F, R, ()> {
         let role = Role::NotMember;
         (Some(self.into()), Err(ShardError::RoleInvalid { role }))
     }
 
-    async fn truncate(self, _: i64, _: i64) -> Changed<F, R, i64> {
+    async fn truncate(self, _: i64, _: i64) -> Outcome<F, R, i64> {
         let role = Role::NotMember;
         (Some(self.into()), Err(ShardError::RoleInvalid { role }))
     }
@@ -79,7 +79,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for NotM
         _: i64,
         _: Option<SplitRange>,
         _: Stream,
-    ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
+    ) -> Outcome<F, R, Promise<Result<(), ShardError>>> {
         (Some(self.into()), Err(ShardError::NotMember))
     }
 
@@ -89,7 +89,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for NotM
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Changed<F, R, ()> {
+    ) -> Outcome<F, R, ()> {
         snapshot::install(ctx, self, term, split, stream).await
     }
 }

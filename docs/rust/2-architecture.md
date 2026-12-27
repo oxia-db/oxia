@@ -258,14 +258,14 @@ task of its own, which alone changes its state (§3.3). It waits for one thing a
 looks for them in this order:
 
 1. The end of its context, which the server cancels as it closes. It ends the loop.
-2. A message, of the coordinator or of the leader of another server.
+2. A change that the coordinator, or the leader on another server, asks for.
 3. The end of the change that is under way. A deletion says with it that the files are gone:
    the loop then cancels the context of the shard itself, answers, and ends as in 1.
 
 It handles each in a plain function, which waits for nothing. What takes time runs beside
 the loop: a change is a task of its own, which takes the state by value, and comes back
-with the next one and with the answer to its message. The loop takes the state first, so
-whoever hears the answer finds the shard in its next role. The messages that come meanwhile
+with the next one and with the answer to its caller. The loop takes the state first, so
+whoever hears the answer finds the shard in its next role. The changes that come meanwhile
 wait in the loop, and start in the order in which they came. After the loop, those that
 wait hear that the shard is closed, the change under way ends, then the role, and the files
 close.

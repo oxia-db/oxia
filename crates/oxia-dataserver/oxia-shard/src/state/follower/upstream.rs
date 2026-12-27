@@ -29,9 +29,9 @@ use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use roble::Fs;
 use tokio::sync::mpsc;
 
+use crate::change::Stream;
 use crate::env::ShardEnv;
 use crate::error::ShardError;
-use crate::message::Stream;
 use crate::storage::log::Log;
 use crate::storage::replica::{Applying, Replica};
 use oxia_stream::{Replies, Requests};

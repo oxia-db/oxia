@@ -23,12 +23,12 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::session::Sessions;
+use crate::change::Stream;
 use crate::error::ShardError;
-use crate::message::Stream;
 use crate::replication::ReplicationProvider;
 use crate::state::fenced::{Fenced, check_new_term, fence};
 use crate::state::leader::quorum::Quorum;
-use crate::state::{Changed, ShardRole};
+use crate::state::{Outcome, ShardRole};
 use crate::storage::log::Log;
 use crate::storage::replica::Replica;
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Role, SplitRange};
@@ -194,7 +194,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Lead
         self,
         term: i64,
         config: Option<&NewTermConfig>,
-    ) -> Changed<F, R, FencedHead> {
+    ) -> Outcome<F, R, FencedHead> {
         if let Err(error) = check_new_term(&self.replica, term, config) {
             return (Some(self.into()), Err(error));
         }
@@ -207,12 +207,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Lead
         fence(log, replica, term, config).await
     }
 
-    async fn become_leader(self, _: &CancellationToken, _: &Leadership) -> Changed<F, R, ()> {
+    async fn become_leader(self, _: &CancellationToken, _: &Leadership) -> Outcome<F, R, ()> {
         let role = Role::Leader;
         (Some(self.into()), Err(ShardError::RoleInvalid { role }))
     }
 
-    async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
+    async fn truncate(self, term: i64, head_offset: i64) -> Outcome<F, R, i64> {
         if let Err(error) = self.replica.check_term(term) {
             return (Some(self.into()), Err(error));
         }
@@ -224,7 +224,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Lead
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
+    ) -> Outcome<F, R, Promise<Result<(), ShardError>>> {
         if let Err(error) = self.check_stream_term(term) {
             return (Some(self.into()), Err(error));
         }
@@ -237,7 +237,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Lead
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Changed<F, R, ()> {
+    ) -> Outcome<F, R, ()> {
         if let Err(error) = self.check_stream_term(term) {
             return (Some(self.into()), Err(error));
         }
