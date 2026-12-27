@@ -12,4 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! How a namespace is divided into shards.
+//! How a namespace is divided into shards, as Go's `oxiad/common/sharding`: each [`Shard`] holds a range
+//! of the hashes of the keys ([`generate_shards`]). In Go, the coordinator makes the shards of a new
+//! namespace this way, and a standalone server its own, whose assignments [`generate_assignments`]
+//! makes.
+
+mod assignments;
+mod shard;
+
+pub use self::assignments::generate_assignments;
+pub use self::shard::{Shard, generate_shards};
