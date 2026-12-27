@@ -13,13 +13,16 @@
 // limitations under the License.
 
 use crate::log::tests::entry_at;
+use oxia_rt::spawn;
 use std::path::Path;
+use std::time::Duration;
 
 use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
 use oxia_proto::replication::Append;
 
-use crate::{NewTermConfig, Role, ShardStatus};
+use crate::{NewTermConfig, Role, ShardReplication, ShardStatus};
 use oxia_crc::Checksum;
+use oxia_error::Code;
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
 use roble::sim::SimFs;
@@ -276,6 +279,65 @@ async fn test_follower_controller_new_follower_controller_fails_on_corrupt_state
 }
 
 #[compio::test]
+async fn test_follower_controller_rejects_requests_once_closed() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        fc.close().await;
+
+        let stream = env.append_entries(&fc, 1);
+        assert!(matches!(stream.end().await, Err(ShardError::Closed)));
+        let err = env.install_snapshot(&fc, &[]).await;
+        let err = err.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err:?}");
+        assert_eq!(err.status().code(), Code::Unavailable);
+        assert!(matches!(get_status(&fc).await, Err(ShardError::Closed)));
+        assert!(matches!(delete(&fc, 1).await, Err(ShardError::Closed)));
+    })
+    .await;
+}
+
+/// The calls that wait for a change are refused at once as the shard closes, while the change goes
+/// on: here a new term that converts the database waits for whoever uses it. Go's wait for the lock.
+#[compio::test]
+async fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock() {
+    for call in 0..4 {
+        simulate(async move |env| {
+            let fc = env.open().await;
+            new_term(&fc, 1).await.unwrap();
+            let using = fc.db().await.unwrap();
+            let converting = {
+                let fc = fc.clone();
+                spawn(async move { new_term_with(&fc, 1, &natural()).await })
+            };
+            oxia_rt::sleep(Duration::from_millis(1)).await;
+            let result = {
+                let fc = fc.clone();
+                let (_caller, requests, replies) = LocalClient::open(AHEAD);
+                spawn(async move {
+                    match call {
+                        0 => fc.append_entries(1, None, requests, replies).await,
+                        1 => new_term(&fc, 2).await.map(drop),
+                        2 => truncate(&fc, 1, 0).await.map(drop),
+                        _ => install(&fc, None, requests, replies).await,
+                    }
+                })
+            };
+            oxia_rt::sleep(Duration::from_millis(1)).await;
+            let close = {
+                let fc = fc.clone();
+                spawn(async move { fc.close().await })
+            };
+            assert!(matches!(result.await.unwrap(), Err(ShardError::Closed)));
+            drop(using);
+            converting.await.unwrap().unwrap();
+            close.await.unwrap();
+        })
+        .await;
+    }
+}
+
+#[compio::test]
 async fn test_follower_reports_its_checksums() {
     simulate(async |env| {
         let namespace = "follower-checksums";
@@ -390,6 +452,36 @@ async fn test_follower_controller_new_fails_when_the_log_cant_open() {
         assert!(matches!(err, ShardError::LogFailed(_)), "{err}");
         // The database is closed: it opens again
         env.open_db().await.close().await.unwrap();
+    })
+    .await;
+}
+
+/// A follower whose log can't be removed fails its delete. It fails the install of a snapshot too,
+/// which is in its place by then: it opens with it once the log can go, and not before.
+#[compio::test]
+async fn test_follower_controller_delete_fails_when_the_log_cant_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        append(&fc, 1, 0..1).await;
+        let shards = env.wal_dir.0.join(NAMESPACE);
+        let read_only = std::fs::Permissions::from_mode(0o555);
+        std::fs::set_permissions(&shards, read_only).unwrap();
+
+        let chunks = env.snapshot_chunks(1).await;
+        let err = delete(&fc, 1).await.unwrap_err();
+        assert!(err.to_string().starts_with("delete shard failed"), "{err}");
+        let err = env.install_snapshot(&fc, &chunks).await.unwrap_err();
+        assert!(err.to_string().contains("failed to delete WAL"), "{err}");
+        let err = new_term(&fc, 2).await.unwrap_err();
+        assert!(err.to_string().contains("failed to delete WAL"), "{err}");
+
+        let writable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&shards, writable).unwrap();
+        let fenced = new_term(&fc, 2).await.unwrap();
+        assert_eq!(head(&fenced), (INVALID_TERM, 99));
+        fc.close().await;
     })
     .await;
 }

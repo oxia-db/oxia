@@ -19,6 +19,7 @@
 //! | `new_term` | `Fenced` | `Fenced` | `Fenced` |
 //! | `truncate` | refused | `Follower` | `Follower`, but not once it has something of its leader |
 //! | `replicate` | refused: a snapshot first | `Follower` | the next stream |
+//! | `install_snapshot` | `Follower` | `Follower` | `Follower`, but not while a stream is open |
 //! | `delete` | gone | gone | gone |
 //!
 //! Each needs `t` to be the term of the shard, but for `new_term`, which takes a later one too, and for
@@ -42,6 +43,7 @@ use crate::shard::ShardInner;
 use crate::state::CommitOffset;
 use crate::state::fenced::{Fenced, check_new_term, fence, truncate_to_follow};
 use crate::state::follower::Follower;
+use crate::state::follower::snapshot::{self, SnapshotStream};
 use crate::{FencedHead, NewTermConfig, Shard, SplitRange};
 
 /// What a state of a shard has, and passes on to the next: its log, its database, and what is
@@ -257,6 +259,26 @@ impl<F: Fs + 'static> ShardState<F> {
         }
     }
 
+    /// Replaces the log and the database with the snapshot of `stream`, of the leader of
+    /// `term`, or of one that doesn't say it.
+    pub(crate) async fn install_snapshot<R: ReplicationProvider + 'static>(
+        self,
+        shard: &Shard<F, R>,
+        term: i64,
+        split: Option<SplitRange>,
+        stream: SnapshotStream,
+    ) -> Outcome<F, ()> {
+        match self {
+            ShardState::NotMember(_) | ShardState::Fenced(_) => {
+                snapshot::install(shard, self, term, split, stream).await
+            }
+            ShardState::Follower(follower) => {
+                let installed = follower.install_snapshot(shard, term, split, stream);
+                installed.await
+            }
+        }
+    }
+
     /// Deletes the files of the shard, unless `term` is before its own, and ends the shard.
     pub(crate) async fn delete<R: ReplicationProvider + 'static>(
         self,
@@ -328,6 +350,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// The database opens first, and closes last: the log opens after the last entry that the database
     /// applied, so that its recovery discards only entries past that one, and has the database flushed
     /// before it trims.
+    ///
+    /// The two belong together, whenever the process dies: a snapshot that takes the place of the
+    /// database makes the log void as it does, and the next open removes that one first.
     pub(crate) async fn open_files(
         &self,
         key_sorting: Option<Encoder>,
@@ -339,6 +364,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             ..
         } = &*self.inner;
         let (databases, log_config) = (&config.databases, &config.log_config);
+        let remove_log = async || {
+            tracing::info!(
+                namespace,
+                shard = id,
+                "Removing the wal of the replaced database"
+            );
+            let removed = Log::remove(log_config, namespace, *id).await;
+            removed.map_err(|error| error.change_failed("failed to delete WAL"))
+        };
+        let finished = databases.finish_install(namespace, *id, remove_log);
+        finished.await?;
         let db = databases.open(namespace, *id, key_sorting).await?;
         let applied = WatchedOffset::at(db.reader().applied_offset());
         let commit = CommitOffset::at(applied.get());

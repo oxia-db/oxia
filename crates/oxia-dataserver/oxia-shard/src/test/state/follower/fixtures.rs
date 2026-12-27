@@ -16,13 +16,15 @@ use std::path::Path;
 use std::time::Duration;
 
 use buffa::Message;
-use oxia_proto::replication::{Ack, Append, LogEntry};
+use oxia_proto::replication::{Ack, Append, LogEntry, SnapshotChunk};
 use oxia_rt::{JoinHandle, spawn};
+use roble::{Access, Disk, ReadBuf};
 
 use std::rc::Rc;
 
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::HashRange;
+use oxia_proto::replication::SnapshotResponse;
 use roble::Fs;
 
 use crate::director::tests::closing_well;
@@ -41,8 +43,8 @@ use fanwal::Buffer;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
 pub(super) use oxia_db::tests::log_to_nowhere;
 use oxia_db::tests::{CapturedLogs, get, get_value, put, puts, record_term, write_entry};
-use oxia_db::{Database, Db, Factory, INVALID_OFFSET, TermConfig};
-use oxia_stream::LocalClient;
+use oxia_db::{Database, Db, Factory, INVALID_OFFSET, INVALID_TERM, TermConfig};
+use oxia_stream::{LocalClient, Replies, Requests};
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 0;
@@ -111,6 +113,11 @@ impl<F: Fs + 'static> Env<F> {
 
     pub(super) async fn open_db(&self) -> Db<F> {
         open_db(&self.databases).await
+    }
+
+    /// The database of the leader, which its snapshots are of.
+    pub(super) async fn open_leader_db(&self) -> Db<F> {
+        open_db(&self.leader_databases).await
     }
 
     pub(super) async fn write_db(&self, term: i64, offsets: std::ops::Range<i64>) {
@@ -184,6 +191,134 @@ impl<F: Fs + 'static> Env<F> {
             ended.await
         });
         ReplicateStream { caller, handler }
+    }
+
+    pub(super) async fn install_snapshot(
+        &self,
+        fc: &Fc<F>,
+        chunks: &[SnapshotChunk],
+    ) -> Result<(), ShardError> {
+        self.install_snapshot_of(fc, None, chunks).await
+    }
+
+    /// Installs the snapshot of a leader, which `split` observes.
+    pub(super) async fn install_snapshot_of(
+        &self,
+        fc: &Fc<F>,
+        split: Option<SplitRange>,
+        chunks: &[SnapshotChunk],
+    ) -> Result<(), ShardError> {
+        let (caller, (requests, replies), sender) = self.send_snapshot(chunks);
+        let handler = {
+            let fc = fc.clone();
+            spawn(async move { install(&fc, split, requests, replies).await })
+        };
+        let result = handler.await.unwrap();
+        drop(sender);
+        while let Some(message) = caller.next().await {
+            let response = SnapshotResponse::decode_from_slice(&message).unwrap();
+            assert_eq!(response.ack_offset, fc.applied_offset().await);
+        }
+        result
+    }
+
+    /// The stream on which a leader sends `chunks`, and the task that sends
+    /// them.
+    pub(super) fn send_snapshot(
+        &self,
+        chunks: &[SnapshotChunk],
+    ) -> (Rc<LocalClient>, (Requests, Replies), JoinHandle<()>) {
+        let (caller, requests, replies) = LocalClient::open(AHEAD);
+        let caller = Rc::new(caller);
+        let sender = {
+            let caller = Rc::clone(&caller);
+            let chunks = chunks.to_vec();
+            spawn(async move {
+                for chunk in chunks {
+                    caller.send(chunk.encode_to_vec()).await;
+                }
+                caller.finish().await;
+            })
+        };
+        (caller, (requests, replies), sender)
+    }
+
+    pub(super) async fn snapshot_chunks(&self, term: i64) -> Vec<SnapshotChunk> {
+        self.snapshot_chunks_up_to(term, 99).await
+    }
+
+    pub(super) async fn snapshot_chunks_up_to(&self, term: i64, last: i64) -> Vec<SnapshotChunk> {
+        let mut db = self.open_leader_db().await;
+        for i in 0..=last {
+            let entry = write_entry(i, puts(vec![put(format!("key-{i}"), format!("value-{i}"))]));
+            apply(&mut db, &entry).await;
+        }
+        record_term(&mut db, term, &TermConfig::default(), 0)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+        self.leader_chunks(term).await
+    }
+
+    pub(super) async fn leader_chunks(&self, term: i64) -> Vec<SnapshotChunk> {
+        let dir = self.leader_databases.dir(NAMESPACE, SHARD);
+        let mut chunks = Vec::new();
+        for entry in self.fs.list(&dir).await.unwrap() {
+            if entry.name == Path::new("LOCK") {
+                continue;
+            }
+            let disk = self
+                .fs
+                .open(&dir.join(&entry.name), Access::ReadOnly)
+                .await
+                .unwrap();
+            let len = disk.len().await.unwrap();
+            let (read, buf) = disk
+                .read(ReadBuf::with_len(len as usize), 0, Default::default())
+                .await;
+            read.unwrap();
+            disk.close().await.unwrap();
+            chunks.push(SnapshotChunk {
+                term,
+                name: entry.name.to_string_lossy().into_owned().into(),
+                content: buf.into_vec(),
+                chunk_index: 0,
+                chunk_count: 1,
+                ..SnapshotChunk::default()
+            });
+        }
+        chunks
+    }
+
+    pub(super) async fn install_split_test_snapshot(
+        &self,
+        fc: &Fc<F>,
+        split: Option<SplitRange>,
+        term: i64,
+        config: &TermConfig,
+    ) {
+        let chunks = self.split_test_snapshot_chunks(term, config).await;
+        let installed = self.install_snapshot_of(fc, split, &chunks).await;
+        installed.unwrap();
+    }
+
+    pub(super) async fn split_test_snapshot_chunks(
+        &self,
+        term: i64,
+        config: &TermConfig,
+    ) -> Vec<SnapshotChunk> {
+        let mut db = self.open_leader_db().await;
+        for (offset, key) in SPLIT_TEST_KEYS.iter().enumerate() {
+            let value = format!("snapshot-{key}");
+            apply(
+                &mut db,
+                &write_entry(offset as i64, puts(vec![put(key, value)])),
+            )
+            .await;
+        }
+        record_term(&mut db, term, config, 0).await.unwrap();
+        db.close().await.unwrap();
+        self.leader_chunks(term).await
     }
 
     pub(super) async fn eventually(&self, condition: impl AsyncFn() -> bool) {
@@ -340,6 +475,17 @@ pub(super) async fn is_streaming<F: Fs + 'static>(fc: &Fc<F>) -> bool {
     matches!(refused, Err(ShardError::StreamAlreadyOpen))
 }
 
+/// Installs the snapshot of `requests`, of a leader that doesn't say its term.
+pub(super) async fn install<F: Fs + 'static>(
+    fc: &Fc<F>,
+    split: Option<SplitRange>,
+    requests: Requests,
+    replies: Replies,
+) -> Result<(), ShardError> {
+    let installed = fc.install_snapshot(INVALID_TERM, split, requests, replies);
+    installed.await
+}
+
 pub(super) async fn delete<F: Fs + 'static>(fc: &Fc<F>, term: i64) -> Result<(), ShardError> {
     fc.delete(term).await
 }
@@ -441,4 +587,16 @@ pub(super) fn split_test_range() -> Option<SplitRange> {
         hash_range: split_test_hash_range(),
         parent_hash_range: None,
     })
+}
+
+/// Whether an install has a file of its snapshot on disk, beside the database.
+pub(super) async fn is_loading<F: Fs + 'static>(env: &Env<F>) -> bool {
+    let staged = format!("data/snapshots/shard-{SHARD}/install");
+    let files = env.fs.list(Path::new(&staged)).await;
+    files.is_ok_and(|files| !files.is_empty())
+}
+
+/// Waits until an install [is loading](is_loading).
+pub(super) async fn a_chunk_is_loaded<F: Fs + 'static>(env: &Env<F>) {
+    env.eventually(async || is_loading(env).await).await;
 }
