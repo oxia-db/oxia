@@ -33,16 +33,16 @@ TestLogLevelErrorListsTheLevels = { ported = "oxia_rs::tests::test_log_level_err
 TestRootPrintsTheBuild = { ported = "oxia_rs::tests::test_root_prints_the_build" }
 
 ["cmd/common/banner"]
-TestMetricsFieldShowsEndpoint = { ported = "oxia_rs::common::banner::tests::test_metrics_field_shows_endpoint" }
-TestMetricsFieldShowsTLSEndpoint = { ported = "oxia_rs::common::banner::tests::test_metrics_field_shows_tls_endpoint" }
-TestMetricsFieldShowsDisabled = { ported = "oxia_rs::common::banner::tests::test_metrics_field_shows_disabled" }
+TestMetricsFieldShowsEndpoint = { ported = "oxia_banner::banner::tests::test_metrics_field_shows_endpoint" }
+TestMetricsFieldShowsTLSEndpoint = { ported = "oxia_metrics::options::tests::test_metric_options_url" }
+TestMetricsFieldShowsDisabled = { ported = "oxia_banner::banner::tests::test_metrics_field_shows_disabled" }
 TestPprofFieldShowsAddress = { not_applicable = "oxia-rs has no pprof server: it takes --profile only for compatibility, so the banner always shows pprof disabled, which test_pprof_field_shows_disabled checks." }
-TestPprofFieldShowsDisabled = { ported = "oxia_rs::common::banner::tests::test_pprof_field_shows_disabled" }
-TestInstanceIDFieldShowsInstanceID = { ported = "oxia_rs::common::banner::tests::test_instance_id_field_shows_instance_id" }
-TestInstanceIDFieldShowsUnassigned = { ported = "oxia_rs::common::banner::tests::test_instance_id_field_shows_unassigned" }
-TestInstanceIDFieldShowsUnknown = { ported = "oxia_rs::common::banner::tests::test_instance_id_field_shows_unknown" }
-TestPrintShowsFieldsNextToLogo = { ported = "oxia_rs::common::banner::tests::test_print_shows_fields_next_to_logo" }
-TestPrintUnknownVersion = { ported = "oxia_rs::common::banner::tests::test_print_unknown_version" }
+TestPprofFieldShowsDisabled = { ported = "oxia_banner::banner::tests::test_pprof_field_shows_disabled" }
+TestInstanceIDFieldShowsInstanceID = { ported = "oxia_rs::server::tests::test_instance_id_of_the_manifest" }
+TestInstanceIDFieldShowsUnassigned = { ported = "oxia_rs::server::tests::test_instance_id_unassigned" }
+TestInstanceIDFieldShowsUnknown = { ported = "oxia_rs::server::tests::test_instance_id_unknown" }
+TestPrintShowsFieldsNextToLogo = { ported = "oxia_banner::banner::tests::test_banner_shows_fields_next_to_logo" }
+TestPrintUnknownVersion = { ported = "oxia_banner::banner::tests::test_banner_unknown_version" }
 TestPrintSkipsJSONLogs = { ported = "oxia-cli tests/oxia_rs.rs::test_server_prints_no_banner_with_json_logs" }
 
 ["cmd/common/version"]
@@ -239,7 +239,7 @@ TestRunProfilingDisabledDoesNotStartServer = { not_applicable = "As TestRunProfi
 TestRunProfilingLogsListenFailure = { not_applicable = "As TestRunProfilingEnablesContentionProfiles." }
 TestRunProcessClosesTheProcessWhenItsContextIsDone = { not_applicable = "Go's RunProcess also stops when the context of its Cobra command ends, which only a test cancels. The commands of oxia-rs stop on a signal, which test_server_stops_on_sigterm checks." }
 TestRunProcessClosesTheProcessOnATerminationSignal = { ported = "oxia-cli tests/oxia_rs.rs::test_server_stops_on_sigterm" }
-TestRunProcessClosesTheProcessOnASignalDuringItsStart = { ported = "oxia_rs::server::tests::test_catch_signals_keeps_the_signals_caught_during_the_start" }
+TestRunProcessClosesTheProcessOnASignalDuringItsStart = { ported = "oxia_signal::context::tests::test_notify_context_keeps_the_signals_caught_during_the_start" }
 TestRunProcessFailsWhenTheProcessFailsToStart = { ported = "oxia-cli tests/oxia_rs.rs::test_server_returns_its_errors" }
 TestRunProcessFailsWhenTheProcessFailsToClose = { ported = "oxia_server_old::server::tests::close::test_server_stops_when_a_task_panics" }
 
