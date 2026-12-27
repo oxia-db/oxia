@@ -17,8 +17,7 @@
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::message::ShardMessage;
-use crate::message::Stream;
+use crate::message::{REPLICATE, SEND_SNAPSHOT, ShardMessage, Stream, TRUNCATE};
 use crate::provider::ReplicationProvider;
 use crate::{LocalShard, ShardReplication, SplitRange};
 use oxia_stream::{Replies, Requests};
@@ -31,7 +30,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Loc
         term: i64,
         head_offset: i64,
     ) -> Result<i64, ShardError> {
-        self.tell("Truncate", term, |answer| ShardMessage::Truncate {
+        self.tell(TRUNCATE, term, |answer| ShardMessage::Truncate {
             namespace: namespace.to_owned(),
             term,
             head_offset,
@@ -48,7 +47,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Loc
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        let replicated = self.tell("Replicate", term, |answer| ShardMessage::Replicate {
+        let replicated = self.tell(REPLICATE, term, |answer| ShardMessage::Replicate {
             namespace: namespace.to_owned(),
             term,
             split,
@@ -68,7 +67,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Loc
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        self.tell("SendSnapshot", term, |answer| {
+        self.tell(SEND_SNAPSHOT, term, |answer| {
             ShardMessage::InstallSnapshot {
                 namespace: namespace.to_owned(),
                 term,

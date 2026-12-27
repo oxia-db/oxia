@@ -18,7 +18,10 @@ use oxia_db::INVALID_TERM;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::message::ShardMessage;
+use crate::message::{
+    ADD_FOLLOWER, BECOME_LEADER, DELETE_SHARD, FREEZE_SHARD, NEW_TERM, REMOVE_OBSERVER,
+    ShardMessage,
+};
 use crate::provider::ReplicationProvider;
 use crate::{
     FencedHead, Leadership, LocalShard, NewFollower, NewTermConfig, ShardControl, ShardStatus,
@@ -32,7 +35,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for LocalSh
         term: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
-        self.tell("NewTerm", term.unwrap_or(INVALID_TERM), |answer| {
+        self.tell(NEW_TERM, term.unwrap_or(INVALID_TERM), |answer| {
             ShardMessage::NewTerm {
                 namespace: namespace.to_owned(),
                 term,
@@ -48,7 +51,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for LocalSh
         namespace: &str,
         leadership: Leadership,
     ) -> Result<(), ShardError> {
-        self.tell("BecomeLeader", leadership.term, |answer| {
+        self.tell(BECOME_LEADER, leadership.term, |answer| {
             ShardMessage::BecomeLeader {
                 namespace: namespace.to_owned(),
                 leadership,
@@ -59,7 +62,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for LocalSh
     }
 
     async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
-        self.tell("AddFollower", new_follower.term, |answer| {
+        self.tell(ADD_FOLLOWER, new_follower.term, |answer| {
             ShardMessage::AddFollower {
                 new_follower,
                 answer,
@@ -74,7 +77,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for LocalSh
         follower: &str,
         target_shard: i64,
     ) -> Result<(), ShardError> {
-        self.tell("RemoveObserver", term, |answer| {
+        self.tell(REMOVE_OBSERVER, term, |answer| {
             ShardMessage::RemoveObserver {
                 term,
                 follower: follower.to_owned(),
@@ -86,7 +89,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for LocalSh
     }
 
     async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError> {
-        self.tell("FreezeShard", term, |answer| ShardMessage::Freeze {
+        self.tell(FREEZE_SHARD, term, |answer| ShardMessage::Freeze {
             term,
             frozen,
             answer,
@@ -109,7 +112,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for LocalSh
     }
 
     async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError> {
-        self.tell("DeleteShard", term, |answer| ShardMessage::Delete {
+        self.tell(DELETE_SHARD, term, |answer| ShardMessage::Delete {
             namespace: namespace.to_owned(),
             term,
             answer,

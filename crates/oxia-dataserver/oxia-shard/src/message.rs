@@ -22,6 +22,17 @@ use oxia_stream::{Replies, Requests};
 use crate::error::ShardError;
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, SplitRange};
 
+// The call of each message, in their order, as the server names it, for the logs
+pub(crate) const NEW_TERM: &str = "NewTerm";
+pub(crate) const BECOME_LEADER: &str = "BecomeLeader";
+pub(crate) const TRUNCATE: &str = "Truncate";
+pub(crate) const REPLICATE: &str = "Replicate";
+pub(crate) const SEND_SNAPSHOT: &str = "SendSnapshot";
+pub(crate) const ADD_FOLLOWER: &str = "AddFollower";
+pub(crate) const REMOVE_OBSERVER: &str = "RemoveObserver";
+pub(crate) const FREEZE_SHARD: &str = "FreezeShard";
+pub(crate) const DELETE_SHARD: &str = "DeleteShard";
+
 /// What a shard is told, by the coordinator or by the leader on another server: each message is a
 /// change, which its [event loop](crate::shard) makes with nothing else beside it, in the order in
 /// which they come.
