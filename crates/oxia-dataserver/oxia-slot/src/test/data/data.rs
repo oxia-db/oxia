@@ -295,39 +295,25 @@ async fn test_data_slot_shuts_down() {
     on_data_slot(Start::Bound, check, stop).await;
 }
 
-/// The leaders record their checksums as often as the configuration says, or never.
-#[test]
-fn test_director_config_takes_the_interval_of_the_checksums() {
-    for (seconds, expected) in [(300, Some(Duration::from_secs(300))), (-1, None)] {
-        let mut config = Config::default();
-        config.scheduler.checksum.interval = oxia_yaml::Duration::from_secs(seconds);
-        let replication_provider_factory = ReplicationProviderFactory::default();
-        let slot_config = DataSlotConfig::new(
-            config,
-            FileFs,
-            replication_provider_factory,
-            watch().1,
-            Arc::default(),
-        );
-        let replication_provider = GrpcReplicationProvider::new(None, String::new);
-        let director_config =
-            director_config(&slot_config, replication_provider, LeaderCount::default());
-        assert_eq!(director_config.checksum_interval, expected);
-    }
-}
-
 /// Each data slot keeps a part of the memory of the logs, or none when there
 /// is too little. Not in Go.
-#[test]
-fn test_slot_buffer_keeps_a_part_of_the_cache_of_the_logs() {
-    let permits = Permits::new(3 << 20);
-    let buffer = slot_buffer(&permits);
-    assert!(permits.used() > 0);
-    drop(buffer);
-
-    let tiny = Permits::new(1024);
-    let _buffer = slot_buffer(&tiny);
-    assert_eq!(tiny.used(), 0);
+#[compio::test]
+async fn test_data_slot_keeps_a_part_of_the_cache_of_the_logs() {
+    for (cache_size, keeps) in [(3 << 20, true), (1024, false)] {
+        let mut config = Config::default();
+        config.storage.wal.cache_size_bytes = cache_size;
+        let factory = ReplicationProviderFactory::<GrpcReplicationProvider>::default();
+        let slot_config = DataSlotConfig::new(config, FileFs, factory, watch().1, Arc::default());
+        let permits = slot_config.log_buffer_permits.clone();
+        assert_eq!(permits.used(), 0);
+        let slot = DataSlot::new(
+            CancellationToken::new(),
+            &slot_config,
+            LeaderCount::default(),
+        );
+        assert_eq!(permits.used() > 0, keeps, "{cache_size}");
+        drop(slot);
+    }
 }
 
 /// Runs `check` on the first of two data slots, where the ctl slot places the first shard, and

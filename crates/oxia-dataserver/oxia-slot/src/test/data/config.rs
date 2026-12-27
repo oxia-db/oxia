@@ -36,3 +36,15 @@ fn test_data_slot_config_sizes_the_cache_of_the_logs() {
     );
     assert_eq!(slot_config.log_buffer_permits.memory_limit(), 3 << 20);
 }
+
+/// The leaders record their checksums as often as the configuration says, or never.
+#[test]
+fn test_data_slot_config_takes_the_interval_of_the_checksums() {
+    for (seconds, expected) in [(300, Some(Duration::from_secs(300))), (-1, None)] {
+        let mut config = Config::default();
+        config.scheduler.checksum.interval = oxia_yaml::Duration::from_secs(seconds);
+        let factory = ReplicationProviderFactory::default();
+        let slot_config = DataSlotConfig::new(config, FileFs, factory, watch().1, Arc::default());
+        assert_eq!(slot_config.checksum_interval, expected);
+    }
+}

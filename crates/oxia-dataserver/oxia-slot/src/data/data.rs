@@ -20,7 +20,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
-use fanwal::{Buffer, Permits};
+use fanwal::Buffer;
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_async::{CancellationToken, Tasks};
@@ -76,11 +76,33 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
         let instance_id = Arc::clone(&config.instance_id);
         let instance = Box::new(move || instance_id.get().cloned().unwrap_or_default());
         let replication_provider = config.replication_provider_factory.make(instance);
-        let director = Rc::new(Director::new(director_config(
-            config,
+        let storage = &config.storage;
+        let cache_size_mb = usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
+        let databases = FactoryConfig {
+            data_dir: storage.database.dir.clone(),
+            cache_size_mb: (cache_size_mb / config.data_slots).max(1),
+            notifications_retention: storage.notification.retention.to_duration(),
+            meter_provider: Some(Arc::new(metric::meter_provider().clone())),
+            ..FactoryConfig::default()
+        };
+        // With the minimum that fanwal reserves for it when the permits have room, and none otherwise
+        let permits = &config.log_buffer_permits;
+        let log_buffer = Buffer::new(permits).unwrap_or_else(|error| {
+            tracing::warn!(%error, "The wal cache is too small to reserve memory for each slot");
+            let without_minimum = Buffer::builder(permits).min(0).build();
+            without_minimum.expect("a buffer without a minimum takes nothing from its permits")
+        });
+        let director = Rc::new(Director::new(DirectorConfig {
+            databases: Rc::new(Factory::new(config.fs.clone(), databases)),
+            log_config: LogConfig {
+                base_dir: storage.wal.dir.clone(),
+                ..LogConfig::default()
+            },
+            log_buffer,
             replication_provider,
+            checksum_interval: config.checksum_interval,
             leaders,
-        )));
+        }));
         let assignments = Rc::new(SlotAssignments::new());
         let ctx = tasks.ctx().clone();
         let (followed, latest) = (Rc::clone(&assignments), config.assignments.clone());
@@ -217,50 +239,5 @@ impl<D: ShardDirector + 'static> fmt::Debug for DataSlot<D> {
         f.debug_struct("DataSlot")
             .field("closing", &self.tasks.is_closing())
             .finish_non_exhaustive()
-    }
-}
-
-/// What the director of a data slot is made from, whose leaders call their
-/// followers through `replication_provider`, and are counted in `leaders`.
-fn director_config<F: Fs + Clone + 'static, R: ReplicationProvider + 'static>(
-    config: &DataSlotConfig<F, R>,
-    replication_provider: Rc<R>,
-    leaders: LeaderCount,
-) -> DirectorConfig<F, R> {
-    let storage = &config.storage;
-    let cache_size_mb = usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
-    let databases = FactoryConfig {
-        data_dir: storage.database.dir.clone(),
-        cache_size_mb: (cache_size_mb / config.data_slots).max(1),
-        notifications_retention: storage.notification.retention.to_duration(),
-        meter_provider: Some(Arc::new(metric::meter_provider().clone())),
-        ..FactoryConfig::default()
-    };
-    DirectorConfig {
-        databases: Rc::new(Factory::new(config.fs.clone(), databases)),
-        log_config: LogConfig {
-            base_dir: storage.wal.dir.clone(),
-            ..LogConfig::default()
-        },
-        log_buffer: slot_buffer(&config.log_buffer_permits),
-        replication_provider,
-        checksum_interval: config.checksum_interval,
-        leaders,
-    }
-}
-
-/// The buffer of the logs of a data slot, over the server's `log_buffer_permits`: with
-/// the minimum that fanwal reserves for it when the permits have room, and
-/// none otherwise.
-fn slot_buffer(log_buffer_permits: &Permits) -> Buffer {
-    match Buffer::new(log_buffer_permits) {
-        Ok(buffer) => buffer,
-        Err(error) => {
-            tracing::warn!(%error, "The wal cache is too small to reserve memory for each slot");
-            Buffer::builder(log_buffer_permits)
-                .min(0)
-                .build()
-                .expect("a buffer without a minimum takes nothing from its permits")
-        }
     }
 }
