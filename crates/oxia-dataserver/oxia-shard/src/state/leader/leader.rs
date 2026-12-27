@@ -25,9 +25,9 @@ use roble::Fs;
 use super::session::Sessions;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
+use crate::state::OpenFiles;
 use crate::state::apply_committed::ApplyWorker;
 use crate::state::leader::quorum::Quorum;
-use crate::storage::OpenFiles;
 use crate::{NewFollower, Shard};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their

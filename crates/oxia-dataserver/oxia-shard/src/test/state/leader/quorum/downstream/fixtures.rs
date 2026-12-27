@@ -20,8 +20,7 @@ use crate::state::leader::quorum::downstream::{
 };
 use crate::state::leader::quorum::quorum::State;
 use crate::state::leader::quorum::votes::{Voter, Votes};
-use crate::storage;
-use crate::storage::tests::open_files;
+use crate::tests::files::{close_files, open_files};
 use fanwal::Log as Wal;
 use oxia_async::CancellationToken;
 use oxia_metrics::{KeyValue, Unit, labels_for_shard, new_sync_gauge};
@@ -328,5 +327,5 @@ pub(super) async fn simulate_after(writes: &[WriteRequest], test: impl AsyncFnOn
     .await;
     let db = Rc::into_inner(db).expect("the test has ended");
     let (log, _) = state.borrow_mut().log.take().unwrap();
-    storage::close(log, db).await.unwrap();
+    close_files(log, db).await.unwrap();
 }

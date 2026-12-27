@@ -25,9 +25,7 @@ use super::Follower;
 use crate::change::Stream;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::state::{Outcome, ShardState};
-use crate::storage;
-use crate::storage::OpenFiles;
+use crate::state::{OpenFiles, Outcome, ShardState, now_millis};
 use crate::{Shard, SplitRange};
 use oxia_stream::Requests;
 
@@ -90,9 +88,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     let files = match replace(shard, files, loaded).await {
         Ok(replaced) => replaced,
         Err(error) => {
-            let recovered = storage::recover(shard, heard).await;
-            let recovered = recovered.map(|files| ShardState::new(shard, files));
-            return (recovered, Err(error));
+            return (ShardState::recover(shard, heard).await, Err(error));
         }
     };
     let response = SnapshotResponse {
@@ -165,7 +161,7 @@ async fn load<F: Fs, R>(
         let finished = loader.finish().await;
         finished.map_err(failed("failed to complete snapshot"))?;
         if let Some(split) = split {
-            let now = storage::now_millis();
+            let now = now_millis();
             let filtered = databases.split_snapshot(shard.namespace(), shard.inner.id, split, now);
             let filtered = filtered.await;
             filtered.map_err(failed("failed to filter snapshot for split"))?;
@@ -184,14 +180,14 @@ async fn load<F: Fs, R>(
 
 /// Closes `files`, puts the snapshot that is `loaded`, whole, in the place of both, and
 /// opens it: the open then starts a new log. Until the snapshot is there, the shard has all that it
-/// had on disk, its log included. After a failure, it [recovers](storage::recover), with the one or
+/// had on disk, its log included. After a failure, it [recovers](ShardState::recover), with the one or
 /// the other.
 ///
 /// # Errors
 ///
 /// [`ShardError::ChangeFailed`]: the database, the files of the snapshot, or the new log failed. A
 /// failure of the former log doesn't count, as it goes.
-async fn replace<F: Fs + 'static, R: 'static>(
+async fn replace<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: &Shard<F, R>,
     files: OpenFiles<F>,
     loaded: Loaded<F>,
@@ -208,7 +204,7 @@ async fn replace<F: Fs + 'static, R: 'static>(
     let installed = installed.await;
     let _ = loader.close().await;
     installed?;
-    let opened = storage::open(shard, shard.namespace(), None).await;
+    let opened = shard.open_files(shard.namespace(), None).await;
     let opened = opened.map_err(|error| error.change_failed("failed to initialize database"));
     let (log, db, commit) = opened?;
     tracing::info!(

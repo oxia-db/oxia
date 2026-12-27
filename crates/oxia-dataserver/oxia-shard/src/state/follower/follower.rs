@@ -24,9 +24,8 @@ use super::take_entries::{EntriesWorker, LeaderStream};
 use crate::change::Stream;
 use crate::error::ShardError;
 use crate::log::Log;
-use crate::state::CommitOffset;
 use crate::state::apply_committed::{ApplyWorker, Applying};
-use crate::storage::OpenFiles;
+use crate::state::{CommitOffset, OpenFiles};
 use crate::{Shard, SplitRange};
 
 /// A shard that takes the entries of the leader of its term, and applies those that the

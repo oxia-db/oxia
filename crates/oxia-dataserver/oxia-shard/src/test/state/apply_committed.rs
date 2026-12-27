@@ -34,9 +34,8 @@ use super::*;
 use crate::log::Log;
 use crate::log::tests::{NAMESPACE, SEGMENT_SIZE, append_all, log_config_with, run};
 use crate::replication::tests::FakeReplicationProvider;
-use crate::state::CommitOffset;
-use crate::storage;
-use crate::storage::tests::{Files, open_in, open_on};
+use crate::state::{CommitOffset, now_millis};
+use crate::tests::files::{Files, close_files, open_in, open_on};
 
 /// How long the databases keep their notifications: they are trimmed as often as they can be, every
 /// 500 ms.
@@ -112,7 +111,7 @@ async fn a_worker_goes_on_after_the_one_before() {
         eventually(|| worker.reader.applied_offset() == 3).await;
         let db = worker.stop().await;
         assert_eq!(log.reader().applied_offset(), 3);
-        storage::close(log, db).await.unwrap();
+        close_files(log, db).await.unwrap();
     })
     .await;
 }
@@ -131,7 +130,7 @@ async fn a_worker_that_stopped_has_no_handle_on_the_database() {
             let handles = format!("{:?}", db.reader());
             assert_eq!(handles, "DbReader { handles: 1, .. }");
         }
-        storage::close(log, db).await.unwrap();
+        close_files(log, db).await.unwrap();
     })
     .await;
 }
@@ -146,7 +145,7 @@ async fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
             // From the first reader on, the database caches the batches
             let _reader = cached.then(|| db.reader().notifications(INVALID_OFFSET));
             // The first fifty are of an hour ago, the others of an hour later
-            let now = storage::now_millis();
+            let now = now_millis();
             let entries = (0..100).map(|offset| {
                 let hour = 3_600_000;
                 entry(offset, if offset < 50 { now - hour } else { now + hour })
@@ -159,7 +158,7 @@ async fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
             let kept = kept.next().await.unwrap();
             let offsets: Vec<_> = kept.iter().map(|(offset, _)| offset).collect();
             assert_eq!(offsets, Vec::from_iter(50..100), "cached: {cached}");
-            storage::close(log, worker.stop().await).await.unwrap();
+            close_files(log, worker.stop().await).await.unwrap();
         })
         .await;
     }
@@ -182,7 +181,7 @@ async fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
         // The next one trims the batch, once it decodes
         put_raw(&worker.reader, &batch_key(0), &batch(0)).await;
         eventually(|| worker.reader.trimmed_notifications_offset() == 1).await;
-        storage::close(log, worker.stop().await).await.unwrap();
+        close_files(log, worker.stop().await).await.unwrap();
     })
     .await;
     let error = DbError::CorruptedRecord {
@@ -216,7 +215,7 @@ async fn test_notifications_trimmer_goes_ahead_of_the_entries() {
 
         let worker = started(&shard, &log, &commit, db);
         eventually(|| worker.reader.applied_offset() == 99).await;
-        storage::close(log, worker.stop().await).await.unwrap();
+        close_files(log, worker.stop().await).await.unwrap();
     })
     .await;
     let lines = logs.lines(" oxia_shard::state::apply_committed: ");
@@ -241,7 +240,7 @@ async fn test_notifications_trimmer_goes_on_while_an_entry_fails() {
         let worker = started(&shard, &log, &commit, db);
         eventually(|| worker.reader.trimmed_notifications_offset() == 0).await;
         assert_eq!(worker.reader.applied_offset(), 0);
-        storage::close(log, worker.stop().await).await.unwrap();
+        close_files(log, worker.stop().await).await.unwrap();
     })
     .await;
 }
@@ -278,7 +277,7 @@ async fn test_notifications_trimmer_close_waits_for_the_pass() {
         assert_eq!(reader.trimmed_notifications_offset(), 0);
         drop(reader);
         db.close().await.unwrap();
-        storage::close(log, shard_db).await.unwrap();
+        close_files(log, shard_db).await.unwrap();
     })
     .await;
 }
@@ -320,7 +319,7 @@ async fn an_entry_allocates_nothing_in_the_task() {
             };
             assert_eq!(log.reader().applied_offset(), 19);
             db.close().await.unwrap();
-            storage::close(log, shard_db).await.unwrap();
+            close_files(log, shard_db).await.unwrap();
             allocated
         };
         assert_eq!(allocated(true).await, allocated(false).await);

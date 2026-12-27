@@ -21,6 +21,8 @@ mod changes;
 mod close;
 #[cfg(test)]
 mod delete;
+#[cfg(test)]
+pub(crate) mod files;
 mod fixtures;
 #[cfg(test)]
 mod paths;

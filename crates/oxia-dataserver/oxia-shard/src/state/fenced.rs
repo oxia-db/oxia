@@ -29,9 +29,7 @@ use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
 use crate::state::apply_committed::{ApplyWorker, Applying};
-use crate::state::{CommitOffset, Outcome, ShardState};
-use crate::storage;
-use crate::storage::OpenFiles;
+use crate::state::{CommitOffset, OpenFiles, Outcome, ShardState, now_millis};
 use crate::{NewTermConfig, Shard};
 
 /// Where the log of a shard ends once it is fenced in a new term, which the
@@ -133,16 +131,17 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
         let heard = commit.heard();
         let converted = async {
             // The open converts the database, once the two are closed. The log stays
-            storage::close(log, db).await?;
-            storage::open(shard, shard.namespace(), Some(key_sorting)).await
+            let log = log.close().await;
+            db.close().await?;
+            log?;
+            let namespace = shard.namespace();
+            shard.open_files(namespace, Some(key_sorting)).await
         };
         (log, db, commit) = match converted.await {
             Ok(converted) => converted,
             Err(error) => {
                 let error = error.change_failed("database conversion failed");
-                let recovered = storage::recover(shard, heard).await;
-                let recovered = recovered.map(|files| ShardState::new(shard, files));
-                return (recovered, Err(error));
+                return (ShardState::recover(shard, heard).await, Err(error));
             }
         };
         // The member still knows what its leaders told it
@@ -152,7 +151,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
         number: term,
         config: TermConfig::of_new_term(config),
     };
-    if let Err(error) = db.set_term(&recorded, storage::now_millis()).await {
+    if let Err(error) = db.set_term(&recorded, now_millis()).await {
         let error = ShardError::from(error).change_failed("persistent term failed");
         return (Some(ShardState::new(shard, (log, db, commit))), Err(error));
     }

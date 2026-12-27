@@ -29,18 +29,26 @@
 //! more than one reason to refuse a change, the order is Go's, as each function below has it. A change
 //! that fails leaves the shard fenced, or without its files, for the next one to open.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use oxia_async::{CancellationToken, Promise};
-use oxia_db::{Database, DatabaseReader, DbReader, INVALID_TERM};
+use oxia_db::{Database, DatabaseReader, Db, DbReader, INVALID_TERM};
 use roble::Fs;
 
 use crate::change::Stream;
 use crate::error::ShardError;
+use crate::log::Log;
 use crate::replication::ReplicationProvider;
+use crate::state::CommitOffset;
 use crate::state::fenced::{Fenced, check_new_term, fence, truncate};
 use crate::state::follower::{Follower, snapshot};
 use crate::state::leader::{Leader, become_leader};
-use crate::storage::OpenFiles;
 use crate::{FencedHead, Leadership, NewTermConfig, Role, Shard, SplitRange};
+
+/// What a state of a shard has, and passes on to the next: its log, its database, and what is
+/// committed. A state that writes to the log takes them apart: the log goes to its quorum, or to the
+/// worker of a stream, which gives it back as the state ends.
+pub(crate) type OpenFiles<F> = (Log, Db<F>, CommitOffset);
 
 /// What a change of a shard gives back: the shard in its next state, or as it was if it
 /// refused the change, or none if its files are closed; and the answer to the call.
@@ -70,6 +78,26 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         } else {
             ShardState::Fenced(Fenced::new(shard, files))
         }
+    }
+
+    /// The shard on what is on disk, after a failure closed its files: it goes on with them, and still
+    /// knows the commit offset that its leaders told it, `heard`. None if they don't open: the next call
+    /// that opens the shard tries again.
+    pub(crate) async fn recover(shard: &Shard<F, R>, heard: i64) -> Option<Self> {
+        let (namespace, id) = (shard.namespace(), shard.inner.id);
+        tracing::warn!(namespace, shard = id, "Recovering database after a failure");
+        let opened = shard.open_files(namespace, None).await;
+        let opened = opened.inspect_err(|error| {
+            tracing::error!(
+                namespace,
+                shard = id,
+                %error,
+                "Failed to recover database, the shard is closed until its next call"
+            );
+        });
+        let (log, db, mut commit) = opened.ok()?;
+        commit.hear(heard);
+        Some(ShardState::new(shard, (log, db, commit)))
     }
 
     /// The database, for everyone who reads it.
@@ -337,4 +365,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         self.check_term(term)?;
         Ok(leader)
     }
+}
+
+/// The time that is written into the entries and the records, in milliseconds.
+pub(crate) fn now_millis() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |now| now.as_millis() as u64)
 }

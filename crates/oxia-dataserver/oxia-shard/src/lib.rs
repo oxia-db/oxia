@@ -22,7 +22,7 @@
 //! `NotMember` before its first term, `Fenced` between two leaders, a `Follower` of the leader of its
 //! term, or its `Leader`, which has the `Quorum`, and sends the entries to the other members with the
 //! calls of [`replication`]. The `Log` and the [database](oxia_db) go from one state to the
-//! next, open (`log`, `storage`), and one worker applies the one to the other in every state with a term
+//! next, open (`log`), and one worker applies the one to the other in every state with a term
 //! (`apply_committed`).
 //!
 //! There are three paths into a shard:
@@ -52,7 +52,6 @@ mod log;
 pub mod replication;
 mod shard;
 mod state;
-mod storage;
 mod view;
 
 use futures_util::Stream;

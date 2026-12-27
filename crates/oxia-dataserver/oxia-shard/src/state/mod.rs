@@ -30,4 +30,4 @@ mod state;
 
 pub(crate) use self::commit_offset::CommitOffset;
 pub(crate) use self::make_change::EndedChange;
-pub(crate) use self::state::{Outcome, ShardState};
+pub(crate) use self::state::{OpenFiles, Outcome, ShardState, now_millis};

@@ -31,7 +31,7 @@ use super::fixtures::*;
 use crate::change::Stream;
 use crate::error::ShardError;
 use crate::state::ShardState;
-use crate::storage;
+use crate::tests::files::close_files;
 use buffa::Message;
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::tests::{
@@ -90,7 +90,7 @@ async fn test_follower_stop_drops_its_handles_on_the_database() {
         assert_eq!(format!("{:?}", db.reader()), "DbReader { handles: 1, .. }");
         assert_eq!(log.reader().last_offset(), 0);
         assert!(matches!(ended.await, Ok(Err(ShardError::StreamEnded))));
-        storage::close(log, db).await.unwrap();
+        close_files(log, db).await.unwrap();
     })
     .await;
 }

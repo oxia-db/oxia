@@ -27,7 +27,7 @@ use crate::error::ShardError;
 use crate::state::ShardState;
 use crate::state::leader::quorum::{MAX_UNAPPLIED_WRITES, Proposal, ProposalWriter};
 use crate::state::leader::tests::fixtures::leader_of;
-use crate::storage;
+use crate::tests::files::close_files;
 use crate::{Leadership, NewFollower, Observer, Role, ShardControl, ShardReplication, ShardWriter};
 use oxia_async::CancellationToken;
 use oxia_db::tests::{poll_now, put, puts};
@@ -100,7 +100,7 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         let (log, db, _) = state.stop().await;
         assert_eq!(format!("{:?}", db.reader()), "DbReader { handles: 1, .. }");
         assert_eq!(env.replication_provider.open.get(), 0);
-        let closed = oxia_rt::timeout(Duration::from_secs(10), storage::close(log, db)).await;
+        let closed = oxia_rt::timeout(Duration::from_secs(10), close_files(log, db)).await;
         closed.expect("the quorum holds the database").unwrap();
         let err = quorum.write(Proposal::NoOp).await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
@@ -138,7 +138,7 @@ async fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
             assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         }
         let (log, db, _) = state.stop().await;
-        storage::close(log, db).await.unwrap();
+        close_files(log, db).await.unwrap();
     })
     .await;
 }
@@ -171,7 +171,7 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
             let err = led.unwrap_err();
             assert!(matches!(err, ShardError::Closed), "{turns}: {err}");
             let (log, db, _) = state.unwrap().stop().await;
-            storage::close(log, db).await.unwrap();
+            close_files(log, db).await.unwrap();
         })
         .await;
     }
@@ -224,7 +224,7 @@ async fn test_leader_controller_closes_with_sessions_that_wait_for_room() {
             let err = waited.await.unwrap().unwrap_err();
             assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         }
-        storage::close(log, db).await.unwrap();
+        close_files(log, db).await.unwrap();
     })
     .await;
 }

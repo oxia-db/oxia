@@ -12,25 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The log and the database that the tests of a shard's parts run on. Those of the states have what
-//! becomes of them.
+//! The files that the tests of a shard's parts run on, its log and its database, and how the two open and
+//! close together. The tests of the states have what becomes of them.
 
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
 use oxia_db::tests::{CLOSE_GRACE, put, puts, write_entry};
-use oxia_db::{Factory, Term, TermConfig};
+use oxia_db::{Database, DatabaseReader, Db, Factory, Term, TermConfig};
+use oxia_key::compare::Encoder;
+use roble::Fs;
 use roble::sim::SimFs;
 
-use super::*;
+use crate::error::ShardError;
+use crate::log::Log;
 use crate::log::tests::{
     NAMESPACE, SEGMENT_SIZE, append_all, databases, log_buffer, log_config_with, run,
 };
 use crate::replication::tests::FakeReplicationProvider;
 use crate::state::apply_committed::Applying;
+use crate::state::{CommitOffset, OpenFiles, now_millis};
 use crate::tests::new_shard;
-use crate::{DirectorConfig, LogConfig};
+use crate::{DirectorConfig, LogConfig, Shard};
 
 /// What a state has of a shard.
 pub(crate) type Files = (Shard<SimFs, FakeReplicationProvider>, OpenFiles<SimFs>);
@@ -73,7 +77,7 @@ pub(crate) async fn open_on(
     let shard = new_shard(id, config);
     shard.open_in(NAMESPACE);
     let key_sorting = Some(Encoder::Hierarchical);
-    let opened = open(&shard, NAMESPACE, key_sorting).await;
+    let opened = shard.open_files(NAMESPACE, key_sorting).await;
     let (log, mut db, commit) = opened.unwrap();
     record_term(&mut db, 1).await;
     (shard, (log, db, commit))
@@ -83,6 +87,13 @@ pub(crate) async fn open_on(
 pub(crate) async fn open_in(dir: &Path, shard: i64) -> Files {
     let log_config = log_config_with(dir, SEGMENT_SIZE);
     open_files(SimFs::new(), log_config, Rc::default(), shard).await
+}
+
+/// Closes the log, then the database, as a shard does.
+pub(crate) async fn close_files<F: Fs + 'static>(log: Log, db: Db<F>) -> Result<(), ShardError> {
+    let log = log.close().await;
+    db.close().await?;
+    log
 }
 
 /// Has the log hold forty entries of 8 KiB, more than a segment, which are committed.
@@ -106,7 +117,7 @@ async fn is_trimmed(log: &Log) -> bool {
 /// The log removes the segments that the database applied, once the database is flushed, which has
 /// their entries after a crash, and none while the flush fails.
 #[compio::test]
-async fn test_storage_flushes_the_database_before_the_log_trims() {
+async fn test_files_flush_the_database_before_the_log_trims() {
     for fails in [false, true] {
         run("flushes", async |dir| {
             let fs = SimFs::new();
@@ -136,7 +147,7 @@ async fn test_storage_flushes_the_database_before_the_log_trims() {
 /// The log doesn't keep the database open, and still trims once that has closed, with nothing left to
 /// flush.
 #[compio::test]
-async fn test_storage_closes_the_database_while_the_log_is_open() {
+async fn test_files_close_the_database_while_the_log_is_open() {
     run("closes", async |dir| {
         let (shard, (log, mut db, mut commit)) = open_in(&dir, 0).await;
         commit_segments(&log, &mut commit).await;

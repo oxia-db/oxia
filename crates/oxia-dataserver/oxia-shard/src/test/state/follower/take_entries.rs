@@ -32,7 +32,7 @@ use crate::log::LogReader;
 use crate::log::WatchedOffset;
 use crate::log::tests::{TempDir, append_all, entry_at};
 use crate::replication::tests::FakeReplicationProvider;
-use crate::storage::tests::open_in;
+use crate::tests::files::open_in;
 
 #[compio::test]
 async fn test_take_entries_duplicate_ack_only_synced() {

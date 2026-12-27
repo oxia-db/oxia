@@ -32,7 +32,7 @@ use crate::log::tests::{
     TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
 };
 use crate::replication::tests::FakeReplicationProvider;
-use crate::storage;
+use crate::state::OpenFiles;
 use crate::tests::new_shard;
 use crate::{
     DirectorConfig, FencedHead, LogConfig, NewTermConfig, Shard, ShardControl, ShardReplication,
@@ -100,12 +100,10 @@ impl<F: Fs + 'static> Env<F> {
     }
 
     /// The log and the database of the shard, for a test of a state that no shard has.
-    pub(super) async fn open_files(
-        &self,
-    ) -> (Shard<F, FakeReplicationProvider>, storage::OpenFiles<F>) {
+    pub(super) async fn open_files(&self) -> (Shard<F, FakeReplicationProvider>, OpenFiles<F>) {
         let shard = self.shard();
         shard.open_in(NAMESPACE);
-        let opened = storage::open(&shard, NAMESPACE, None).await;
+        let opened = shard.open_files(NAMESPACE, None).await;
         (shard, opened.unwrap())
     }
 

@@ -40,8 +40,7 @@ use crate::log::tests::{
 use crate::replication::tests::FakeReplicationProvider;
 use crate::state::ShardState;
 use crate::state::leader::Leader;
-use crate::storage;
-use crate::storage::tests::Files;
+use crate::tests::files::Files;
 use crate::tests::new_shard;
 use crate::{DirectorConfig, LogConfig, Shard};
 
@@ -93,7 +92,7 @@ impl Env {
         let shard = self.shard();
         shard.open_in(NAMESPACE);
         let key_sorting = Some(Encoder::Hierarchical);
-        let opened = storage::open(&shard, NAMESPACE, key_sorting).await;
+        let opened = shard.open_files(NAMESPACE, key_sorting).await;
         (shard, opened.unwrap())
     }
 

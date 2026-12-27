@@ -34,7 +34,7 @@ use crate::state::leader::tests::leader_of;
 use crate::state::leader::tests::{
     become_leader, become_leader_request, capture_logs, new_term, simulate,
 };
-use crate::storage;
+use crate::tests::files::close_files;
 use crate::{Role, ShardSession};
 
 type State = ShardState<SimFs, FakeReplicationProvider>;
@@ -195,7 +195,7 @@ async fn test_session_manager_stop_during_expiry_proposal() {
                 }
                 "close" => {
                     let (log, db, _) = state.stop().await;
-                    storage::close(log, db).await.unwrap();
+                    close_files(log, db).await.unwrap();
                     None
                 }
                 _ => {
@@ -211,7 +211,7 @@ async fn test_session_manager_stop_during_expiry_proposal() {
             if let Some(state) = state {
                 assert!(is_stored(&state, id).await);
                 let (log, db, _) = state.stop().await;
-                storage::close(log, db).await.unwrap();
+                close_files(log, db).await.unwrap();
             }
         })
         .await;
@@ -234,7 +234,7 @@ async fn test_session_manager_stopped_manager_does_not_write() {
         let err = stopped.keep_alive(id).unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let (log, db, _) = state.stop().await;
-        storage::close(log, db).await.unwrap();
+        close_files(log, db).await.unwrap();
     })
     .await;
 }

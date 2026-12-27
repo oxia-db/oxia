@@ -40,7 +40,7 @@ use crate::replication::ReplicateStreamProvider;
 use crate::state::CommitOffset;
 use crate::state::apply_committed::PendingWrite;
 use crate::state::leader::quorum::Committed;
-use crate::storage::now_millis;
+use crate::state::now_millis;
 
 use crate::{LogConfig, Promise, Role, Shard};
 

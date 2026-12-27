@@ -575,7 +575,7 @@ async fn test_remove_log_removes_its_files() {
 /// The files of a log go with it, also those of one that can't delete itself any more.
 #[compio::test]
 async fn test_delete_log_removes_its_files() {
-    use crate::storage::tests::open_in;
+    use crate::tests::files::open_in;
 
     run("delete", async |dir| {
         for (shard, closed) in [(0, false), (1, true)] {

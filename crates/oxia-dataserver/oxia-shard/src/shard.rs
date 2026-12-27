@@ -16,8 +16,8 @@
 //! changes its state.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::fmt;
 use std::rc::Rc;
+use std::{fmt, io};
 
 use oxia_async::{CancellationToken, Tasks};
 #[cfg(any(test, feature = "test-util"))]
@@ -34,9 +34,9 @@ use crate::change::{
 use crate::error::ShardError;
 #[cfg(any(test, feature = "test-util"))]
 use crate::log::LogReader;
+use crate::log::{Log, WatchedOffset};
 use crate::replication::ReplicationProvider;
-use crate::state::{EndedChange, ShardState};
-use crate::storage;
+use crate::state::{CommitOffset, EndedChange, OpenFiles, ShardState};
 use crate::view::{Opened, View};
 use crate::{DirectorConfig, LeaderCount, Role};
 
@@ -249,7 +249,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
                 self.log_unheard(name, said_term, heard);
                 return None;
             };
-            let opened = Box::pin(shard.open_files(namespace.to_owned(), key_sorting));
+            let opened = Box::pin(shard.open_state(namespace.to_owned(), key_sorting));
             let work = async move { Event::FilesOpened(opened.await, change) };
             // No change ends it early: the term of the shard isn't known until then
             let term = i64::MAX;
@@ -338,10 +338,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         }
     }
 
-    /// Opens the files of the shard, in `namespace`, or where they opened before, with `key_sorting` if
-    /// the database is new. The snapshots that a previous run left go first, unless the files opened in
+    /// The state of the shard, whose files a change opens in `namespace`, or where they opened before, with
+    /// `key_sorting` if the database is new. The snapshots that a previous run left go first, unless the files opened in
     /// this one, which has its own.
-    async fn open_files(
+    async fn open_state(
         self,
         namespace: String,
         key_sorting: Option<Encoder>,
@@ -354,7 +354,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             removed.map_err(ShardError::SnapshotRemovalFailed)?;
             &namespace
         };
-        let files = storage::open(&self, namespace, key_sorting).await?;
+        let files = self.open_files(namespace, key_sorting).await?;
         let (_, db, commit) = &files;
         self.open_in(namespace);
         tracing::info!(
@@ -367,13 +367,77 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         Ok(Box::new(ShardState::new(&self, files)))
     }
 
-    /// Closes the files, once `state`, which has them if they are open, has stopped.
+    /// Opens the database of the shard, in `namespace`, with the key sorting `key_sorting`, or with its
+    /// own without one, then its log. They stay open from one state to the next: only a snapshot, or
+    /// another key sorting, replaces them, and only a failure has them open again.
+    ///
+    /// The database opens first, and closes last: the log opens after the last entry that the database
+    /// applied, so that its recovery discards only entries past that one, and has the database flushed
+    /// before it trims.
+    ///
+    /// The two belong together, whenever the process dies: a snapshot that takes the place of the
+    /// database makes the log void as it does, and the next open removes that one first.
+    pub(crate) async fn open_files(
+        &self,
+        namespace: &str,
+        key_sorting: Option<Encoder>,
+    ) -> Result<OpenFiles<F>, ShardError> {
+        let ShardInner { id, config, .. } = &*self.inner;
+        let (databases, log_config) = (&config.databases, &config.log_config);
+        let remove_log = async || {
+            tracing::info!(
+                namespace,
+                shard = id,
+                "Removing the wal of the replaced database"
+            );
+            let removed = Log::remove(log_config, namespace, *id).await;
+            removed.map_err(|error| error.change_failed("failed to delete WAL"))
+        };
+        let finished = databases.finish_install(namespace, *id, remove_log);
+        finished.await?;
+        let db = databases.open(namespace, *id, key_sorting).await?;
+        let applied = WatchedOffset::at(db.reader().applied_offset());
+        let commit = CommitOffset::at(applied.get());
+        // Weak: the database closes once its last reader is dropped, and whoever still reads the log keeps
+        // this with it
+        let weak = db.reader().downgrade();
+        // The database keeps no log of its own: a crash loses what its memtables hold, which it applies
+        // again from this one. Once it has closed, it has nothing left to flush
+        let flush = async move || match weak.upgrade() {
+            Some(db) => db.flush().await.map_err(io::Error::other),
+            None => Ok(()),
+        };
+        let log = Log::open(
+            log_config,
+            &config.log_buffer,
+            namespace,
+            *id,
+            &applied,
+            commit.committed(),
+            flush,
+        );
+        match log.await {
+            Ok(log) => {
+                #[cfg(any(test, feature = "test-util"))]
+                (self.inner.files).replace(Some((db.reader().downgrade(), log.reader().clone())));
+                Ok((log, db, commit))
+            }
+            Err(error) => {
+                let _ = db.close().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Closes the files, once `state`, which has them if they are open, has stopped, and every reader of
+    /// the database is dropped, such as those of the reads in progress. Both close even if one fails to.
     async fn close_files(&self, state: Option<Box<ShardState<F, R>>>) -> Result<(), ShardError> {
         let Some(state) = state else {
             return Ok(());
         };
         let (log, db, _) = state.stop().await;
-        let closed = storage::close(log, db).await;
+        let log = log.close().await;
+        let closed = db.close().await.map_err(ShardError::from).and(log);
         match &closed {
             Ok(()) => tracing::info!(shard = self.inner.id, "Closed the shard"),
             Err(error) => {

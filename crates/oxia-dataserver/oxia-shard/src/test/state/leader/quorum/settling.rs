@@ -38,8 +38,7 @@ use crate::state::leader::quorum::Committed;
 use crate::state::leader::quorum::quorum::{MAX_APPENDS_IN_A_ROW, MAX_UNAPPLIED_WRITES, Quorum};
 use crate::state::leader::quorum::{FollowerHead, Observer, Proposal, ProposalWriter, Voter};
 use crate::state::leader::tests::{Env, SHARD, simulate};
-use crate::storage;
-use crate::storage::tests::record_term;
+use crate::tests::files::{close_files, record_term};
 use crate::{Promise, Role};
 
 /// The leader alone holds an entry once its disk does, and that commits it. The worker that applies has the
@@ -740,7 +739,7 @@ impl Term {
         self.settling.await;
         let (log, _) = self.quorum.close().await;
         // The test may have closed the log
-        let _ = storage::close(log, self.db).await;
+        let _ = close_files(log, self.db).await;
         self.reader
     }
 }

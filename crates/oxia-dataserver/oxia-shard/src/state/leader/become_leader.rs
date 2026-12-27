@@ -34,8 +34,7 @@ use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::leader::quorum::{FollowerHead, Proposal, ProposalWriter, Quorum};
-use crate::state::{Outcome, ShardState};
-use crate::storage::OpenFiles;
+use crate::state::{OpenFiles, Outcome, ShardState};
 
 /// The deletions of the ephemeral records whose session is gone that a new leader proposes
 /// in one entry, as Go's `orphanedEphemeralsBatchSize`.

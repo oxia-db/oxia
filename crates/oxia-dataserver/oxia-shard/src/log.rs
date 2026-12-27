@@ -17,7 +17,7 @@
 //!
 //! - who has the [`Log`] appends the entries to it, and drops what the leader of a new term doesn't
 //!   have. It goes from one state of the shard to the next, with the database, and with what is
-//!   committed of it ([storage](crate::storage)). The quorum of a leader has it, or the worker of a
+//!   committed of it ([`OpenFiles`](crate::state::OpenFiles)). The quorum of a leader has it, or the worker of a
 //!   follower's stream. In the other states, nobody appends to it;
 //! - everyone else has a [`LogReader`]: the [worker](crate::state::apply_committed) that applies
 //!   the entries, and the streams that send them to the other members. Each follows the log with a
