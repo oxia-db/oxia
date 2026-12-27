@@ -16,25 +16,13 @@
 
 use std::path::Path;
 
-use roble::{FileFs, Fs};
+use roble::Fs;
 
 use super::Factory;
 use crate::db::term::TERM_KEY;
 use crate::db::{COMMIT_OFFSET_KEY, read_number};
-use crate::kvstore::{GetBuf, Snapshot, open_snapshot_reader};
+use crate::kvstore::{GetBuf, open_snapshot_reader};
 use crate::{DbError, INVALID_OFFSET, INVALID_TERM};
-
-/// A snapshot of the files of a database, taken by its shard, as Go's
-/// `Checkpoint`. [`Snapshot::close`] removes the files. The offset of the last entry applied and
-/// the term are in the files: [`Factory::read_checkpoint`] reads them.
-#[derive(Debug)]
-pub struct Checkpoint<F: Fs = FileFs> {
-    /// The files.
-    pub snapshot: Snapshot<F>,
-    /// The [generation](Factory::generation) of the database that the checkpoint was taken from: the
-    /// one on disk is still that one while its generation is the same.
-    pub generation: u64,
-}
 
 /// What the files of a checkpoint hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

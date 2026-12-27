@@ -474,8 +474,8 @@ fails to apply, its status, the freeze and the removal of observers of a split, 
 deletion of a split child's records outside its hash range. Its cursors stream the log
 to each follower, and a snapshot to one behind the log. So is the follower: its life,
 its replication stream, which appends, syncs, acknowledges and applies the leader's
-entries, the install of a leader's snapshot, the conversion of its database to a new
-term's key sorting, and its checkpoints for backups. A shard moves from one state to the
+entries, the install of a leader's snapshot, and the conversion of its database to a new
+term's key sorting. A shard moves from one state to the
 next in place, as its actor has it change ([architecture](2-architecture.md) §3), and the
 services of the public and internal ports get it from the director of their slot. Each
 leader has the members record the checksums of their databases. `oxia-rs server` and

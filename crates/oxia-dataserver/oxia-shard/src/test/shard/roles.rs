@@ -17,7 +17,6 @@
 
 use std::cell::RefCell;
 use std::future::pending;
-use std::path::Path;
 use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
@@ -25,7 +24,6 @@ use std::time::Duration;
 use crate::replication::LocalClient;
 use oxia_db::tests::{poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
-use oxia_error::ProtocolError;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;
 use roble::sim::SimFs;
@@ -35,62 +33,6 @@ use crate::error::ShardError;
 use crate::{
     EndOnClose, Keys, Leadership, ReadInProgress, Role, Shard, ShardDirector, ShardReader,
 };
-
-/// A shard has its checkpoint and its commit offset in every role.
-#[compio::test]
-async fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_shard() {
-    simulate(async |env| {
-        // A shard led here, with two entries
-        let led = lead(&env, 1, 1, None).await;
-        for key in ["a", "b"] {
-            led.write_and_wait(puts(vec![put(key, "v")])).await.unwrap();
-        }
-        assert_eq!(led.commit_offset().await.unwrap(), 1);
-        let checkpoint = led.checkpoint().await.unwrap();
-        let databases = env.director.databases();
-        let files = checkpoint.snapshot.base_path();
-        let state = databases.read_checkpoint(files).await.unwrap();
-        assert_eq!(state.applied_offset, 1);
-        checkpoint.snapshot.close().await.unwrap();
-        let dir = led
-            .with_database(checkpoint.generation, async |dir: &Path| dir.to_owned())
-            .await
-            .unwrap();
-        assert_eq!(dir, databases.dir(NAMESPACE, 1));
-
-        // A shard followed here, with no entry yet
-        let followed = env.shard(2);
-        followed.new_term(NAMESPACE, 1, None).await.unwrap();
-        assert_eq!(followed.commit_offset().await.unwrap(), INVALID_OFFSET);
-        let checkpoint = followed.checkpoint().await.unwrap();
-        checkpoint.snapshot.close().await.unwrap();
-        followed
-            .with_database(checkpoint.generation, async |_: &Path| {})
-            .await
-            .unwrap();
-
-        // A shard not hosted here
-        let absent = env.shard(3);
-        let err = absent.commit_offset().await.unwrap_err();
-        assert!(matches!(err, ShardError::NotMember), "{err}");
-        let err = absent.checkpoint().await.unwrap_err();
-        assert!(matches!(err, ShardError::NotMember), "{err}");
-        let err = absent
-            .with_database(0, async |_: &Path| {})
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ShardError::NotMember), "{err}");
-        assert_eq!(
-            ProtocolError::from_status(&err.into()),
-            Some(ProtocolError::NodeIsNotMember)
-        );
-
-        for shard in [led, followed, absent] {
-            shard.close().await.unwrap();
-        }
-    })
-    .await;
-}
 
 /// A leader steps down for a call of another leader of its term, and of no other term. The
 /// log and the database stay open meanwhile.

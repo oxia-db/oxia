@@ -12,15 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the close of the shard, its deletion and its checkpoints.
+//! The tests of the close of the shard, and its deletion.
 
 use oxia_proto::io::oxia::proto::v1::Status;
-use roble::Disk;
-use std::path::Path;
 use std::pin::pin;
 use std::rc::Rc;
 
-use super::fixtures::{NAMESPACE, SHARD, for_each_failing_op, simulate};
+use super::fixtures::{for_each_failing_op, simulate};
 use super::requests::{
     become_leader, become_leader_request, delete_shard, follower_head, get, new_term, write,
 };
@@ -30,11 +28,10 @@ use crate::shard::{ShardRole, ShardState};
 use crate::{Leadership, NewFollower, Observer, Role, Shard, ShardWriter};
 use oxia_async::CancellationToken;
 use oxia_db::tests::{poll_now, put, puts};
-use oxia_db::{CheckpointState, DbError, INVALID_OFFSET, INVALID_TERM};
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
 use oxia_rt::{spawn, yield_now};
-use roble::Fs;
 use std::time::Duration;
 
 /// The close waits for the reads in progress, which hold the database.
@@ -283,72 +280,6 @@ async fn test_leader_controller_delete_shard_fails_when_the_database_fails() {
         .await;
     }
     assert!(failed > 0);
-}
-
-#[compio::test]
-async fn test_leader_controller_checkpoint_holds_the_commit_offset_and_term() {
-    simulate(async |env| {
-        let lc = env.open().await;
-        new_term(&lc, 2).await.unwrap();
-        become_leader(&lc, 2, 1, &[]).await.unwrap();
-        for _ in 0..3 {
-            write(&lc, "k").await.unwrap();
-        }
-
-        let checkpoint = lc.checkpoint().await.unwrap();
-        let files = checkpoint.snapshot.base_path();
-        let state = env.databases.read_checkpoint(files).await.unwrap();
-        let expected = CheckpointState {
-            applied_offset: 2,
-            term: 2,
-        };
-        assert_eq!(state, expected);
-        checkpoint.snapshot.close().await.unwrap();
-
-        let dir = lc
-            .with_database(checkpoint.generation, async |dir: &Path| dir.to_owned())
-            .await
-            .unwrap();
-        assert_eq!(dir, env.databases.dir(NAMESPACE, SHARD));
-        let err = lc
-            .with_database(checkpoint.generation + 1, async |_: &Path| {})
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ShardError::DatabaseReplaced), "{err}");
-
-        lc.close().await.unwrap();
-        let err = lc.checkpoint().await.unwrap_err();
-        assert!(matches!(err, ShardError::Closed), "{err}");
-        let err = lc
-            .with_database(checkpoint.generation, async |_: &Path| {})
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ShardError::Closed), "{err}");
-    })
-    .await;
-}
-
-#[compio::test]
-async fn test_leader_controller_checkpoint_returns_snapshot_error() {
-    simulate(async |env| {
-        let lc = env.open().await;
-        let path = format!("data/snapshots/shard-{SHARD}/snapshot-1/a");
-        env.fs
-            .create(Path::new(&path))
-            .await
-            .unwrap()
-            .close()
-            .await
-            .unwrap();
-
-        let err = lc.checkpoint().await.unwrap_err();
-        assert!(
-            matches!(err, ShardError::Db(DbError::SnapshotExists { .. })),
-            "{err}"
-        );
-        lc.close().await.unwrap();
-    })
-    .await;
 }
 
 #[compio::test]

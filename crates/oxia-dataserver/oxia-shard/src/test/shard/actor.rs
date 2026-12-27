@@ -15,7 +15,6 @@
 //! The tests of the main loop of a shard: what waits and what doesn't, and how it ends.
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
@@ -316,7 +315,7 @@ async fn a_change_goes_on_without_its_caller() {
         }
         drop(deleting);
         drop(reading);
-        let err = lc.commit_offset().await.unwrap_err();
+        let err = lc.look(|_| ()).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         assert_eq!(env.open().await.term().await, INVALID_TERM);
     })
@@ -513,7 +512,7 @@ async fn a_shard_that_no_call_opened_does_not_open_for_a_call_to_its_leader() {
                 "{err}"
             );
         }
-        let err = lc.commit_offset().await.unwrap_err();
+        let err = lc.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::NotMember), "{err}");
         lc.close().await.unwrap();
     })
@@ -621,7 +620,7 @@ async fn a_change_that_panics_does_not_hold_up_the_close() {
         assert!(matches!(err, ShardError::Closed), "{err}");
 
         // The files went with it
-        let err = lc.commit_offset().await.unwrap_err();
+        let err = lc.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::NotMember), "{err}");
         let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
         closed.expect("it waits for the change").unwrap();
@@ -654,49 +653,6 @@ async fn a_shard_whose_replica_panicked_fails_to_close() {
         lc.close().await.unwrap();
     })
     .await;
-}
-
-/// A checkpoint goes on without its caller, wherever that waits as they go away: it flushes the
-/// database, which may never open again if a flush is cut. Its files go then, as nobody has them.
-#[compio::test]
-async fn a_checkpoint_ends_without_its_caller() {
-    for n in 1.. {
-        let has_ended = simulate(async |env| {
-            let lc = env.leader(1).await;
-            write(&lc, "a").await.unwrap();
-            let pauses_at = env.fs.ops() + n;
-            env.fs.pause_at(n);
-            let taken = {
-                let mut taking = pin!(lc.checkpoint());
-                loop {
-                    match poll_now(taking.as_mut()) {
-                        Poll::Ready(taken) => break Some(taken.unwrap()),
-                        Poll::Pending if env.fs.ops() + 1 == pauses_at => break None,
-                        Poll::Pending => yield_now().await,
-                    }
-                }
-            };
-            let has_ended = taken.is_some();
-            if let Some(taken) = taken {
-                taken.snapshot.close().await.unwrap();
-            }
-
-            write(&lc, "b").await.unwrap();
-            lc.close().await.unwrap();
-            let files = format!("data/snapshots/shard-{SHARD}/snapshot-1");
-            let left = env.fs.list(Path::new(&files)).await.unwrap();
-            assert!(left.is_empty(), "{n}: {left:?}");
-            let lc = env.cold().open().await;
-            assert_eq!(lc.applied_offset().await, 1, "{n}");
-            lc.close().await.unwrap();
-            has_ended
-        })
-        .await;
-        if has_ended {
-            assert!(n > 1, "it never waits");
-            break;
-        }
-    }
 }
 
 /// Every shard of a server has the future of its actor, all the time: those of the changes, that of

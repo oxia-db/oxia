@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use fanwal::Log as Wal;
-use oxia_db::{DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM};
+use oxia_db::{DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM, Snapshot};
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, GetSequenceUpdatesRequestView, ListRequestView,
     NotificationsRequestView, RangeScanRequestView, ReadRequestView, Status, WriteRequest,
@@ -138,6 +138,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
     /// A reader of the database, which the shard then waits for as it closes it.
     pub(crate) async fn db(&self) -> Option<DbReader<F>> {
         self.ask(|state| state.replica().reader().clone()).await
+    }
+
+    /// A snapshot of the database, as a leader takes one for a follower.
+    pub async fn snapshot(&self) -> Snapshot<F> {
+        self.db().await.unwrap().snapshot().await.unwrap()
     }
 
     pub(crate) async fn log(&self) -> LogReader {

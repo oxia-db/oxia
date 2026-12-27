@@ -259,7 +259,7 @@ async fn test_public_rpc_server_logs_the_failed_calls() {
 #[compio::test]
 async fn test_log_failure() {
     let logs = capture_logs(async {
-        complain("Failed", ShardError::DatabaseReplaced);
+        complain("Failed", ShardError::StreamEnded);
         complain(
             "Redirected",
             ShardError::NotLeader {

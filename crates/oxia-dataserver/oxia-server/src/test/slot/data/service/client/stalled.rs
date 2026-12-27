@@ -98,7 +98,7 @@ impl Close {
 
 /// The chunks of a snapshot of the database of `led`, as a leader of `term` sends them.
 async fn snapshot_of(led: &DiskShard, term: i64) -> Vec<Bytes> {
-    let mut snapshot = led.checkpoint().await.unwrap().snapshot;
+    let mut snapshot = led.snapshot().await;
     let mut chunks = Vec::new();
     while let Some(chunk) = snapshot.next().await.unwrap() {
         let chunk = SnapshotChunk {

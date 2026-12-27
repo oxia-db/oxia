@@ -683,7 +683,7 @@ TestProcessStreamReturnsSendError = { not_applicable = "Go's ProcessStream can s
 ["oxiad/dataserver/controller"]
 TestShardsDirectorGetOrCreateLeaderFailsWhenClosed = { ported = "oxia_server::slot::data::data::tests::test_data_slot_shuts_down" }
 TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_shard::shard::tests::close::test_shards_director_get_or_create_follower_after_close" }
-TestShardsDirectorCommitOffsetFailsWhenClosed = { ported = "oxia_shard::shard::tests::close::test_shards_director_commit_offset_fails_when_closed" }
+TestShardsDirectorCommitOffsetFailsWhenClosed = { not_applicable = "The Rust shard has no counterpart of Go's Checkpoint, WithDatabase and CommitOffset, as nothing but the tests calls them (docs/rust/4-compatibility.md §2.3). oxia_shard::shard::tests::close checks the calls to a closed shard." }
 TestShardsDirector_DeleteShardLeader = { ported = "oxia_shard::shard::tests::delete::test_shards_director_delete_shard_leader" }
 TestShardsDirector_GetOrCreateFollower = { ported = "oxia_shard::shard::tests::roles::test_shards_director_get_or_create_follower" }
 TestShardsDirectorGetOrCreateFollowerInvalidNamespace = { ported = "oxia_shard::shard::tests::roles::test_shards_director_open_with_an_invalid_namespace" }
@@ -691,9 +691,9 @@ TestShardsDirectorDeleteShardLeaderError = { ported = "oxia_shard::shard::tests:
 TestShardsDirectorDeleteShardFollowerError = { ported = "oxia_shard::shard::tests::delete::test_shards_director_delete_shard_follower_error" }
 TestShardsDirectorDeleteShardNotHosted = { ported = "oxia_shard::shard::tests::delete::test_shards_director_delete_shard_not_hosted" }
 TestShardsDirectorDeleteShardNotHostedInvalidNamespace = { ported = "oxia_shard::shard::tests::delete::test_shards_director_delete_shard_not_hosted_invalid_namespace" }
-TestShardsDirectorCheckpointFailsWhenClosed = { ported = "oxia_shard::shard::tests::close::test_shards_director_checkpoint_fails_when_closed" }
-TestShardsDirectorWithDatabaseFailsWhenClosed = { ported = "oxia_shard::shard::tests::close::test_shards_director_with_database_fails_when_closed" }
-TestShardsDirectorRoutesCheckpointAndCommitOffsetToTheHostingController = { ported = "oxia_shard::shard::tests::roles::test_shards_director_routes_checkpoint_and_commit_offset_to_the_shard" }
+TestShardsDirectorCheckpointFailsWhenClosed = { not_applicable = "The Rust shard has no counterpart of Go's Checkpoint, WithDatabase and CommitOffset, as nothing but the tests calls them (docs/rust/4-compatibility.md §2.3). oxia_shard::shard::tests::close checks the calls to a closed shard." }
+TestShardsDirectorWithDatabaseFailsWhenClosed = { not_applicable = "The Rust shard has no counterpart of Go's Checkpoint, WithDatabase and CommitOffset, as nothing but the tests calls them (docs/rust/4-compatibility.md §2.3). oxia_shard::shard::tests::close checks the calls to a closed shard." }
+TestShardsDirectorRoutesCheckpointAndCommitOffsetToTheHostingController = { not_applicable = "The Rust shard has no counterpart of Go's Checkpoint, WithDatabase and CommitOffset, as nothing but the tests calls them (docs/rust/4-compatibility.md §2.3)." }
 TestShardsDirectorGetOrCreateLeaderFollowerCloseError = { not_applicable = "The log and the database of a Rust shard stay open from one role to the next, so none closes, and can fail to, as a leader takes the place of a follower, or a follower that of a leader. oxia_shard::shard::tests::roles::test_shards_director_get_or_create_follower checks the change." }
 TestShardsDirectorGetOrCreateFollowerLeaderCloseError = { not_applicable = "The log and the database of a Rust shard stay open from one role to the next, so none closes, and can fail to, as a leader takes the place of a follower, or a follower that of a leader. oxia_shard::shard::tests::roles::test_shards_director_get_or_create_follower checks the change." }
 
@@ -768,8 +768,8 @@ TestFollowerControllerStateApplierLogsAtDebugLevel = { ported = "oxia_shard::fol
 TestFollower_NewTermRejectsUnsupportedFeature = { ported = "oxia_shard::follower::tests::term::test_follower_new_term_rejects_unsupported_feature" }
 TestFollower_InvalidNamespaceDoesNotEscapeDataDir = { ported = "oxia_shard::follower::tests::lifecycle::test_follower_invalid_namespace_does_not_escape_data_dir" }
 TestFollower_ClosesDatabaseOnWalFailure = { ported = "oxia_shard::follower::tests::lifecycle::test_follower_closes_database_on_wal_failure" }
-TestFollowerControllerCheckpointReadsTheDatabase = { ported = "oxia_shard::follower::tests::lifecycle::test_follower_controller_checkpoint_reads_the_database" }
-TestFollowerControllerCheckpointReturnsSnapshotError = { ported = "oxia_shard::follower::tests::lifecycle::test_follower_controller_checkpoint_returns_snapshot_error" }
+TestFollowerControllerCheckpointReadsTheDatabase = { not_applicable = "The Rust shard has no counterpart of Go's Checkpoint, WithDatabase and CommitOffset, as nothing but the tests calls them (docs/rust/4-compatibility.md §2.3)." }
+TestFollowerControllerCheckpointReturnsSnapshotError = { not_applicable = "The Rust shard has no counterpart of Go's Checkpoint, WithDatabase and CommitOffset, as nothing but the tests calls them (docs/rust/4-compatibility.md §2.3). oxia_db::kvstore::snapshot::tests::test_snapshot_new_fails_when_checkpoint_directory_exists checks the error of the snapshot." }
 TestFollowerControllerNewFollowerControllerAppliesNewTermOptions = { ported = "oxia_shard::follower::tests::lifecycle::test_follower_controller_new_follower_controller_applies_new_term_options" }
 TestFollowerControllerNewFollowerControllerOpensDatabaseWithTermKeySorting = { ported = "oxia_shard::follower::tests::lifecycle::test_follower_controller_new_follower_controller_opens_database_with_term_key_sorting" }
 TestFollowerControllerNewFollowerControllerFailsWhenDatabaseOpenFails = { ported = "oxia_shard::follower::tests::lifecycle::test_follower_controller_new_follower_controller_fails_when_database_open_fails" }
@@ -982,8 +982,8 @@ TestLeaderController_AddFollowerRejectsUnsupportedFeatures = { ported = "oxia_sh
 TestLeaderController_BecomeLeaderWithFollowerSeededFromSnapshot = { ported = "oxia_shard::leader::tests::followers::test_leader_controller_become_leader_with_follower_seeded_from_snapshot" }
 TestLeaderControllerBecomeLeaderWithEmptyWalAndFollowerWithEntries = { ported = "oxia_shard::leader::tests::followers::test_leader_controller_become_leader_with_empty_wal_and_follower_with_entries" }
 TestLeaderController_BecomeLeaderWithFollowerBehindTheWalOfTheLeader = { ported = "oxia_shard::leader::tests::followers::test_leader_controller_become_leader_with_follower_behind_the_wal_of_the_leader" }
-TestLeaderControllerCheckpointHoldsTheCommitOffsetAndTerm = { ported = "oxia_shard::leader::tests::close::test_leader_controller_checkpoint_holds_the_commit_offset_and_term" }
-TestLeaderControllerCheckpointReturnsSnapshotError = { ported = "oxia_shard::leader::tests::close::test_leader_controller_checkpoint_returns_snapshot_error" }
+TestLeaderControllerCheckpointHoldsTheCommitOffsetAndTerm = { not_applicable = "The Rust shard has no counterpart of Go's Checkpoint, WithDatabase and CommitOffset, as nothing but the tests calls them (docs/rust/4-compatibility.md §2.3)." }
+TestLeaderControllerCheckpointReturnsSnapshotError = { not_applicable = "The Rust shard has no counterpart of Go's Checkpoint, WithDatabase and CommitOffset, as nothing but the tests calls them (docs/rust/4-compatibility.md §2.3). oxia_db::kvstore::snapshot::tests::test_snapshot_new_fails_when_checkpoint_directory_exists checks the error of the snapshot." }
 TestLeaderController_RefusesAFollowerWithCommittedEntriesItDoesntHave = { ported = "oxia_shard::leader::tests::followers::test_leader_controller_refuses_a_follower_with_committed_entries_it_doesnt_have" }
 TestLeaderControllerBecomeLeaderFailsWhenCanceledBeforeTheWalIsCommitted = { ported = "oxia_shard::leader::tests::term::test_leader_controller_become_leader_fails_when_canceled_before_the_wal_is_committed" }
 TestLeaderControllerBecomeLeaderRejectsAFollowerOfAHigherTerm = { ported = "oxia_shard::leader::tests::followers::test_leader_controller_become_leader_rejects_a_follower_of_a_higher_term" }
@@ -1379,7 +1379,7 @@ TestPebbleLoggerErrorf = { not_applicable = "As TestPebbleLoggerInfof." }
 TestPebbleLoggerFatalfPanicsAfterLogging = { not_applicable = "As TestPebbleLoggerInfof." }
 TestPebbleSnapshot = { ported = "oxia_db::kvstore::tests::snapshots::test_kv_snapshot" }
 TestPebbleSnapshotPathsStayUniqueAcrossReopen = { ported = "oxia_db::kvstore::tests::snapshots::test_kv_snapshot_paths_stay_unique_across_reopen" }
-TestPebbleDatabaseGenerationCountsReplacementsAndDeletions = { ported = "oxia_db::factory::factory::tests::test_database_generation_counts_replacements_and_deletions" }
+TestPebbleDatabaseGenerationCountsReplacementsAndDeletions = { not_applicable = "The generation of a database tells WithDatabase that a checkpoint isn't the one on disk any more. The Rust shard has no counterpart of WithDatabase, as nothing but the tests calls it (docs/rust/4-compatibility.md §2.3)." }
 TestPebbleSnapshotNewFailsWhenCheckpointDirectoryExists = { ported = "oxia_db::kvstore::snapshot::tests::test_snapshot_new_fails_when_checkpoint_directory_exists" }
 TestPebbleSnapshotNewFailsWhenMarkerIsMissing = { ported = "oxia_db::kvstore::snapshot::tests::test_snapshot_new_fails_when_marker_is_missing" }
 TestPebbleSnapshotNewFailsOnFilesystemErrors = { ported = "oxia_db::kvstore::snapshot::tests::test_snapshot_new_fails_on_filesystem_errors" }

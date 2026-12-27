@@ -19,17 +19,14 @@ use std::time::Duration;
 
 use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
 use oxia_proto::replication::Append;
-use roble::Disk;
 
 use std::rc::Rc;
 
 use crate::{NewTermConfig, Role, Shard, ShardStatus};
 use oxia_crc::Checksum;
-use oxia_error::ProtocolError;
-use oxia_error::{Code, Status};
+use oxia_error::Code;
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
-use roble::Fs;
 use roble::sim::SimFs;
 
 use super::fixtures::*;
@@ -41,10 +38,7 @@ use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::tests::{
     control_entry, put, put_raw, puts, record_term, stored_checksum, write_entry,
 };
-use oxia_db::{
-    CheckpointState, Database, DatabaseReader, DbError, INVALID_OFFSET, INVALID_TERM, TermConfig,
-};
-use tokio::sync::oneshot;
+use oxia_db::{Database, DatabaseReader, DbError, INVALID_OFFSET, INVALID_TERM, TermConfig};
 
 #[compio::test]
 async fn test_follower_restore_commit_offset() {
@@ -312,16 +306,7 @@ async fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_
         simulate(async move |env| {
             let fc = env.open().await;
             new_term(&fc, 1).await.unwrap();
-            let (release, released) = oneshot::channel::<()>();
-            let generation = env.databases.generation(NAMESPACE, SHARD);
-            let passing = {
-                let fc = Rc::clone(&fc);
-                spawn(async move {
-                    let used = async |_: &Path| released.await.unwrap();
-                    fc.with_database(generation, used).await.unwrap();
-                })
-            };
-            oxia_rt::sleep(Duration::from_millis(1)).await;
+            let using = fc.db().await.unwrap();
             let converting = {
                 let fc = Rc::clone(&fc);
                 spawn(async move { new_term_with(&fc, 1, &natural()).await })
@@ -348,8 +333,7 @@ async fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_
                 spawn(async move { fc.close().await })
             };
             assert!(matches!(result.await.unwrap(), Err(ShardError::Closed)));
-            release.send(()).unwrap();
-            passing.await.unwrap();
+            drop(using);
             converting.await.unwrap().unwrap();
             close.await.unwrap().unwrap();
         })
@@ -414,79 +398,6 @@ async fn test_follower_controller_reports_the_features_and_the_checksum_of_the_d
         assert!(!fc.has_feature(Feature::FEATURE_DB_CHECKSUM).await);
         let checksum = stored_checksum(&fc.db().await.unwrap()).await;
         assert_eq!(checksum, Checksum(0));
-        fc.close().await.unwrap();
-    })
-    .await;
-}
-
-#[compio::test]
-async fn test_follower_controller_checkpoint_reads_the_database() {
-    simulate(async |env| {
-        let fc = env.open().await;
-
-        let checkpoint = fc.checkpoint().await.unwrap();
-        let files = checkpoint.snapshot.base_path();
-        let state = env.databases.read_checkpoint(files).await.unwrap();
-        let empty = CheckpointState {
-            applied_offset: INVALID_OFFSET,
-            term: INVALID_TERM,
-        };
-        assert_eq!(state, empty);
-        checkpoint.snapshot.close().await.unwrap();
-
-        new_term(&fc, 4).await.unwrap();
-        let checkpoint = fc.checkpoint().await.unwrap();
-        let files = checkpoint.snapshot.base_path();
-        let state = env.databases.read_checkpoint(files).await.unwrap();
-        assert_eq!(state.term, 4, "the term is recorded in the database");
-        checkpoint.snapshot.close().await.unwrap();
-
-        let dir = fc
-            .with_database(checkpoint.generation, async |dir: &Path| dir.to_owned())
-            .await
-            .unwrap();
-        assert_eq!(dir, env.databases.dir(NAMESPACE, SHARD));
-        let err = fc
-            .with_database(checkpoint.generation + 1, async |_: &Path| {})
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ShardError::DatabaseReplaced), "{err}");
-        assert_eq!(Status::from(err).code(), Code::Unknown);
-
-        fc.close().await.unwrap();
-        let err = fc.checkpoint().await.unwrap_err();
-        assert!(matches!(err, ShardError::Closed), "{err}");
-        let err = fc
-            .with_database(checkpoint.generation, async |_: &Path| {})
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ShardError::Closed), "{err}");
-        assert_eq!(
-            ProtocolError::from_status(&Status::from(err)),
-            Some(ProtocolError::ResourceUnavailable)
-        );
-    })
-    .await;
-}
-
-#[compio::test]
-async fn test_follower_controller_checkpoint_returns_snapshot_error() {
-    simulate(async |env| {
-        let fc = env.open().await;
-        let path = format!("data/snapshots/shard-{SHARD}/snapshot-1/a");
-        env.fs
-            .create(Path::new(&path))
-            .await
-            .unwrap()
-            .close()
-            .await
-            .unwrap();
-
-        let err = fc.checkpoint().await.unwrap_err();
-        assert!(
-            matches!(err, ShardError::Db(DbError::SnapshotExists { .. })),
-            "{err}"
-        );
         fc.close().await.unwrap();
     })
     .await;

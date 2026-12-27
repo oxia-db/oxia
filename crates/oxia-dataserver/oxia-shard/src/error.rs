@@ -226,10 +226,6 @@ pub enum ShardError {
     /// as Go's `context.Canceled`.
     #[error("context canceled")]
     Cancelled,
-    /// The database of the shard was replaced since a checkpoint, as Go's
-    /// wrapped `ErrUnavailable`.
-    #[error("the database of the shard was replaced: unavailable")]
-    DatabaseReplaced,
     /// The log, the database or a stream failed while the shard changed role, as
     /// Go's wrapped `ErrResourceUnavailable`.
     #[error("{context}: {}; {source}", ProtocolError::ResourceUnavailable)]
@@ -322,7 +318,6 @@ impl ShardError {
             | ShardError::InvalidNextOffset { .. }
             | ShardError::StreamEnded
             | ShardError::EntryTooLarge { .. }
-            | ShardError::DatabaseReplaced
             | ShardError::Snapshots(_)
             | ShardError::Log(_)
             | ShardError::InvalidNamespace(_)

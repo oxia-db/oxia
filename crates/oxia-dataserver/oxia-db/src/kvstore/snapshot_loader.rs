@@ -14,16 +14,13 @@
 
 //! The install of a snapshot in place of a database.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::rc::Rc;
 use std::{fmt, io};
 
 use roble::{Access, Disk, FileFs, Fs, WriteBuf};
 
 use super::formats::{holds_files, make_db_backup_path, remove_stale_backup, rename_durably};
-use super::{database_replaced, remove_all};
+use super::remove_all;
 use crate::DbError;
 
 /// The mark of an install that isn't finished, an empty file among those of the
@@ -59,9 +56,6 @@ pub struct SnapshotLoader<F: Fs = FileFs> {
     dir: PathBuf,
     /// Where the files are written.
     staged_dir: PathBuf,
-    /// Where the replacements of the database are counted, by the key of the shard.
-    generations: Rc<RefCell<HashMap<String, u64>>>,
-    generation_key: String,
     /// The file being written, and the offset of its next chunk.
     file: Option<(F::Disk, u64)>,
     complete: bool,
@@ -79,14 +73,12 @@ impl<F: Fs> fmt::Debug for SnapshotLoader<F> {
 
 impl<F: Fs> SnapshotLoader<F> {
     /// A loader of the database in `dir`, under `data_dir`, which writes the files in
-    /// `staged_dir` first, and counts the replacement in `generations`, by `generation_key`.
+    /// `staged_dir` first.
     pub(crate) async fn new(
         fs: F,
         data_dir: &Path,
         dir: PathBuf,
         staged_dir: PathBuf,
-        generations: Rc<RefCell<HashMap<String, u64>>>,
-        generation_key: String,
     ) -> Result<Self, DbError> {
         // What an installation that a crash interrupted left
         remove_all(&fs, &staged_dir).await?;
@@ -104,8 +96,6 @@ impl<F: Fs> SnapshotLoader<F> {
             fs,
             dir,
             staged_dir,
-            generations,
-            generation_key,
             file: None,
             complete: false,
         })
@@ -187,16 +177,12 @@ impl<F: Fs> SnapshotLoader<F> {
     /// step is durable before the next one relies on it. If it fails, or stops,
     /// the next open of the shard finds the database or the snapshot, whole.
     ///
-    /// The [generation](crate::Factory::generation) of the database counts the
-    /// replacement from here on, whether or not it completes.
-    ///
     /// # Errors
     ///
     /// Those of [`finish`](Self::finish), before anything changes, and
     /// [`DbError::Store`]: the filesystem failed.
     pub async fn complete(&mut self) -> Result<(), DbError> {
         self.finish().await?;
-        database_replaced(&self.generations, &self.generation_key);
         let backup = make_db_backup_path(&self.dir);
         // With no database in its place, a backup is the one of the shard, and
         // stays until the snapshot is there

@@ -204,8 +204,7 @@ async fn test_follower_failed_snapshot_install_leaves_what_the_member_acknowledg
             env.eventually(async || fc.applied_offset().await == applied)
                 .await;
             stream.end().await.unwrap();
-            let checkpoint = fc.checkpoint().await.unwrap();
-            checkpoint.snapshot.close().await.unwrap();
+            let db = fc.db().await.unwrap().downgrade();
 
             let chunks = env.snapshot_chunks(1).await;
             let (leader, requests, replies) = LocalClient::open(AHEAD);
@@ -240,9 +239,7 @@ async fn test_follower_failed_snapshot_install_leaves_what_the_member_acknowledg
             let last = applied.to_string();
             assert_eq!(read_value(&fc, "a").await.as_deref(), Some(&*last));
             // It is the same database, and the files of the snapshot are gone
-            fc.with_database(checkpoint.generation, async |_: &Path| ())
-                .await
-                .unwrap();
+            assert!(db.upgrade().is_some());
             assert!(!is_loading(&env).await);
             fc.close().await.unwrap();
         })

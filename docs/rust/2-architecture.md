@@ -607,7 +607,7 @@ that a shard sees of a database (D52):
     cursor has all of the read, and ends it by dropping it, wherever that was.
   - The shard asks what the database knows: the last entry applied, the term, the
     features, the statistics, and the sessions that a new leader restores.
-  - The files are read by a `snapshot`, for another member or a backup, and made durable
+  - The files are read by a `snapshot`, for another member, and made durable
     by a `flush`, for the log, which can then trim. The owner changes the database
     meanwhile.
 

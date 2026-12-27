@@ -16,18 +16,17 @@
 
 use std::cell::Cell;
 use std::fmt;
-use std::path::Path;
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise, Tasks, promise};
-use oxia_db::{Checkpoint, DatabaseReader, DbReader, INVALID_TERM};
+use oxia_db::INVALID_TERM;
 use oxia_key::compare::Encoder;
 use roble::Fs;
 use tokio::sync::mpsc;
 
 use super::actor::Actor;
 use super::call::{Answer, Call, Change};
-use super::{Published, ShardEnv, ShardRole, ShardState};
+use super::{Published, ShardState};
 use crate::error::ShardError;
 use crate::metrics::DirectorMetrics;
 use crate::replication::{ReplicationProvider, Replies, Requests, Stream};
@@ -35,9 +34,6 @@ use crate::{
     DirectorConfig, FencedHead, Leadership, NewFollower, NewTermConfig, Role, Shard, ShardStatus,
     SplitRange,
 };
-
-/// A reader of the database of a shard, with the environment that names it.
-type OpenDatabase<F, R> = (Rc<ShardEnv<F, R>>, DbReader<F>);
 
 /// The [`Shard`] of a [`Director`](crate::Director): a handle on its actor, the task that alone
 /// changes it. The shard closes as its last handle is dropped too.
@@ -108,11 +104,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
             .await
     }
 
-    /// What `look` finds in the shard, between two changes.
+    /// What `look` finds in the shard, between two changes: for the tests, as nothing else asks.
     ///
     /// # Errors
     ///
     /// [`ShardError::Closed`], and [`ShardError::NotMember`]: no call opened the shard.
+    #[cfg_attr(
+        not(any(test, feature = "test-util")),
+        expect(dead_code, reason = "only the tests look at a shard")
+    )]
     pub(super) async fn look<T: 'static>(
         &self,
         look: impl FnOnce(&ShardState<F, R>) -> T + 'static,
@@ -167,20 +167,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
             _ => ShardError::InvalidStatus { role: current },
         })
     }
-
-    /// A reader of the database of the shard, with its environment. The shard waits for it to be
-    /// dropped before it closes the database, or replaces it.
-    async fn database(&self) -> Result<OpenDatabase<F, R>, ShardError> {
-        self.look(|state| {
-            let replica = state.replica();
-            (Rc::clone(replica.env()), replica.reader().clone())
-        })
-        .await
-    }
 }
 
-/// Those that move the shard from one role to the next, or that need its database in any role, are
-/// messages to its actor. The others don't wait for it.
+/// Those that move the shard from one role to the next are messages to its actor. The others don't
+/// wait for it.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard for ShardHandle<F, R> {
     fn id(&self) -> i64 {
         self.id
@@ -356,45 +346,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard for ShardHandle<F,
             answer,
         })
         .await
-    }
-
-    async fn commit_offset(&self) -> Result<i64, ShardError> {
-        self.look(|state| state.replica().log().applied_offset())
-            .await
-    }
-
-    async fn checkpoint(&self) -> Result<Checkpoint<F>, ShardError> {
-        let (env, db) = self.database().await?;
-        let (resolver, taken) = promise();
-        // In a task of the shard, as a snapshot runs to its end, though its caller goes away
-        self.actor.spawn(async move {
-            let taken = db.snapshot().await;
-            let generation = env.config.databases.generation(&env.namespace, env.shard);
-            let taken = taken.map(|snapshot| Checkpoint {
-                snapshot,
-                generation,
-            });
-            if let Err(Ok(left)) = resolver.try_resolve(taken) {
-                let _ = left.snapshot.close().await;
-            }
-        });
-        let taken = taken.await.map_err(|_broken| ShardError::Closed)?;
-        Ok(taken?)
-    }
-
-    async fn with_database<T>(
-        &self,
-        generation: u64,
-        f: impl AsyncFnOnce(&Path) -> T,
-    ) -> Result<T, ShardError> {
-        let (env, db) = self.database().await?;
-        let databases = &env.config.databases;
-        if databases.generation(&env.namespace, env.shard) != generation {
-            return Err(ShardError::DatabaseReplaced);
-        }
-        let used = f(&databases.dir(&env.namespace, env.shard)).await;
-        drop(db);
-        Ok(used)
     }
 
     async fn close(&self) -> Result<(), ShardError> {

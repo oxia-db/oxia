@@ -39,16 +39,16 @@ async fn test_shards_director_removes_its_old_snapshots_once() {
         sd.open(NAMESPACE, None).await.unwrap();
         assert!(files(&own).is_empty());
 
-        let checkpoint = sd.checkpoint().await.unwrap();
-        let taken = files(checkpoint.snapshot.base_path());
+        let snapshot = sd.snapshot().await;
+        let taken = files(snapshot.base_path());
         assert!(!taken.is_empty());
         for term in 1..=2 {
             sd.new_term(NAMESPACE, term, None).await.unwrap();
             lead(&sd, term).await;
-            assert_eq!(files(checkpoint.snapshot.base_path()), taken);
+            assert_eq!(files(snapshot.base_path()), taken);
         }
         assert_eq!(files(&other), ["a"]);
-        checkpoint.snapshot.close().await.unwrap();
+        snapshot.close().await.unwrap();
         sd.close().await.unwrap();
     })
     .await;
@@ -69,7 +69,7 @@ async fn test_shards_director_open_fails_when_its_old_snapshots_cannot_be_remove
         assert_eq!(status.code(), oxia_error::Code::Unknown);
         let failed = "failed to delete the database snapshots: ";
         assert!(status.message().starts_with(failed), "{status:?}");
-        let err = sd.commit_offset().await.unwrap_err();
+        let err = sd.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::NotMember), "{err}");
         assert_eq!(files(&own), ["a"]);
 

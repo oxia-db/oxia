@@ -178,11 +178,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Actor<F, R> {
             && let Some(call) = self.next()
         {
             match call {
-                Call::Look(look) => look(self.state.as_deref()),
                 Call::Change(change) => match self.state.take() {
                     Some(state) => self.change(state, change),
                     None => self.open_for(change),
                 },
+                Call::Look(look) => look(self.state.as_deref()),
             }
         }
         if let Some(under_way) = &self.under_way {

@@ -27,15 +27,19 @@ use crate::leader::Leader;
 use crate::replication::{ReplicationProvider, Stream};
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, SplitRange};
 
-/// What a call finds in a shard, which it doesn't change.
+/// What a test finds in a shard, which it doesn't change.
 type Look<F, R> = Box<dyn FnOnce(Option<&ShardState<F, R>>)>;
 
 /// A call to a shard, as its actor takes it.
 pub(super) enum Call<F: Fs + 'static, R: ReplicationProvider + 'static> {
-    /// Looks at the shard as it is between two changes, or at none if its files aren't open.
-    Look(Look<F, R>),
     /// Changes the shard, alone.
     Change(Box<Change>),
+    /// Looks at the shard as it is between two changes, or at none if its files aren't open.
+    #[cfg_attr(
+        not(any(test, feature = "test-util")),
+        expect(dead_code, reason = "only the tests look at a shard")
+    )]
+    Look(Look<F, R>),
 }
 
 /// What gives the answer of a change to its caller. Dropped without one, it tells them that the

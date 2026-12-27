@@ -51,10 +51,8 @@ mod replica;
 pub mod replication;
 mod shard;
 
-use std::path::Path;
 use std::rc::Rc;
 
-use oxia_db::Checkpoint;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
@@ -406,7 +404,7 @@ pub trait Shard:
         stream: impl Future<Output = T>,
     ) -> Result<Option<T>, ShardError>;
 
-    // A standalone server, the backups, and the close of the server
+    // A standalone server, and the close of the server
 
     /// Opens the shard, if no call did yet, with `key_sorting` if its database is new, and returns
     /// its term, or -1 without one.
@@ -415,34 +413,6 @@ pub trait Shard:
     ///
     /// Those of the database and of the log.
     async fn open(&self, namespace: &str, key_sorting: Option<Encoder>) -> Result<i64, ShardError>;
-
-    /// The offset of the last entry applied to the database, as Go's `CommitOffset`.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::NotMember`]: no call opened the shard.
-    async fn commit_offset(&self) -> Result<i64, ShardError>;
-
-    /// Takes a checkpoint of the database, for a backup, as Go's `Checkpoint`.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`commit_offset`](Self::commit_offset), and of the database.
-    async fn checkpoint(&self) -> Result<Checkpoint<Self::Fs>, ShardError>;
-
-    /// Runs `f` with the directory of the database, as Go's `WithDatabase`. The shard goes on
-    /// meanwhile, but doesn't close its database, nor put another in its place: it stays the one of
-    /// the checkpoint of `generation`.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`commit_offset`](Self::commit_offset), and [`ShardError::DatabaseReplaced`]: the
-    /// database isn't the one of `generation` any more.
-    async fn with_database<T>(
-        &self,
-        generation: u64,
-        f: impl AsyncFnOnce(&Path) -> T,
-    ) -> Result<T, ShardError>;
 
     /// Closes the shard, as the server shuts down. Closing it again does nothing.
     ///

@@ -486,6 +486,11 @@ a Go leader is what a Rust follower opens, and the reverse, which is why roble's
 compatibility with Pebble's files is a matter of correctness in a mixed cluster and not
 of convenience.
 
+A shard of the Go server has two more methods, for a backup: `Checkpoint` takes a snapshot of
+its database, and `WithDatabase` runs a function on the directory of the database that a
+checkpoint was taken from. The Rust server has no counterpart yet, for lack of a caller: in Go
+too, only the tests call them.
+
 ## 3. Bytes that two nodes must agree on
 
 Reading each other's files isn't enough. Each replica keeps a checksum of what it
