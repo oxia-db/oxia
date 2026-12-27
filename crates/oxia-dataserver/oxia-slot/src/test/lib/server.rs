@@ -40,11 +40,12 @@ use oxia_shard::{LeaderCount, ShardControl, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::fixtures::{self, HeldCtl, INSTANCE, TestCtl, TestData, new_data_slot, new_manifest};
+use crate::ctl::FindOrAssign;
 use crate::data::service::{ClientService, CoordinationService, ReplicationService};
 use crate::data::{AuthorityCheck, CalledAuthority};
 use crate::instance::InstanceCheck;
 use crate::route::{ShardPlacement, find_internal_route, find_method, find_route};
-use crate::{CtlSlots, ToCtl};
+use crate::{CtlSlots, Lead, ToCtl};
 
 pub(crate) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 pub(crate) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
@@ -247,18 +248,18 @@ impl TestServer {
     pub(crate) async fn lead(&self, shards: InitialShards) {
         let (reply, led) = oneshot::channel();
         let ctl = self.ctl.as_ref().unwrap().mailbox();
-        ctl.mail(ToCtl::Lead { shards, reply }).await.unwrap();
+        ctl.mail(ToCtl::Lead(Lead { shards, reply })).await.unwrap();
         led.await.unwrap().unwrap();
     }
 
     /// Has the ctl slot assign `shard` to a slot, which doesn't hear of it.
     pub(crate) async fn assign(&self, shard: i64) {
         let (reply, found) = oneshot::channel();
-        let find = ToCtl::FindOrAssign {
+        let find = ToCtl::FindOrAssign(FindOrAssign {
             shard,
             instance_id: Some(INSTANCE.to_owned()),
             reply,
-        };
+        });
         let ctl = self.ctl.as_ref().unwrap().mailbox();
         ctl.mail(find).await.unwrap();
         found.await.unwrap();

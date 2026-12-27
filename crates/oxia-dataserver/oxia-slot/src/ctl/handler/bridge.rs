@@ -21,7 +21,7 @@ use oxia_shard::ShardDirector;
 
 use crate::ToData;
 use crate::ctl::initial_shards::lead_initial_shards;
-use crate::ctl::{CtlSlot, Found, ToCtl};
+use crate::ctl::{CtlSlot, FindOrAssign, Found, Lead, Left, ToCtl};
 
 #[cfg(test)]
 #[path = "../../test/ctl/handler/bridge.rs"]
@@ -42,22 +42,22 @@ impl<D: ShardDirector + 'static> CtlSlot<D> {
         };
         // Whoever asked may be gone, and no longer wait for the reply
         match message {
-            ToCtl::FindOrAssign {
+            ToCtl::FindOrAssign(FindOrAssign {
                 shard,
                 instance_id,
                 reply,
-            } => {
+            }) => {
                 let _ = reply.send(self.find_or_assign_shard(shard, instance_id.as_deref()));
             }
             // Every data slot has heard of it before the next message can
             // give the shard a slot again
-            ToCtl::Left { shard } => {
+            ToCtl::Left(Left { shard }) => {
                 self.routes.borrow_mut().remove(shard);
                 for data_slot in self.data_slots() {
                     mail(data_slot, ToData::Left { shard }).await;
                 }
             }
-            ToCtl::Lead { shards, reply } => {
+            ToCtl::Lead(Lead { shards, reply }) => {
                 let _ = reply.send(lead_initial_shards(self, shards, mail).await);
             }
         }

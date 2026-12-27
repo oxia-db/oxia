@@ -33,7 +33,8 @@ use oxia_shard::provider::{
     GrpcReplicationProvider, ReplicationProvider, ReplicationProviderFactory,
 };
 use oxia_slot::{
-    Bridge, CtlSlot, CtlSlots, DataSlot, DataSlotConfig, DataSlots, GrpcServer, Manifest, ToCtl,
+    Bridge, CtlSlot, CtlSlots, DataSlot, DataSlotConfig, DataSlots, GrpcServer, Lead, Manifest,
+    ToCtl,
 };
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
@@ -258,7 +259,7 @@ where
                 if let Some(shards) = initial_shards {
                     let (reply, led) = oneshot::channel();
                     // Fails, as the answer then does, if the ctl slot has stopped
-                    let _ = ctl.mailbox().mail(ToCtl::Lead { shards, reply }).await;
+                    let _ = ctl.mailbox().mail(ToCtl::Lead(Lead { shards, reply })).await;
                     match led.await {
                         // The wait for the slots says why one stopped, and the context, that the
                         // server closes

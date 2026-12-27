@@ -378,11 +378,11 @@ async fn open(slot_ctx: &SlotContext<TestData>, shard: i64) -> Option<SlotId> {
 /// the data slot learns nothing of.
 async fn ask(slot_ctx: &SlotContext<TestData>, shard: i64, instance_id: Option<&str>) -> Found {
     let (reply, found) = oneshot::channel();
-    let find = ToCtl::FindOrAssign {
+    let find = ToCtl::FindOrAssign(FindOrAssign {
         shard,
         instance_id: instance_id.map(str::to_owned),
         reply,
-    };
+    });
     let ctl = slot_ctx.bridge().mailbox(CTL_SLOT);
     ctl.mail(find).await.unwrap();
     found.await.unwrap()

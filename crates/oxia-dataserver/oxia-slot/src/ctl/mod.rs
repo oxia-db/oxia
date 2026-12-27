@@ -27,5 +27,6 @@ mod slots;
 
 pub use self::ctl::CtlSlot;
 pub use self::manifest::{Manifest, read_instance_id};
-pub use self::message::{Found, ToCtl};
+pub(crate) use self::message::{FindOrAssign, Found, Left};
+pub use self::message::{Lead, ToCtl};
 pub use self::slots::CtlSlots;

@@ -35,7 +35,7 @@ mod route;
 
 use grpc_compio::server::SlotBridge;
 
-pub use self::ctl::{CtlSlot, CtlSlots, Manifest, ToCtl, read_instance_id};
+pub use self::ctl::{CtlSlot, CtlSlots, Lead, Manifest, ToCtl, read_instance_id};
 #[cfg(test)]
 pub(crate) use self::data::SlotStatus;
 pub(crate) use self::data::ToData;

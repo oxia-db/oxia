@@ -34,7 +34,7 @@ use tokio::sync::oneshot;
 use super::initial_shards::lead_shards;
 use super::{DataSlotConfig, ToData};
 use crate::assignments::SlotAssignments;
-use crate::ctl::Found;
+use crate::ctl::{FindOrAssign, Found, Left};
 use crate::instance::ServerInstance;
 use crate::{CtlSlot, ToCtl};
 
@@ -220,11 +220,11 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
         instance_id: Option<String>,
     ) -> Option<SlotId> {
         let (reply, found) = oneshot::channel();
-        let find = ToCtl::FindOrAssign {
+        let find = ToCtl::FindOrAssign(FindOrAssign {
             shard,
             instance_id,
             reply,
-        };
+        });
         // Fails, as the answer then does, if the ctl slot has stopped
         let _ = slot_ctx.bridge().mailbox(CTL_SLOT).mail(find).await;
         let found = found.await;
@@ -258,7 +258,7 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
     pub(crate) async fn release_shard(slot_ctx: &SlotContext<Self>, shard: i64) {
         let ctl = slot_ctx.bridge().mailbox(CTL_SLOT);
         // Fails only once the ctl slot has stopped, and so the server
-        let _ = ctl.mail(ToCtl::Left { shard }).await;
+        let _ = ctl.mail(ToCtl::Left(Left { shard })).await;
         let state = slot_ctx.local();
         state.director.remove(shard);
         // Not only once the ctl slot says so: until then, a call that waits with the answer that

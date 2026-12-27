@@ -40,8 +40,8 @@ use roble::FileFs;
 use tokio::sync::{Barrier, oneshot};
 
 use crate::assignments::Assignments;
-use crate::ctl::Found;
 use crate::ctl::manifest::Manifest;
+use crate::ctl::{FindOrAssign, Found};
 use crate::error::SlotError;
 use crate::{CtlSlot, DataSlot, DataSlotConfig, ToCtl};
 
@@ -216,11 +216,11 @@ impl HeldCtl {
 
 /// A question that changes nothing.
 fn find(reply: oneshot::Sender<Found>) -> ToCtl {
-    ToCtl::FindOrAssign {
+    ToCtl::FindOrAssign(FindOrAssign {
         shard: 0,
         instance_id: None,
         reply,
-    }
+    })
 }
 
 /// A waker that holds the thread that wakes it.

@@ -230,14 +230,16 @@ async fn test_ctl_slot_without_its_data_slots() {
         async |_, _| {},
         async |ctl_slot| {
             let ctl = ctl_slot.mailbox();
-            let find = |reply| ToCtl::FindOrAssign {
-                shard: 1,
-                instance_id: Some(INSTANCE.to_owned()),
-                reply,
+            let find = |reply| {
+                ToCtl::FindOrAssign(FindOrAssign {
+                    shard: 1,
+                    instance_id: Some(INSTANCE.to_owned()),
+                    reply,
+                })
             };
             let (gone, _) = oneshot::channel();
             ctl.mail(find(gone)).await.unwrap();
-            ctl.mail(ToCtl::Left { shard: 1 }).await.unwrap();
+            ctl.mail(ToCtl::Left(Left { shard: 1 })).await.unwrap();
             let (reply, found) = oneshot::channel();
             ctl.mail(find(reply)).await.unwrap();
             let expected = Found::Slot {
@@ -263,7 +265,7 @@ async fn lead(slot_ctx: &SlotContext<TestData>, count: u32) -> Result<(), SlotEr
     let shards = shards(count);
     let (reply, led) = oneshot::channel();
     let ctl = slot_ctx.bridge().mailbox(SlotId::new(0));
-    ctl.mail(ToCtl::Lead { shards, reply }).await.unwrap();
+    ctl.mail(ToCtl::Lead(Lead { shards, reply })).await.unwrap();
     led.await.unwrap()
 }
 
@@ -337,7 +339,7 @@ async fn test_ctl_slot_leads_one_initial_shard_at_least() {
             // The data slots have stopped
             let (reply, led) = oneshot::channel();
             let shards = shards(2);
-            let message = ToCtl::Lead { shards, reply };
+            let message = ToCtl::Lead(Lead { shards, reply });
             ctl.mailbox().mail(message).await.unwrap();
             let error = led.await.unwrap().unwrap_err();
             assert!(matches!(error, SlotError::SlotStopped), "{error}");

@@ -106,10 +106,11 @@ oxia-slot         the slots, which send each other messages, with what both use:
                   that shard
   assignments     a version of the assignments, with what the calls look up in it; what a slot
                   has of the latest, and its clients that follow them
-  ctl             the ctl slot, how it starts, what it is told, and the changes of the whole
-                  server, with the table of the shards
+  ctl             the ctl slot, how it starts, and the changes of the whole server, with the
+                  table of the shards
     config        how the server follows the file of its configuration
     manifest      the MANIFEST, and its JSON
+    message       what it is told, a file per message
     handler       what it serves: the messages of the data slots, the calls for the whole
                   server, and the health checks
   data            the data slots, what they start from, how they start, what they are told, and
