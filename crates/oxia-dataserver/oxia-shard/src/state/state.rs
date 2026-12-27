@@ -12,27 +12,231 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What a state of a shard has: its files.
+//! The state of a shard, and what each change does to it.
+//!
+//! | Call of term `t` | `NotMember` | `Fenced` |
+//! |---|---|---|
+//! | `new_term` | `Fenced` | `Fenced` |
+//! | `delete` | gone | gone |
+//!
+//! Each needs `t` to be the term of the shard, but for `new_term`, which takes a later one too, and for
+//! `delete`, which takes any that isn't earlier. Where there is
+//! more than one reason to refuse a change, the order is Go's, as each function below has it. A change
+//! that fails leaves the shard fenced, or without its files, for the next one to open.
 
 use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use oxia_db::{Database, DatabaseReader, Db};
+use oxia_db::{Database, DatabaseReader, Db, DbReader, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use roble::Fs;
 
-use crate::Shard;
 use crate::error::ShardError;
 use crate::log::{Log, WatchedOffset};
+use crate::replication::ReplicationProvider;
 use crate::shard::ShardInner;
 use crate::state::CommitOffset;
+use crate::state::fenced::{Fenced, check_new_term, fence};
+use crate::{FencedHead, NewTermConfig, Shard};
 
 /// What a state of a shard has, and passes on to the next: its log, its database, and what is
 /// committed. A state that writes to the log takes them apart: the log goes to its quorum, or to the
 /// worker of a stream, which gives it back as the state ends.
 pub(crate) type OpenFiles<F> = (Log, Db<F>, CommitOffset);
 
-impl<F: Fs + 'static, R> Shard<F, R> {
+/// What a change of a shard gives back: the shard in its next state, or as it was if it
+/// refused the change, or none if its files are closed; and the answer to the call.
+pub(crate) type Outcome<F, T> = (Option<ShardState<F>>, Result<T, ShardError>);
+
+/// A shard whose files are open, in the role that it has in its term.
+pub(crate) enum ShardState<F: Fs> {
+    /// It has no term yet: a leader called this member before the coordinator did, or the member lost
+    /// its files. Nothing works on them.
+    NotMember(OpenFiles<F>),
+    /// Its term has no leader yet, as far as this member knows.
+    Fenced(Fenced<F>),
+}
+
+impl<F: Fs + 'static> ShardState<F> {
+    /// The shard of `files`, which are in no state yet: fenced in the term that its database
+    /// recorded, or no member of it without one.
+    pub(crate) fn new<R: ReplicationProvider + 'static>(
+        shard: &Shard<F, R>,
+        files: OpenFiles<F>,
+    ) -> Self {
+        let (log, db, _) = &files;
+        if db.reader().term().number == INVALID_TERM {
+            shard.become_not_member(log.reader().clone());
+            ShardState::NotMember(files)
+        } else {
+            ShardState::Fenced(Fenced::new(shard, files))
+        }
+    }
+
+    /// Opens the files of the shard, the database with `key_sorting` if it is new. The snapshots that a previous
+    /// run left go first, unless the files opened in this one, which has its own.
+    pub(crate) async fn open<R: ReplicationProvider + 'static>(
+        shard: &Shard<F, R>,
+        key_sorting: Option<Encoder>,
+    ) -> Result<Self, ShardError> {
+        let ShardInner {
+            id,
+            namespace,
+            config,
+            has_opened,
+            ..
+        } = &*shard.inner;
+        if !has_opened.get() {
+            let removed = config.databases.remove_snapshots(*id).await;
+            removed.map_err(ShardError::SnapshotRemovalFailed)?;
+        }
+        let files = shard.open_files(key_sorting).await?;
+        has_opened.set(true);
+        let (_, db, commit) = &files;
+        tracing::info!(
+            namespace,
+            shard = id,
+            term = db.reader().term().number,
+            commit_offset = commit.committed().get(),
+            "Opened the shard"
+        );
+        Ok(ShardState::new(shard, files))
+    }
+
+    /// The shard on what is on disk, after a failure closed its files: it goes on with them, and still
+    /// knows the commit offset that its leaders told it, `heard`. None if they don't open: the next call
+    /// that opens the shard tries again.
+    pub(crate) async fn recover<R: ReplicationProvider + 'static>(
+        shard: &Shard<F, R>,
+        heard: i64,
+    ) -> Option<Self> {
+        let (namespace, id) = (&shard.inner.namespace, shard.inner.id);
+        tracing::warn!(namespace, shard = id, "Recovering database after a failure");
+        let opened = shard.open_files(None).await;
+        let opened = opened.inspect_err(|error| {
+            tracing::error!(
+                namespace,
+                shard = id,
+                %error,
+                "Failed to recover database, the shard is closed until its next call"
+            );
+        });
+        let (log, db, mut commit) = opened.ok()?;
+        commit.hear(heard);
+        Some(ShardState::new(shard, (log, db, commit)))
+    }
+
+    /// The database, for everyone who reads it.
+    pub(crate) fn reader(&self) -> &DbReader<F> {
+        match self {
+            ShardState::NotMember((_, db, _)) => db.reader(),
+            ShardState::Fenced(fenced) => &fenced.worker.reader,
+        }
+    }
+
+    /// The term, which the database recorded, or [`INVALID_TERM`].
+    pub(crate) fn term(&self) -> i64 {
+        self.reader().term().number
+    }
+
+    /// The state doesn't take a change, and stays as it is.
+    pub(crate) fn refuse<T>(self, error: ShardError) -> Outcome<F, T> {
+        (Some(self), Err(error))
+    }
+
+    /// Ends the parts of the state, and gives back the files, which the next one goes on with.
+    ///
+    /// Nothing works on them then, but the reads in progress of the clients, which have the only
+    /// other handles on the database: what the state appended to the log is durable, or dropped,
+    /// and its apply ended between two entries.
+    pub(crate) async fn stop(self) -> OpenFiles<F> {
+        match self {
+            ShardState::NotMember(files) => files,
+            ShardState::Fenced(fenced) => fenced.stop().await,
+        }
+    }
+
+    /// Fences the shard in `term`, or in the next one without, with `config`, if the call has one, and
+    /// returns where its log ends, for the election.
+    pub(crate) async fn new_term<R: ReplicationProvider + 'static>(
+        self,
+        shard: &Shard<F, R>,
+        term: Option<i64>,
+        config: Option<&NewTermConfig>,
+    ) -> Outcome<F, FencedHead> {
+        let current = self.term();
+        // After the last term, it is one that the shard refuses
+        let term = term.unwrap_or(current.wrapping_add(1));
+        if let Err(error) = check_new_term(shard, current, term, config) {
+            return self.refuse(error);
+        }
+        fence(shard, self.stop().await, term, config).await
+    }
+
+    /// Deletes the files of the shard, unless `term` is before its own, and ends the shard.
+    pub(crate) async fn delete<R: ReplicationProvider + 'static>(
+        self,
+        shard: &Shard<F, R>,
+        term: i64,
+    ) -> Outcome<F, ()> {
+        let current = self.term();
+        if term < current {
+            tracing::warn!(
+                namespace = shard.inner.namespace,
+                shard = shard.inner.id,
+                term = current,
+                new_term = term,
+                "Invalid term when deleting shard"
+            );
+            return self.refuse(ShardError::TermInvalid { term, current });
+        }
+        tracing::info!(
+            namespace = shard.inner.namespace,
+            shard = shard.inner.id,
+            term = current,
+            "Deleting shard"
+        );
+        let (log, db, _) = self.stop().await;
+        // They can take a while to go, and are no member any more: a coordinator that asks meanwhile, as
+        // it adds this member again, would take them for the new one, caught up
+        shard.become_closed();
+        let deleted = async {
+            // The log goes first, once the readers of the database have ended, and the database even if
+            // the log doesn't
+            let log = log.delete().await;
+            db.delete().await?;
+            log
+        };
+        let deleted = deleted.await;
+        let deleted = deleted.map_err(|error| error.change_failed("delete shard failed"));
+        if deleted.is_ok() {
+            shard.inner.tasks.ctx().cancel();
+        }
+        (None, deleted)
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
+    /// Opens the files if they aren't open, the database with `key_sorting` if it is new, in a turn of its own.
+    /// So a call that then waits for its turn knows the term of the shard as it comes, as in Go.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`turn`](Self::turn), and of the files.
+    pub(crate) async fn ensure_open(&self, key_sorting: Option<Encoder>) -> Result<(), ShardError> {
+        if self.status().is_ok() {
+            return Ok(());
+        }
+        let turn = self.turn().await?;
+        let opened = self.run(turn, "Open", INVALID_TERM, async move |shard, place| {
+            if place.is_none() {
+                *place = Some(Box::new(ShardState::open(shard, key_sorting).await?));
+            }
+            Ok(())
+        });
+        opened.await
+    }
+
     /// Opens the database of the shard, in its namespace, with the key sorting `key_sorting`, or with its
     /// own without one, then its log. They stay open from one state to the next: only a snapshot, or
     /// another key sorting, replaces them, and only a failure has them open again.

@@ -13,3 +13,7 @@
 // limitations under the License.
 
 //! A shard that follows the leader of its term.
+
+#[cfg(test)]
+#[path = "../../test/state/follower/mod.rs"]
+mod tests;

@@ -19,6 +19,7 @@ use oxia_db::{Factory, FactoryConfig};
 use roble::sim::SimFs;
 
 use crate::LogConfig;
+use crate::replication::tests::FakeReplicationProvider;
 use crate::shard::*;
 use crate::tests::{count_leader, new_shard};
 
@@ -29,7 +30,7 @@ fn a_shard_says_why_a_wait_was_interrupted() {
         databases: Rc::new(Factory::new(SimFs::new(), FactoryConfig::default())),
         log_config: LogConfig::default(),
         log_buffer: Buffer::new(&Permits::new(16 << 20)).unwrap(),
-        replication_provider: Rc::new(()),
+        replication_provider: Rc::<FakeReplicationProvider>::default(),
         checksum_interval: None,
     };
     let shard = new_shard(3, "default", config);

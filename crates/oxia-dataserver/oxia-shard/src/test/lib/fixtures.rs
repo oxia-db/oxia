@@ -16,18 +16,141 @@
 
 use std::rc::Rc;
 
+use fanwal::Log as Wal;
 use oxia_async::CancellationToken;
+use oxia_db::{DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM, Snapshot};
+use oxia_key::compare::Encoder;
+use oxia_metrics::{Unit, new_up_down_counter};
+use oxia_proto::io::oxia::proto::v1::{GetRequest, Status};
+use oxia_proto::replication::Feature;
 use roble::Fs;
 
+use crate::error::ShardError;
+use crate::log::LogReader;
+use crate::replication::ReplicationProvider;
 use crate::{DirectorConfig, LeaderCount, Shard};
+use crate::{NewTermConfig, Role, ShardControl};
+
+/// What the tests ask a shard, which answers once the changes sent before have ended. One that no
+/// call opened, or that is closed, looks like one that is no member.
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
+    /// Whether `other` is a handle of the same shard.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    pub fn id(&self) -> i64 {
+        self.inner.id
+    }
+
+    /// Waits for the changes asked for before. Returns whether the files of the shard are open.
+    pub(crate) async fn settle(&self) -> bool {
+        drop(self.turn().await);
+        self.status().is_ok()
+    }
+
+    /// The database and the log.
+    async fn storage(&self) -> Option<(DbReader<F>, LogReader)> {
+        if !self.settle().await {
+            return None;
+        }
+        let (db, log) = self.inner.files.borrow().clone()?;
+        Some((db.upgrade()?, log))
+    }
+
+    /// Opens the shard, if no call did yet, with `key_sorting` if its database is new, and returns
+    /// its term, or -1 without one. It asks for a term before all others, which an open shard
+    /// refuses, unchanged.
+    pub async fn open(&self, key_sorting: Option<Encoder>) -> Result<i64, ShardError> {
+        let config = NewTermConfig {
+            key_sorting,
+            ..NewTermConfig::default()
+        };
+        let refused = self.new_term(Some(i64::MIN), Some(config)).await;
+        match refused.expect_err("no shard takes this term") {
+            ShardError::TermInvalid { current, .. } => Ok(current),
+            error => Err(error),
+        }
+    }
+
+    pub async fn settled_role(&self) -> Role {
+        self.settle().await;
+        self.role()
+    }
+
+    pub async fn term(&self) -> i64 {
+        self.settle().await;
+        (self.status()).map_or(INVALID_TERM, |status| status.term)
+    }
+
+    /// A reader of the database, which the shard then waits for as it closes it.
+    pub(crate) async fn db(&self) -> Option<DbReader<F>> {
+        self.storage().await.map(|(db, _)| db)
+    }
+
+    /// A snapshot of the database, as a leader takes one for a follower.
+    pub async fn snapshot(&self) -> Snapshot<F> {
+        self.db().await.unwrap().snapshot().await.unwrap()
+    }
+
+    pub(crate) async fn log(&self) -> LogReader {
+        self.storage().await.expect("the shard is open").1
+    }
+
+    /// fanwal's own handle on the log.
+    pub(crate) async fn wal(&self) -> Wal {
+        self.log().await.wal().clone()
+    }
+
+    /// The offset of the last entry applied.
+    pub async fn applied_offset(&self) -> i64 {
+        let storage = self.storage().await;
+        storage.map_or(INVALID_OFFSET, |(_, log)| log.applied_offset())
+    }
+
+    pub async fn has_feature(&self, feature: Feature) -> bool {
+        let db = self.db().await;
+        db.is_some_and(|db| db.features().contains(feature))
+    }
+
+    pub(crate) async fn flush_db(&self) {
+        self.db().await.unwrap().flush().await.unwrap();
+    }
+
+    /// Closes the log under the shard: its writes then fail, and its close.
+    pub async fn close_log(&self) {
+        self.wal().await.close().await.unwrap();
+    }
+
+    /// The value of the record at `key`, or `None` if there is none.
+    pub async fn value_of(&self, key: &[u8]) -> Option<Vec<u8>> {
+        let request = GetRequest {
+            key: key.to_vec(),
+            include_value: true,
+            ..GetRequest::default()
+        };
+        let db = self.db().await.unwrap();
+        let response = oxia_db::tests::get(&db, &request).await.unwrap();
+        (response.status == Status::OK).then(|| response.value.unwrap_or_default())
+    }
+}
 
 /// The shard `id` of `namespace`, with `config`, which no director holds: its close alone ends it.
-pub(crate) fn new_shard<F: Fs, R>(
+pub(crate) fn new_shard<F: Fs + 'static, R: ReplicationProvider + 'static>(
     id: i64,
     namespace: &str,
     config: DirectorConfig<F, R>,
 ) -> Shard<F, R> {
-    Shard::new(CancellationToken::new(), id, namespace, Rc::new(config))
+    let count = Rc::new(new_up_down_counter("unused", "", Unit::NONE, &[]));
+    Shard::new(
+        CancellationToken::new(),
+        id,
+        namespace,
+        Rc::new(config),
+        LeaderCount::default(),
+        Rc::clone(&count),
+        count,
+    )
 }
 
 /// Counts one more shard among the `leaders` of a slot, until what this returns is dropped.
