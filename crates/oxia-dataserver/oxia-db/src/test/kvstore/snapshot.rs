@@ -22,8 +22,8 @@ use super::*;
 use crate::kvstore::tests::{NAMESPACE, new_kv, put_keys, read_snapshot, simulate};
 
 /// As Go's `TestPebbleSnapshotNewFailsWhenCheckpointDirectoryExists`.
-#[test]
-fn test_snapshot_new_fails_when_checkpoint_directory_exists() {
+#[compio::test]
+async fn test_snapshot_new_fails_when_checkpoint_directory_exists() {
     simulate(async |factory, fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         fs.create(Path::new("data/snapshots/shard-1/snapshot-1/a"))
@@ -35,12 +35,13 @@ fn test_snapshot_new_fails_when_checkpoint_directory_exists() {
         let err = kv.snapshot().await.unwrap_err();
         assert!(matches!(err, DbError::SnapshotExists { .. }), "{err}");
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestPebbleSnapshotNewFailsWhenMarkerIsMissing`.
-#[test]
-fn test_snapshot_new_fails_when_marker_is_missing() {
+#[compio::test]
+async fn test_snapshot_new_fails_when_marker_is_missing() {
     simulate(async |factory, fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         fs.remove(&factory.dir(NAMESPACE, 1).join(formats::MARKER_FILE_NAME))
@@ -52,15 +53,16 @@ fn test_snapshot_new_fails_when_marker_is_missing() {
             "{err}"
         );
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestPebbleSnapshotNewFailsOnFilesystemErrors` and
 /// `TestPebbleSnapshotNewFailsWhenFlushFails`: each operation of the
 /// filesystem that a snapshot runs, from the flush of the store to the list of
 /// its files, fails it when it fails.
-#[test]
-fn test_snapshot_new_fails_on_filesystem_errors() {
+#[compio::test]
+async fn test_snapshot_new_fails_on_filesystem_errors() {
     let ops = simulate(async |factory, fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         put_keys(&kv, 10).await;
@@ -70,7 +72,8 @@ fn test_snapshot_new_fails_on_filesystem_errors() {
         snapshot.close().await.unwrap();
         kv.close().await.unwrap();
         ops
-    });
+    })
+    .await;
     // The flush leaves the files it made obsolete to its next sweep when it
     // fails to list or remove them: those two fail nothing
     let mut not_failed = Vec::new();
@@ -86,15 +89,16 @@ fn test_snapshot_new_fails_on_filesystem_errors() {
             }
             fs.stop_failing();
             let _ = kv.close().await;
-        });
+        })
+        .await;
     }
     assert_eq!(not_failed.len(), 2, "{not_failed:?} of {ops}");
 }
 
 /// As Go's `TestPebbleSnapshotCloseClosesPartiallyReadFile`: closing a
 /// snapshot in the middle of a file removes the files of the snapshot.
-#[test]
-fn test_snapshot_close_closes_partially_read_file() {
+#[compio::test]
+async fn test_snapshot_close_closes_partially_read_file() {
     simulate(async |factory, fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         let mut batch = kv.write_batch();
@@ -124,12 +128,13 @@ fn test_snapshot_close_closes_partially_read_file() {
         snapshot.close().await.unwrap();
         assert!(fs.list(&path).await.unwrap().is_empty());
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestPebbleSnapshotChunkFailsWhenFileIsMissing`.
-#[test]
-fn test_snapshot_chunk_fails_when_file_is_missing() {
+#[compio::test]
+async fn test_snapshot_chunk_fails_when_file_is_missing() {
     simulate(async |factory, fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         let mut snapshot = kv.snapshot().await.unwrap();
@@ -142,15 +147,16 @@ fn test_snapshot_chunk_fails_when_file_is_missing() {
         );
         snapshot.close().await.unwrap();
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestPebbleSnapshotChunkFailsOnFilesystemErrors`, and
 /// `TestPebbleSnapshotChunkFailsWhenFileCannotBeOpened`, whose open fails
 /// here as the filesystem fails it: each operation of the read of a chunk
 /// fails it when it fails, and the chunk is then the next one again.
-#[test]
-fn test_snapshot_chunk_fails_on_filesystem_errors() {
+#[compio::test]
+async fn test_snapshot_chunk_fails_on_filesystem_errors() {
     let ops = simulate(async |factory, fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         let mut snapshot = kv.snapshot().await.unwrap();
@@ -160,7 +166,8 @@ fn test_snapshot_chunk_fails_on_filesystem_errors() {
         snapshot.close().await.unwrap();
         kv.close().await.unwrap();
         ops
-    });
+    })
+    .await;
     assert!(ops >= 2, "{ops}");
     for n in 1..=ops {
         simulate(async |factory, fs| {
@@ -174,14 +181,15 @@ fn test_snapshot_chunk_fails_on_filesystem_errors() {
             assert_eq!((chunk.name(), chunk.index()), (first.as_str(), 0), "{n}");
             snapshot.close().await.unwrap();
             kv.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// As Go's `TestPebbleSnapshotChunkClosesFileOfChunkMultipleSize`: a file of
 /// a multiple of the chunk size takes as many chunks, and an empty file one.
-#[test]
-fn test_snapshot_chunk_closes_file_of_chunk_multiple_size() {
+#[compio::test]
+async fn test_snapshot_chunk_closes_file_of_chunk_multiple_size() {
     simulate(async |_, fs| {
         let path = PathBuf::from("snapshot");
         let sizes = [
@@ -230,5 +238,6 @@ fn test_snapshot_chunk_closes_file_of_chunk_multiple_size() {
         );
         assert!(snapshot.file.is_none());
         snapshot.close().await.unwrap();
-    });
+    })
+    .await;
 }

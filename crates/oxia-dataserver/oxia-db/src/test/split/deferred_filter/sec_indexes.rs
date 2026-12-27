@@ -38,8 +38,8 @@ use crate::split::filter::tests::split_ranges;
 use crate::tests::{enable_feature, index, index_key_of, poll_now, simulate, text, write};
 use crate::{Database, DatabaseReader, Db, DbReader};
 
-#[test]
-fn test_secondary_indexes_deferred_split_filter() {
+#[compio::test]
+async fn test_secondary_indexes_deferred_split_filter() {
     simulate(async |stores| {
         let (left, right) = split_keys_with("key-{}", 5);
         let write = split_child_records(5, &left, &right);
@@ -115,11 +115,12 @@ fn test_secondary_indexes_deferred_split_filter() {
             }
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_secondary_indexes_deferred_split_filter_racing_last_step() {
+#[compio::test]
+async fn test_secondary_indexes_deferred_split_filter_racing_last_step() {
     simulate(async |stores| {
         let (left, right) = split_keys_with("key-{}", 5);
         let write = split_child_records(5, &left, &right);
@@ -142,11 +143,12 @@ fn test_secondary_indexes_deferred_split_filter_racing_last_step() {
         listed.sort();
         assert_eq!(listed, expected);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_secondary_indexes_deferred_split_filter_racing_last_step_floor() {
+#[compio::test]
+async fn test_secondary_indexes_deferred_split_filter_racing_last_step_floor() {
     simulate(async |stores| {
         let (left, right) = split_keys_with("key-{}", 5);
         let write = with_separators(split_child_records(5, &left, &right));
@@ -169,11 +171,12 @@ fn test_secondary_indexes_deferred_split_filter_racing_last_step_floor() {
         assert_eq!(response.key.as_deref(), Some(left[4].as_bytes()));
         drop(reader);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_secondary_indexes_deferred_split_filter_replaced_record() {
+#[compio::test]
+async fn test_secondary_indexes_deferred_split_filter_replaced_record() {
     simulate(async |stores| {
         let (left, right) = split_keys_with("key-{}", 5);
         let request = split_child_records(5, &left, &right);
@@ -197,11 +200,12 @@ fn test_secondary_indexes_deferred_split_filter_replaced_record() {
         drop(it);
         assert!(index_list(&db, "sec-05", "sec-06", false).await.is_empty());
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_secondary_indexes_deferred_split_filter_racing_writes() {
+#[compio::test]
+async fn test_secondary_indexes_deferred_split_filter_racing_writes() {
     for scan in [false, true] {
         simulate(async move |stores| {
             let (left, right) = split_keys_with("key-{}", 5);
@@ -254,12 +258,13 @@ fn test_secondary_indexes_deferred_split_filter_racing_writes() {
             }
             assert_eq!(keys, left, "scan: {scan}");
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_secondary_indexes_deferred_split_filter_racing_writes_get() {
+#[compio::test]
+async fn test_secondary_indexes_deferred_split_filter_racing_writes_get() {
     simulate(async |stores| {
         let (left, right) = split_keys_with("key-{}", 5);
         let db = new_split_child_db(
@@ -303,11 +308,12 @@ fn test_secondary_indexes_deferred_split_filter_racing_writes_get() {
         assert_eq!(response.value.as_deref(), Some(value.as_bytes()));
         drop(reader);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_secondary_indexes_deferred_split_filter_query_end() {
+#[compio::test]
+async fn test_secondary_indexes_deferred_split_filter_query_end() {
     simulate(async |stores| {
         let (left, right) = split_keys_with("key-{}", 100);
         let large = large_value();
@@ -349,11 +355,12 @@ fn test_secondary_indexes_deferred_split_filter_query_end() {
         }
         assert_eq!(stores.fs.ops(), ops);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kept_index_entries_iterator_fails_when_entry_check_fails() {
+#[compio::test]
+async fn test_kept_index_entries_iterator_fails_when_entry_check_fails() {
     simulate(async |stores| {
         let (left, right) = split_keys_with("key-{}", 5);
         let db = new_split_child_db(&stores, &large_records(&left, &right)).await;
@@ -369,7 +376,8 @@ fn test_kept_index_entries_iterator_fails_when_entry_check_fails() {
         let err = listed.unwrap_err();
         assert!(err.to_string().contains("simulated failure"), "{err}");
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Whether the child keeps the record at `key`, which has no partition key.

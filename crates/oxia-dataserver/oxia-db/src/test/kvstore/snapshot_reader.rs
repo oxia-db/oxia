@@ -20,8 +20,8 @@ use super::*;
 use crate::kvstore::tests::{NAMESPACE, new_kv, put_keys, simulate};
 
 /// As Go's `TestOpenSnapshotReaderFailsOnUnknownKeyEncoding`.
-#[test]
-fn test_open_snapshot_reader_fails_on_unknown_key_encoding() {
+#[compio::test]
+async fn test_open_snapshot_reader_fails_on_unknown_key_encoding() {
     simulate(async |factory, fs| {
         let path = Path::new("snapshot");
         let disk = fs
@@ -38,12 +38,13 @@ fn test_open_snapshot_reader_fails_on_unknown_key_encoding() {
                 .contains("failed to read the key encoding of the snapshot"),
             "{err}"
         );
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestOpenSnapshotReaderFailsWithoutDatabase`.
-#[test]
-fn test_open_snapshot_reader_fails_without_database() {
+#[compio::test]
+async fn test_open_snapshot_reader_fails_without_database() {
     simulate(async |factory, _| {
         let err = open_snapshot_reader(&factory.env, Path::new("snapshot"))
             .await
@@ -52,13 +53,14 @@ fn test_open_snapshot_reader_fails_without_database() {
             err.to_string().contains("failed to open the snapshot"),
             "{err}"
         );
-    });
+    })
+    .await;
 }
 
 /// The reader reads the values of the files, and none of the store's writes
 /// after the snapshot.
-#[test]
-fn test_snapshot_reader_get() {
+#[compio::test]
+async fn test_snapshot_reader_get() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Hierarchical).await;
         put_keys(&kv, 3).await;
@@ -88,12 +90,13 @@ fn test_snapshot_reader_get() {
         reader.close().await.unwrap();
         snapshot.close().await.unwrap();
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestSnapshotReaderGetRejectsRangeReads`.
-#[test]
-fn test_snapshot_reader_get_rejects_range_reads() {
+#[compio::test]
+async fn test_snapshot_reader_get_rejects_range_reads() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         let snapshot = kv.snapshot().await.unwrap();
@@ -112,12 +115,13 @@ fn test_snapshot_reader_get_rejects_range_reads() {
         reader.close().await.unwrap();
         snapshot.close().await.unwrap();
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestSnapshotReaderGetReturnsReadError`.
-#[test]
-fn test_snapshot_reader_get_returns_read_error() {
+#[compio::test]
+async fn test_snapshot_reader_get_returns_read_error() {
     simulate(async |factory, fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         put_keys(&kv, 3).await;
@@ -143,12 +147,13 @@ fn test_snapshot_reader_get_returns_read_error() {
         reader.close().await.unwrap();
         snapshot.close().await.unwrap();
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The files of `NAMESPACE` are those of the tests' stores.
-#[test]
-fn test_snapshot_reader_debug() {
+#[compio::test]
+async fn test_snapshot_reader_debug() {
     simulate(async |factory, _| {
         let kv = factory
             .new_kv(NAMESPACE, 1, Some(Encoder::Natural))
@@ -162,5 +167,6 @@ fn test_snapshot_reader_debug() {
         reader.close().await.unwrap();
         snapshot.close().await.unwrap();
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }

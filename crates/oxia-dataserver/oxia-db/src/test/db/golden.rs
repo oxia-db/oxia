@@ -155,8 +155,8 @@ fn test_db_go_batches() {
 /// closes the database and opens it again after each entry and after the
 /// term: it reads back what the writes chain, the last version id, the
 /// checksum and the features, and the term.
-#[test]
-fn test_db_golden() {
+#[compio::test]
+async fn test_db_golden() {
     for reopen in [false, true] {
         simulate(async move |stores| {
             for (shard, encoder) in GO_DATABASES.into_iter().enumerate() {
@@ -208,7 +208,8 @@ fn test_db_golden() {
                 }
                 db.close().await.unwrap();
             }
-        });
+        })
+        .await;
     }
 }
 

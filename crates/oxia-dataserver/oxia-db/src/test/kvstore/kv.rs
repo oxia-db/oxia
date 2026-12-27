@@ -27,8 +27,8 @@ use crate::kvstore::Comparison;
 use crate::kvstore::Comparison::{Ceiling, Equal, Floor, Higher, Lower};
 use crate::tests::poll_now;
 
-#[test]
-fn test_kv_double_open() {
+#[compio::test]
+async fn test_kv_double_open() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         let err = factory
@@ -46,13 +46,14 @@ fn test_kv_double_open() {
             "{err}"
         );
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A key of a closed store is there when it opens again, after a crash too:
 /// without its log, the store is durable at a flush, which closing it does.
-#[test]
-fn test_kv_durability() {
+#[compio::test]
+async fn test_kv_durability() {
     simulate(async |factory, fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         let mut batch = kv.write_batch();
@@ -64,11 +65,12 @@ fn test_kv_durability() {
         let kv = new_kv(&factory, Encoder::Natural).await;
         assert_eq!(get(&kv, b"a", Equal).await, found("a", "0"));
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_simple() {
+#[compio::test]
+async fn test_kv_simple() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Hierarchical).await;
         let mut batch = kv.write_batch();
@@ -94,13 +96,14 @@ fn test_kv_simple() {
         assert_eq!(get(&kv, b"c", Equal).await, None);
         assert_eq!(get(&kv, b"d", Equal).await, found("d", "22"));
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The store records Go's metrics of its reads and its writes, under the
 /// labels of its shard.
-#[test]
-fn test_kv_read_write_ops_metrics() {
+#[compio::test]
+async fn test_kv_read_write_ops_metrics() {
     simulate(async |factory, _| {
         let kv = factory
             .new_kv("kv-metrics", 1, Some(Encoder::Hierarchical))
@@ -136,11 +139,12 @@ fn test_kv_read_write_ops_metrics() {
         assert_eq!(value("oxia_server_kv_write_errors_count_total"), Some(0.0));
         assert_eq!(value("oxia_server_kv_read_errors_count_total"), Some(0.0));
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_floor_ceiling() {
+#[compio::test]
+async fn test_kv_floor_ceiling() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         for comparison in [Floor, Ceiling, Lower, Higher] {
@@ -177,13 +181,14 @@ fn test_kv_floor_ceiling() {
             }
         }
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Nothing sorts below the empty key: its floor is the empty key itself when
 /// it exists, and its lower is never found.
-#[test]
-fn test_kv_get_empty_key() {
+#[compio::test]
+async fn test_kv_get_empty_key() {
     simulate(async |factory, _| {
         for (shard, encoder) in ENCODERS.into_iter().enumerate() {
             let kv = factory
@@ -223,13 +228,14 @@ fn test_kv_get_empty_key() {
             }
             kv.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// The gets seek over the internal keys in both directions, onto the regular
 /// keys on their other side.
-#[test]
-fn test_kv_get_across_internal_region_natural() {
+#[compio::test]
+async fn test_kv_get_across_internal_region_natural() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         put_all(
@@ -263,13 +269,14 @@ fn test_kv_get_across_internal_region_natural() {
         let first = Some(text(b"__oxia/notifications/0001"));
         assert_eq!(get_key(&kv, b"b", Ceiling, SHOW_INTERNAL_KEYS).await, first);
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// With the hierarchical encoding the internal keys sort last: a ceiling past
 /// the regular keys finds none.
-#[test]
-fn test_kv_get_past_internal_region_hierarchical() {
+#[compio::test]
+async fn test_kv_get_past_internal_region_hierarchical() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Hierarchical).await;
         put_all(
@@ -286,7 +293,8 @@ fn test_kv_get_past_internal_region_hierarchical() {
         let first = Some(text(b"__oxia/notifications/0001"));
         assert_eq!(get_key(&kv, b"b", Ceiling, SHOW_INTERNAL_KEYS).await, first);
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A floor read answers at one point in time, though a batch that puts "d"
@@ -295,8 +303,8 @@ fn test_kv_get_past_internal_region_hierarchical() {
 /// roble's, which sees the store as it was when it started: "c". Go makes an
 /// exact get, which misses "d", and then a search of "d" and the keys below
 /// it, which finds "d" once the batch commits between the two.
-#[test]
-fn test_kv_get_floor_reads_one_point_in_time() {
+#[compio::test]
+async fn test_kv_get_floor_reads_one_point_in_time() {
     simulate(async |factory, fs| {
         let kv = new_cold_kv(&factory, 1, &[b"a", b"c", b"e"]).await;
         let mut buf = GetBuf::new();
@@ -311,13 +319,14 @@ fn test_kv_get_floor_reads_one_point_in_time() {
         assert_eq!(floor, found("c", "v-c"));
         assert!(waits > 0);
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The floor of an internal key is the key itself when it exists, even without
 /// the internal keys, which are left out only below it.
-#[test]
-fn test_kv_get_floor_of_internal_key() {
+#[compio::test]
+async fn test_kv_get_floor_of_internal_key() {
     const FIRST: &[u8] = b"__oxia/notifications/0001";
     const MISSING: &[u8] = b"__oxia/notifications/0002";
     simulate(async |factory, _| {
@@ -353,11 +362,12 @@ fn test_kv_get_floor_of_internal_key() {
             }
             kv.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_compacts_l0_from_two_sublevels_as_pebble() {
+#[compio::test]
+async fn test_kv_compacts_l0_from_two_sublevels_as_pebble() {
     simulate(async |factory, _fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         put_all(&kv, &[b"a", b"c"]).await;
@@ -370,15 +380,16 @@ fn test_kv_compacts_l0_from_two_sublevels_as_pebble() {
         assert_eq!(levels.iter().map(|l| l.tables.len()).sum::<usize>(), 1);
         assert_eq!(get(&kv, b"c", Equal).await, found("c", "v-c"));
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The exact match of a floor read doesn't read the keys below it: "e", in
 /// the memtable, is found without an operation of the filesystem, where the
 /// tables of "b", and of "c" and "d", are. Go makes the table of "c" and "d"
 /// unreadable.
-#[test]
-fn test_kv_get_floor_exact_match_does_not_read_lower_keys() {
+#[compio::test]
+async fn test_kv_get_floor_exact_match_does_not_read_lower_keys() {
     simulate(async |factory, fs| {
         new_kv_with_two_tables(&factory).await;
         // Opened by a factory whose caches are empty
@@ -389,7 +400,8 @@ fn test_kv_get_floor_exact_match_does_not_read_lower_keys() {
         assert_eq!(get(&kv, b"e", Floor).await, found("e", "v-e"));
         assert_eq!(fs.ops(), ops);
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A get that lands on an internal key it leaves out reads past the internal
@@ -402,8 +414,8 @@ fn test_kv_get_floor_exact_match_does_not_read_lower_keys() {
 /// would: the first on an internal key, before the batch, and the second past
 /// them, after it, where the batch deleted the only key. Not in the Go tests,
 /// where one iterator makes both reads.
-#[test]
-fn test_kv_get_past_internal_keys_reads_one_view() {
+#[compio::test]
+async fn test_kv_get_past_internal_keys_reads_one_view() {
     simulate(async |factory, fs| {
         let keys: [&[u8]; 3] = [
             b"a",
@@ -458,7 +470,8 @@ fn test_kv_get_past_internal_keys_reads_one_view() {
             }
             assert!(batch_after_snapshot, "{comparison:?}");
         }
-    });
+    })
+    .await;
 }
 
 /// Once its buffers have grown and the blocks it reads are in the cache, a get
@@ -466,9 +479,9 @@ fn test_kv_get_past_internal_keys_reads_one_view() {
 /// but when it lands on an internal key that it leaves out, with regular keys
 /// on their other side: it reads again on a snapshot, and allocates what
 /// making the snapshot does. Not in the Go tests.
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn test_kv_get_allocations() {
+async fn test_kv_get_allocations() {
     // The gets that read again on a snapshot, without the internal keys. With
     // the natural encoding, Floor and Lower land on "__oxia/a" from the keys
     // after it. With the hierarchical one, Lower reads below the internal keys
@@ -520,15 +533,16 @@ fn test_kv_get_allocations() {
             }
             kv.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// A get fails, or finds what it finds when nothing fails, when one of the
 /// operations of the filesystem fails as it reads the store: Go makes a table
 /// unreadable, and the simulated filesystem fails each operation in turn. The
 /// same for the batch's `find_lower`.
-#[test]
-fn test_kv_get_and_find_lower_read_failure() {
+#[compio::test]
+async fn test_kv_get_and_find_lower_read_failure() {
     simulate(async |factory, fs| {
         new_kv_with_two_tables(&factory).await;
         for (comparison, key) in [
@@ -552,11 +566,12 @@ fn test_kv_get_and_find_lower_read_failure() {
             kv.write_batch().find_lower(b"e").await
         })
         .await;
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_compare_keys() {
+#[compio::test]
+async fn test_kv_compare_keys() {
     let keys: [&[u8]; 9] = [
         b"/",
         b"a",
@@ -586,13 +601,14 @@ fn test_kv_compare_keys() {
             }
             kv.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// A store opened without a key encoding keeps the one it has, and is
 /// hierarchical when it is new.
-#[test]
-fn test_kv_key_sorting() {
+#[compio::test]
+async fn test_kv_key_sorting() {
     simulate(async |factory, _| {
         let kv = factory.new_kv(NAMESPACE, 0, None).await.unwrap();
         assert_eq!(kv.encoder(), Encoder::Hierarchical);
@@ -608,14 +624,15 @@ fn test_kv_key_sorting() {
                 kv.close().await.unwrap();
             }
         }
-    });
+    })
+    .await;
 }
 
 /// The hierarchical encoding sorts the keys of the dataset as Go's comparer
 /// does. From `TestCompareWithDataset`, without the comparer, which Rust
 /// doesn't have.
-#[test]
-fn test_compare_with_dataset() {
+#[compio::test]
+async fn test_compare_with_dataset() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Hierarchical).await;
         for (left, right, expected) in [
@@ -650,12 +667,13 @@ fn test_compare_with_dataset() {
             assert_eq!(order as i8, expected, "{left} ? {right}");
         }
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The store closes, and opens again, when the flush before it fails.
-#[test]
-fn test_kv_close_closes_db_when_flush_fails() {
+#[compio::test]
+async fn test_kv_close_closes_db_when_flush_fails() {
     simulate(async |factory, fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         put_all(&kv, &[b"a"]).await;
@@ -666,14 +684,15 @@ fn test_kv_close_closes_db_when_flush_fails() {
 
         let kv = new_kv(&factory, Encoder::Natural).await;
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Deleting a store removes its files, the marker of its encoding too, and
 /// leaves its directory, empty: a store opens there with any encoding, and
 /// without keys. Not in the Go tests.
-#[test]
-fn test_kv_delete() {
+#[compio::test]
+async fn test_kv_delete() {
     simulate(async |factory, fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         put_all(&kv, &[b"a"]).await;
@@ -687,5 +706,6 @@ fn test_kv_delete() {
         assert_eq!(kv.encoder(), Encoder::Hierarchical);
         assert_eq!(get(&kv, b"a", Equal).await, None);
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }

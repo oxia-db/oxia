@@ -21,8 +21,8 @@ use crate::tests::{
     write_of_parent,
 };
 
-#[test]
-fn test_session_delete_deferred_split_filter_notifications() {
+#[compio::test]
+async fn test_session_delete_deferred_split_filter_notifications() {
     simulate(async |stores| {
         let (left, right) = split_keys_with("key-{}", 5);
         let mut records = split_child_records(5, &left, &right);
@@ -81,5 +81,6 @@ fn test_session_delete_deferred_split_filter_notifications() {
             assert!(!key_exists(&db, &put.key).await, "{}", text(&put.key));
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }

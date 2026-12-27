@@ -45,8 +45,8 @@ fn indexed(key: &str, value: &str) -> PutRequest {
 
 /// The gets of a read come in their order, each by its key or through the index that it
 /// names, and none after the last one.
-#[test]
-fn a_read_gives_the_record_of_each_get() {
+#[compio::test]
+async fn a_read_gives_the_record_of_each_get() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &records(), 0).await.unwrap();
@@ -87,13 +87,14 @@ fn a_read_gives_the_record_of_each_get() {
         assert!(gets.next().await.unwrap().is_none());
         drop(gets);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A list and a range scan give what is in their range, in the order of the keys, or of the
 /// secondary keys through an index, and none after the last one.
-#[test]
-fn a_list_and_a_range_scan_go_over_their_range() {
+#[compio::test]
+async fn a_list_and_a_range_scan_go_over_their_range() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &records(), 0).await.unwrap();
@@ -114,13 +115,14 @@ fn a_list_and_a_range_scan_go_over_their_range() {
             assert_eq!(scanned(&db, &scan).await.unwrap(), keys, "{name:?}");
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The end that a request asks to include is a part of the range on a shard with the feature only.
 /// The cursor says whether it is, even if it has nothing to give.
-#[test]
-fn a_list_and_a_range_scan_say_whether_they_include_their_end() {
+#[compio::test]
+async fn a_list_and_a_range_scan_say_whether_they_include_their_end() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &records(), 0).await.unwrap();
@@ -164,13 +166,14 @@ fn a_list_and_a_range_scan_say_whether_they_include_their_end() {
             }
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A cursor has a reader of its own: it goes on once the one that it came from is dropped, and the
 /// database closes once every cursor is dropped too.
-#[test]
-fn a_cursor_keeps_the_database_open_by_itself() {
+#[compio::test]
+async fn a_cursor_keeps_the_database_open_by_itself() {
     simulate(async |stores| {
         for index in [None, Some(b"idx".to_vec())] {
             let mut db = stores.open(Encoder::Natural).await;
@@ -217,13 +220,14 @@ fn a_cursor_keeps_the_database_open_by_itself() {
             drop(records);
             close.await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// Whoever runs a read ends it by dropping it, even where it waits for the disk: nothing of it is
 /// left, and the database closes.
-#[test]
-fn a_read_that_is_dropped_lets_the_database_close() {
+#[compio::test]
+async fn a_read_that_is_dropped_lets_the_database_close() {
     simulate(async |stores| {
         long_records(&stores).await;
         for (name, start, end) in [(None, "k", "l"), (Some("idx"), "0", "3")] {
@@ -248,7 +252,8 @@ fn a_read_that_is_dropped_lets_the_database_close() {
             };
             assert_ends_dropped(&stores, async |db| scanned(&db, &scan).await).await;
         }
-    });
+    })
+    .await;
 }
 
 /// Drops `read` at each of the operations of the disk that it waits for in turn, from a cache that
@@ -275,8 +280,8 @@ async fn assert_ends_dropped(
 
 /// A read that fails gives its error, rather than an end: a list and a range scan as they
 /// start or as they move, by the keys and through an index.
-#[test]
-fn a_read_of_the_disk_that_fails_fails_the_cursor() {
+#[compio::test]
+async fn a_read_of_the_disk_that_fails_fails_the_cursor() {
     simulate(async |stores| {
         long_records(&stores).await;
         for (name, start, end) in [(None, "k", "l"), (Some("idx"), "0", "3")] {
@@ -292,12 +297,13 @@ fn a_read_of_the_disk_that_fails_fails_the_cursor() {
             };
             assert_read_failures(&stores, async |db| scanned(db, &scan).await).await;
         }
-    });
+    })
+    .await;
 }
 
 /// A record that doesn't decode fails the get, and the scan that comes to it.
-#[test]
-fn a_damaged_record_fails_the_cursor() {
+#[compio::test]
+async fn a_damaged_record_fails_the_cursor() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &puts(vec![put("a", "v")]), 0).await.unwrap();
@@ -321,7 +327,8 @@ fn a_damaged_record_fails_the_cursor() {
         assert!(damaged(records.next().await.unwrap_err()));
         drop(records);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Writes the records "k0" to "k2" to a database, and closes it. Each is longer than a block of a

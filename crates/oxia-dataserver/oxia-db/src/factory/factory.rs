@@ -21,7 +21,6 @@ use std::rc::Rc;
 
 use oxia_key::compare::Encoder;
 use oxia_key::validation::{KEYWORD_NAMESPACE_SNAPSHOTS, validate_namespace};
-use oxia_rt::Runtime;
 use roble::{Caches, DEFAULT_OPEN_TABLES, FileFs, Fs, Wal};
 
 use super::FactoryConfig;
@@ -48,9 +47,9 @@ pub struct Factory<F: Fs = FileFs> {
 }
 
 impl<F: Fs> Factory<F> {
-    /// The databases in `fs`, whose tasks run on `runtime`, with `config`, whose empty fields take
+    /// The databases in `fs`, whose tasks run on the thread that opens them, with `config`, whose empty fields take
     /// their defaults.
-    pub fn new(fs: F, runtime: Runtime, mut config: FactoryConfig) -> Self {
+    pub fn new(fs: F, mut config: FactoryConfig) -> Self {
         config.ensure_defaults();
         // The blocks only: unlike Pebble's, roble's memtables are not in the
         // block cache, which Go makes room for on top of the configured size
@@ -59,7 +58,7 @@ impl<F: Fs> Factory<F> {
             caches = caches.meter_provider(&**provider, &[]);
         }
         Factory {
-            env: StoreEnv { fs, runtime },
+            env: StoreEnv { fs },
             config,
             caches,
             wal: Wal::Off,

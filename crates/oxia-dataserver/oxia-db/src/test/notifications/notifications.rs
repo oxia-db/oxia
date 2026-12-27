@@ -243,8 +243,8 @@ fn test_parse_notification_batch() {
 
 /// The readers that keep up read the batches from the cache, as the database
 /// stores them.
-#[test]
-fn test_db_notifications_read_from_cache() {
+#[compio::test]
+async fn test_db_notifications_read_from_cache() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let mut reader = db.reader().notifications(-1);
@@ -272,14 +272,15 @@ fn test_db_notifications_read_from_cache() {
         assert_eq!(read, stored);
         assert_eq!(reader.batches.notifications(), 3);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A leader caches the batches once it has readers, while its followers never
 /// do: the records, which feed the checksum of the database, are the same
 /// either way.
-#[test]
-fn test_db_notifications_cache_checksum() {
+#[compio::test]
+async fn test_db_notifications_cache_checksum() {
     simulate(async |stores| {
         let mut replicas = Vec::new();
         for namespace in ["leader", "follower"] {
@@ -307,12 +308,13 @@ fn test_db_notifications_cache_checksum() {
         for db in replicas {
             db.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// A reader further behind than the cache reads from the store.
-#[test]
-fn test_db_notifications_behind_the_cache() {
+#[compio::test]
+async fn test_db_notifications_behind_the_cache() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         cache_notifications(&db);
@@ -334,13 +336,14 @@ fn test_db_notifications_behind_the_cache() {
             }
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range deletion over the internal keys drops the cached batches, whose
 /// records it might delete.
-#[test]
-fn test_db_delete_range_notification_records_cached() {
+#[compio::test]
+async fn test_db_delete_range_notification_records_cached() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         db.reader
@@ -364,14 +367,15 @@ fn test_db_delete_range_notification_records_cached() {
         // Only the batch of the range deletion itself is left
         assert_eq!(first_notification(&db).await, 3);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A range deletion of some of the batches drops the cached ones, and the
 /// cache starts after the batch of the last write before it: a read of a
 /// batch that the deletion left reads it from the store. Not in the Go tests.
-#[test]
-fn test_notifications_tracker_records_deleted_reads_the_batches_left() {
+#[compio::test]
+async fn test_notifications_tracker_records_deleted_reads_the_batches_left() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         db.reader
@@ -397,15 +401,16 @@ fn test_notifications_tracker_records_deleted_reads_the_batches_left() {
         let batches = read_notifications(&mut reader).await.unwrap();
         assert_eq!(batches.as_deref().map(offsets), Some(vec![2, 3]));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A write whose notifications are disabled makes no batch visible: once they
 /// are enabled again, a reader from its offset waits for the next batch,
 /// rather than read from the cache one that the store doesn't hold. Go gives
 /// the tracker no batch for such a write. Not in the Go tests.
-#[test]
-fn test_notifications_tracker_committed_skips_disabled_notifications() {
+#[compio::test]
+async fn test_notifications_tracker_committed_skips_disabled_notifications() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         cache_notifications(&db);
@@ -420,14 +425,15 @@ fn test_notifications_tracker_committed_skips_disabled_notifications() {
         let batches = read_notifications(&mut reader).await.unwrap();
         assert_eq!(batches.as_deref().map(offsets), Some(vec![2]));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A commit wakes every reader that waits for its batch, and none that left:
 /// each subscriber waits with a reader of its own. Not in the Go tests, whose
 /// readers wait on one condition variable, which a commit broadcasts to.
-#[test]
-fn test_notifications_tracker_committed_wakes_the_waiting_readers() {
+#[compio::test]
+async fn test_notifications_tracker_committed_wakes_the_waiting_readers() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let wakes: [Arc<WakeCounter>; 3] = Default::default();
@@ -447,7 +453,8 @@ fn test_notifications_tracker_committed_wakes_the_waiting_readers() {
         let counts: Vec<usize> = wakes.iter().map(|wakes| wakes.count()).collect();
         assert_eq!(counts, [1, 1, 0]);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A batch decodes whatever the number of the notifications that it carries,
@@ -482,8 +489,8 @@ fn test_parse_notification_batch_rejects_malformed_data() {
 }
 
 /// A read fails on a batch that the store holds damaged.
-#[test]
-fn test_notifications_tracker_read_next_notifications_fails_on_corrupted_batch() {
+#[compio::test]
+async fn test_notifications_tracker_read_next_notifications_fails_on_corrupted_batch() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
         put_raw(&db, &batch_key(0), &[0xff]).await;
@@ -498,12 +505,13 @@ fn test_notifications_tracker_read_next_notifications_fails_on_corrupted_batch()
             "{err}"
         );
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A reader that waits logs it at the debug level, with Go's message.
-#[test]
-fn test_notifications_tracker_read_next_notifications_logs_wait_at_debug_level() {
+#[compio::test]
+async fn test_notifications_tracker_read_next_notifications_logs_wait_at_debug_level() {
     // As in test_db_process_write_logs_operations_at_debug_level: with a
     // second subscriber, each log asks the subscriber of its thread
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
@@ -516,14 +524,14 @@ fn test_notifications_tracker_read_next_notifications_logs_wait_at_debug_level()
             move || logs.clone()
         })
         .finish();
-    tracing::subscriber::with_default(subscriber, || {
-        simulate(async |stores| {
-            let db = stores.open(Encoder::Natural).await;
-            let mut reader = db.reader().notifications(-1);
-            assert!(poll_now(reader.wait()).is_pending());
-            db.close().await.unwrap();
-        });
-    });
+    let _logging = tracing::subscriber::set_default(subscriber);
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        let mut reader = db.reader().notifications(-1);
+        assert!(poll_now(reader.wait()).is_pending());
+        db.close().await.unwrap();
+    })
+    .await;
     let text = logs.text();
     let lines: Vec<&str> = text
         .lines()
@@ -546,8 +554,8 @@ fn test_notifications_tracker_read_next_notifications_logs_wait_at_debug_level()
 /// next open compacts into one, as Pebble does: the open reads the ends of
 /// that table, and the read of the batches between them takes four reads of
 /// its blocks, each of which fails.
-#[test]
-fn test_notifications_tracker_read_next_notifications_fails_when_read_fails() {
+#[compio::test]
+async fn test_notifications_tracker_read_next_notifications_fails_when_read_fails() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let mut x: u32 = 0x9e37_79b9;
@@ -602,16 +610,17 @@ fn test_notifications_tracker_read_next_notifications_fails_when_read_fails() {
             }
         }
         assert_eq!(failures, 4);
-    });
+    })
+    .await;
 }
 
 /// Once the cache holds its most batches, a write that caches its batch
 /// allocates as many bytes as one that doesn't (D39): it encodes the batch
 /// into a buffer that it reuses, which the cache copies into the room of the
 /// batch that it drops. Not in the Go tests.
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn test_notifications_tracker_cached_write_allocations() {
+async fn test_notifications_tracker_cached_write_allocations() {
     simulate(async |stores| {
         let mut dbs = Vec::new();
         for namespace in ["cached", "uncached"] {
@@ -644,14 +653,15 @@ fn test_notifications_tracker_cached_write_allocations() {
         for db in dbs {
             db.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// A read from the cache, into batches whose buffers have grown, allocates
 /// nothing (D39). Not in the Go tests.
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn test_notifications_tracker_cached_read_allocations() {
+async fn test_notifications_tracker_cached_read_allocations() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let mut reader = db.reader().notifications(-1);
@@ -668,7 +678,8 @@ fn test_notifications_tracker_cached_read_allocations() {
             assert_eq!(n == 0, offsets.start > 0, "{offsets:?}: {n}");
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A notification to add: its type, key, version id and range end.

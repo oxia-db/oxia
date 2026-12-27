@@ -19,43 +19,40 @@ use super::*;
 /// of the puts into the batch too, which fail only past 4 GiB in roble. The
 /// simulated filesystem fails each of the operations of the commit in turn, in
 /// the log of a store that keeps one.
-#[test]
-fn test_db_process_control_request_fails_when_write_fails() {
-    Runtime::block_on_compio(|runtime| async move {
-        let checksum = Feature::FEATURE_DB_CHECKSUM;
-        let mut failures = 0;
-        for n in 1.. {
-            let stores = Stores::new(runtime.clone(), true);
-            let mut db = stores.open(Encoder::Natural).await;
-            let ops = stores.fs.ops();
-            stores.fs.fail_at(n);
-            let enabled = enable_features(&mut db, &[checksum], 0).await;
-            stores.fs.stop_failing();
-            let failed = stores.fs.ops() - ops >= n;
-            let errored = enabled.is_err();
-            if let Err(err) = enabled {
-                assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
-                assert!(!db.reader().features().contains(checksum), "{n}");
-                assert_eq!(commit_offset(&db).await, INVALID_OFFSET, "{n}");
-                enable_features(&mut db, &[checksum], 0).await.unwrap();
-            }
-            assert!(db.reader().features().contains(checksum), "{n}");
-            assert_eq!(commit_offset(&db).await, 0, "{n}");
-            db.close().await.unwrap();
-            failures += usize::from(errored);
-            if !failed {
-                break;
-            }
+#[compio::test]
+async fn test_db_process_control_request_fails_when_write_fails() {
+    let checksum = Feature::FEATURE_DB_CHECKSUM;
+    let mut failures = 0;
+    for n in 1.. {
+        let stores = Stores::new(true);
+        let mut db = stores.open(Encoder::Natural).await;
+        let ops = stores.fs.ops();
+        stores.fs.fail_at(n);
+        let enabled = enable_features(&mut db, &[checksum], 0).await;
+        stores.fs.stop_failing();
+        let failed = stores.fs.ops() - ops >= n;
+        let errored = enabled.is_err();
+        if let Err(err) = enabled {
+            assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
+            assert!(!db.reader().features().contains(checksum), "{n}");
+            assert_eq!(commit_offset(&db).await, INVALID_OFFSET, "{n}");
+            enable_features(&mut db, &[checksum], 0).await.unwrap();
         }
-        assert!(failures > 0);
-    })
-    .expect("compio starts");
+        assert!(db.reader().features().contains(checksum), "{n}");
+        assert_eq!(commit_offset(&db).await, 0, "{n}");
+        db.close().await.unwrap();
+        failures += usize::from(errored);
+        if !failed {
+            break;
+        }
+    }
+    assert!(failures > 0);
 }
 
 /// A control request that enables a feature that this binary doesn't support
 /// fails, and enables none of its features, in memory or in the store.
-#[test]
-fn test_db_process_control_request_rejects_unsupported_feature() {
+#[compio::test]
+async fn test_db_process_control_request_rejects_unsupported_feature() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let unknown = EnumValue::from(999);
@@ -79,13 +76,14 @@ fn test_db_process_control_request_rejects_unsupported_feature() {
         let db = stores.open(Encoder::Natural).await;
         assert_eq!(db.reader().features(), Features::NONE);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A control request of no known type fails, and records nothing. Go's
 /// message is "unknown control request type".
-#[test]
-fn test_db_process_control_request_rejects_unknown_type() {
+#[compio::test]
+async fn test_db_process_control_request_rejects_unknown_type() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = ControlRequest::default();
@@ -95,14 +93,15 @@ fn test_db_process_control_request_rejects_unknown_type() {
         assert!(std::error::Error::source(&err).is_none());
         assert_eq!(commit_offset(&db).await, INVALID_OFFSET);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A control request that records the checksum returns the checksum of the
 /// writes before it, which it leaves as it is, and records its offset as
 /// applied. Go tests it through the application of an entry.
-#[test]
-fn test_db_process_control_request_records_checksum() {
+#[compio::test]
+async fn test_db_process_control_request_records_checksum() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         enable_features(&mut db, &[Feature::FEATURE_DB_CHECKSUM], 0)
@@ -120,5 +119,6 @@ fn test_db_process_control_request_records_checksum() {
         assert_eq!(db.checksum(), checksum);
         assert_eq!(commit_offset(&db).await, 2);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }

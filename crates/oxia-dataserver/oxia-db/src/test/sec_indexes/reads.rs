@@ -44,8 +44,8 @@ use crate::{Database, Db, DbError};
 /// own. The entries of the index "a" sort first, and fill the block that the
 /// open of the database reads after its features: the list reads its first
 /// entry from the disk too.
-#[test]
-fn test_secondary_index_reads_fail_on_read_error() {
+#[compio::test]
+async fn test_secondary_index_reads_fail_on_read_error() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let long = "x".repeat(100_000);
@@ -89,7 +89,8 @@ fn test_secondary_index_reads_fail_on_read_error() {
             .await;
             assert!(!get_failures.is_empty(), "{comparison:?}");
         }
-    });
+    })
+    .await;
 }
 
 /// Once its buffers have grown, a list through an index allocates nothing of
@@ -98,9 +99,9 @@ fn test_secondary_index_reads_fail_on_read_error() {
 /// extend it: as many bytes as the same moves of its prefix iterator. A range
 /// scan allocates as it moves what the list does and the read of the record
 /// of the entry does. Not in the Go tests.
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn test_secondary_index_reads_allocations() {
+async fn test_secondary_index_reads_allocations() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         enable_feature(&db, Feature::FEATURE_RANGE_END_INCLUSIVE);
@@ -181,7 +182,8 @@ fn test_secondary_index_reads_allocations() {
         }
         drop((scan, list, reader));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// Runs `read` again and again on the database of shard 1, opened with empty
