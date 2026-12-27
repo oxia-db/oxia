@@ -61,7 +61,7 @@ impl HttpClient {
     ///
     /// The reason, as text, when the fetch fails or takes longer, the status
     /// isn't `200 OK`, or the body isn't the JSON of `T`.
-    pub async fn get_json<T: DeserializeOwned>(&self, url: &str) -> Result<T, String> {
+    pub(super) async fn get_json<T: DeserializeOwned>(&self, url: &str) -> Result<T, String> {
         let fetched = self.get(url).await;
         let body = fetched.map_err(|error| format!("get {url}: {}", describe(&*error)))?;
         serde_json::from_slice(&body).map_err(|error| format!("decode {url}: {error}"))

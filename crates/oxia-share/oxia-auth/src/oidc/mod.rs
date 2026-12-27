@@ -20,8 +20,8 @@
 //! document names, or static ones, from a file.
 
 pub mod http;
-pub mod key_set;
+mod key_set;
 mod oidc;
-pub mod verifier;
+mod verifier;
 
-pub use self::oidc::{DEFAULT_USER_NAME_CLAIM, IssuerConfig, OidcOptions, OidcProvider};
+pub(crate) use self::oidc::OidcProvider;

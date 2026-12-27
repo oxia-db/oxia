@@ -22,8 +22,8 @@ use std::time::Duration;
 use compio_tls::rustls::ServerConfig;
 use grpc_compio::BoxError;
 use grpc_compio::server::{HandlerPanics, Listener, Router, Routes, Server};
-use grpc_compio::service::InterceptorLayer;
 use grpc_compio::transport::ServerTlsConfig;
+use oxia_async::{CancellationToken, Tasks};
 use oxia_auth::oidc::http::HttpClient;
 use oxia_auth::{
     AuthOptions, AuthenticationProvider, GrpcAuthenticationDelegator, new_authentication_provider,
@@ -32,7 +32,6 @@ use oxia_metrics::grpc::GoMetrics;
 use oxia_rpc::grpc::{
     MAX_HEADER_LIST_SIZE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL, TCP_KEEPALIVE_RETRIES,
 };
-use oxia_rt::Runtime;
 
 use super::resolve;
 use crate::config::PortConfig;
@@ -75,12 +74,14 @@ impl Port {
         })
     }
 
-    /// The server of the port on the data slot of `runtime`.
-    pub(crate) async fn build_server(self, runtime: &Runtime) -> Result<Server, BoxError> {
+    /// The server of the port on a data slot.
+    pub(crate) async fn build_server(self) -> Result<Server, BoxError> {
         let mut provider = None;
         if self.authentication.is_enabled() {
             let (client, options) = (HttpClient::system(), &self.authentication);
-            let made = new_authentication_provider(runtime, &client, options).await;
+            // The provider has the tasks, which end with it
+            let tasks = Rc::new(Tasks::new(CancellationToken::new()));
+            let made = new_authentication_provider(&tasks, &client, options).await;
             let made = made.inspect_err(|error| {
                 tracing::error!(?options, %error, "Failed to init authentication provider");
             })?;
@@ -133,7 +134,7 @@ pub fn build_server(
     let mut server = match authentication {
         Some(provider) => {
             let delegator = GrpcAuthenticationDelegator::new(provider);
-            server.authenticate(InterceptorLayer::new(delegator))
+            server.authenticate(delegator)
         }
         None => server,
     };
