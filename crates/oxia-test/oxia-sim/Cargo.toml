@@ -12,10 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# compio for roble in the simulated builds only (README.md): `config.toml`
-# patches crates.io's `compio` with this crate, which is compio-dst under
-# compio's name and version. Not a member of the workspace, and never built
-# without that config.
+# A workaround for roble's file system, in the simulated builds only
+# (README.md). The directory is oxia-sim, but the package has the name and the
+# version of compio: `config.toml` patches crates.io's `compio` with it, and a
+# patch needs both. Not a member of the workspace, and never built without that
+# config.
 [package]
 name = "compio"
 version = "0.19.2"

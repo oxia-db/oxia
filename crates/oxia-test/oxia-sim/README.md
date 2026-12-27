@@ -1,26 +1,35 @@
-# The simulated builds' compio
+# oxia-sim: a workaround for roble's file system
 
-The simulated builds (`--cfg compio_sim`, [docs/rust/5-testing.md](../../../docs/rust/5-testing.md))
-run Oxia on compio-dst, compio with the hooks that compio-sim needs. Oxia's crates
-take compio-dst under the cfg, but roble, from crates.io, depends on `compio`
-itself: a second compio, which compio-sim doesn't simulate, so roble's `FileFs`
-would not run in the simulation.
+roble's `FileFs`, which the servers keep their files with, depends on `compio` itself,
+also under `--cfg compio_sim`. That is a second compio, which compio-sim doesn't
+simulate: in a simulation, roble's files would be on the real disk. In the simulated
+builds ([docs/rust/5-testing.md](../../../docs/rust/5-testing.md) §5.1), this crate
+stands in for compio there: a few lines that re-export compio-dst, compio with the hooks
+of compio-sim, which Oxia's crates take under the cfg.
 
-`config.toml` makes roble build on compio-dst in those builds only:
+The package is named `compio`, not `oxia-sim`, and has compio's version: cargo patches a
+crate of crates.io only with one of its name, at a version that its users ask for.
 
-- it patches crates.io's `compio` with this crate, one of a few lines
-  named `compio` 0.19.2 that re-exports compio-dst, at the version of the root
-  `Cargo.toml`;
-- the patch changes the resolve, so the simulated builds keep a lockfile of their
-  own, [`Cargo.lock`](Cargo.lock): the repository's `Cargo.lock`, and every build
-  without this config, stay on compio.
+[`config.toml`](config.toml) turns it on, in those builds only:
 
-It also compiles the dependencies of those builds with `opt-level = 1`, as the
-scenarios spend most of their time in them.
+- it patches crates.io's `compio` with this crate;
+- the patch changes the resolve, so the simulated builds keep a lockfile of their own,
+  [`Cargo.lock`](Cargo.lock): the repository's `Cargo.lock`, and every build without
+  this config, stay on compio;
+- it compiles the dependencies with `opt-level = 1`, as the scenarios spend most of
+  their time in them.
 
-Every simulated recipe of the justfile passes `--config crates/oxia-test/oxia-sim/config.toml`, and so
-does CI. `just sim-lock` regenerates the lockfile after a change of the
-dependencies; CI checks that it is current.
+Every simulated recipe of the justfile passes
+`--config crates/oxia-test/oxia-sim/config.toml`, from the root of the repository.
+`just sim-lock` regenerates the lockfile after a change of the dependencies, and CI
+checks that it is current. Don't run cargo in this directory: `Cargo.lock` isn't that of
+this crate alone, and cargo would write it again.
 
-Apart from that profile, this directory goes away once roble builds on compio-dst
-under `--cfg compio_sim` itself.
+## When it goes
+
+This directory goes away once roble builds on compio-dst under `--cfg compio_sim` by
+itself, as fanwal and grpc-compio do. Its newest release, 0.3.5, doesn't yet.
+
+Only the `opt-level = 1` of the dependencies stays then: as a profile of the root
+`Cargo.toml`, `[profile.sim]`, which inherits `dev`, with
+`[profile.sim.package."*"]`, which the simulated recipes build with.

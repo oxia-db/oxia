@@ -51,7 +51,7 @@ crates in `crates`, where no Go directory is, laid out by role: `crates/oxia-cli
 (`oxia-config`), its slots (`oxia-slot`), and its shards (`oxia-shard`) with
 their storage (`oxia-db`, `oxia-key`);
 `crates/oxia-share/` for the libraries that the others share; and `crates/oxia-test/`
-for `oxia-integration`, `oxia-maelstrom` and `oxia-compat`. It is where the workspace
+for `oxia-integration`, `oxia-maelstrom`, `oxia-compat` and `oxia-sim`. It is where the workspace
 ends up once the Go code is gone:
 
 | Crate | Contents | Shipped |
@@ -71,6 +71,7 @@ ends up once the Go code is gone:
 | `oxia-cli` | The `oxia-rs` binary (D14), with the commands that have been converted. | Yes |
 | `oxia-maelstrom` | The node that Maelstrom runs, as `oxiad/maelstrom` is today. | No |
 | `oxia-integration` | The end-to-end tests on compio-sim: the simulated cluster, its faults and its checkers ([testing](5-testing.md) §5). | No |
+| `oxia-sim` | A workaround for roble's file system in the simulated builds, outside the workspace: compio-dst under the name of compio, until roble takes compio-dst itself ([testing](5-testing.md) §5.1). | No |
 | `oxia-compat` | The ledger of the Go tests ([testing](5-testing.md) §2), checked by a test, and the tests of compatibility with Go across crates. | No |
 
 The crates follow the top of the Go tree (`common`, `oxiad/dataserver`,
