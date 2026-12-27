@@ -20,6 +20,7 @@
 
 mod config;
 mod dataserver;
+pub mod error;
 mod feature_flags;
 mod initial_shards;
 mod replication;

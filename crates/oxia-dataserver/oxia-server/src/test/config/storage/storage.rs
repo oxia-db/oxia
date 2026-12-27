@@ -25,7 +25,7 @@ fn test_storage_config_validate() {
 
     let err = config.validate().unwrap_err();
     assert!(
-        matches!(err, DataServerError::DirectoryConflict { .. }),
+        matches!(err, ConfigError::DirectoryConflict { .. }),
         "{err}"
     );
     config.database.dir = PathBuf::from("/tmp/other");

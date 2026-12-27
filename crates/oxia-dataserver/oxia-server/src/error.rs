@@ -15,40 +15,22 @@
 //! The error of the data server.
 
 use std::io;
-use std::path::PathBuf;
 
 use grpc_compio::transport;
-use oxia_config::ResolveDirError;
 use oxia_ctl::error::CtlError;
 use oxia_error::Status;
 use oxia_tls::TlsError;
-use oxia_yaml::CodecError;
+
+use crate::config::error::ConfigError;
 
 /// Why the data server doesn't start, or fails once it does. A call fails with a [`Status`].
 ///
 /// The name of a variant is the thing, then what went wrong with it.
 #[derive(Debug, thiserror::Error)]
 pub enum DataServerError {
-    /// The configuration file can't be read, or isn't the YAML of a configuration.
+    /// The configuration can't be read, or is refused.
     #[error(transparent)]
-    ConfigInvalid(#[from] CodecError),
-    /// A directory of the configuration can't be made absolute: the current directory can't be
-    /// read.
-    #[error(transparent)]
-    DirectoryUnresolved(#[from] ResolveDirError),
-    /// The WAL and the database have the same directory.
-    #[error(
-        "wal dir {wal_dir:?} and data dir {data_dir:?} are the same directory, which the WAL and the \
-         database cannot share: use another wal dir, and to keep the data of an existing node, move \
-         the WAL segment files (*.txnx, *.idxx, *.txn, *.idx) of each <namespace>/shard-<id> \
-         directory into the same path under it"
-    )]
-    DirectoryConflict {
-        /// The directory of the WAL, as the configuration gives it.
-        wal_dir: PathBuf,
-        /// The directory of the database, as the configuration gives it.
-        data_dir: PathBuf,
-    },
+    ConfigInvalid(#[from] ConfigError),
     /// The TLS of a port, or of the replication, can't be configured.
     #[error(transparent)]
     TlsInvalid(#[from] TlsError),

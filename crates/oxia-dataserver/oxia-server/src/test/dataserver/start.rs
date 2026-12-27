@@ -40,6 +40,7 @@ use super::fixtures::{
     new_term_request, ports, run_alone, standalone, standalone_in, start, start_error, value,
 };
 use crate::config::Config;
+use crate::config::error::ConfigError;
 use crate::error::DataServerError;
 use crate::{CancellationToken, DataServer, InitialShards, Lifecycle};
 
@@ -251,7 +252,10 @@ async fn test_server_start_rejects_same_wal_and_data_dir() {
     let without_coordinator = start_error(standalone(config, ONE_SHARD)).await;
     for error in [member, without_coordinator] {
         assert!(
-            matches!(error, DataServerError::DirectoryConflict { .. }),
+            matches!(
+                error,
+                DataServerError::ConfigInvalid(ConfigError::DirectoryConflict { .. })
+            ),
             "{error}"
         );
         assert!(error.to_string().contains("are the same directory"));
@@ -496,7 +500,10 @@ async fn test_server_close_after_a_failed_start() {
     let mut server = DataServer::new(ctx.clone(), refused);
     let error = server.bootstrap().await.unwrap_err();
     assert!(
-        matches!(error, DataServerError::DirectoryConflict { .. }),
+        matches!(
+            error,
+            DataServerError::ConfigInvalid(ConfigError::DirectoryConflict { .. })
+        ),
         "{error}"
     );
     assert!(!ctx.is_cancelled());

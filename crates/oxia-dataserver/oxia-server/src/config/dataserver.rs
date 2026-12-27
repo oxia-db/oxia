@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 
 use super::Config;
-use crate::error::DataServerError;
+use crate::config::error::ConfigError;
 
 #[cfg(test)]
 #[path = "../test/config/dataserver.rs"]
@@ -52,7 +52,7 @@ impl DataServerConfig {
     /// # Errors
     ///
     /// Those of [`Config::read`].
-    pub fn read(path: &Path, flags: Config) -> Result<Self, DataServerError> {
+    pub fn read(path: &Path, flags: Config) -> Result<Self, ConfigError> {
         Ok(DataServerConfig {
             config: Config::read(path, flags.clone())?,
             file: Some(ConfigFile {

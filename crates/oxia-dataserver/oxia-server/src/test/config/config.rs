@@ -178,7 +178,7 @@ fn test_options_read_empty_file() {
 fn test_options_read_file_not_found() {
     let error = Config::read(Path::new("/nonexistent/config.yaml"), Config::default()).unwrap_err();
 
-    let DataServerError::ConfigInvalid(CodecError::Read { source, .. }) = &error else {
+    let ConfigError::FileInvalid(CodecError::Read { source, .. }) = &error else {
         panic!("{error:?}");
     };
     assert_eq!(source.kind(), ErrorKind::NotFound);
@@ -199,10 +199,7 @@ server:
     let error = Config::read(&path, Config::default()).unwrap_err();
 
     assert!(
-        matches!(
-            error,
-            DataServerError::ConfigInvalid(CodecError::Parse { .. })
-        ),
+        matches!(error, ConfigError::FileInvalid(CodecError::Parse { .. })),
         "{error:?}"
     );
     assert!(error.to_string().contains("YAML"), "{error}");
@@ -226,7 +223,7 @@ storage:
     let error = Config::read(&path, Config::default()).unwrap_err();
 
     assert!(
-        matches!(error, DataServerError::DirectoryConflict { .. }),
+        matches!(error, ConfigError::DirectoryConflict { .. }),
         "{error:?}"
     );
     // Go's message
@@ -253,10 +250,7 @@ fn test_config_read_cores() {
         let path = dir.write(&format!("server:\n  cores: {cores}\n"));
         let error = Config::read(&path, Config::default()).unwrap_err();
         assert!(
-            matches!(
-                error,
-                DataServerError::ConfigInvalid(CodecError::Parse { .. })
-            ),
+            matches!(error, ConfigError::FileInvalid(CodecError::Parse { .. })),
             "{cores}: {error:?}"
         );
     }
@@ -279,10 +273,7 @@ fn test_config_read_wal_cache_size() {
     );
     let error = read("-1").unwrap_err();
     assert!(
-        matches!(
-            error,
-            DataServerError::ConfigInvalid(CodecError::Parse { .. })
-        ),
+        matches!(error, ConfigError::FileInvalid(CodecError::Parse { .. })),
         "{error:?}"
     );
     // The parser names the line of the key, not the key
@@ -306,10 +297,7 @@ fn test_config_read_durations() {
     assert_eq!(config.storage.wal.retention, Duration::from_secs(60 * 60));
     let error = read("90").unwrap_err();
     assert!(
-        matches!(
-            error,
-            DataServerError::ConfigInvalid(CodecError::Parse { .. })
-        ),
+        matches!(error, ConfigError::FileInvalid(CodecError::Parse { .. })),
         "{error:?}"
     );
     assert!(

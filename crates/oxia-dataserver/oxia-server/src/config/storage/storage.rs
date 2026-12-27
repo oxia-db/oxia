@@ -19,7 +19,7 @@ use oxia_yaml::null_as_default;
 use serde::Deserialize;
 
 use super::{DatabaseConfig, NotificationConfig, WalConfig};
-use crate::error::DataServerError;
+use crate::config::error::ConfigError;
 
 #[cfg(test)]
 #[path = "../../test/config/storage/storage.rs"]
@@ -62,10 +62,10 @@ impl StorageConfig {
     /// Checks that the logs don't share their directory with the databases. Both keep each shard in
     /// `<dir>/<namespace>/shard-<id>`, and manage it as their own: they would delete each other's
     /// files.
-    pub(in crate::config) fn validate(&self) -> Result<(), DataServerError> {
+    pub(in crate::config) fn validate(&self) -> Result<(), ConfigError> {
         let Self { wal, database, .. } = self;
         if is_same_dir(&wal.dir, &database.dir)? {
-            return Err(DataServerError::DirectoryConflict {
+            return Err(ConfigError::DirectoryConflict {
                 wal_dir: wal.dir.clone(),
                 data_dir: database.dir.clone(),
             });

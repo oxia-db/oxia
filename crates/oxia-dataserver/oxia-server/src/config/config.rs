@@ -21,7 +21,7 @@ use oxia_yaml::{self as codec, null_as_default};
 use serde::Deserialize;
 
 use super::{FeatureFlagsConfig, ReplicationConfig, SchedulerConfig, ServerConfig, StorageConfig};
-use crate::error::DataServerError;
+use crate::config::error::ConfigError;
 
 #[cfg(test)]
 #[path = "../test/config/config.rs"]
@@ -63,7 +63,7 @@ impl Config {
     ///
     /// If the file can't be read, isn't the YAML of a configuration, or if the
     /// configuration is refused.
-    pub fn read(path: &Path, flags: Config) -> Result<Config, DataServerError> {
+    pub fn read(path: &Path, flags: Config) -> Result<Config, ConfigError> {
         let mut config: Config = codec::read_yaml(path)?;
         config.merge(flags);
         config.complete()
@@ -75,7 +75,7 @@ impl Config {
     /// # Errors
     ///
     /// If the configuration is refused.
-    pub fn complete(mut self) -> Result<Config, DataServerError> {
+    pub fn complete(mut self) -> Result<Config, ConfigError> {
         self.fill_defaults();
         self.validate()?;
         Ok(self)
@@ -125,7 +125,7 @@ impl Config {
     ///
     /// If the WAL and the database have the same directory, or if a relative
     /// directory can't be resolved.
-    pub fn validate(&self) -> Result<(), DataServerError> {
+    pub fn validate(&self) -> Result<(), ConfigError> {
         self.storage.validate()
     }
 }
