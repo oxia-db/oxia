@@ -24,7 +24,7 @@ use std::time::Duration;
 use buffa::EnumValue;
 use oxia_db::tests::{CapturedLogs, get_value, poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
-use oxia_rt::{JoinHandle, Runtime, yield_now};
+use oxia_rt::{Runtime, TaskHandle as JoinHandle, yield_now};
 
 use super::*;
 use crate::leader::tests::{

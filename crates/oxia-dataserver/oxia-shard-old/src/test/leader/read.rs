@@ -38,7 +38,7 @@ use oxia_db::{DatabaseReader, DbError, INVALID_OFFSET};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
 use oxia_proto::replication::Feature;
-use oxia_rt::JoinHandle;
+use oxia_rt::TaskHandle as JoinHandle;
 use std::cell::Cell;
 use std::rc::Rc;
 use tokio::sync::oneshot;

@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use buffa::EnumValue;
-use oxia_async::{CancellationToken, Tasks};
+use oxia_async::CancellationToken;
 use oxia_db::{DatabaseReader, StoredSessions, feature};
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, WriteRequest};
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
@@ -35,6 +35,7 @@ use crate::leader::quorum::{FollowerHead, Proposal, Quorum};
 use crate::replica::{Applying, Replica};
 use crate::rpc::ReplicationRpc;
 use crate::shard::Changed;
+use crate::tasks::Tasks;
 
 /// The deletions of the ephemeral records whose session is gone that a new leader proposes
 /// in one entry, as Go's `orphanedEphemeralsBatchSize`.

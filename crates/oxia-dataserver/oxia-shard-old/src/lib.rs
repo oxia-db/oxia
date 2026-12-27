@@ -29,8 +29,7 @@
 //! the other members with the calls of [`rpc`]. The `Log` and the `Replica`, this member's copy of
 //! the shard with its [database](oxia_db), go from one role to the next, open.
 //!
-//! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data server
-//! (`oxia-server-old`) runs their calls on the shards.
+//! The crate knows nothing of the slots, of the coordinator and of gRPC: `oxia-server-old` calls it.
 
 #![allow(
     async_fn_in_trait,
@@ -50,6 +49,7 @@ mod notmember;
 mod replica;
 pub mod rpc;
 mod shard;
+mod tasks;
 
 use std::path::Path;
 use std::rc::Rc;

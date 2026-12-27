@@ -19,7 +19,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
-use std::{fmt, io, mem};
+use std::{fmt, io};
 
 use compio::runtime::ResumeUnwind;
 
@@ -98,12 +98,12 @@ impl Runtime {
     /// If the task panics, its handle resumes the panic, and the thread's run
     /// ends with it too: [`block_on_compio`](Self::block_on_compio)'s, or the
     /// seed of compio-sim's that runs it.
-    pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
+    pub fn spawn<F>(&self, future: F) -> TaskHandle<F::Output>
     where
         F: Future + 'static,
         F::Output: 'static,
     {
-        JoinHandle(compio::runtime::spawn(recorded(
+        TaskHandle(compio::runtime::spawn(recorded(
             Rc::clone(&self.panics),
             future,
         )))
@@ -192,18 +192,18 @@ pub fn panic_message(panic: &(dyn Any + Send)) -> String {
 /// A task that [`Runtime::spawn`] started. Awaiting it returns the task's output,
 /// and resumes its panic if it panicked.
 ///
-/// Dropping it cancels the task, as compio does. [`JoinHandle::detach`] lets the
+/// Dropping it cancels the task, as compio does. [`TaskHandle::detach`] lets the
 /// task run on its own instead.
-pub struct JoinHandle<T>(compio::runtime::JoinHandle<T>);
+pub struct TaskHandle<T>(compio::runtime::JoinHandle<T>);
 
-impl<T> JoinHandle<T> {
+impl<T> TaskHandle<T> {
     /// Lets the task run to its end, with no one waiting for it.
     pub fn detach(self) {
         self.0.detach();
     }
 }
 
-impl<T> Future for JoinHandle<T> {
+impl<T> Future for TaskHandle<T> {
     type Output = T;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
@@ -215,24 +215,10 @@ impl<T> Future for JoinHandle<T> {
     }
 }
 
-impl<T> fmt::Debug for JoinHandle<T> {
+impl<T> fmt::Debug for TaskHandle<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("JoinHandle").finish_non_exhaustive()
+        f.debug_struct("TaskHandle").finish_non_exhaustive()
     }
-}
-
-/// Gives way to the other tasks of the thread, which run once each before it returns: for a task that
-/// has much to do in a row, as nothing else of the thread runs until it waits.
-pub async fn yield_now() {
-    let mut has_yielded = false;
-    poll_fn(|cx| {
-        if mem::replace(&mut has_yielded, true) {
-            return Poll::Ready(());
-        }
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    })
-    .await;
 }
 
 #[cfg(test)]

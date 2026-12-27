@@ -22,7 +22,7 @@ use std::rc::{Rc, Weak};
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use fanwal::Append;
-use oxia_async::{CancellationToken, Promise, Resolver, Tasks, promise};
+use oxia_async::{CancellationToken, Promise, Resolver, promise};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::{Ack, AppendView, LogEntry};
@@ -35,6 +35,7 @@ use crate::log::Log;
 use crate::replica::{Applying, Replica};
 use crate::rpc::{Replies, Requests, Stream};
 use crate::shard::ShardEnv;
+use crate::tasks::Tasks;
 
 /// Follower ← leader: appends the entries that the leader sends at the offsets that it gave them,
 /// acknowledges those that are durable, and moves the quorum commit offset, up to which the local

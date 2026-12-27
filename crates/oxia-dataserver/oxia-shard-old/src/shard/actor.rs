@@ -20,7 +20,7 @@ use std::future::pending;
 use std::mem;
 use std::rc::Rc;
 
-use oxia_async::{CancellationToken, Promise, Tasks, promise};
+use oxia_async::{CancellationToken, Promise, promise};
 use oxia_db::INVALID_TERM;
 use oxia_key::compare::Encoder;
 use roble::Fs;
@@ -32,6 +32,7 @@ use crate::error::ShardError;
 use crate::files::Files;
 use crate::metrics::DirectorMetrics;
 use crate::rpc::ReplicationRpc;
+use crate::tasks::Tasks;
 use crate::{DirectorConfig, Role};
 
 /// A shard, which one task runs: it waits for one message at a time, and handles it in a plain

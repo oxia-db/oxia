@@ -340,7 +340,7 @@ impl Calls {
         led: &Rc<Sd>,
         method: &str,
         request: Option<Bytes>,
-    ) -> (CallerEnd, oxia_rt::JoinHandle<()>) {
+    ) -> (CallerEnd, oxia_rt::TaskHandle<()>) {
         let (caller, end) = self.open(led, method, request);
         let led = Rc::clone(led);
         let runtime = self.0.director.runtime();

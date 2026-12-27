@@ -22,7 +22,7 @@ use grpc_compio::server::{Call, Listener, ListenerOptions, Server, Service};
 use grpc_compio::service::CallType;
 use grpc_compio::transport::ServerTlsConfig;
 use oxia_metrics::grpc::GoMetrics;
-use oxia_rt::{JoinHandle, Runtime};
+use oxia_rt::{Runtime, TaskHandle as JoinHandle};
 use oxia_tls::rustls::ServerConfig;
 use tokio::sync::oneshot;
 

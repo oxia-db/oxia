@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use buffa::Message;
 use oxia_proto::replication::{Ack, Append, LogEntry, SnapshotChunk};
-use oxia_rt::JoinHandle;
+use oxia_rt::TaskHandle as JoinHandle;
 use roble::{Access, Disk, ReadBuf};
 
 use std::rc::Rc;

@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use buffa::EnumValue;
-use oxia_async::{CancellationToken, Promise, Tasks};
+use oxia_async::{CancellationToken, Promise};
 use oxia_db::{DatabaseReader, INVALID_TERM, feature};
 use oxia_proto::replication::Feature;
 use roble::Fs;
@@ -31,6 +31,7 @@ use crate::log::Log;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
+use crate::tasks::Tasks;
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Role, SplitRange};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their

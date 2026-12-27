@@ -33,12 +33,17 @@
 pub mod allocation;
 mod error;
 mod runtime;
+mod task;
 mod test_global_allocator;
 mod time;
 
+/// Starts a task on the thread that calls it. Only its handle gets its panic: `Runtime` starts one
+/// whose panic ends the thread too.
+pub use compio::runtime::{JoinHandle, spawn};
 pub use compio::time::{sleep, sleep_until};
 pub use error::Elapsed;
-pub use runtime::{JoinHandle, Runtime, panic_message, yield_now};
+pub use runtime::{Runtime, TaskHandle, panic_message};
+pub use task::yield_now;
 pub use time::timeout;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)

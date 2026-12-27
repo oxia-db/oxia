@@ -16,7 +16,7 @@
 
 use std::rc::Rc;
 
-use oxia_async::{CancellationToken, Promise, Tasks, promise};
+use oxia_async::{CancellationToken, Promise, promise};
 use oxia_db::{Database, DatabaseReader, Db, DbReader, Term, TermConfig};
 use roble::Fs;
 
@@ -24,6 +24,7 @@ use super::Applying;
 use crate::error::ShardError;
 use crate::log::{LogReader, WatchedOffset};
 use crate::shard::ShardEnv;
+use crate::tasks::Tasks;
 use crate::{NewTermConfig, Role};
 
 /// This member's copy of a shard, in its term: its database, and the task that applies the
