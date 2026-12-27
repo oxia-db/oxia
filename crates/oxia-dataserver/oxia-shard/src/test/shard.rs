@@ -22,6 +22,7 @@ use std::time::Duration;
 use buffa::EnumValue;
 use oxia_db::tests::{CapturedLogs, get_value, poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_metrics::{Unit, new_up_down_counter};
 use oxia_rt::{JoinHandle, spawn, yield_now};
 
 use super::*;
@@ -728,8 +729,14 @@ async fn the_future_of_the_event_loop_is_small() {
     simulate(async |env| {
         let lc = env.shard();
         let (_messages, to_take) = mpsc::unbounded_channel();
-        let metrics = Rc::new(DirectorMetrics::new());
-        let size = size_of_val(&run_event_loop(Rc::clone(&lc.fields), metrics, to_take));
+        let count = Rc::new(new_up_down_counter("unused", "", Unit::NONE, &[]));
+        let (leaders, followers) = (Rc::clone(&count), count);
+        let size = size_of_val(&run_event_loop(
+            Rc::clone(&lc.fields),
+            leaders,
+            followers,
+            to_take,
+        ));
         assert!(size <= 512, "{size}");
     })
     .await;

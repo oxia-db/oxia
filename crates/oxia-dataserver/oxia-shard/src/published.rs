@@ -25,8 +25,8 @@ use oxia_db::WeakDbReader;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
+use crate::director::CountedLeader;
 use crate::error::ShardError;
-use crate::metrics::CountedLeader;
 use crate::state::leader::Serving;
 use crate::storage::log::LogReader;
 

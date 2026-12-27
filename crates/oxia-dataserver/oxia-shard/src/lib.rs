@@ -42,7 +42,6 @@ mod env;
 pub mod error;
 mod handler;
 mod message;
-mod metrics;
 mod published;
 pub mod replication;
 mod shard;
@@ -58,9 +57,8 @@ use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
-pub use self::director::Director;
+pub use self::director::{Director, LeaderCount};
 pub use self::handler::MAX_WRITE_STREAM_PENDING_WRITES;
-pub use self::metrics::LeaderCount;
 pub use self::published::{Role, ShardStatus};
 pub use self::shard::LocalShard;
 pub use self::state::fenced::FencedHead;

@@ -250,7 +250,7 @@ impl<F: Fs + 'static, R: 'static> Following<F, R> {
     async fn take(&mut self, message: &[u8]) -> Result<(), ShardError> {
         let request = AppendView::decode_view(message).map_err(ShardError::InvalidMessage)?;
         let env = Rc::clone(&self.env);
-        let _timer = env.metrics.append_latency.timer();
+        let _timer = env.append_latency.timer();
         if request.term != INVALID_TERM && request.term != self.term {
             let (term, current) = (request.term, self.term);
             return Err(ShardError::InvalidTerm { term, current });

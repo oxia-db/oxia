@@ -31,13 +31,13 @@ use std::rc::Rc;
 use oxia_async::{CancellationToken, Promise, Tasks, promise};
 use oxia_db::INVALID_TERM;
 use oxia_key::compare::Encoder;
+use oxia_metrics::UpDownCounter;
 use roble::Fs;
 use tokio::sync::mpsc;
 
 use crate::env::ShardEnv;
 use crate::error::ShardError;
 use crate::message::{Answer, ShardMessage};
-use crate::metrics::DirectorMetrics;
 use crate::published::Published;
 use crate::replication::ReplicationProvider;
 use crate::state::leader::Serving;
@@ -90,13 +90,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> fmt::Debug for LocalShar
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
-    /// The shard `id` of the director of `config` and `metrics`, which no call opened yet.
-    /// `ctx` is its context.
+    /// The shard `id` of the director of `config`, which no call opened yet. `ctx` is its context. It
+    /// counts itself in `leaders_count` or in `followers_count`.
     pub(crate) fn new(
         ctx: CancellationToken,
         id: i64,
         config: Rc<DirectorConfig<F, R>>,
-        metrics: Rc<DirectorMetrics>,
+        leaders_count: Rc<UpDownCounter>,
+        followers_count: Rc<UpDownCounter>,
     ) -> Self {
         let tasks = Tasks::new(ctx.clone());
         let fields = Rc::new(Fields {
@@ -107,7 +108,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
             closed: Cell::new(Err(ShardError::Closed)),
         });
         let (messages, to_take) = mpsc::unbounded_channel();
-        tasks.spawn(run_event_loop(Rc::clone(&fields), metrics, to_take));
+        let shard = Rc::clone(&fields);
+        tasks.spawn(run_event_loop(
+            shard,
+            leaders_count,
+            followers_count,
+            to_take,
+        ));
         LocalShard {
             fields,
             messages,
@@ -172,10 +179,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard for LocalShard<F, 
 }
 
 /// Changes `shard` as the `messages` say, until its context is cancelled, by its holder or as it is
-/// deleted, then closes it. It counts it in `metrics`.
+/// deleted, then closes it. It counts it in `leaders_count` or in `followers_count`.
 async fn run_event_loop<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: Rc<Fields<F, R>>,
-    metrics: Rc<DirectorMetrics>,
+    leaders_count: Rc<UpDownCounter>,
+    followers_count: Rc<UpDownCounter>,
     mut messages: mpsc::UnboundedReceiver<Box<ShardMessage>>,
 ) {
     let mut event_loop = EventLoop {
@@ -184,7 +192,8 @@ async fn run_event_loop<F: Fs + 'static, R: ReplicationProvider + 'static>(
         under_way: None,
         waiting: VecDeque::new(),
         has_opened: false,
-        metrics,
+        leaders_count,
+        followers_count,
         counted: None,
     };
     loop {
@@ -230,8 +239,10 @@ struct EventLoop<F: Fs + 'static, R: ReplicationProvider + 'static> {
     waiting: VecDeque<Box<ShardMessage>>,
     /// Whether the files opened once: the snapshots that a previous run left are gone.
     has_opened: bool,
-    /// Where the shard counts itself, in the role `counted`.
-    metrics: Rc<DirectorMetrics>,
+    /// Where the shard counts itself, in the role `counted`: one that is open and doesn't lead is a
+    /// follower, as Go's controllers count.
+    leaders_count: Rc<UpDownCounter>,
+    followers_count: Rc<UpDownCounter>,
     counted: Option<Role>,
 }
 
@@ -319,11 +330,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> EventLoop<F, R> {
         if role.is_none() {
             self.shard.published.close();
         }
+        let count_of = |role| match role {
+            Role::Leader => &self.leaders_count,
+            Role::NotMember | Role::Fenced | Role::Follower => &self.followers_count,
+        };
         if let Some(before) = mem::replace(&mut self.counted, role) {
-            self.metrics.count_of(before).dec();
+            count_of(before).dec();
         }
         if let Some(role) = role {
-            self.metrics.count_of(role).inc();
+            count_of(role).inc();
         }
         self.state = state;
     }

@@ -72,7 +72,7 @@ impl Answer {
         env: &ShardEnv<F, R>,
         result: Result<WriteResponse, ShardError>,
     ) {
-        env.metrics.write_latency.record(self.proposed_at.elapsed());
+        env.write_latency.record(self.proposed_at.elapsed());
         let offset = self.offset;
         self.resolve(result.map(|response| Committed { offset, response }));
     }
@@ -278,9 +278,8 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         let applied = db.apply(&entry, range, response).await?;
         if let Applied::Control(checksum) = &applied {
             let entry_crc = read.meta().checksum.unwrap_or_default();
-            let metrics = &self.env.metrics;
-            metrics.checksum.record(i64::from(checksum.0));
-            metrics.wal_checksum.record(i64::from(entry_crc));
+            self.env.checksum.record(i64::from(checksum.0));
+            self.env.wal_checksum.record(i64::from(entry_crc));
         }
         Ok(applied)
     }

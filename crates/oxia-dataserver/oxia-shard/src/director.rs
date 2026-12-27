@@ -17,12 +17,14 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oxia_async::CancellationToken;
+use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::metrics::DirectorMetrics;
 use crate::replication::ReplicationProvider;
 use crate::{DirectorConfig, LocalShard, Role, Shard, ShardDirector};
 
@@ -38,18 +40,32 @@ pub struct Director<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// their turn, once the health says that the server doesn't serve.
     ctx: CancellationToken,
     config: Rc<DirectorConfig<F, R>>,
-    metrics: Rc<DirectorMetrics>,
+    /// How many shards lead, and how many follow, which the slots add up, as Go's director counts those
+    /// of the server. Each shard counts itself there.
+    leaders_count: Rc<UpDownCounter>,
+    followers_count: Rc<UpDownCounter>,
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
     /// The director of a data slot, without any shard yet.
     #[must_use]
     pub fn new(config: DirectorConfig<F, R>) -> Self {
+        let counter = |name, description| {
+            let counter = new_up_down_counter(name, description, Unit::NONE, &[]);
+            Rc::new(counter)
+        };
         Director {
             shards: RefCell::default(),
             ctx: CancellationToken::new(),
             config: Rc::new(config),
-            metrics: Rc::new(DirectorMetrics::new()),
+            leaders_count: counter(
+                "oxia_server_leaders_count",
+                "The number of leader controller in a dataserver",
+            ),
+            followers_count: counter(
+                "oxia_server_followers_count",
+                "The number of follower controller in a dataserver",
+            ),
         }
     }
 }
@@ -87,8 +103,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
         }
         let mut shards = self.shards.borrow_mut();
         let shard = shards.entry(id).or_insert_with(|| {
-            let (config, metrics) = (Rc::clone(&self.config), Rc::clone(&self.metrics));
-            Rc::new(LocalShard::new(self.ctx.child_token(), id, config, metrics))
+            Rc::new(LocalShard::new(
+                self.ctx.child_token(),
+                id,
+                Rc::clone(&self.config),
+                Rc::clone(&self.leaders_count),
+                Rc::clone(&self.followers_count),
+            ))
         });
         Ok(Rc::clone(shard))
     }
@@ -105,6 +126,37 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
             let _ = shard.close().await;
         }
         self.config.replication_provider.close().await;
+    }
+}
+
+/// How many shards of a data slot lead now. The clones share the count, which any thread can read:
+/// the metrics only go out.
+#[derive(Debug, Clone, Default)]
+pub struct LeaderCount(Arc<AtomicUsize>);
+
+impl LeaderCount {
+    /// The number of shards that lead.
+    #[must_use]
+    pub fn get(&self) -> usize {
+        // Relaxed: it guards no other data
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// Counts one more shard, until what this returns is dropped.
+    pub(crate) fn count_one(&self) -> CountedLeader {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        CountedLeader(self.clone())
+    }
+}
+
+/// Has a shard count among the leaders of its slot until it is dropped, so that the count is right
+/// however the shard stops leading.
+pub(crate) struct CountedLeader(LeaderCount);
+
+impl Drop for CountedLeader {
+    fn drop(&mut self) {
+        let LeaderCount(count) = &self.0;
+        count.fetch_sub(1, Ordering::Relaxed);
     }
 }
 

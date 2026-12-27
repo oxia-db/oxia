@@ -19,11 +19,13 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use oxia_async::CancellationToken;
+use oxia_metrics::{
+    LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram, new_sync_gauge,
+};
 use roble::Fs;
 
 use crate::DirectorConfig;
 use crate::error::ShardError;
-use crate::metrics::ShardMetrics;
 use crate::published::Published;
 
 /// What the parts of a shard on this server share, whatever its role: its name, what it runs
@@ -42,7 +44,15 @@ pub(crate) struct ShardEnv<F: Fs, R> {
     pub(crate) streams: RefCell<Rc<CancellationToken>>,
     /// What the clients see of the shard, which its role owns.
     pub(crate) published: Rc<Published<F, R>>,
-    pub(crate) metrics: ShardMetrics,
+    /// The latency of the writes of a leader, from the proposal to the answer.
+    pub(crate) write_latency: LatencyHistogram,
+    /// The latency of the appends of a follower.
+    pub(crate) append_latency: LatencyHistogram,
+    /// The checksum of the database, once it applied a control request. In every role, as Go's
+    /// controllers: a member that diverges shows in it.
+    pub(crate) checksum: SyncGauge,
+    /// The CRC of the record of that request in the log.
+    pub(crate) wal_checksum: SyncGauge,
 }
 
 impl<F: Fs, R> ShardEnv<F, R> {
@@ -55,6 +65,7 @@ impl<F: Fs, R> ShardEnv<F, R> {
         config: Rc<DirectorConfig<F, R>>,
         published: Rc<Published<F, R>>,
     ) -> Self {
+        let labels = labels_for_shard(namespace, shard);
         let streams = RefCell::new(Rc::new(ctx.child_token()));
         ShardEnv {
             namespace: namespace.to_owned(),
@@ -63,7 +74,28 @@ impl<F: Fs, R> ShardEnv<F, R> {
             ctx,
             streams,
             published,
-            metrics: ShardMetrics::new(namespace, shard),
+            write_latency: new_latency_histogram(
+                "oxia_server_leader_write_latency",
+                "Latency for write operations in the leader",
+                &labels,
+            ),
+            append_latency: new_latency_histogram(
+                "oxia_server_follower_write_latency",
+                "Latency for write operations in the follower",
+                &labels,
+            ),
+            checksum: new_sync_gauge(
+                "oxia_dataserver_db_checksum_count",
+                "The current DB checksum value",
+                Unit::NONE,
+                &labels,
+            ),
+            wal_checksum: new_sync_gauge(
+                "oxia_dataserver_wal_checksum_count",
+                "The current WAL checksum value",
+                Unit::NONE,
+                &labels,
+            ),
         }
     }
 
