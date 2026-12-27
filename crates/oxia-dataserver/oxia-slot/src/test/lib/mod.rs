@@ -14,4 +14,6 @@
 
 //! What the tests of the crate share.
 
-pub mod local;
+pub(crate) mod fixtures;
+pub(crate) mod local;
+pub(crate) mod server;

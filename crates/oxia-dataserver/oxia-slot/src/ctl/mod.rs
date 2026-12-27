@@ -12,12 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The ctl slot.
+//! The [`CtlSlot`], what it is told ([`ToCtl`]), how it follows the file
+//! of the configuration (`config`), and what it serves (`handler`). It has the table of
+//! the shards (`route_table`), and the [`MANIFEST`](Manifest), which a `Handshake` binds to an instance.
 
 mod config;
+mod ctl;
 mod handler;
 pub(crate) mod manifest;
 mod messages;
 mod route_table;
 
+pub(crate) use self::ctl::CTL_SLOT;
+pub use self::ctl::CtlSlot;
 pub use self::manifest::{Manifest, read_instance_id};
+pub use self::messages::ToCtl;
+pub(crate) use self::messages::{FindOrAssign, Left};

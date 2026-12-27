@@ -12,4 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the ctl slot is told.
+//! What the ctl slot is told ([`ToCtl`]), with a file for each message.
+
+mod find_or_assign;
+mod left;
+mod message;
+
+pub(crate) use self::find_or_assign::FindOrAssign;
+pub(crate) use self::left::Left;
+pub use self::message::ToCtl;

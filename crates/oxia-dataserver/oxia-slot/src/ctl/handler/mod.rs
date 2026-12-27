@@ -12,4 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the ctl slot serves.
+//! What the ctl slot serves: the messages of the data slots, [`ToCtl`](super::ToCtl), over the bridge
+//! of the slots (`bridge`).
+
+mod bridge;
