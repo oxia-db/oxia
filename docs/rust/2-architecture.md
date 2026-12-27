@@ -245,13 +245,13 @@ thing at a time, and looks for them in this order:
 
 1. The end of its context, which the server cancels as it closes, and the shard once it
    is deleted. It ends the loop.
-2. A call, of the coordinator or of the leader of another server.
+2. A message, of the coordinator or of the leader of another server.
 3. The end of the change that is under way.
 
 It handles each in a plain function, which waits for nothing. What takes time runs beside
 the loop: a change is a task of its own, which takes the state by value, and comes back
-with the next one and with the answer to its call. The loop takes the state first, so
-whoever hears the answer finds the shard in its next role. The calls that come meanwhile
+with the next one and with the answer to its message. The loop takes the state first, so
+whoever hears the answer finds the shard in its next role. The messages that come meanwhile
 wait in the actor, and start in the order in which they came. After the loop, those that
 wait hear that the shard is closed, the change under way ends, then the role, and the files
 close.
@@ -275,6 +275,13 @@ gives it. Only a leader that ends says so at once, and a shard that is deleted, 
 member here from then on. A coordinator that takes over gives each member 3 s to say that it
 is in its place, and elects a new leader otherwise: a status that waited for the install of a
 snapshot would cost an election.
+
+**A state is set directly, and a loop is for the order.** A shard is on one thread, so a read
+and a write don't conflict. What one part has to know of another is a state that is set
+directly, as what a shard publishes. A loop is there for the order of the changes of the
+state, so that no transition is unexpected, and for nothing else. The limit is the `await`:
+the state can change at each of them. So what is looked at before one is looked at again after
+it, or it belongs to a change in the loop, and no `RefCell` is borrowed across one.
 
 **What ends a change early.** A change can wait for another server: an election for its
 followers, a leader for one that joins, the install of a snapshot for its next chunk. That
