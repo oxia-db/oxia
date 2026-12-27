@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# compio for roble in the simulated builds only (README.md): `sim/config.toml`
+# compio for roble in the simulated builds only (README.md): `config.toml`
 # patches crates.io's `compio` with this crate, which is compio-dst under
 # compio's name and version. Not a member of the workspace, and never built
 # without that config.

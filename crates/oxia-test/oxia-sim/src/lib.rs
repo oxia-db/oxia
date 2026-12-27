@@ -13,6 +13,6 @@
 // limitations under the License.
 
 //! compio-dst under compio's name, for roble in the simulated builds
-//! (`sim/README.md`).
+//! (`README.md`).
 
 pub use dst::*;

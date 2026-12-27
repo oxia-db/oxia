@@ -26,7 +26,7 @@ mod tests;
 /// disk of compio-sim.
 ///
 /// Under `--cfg compio_sim`, `compio::fs` is the simulated disk of the
-/// calling machine, and roble builds on that compio (`sim/README.md`), so the
+/// calling machine, and roble builds on that compio (`oxia-sim`), so the
 /// calls of [`FileFs`] that go through compio run on the simulated disk as
 /// they are: creating, opening, removing, renaming and linking a file,
 /// syncing a directory, and every call of a [`FileDisk`]. Those that go

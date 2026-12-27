@@ -309,7 +309,7 @@ rust-coverage: && sim-coverage
         --json --output-path target/coverage.json
 
 # The simulated half of rust-coverage, target/sim/coverage.json. cargo-llvm-cov
-# passes no config to the cargo it runs (sim/README.md), so nextest runs the
+# passes no config to the cargo it runs (crates/oxia-test/oxia-sim), so nextest runs the
 # simulated tests itself, in the environment of cargo-llvm-cov, with the config
 # of the simulated builds. It builds those of oxia-integration alone, as
 # `sim-archive` does.
@@ -341,11 +341,12 @@ rust-check-coverage fail_under="99":
 sim_flags := "--cfg compio_sim"
 sim_env := 'RUSTFLAGS="' + sim_flags + '" RUSTDOCFLAGS="' + sim_flags + '" CARGO_TARGET_DIR=target/sim'
 
-# The config of every simulated build (sim/README.md): roble on compio-dst, and
-# the lockfile of the simulated builds, sim/Cargo.lock. cargo-nextest takes it
-# as an option of its own: `cargo --config` before the subcommand of a plugin
-# reaches no cargo that the plugin runs.
-sim_config := "--config sim/config.toml"
+# The crate outside the workspace that puts roble on compio-dst (its README.md),
+# with the config of every simulated build, and their lockfile. cargo-nextest
+# takes the config as an option of its own: `cargo --config` before the
+# subcommand of a plugin reaches no cargo that the plugin runs.
+sim_crate := "crates/oxia-test/oxia-sim"
+sim_config := "--config " + sim_crate + "/config.toml"
 
 # The simulated build ignores only the tests listed, each with its reason, in
 # .github/scripts/rust/sim-ignore-allowlist.txt: the scenarios that a known
@@ -385,16 +386,16 @@ sim-nextest seeds="8" checked="1" *args="--workspace --locked":
         OXIA_SIM_CHECK_DETERMINISM_SEEDS={{ checked }} \
         cargo nextest run --profile sim {{ sim_config }} {{ args }}
 
-# Regenerate sim/Cargo.lock, the lockfile of the simulated builds, from the
-# repository's Cargo.lock: the same versions, with roble on compio-dst
-# (sim/README.md). CI fails when it isn't current.
+# Regenerate the lockfile of the simulated builds,
+# crates/oxia-test/oxia-sim/Cargo.lock, from the repository's Cargo.lock: the
+# same versions, with roble on compio-dst. CI fails when it isn't current.
 sim-lock:
-    cp Cargo.lock sim/Cargo.lock
+    cp Cargo.lock {{ sim_crate }}/Cargo.lock
     {{ sim_env }} cargo {{ sim_config }} metadata --format-version 1 > /dev/null
 
-# Check that sim/Cargo.lock is what `just sim-lock` makes
+# Check that the lockfile of the simulated builds is what `just sim-lock` makes
 sim-lock-check: sim-lock
-    git diff --exit-code -- sim/Cargo.lock
+    git diff --exit-code -- {{ sim_crate }}/Cargo.lock
 
 # Run `seeds` seeds per test from seed `first`, as the nightly run shards a deep
 # run, e.g. `just sim-shard 4096 1024`

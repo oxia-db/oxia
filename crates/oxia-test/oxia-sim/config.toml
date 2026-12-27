@@ -1,12 +1,13 @@
-# The config of the simulated builds (sim/README.md), passed with
-# `cargo --config sim/config.toml`; the other builds never load it. The paths
-# are relative to the repository's root.
+# The config of the simulated builds (README.md), passed with
+# `cargo --config crates/oxia-test/oxia-sim/config.toml`; the other builds never
+# load it. As in any config of cargo, the paths are relative to the parent of the
+# directory of this file: to crates/oxia-test.
 
 [patch.crates-io]
-compio = { path = "sim/compio" }
+compio = { path = "oxia-sim" }
 
 [resolver]
-lockfile-path = "sim/Cargo.lock"
+lockfile-path = "oxia-sim/Cargo.lock"
 
 # The dependencies are optimized, as the scenarios spend most of their time in
 # them: they run five times faster. Level 1 beats 2 and 3 here: at those, rustc
