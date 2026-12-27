@@ -25,10 +25,10 @@ use oxia_shard::Director;
 use oxia_shard::replication::ReplicationProvider;
 use roble::Fs;
 
+use super::routes::{internal_routes, public_routes};
 use super::{DataSlot, DataSlotConfig, ShardPlacement};
 use crate::grpc::{
-    AuthorityCheck, GrpcServer, InstanceCheck, internal_routes, opens_shard, public_routes,
-    route_call, route_internal_call,
+    AuthorityCheck, GrpcServer, InstanceCheck, opens_shard, route_call, route_internal_call,
 };
 use crate::slot::Bridge;
 

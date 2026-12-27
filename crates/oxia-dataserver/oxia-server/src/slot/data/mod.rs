@@ -14,13 +14,16 @@
 
 //! The [`DataSlot`]: what it starts from ([`DataSlotConfig`]), how all of them start with the ports
 //! ([`DataSlots`]), what it is told ([`ToData`]), and which slot it knows to have a shard
-//! ([`ShardPlacement`]).
+//! ([`ShardPlacement`]), and the services of its ports (`service`), with which of them each port
+//! has (`routes`).
 
 mod config;
 mod data;
 mod initial_shards;
 mod message;
 mod placement;
+mod routes;
+mod service;
 mod slots;
 
 pub(crate) use self::config::DataSlotConfig;
@@ -29,4 +32,6 @@ pub(crate) use self::data::DataSlot;
 pub(crate) use self::data::SlotStatus;
 pub(crate) use self::message::ToData;
 pub(crate) use self::placement::ShardPlacement;
+#[cfg(test)]
+pub(crate) use self::routes::{internal_routes, public_routes};
 pub(crate) use self::slots::DataSlots;

@@ -38,7 +38,8 @@ use oxia_shard::{ShardDirector, feature};
 use tracing::field::display;
 
 use super::CtlSlot;
-use crate::grpc::{check_instance_id, run_to_end};
+use crate::grpc::check_instance_id;
+use crate::slot::run::run_to_end;
 
 #[cfg(test)]
 #[path = "../../test/slot/ctl/service/mod.rs"]

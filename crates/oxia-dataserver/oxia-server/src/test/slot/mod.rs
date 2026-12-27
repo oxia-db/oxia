@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The slots of the tests, which the tests of what runs on them use too.
+//! The slots of the tests, which the tests of what runs on them use too, and the way of a call through
+//! the two ports of a server on such slots, whose service says where each call came.
 
 pub(crate) mod fixtures;
+mod refusals;
+mod routing;
+pub(crate) mod server;

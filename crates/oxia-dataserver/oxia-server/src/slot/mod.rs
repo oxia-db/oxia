@@ -23,6 +23,7 @@
 
 mod ctl;
 mod data;
+mod run;
 
 use grpc_compio::server::SlotBridge;
 
@@ -31,7 +32,7 @@ pub(crate) use self::ctl::serve_calls;
 pub(crate) use self::ctl::{CtlSlot, CtlSlots, ToCtl};
 pub(crate) use self::data::{DataSlot, DataSlotConfig, DataSlots, ToData};
 #[cfg(test)]
-pub(crate) use self::data::{ShardPlacement, SlotStatus};
+pub(crate) use self::data::{ShardPlacement, SlotStatus, internal_routes, public_routes};
 
 /// Joins the ctl slot and the data slots of a server, whose shards `D` directs.
 pub(crate) type Bridge<D> = SlotBridge<CtlSlot<D>, DataSlot<D>>;

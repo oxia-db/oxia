@@ -14,7 +14,7 @@ described as it is in `main` at `a804a440`.
 |---|---|---|
 | Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | grpc-compio, with the settings and the checks of `oxia-server` (`grpc`), `oxia-auth` and `oxia-tls` |
 | Route | Finds the shard of a call and the core that runs it, and checks the call there ([routing](3-routing.md)). | `oxia-server`: `grpc` for the shard and the checks, `slot` for the core |
-| Services | Decode a request, get its shard, run the request there, and encode the answer: a file per service of the protocol. | `oxia-server`, `grpc::service` |
+| Services | Decode a request, get its shard, run the request there, and encode the answer: a file per service of the protocol. | `oxia-server`, `slot::data::service`, and `slot::ctl` for the calls for the whole server |
 | Slots | The data slots, each with its shards and its reference to the latest assignments, and the ctl slot, which owns what belongs to the server and not to a shard (§2). | `oxia-server`, `slot` |
 | Ctl | What the coordinator changes in the whole server: the `MANIFEST` that `Handshake` binds, the assignments that every data slot watches, and which slot has each shard. | `oxia-ctl` |
 | Shards | The shards of a data slot, which a director holds. Each leads or follows, with its log, its database, its sessions and its streams (§3). | `oxia-shard` |

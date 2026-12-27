@@ -11,9 +11,9 @@ phase 0 (§13).
 The code is in `oxia-server` ([implementation plan](implementation-plan.md) §2): the gRPC
 servers of the ports, with the shard of each call and its admission (`grpc`: §2, §3, §7), and
 their services, which run each call on its shard and serve the requests with no shard
-(`grpc::service`: §8, §9); and the slots, with which one has a shard, as each knows it, and
-the messages that they send each other (`slot`: §5, §6). The table of the shards (§6) and
-the latest assignments (§9) are in `oxia-ctl`, which the ctl slot runs.
+(`slot::data::service` and `slot::ctl`: §8, §9); and the slots, with which one has a shard, as
+each knows it, and the messages that they send each other (`slot`: §5, §6). The table of the
+shards (§6) and the latest assignments (§9) are in `oxia-ctl`, which the ctl slot runs.
 
 ## 1. The problem
 
@@ -219,7 +219,7 @@ runs the shard.
 
 ## 8. Flow control and the end of a stream
 
-**How a handler runs** (`grpc::service::stream`). It runs on the task of its call, and stops
+**How a handler runs** (`slot::data::service::stream`). It runs on the task of its call, and stops
 with it. What it asked of the shard goes on without it: a change is a task of the shard
 ([architecture](2-architecture.md) §3.2), and a write, or the creation or the close of a
 session, is up to the loop that has it by then (§3.3 there). Only `BecomeLeader` stops, as
