@@ -12,7 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the ctl slot serves: the messages of the data slots, [`ToCtl`](super::ToCtl), over the bridge
-//! of the slots (`bridge`).
+//! What the ctl slot serves, by what comes to it:
+//!
+//! - the messages of the data slots, [`ToCtl`](super::ToCtl), over the bridge of the slots: `bridge`;
+//! - the health checks of the public port: [`HealthService`];
+//! - the coordinator's calls for the whole server, from the internal port, `Handshake`,
+//!   `PushShardAssignments` and `GetInfo`: [`CtlService`]. The calls of `OxiaCoordination` for a shard
+//!   are the data slots';
+//! - the health checks of the internal port: [`HealthService`] too.
 
 mod bridge;
+mod coordination;
+mod health;
+
+pub(super) use self::coordination::CtlService;
+pub(super) use self::health::HealthService;
