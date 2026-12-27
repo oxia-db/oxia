@@ -12,7 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! compio-dst under compio's name, for roble in the simulated builds
-//! (`sim/README.md`).
+//! A workaround for roble's file system: compio-dst under compio's name, in the
+//! simulated builds only.
+//!
+//! roble's `FileFs` depends on `compio` itself, also under `--cfg compio_sim`, so
+//! its files would be on the real disk in a simulation. This crate stands in for
+//! compio there. It goes once roble builds on compio-dst under that cfg by itself,
+//! as fanwal and grpc-compio do; 0.3.5, its newest release, doesn't. See the
+//! `README.md`, also for what stays then.
 
 pub use dst::*;

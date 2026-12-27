@@ -203,8 +203,8 @@ cores, disks and networks. Built with `RUSTFLAGS="--cfg compio_sim"`, compio is 
 compio-dst crates, the same release with compio-sim's hooks and the same library names,
 so the code is the same in both builds; the workspace's `Cargo.toml` picks one or the
 other. roble, from crates.io, takes compio itself: the simulated builds load
-`sim/config.toml`, which patches its compio with compio-dst and keeps a lockfile of its
-own, `sim/Cargo.lock` ([sim/README.md](../../sim/README.md)), so roble's files are on
+`crates/oxia-test/oxia-sim/config.toml`, which patches its compio with compio-dst and keeps a lockfile of its
+own, `Cargo.lock` ([its README](../../crates/oxia-test/oxia-sim/README.md)), so roble's files are on
 the simulated disk too. The simulated build has its own target directory, `target/sim`,
 and compiles on Linux only.
 
