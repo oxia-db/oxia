@@ -17,11 +17,9 @@
 use std::io;
 use std::os::unix::net::UnixStream as StdUnixStream;
 
-use compio::BufResult;
 use compio::io::AsyncRead;
 use compio::net::UnixStream;
-use oxia_async::CancellationToken;
-use oxia_rt::spawn;
+use oxia_async::{CancellationToken, Tasks};
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::low_level::pipe;
 
@@ -29,11 +27,12 @@ use signal_hook::low_level::pipe;
 #[path = "test/context.rs"]
 mod tests;
 
-/// A context that the first SIGINT or SIGTERM cancels, by a task of the thread that calls it.
+/// A context that the first SIGINT or SIGTERM cancels, by one of `tasks`, whose own context cancels
+/// it too.
 ///
 /// The signals are caught from its return until the process exits, whether anyone waits for the
 /// context or not: one that comes as a server starts is not missed, and those that follow the
-/// first, as the server closes, don't kill the process.
+/// first, as the server closes, don't kill the process, even once `tasks` are closed.
 ///
 /// # Errors
 ///
@@ -42,30 +41,21 @@ mod tests;
 /// # Panics
 ///
 /// Outside a runtime of compio.
-pub fn notify_context() -> io::Result<CancellationToken> {
+pub fn notify_context(tasks: &Tasks) -> io::Result<CancellationToken> {
     let (caught, handlers) = StdUnixStream::pair()?;
-    let caught = UnixStream::from_std(caught)?;
+    let mut caught = UnixStream::from_std(caught)?;
     // The handlers, which stay until the process exits, only write a byte to the socket, which is
-    // safe whatever the thread that they interrupt does. They drop it if the socket is full
+    // safe whatever the thread that they interrupt does. They drop it if the socket is full, or if
+    // nobody has its other end any more: Rust's runtime ignores SIGPIPE
     pipe::register(SIGINT, handlers.try_clone()?)?;
     pipe::register(SIGTERM, handlers)?;
-    let ctx = CancellationToken::new();
-    spawn(cancel_on_signals(caught, ctx.clone())).detach();
-    Ok(ctx)
-}
-
-/// Cancels `ctx` at each byte that a handler writes to `caught`: the signals after the first are
-/// read too, and change nothing.
-async fn cancel_on_signals(mut caught: UnixStream, ctx: CancellationToken) {
-    let mut buffer = Vec::with_capacity(16);
-    loop {
-        let BufResult(read, filled) = caught.read(buffer).await;
+    let ctx = tasks.ctx().child_token();
+    let signalled = ctx.clone();
+    tasks.spawn(async move {
+        let first = caught.read(Vec::with_capacity(1));
+        signalled.run_until_cancelled(first).await;
         // Also if the read fails: no signal would end the process from then on
-        ctx.cancel();
-        if !matches!(read, Ok(1..)) {
-            return;
-        }
-        buffer = filled;
-        buffer.clear();
-    }
+        signalled.cancel();
+    });
+    Ok(ctx)
 }

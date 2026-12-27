@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::time::Duration;
+
+use oxia_rt::timeout;
 use rustix::process::{Signal, getpid, kill_process};
 
 use super::*;
@@ -20,18 +23,37 @@ use super::*;
 #[compio::test]
 async fn test_notify_context_keeps_the_signals_caught_during_the_start() {
     for signal in [Signal::TERM, Signal::INT].repeat(50) {
-        let ctx = notify_context().unwrap();
+        let tasks = Tasks::new(CancellationToken::new());
+        let ctx = notify_context(&tasks).unwrap();
         kill_process(getpid(), signal).unwrap();
         ctx.cancelled().await;
+        tasks.close().await;
     }
 }
 
-/// The signals that follow the first would end this process if they weren't caught.
+/// The signals that follow the first would end this process if they weren't caught: those that
+/// come before the watch has ended, and those after, whose handlers write to a socket that nobody
+/// has at the other end.
 #[compio::test]
 async fn test_notify_context_catches_the_signals_that_follow_the_first() {
-    let ctx = notify_context().unwrap();
+    let tasks = Tasks::new(CancellationToken::new());
+    let ctx = notify_context(&tasks).unwrap();
     for signal in [Signal::TERM, Signal::INT].repeat(50) {
         kill_process(getpid(), signal).unwrap();
         ctx.cancelled().await;
     }
+    tasks.close().await;
+    for signal in [Signal::TERM, Signal::INT].repeat(50) {
+        kill_process(getpid(), signal).unwrap();
+    }
+}
+
+/// The close of its tasks ends the watch, although no signal comes.
+#[compio::test]
+async fn test_notify_context_ends_with_its_tasks() {
+    let tasks = Tasks::new(CancellationToken::new());
+    let ctx = notify_context(&tasks).unwrap();
+    let closed = timeout(Duration::from_secs(5), tasks.close()).await;
+    closed.expect("the close doesn't wait for a signal");
+    assert!(ctx.is_cancelled());
 }

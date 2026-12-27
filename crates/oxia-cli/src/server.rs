@@ -16,6 +16,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use clap::{ArgAction, Args};
+use oxia_async::{CancellationToken, Tasks};
 use oxia_banner::Banner;
 use oxia_config::{Config, DEFAULT_WAL_CACHE_SIZE_BYTES, DataServerConfig};
 use oxia_server::{DataServer, Lifecycle};
@@ -175,15 +176,21 @@ impl Cmd {
             // As in Go, a banner that can't be written doesn't stop the server
             let _ = write!(out, "{banner}");
         }
-        let signalled = notify_context()?;
+        let tasks = Tasks::new(CancellationToken::new());
+        let signalled = notify_context(&tasks)?;
         version::register_metric(&Info::current());
         let mut server = DataServer::new(signalled.child_token(), config);
-        server.bootstrap().await.map_err(io::Error::other)?;
-        // A server that fails ends its bootstrap too, and its close says why
-        if signalled.is_cancelled() {
-            tracing::info!("Shutting down the data server");
-        }
-        server.close().await.map_err(io::Error::other)
+        let served = async {
+            server.bootstrap().await.map_err(io::Error::other)?;
+            // A server that fails ends its bootstrap too, and its close says why
+            if signalled.is_cancelled() {
+                tracing::info!("Shutting down the data server");
+            }
+            server.close().await.map_err(io::Error::other)
+        };
+        let served = served.await;
+        tasks.close().await;
+        served
     }
 
     /// The configuration of the flags, which a file goes over.

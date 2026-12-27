@@ -2435,6 +2435,7 @@ dependencies = [
  "compio-dst",
  "grpc-compio",
  "http",
+ "oxia-async",
  "oxia-banner",
  "oxia-config",
  "oxia-error",

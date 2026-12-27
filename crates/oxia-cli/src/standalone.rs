@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use clap::builder::{PossibleValue, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args};
+use oxia_async::{CancellationToken, Tasks};
 use oxia_banner::Banner;
 use oxia_config::{Config, DEFAULT_WAL_CACHE_SIZE_BYTES, InitialShards};
 use oxia_proto::replication::KeySortingType;
@@ -95,16 +96,22 @@ impl Cmd {
             // As in Go, a banner that can't be written doesn't stop the server
             let _ = write!(out, "{banner}");
         }
-        let signalled = notify_context()?;
+        let tasks = Tasks::new(CancellationToken::new());
+        let signalled = notify_context(&tasks)?;
         version::register_metric(&Info::current());
         tracing::info!(options = ?config, ?shards, "Starting Oxia standalone");
         let mut server = DataServer::new(signalled.child_token(), config).initial_shards(shards);
-        server.bootstrap().await.map_err(io::Error::other)?;
-        // A server that fails ends its bootstrap too, and its close says why
-        if signalled.is_cancelled() {
-            tracing::info!("Shutting down the standalone server");
-        }
-        server.close().await.map_err(io::Error::other)
+        let served = async {
+            server.bootstrap().await.map_err(io::Error::other)?;
+            // A server that fails ends its bootstrap too, and its close says why
+            if signalled.is_cancelled() {
+                tracing::info!("Shutting down the standalone server");
+            }
+            server.close().await.map_err(io::Error::other)
+        };
+        let served = served.await;
+        tasks.close().await;
+        served
     }
 
     fn shards(&self) -> InitialShards {
