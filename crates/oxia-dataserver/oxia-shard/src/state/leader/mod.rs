@@ -15,6 +15,10 @@
 //! A shard that leads its term, from `oxiad/dataserver/controller/lead`.
 
 pub(crate) mod quorum;
-mod session;
+pub(crate) mod session;
 
 pub use self::quorum::Promise;
+
+#[cfg(test)]
+#[path = "../../test/state/leader/mod.rs"]
+pub(crate) mod tests;
