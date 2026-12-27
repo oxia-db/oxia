@@ -17,17 +17,16 @@ use oxia_async::promise;
 use super::*;
 use crate::state::leader::tests::simulate;
 
-/// A promise that nobody keeps is the one of a write that got no entry.
+/// A promise that nobody keeps is the one of a write that was dropped before it was applied.
 #[compio::test]
 async fn test_promise_fails_once_nobody_has_the_write() {
     simulate(async |_| {
         let (resolver, committed) = promise();
         drop(resolver);
-        let error = Promise::new(committed).response().await.unwrap_err();
-        let role = Role::Leader;
-        assert_eq!(
-            error.to_string(),
-            ShardError::NotLeader { role }.to_string()
+        let error = Promise::new(7, committed).response().await.unwrap_err();
+        assert!(
+            matches!(error, ShardError::EntryNotApplied { offset: 7 }),
+            "{error}"
         );
     })
     .await;

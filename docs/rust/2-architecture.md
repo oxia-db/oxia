@@ -428,8 +428,10 @@ truncate its own.
 One task takes what comes later. It waits for the end of its context, the oldest entry in
 flight, or the ack of a follower:
 
-- An entry that is durable is the leader's vote, and its answer goes to the worker, which
-  gives it once it has applied the entry. One that the log drops fails, with those after it.
+- An entry that is durable is the leader's vote, and its write goes to the worker, which
+  finishes it once it has applied the entry. One that the log drops fails, with those after it.
+  A write that is dropped, as what has it panics, fails too: its promise says so, as for one
+  that the term ended before.
 - An ack is the vote of a follower. The quorum commit offset moves to the last entry that
   a majority holds, if it is one of the term.
 

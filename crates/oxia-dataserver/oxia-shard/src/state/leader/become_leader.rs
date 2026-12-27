@@ -86,7 +86,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     let (term, reader) = (db.reader().term().number, log.reader().clone());
     let committed = commit.committed().clone();
     let tasks = Tasks::new(shard_ctx.tasks.ctx().child_token());
-    let (quorum, answers) = Quorum::new(
+    let (quorum, writes) = Quorum::new(
         tasks.ctx().child_token(),
         &shard_ctx,
         term,
@@ -94,7 +94,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         head,
         leadership.replication_factor,
     );
-    let mut applying = Applying::new(&shard_ctx, term, &reader, &committed).answering(answers);
+    let mut applying = Applying::new(&shard_ctx, term, &reader, &committed).finishing(writes);
     let caught_up = catch_up(
         ctx,
         &shard_ctx,

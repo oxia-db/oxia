@@ -19,7 +19,6 @@ use std::task::{Context, Poll};
 
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 
-use crate::Role;
 use crate::error::ShardError;
 
 /// The answer to a write that the leader of a shard took, which comes later: a
@@ -28,10 +27,9 @@ use crate::error::ShardError;
 /// It never hangs, and fails with:
 ///
 /// - [`ShardError::WriteRejected`]: the write was rejected, and applied with no effect.
-/// - [`ShardError::EntryNotApplied`]: the term ended before the write was applied, as it or an entry
-///   before it kept failing to apply. It is in the log: the next leader decides.
-/// - [`ShardError::NotLeader`]: the term ended, or the writes were frozen, for a split, before the
-///   leader took the write: nobody has it.
+/// - [`ShardError::EntryNotApplied`]: the term ended before the write was applied, as no majority held
+///   its entry, or as it or one before it kept failing to apply; or nobody has the write any more, as
+///   what had it panicked. It is in the log: the next leader decides.
 /// - [`ShardError::LogRewound`]: an append before it failed, and the log dropped it.
 /// - Those of the log.
 ///
@@ -39,6 +37,8 @@ use crate::error::ShardError;
 #[derive(Debug)]
 #[must_use = "the answer comes with it, and so does an error"]
 pub struct Promise<T> {
+    /// The offset of the entry of the write.
+    offset: i64,
     committed: oxia_async::Promise<Result<Committed, ShardError>>,
     /// What the answer is, of what the write did.
     answer: fn(Committed) -> T,
@@ -53,9 +53,13 @@ pub(crate) struct Committed {
 }
 
 impl Promise<Committed> {
-    /// The promise that `committed` keeps.
-    pub(crate) fn new(committed: oxia_async::Promise<Result<Committed, ShardError>>) -> Self {
+    /// The promise of the write whose entry is at `offset`, which `committed` keeps.
+    pub(crate) fn new(
+        offset: i64,
+        committed: oxia_async::Promise<Result<Committed, ShardError>>,
+    ) -> Self {
         Promise {
+            offset,
             committed,
             answer: |committed| committed,
         }
@@ -64,6 +68,7 @@ impl Promise<Committed> {
     /// The same promise, for a client: of the response alone.
     pub(crate) fn response(self) -> Promise<WriteResponse> {
         Promise {
+            offset: self.offset,
             committed: self.committed,
             answer: |committed| committed.response,
         }
@@ -75,9 +80,9 @@ impl<T> Future for Promise<T> {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let committed = Pin::new(&mut self.committed).poll(cx);
-        // Whoever has the entry of a write tells what becomes of it: this one got none
-        let role = Role::Leader;
-        let committed = committed.map(|c| c.unwrap_or(Err(ShardError::NotLeader { role })));
+        // The write was dropped before it was applied
+        let offset = self.offset;
+        let committed = committed.map(|c| c.unwrap_or(Err(ShardError::EntryNotApplied { offset })));
         committed.map_ok(self.answer)
     }
 }

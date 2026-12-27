@@ -24,6 +24,7 @@ use fanwal::Cursor;
 use oxia_async::{CancellationToken, Promise, Resolver, Tasks, promise};
 use oxia_backoff::backoff::new_back_off;
 use oxia_db::{Applied, Database, DatabaseReader, Db, DbReader};
+use oxia_metrics::LatencyHistogram;
 use oxia_proto::io::oxia::proto::v1::{HashRange, WriteResponse};
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
@@ -34,67 +35,33 @@ use crate::error::ShardError;
 use crate::state::leader::quorum::Committed;
 use crate::storage::log::{LogReader, WatchedOffset, to_offset};
 
-/// Who waits for the entry of a proposal to be applied. Dropped, it tells them that the entry
-/// wasn't: the term ended before that.
+/// A write whose entry is in the log, and that waits to be applied. Dropped, whoever waits for it hears
+/// that it [wasn't](ShardError::EntryNotApplied): their [`Promise`](crate::Promise) says so.
 #[derive(Debug)]
-pub(crate) struct Answer {
+pub(crate) struct PendingWrite {
     /// The offset of the entry.
     pub(crate) offset: i64,
-    /// When it was proposed, which its write latency runs from.
-    proposed_at: Instant,
-    /// None once the answer is given.
-    resolver: Option<Resolver<Result<Committed, ShardError>>>,
-    /// The room that the write takes among those that aren't applied yet, unless it needs none. It
-    /// is free again once the answer is given, or dropped.
-    _room: Option<OwnedSemaphorePermit>,
+    /// When it was proposed, which its latency runs from.
+    pub(crate) proposed_at: Instant,
+    pub(crate) resolver: Resolver<Result<Committed, ShardError>>,
+    /// The room that it takes among those that aren't applied yet, unless it needs none, until it is
+    /// finished or dropped.
+    pub(crate) _room: Option<OwnedSemaphorePermit>,
 }
 
-impl Answer {
-    /// The answer of the proposal made at `proposed_at`, whose entry is at `offset`, to who waits
-    /// for the promise of `resolver`. The write takes `room` until then.
-    pub(crate) fn new(
-        offset: i64,
-        proposed_at: Instant,
-        resolver: Resolver<Result<Committed, ShardError>>,
-        room: Option<OwnedSemaphorePermit>,
-    ) -> Self {
-        Answer {
-            offset,
-            proposed_at,
-            resolver: Some(resolver),
-            _room: room,
-        }
-    }
-
-    pub(crate) fn give<F: Fs, R>(
-        mut self,
-        shard_ctx: &ShardContext<F, R>,
+impl PendingWrite {
+    /// Tells whoever waits for it its `result`, and records its `latency`.
+    pub(crate) fn finish(
+        self,
+        latency: &LatencyHistogram,
         result: Result<WriteResponse, ShardError>,
     ) {
-        shard_ctx
-            .opened()
-            .write_latency
-            .record(self.proposed_at.elapsed());
+        latency.record(self.proposed_at.elapsed());
         let offset = self.offset;
-        self.resolve(result.map(|response| Committed { offset, response }));
-    }
-
-    fn resolve(&mut self, result: Result<Committed, ShardError>) {
-        if let Some(resolver) = self.resolver.take() {
-            resolver.resolve(result);
-        }
+        let result = result.map(|response| Committed { offset, response });
+        self.resolver.resolve(result);
     }
 }
-
-impl Drop for Answer {
-    fn drop(&mut self) {
-        let offset = self.offset;
-        self.resolve(Err(ShardError::EntryNotApplied { offset }));
-    }
-}
-
-/// The answers of the durable entries of a term, in the order of their offsets.
-pub(crate) type Answers = mpsc::UnboundedReceiver<Answer>;
 
 /// Applies the committed entries of the log of a shard to its database, one at a time and in the
 /// order of their offsets: for a new leader up to its last entry, before it serves its clients, and
@@ -107,10 +74,10 @@ pub(crate) struct Applying<F: Fs, R> {
     /// The hash range of the split child that this member observes the parent for:
     /// it filters the entries of the parent.
     split_hash_range: Option<HashRange>,
-    /// The answers of the proposals of the term, on a leader.
-    answers: Option<Answers>,
-    /// The next answer, taken before its entry is applied.
-    answer: Option<Answer>,
+    /// The writes of the term, on a leader, once they are durable, in the order of their offsets.
+    writes: Option<mpsc::UnboundedReceiver<PendingWrite>>,
+    /// The next of them, taken before its entry is applied.
+    next_write: Option<PendingWrite>,
     /// At the next entry, once it read one.
     cursor: Option<Cursor>,
 }
@@ -129,8 +96,8 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
             log: log.clone(),
             committed: committed.clone(),
             split_hash_range: None,
-            answers: None,
-            answer: None,
+            writes: None,
+            next_write: None,
             cursor: None,
         }
     }
@@ -141,9 +108,9 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         self
     }
 
-    /// Gives `answers`, once their entries are applied.
-    pub(crate) fn answering(mut self, answers: Answers) -> Self {
-        self.answers = Some(answers);
+    /// Finishes `writes`, as their entries are applied.
+    pub(crate) fn finishing(mut self, writes: mpsc::UnboundedReceiver<PendingWrite>) -> Self {
+        self.writes = Some(writes);
         self
     }
 
@@ -210,12 +177,12 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
             retry_at = Some(Instant::now() + retry_after);
         }
         // The role ended before the entries left were applied: the next leader decides
-        let left = self.answer.take();
-        let mut answers = self.answers.take();
-        let queued = std::iter::from_fn(|| answers.as_mut()?.try_recv().ok());
-        for answer in left.into_iter().chain(queued) {
-            let offset = answer.offset;
-            answer.give(&self.shard_ctx, Err(ShardError::EntryNotApplied { offset }));
+        let left = self.next_write.take();
+        let queued = std::iter::from_fn(|| self.writes.as_mut()?.try_recv().ok());
+        for write in left.into_iter().chain(queued) {
+            let offset = write.offset;
+            let latency = &self.shard_ctx.opened().write_latency;
+            write.finish(latency, Err(ShardError::EntryNotApplied { offset }));
         }
         db
     }
@@ -235,10 +202,10 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     /// Applies the next entry to `db`: it is committed, and this member holds it.
     async fn apply_next(&mut self, db: &mut Db<F>) -> Result<(), ShardError> {
         let offset = next_offset(db);
-        if self.answer.is_none() {
-            self.answer = self.answers.as_mut().and_then(|a| a.try_recv().ok());
+        if self.next_write.is_none() {
+            self.next_write = self.writes.as_mut().and_then(|w| w.try_recv().ok());
         }
-        let is_awaited = self.answer.as_ref().is_some_and(|a| a.offset == offset);
+        let is_awaited = self.next_write.as_ref().is_some_and(|w| w.offset == offset);
         let mut response = is_awaited.then(WriteResponse::default);
         let applied = match self.read_and_apply(db, offset, response.as_mut()).await {
             Ok(applied) => applied,
@@ -249,12 +216,12 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
             }
         };
         self.log.applied().set(offset);
-        if let Some(answer) = self.answer.take_if(|answer| answer.offset == offset) {
+        if let Some(write) = self.next_write.take_if(|write| write.offset == offset) {
             let result = match applied {
                 Applied::Rejected(rejection) => Err(ShardError::WriteRejected(rejection)),
                 Applied::Done | Applied::Control(_) => Ok(response.unwrap_or_default()),
             };
-            answer.give(&self.shard_ctx, result);
+            write.finish(&self.shard_ctx.opened().write_latency, result);
         }
         Ok(())
     }
@@ -327,7 +294,7 @@ impl<F: Fs + 'static> ApplyWorker<F> {
     }
 
     /// Ends it, after the entry that it applies, if it applies one, and gives the database back. All else
-    /// that it has goes with it: its cursor on the log, and the answers that it hasn't given, which
+    /// that it has goes with it: its cursor on the log, and the writes that it hasn't finished, which
     /// fail.
     ///
     /// # Panics

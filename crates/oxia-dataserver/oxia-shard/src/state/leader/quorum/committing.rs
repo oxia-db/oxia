@@ -31,18 +31,18 @@ use super::quorum::State;
 use super::votes::Ack;
 use crate::context::ShardContext;
 use crate::error::ShardError;
-use crate::state::apply_committed::Answer;
+use crate::state::apply_committed::PendingWrite;
 
 /// What is on its way to the disk, in the order of the log.
 pub(super) enum InFlight {
-    /// An entry, and who waits for it to be applied.
-    Entry { append: Append, answer: Answer },
+    /// The entry of a write.
+    Entry { append: Append, write: PendingWrite },
     /// Who waits for those before it to be settled. The answer is the offset of the last durable one.
     Mark(Resolver<i64>),
 }
 
 /// The task of a [`Quorum`](super::Quorum), which counts the votes: of the leader, for each entry
-/// that is durable, whose answer then goes to what applies it, and of the followers, as their acks come.
+/// that is durable, whose write then goes to what applies it, and of the followers, as their acks come.
 /// It commits an entry once a majority holds it, and has the log settled at the end of the term.
 pub(super) struct Committing<F: Fs, R> {
     /// Its context, which ends with the term.
@@ -57,8 +57,8 @@ pub(super) struct Committing<F: Fs, R> {
     pub(super) oldest: Option<InFlight>,
     /// The entry that the log failed to append last, until it appends another.
     pub(super) failed_offset: Option<i64>,
-    /// Where the answers of the durable entries go: the worker that applies these gives them.
-    pub(super) to_apply: mpsc::UnboundedSender<Answer>,
+    /// Where the writes go once they are durable: the worker that applies them finishes them.
+    pub(super) to_apply: mpsc::UnboundedSender<PendingWrite>,
     pub(super) acks: mpsc::UnboundedReceiver<Ack>,
 }
 
@@ -113,27 +113,27 @@ impl<F: Fs + 'static, R: 'static> Committing<F, R> {
         state.settled_log = state.log.take();
     }
 
-    /// A durable entry is a vote of the leader. The worker that applies has its answer before it is
+    /// A durable entry is a vote of the leader. The worker that applies has its write before it is
     /// committed.
     fn on_settled(&mut self, settled: InFlight, appended: Result<(), fanwal::Error>) {
         let mut state = self.state.borrow_mut();
-        let answer = match settled {
-            InFlight::Entry { answer, .. } => answer,
+        let write = match settled {
+            InFlight::Entry { write, .. } => write,
             InFlight::Mark(reached) => return reached.resolve(state.votes.durable_offset()),
         };
-        let offset = answer.offset;
+        let offset = write.offset;
         let Err(error) = appended else {
             self.failed_offset = None;
             state.votes.durable(offset);
-            // The worker has ended if nothing takes it: it is dropped, and says that the entry
-            // wasn't applied
-            let _ = self.to_apply.send(answer);
+            // Dropped if the worker has ended
+            let _ = self.to_apply.send(write);
             return;
         };
+        let latency = &self.shard_ctx.opened().write_latency;
         // The log drops the entries appended after it too, and takes the next one at the
         // same offset
         if self.failed_offset.is_some_and(|failed| offset > failed) {
-            return answer.give(&self.shard_ctx, Err(ShardError::LogRewound));
+            return write.finish(latency, Err(ShardError::LogRewound));
         }
         self.failed_offset = Some(offset);
         tracing::warn!(
@@ -143,7 +143,7 @@ impl<F: Fs + 'static, R: 'static> Committing<F, R> {
             %error,
             "Failed to append an entry: dropping the entries after it"
         );
-        answer.give(&self.shard_ctx, Err(error.into()));
+        write.finish(latency, Err(error.into()));
     }
 }
 

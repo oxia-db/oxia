@@ -31,7 +31,6 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::replication::tests::FakeReplicationProvider;
-use crate::state::apply_committed::Answers;
 use crate::state::leader::quorum::Committed;
 use crate::state::leader::quorum::quorum::{MAX_APPENDS_IN_A_ROW, MAX_UNAPPLIED_WRITES, Quorum};
 use crate::state::leader::quorum::{FollowerHead, Observer, Proposal, ProposalWriter, Voter};
@@ -43,8 +42,8 @@ use crate::storage::log::tests::open_log;
 use crate::storage::tests::record_term;
 use crate::{Promise, Role};
 
-/// The leader alone holds an entry once its disk does, and that commits it. The worker that applies has its
-/// answer then.
+/// The leader alone holds an entry once its disk does, and that commits it. The worker that applies has the
+/// write then.
 #[compio::test]
 async fn a_leader_alone_commits_what_its_disk_holds() {
     simulate(async |env| {
@@ -52,12 +51,12 @@ async fn a_leader_alone_commits_what_its_disk_holds() {
         let _written = [term.propose(), term.propose()];
         term.run();
         assert_eq!(term.reader.next_offset(), 2);
-        assert_eq!((term.committed(), term.answers()), (INVALID_OFFSET, vec![]));
+        assert_eq!((term.committed(), term.durable()), (INVALID_OFFSET, vec![]));
 
         term.write_up_to(1).await;
-        assert_eq!((term.committed(), term.answers()), (INVALID_OFFSET, vec![]));
+        assert_eq!((term.committed(), term.durable()), (INVALID_OFFSET, vec![]));
         term.run();
-        assert_eq!((term.committed(), term.answers()), (1, vec![0, 1]));
+        assert_eq!((term.committed(), term.durable()), (1, vec![0, 1]));
         term.close().await;
     })
     .await;
@@ -82,9 +81,9 @@ async fn three_members_commit_what_two_of_them_hold() {
         term.run();
         term.write_up_to(2).await;
         term.run();
-        // The leader votes for both: the worker has their answers, and nothing is committed
+        // The leader votes for both: the worker has the writes, and nothing is committed
         assert_eq!(
-            (term.committed(), term.answers()),
+            (term.committed(), term.durable()),
             (INVALID_OFFSET, vec![1, 2])
         );
 
@@ -117,7 +116,7 @@ async fn the_entries_of_an_earlier_term_wait_for_one_of_this_term() {
         term.run();
         term.write_up_to(3).await;
         term.run();
-        assert_eq!((term.committed(), term.answers()), (3, vec![3]));
+        assert_eq!((term.committed(), term.durable()), (3, vec![3]));
         term.close().await;
     })
     .await;
@@ -165,7 +164,7 @@ async fn the_writes_that_wait_as_the_term_ends_are_in_no_log() {
         term.run();
         let _in_flight = now(quorum.propose(Proposal::NoOp)).unwrap();
         // The first that waits gets room as the term ends, and finds that it did
-        drop(term.answers.try_recv().unwrap());
+        drop(term.durable.try_recv().unwrap());
         quorum.ctx().cancel();
         let [has_room, waits] = waiting;
         assert_not_leader(now(has_room));
@@ -217,8 +216,8 @@ async fn a_write_waits_for_room_until_another_is_applied() {
         let _of_the_leader = now(quorum.propose(Proposal::NoOp)).unwrap();
         assert_eq!(term.reader.next_offset(), last + 2);
 
-        // One is applied: the worker gives its answer
-        drop(term.answers.try_recv().unwrap());
+        // One is applied: the worker finishes it
+        drop(term.durable.try_recv().unwrap());
         assert!(poll_now(second.as_mut()).is_pending());
         let _first = now(first).unwrap();
         assert_eq!(term.reader.next_offset(), last + 3);
@@ -226,7 +225,7 @@ async fn a_write_waits_for_room_until_another_is_applied() {
         // A freeze refuses those that wait too: they are in no log
         let mut frozen = pin!(quorum.freeze(true));
         assert!(poll_now(frozen.as_mut()).is_pending());
-        drop(term.answers.try_recv().unwrap());
+        drop(term.durable.try_recv().unwrap());
         assert_not_leader(now(second));
         // Its room is free at once
         assert_not_leader(poll_ready(third.as_mut()));
@@ -366,8 +365,7 @@ async fn the_term_ends_once_no_member_gets_its_entries() {
 
 /// The log drops the entries in flight after the one that fails, and takes the next one at
 /// the same offset, which can fail too: only the first at each offset says why. Those that failed
-/// are no votes, and the worker gets no answer of them, which it would give for the entry that took
-/// their offset. They leave their room.
+/// are no votes, and the worker gets none of them, which it would finish as the entry that took their offset. They leave their room.
 #[compio::test]
 async fn the_entries_after_one_that_fails_are_rewound() {
     simulate(async |env| {
@@ -380,9 +378,15 @@ async fn the_entries_after_one_that_fails_are_rewound() {
                 let append = term.reader.wal().append(1000, b"entry");
                 let room = quorum.take_room();
                 let (resolver, committed) = promise();
-                let answer = Answer::new(round + after, Instant::now(), resolver, Some(room));
-                quorum.in_flight(InFlight::Entry { append, answer });
-                (after, Promise::new(committed))
+                let offset = round + after;
+                let write = PendingWrite {
+                    offset,
+                    proposed_at: Instant::now(),
+                    resolver,
+                    _room: Some(room),
+                };
+                quorum.in_flight(InFlight::Entry { append, write });
+                (after, Promise::new(offset, committed))
             });
             // It is appended before the task knows that they failed
             let _written = term.propose();
@@ -393,13 +397,13 @@ async fn the_entries_after_one_that_fails_are_rewound() {
                 assert_eq!(rewound, after > 0, "{round}: {error}");
             }
             assert_eq!((durable(), term.committed()), (round - 1, round - 1));
-            assert!(term.answers.is_empty());
+            assert!(term.durable.is_empty());
             assert_eq!(quorum.room(), MAX_UNAPPLIED_WRITES - 1);
 
             term.write_up_to(round).await;
             term.run();
             assert_eq!((durable(), term.committed()), (round, round));
-            assert_eq!(term.answers(), [round]);
+            assert_eq!(term.durable(), [round]);
             assert_eq!(quorum.room(), MAX_UNAPPLIED_WRITES);
         }
         term.close().await;
@@ -540,7 +544,7 @@ async fn an_entry_that_is_too_large_takes_no_offset() {
         let third = now(quorum.write(write(largest - 1))).unwrap();
         term.write_up_to(128).await;
         term.run();
-        assert_eq!(term.answers(), [127, 128]);
+        assert_eq!(term.durable(), [127, 128]);
         drop(third);
         term.close().await;
     })
@@ -573,7 +577,7 @@ async fn a_proposal_allocates_nothing_more_in_the_quorum() {
             });
             term.write_up_to(term.reader.next_offset() - 1).await;
             let (settled, ()) = allocated_bytes(|| term.run());
-            assert_eq!(term.answers().len(), 40);
+            assert_eq!(term.durable().len(), 40);
             in_quorum = proposed + settled;
 
             let (made, mut promises) = (proposals(), Vec::with_capacity(40));
@@ -609,7 +613,7 @@ async fn a_proposal_allocates_nothing_more_in_the_quorum() {
 #[compio::test]
 async fn the_future_of_the_task_is_small() {
     simulate(async |env| {
-        let (quorum, _answers, committing, db) = parts(&env, 1).await;
+        let (quorum, _durable, committing, db) = parts(&env, 1).await;
         let size = size_of_val(&committing.run_event_loop());
         assert!(size <= 1536, "{size}");
         drop(quorum);
@@ -625,15 +629,15 @@ async fn parts(env: &Env, replication_factor: u32) -> Parts {
     record_term(&mut db, 1).await;
     let head = log.reader().last_entry_id().await.unwrap();
     let ctx = CancellationToken::new();
-    let (quorum, answers, committing) =
+    let (quorum, durable, committing) =
         Quorum::with_loop_held_back(ctx, &shard_ctx, 1, (log, commit), head, replication_factor);
-    (quorum, answers, committing, db)
+    (quorum, durable, committing, db)
 }
 
 type Fake = FakeReplicationProvider;
 type Parts = (
     Quorum<SimFs, Fake>,
-    Answers,
+    mpsc::UnboundedReceiver<PendingWrite>,
     Committing<SimFs, Fake>,
     Db<SimFs>,
 );
@@ -643,7 +647,7 @@ type Parts = (
 struct Term {
     quorum: Rc<Quorum<SimFs, Fake>>,
     committing: Pin<Box<dyn Future<Output = ()>>>,
-    answers: Answers,
+    durable: mpsc::UnboundedReceiver<PendingWrite>,
     reader: LogReader,
     db: Db<SimFs>,
 }
@@ -651,12 +655,12 @@ struct Term {
 impl Term {
     /// The leader, alone until the test attaches others, of an ensemble of `replication_factor`.
     async fn new(env: &Env, replication_factor: u32) -> Self {
-        let (quorum, answers, committing, db) = parts(env, replication_factor).await;
+        let (quorum, durable, committing, db) = parts(env, replication_factor).await;
         Term {
             reader: quorum.reader.clone(),
             quorum: Rc::new(quorum),
             committing: Box::pin(committing.run_event_loop()),
-            answers,
+            durable,
             db,
         }
     }
@@ -710,10 +714,10 @@ impl Term {
         self.quorum.committed.get()
     }
 
-    /// The offsets of the entries whose answers came to the worker since the last call.
-    fn answers(&mut self) -> Vec<i64> {
-        let answers = std::iter::from_fn(|| self.answers.try_recv().ok());
-        answers.map(|answer| answer.offset).collect()
+    /// The offsets of the writes that came to the worker since the last call, as they are durable.
+    fn durable(&mut self) -> Vec<i64> {
+        let writes = std::iter::from_fn(|| self.durable.try_recv().ok());
+        writes.map(|write| write.offset).collect()
     }
 
     /// Ends the term, and closes its files. Returns what still tells how far the log went.
