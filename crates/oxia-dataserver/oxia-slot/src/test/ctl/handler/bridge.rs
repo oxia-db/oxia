@@ -27,7 +27,7 @@ use tokio::sync::oneshot;
 use super::*;
 use crate::admission::ServerInstance;
 use crate::error::SlotError;
-use crate::tests::fixtures::{Start, TestData, find_slot, on_data_slots, stop};
+use crate::tests::fixtures::{Start, TestData, delete_shard, find_slot, on_data_slots, stop};
 
 /// Has `shard` assigned, and makes it if its slot is this one, as a call of the server's instance does.
 async fn open(slot_ctx: &SlotContext<TestData>, shard: i64) -> Option<u32> {
@@ -79,6 +79,41 @@ async fn test_ctl_slot_find_creates_nothing_for_other_calls() {
             // The first shard of the table; any call finds it from then on
             assert_eq!(open(slot_ctx, 1).await, Some(0));
             assert_eq!(find().await, Some(SlotId::new(0)));
+        },
+        stop,
+    )
+    .await;
+}
+
+/// A shard that was deleted comes back on its slot, even if the other one has less load. It counts for
+/// nothing meanwhile: the next shard goes to its slot.
+#[compio::test]
+async fn test_ctl_slot_left_keeps_the_slot_of_the_shard() {
+    on_data_slots(
+        Start::Bound,
+        async |slot_ctx, steps| {
+            let director = &slot_ctx.local().director;
+            let is_first = slot_ctx.id() == SlotId::new(0);
+            for (shard, owner) in [(1, 0), (2, 1), (3, 0)] {
+                steps.wait().await;
+                assert_eq!(open(slot_ctx, shard).await, Some(owner));
+            }
+            steps.wait().await;
+            if is_first {
+                for shard in [1, 3] {
+                    delete_shard(slot_ctx, shard, -1).await;
+                }
+                assert_eq!(open(slot_ctx, 4).await, Some(0));
+                assert_eq!(open(slot_ctx, 5).await, Some(0));
+            }
+            steps.wait().await;
+            assert_eq!(open(slot_ctx, 1).await, Some(0));
+            steps.wait().await;
+            assert_eq!(director.get(1, None).is_ok(), is_first);
+            assert!(director.get(3, None).is_err());
+            // The calls for it still come there
+            let found = find_slot(slot_ctx, 3, false).await;
+            assert_eq!(found, Some(SlotId::new(0)));
         },
         stop,
     )

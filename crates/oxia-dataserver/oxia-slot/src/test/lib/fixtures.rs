@@ -52,6 +52,7 @@ use super::server::{GET_STATUS, NEW_TERM};
 use crate::assignments::Assignments;
 use crate::ctl::manifest::Manifest;
 use crate::ctl::{CTL_SLOT, FindOrAssign};
+use crate::data::handler::CoordinationService;
 use crate::error::SlotError;
 use crate::route::ShardPlacement;
 use crate::{CtlSlot, DataSlot, DataSlotConfig, SharedState, ToCtl};
@@ -371,4 +372,19 @@ pub(crate) async fn find_slot(
 ) -> Option<SlotId> {
     let placement = ShardPlacement::new(slot_ctx.clone());
     resolve(&placement, shard, may_assign).await.await
+}
+
+/// Deletes `shard`, which the slot of `slot_ctx` has, as a call of the coordinator in `term` does.
+pub(crate) async fn delete_shard(slot_ctx: &SlotContext<TestData>, shard: i64, term: i64) {
+    let request = DeleteShardRequest {
+        namespace: NAMESPACE.into(),
+        shard,
+        term,
+        ..DeleteShardRequest::default()
+    };
+    let request = Request::new(OwnedView::from_owned(&request).unwrap());
+    let deleted = CoordinationService::new(slot_ctx.clone())
+        .delete_shard(request)
+        .await;
+    deleted.unwrap();
 }
