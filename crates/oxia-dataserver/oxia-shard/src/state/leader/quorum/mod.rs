@@ -24,3 +24,4 @@ mod proposal;
 
 pub(crate) use self::promise::Committed;
 pub use self::promise::Promise;
+pub(crate) use self::proposal::{Proposal, ProposalWriter};

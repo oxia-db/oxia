@@ -12,4 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The sessions of a leader.
+//! The sessions of a leader, from `session_manager.go` and `session.go`: the [`Sessions`] of its
+//! term. It creates them, keeps them alive and closes them, as their clients ask, and expires those
+//! whose client no longer does.
+//!
+//! The [live] ones are in memory, and each has a [record](records) in the database, with its
+//! metadata: `Sessions` has the quorum write it as it creates a session, whose id is the offset of
+//! the entry, and delete it once the session ends, which deletes its ephemeral records. A new
+//! leader restores the sessions that its database holds.
+//!
+//! The calls change the live ones directly, on the thread of the shard. What waits for the quorum
+//! is in a task of the sessions, which finishes what it starts though the client goes away
+//! meanwhile. The [expiry] is a worker, which sleeps until the next deadline.
+
+mod expiry;
+mod live;
+mod records;
+mod session;
+mod sessions;
+
+#[cfg(test)]
+pub(crate) use self::sessions::Sessions;
+
+#[cfg(test)]
+#[path = "../../../test/state/leader/session/mod.rs"]
+pub(crate) mod tests;
