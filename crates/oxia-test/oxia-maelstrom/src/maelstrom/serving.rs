@@ -14,6 +14,7 @@
 
 //! A data server that runs beside its node, on a task of its own.
 
+use std::error::Error;
 use std::io;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::time::Duration;
@@ -29,10 +30,18 @@ use roble::FileFs;
 
 use crate::error::NodeError;
 
+#[cfg(test)]
+#[path = "../test/maelstrom/serving.rs"]
+mod tests;
+
 const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 
 /// How long a data server may take to answer, or to fail: far longer than any does.
 const START_LIMIT: Duration = Duration::from_secs(60);
+
+/// How many times a data server starts, each on new ports, while something else takes one of them
+/// before the server has it: far more than a busy machine needs.
+const START_ATTEMPTS: usize = 20;
 
 /// A data server that serves.
 #[derive(Debug)]
@@ -51,15 +60,46 @@ impl Serving {
     /// Runs a data server with `config`, on ports of 127.0.0.1 that it picks, whose leaders reach
     /// their followers through `replication`, and waits until both ports answer.
     ///
+    /// Any other socket of the machine may take a port between the pick and the server: it then
+    /// starts again, on two new ones.
+    ///
     /// # Errors
     ///
-    /// Why the server fails to start.
+    /// Why the server fails to start: at once, unless a port was taken.
     pub(crate) async fn start<R: ReplicationProvider + 'static>(
+        config: Config,
+        replication: ReplicationProviderFactory<R>,
+    ) -> Result<Self, NodeError> {
+        Self::start_on(free_address, config, replication).await
+    }
+
+    /// As [`start`](Self::start), on the ports that `pick` gives: the internal one, then the public.
+    async fn start_on<R: ReplicationProvider + 'static>(
+        mut pick: impl FnMut() -> io::Result<(String, UdpSocket)>,
+        config: Config,
+        replication: ReplicationProviderFactory<R>,
+    ) -> Result<Self, NodeError> {
+        let mut attempts = 1;
+        loop {
+            let ports = [pick()?, pick()?];
+            // A copy of the factory, whose servers have no TLS
+            let started = Self::start_once(ports, config.clone(), replication.with_tls(None)).await;
+            match started {
+                Err(error) if attempts < START_ATTEMPTS && is_address_in_use(&error) => {
+                    tracing::warn!(%error, "A port of the data server was taken: starting again");
+                    attempts += 1;
+                }
+                started => return started,
+            }
+        }
+    }
+
+    /// Starts the server on `ports`, the internal one and the public one.
+    async fn start_once<R: ReplicationProvider + 'static>(
+        [(internal, internal_kept), (public, public_kept)]: [(String, UdpSocket); 2],
         mut config: Config,
         replication: ReplicationProviderFactory<R>,
     ) -> Result<Self, NodeError> {
-        let (internal, internal_kept) = free_address()?;
-        let (public, public_kept) = free_address()?;
         config.server.internal.bind_address.clone_from(&internal);
         config.server.public.bind_address.clone_from(&public);
         let ctx = CancellationToken::new();
@@ -114,7 +154,7 @@ impl Serving {
 /// An address of 127.0.0.1 whose port no server has, for one that starts later, and what keeps the
 /// port meanwhile from the nodes that start at once: the system may give it to another one too, and
 /// their servers could then share it, as the slots of one do. Only one node can have the UDP port
-/// of the same number.
+/// of the same number. It keeps nothing else away: see [`Serving::start`].
 fn free_address() -> io::Result<(String, UdpSocket)> {
     loop {
         let picked = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -123,6 +163,20 @@ fn free_address() -> io::Result<(String, UdpSocket)> {
             return Ok((address.to_string(), kept));
         }
     }
+}
+
+/// Whether `error` comes from an address that another socket has: found by the server as it checks
+/// the port, or by its slots as they bind it.
+fn is_address_in_use(error: &NodeError) -> bool {
+    let mut cause: Option<&(dyn Error + 'static)> = Some(error);
+    while let Some(error) = cause {
+        let io = error.downcast_ref::<io::Error>();
+        if io.is_some_and(|error| error.kind() == io::ErrorKind::AddrInUse) {
+            return true;
+        }
+        cause = error.source();
+    }
+    false
 }
 
 /// Whether the server on `address` answers a health check.
