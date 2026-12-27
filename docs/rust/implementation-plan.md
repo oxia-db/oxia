@@ -134,17 +134,17 @@ oxia-shard        ShardDirector, Shard, and a trait for each of its callers: Sha
                   ShardReader, ShardSession, ShardControl and ShardReplication; ShardError; the
                   Director with its configuration and its metrics; and the shard: the
                   LocalShard, which implements the traits, in a file for each kind of caller; its
-                  event loop, the messages that it takes, and what each does to its state; what it
-                  publishes; and how its log and its replica open and close
-  notmember         NotMember
-  fenced            Fenced, and how a shard is fenced in a new term
-  follower          Follower, its Upstream, and the install of a snapshot
-  leader            Leader: how a member becomes it, the reads of the clients, and what it
+                  event loop, the messages that it takes; what it publishes; and how its log and its replica open and close
+  state             the ShardState, and what each message does to it
+    notmember       NotMember
+    fenced          Fenced, and how a shard is fenced in a new term
+    follower        Follower, its Upstream, and the install of a snapshot
+    leader          Leader: how a member becomes it, the reads of the clients, and what it
                     does on its own
-    quorum          the Quorum of the term, which has the log; its task, which commits; the
+      quorum        the Quorum of the term, which has the log; its task, which commits; the
                     proposals; and the votes of the members
-      downstream    what the leader sends another member
-    session         the Sessions of the clients: the live ones, their records, and their expiry
+        downstream  what the leader sends another member
+      session       the Sessions of the clients: the live ones, their records, and their expiry
   log               the Log, for the one who writes it, its LogReaders, and its offsets
   replica           Replica: the database, and what applies the log to it
   provider          what a leader calls the other members with

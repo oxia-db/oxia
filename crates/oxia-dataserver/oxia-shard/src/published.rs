@@ -25,8 +25,8 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::leader::Serving;
 use crate::log::LogReader;
+use crate::state::leader::Serving;
 
 /// The role of a shard on this server, as Go's serving status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

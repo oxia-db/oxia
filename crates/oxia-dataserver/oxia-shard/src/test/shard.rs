@@ -25,7 +25,7 @@ use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_rt::{JoinHandle, spawn, yield_now};
 
 use super::*;
-use crate::leader::tests::{
+use crate::state::leader::tests::{
     Env, Lc, NAMESPACE, SHARD, add_follower, add_observer, become_leader, become_leader_request,
     become_leader_with, freeze, new_term, panicking_waker, read_all, simulate, write,
 };

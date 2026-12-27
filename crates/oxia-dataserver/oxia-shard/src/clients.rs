@@ -24,10 +24,10 @@ use roble::Fs;
 use tokio::sync::mpsc;
 
 use crate::error::ShardError;
-use crate::leader::quorum::{Proposal, ProposalWriter};
-use crate::leader::session::Sessions;
-use crate::leader::{ReplicaReader, Serving};
 use crate::provider::ReplicationProvider;
+use crate::state::leader::quorum::{Proposal, ProposalWriter};
+use crate::state::leader::session::Sessions;
+use crate::state::leader::{ReplicaReader, Serving};
 use crate::{
     Gets, Keys, LocalShard, Notifications, Promise, Records, Role, SequenceUpdates, ShardReader,
     ShardSession, ShardWriter,

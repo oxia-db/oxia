@@ -87,9 +87,9 @@ API. `just rust-module-files` checks it, and `just rust-lint` and CI run it.
 The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
 - **Root**: `lib.rs`, with the traits of the crate that others use, one after the other, so that it shows the whole API;
   `error.rs`, with its only error type; and what the crate is about, with a file for each thing that is worth a name,
-  e.g. `shard.rs`, `state.rs` and `storage.rs` of `oxia-shard`. A directory never repeats the name of its crate, and
+  e.g. `shard.rs`, `message.rs` and `published.rs` of `oxia-shard`. A directory never repeats the name of its crate, and
   what is a line or two, or has one user, is with that user. A part that has files of its own is a directory, e.g.
-  `leader/`.
+  `state/`.
 - **Ownership**: a directory is inside the one of its owner, e.g. the quorum in `leader/`, as only a leader has one.
   What several own is in the nearest directory that they share.
 - **Names**: the directory of a type is its name in lower case, without a `_`, e.g. `leader/` and `notmember/`.

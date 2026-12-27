@@ -342,11 +342,11 @@ find the ones nobody has guarded ([testing](5-testing.md) §5).
 
 A shard whose files are open has a state: the role that it has in its term, with all
 that belongs to it. It is one of the four values of the enum `ShardState` of
-`oxia-shard`. Each is a type with a directory of its own, so that what only a leader
-has, for example, is all in one place. They implement the same trait, `ShardRole`: what
+`oxia-shard`. Each is a type with a module of its own in `state`, so that what only a
+leader has, for example, is all in one place. They implement the same trait, `ShardRole`: what
 a shard does in that state with each call that can change it.
 
-| State | When | Directory |
+| State | When | In `state` |
 |---|---|---|
 | `NotMember` | It has no term: a leader called this member before the coordinator did, or the member lost its files. | `notmember` |
 | `Fenced` | Its term has no leader yet, as far as this member knows. | `fenced` |

@@ -42,13 +42,9 @@ mod control;
 mod director;
 mod env;
 pub mod error;
-mod fenced;
-mod follower;
-mod leader;
 mod log;
 mod message;
 mod metrics;
-mod notmember;
 pub mod provider;
 mod published;
 mod replica;
@@ -68,13 +64,13 @@ use roble::Fs;
 pub use self::clients::MAX_WRITE_STREAM_PENDING_WRITES;
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::Director;
-pub use self::fenced::FencedHead;
-pub use self::leader::{
-    FollowerHead, Leadership, NewFollower, Notifications, Observer, Promise, SequenceUpdates,
-};
 pub use self::metrics::LeaderCount;
 pub use self::published::{Role, ShardStatus};
 pub use self::shard::LocalShard;
+pub use self::state::fenced::FencedHead;
+pub use self::state::leader::{
+    FollowerHead, Leadership, NewFollower, Notifications, Observer, Promise, SequenceUpdates,
+};
 /// The features that the shards support, which the server announces to the coordinator.
 pub use oxia_db::feature;
 /// What the reads of a shard give.
