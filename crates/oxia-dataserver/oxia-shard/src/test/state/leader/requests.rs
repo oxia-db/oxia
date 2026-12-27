@@ -131,6 +131,90 @@ pub(crate) async fn write(lc: &Lc, key: &str) -> Result<WriteResponse, ShardErro
     lc.write_and_wait(puts(vec![put(key, key)])).await
 }
 
+pub(crate) async fn read_all(
+    lc: &Lc,
+    gets: Vec<GetRequest>,
+) -> Result<Vec<GetResponse>, ShardError> {
+    let request = ReadRequest {
+        shard: Some(SHARD),
+        gets,
+        ..ReadRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let view = ReadRequestView::decode_view(&bytes).unwrap();
+    let mut results = Vec::new();
+    lc.read_each(&view, async |response: &GetResponse| {
+        results.push(response.clone());
+        Ok(())
+    })
+    .await?;
+    Ok(results)
+}
+
+/// The response of `get`, read alone.
+pub(super) async fn read_one(lc: &Lc, get: GetRequest) -> GetResponse {
+    let responses = read_all(lc, vec![get]).await.unwrap();
+    let [response]: [GetResponse; 1] = responses.try_into().unwrap();
+    response
+}
+
+pub(super) async fn list(lc: &Lc, start: &str, end: &str, end_inclusive: bool) -> Vec<String> {
+    let request = ListRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        end_inclusive,
+        ..ListRequestView::default()
+    };
+    list_with(lc, &request).await
+}
+
+pub(super) async fn range_scan(
+    lc: &Lc,
+    start: &str,
+    end: &str,
+    end_inclusive: bool,
+) -> Vec<GetResponse> {
+    let request = RangeScanRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        end_inclusive,
+        ..RangeScanRequestView::default()
+    };
+    range_scan_with(lc, &request).await
+}
+
+pub(super) async fn list_with(lc: &Lc, request: &ListRequestView<'_>) -> Vec<String> {
+    let mut keys = Vec::new();
+    lc.list_each(request, async |key: &[u8]| {
+        keys.push(String::from_utf8(key.to_vec()).unwrap());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    keys
+}
+
+pub(super) async fn range_scan_with(
+    lc: &Lc,
+    request: &RangeScanRequestView<'_>,
+) -> Vec<GetResponse> {
+    let mut records = Vec::new();
+    lc.scan_each(request, async |record: &GetResponse| {
+        records.push(record.clone());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    records
+}
+
+pub(super) fn scanned_keys(records: Vec<GetResponse>) -> Vec<String> {
+    records
+        .into_iter()
+        .map(|record| String::from_utf8(record.key.unwrap()).unwrap())
+        .collect()
+}
+
 pub(super) fn indexed_puts() -> WriteRequest {
     let indexed = ["/a", "/b", "/c", "/d", "/e"]
         .into_iter()
