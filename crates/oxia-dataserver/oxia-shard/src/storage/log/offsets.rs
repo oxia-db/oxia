@@ -21,7 +21,7 @@ use oxia_db::INVALID_OFFSET;
 /// entry. The clones are the same one.
 ///
 /// A log watches two of them, and one owner moves each: who has the [`Log`](super::Log) moves the
-/// quorum commit offset, and the [`Replica`](crate::replica::Replica) the applied one.
+/// quorum commit offset, and the [`Replica`](crate::storage::replica::Replica) the applied one.
 #[derive(Clone, Debug)]
 pub(crate) struct WatchedOffset(CommitWatch);
 
@@ -69,5 +69,5 @@ pub(crate) fn to_offset(offset: u64) -> i64 {
 }
 
 #[cfg(test)]
-#[path = "../test/log/offsets.rs"]
+#[path = "../../test/storage/log/offsets.rs"]
 mod tests;

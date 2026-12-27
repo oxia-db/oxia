@@ -101,5 +101,5 @@ impl<F: Fs> Hooks for ShardHooks<F> {
 }
 
 #[cfg(test)]
-#[path = "../test/log/hooks.rs"]
+#[path = "../../test/storage/log/hooks.rs"]
 mod tests;

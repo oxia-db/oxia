@@ -28,11 +28,11 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::Role;
-use crate::log::Log;
-use crate::log::LogReader;
-use crate::log::tests::{TempDir, append_all, entry_at};
 use crate::provider::tests::FakeReplicationProvider;
-use crate::replica::Replica;
+use crate::storage::log::Log;
+use crate::storage::log::LogReader;
+use crate::storage::log::tests::{TempDir, append_all, entry_at};
+use crate::storage::replica::Replica;
 use crate::storage::tests::open_in;
 
 #[compio::test]

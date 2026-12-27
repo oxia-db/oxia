@@ -31,11 +31,11 @@ use roble::sim::SimFs;
 
 use super::super::replica::tests::started;
 use super::*;
-use crate::log::Log;
-use crate::log::tests::{NAMESPACE, SEGMENT_SIZE, append_all, log_config_with, run};
 use crate::provider::tests::FakeReplicationProvider;
-use crate::replica::Replica;
 use crate::storage;
+use crate::storage::log::Log;
+use crate::storage::log::tests::{NAMESPACE, SEGMENT_SIZE, append_all, log_config_with, run};
+use crate::storage::replica::Replica;
 use crate::storage::tests::open_on;
 
 /// How long the databases keep their notifications: they are trimmed as often as they can be, every
@@ -135,7 +135,7 @@ async fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
         source: DecodeError::UnexpectedEof,
     };
     let expected = format!(
-        "WARN oxia_shard::replica::applying: {failed} namespace=\"{NAMESPACE}\" shard=0 \
+        "WARN oxia_shard::storage::replica::applying: {failed} namespace=\"{NAMESPACE}\" shard=0 \
          error={error}"
     );
     let lines = logs.lines(failed);
@@ -159,7 +159,7 @@ async fn test_notifications_trimmer_goes_ahead_of_the_entries() {
         storage::close(log, replica).await.unwrap();
     })
     .await;
-    let lines = logs.lines(" oxia_shard::replica::applying: ");
+    let lines = logs.lines(" oxia_shard::storage::replica::applying: ");
     assert!(
         lines[0].contains("Failed to trim notifications"),
         "{lines:#?}"

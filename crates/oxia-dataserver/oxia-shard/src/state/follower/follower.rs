@@ -21,13 +21,13 @@ use roble::Fs;
 use super::snapshot;
 use super::upstream::Upstream;
 use crate::error::ShardError;
-use crate::log::Log;
 use crate::message::Stream;
 use crate::provider::ReplicationProvider;
-use crate::replica::Replica;
 use crate::state::fenced::{check_new_term, fence, truncate};
 use crate::state::leader;
 use crate::state::{Changed, ShardRole};
+use crate::storage::log::Log;
+use crate::storage::replica::Replica;
 use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// A shard that takes the entries of the leader of its term, and applies those that the

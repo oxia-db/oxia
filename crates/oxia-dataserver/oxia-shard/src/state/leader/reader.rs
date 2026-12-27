@@ -29,8 +29,8 @@ use roble::Fs;
 
 use crate::ShardReader;
 use crate::error::ShardError;
-use crate::log::LogReader;
-use crate::replica::Replica;
+use crate::storage::log::LogReader;
+use crate::storage::replica::Replica;
 
 /// The local replica of a leader, for those who read it: the clients, through their shard, and
 /// the status of the shard. It keeps the database open, as each read of it does.

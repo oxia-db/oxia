@@ -21,15 +21,15 @@ use oxia_db::{Database, INVALID_TERM};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::log::Log;
 use crate::message::Stream;
 use crate::message::{Answer, ShardMessage};
 use crate::provider::ReplicationProvider;
-use crate::replica::Replica;
 use crate::state::fenced::Fenced;
 use crate::state::follower::Follower;
 use crate::state::leader::Leader;
 use crate::state::notmember::NotMember;
+use crate::storage::log::Log;
+use crate::storage::replica::Replica;
 use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// What a change of a shard gives back: the shard in its next role, or as it was if it

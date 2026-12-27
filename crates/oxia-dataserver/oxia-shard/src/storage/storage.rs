@@ -12,18 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What a shard has on the disk of this member: its log, and the database of its replica, which the
-//! log is applied to. How the two open and close together, for the roles and for the event loop.
-//!
-//! They go from one role of the shard to the next. A role that writes to the log takes the two apart:
-//! the log goes to its quorum, or to its upstream, which gives it back as the role ends. Both stay
-//! open meanwhile: only a snapshot, or another sorting of the keys, replaces them.
-//!
-//! The database opens first, and closes last. The log opens after the last entry that the database
-//! applied, and has it flushed before it trims.
-//!
-//! The two belong together, whenever the process dies: a snapshot that takes the place of the
-//! database makes the log void as it does, and the next open removes it.
+//! How the log and the replica of a shard open and close together, for the roles and for the event
+//! loop.
 
 use std::rc::Rc;
 
@@ -33,8 +23,8 @@ use roble::Fs;
 
 use crate::env::ShardEnv;
 use crate::error::ShardError;
-use crate::log::{Log, ShardHooks, WatchedOffset};
-use crate::replica::Replica;
+use crate::storage::log::{Log, ShardHooks, WatchedOffset};
+use crate::storage::replica::Replica;
 
 /// Opens the database of the shard, with the key sorting `key_sorting`, or with
 /// its own without one, then its log, whose recovery discards only the entries
@@ -113,5 +103,5 @@ pub(crate) async fn close<F: Fs + 'static, R: 'static>(
 }
 
 #[cfg(test)]
-#[path = "test/storage.rs"]
+#[path = "../test/storage/storage.rs"]
 pub(crate) mod tests;

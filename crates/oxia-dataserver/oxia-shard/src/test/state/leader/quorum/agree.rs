@@ -15,7 +15,7 @@
 //! The tests of what the logs of two members have in common.
 
 use super::*;
-use crate::log::tests::{
+use crate::storage::log::tests::{
     NAMESPACE, SEGMENT_SIZE, append_all, entry, entry_id, log_config_with, open_log, run,
 };
 

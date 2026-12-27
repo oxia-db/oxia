@@ -21,9 +21,9 @@ use roble::Fs;
 
 use super::session::Sessions;
 use super::{Leader, ReplicaReader};
-use crate::log::LogReader;
 use crate::metrics::CountedLeader;
 use crate::state::leader::quorum::Quorum;
+use crate::storage::log::LogReader;
 use crate::{Role, ShardStatus};
 
 /// What a leader serves its clients with, which it [publishes](crate::published::Published) while it

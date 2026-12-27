@@ -35,10 +35,10 @@ use super::downstream::Target;
 use super::snapshot_metrics::SnapshotMetrics;
 use crate::env::ShardEnv;
 use crate::error::ShardError;
-use crate::log::{LogReader, to_offset};
 use crate::provider::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
-use crate::replica::Replica;
 use crate::state::leader::quorum::Voter;
+use crate::storage::log::{LogReader, to_offset};
+use crate::storage::replica::Replica;
 
 /// The state of a [`Downstream`](super::Downstream).
 pub(super) struct Sending<F: Fs, R> {

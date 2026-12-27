@@ -193,7 +193,7 @@ async fn test_leader_controller_logs() {
     // The log tells what happens to it on a task of its own, whenever that runs
     let logs: Vec<_> = logs
         .iter()
-        .filter(|line| !line.contains(" oxia_shard::log::"))
+        .filter(|line| !line.contains(" oxia_shard::storage::log::"))
         .collect();
     assert_eq!(
         logs,

@@ -23,7 +23,7 @@ use roble::Fs;
 use super::Applying;
 use crate::env::ShardEnv;
 use crate::error::ShardError;
-use crate::log::{LogReader, WatchedOffset};
+use crate::storage::log::{LogReader, WatchedOffset};
 use crate::{NewTermConfig, Role};
 
 /// This member's copy of a shard, in its term: its database, and the task that applies the
@@ -238,5 +238,5 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
 }
 
 #[cfg(test)]
-#[path = "../test/replica/replica.rs"]
+#[path = "../../test/storage/replica/replica.rs"]
 pub(crate) mod tests;

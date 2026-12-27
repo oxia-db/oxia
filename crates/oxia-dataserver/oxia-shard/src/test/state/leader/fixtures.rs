@@ -35,14 +35,14 @@ use roble::sim::SimFs;
 use super::requests::{become_leader, become_leader_request, get, new_term, write};
 use crate::env::ShardEnv;
 use crate::error::ShardError;
-use crate::log::Log;
-use crate::log::tests::{
-    TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
-};
 use crate::provider::tests::FakeReplicationProvider;
-use crate::replica::Replica;
 use crate::state::{ShardRole, ShardState};
 use crate::storage;
+use crate::storage::log::Log;
+use crate::storage::log::tests::{
+    TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
+};
+use crate::storage::replica::Replica;
 use crate::{Director, DirectorConfig, LeaderCount, LocalShard, LogConfig, Shard, ShardDirector};
 
 pub(crate) const NAMESPACE: &str = "default";

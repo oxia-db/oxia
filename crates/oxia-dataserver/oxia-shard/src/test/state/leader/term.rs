@@ -14,8 +14,8 @@
 
 //! The tests of the changes of term and of role.
 
-use crate::log::tests::entry_at;
 use crate::state::{ShardRole, ShardState};
+use crate::storage::log::tests::entry_at;
 use crate::{Leadership, NewTermConfig, Role, Shard, ShardControl, ShardWriter};
 use oxia_async::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::Status;

@@ -20,13 +20,13 @@ use oxia_async::{CancellationToken, Promise};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::log::Log;
 use crate::message::Stream;
 use crate::provider::ReplicationProvider;
-use crate::replica::Replica;
 use crate::state::fenced::{check_new_term, fence};
 use crate::state::follower::snapshot;
 use crate::state::{Changed, ShardRole};
+use crate::storage::log::Log;
+use crate::storage::replica::Replica;
 use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// A shard that has no term yet: a leader called this member before the coordinator did,

@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::log::Log;
-use crate::log::tests::{TempDir, append_all, databases, log_config_with};
-use crate::replica::Replica;
 use crate::state::leader::quorum::downstream::{Downstream, Target, split_metadata};
 use crate::state::leader::quorum::votes::{Ack, Voter, Votes};
 use crate::storage;
+use crate::storage::log::Log;
+use crate::storage::log::tests::{TempDir, append_all, databases, log_config_with};
+use crate::storage::replica::Replica;
 use crate::storage::tests::open_files;
 use fanwal::Log as Wal;
 use oxia_async::CancellationToken;
@@ -45,7 +45,7 @@ use oxia_db::tests::write;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
 
-pub(super) use crate::log::tests::NAMESPACE;
+pub(super) use crate::storage::log::tests::NAMESPACE;
 
 pub(super) const SHARD: i64 = 2;
 

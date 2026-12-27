@@ -29,11 +29,11 @@ use super::leader::Leader;
 use super::session::Sessions;
 use super::{checksums, split_filter};
 use crate::error::ShardError;
-use crate::log::Log;
 use crate::provider::ReplicationProvider;
-use crate::replica::{Applying, Replica};
 use crate::state::leader::quorum::{FollowerHead, Proposal, ProposalWriter, Quorum};
 use crate::state::{Changed, ShardState};
+use crate::storage::log::Log;
+use crate::storage::replica::{Applying, Replica};
 
 /// The deletions of the ephemeral records whose session is gone that a new leader proposes
 /// in one entry, as Go's `orphanedEphemeralsBatchSize`.

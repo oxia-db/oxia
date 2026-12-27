@@ -22,8 +22,8 @@ use oxia_db::Factory;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::log::tests::{NAMESPACE, SEGMENT_SIZE, databases, log_buffer, log_config_with};
 use crate::provider::tests::FakeReplicationProvider;
+use crate::storage::log::tests::{NAMESPACE, SEGMENT_SIZE, databases, log_buffer, log_config_with};
 use crate::{DirectorConfig, LeaderCount, LogConfig};
 
 /// Those of `shard` in term 1, which no role has yet: a log in `log_config`, and a new database

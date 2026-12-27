@@ -24,13 +24,13 @@ use roble::Fs;
 
 use super::session::Sessions;
 use crate::error::ShardError;
-use crate::log::Log;
 use crate::message::Stream;
 use crate::provider::ReplicationProvider;
-use crate::replica::Replica;
 use crate::state::fenced::{Fenced, check_new_term, fence};
 use crate::state::leader::quorum::Quorum;
 use crate::state::{Changed, ShardRole};
+use crate::storage::log::Log;
+use crate::storage::replica::Replica;
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Role, SplitRange};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their

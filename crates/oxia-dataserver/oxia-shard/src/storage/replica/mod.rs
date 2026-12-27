@@ -24,7 +24,7 @@
 //!   replica between two roles, which record a term there. Everyone else [reads](Replica::reader)
 //!   it.
 //!
-//! It only reads the [log](crate::log). Who writes to that one, the quorum of a leader or the upstream
+//! It only reads the [log](crate::storage::log). Who writes to that one, the quorum of a leader or the upstream
 //! of a follower, has nothing of the database.
 
 mod applying;

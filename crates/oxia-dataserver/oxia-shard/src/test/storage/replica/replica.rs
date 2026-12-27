@@ -20,9 +20,9 @@ use std::time::Duration;
 use oxia_db::tests::{put, puts, write_entry};
 
 use super::*;
-use crate::log::tests::{append_all, run};
-use crate::replica::Replica;
 use crate::storage;
+use crate::storage::log::tests::{append_all, run};
+use crate::storage::replica::Replica;
 use crate::storage::tests::open_in;
 
 /// The files stay open from one role to the next. The next task goes on after the last entry

@@ -31,10 +31,10 @@ use roble::sim::SimFs;
 
 use super::fixtures::*;
 use crate::error::ShardError;
-use crate::log::tests::TempDir;
 use crate::message::Stream;
 use crate::state::leader::tests::become_leader;
 use crate::state::{ShardRole, ShardState};
+use crate::storage::log::tests::TempDir;
 use crate::{Role, Shard, ShardControl, SplitRange};
 
 #[compio::test]

@@ -235,5 +235,5 @@ fn shard_dir(config: &LogConfig, namespace: &str, shard: i64) -> Result<PathBuf,
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "../test/log/log.rs"]
+#[path = "../../test/storage/log/log.rs"]
 pub mod tests;

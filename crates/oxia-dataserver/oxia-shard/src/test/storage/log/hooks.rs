@@ -19,7 +19,7 @@ use oxia_db::tests::{CapturedLogs, follow, put, puts, write_entry};
 use roble::sim::SimFs;
 
 use super::*;
-use crate::log::tests::{NAMESPACE, open_db, run};
+use crate::storage::log::tests::{NAMESPACE, open_db, run};
 
 /// The hooks only log what happens to the log: fanwal recovers from a failed
 /// write by itself, and a log that stopped for good fails every call.

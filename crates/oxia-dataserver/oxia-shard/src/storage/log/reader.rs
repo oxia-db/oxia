@@ -148,5 +148,5 @@ impl LogReader {
 }
 
 #[cfg(test)]
-#[path = "../test/log/reader.rs"]
+#[path = "../../test/storage/log/reader.rs"]
 mod tests;

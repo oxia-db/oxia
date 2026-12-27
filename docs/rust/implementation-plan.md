@@ -146,8 +146,9 @@ oxia-shard        ShardDirector, Shard, and a trait for each of its callers: Sha
                     proposals; and the votes of the members
         downstream  what the leader sends another member
       session       the Sessions of the clients: the live ones, their records, and their expiry
-  log               the Log, for the one who writes it, its LogReaders, and its offsets
-  replica           Replica: the database, and what applies the log to it
+  storage           how the files of the shard open and close together
+    log             the Log, for the one who writes it, its LogReaders, and its offsets
+    replica         Replica: the database, and what applies the log to it
   provider          what a leader calls the other members with
 
 oxia-db           Database, DatabaseReader, DbError

@@ -15,7 +15,7 @@
 //! The tests of what a reader of a log says of it.
 
 use super::*;
-use crate::log::tests::{
+use crate::storage::log::tests::{
     NAMESPACE, SEGMENT_SIZE, copy_go_wal, entry_id, log_config_with, open_log, run, shard_dir,
 };
 

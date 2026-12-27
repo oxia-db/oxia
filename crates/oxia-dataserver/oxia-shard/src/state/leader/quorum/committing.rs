@@ -31,7 +31,7 @@ use super::quorum::State;
 use super::votes::Ack;
 use crate::env::ShardEnv;
 use crate::error::ShardError;
-use crate::replica::Answer;
+use crate::storage::replica::Answer;
 
 /// What is on its way to the disk, in the order of the log.
 pub(super) enum InFlight {

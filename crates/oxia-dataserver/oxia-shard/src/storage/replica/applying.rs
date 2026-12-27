@@ -32,8 +32,8 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use super::Replica;
 use crate::env::ShardEnv;
 use crate::error::ShardError;
-use crate::log::{LogReader, WatchedOffset, to_offset};
 use crate::state::leader::quorum::Committed;
+use crate::storage::log::{LogReader, WatchedOffset, to_offset};
 
 /// Who waits for the entry of a proposal to be applied. Dropped, it tells them that the entry
 /// wasn't: the term ended before that.
@@ -294,5 +294,5 @@ fn next_offset<F: Fs>(db: &Db<F>) -> i64 {
 }
 
 #[cfg(test)]
-#[path = "../test/replica/applying.rs"]
+#[path = "../../test/storage/replica/applying.rs"]
 mod tests;

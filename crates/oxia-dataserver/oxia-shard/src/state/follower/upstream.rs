@@ -31,9 +31,9 @@ use tokio::sync::mpsc;
 
 use crate::env::ShardEnv;
 use crate::error::ShardError;
-use crate::log::Log;
 use crate::message::Stream;
-use crate::replica::{Applying, Replica};
+use crate::storage::log::Log;
+use crate::storage::replica::{Applying, Replica};
 use oxia_stream::{Replies, Requests};
 
 /// Follower ← leader: appends the entries that the leader sends at the offsets that it gave them,

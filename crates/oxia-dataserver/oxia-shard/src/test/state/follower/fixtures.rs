@@ -30,13 +30,13 @@ use roble::Fs;
 
 use crate::env::ShardEnv;
 use crate::error::ShardError;
-use crate::log::Log;
-use crate::log::tests::{
+use crate::provider::tests::FakeReplicationProvider;
+use crate::storage;
+use crate::storage::log::Log;
+use crate::storage::log::tests::{
     TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
 };
-use crate::provider::tests::FakeReplicationProvider;
-use crate::replica::Replica;
-use crate::storage;
+use crate::storage::replica::Replica;
 use crate::{
     Director, DirectorConfig, FencedHead, LeaderCount, LocalShard, LogConfig, NewTermConfig,
     ShardControl, ShardDirector, ShardReplication, ShardStatus, SplitRange,

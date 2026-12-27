@@ -23,4 +23,4 @@ pub use self::fixtures::{Env, INVALID_NAMESPACE, NAMESPACE, Sd, new_director, si
 #[cfg(test)]
 pub(crate) use self::fixtures::{follow_with_entry, lead};
 // For the tests of the server, which write the log of a shard
-pub use crate::log::tests::{TempDir, append_all, log_buffer, log_config, open};
+pub use crate::storage::log::tests::{TempDir, append_all, log_buffer, log_config, open};

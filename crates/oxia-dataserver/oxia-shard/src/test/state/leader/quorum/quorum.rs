@@ -19,8 +19,8 @@ use oxia_proto::replication::LogEntryView;
 
 use super::*;
 use crate::Shard;
-use crate::log::tests::{entry_at, log_config_with};
 use crate::state::leader::tests::{SHARD, simulate};
+use crate::storage::log::tests::{entry_at, log_config_with};
 
 /// Appends the entry of `value`, even one that no leader proposes, which fails to apply.
 pub(crate) async fn append_value<F: Fs + 'static, R: 'static>(
