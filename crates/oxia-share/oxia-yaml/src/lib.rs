@@ -16,5 +16,7 @@
 //! decoder reads it into the options (`common/codec`).
 
 mod codec;
+mod error;
 
-pub use self::codec::{CodecError, null_as_default, read_yaml};
+pub use self::codec::{null_as_default, read_yaml};
+pub use self::error::CodecError;

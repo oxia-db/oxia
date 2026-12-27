@@ -1,0 +1,242 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A shard between two leaders.
+
+use std::rc::Rc;
+
+use buffa::EnumValue;
+use oxia_async::{CancellationToken, Promise};
+use oxia_db::{DatabaseReader, INVALID_OFFSET, INVALID_TERM, feature};
+use oxia_proto::replication::{EntryId, Feature};
+use roble::Fs;
+
+use crate::error::ShardError;
+use crate::files::Files;
+use crate::follower::{Follower, snapshot};
+use crate::leader;
+use crate::replica::{Applying, Replica};
+use crate::rpc::{ReplicationRpc, Stream};
+use crate::shard::{Changed, ShardRole, ShardState};
+use crate::{Leadership, NewTermConfig, Role, SplitRange};
+
+/// Where the log of a shard ends once it is fenced in a new term, which the
+/// coordinator elects the leader from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FencedHead {
+    /// The last entry of the log, synced.
+    pub head_entry_id: EntryId,
+    /// The features that the database enabled.
+    pub features_enabled: Vec<EnumValue<Feature>>,
+    /// The offset up to which the entries are committed: those up to it, and
+    /// up to the head, are. The leader doesn't truncate the shard below it.
+    pub commit_offset: i64,
+}
+
+/// A shard in a term that has no leader yet, as far as this member knows: it takes no
+/// entry, and tells the coordinator where its log ends. It still applies the entries that
+/// it knows are committed.
+pub(crate) struct Fenced<F: Fs, R> {
+    files: Files<F, R>,
+}
+
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Fenced<F, R> {
+    /// The shard of `files`, whose role ended, or that just opened.
+    pub(crate) fn new(files: Files<F, R>) -> Self {
+        let Files { log, replica } = files;
+        replica.publish(Role::Fenced);
+        let ctx = replica.env().ctx.child_token();
+        let applying = Applying::new(&replica);
+        let replica = replica.start(ctx, applying);
+        Fenced {
+            files: Files { log, replica },
+        }
+    }
+
+    /// Where the log ends, for the election, and what is known to be committed: the leader
+    /// of the term doesn't truncate the shard below it.
+    async fn head(&self) -> Result<FencedHead, ShardError> {
+        let Files { log, replica } = &self.files;
+        let (env, reader) = (replica.env(), log.reader());
+        let mut head_entry_id = reader.last_entry_id().await?;
+        if head_entry_id.offset == INVALID_OFFSET {
+            // A log without an entry, as after a snapshot, ends where the database does, at an
+            // entry of no term
+            head_entry_id.offset = reader.applied_offset();
+        }
+        let commit_offset = reader.quorum_commit_offset().max(log.heard_offset());
+        tracing::info!(
+            namespace = env.namespace,
+            shard = env.shard,
+            term = replica.term().number,
+            head_term = head_entry_id.term,
+            head_offset = head_entry_id.offset,
+            commit_offset,
+            "Shard successfully initialized in new term"
+        );
+        let features = replica.reader().features();
+        Ok(FencedHead {
+            head_entry_id,
+            features_enabled: features.iter().map(EnumValue::from).collect(),
+            commit_offset,
+        })
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F, R> {
+    fn replica(&self) -> &Replica<F, R> {
+        &self.files.replica
+    }
+
+    async fn stop(mut self) -> Files<F, R> {
+        self.files.replica.stop().await;
+        self.files
+    }
+
+    async fn new_term(
+        self,
+        term: i64,
+        config: Option<&NewTermConfig>,
+    ) -> Changed<F, R, FencedHead> {
+        if let Err(error) = check_new_term(&self.files.replica, term, config) {
+            return (Some(self.into()), Err(error));
+        }
+        fence(self.stop().await, term, config).await
+    }
+
+    async fn become_leader(
+        self,
+        leadership: &Leadership,
+        ctx: &CancellationToken,
+    ) -> Changed<F, R, ()> {
+        if let Err(error) = self.files.replica.check_term(leadership.term) {
+            return (Some(self.into()), Err(error));
+        }
+        leader::become_leader(self.stop().await, leadership, ctx).await
+    }
+
+    async fn truncate(mut self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
+        if let Err(error) = self.files.replica.check_term(term) {
+            return (Some(self.into()), Err(error));
+        }
+        match self.files.truncate(head_offset).await {
+            Ok(head_offset) => {
+                let follower = Follower::new(self.stop().await, None);
+                follower.join();
+                (Some(follower.into()), Ok(head_offset))
+            }
+            Err(error) => (Some(self.into()), Err(error)),
+        }
+    }
+
+    async fn replicate(
+        self,
+        term: i64,
+        split: Option<SplitRange>,
+        stream: Stream,
+    ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
+        if term != INVALID_TERM
+            && let Err(error) = self.files.replica.check_term(term)
+        {
+            return (Some(self.into()), Err(error));
+        }
+        let mut follower = Follower::new(self.stop().await, split);
+        let ended = follower.follow(stream);
+        (Some(follower.into()), Ok(ended))
+    }
+
+    async fn install_snapshot(
+        self,
+        term: i64,
+        split: Option<SplitRange>,
+        stream: Stream,
+        ctx: &CancellationToken,
+    ) -> Changed<F, R, ()> {
+        snapshot::install(self, term, split, stream, ctx).await
+    }
+}
+
+/// Fences the shard of `files`, whose role ended, in `term`, with `config`, once they are
+/// [checked](check_new_term).
+///
+/// The database takes the key sorting of the term: one that a stream of the leader
+/// opened, before the first term, sorts its keys hierarchically. If it can't, it stays
+/// as it was, for the next new term to convert.
+pub(crate) async fn fence<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    mut files: Files<F, R>,
+    term: i64,
+    config: Option<&NewTermConfig>,
+) -> Changed<F, R, FencedHead> {
+    let current = files.replica.reader().key_sorting();
+    let key_sorting = config.and_then(|config| config.key_sorting);
+    if let Some(key_sorting) = key_sorting.filter(|wanted| *wanted != current) {
+        let env = Rc::clone(files.replica.env());
+        let heard = files.log.heard_offset();
+        files = match files.convert(key_sorting).await {
+            Ok(converted) => converted,
+            Err(error) => {
+                let error = error.unavailable("database conversion failed");
+                let recovered = Files::recover(env, heard).await;
+                return (recovered.map(ShardState::from), Err(error));
+            }
+        };
+    }
+    if let Err(error) = files.replica.set_term(term, config).await {
+        let error = error.unavailable("persistent term failed");
+        return (Some(files.into()), Err(error));
+    }
+    let fenced = Fenced::new(files);
+    let head = fenced.head().await;
+    let head = head.map_err(|error| error.unavailable("get head entry failed"));
+    (Some(fenced.into()), head)
+}
+
+/// Checks that the shard of `replica` can take `term`, with `config`, before anything of it
+/// changes.
+///
+/// # Errors
+///
+/// - [`ShardError::InvalidTerm`]: the term is before the shard's.
+/// - [`ShardError::UnsupportedFeatures`]: it pins features that this binary doesn't
+///   support.
+pub(crate) fn check_new_term<F: Fs, R>(
+    replica: &Replica<F, R>,
+    term: i64,
+    config: Option<&NewTermConfig>,
+) -> Result<(), ShardError> {
+    let (env, current) = (replica.env(), replica.term().number);
+    if term < current {
+        tracing::warn!(
+            namespace = env.namespace,
+            shard = env.shard,
+            current_term = current,
+            new_term = term,
+            "Failed to fence with invalid term"
+        );
+        return Err(ShardError::InvalidTerm { term, current });
+    }
+    let pinned = config.into_iter().flat_map(|config| &config.features);
+    let features = feature::unsupported(pinned.copied());
+    if features.is_empty() {
+        return Ok(());
+    }
+    tracing::error!(
+        namespace = env.namespace,
+        shard = env.shard,
+        new_term = term,
+        unsupported = ?features,
+        "Rejecting new term: it pins features not supported by this binary"
+    );
+    Err(ShardError::UnsupportedFeatures { term, features })
+}

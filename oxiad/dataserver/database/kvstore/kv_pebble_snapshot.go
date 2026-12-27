@@ -23,8 +23,6 @@ import (
 	"github.com/cockroachdb/pebble/v2/vfs"
 	"github.com/pkg/errors"
 	"go.uber.org/multierr"
-
-	"github.com/oxia-db/oxia/common/validation"
 )
 
 type pebbleSnapshot struct {
@@ -47,8 +45,7 @@ func newPebbleSnapshot(p *Pebble) (Snapshot, error) {
 	fs := p.factory.options.FS
 	ps := &pebbleSnapshot{
 		fs: fs,
-		path: filepath.Join(p.factory.dataDir, validation.KeywordNamespaceSnapshots,
-			fmt.Sprintf("shard-%d", p.shardId),
+		path: filepath.Join(p.factory.getSnapshotsPath(p.shardId),
 			fmt.Sprintf("snapshot-%d", p.factory.snapshotCounter.Add(1))),
 	}
 

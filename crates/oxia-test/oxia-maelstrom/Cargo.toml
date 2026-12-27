@@ -36,7 +36,9 @@ buffa = { workspace = true, features = ["json"] }
 buffa-types = { workspace = true, features = ["json"] }
 bytes.workspace = true
 http.workspace = true
-oxia-dataserver.workspace = true
+oxia-server.workspace = true
+oxia-ctl.workspace = true
+oxia-shard.workspace = true
 oxia-proto.workspace = true
 oxia-rt.workspace = true
 roble.workspace = true
@@ -53,6 +55,8 @@ buffa-build.workspace = true
 protox.workspace = true
 
 [dev-dependencies]
+grpc-compio.workspace = true
+oxia-rpc = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["io-util"] }
 
 [lints]

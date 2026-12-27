@@ -25,10 +25,21 @@ publish.workspace = true
 [dependencies]
 buffa.workspace = true
 buffa-types.workspace = true
+bytes.workspace = true
+grpc-compio.workspace = true
+thiserror.workspace = true
 
 [build-dependencies]
 buffa-build.workspace = true
+grpc-compio-build.workspace = true
+proc-macro2.workspace = true
 protox.workspace = true
+quote.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+# The counter of the bytes that the decode of a request allocates (D39)
+oxia-rt = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

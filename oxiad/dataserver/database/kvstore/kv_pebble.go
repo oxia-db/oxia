@@ -229,6 +229,12 @@ func (p *PebbleFactory) getKVPath(namespace string, shard int64) string {
 	return filepath.Join(p.dataDir, namespace, fmt.Sprint("shard-", shard))
 }
 
+// getSnapshotsPath returns the directory of the snapshots of the shard: the
+// ones that it sends, and the one that it installs.
+func (p *PebbleFactory) getSnapshotsPath(shard int64) string {
+	return filepath.Join(p.dataDir, validation.KeywordNamespaceSnapshots, fmt.Sprint("shard-", shard))
+}
+
 type Pebble struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
@@ -1312,18 +1318,23 @@ func (p *PebblePrefixIterator) backward() bool {
 	return p.valid
 }
 
-// pebbleSnapshotLoader writes the snapshot files through fs, which is
-// FactoryOptions.FS. The tests also install a snapshot on
-// vfs.NewCrashableMem, which simulates a machine crash by keeping only what
-// was synced.
+// pebbleSnapshotLoader writes the files of a snapshot in stagedPath, and
+// Complete puts them in place of the database. Wherever that stops, the next
+// open of the shard finds the old database or the new one, whole: it restores
+// or removes the backup, as after a conversion (see pebbleDbConversion).
+//
+// It writes through fs, which is FactoryOptions.FS. The tests also install a
+// snapshot on vfs.NewCrashableMem, which simulates a machine crash by keeping
+// only what was synced.
 type pebbleSnapshotLoader struct {
-	pf        *PebbleFactory
-	namespace string
-	shard     int64
-	fs        vfs.FS
-	dbPath    string
-	complete  bool
-	file      vfs.File
+	pf         *PebbleFactory
+	namespace  string
+	shard      int64
+	fs         vfs.FS
+	dbPath     string
+	stagedPath string
+	complete   bool
+	file       vfs.File
 }
 
 func newPebbleSnapshotLoader(pf *PebbleFactory, fs vfs.FS, namespace string, shard int64) (SnapshotLoader, error) {
@@ -1332,22 +1343,32 @@ func newPebbleSnapshotLoader(pf *PebbleFactory, fs vfs.FS, namespace string, sha
 	}
 
 	sl := &pebbleSnapshotLoader{
-		pf:        pf,
-		namespace: namespace,
-		shard:     shard,
-		fs:        fs,
-		dbPath:    pf.getKVPath(namespace, shard),
+		pf:         pf,
+		namespace:  namespace,
+		shard:      shard,
+		fs:         fs,
+		dbPath:     pf.getKVPath(namespace, shard),
+		stagedPath: filepath.Join(pf.getSnapshotsPath(shard), "install"),
 	}
 
-	// The database is replaced from here on, whether or not the install
-	// completes
+	// The generation counts the replacement from here on, whether or not the
+	// install completes
 	pf.databaseReplaced(namespace, shard)
-	if err := fs.RemoveAll(sl.dbPath); err != nil {
-		return nil, errors.Wrap(err, "failed to remove existing database")
+	if err := fs.RemoveAll(sl.stagedPath); err != nil {
+		return nil, errors.Wrap(err, "failed to remove the files of a previous snapshot")
 	}
 
-	if err := fs.MkdirAll(sl.dbPath, 0755); err != nil {
-		return nil, errors.Wrap(err, "failed to create database dir")
+	if err := fs.MkdirAll(sl.stagedPath, 0755); err != nil {
+		return nil, errors.Wrap(err, "failed to create snapshot dir")
+	}
+
+	// The directory of the namespace can be new, and must survive a machine
+	// crash too
+	if err := fs.MkdirAll(filepath.Dir(sl.dbPath), 0755); err != nil {
+		return nil, errors.Wrap(err, "failed to create namespace dir")
+	}
+	if err := syncDir(fs, pf.dataDir); err != nil {
+		return nil, errors.Wrap(err, "failed to sync data dir")
 	}
 
 	return sl, nil
@@ -1359,7 +1380,7 @@ func (sl *pebbleSnapshotLoader) Close() error {
 	}
 
 	// If we failed to successfully load, remove all intermediate files
-	return sl.fs.RemoveAll(sl.dbPath)
+	return sl.fs.RemoveAll(sl.stagedPath)
 }
 
 func (sl *pebbleSnapshotLoader) AddChunk(fileName string, chunkIndex int32, chunkCount int32, content []byte) error {
@@ -1375,7 +1396,7 @@ func (sl *pebbleSnapshotLoader) AddChunk(fileName string, chunkIndex int32, chun
 		if fileName != filepath.Base(fileName) || fileName == "." || !filepath.IsLocal(fileName) {
 			return errors.Errorf("invalid snapshot chunk file name: %q", fileName)
 		}
-		sl.file, err = sl.fs.Create(filepath.Join(sl.dbPath, fileName), vfs.WriteCategoryUnspecified)
+		sl.file, err = sl.fs.Create(filepath.Join(sl.stagedPath, fileName), vfs.WriteCategoryUnspecified)
 		if err != nil {
 			return err
 		}
@@ -1403,12 +1424,37 @@ func (sl *pebbleSnapshotLoader) AddChunk(fileName string, chunkIndex int32, chun
 }
 
 func (sl *pebbleSnapshotLoader) Complete() error {
-	// The files are synced already. Sync the directory entries too: of the
-	// files, and of the database directory, which was re-created
-	if err := syncDir(sl.fs, sl.dbPath); err != nil {
+	if sl.file != nil {
+		return errors.Errorf("Inconsistent snapshot: last file not finished")
+	}
+	// The files are synced already. Sync their directory entries too
+	if err := syncDir(sl.fs, sl.stagedPath); err != nil {
 		return err
 	}
-	if err := syncDir(sl.fs, filepath.Dir(sl.dbPath)); err != nil {
+
+	// Without a database in its place, a backup is the database of the shard,
+	// and stays until the snapshot is there
+	if _, err := sl.fs.Stat(sl.dbPath); err == nil {
+		if err = removeBackup(sl.fs, sl.dbPath); err != nil {
+			return err
+		}
+		if err = sl.fs.Rename(sl.dbPath, makeDbBackupPath(sl.dbPath)); err != nil {
+			return err
+		}
+		if err = syncDir(sl.fs, filepath.Dir(sl.dbPath)); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	if err := sl.fs.Rename(sl.stagedPath, sl.dbPath); err != nil {
+		return err
+	}
+	if err := syncDir(sl.fs, filepath.Dir(sl.stagedPath)); err != nil {
+		return err
+	}
+	if err := removeBackup(sl.fs, sl.dbPath); err != nil {
 		return err
 	}
 	sl.complete = true

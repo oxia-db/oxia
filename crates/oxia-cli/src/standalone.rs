@@ -20,13 +20,14 @@ use clap::builder::{PossibleValue, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args};
 use oxia_config::Duration;
-use oxia_dataserver::option::Options;
-use oxia_dataserver::standalone::{Standalone, StandaloneConfig};
 use oxia_proto::replication::KeySortingType;
+use oxia_rt::Runtime;
+use oxia_server::config::Config;
+use oxia_server::{CancellationToken, DataServer, Server, ServerConfig, StandaloneShards};
 
 use crate::common::banner::{self, Field};
 use crate::common::version::{self, Info};
-use crate::server::catch_signals;
+use crate::server::{catch_signals, serve};
 
 #[derive(Debug, Args)]
 #[command(
@@ -62,6 +63,9 @@ pub(crate) struct Cmd {
     /// Retention time for the entries in the write-ahead-log
     #[arg(long, default_value = "1h")]
     wal_retention_time: Duration,
+    /// Memory in MB that the write-ahead-logs cache their entries in
+    #[arg(long, default_value_t = 256)]
+    wal_cache_size_mb: i64,
     /// Whether to sync data in write-ahead-logs
     #[arg(long, default_value_t = true, action = ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     wal_sync_data: bool,
@@ -80,61 +84,68 @@ impl Cmd {
     /// Runs the standalone server until SIGINT or SIGTERM, once it has printed
     /// its banner to the output that `banner` opens, if any.
     pub(crate) fn exec<W: Write>(&self, banner: Option<impl FnOnce() -> W>) -> io::Result<()> {
-        let config = self.config();
+        let (config, shards) = (self.config(), self.shards());
         if let Some(out) = banner {
-            print_banner(&mut out(), &config.data_server_options);
+            print_banner(&mut out(), &config);
         }
         let signals = catch_signals()?;
         version::register_metric(&Info::current());
-        let standalone = Standalone::try_new(config).map_err(io::Error::other)?;
-        tracing::info!(
-            public_port = standalone.public_port(),
-            wal_dir = %self.wal_dir.display(),
-            data_dir = %self.data_dir.display(),
-            "Started the standalone server"
-        );
-        let _ = signals.recv();
-        tracing::info!("Shutting down the standalone server");
-        standalone.close().map_err(io::Error::other)
+        Runtime::block_on_compio(|_| async move {
+            let config = ServerConfig::standalone(config, shards);
+            let ctx = CancellationToken::new();
+            let started = Server::bootstrap(config, ctx.clone()).await;
+            let server = started.map_err(io::Error::other)?;
+            tracing::info!(
+                public_port = server.public_port(),
+                wal_dir = %self.wal_dir.display(),
+                data_dir = %self.data_dir.display(),
+                "Started the standalone server"
+            );
+            serve(server, &ctx, "standalone server", signals).await
+        })?
     }
 
-    fn config(&self) -> StandaloneConfig {
-        let mut options = Options::default();
-        options
+    fn shards(&self) -> StandaloneShards {
+        StandaloneShards {
+            count: self.shards,
+            key_sorting: self.key_sorting,
+            notifications_enabled: self.notifications_enabled,
+        }
+    }
+
+    fn config(&self) -> Config {
+        let mut config = Config::default();
+        config
             .server
             .public
             .bind_address
             .clone_from(&self.public_addr);
-        options
+        config
             .observability
             .metric
             .bind_address
             .clone_from(&self.metrics_addr);
-        options.storage.wal.dir.clone_from(&self.wal_dir);
-        options.storage.wal.retention = self.wal_retention_time;
-        options.storage.wal.sync = Some(self.wal_sync_data);
-        options.storage.notification.retention = self.notifications_retention_time;
-        options.storage.database.dir.clone_from(&self.data_dir);
-        options.storage.database.read_cache_size_mb = self.db_cache_size_mb;
-        StandaloneConfig {
-            data_server_options: options,
-            num_shards: self.shards,
-            notifications_enabled: self.notifications_enabled,
-            key_sorting: self.key_sorting,
-        }
+        config.storage.wal.dir.clone_from(&self.wal_dir);
+        config.storage.wal.retention = self.wal_retention_time;
+        config.storage.wal.cache_size_mb = self.wal_cache_size_mb;
+        config.storage.wal.sync = Some(self.wal_sync_data);
+        config.storage.notification.retention = self.notifications_retention_time;
+        config.storage.database.dir.clone_from(&self.data_dir);
+        config.storage.database.read_cache_size_mb = self.db_cache_size_mb;
+        config
     }
 }
 
-fn print_banner(out: &mut impl Write, options: &Options) {
+fn print_banner(out: &mut impl Write, config: &Config) {
     let fields = vec![
         Field::new("Component", "STANDALONE"),
-        Field::new("Public Endpoint", &options.server.public.bind_address),
-        banner::metrics_field(&options.observability.metric),
-        banner::pprof_field(),
-        Field::new("WAL Dir", options.storage.wal.dir.display().to_string()),
+        Field::new("Public Endpoint", &config.server.public.bind_address),
+        banner::get_metrics_field(&config.observability.metric),
+        banner::get_pprof_field(),
+        Field::new("WAL Dir", config.storage.wal.dir.display().to_string()),
         Field::new(
             "Data Dir",
-            options.storage.database.dir.display().to_string(),
+            config.storage.database.dir.display().to_string(),
         ),
     ];
     banner::print(out, Info::current().version, fields);

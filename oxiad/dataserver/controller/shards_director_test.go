@@ -191,6 +191,15 @@ func TestShardsDirectorRoutesCheckpointAndCommitOffsetToTheHostingController(t *
 	assert.ErrorIs(t, sd.WithDatabase(absent, 0, func(string) error { return nil }), constant.ErrNodeIsNotMember)
 }
 
+func TestShardsDirectorGetLeaderFailsWhenClosed(t *testing.T) {
+	sd := newTestShardsDirector(t)
+	require.NoError(t, sd.Close())
+
+	lc, err := sd.GetLeader(1)
+	assert.ErrorIs(t, err, constant.ErrResourceUnavailable)
+	assert.Nil(t, lc)
+}
+
 func TestShardsDirectorGetOrCreateLeaderFollowerCloseError(t *testing.T) {
 	sd := newTestShardsDirector(t)
 	closeErr := errors.New("close failure")

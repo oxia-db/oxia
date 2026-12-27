@@ -253,9 +253,13 @@ func (s *controller) run(bo backoff.BackOff) error {
 	if err != nil {
 		return err
 	}
-	initShardMeta := common.Must(borrowedMeta, exists,
-		"bug: shard metadata missing while starting shard controller: namespace=", s.namespace, " shard=",
-		s.shard).UnsafeBorrow()
+	if !exists {
+		// The abort of a split deletes the child shards before the runtime
+		// closes their controllers
+		s.logger.Info("The shard is deleted, not starting its controller")
+		return nil
+	}
+	initShardMeta := borrowedMeta.UnsafeBorrow()
 
 	// Do initial check or leader election
 	switch {
@@ -268,6 +272,11 @@ func (s *controller) run(bo backoff.BackOff) error {
 		// triggering elections that would interfere with the split controller.
 		s.logger.Info("Child shard during split, waiting for split to complete")
 		s.waitForSplitComplete()
+		if s.ctx.Err() != nil {
+			// Closed during the split. If the split was aborted, the shard is
+			// gone, and the event loop can't handle the work queued meanwhile
+			return nil
+		}
 	case initShardMeta.Leader == nil || initShardMeta.GetStatusOrDefault() != proto.ShardStatusSteadyState,
 		// Only an election finishes a pending change, or reports the catch-up
 		// of the ensemble: the catch-up of the one before the restart is lost
@@ -332,8 +341,9 @@ func (s *controller) run(bo backoff.BackOff) error {
 
 // waitForSplitComplete blocks until the Split metadata is cleared from this
 // shard in the status resource, indicating the split controller has finished
-// and the shard can operate normally. This prevents the scheduler from
-// triggering elections that would interfere with the split controller.
+// and the shard can operate normally, or until the controller closes. This
+// prevents the scheduler from triggering elections that would interfere with
+// the split controller.
 func (s *controller) waitForSplitComplete() {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
@@ -870,9 +880,11 @@ func (s *controller) Refresh() {
 		s.logger.Warn("Failed to refresh the ensemble addresses", slog.Any("error", err))
 		return
 	}
-	shardMeta := common.Must(borrowedMeta, exists,
-		"bug: shard metadata missing while syncing server addresses: namespace=", s.namespace, " shard=",
-		s.shard).UnsafeBorrow()
+	if !exists {
+		// The abort of a split deleted the shard, and is closing its controller
+		return
+	}
+	shardMeta := borrowedMeta.UnsafeBorrow()
 	needSync := false
 	for _, candidate := range shardMeta.Ensemble {
 		// A data server that left keeps the addresses it drains from, also

@@ -22,7 +22,7 @@ use oxia_config::DEFAULT_INTERNAL_PORT;
 use oxia_config::Duration;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
-use oxia_rpc::client_pool::ClientPool;
+use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
 
@@ -90,17 +90,11 @@ impl Cmd {
         };
         let request = Bytes::from(request.encode_to_vec());
         let timeout = Some(self.timeout.to_duration());
-        let checked = Runtime::block_on_compio(|runtime| async move {
-            let pool = ClientPool::new(&runtime, tls, None);
-            let checked = async {
-                let connection = pool.health_rpc(&target)?;
-                connection
-                    .invoke(HEALTH_CHECK, request, HeaderMap::new(), timeout)
-                    .await
-            };
-            let checked = checked.await;
-            pool.close();
-            checked
+        let checked = Runtime::block_on_compio(|_| async move {
+            let client = Client::new(build_endpoint(&target, tls)?.connect_lazy());
+            client
+                .invoke(HEALTH_CHECK, request, HeaderMap::new(), timeout)
+                .await
         })?;
         let response = checked.map_err(io::Error::other)?;
         let response =

@@ -739,7 +739,7 @@ func (t *wal) clearWithoutLock() error {
 		t.drainPendingCloseSegments(),
 		t.currentSegment.Close(),
 		t.readOnlySegments.Close(),
-		t.fs.RemoveAll(t.walPath),
+		t.removeSegments(),
 	)
 
 	if err != nil {
@@ -775,7 +775,36 @@ func (t *wal) Delete() error {
 
 	return multierr.Combine(
 		t.closeWithoutLock(),
-		t.fs.RemoveAll(t.walPath),
+		t.removeSegments(),
+	)
+}
+
+// removeSegments removes the segments of the wal, from the last to the first,
+// then its directory. It stops at the first failure: a removal that fails, or
+// whose process is killed, leaves the first entries of the log. The last ones
+// would leave a gap after the entries that the database has applied, and a
+// follower acknowledges the entries that follow a gap, but never applies them.
+func (t *wal) removeSegments() error {
+	segments, err := listAllSegments(t.fs, t.walPath)
+	if err != nil {
+		return err
+	}
+	for i := len(segments) - 1; i >= 0; i-- {
+		if err = t.removeSegment(segments[i]); err != nil {
+			return err
+		}
+	}
+	return t.fs.RemoveAll(t.walPath)
+}
+
+func (t *wal) removeSegment(baseOffset int64) error {
+	c, err := newSegmentConfig(t.fs, t.walPath, baseOffset)
+	if err != nil {
+		return err
+	}
+	return multierr.Combine(
+		vfs.RemoveFileIfExists(t.fs, c.idxPath),
+		vfs.RemoveFileIfExists(t.fs, c.txnPath),
 	)
 }
 
@@ -927,14 +956,8 @@ func (t *wal) discardTrailingSegment(baseOffset int64) error {
 		slog.String("wal-path", t.walPath),
 		slog.Int64("base-offset", baseOffset))
 
-	c, err := newSegmentConfig(t.fs, t.walPath, baseOffset)
+	err := t.removeSegment(baseOffset)
 	if err != nil {
-		return err
-	}
-	if err = multierr.Combine(
-		vfs.RemoveFileIfExists(t.fs, c.idxPath),
-		vfs.RemoveFileIfExists(t.fs, c.txnPath),
-	); err != nil {
 		return err
 	}
 

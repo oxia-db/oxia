@@ -13,30 +13,21 @@
 // limitations under the License.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cmp::Reverse;
 use std::future::poll_fn;
-use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
-use buffa::{EnumValue, Message, MessageField};
-use bytes::Bytes;
-use http::HeaderMap;
-use oxia_backoff::backoff::{new_back_off, new_back_off_with_initial_interval};
+use buffa::{EnumValue, MessageField};
+use oxia_backoff::backoff::new_back_off_with_initial_interval;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_error::{Code, Status};
-use oxia_proto::io::oxia::proto::v1::{
-    NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
-};
 use oxia_proto::replication::{
-    AddFollowerRequest, BecomeLeaderRequest, EntryId, Feature, FollowerFeatures, GetStatusRequest,
-    GetStatusResponse, HandshakeRequest, HandshakeResponse, NewTermOptions, NewTermRequest,
-    NewTermResponse, ServingStatus,
+    AddFollowerRequest, BecomeLeaderRequest, EntryId, Feature, FollowerFeatures, GetStatusResponse,
+    NewTermOptions, NewTermResponse, ServingStatus,
 };
-use oxia_rpc::client_pool::ClientPool;
-use oxia_rpc::grpc::METADATA_INSTANCE_ID;
-use oxia_rpc::grpcmetrics::RpcType;
 
+use super::calls::Calls;
 use super::cluster::Cluster;
 
 #[cfg(test)]
@@ -45,10 +36,6 @@ mod tests;
 
 /// The shard of the default namespace that the coordinator drives.
 pub const SHARD: i64 = 0;
-
-const INSTANCE: &str = "simulation";
-
-const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
 const QUORUM_FENCING_GRACE_PERIOD: Duration = Duration::from_millis(100);
 
@@ -64,11 +51,10 @@ const ELECTION_RETRY: Duration = Duration::from_secs(1);
 /// Its state, the term and the leader, stays in memory: it doesn't crash.
 pub struct Coordinator<'c> {
     cluster: &'c Cluster,
-    pool: ClientPool,
+    pub(super) calls: Calls<'c>,
     term: Cell<i64>,
     leader: Cell<Option<usize>>,
     elected: RefCell<Vec<(i64, usize)>>,
-    features: RefCell<HashMap<usize, Vec<EnumValue<Feature>>>>,
     term_features: RefCell<Vec<EnumValue<Feature>>>,
 }
 
@@ -76,18 +62,44 @@ impl<'c> Coordinator<'c> {
     /// The coordinator of `cluster`, outside its machines.
     #[must_use]
     pub fn new(cluster: &'c Cluster) -> Self {
-        let instance =
-            Rc::new(|| HashMap::from([(METADATA_INSTANCE_ID.to_owned(), INSTANCE.to_owned())]));
-        let pool = ClientPool::new(cluster.runtime(), None, Some(instance));
+        Coordinator::of_shard(cluster, SHARD)
+    }
+
+    /// The coordinator of `shard`, which has no term yet.
+    pub(super) fn of_shard(cluster: &'c Cluster, shard: i64) -> Self {
         Coordinator {
             cluster,
-            pool,
+            calls: Calls::new(cluster, shard),
             term: Cell::new(0),
             leader: Cell::new(None),
             elected: RefCell::default(),
-            features: RefCell::default(),
             term_features: RefCell::default(),
         }
+    }
+
+    /// Another coordinator, which takes over from this one: it goes on from the
+    /// same term and leader, as Go's from those that the last one stored, on
+    /// connections of its own.
+    #[must_use]
+    pub fn successor(&self) -> Self {
+        let successor = Coordinator::of_shard(self.cluster, self.shard());
+        successor.record(self.term(), self.leader());
+        successor
+    }
+
+    pub(super) fn cluster(&self) -> &'c Cluster {
+        self.cluster
+    }
+
+    /// Goes on from `leader`, if any, in `term`.
+    pub(super) fn record(&self, term: i64, leader: Option<usize>) {
+        self.term.set(term);
+        self.leader.set(leader);
+    }
+
+    /// The shard that it drives.
+    pub fn shard(&self) -> i64 {
+        self.calls.shard()
     }
 
     /// The term of the last election.
@@ -117,11 +129,25 @@ impl<'c> Coordinator<'c> {
     /// `Unavailable` when less than a majority is fenced, or the status that
     /// `BecomeLeader` failed with.
     pub async fn elect(&self) -> Result<usize, Status> {
+        self.elect_preferring(None).await
+    }
+
+    /// Elects as [`elect`](Self::elect) does, and makes server `to` the leader
+    /// unless another one has a higher head entry, as Go's transfer of a leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`elect`](Self::elect).
+    pub async fn transfer(&self, to: usize) -> Result<usize, Status> {
+        self.elect_preferring(Some(to)).await
+    }
+
+    async fn elect_preferring(&self, preferred: Option<usize>) -> Result<usize, Status> {
         self.leader.set(None);
         let term = self.term.get() + 1;
         self.term.set(term);
-        let features = self.negotiate_features().await;
-        *self.term_features.borrow_mut() = features.clone();
+        let features = self.calls.negotiate_features().await;
+        *self.term_features.borrow_mut() = features;
         let heads = self.fence_quorum(term).await;
         if heads.len() < self.cluster.len() / 2 + 1 {
             let message = format!(
@@ -131,42 +157,21 @@ impl<'c> Coordinator<'c> {
             );
             return Err(Status::new(Code::Unavailable, message));
         }
-        let head = |response: &NewTermResponse| {
-            let head = response
-                .head_entry_id
-                .as_option()
-                .cloned()
-                .unwrap_or_default();
-            (head.term, head.offset)
-        };
-        let (leader, _) = heads
-            .iter()
-            .max_by_key(|(i, response)| (head(response), std::cmp::Reverse(*i)))
-            .expect("checked: a majority");
-        let leader = *leader;
+        let leader = most_up_to_date(&heads, preferred).expect("checked: a majority");
         let followers = heads.iter().filter(|(i, _)| *i != leader);
         let request = BecomeLeaderRequest {
-            namespace: DEFAULT_NAMESPACE.into(),
-            shard: SHARD,
-            term,
-            replication_factor: u32::try_from(self.cluster.len()).unwrap_or(u32::MAX),
-            follower_maps: followers
-                .clone()
-                .map(|(i, response)| (self.cluster.internal_address(*i), entry(response)))
-                .collect(),
             follower_commit_offsets: followers
                 .filter_map(|(i, response)| {
                     Some((self.cluster.internal_address(*i), response.commit_offset?))
                 })
                 .collect(),
-            features_supported: features,
-            ..BecomeLeaderRequest::default()
+            ..self.leadership(term, leader, &heads)
         };
-        self.call(leader, "BecomeLeader", &request).await?;
+        self.calls.call(leader, "BecomeLeader", &request).await?;
         self.leader.set(Some(leader));
         self.elected.borrow_mut().push((term, leader));
         for i in (0..self.cluster.len()).filter(|i| self.cluster.is_running(*i)) {
-            self.push_assignments_with_retries(i, leader).await;
+            self.calls.push_assignments_with_retries(i, leader).await;
         }
         Ok(leader)
     }
@@ -180,9 +185,7 @@ impl<'c> Coordinator<'c> {
     /// `FailedPrecondition` when no leader is elected, or the status of the
     /// call that failed.
     pub async fn add_follower(&self, i: usize) -> Result<(), Status> {
-        let Some(leader) = self.leader.get() else {
-            return Err(Status::new(Code::FailedPrecondition, "no leader"));
-        };
+        let leader = self.leader.get().ok_or_else(no_leader)?;
         let term = self.term.get();
         let following = self
             .status(i)
@@ -194,18 +197,18 @@ impl<'c> Coordinator<'c> {
         let response = self.fence(i, term).await?;
         let request = AddFollowerRequest {
             namespace: DEFAULT_NAMESPACE.into(),
-            shard: SHARD,
+            shard: self.shard(),
             term,
             follower_name: self.cluster.internal_address(i).into(),
             follower_head_entry_id: MessageField::some(entry(&response)),
             follower_commit_offset: response.commit_offset,
             follower_features: MessageField::some(FollowerFeatures {
-                supported: self.features.borrow().get(&i).cloned().unwrap_or_default(),
+                supported: self.calls.supported_features(i),
                 ..FollowerFeatures::default()
             }),
             ..AddFollowerRequest::default()
         };
-        self.call(leader, "AddFollower", &request).await?;
+        self.calls.call(leader, "AddFollower", &request).await?;
         Ok(())
     }
 
@@ -216,7 +219,7 @@ impl<'c> Coordinator<'c> {
         loop {
             match self.elect().await {
                 Ok(leader) => return leader,
-                Err(_) => self.cluster.runtime().sleep(ELECTION_RETRY).await,
+                Err(_) => oxia_rt::sleep(ELECTION_RETRY).await,
             }
         }
     }
@@ -228,13 +231,13 @@ impl<'c> Coordinator<'c> {
     ///
     /// # Errors
     ///
-    /// `FailedPrecondition` when no leader is elected, and `Aborted` once the
-    /// term of the leader isn't the current one, as Go stops on
-    /// `ErrInvalidTerm`.
+    /// `FailedPrecondition` when no leader is elected, or when the leader refuses
+    /// the server, e.g. as its last entry is of a later term than the last one
+    /// that the leader had, and `Aborted` once the term of the leader isn't the
+    /// current one: Go stops on `ErrInvalidTerm`, in both cases.
     pub async fn add_follower_with_retries(&self, i: usize) -> Result<(), Status> {
         let term = self.term.get();
-        let mut back_off =
-            new_back_off_with_initial_interval(self.cluster.runtime(), ELECTION_RETRY);
+        let mut back_off = new_back_off_with_initial_interval(ELECTION_RETRY);
         loop {
             if self.term.get() != term {
                 return Err(Status::new(Code::Aborted, "a new term started"));
@@ -244,7 +247,7 @@ impl<'c> Coordinator<'c> {
                 Err(status) if status.code() == Code::FailedPrecondition => return Err(status),
                 Err(_) => {
                     let wait = back_off.next().expect("the backoff never ends");
-                    self.cluster.runtime().sleep(wait).await;
+                    oxia_rt::sleep(wait).await;
                 }
             }
         }
@@ -270,15 +273,54 @@ impl<'c> Coordinator<'c> {
         leader
     }
 
+    /// Elects the leader again, in a new term, whatever the logs of the others
+    /// hold, as Go's split does for a child, whose members had their entries from
+    /// the leader of the parent (`reelectChild`). `BecomeLeader` has no deadline:
+    /// a follower that needs a snapshot can take long.
+    ///
+    /// # Errors
+    ///
+    /// `FailedPrecondition` when no leader is elected, and those of
+    /// [`elect`](Self::elect).
+    pub(super) async fn reelect(&self) -> Result<(), Status> {
+        let leader = self.leader.get().ok_or_else(no_leader)?;
+        // Recorded first: a leader refuses the term that it leads already
+        let term = self.term.get() + 1;
+        self.term.set(term);
+        let features = self.calls.negotiate_features().await;
+        *self.term_features.borrow_mut() = features;
+        let options = self.term_options();
+        let heads = self.calls.fence_ensemble(term, Some(&options)).await?;
+        let request = self.leadership(term, leader, &heads);
+        let led = self
+            .calls
+            .call_within(None, leader, "BecomeLeader", &request);
+        led.await?;
+        self.elected.borrow_mut().push((term, leader));
+        Ok(())
+    }
+
+    /// Deletes the shard on server `i`, in the current term.
+    ///
+    /// # Errors
+    ///
+    /// The status that the call failed with.
+    pub async fn delete(&self, i: usize) -> Result<(), Status> {
+        self.calls.delete_shard(i, self.term.get()).await
+    }
+
     /// Whether the leader still leads in the current term.
     pub async fn leader_serves(&self) -> bool {
         let Some(leader) = self.leader.get() else {
             return false;
         };
         let status = self.check_status(leader).await;
-        status.is_ok_and(|status| {
-            status.term == self.term.get() && status.status == ServingStatus::LEADER
-        })
+        status.is_ok_and(|status| self.leads(&status))
+    }
+
+    /// Whether `status` is that of a leader in the current term.
+    pub(super) fn leads(&self, status: &GetStatusResponse) -> bool {
+        status.term == self.term.get() && status.status == ServingStatus::LEADER
     }
 
     /// The status of server `i` for the shard.
@@ -287,12 +329,7 @@ impl<'c> Coordinator<'c> {
     ///
     /// The status that the call failed with.
     pub async fn status(&self, i: usize) -> Result<GetStatusResponse, Status> {
-        let request = GetStatusRequest {
-            shard: SHARD,
-            ..GetStatusRequest::default()
-        };
-        let response = self.call(i, "GetStatus", &request).await?;
-        decode(&response)
+        self.calls.status(i).await
     }
 
     /// The status of server `i` for the shard, for the checks of a test, once
@@ -325,9 +362,8 @@ impl<'c> Coordinator<'c> {
                 return Poll::Ready(());
             }
             if heads.len() >= majority {
-                let runtime = self.cluster.runtime();
                 let grace = grace
-                    .get_or_insert_with(|| Box::pin(runtime.sleep(QUORUM_FENCING_GRACE_PERIOD)));
+                    .get_or_insert_with(|| Box::pin(oxia_rt::sleep(QUORUM_FENCING_GRACE_PERIOD)));
                 return grace.as_mut().poll(cx);
             }
             Poll::Pending
@@ -338,120 +374,37 @@ impl<'c> Coordinator<'c> {
     }
 
     async fn fence(&self, i: usize, term: i64) -> Result<NewTermResponse, Status> {
-        self.handshake(i).await?;
-        let request = NewTermRequest {
+        let options = Some(self.term_options());
+        self.calls.new_term(i, term, options).await
+    }
+
+    fn term_options(&self) -> NewTermOptions {
+        NewTermOptions {
+            features: self.term_features.borrow().clone(),
+            ..NewTermOptions::default()
+        }
+    }
+
+    /// What makes server `leader` the leader of `term`, with the others of
+    /// `heads`, which are fenced, as its followers.
+    fn leadership(
+        &self,
+        term: i64,
+        leader: usize,
+        heads: &[(usize, NewTermResponse)],
+    ) -> BecomeLeaderRequest {
+        let followers = heads.iter().filter(|(i, _)| *i != leader);
+        BecomeLeaderRequest {
             namespace: DEFAULT_NAMESPACE.into(),
-            shard: SHARD,
+            shard: self.shard(),
             term,
-            options: MessageField::some(NewTermOptions {
-                features: self.term_features.borrow().clone(),
-                ..NewTermOptions::default()
-            }),
-            ..NewTermRequest::default()
-        };
-        decode(&self.call(i, "NewTerm", &request).await?)
-    }
-
-    /// Binds server `i` to this coordinator, which its internal port needs
-    /// before any other call of the coordinator's.
-    async fn handshake(&self, i: usize) -> Result<(), Status> {
-        let handshake = HandshakeRequest {
-            instance_id: INSTANCE.into(),
-            ..HandshakeRequest::default()
-        };
-        let response: HandshakeResponse = decode(&self.call(i, "Handshake", &handshake).await?)?;
-        self.features
-            .borrow_mut()
-            .insert(i, response.features_supported);
-        Ok(())
-    }
-
-    async fn negotiate_features(&self) -> Vec<EnumValue<Feature>> {
-        for i in 0..self.cluster.len() {
-            if !self.features.borrow().contains_key(&i) {
-                let _ = self.handshake(i).await;
-            }
-        }
-        let features = self.features.borrow();
-        let Some(all) = (0..self.cluster.len())
-            .map(|i| features.get(&i))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Vec::new();
-        };
-        let mut negotiated: Vec<_> = all
-            .first()
-            .into_iter()
-            .flat_map(|supported| supported.iter())
-            .filter(|feature| all.iter().all(|supported| supported.contains(feature)))
-            .copied()
-            .collect();
-        negotiated.sort_by_key(EnumValue::to_i32);
-        negotiated.dedup();
-        negotiated
-    }
-
-    /// Pushes the assignments of `leader` to server `i` until one push goes
-    /// through, as Go's `sendAssignmentsDispatchWithRetries` does, with the
-    /// backoff of `NewBackOff`: a server refuses every client until it has its
-    /// assignments. Each attempt binds the server first, as Go pushes only to
-    /// a server that its health checks, which bind it, find available
-    /// (`openAssignmentsStream`).
-    async fn push_assignments_with_retries(&self, i: usize, leader: usize) {
-        let mut back_off = new_back_off(self.cluster.runtime());
-        while self.handshake(i).await.is_err() || self.push_assignments(i, leader).await.is_err() {
-            let wait = back_off.next().expect("the backoff never ends");
-            self.cluster.runtime().sleep(wait).await;
-        }
-    }
-
-    async fn push_assignments(&self, i: usize, leader: usize) -> Result<(), Status> {
-        let assignment = ShardAssignment {
-            shard: SHARD,
-            leader: self.cluster.public_address(leader).into_bytes(),
-            ..ShardAssignment::default()
-        };
-        let namespace = NamespaceShardsAssignment {
-            assignments: vec![assignment],
-            ..NamespaceShardsAssignment::default()
-        };
-        let assignments = ShardAssignments {
-            namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
-                .into_iter()
+            replication_factor: u32::try_from(self.cluster.len()).unwrap_or(u32::MAX),
+            follower_maps: followers
+                .map(|(i, response)| (self.cluster.internal_address(*i), entry(response)))
                 .collect(),
-            allowed_authorities: (0..self.cluster.len())
-                .map(|i| self.cluster.public_address(i).into_bytes())
-                .collect(),
-            ..ShardAssignments::default()
-        };
-        let connection = self
-            .pool
-            .replication_rpc(&self.cluster.internal_address(i))?;
-        let method = "/replication.OxiaCoordination/PushShardAssignments";
-        let stream = connection
-            .new_stream(
-                method,
-                RpcType::ClientStream,
-                HeaderMap::new(),
-                Some(RPC_TIMEOUT),
-            )
-            .await?;
-        stream.send_msg(assignments.encode_to_bytes()).await?;
-        stream.close_send();
-        while stream.recv_msg().await?.is_some() {}
-        Ok(())
-    }
-
-    async fn call(&self, i: usize, method: &str, request: &impl Message) -> Result<Bytes, Status> {
-        let connection = self
-            .pool
-            .replication_rpc(&self.cluster.internal_address(i))?;
-        let method = format!("/replication.OxiaCoordination/{method}");
-        let request = request.encode_to_bytes();
-        let timeout = Some(RPC_TIMEOUT);
-        connection
-            .invoke(&method, request, HeaderMap::new(), timeout)
-            .await
+            features_supported: self.term_features.borrow().clone(),
+            ..BecomeLeaderRequest::default()
+        }
     }
 }
 
@@ -464,14 +417,28 @@ impl std::fmt::Debug for Coordinator<'_> {
     }
 }
 
+fn no_leader() -> Status {
+    Status::new(Code::FailedPrecondition, "no leader")
+}
+
+/// The server of `heads` with the highest head entry: of several, `preferred`,
+/// else the first.
+pub(super) fn most_up_to_date(
+    heads: &[(usize, NewTermResponse)],
+    preferred: Option<usize>,
+) -> Option<usize> {
+    let rank = |(i, response): &(usize, NewTermResponse)| {
+        let head = entry(response);
+        let is_preferred = Some(*i) == preferred;
+        (head.term, head.offset, is_preferred, Reverse(*i))
+    };
+    heads.iter().max_by_key(|head| rank(head)).map(|(i, _)| *i)
+}
+
 fn entry(response: &NewTermResponse) -> EntryId {
     response
         .head_entry_id
         .as_option()
         .cloned()
         .unwrap_or_default()
-}
-
-fn decode<M: Message + Default>(bytes: &[u8]) -> Result<M, Status> {
-    M::decode_from_slice(bytes).map_err(|error| Status::new(Code::Internal, error.to_string()))
 }

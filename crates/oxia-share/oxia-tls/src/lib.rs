@@ -22,6 +22,7 @@
 //! keep the TLS 1.2 ones that they list, as Go does; and a client names the
 //! server it expects beside its configuration, in [`ClientTlsConfig`].
 
+mod error;
 mod key_pair_files;
 mod skip_server_verification;
 #[cfg(any(test, feature = "test-util"))]
@@ -40,4 +41,5 @@ mod tls_options;
 /// rustls, whose configurations the options make.
 pub use compio_tls::rustls;
 
-pub use self::tls_options::{ClientTlsConfig, TlsError, TlsOptions, VERSION_TLS12, VERSION_TLS13};
+pub use self::error::TlsError;
+pub use self::tls_options::{ClientTlsConfig, TlsOptions, VERSION_TLS12, VERSION_TLS13};

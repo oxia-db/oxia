@@ -813,8 +813,9 @@ func (fc *followerController) InstallSnapshot(stream proto.OxiaLogReplication_Se
 		return err
 	}
 
-	// From here on the WAL and the database content get replaced, even if
-	// the install fails: the state applier must not apply what it read before
+	// From here on the WAL content is gone, even if the install fails, and the
+	// database gets replaced: the state applier must not apply what it read
+	// before
 	fc.snapshotGeneration++
 	if err = fc.wal.Clear(); err != nil {
 		return errors.Wrapf(multierr.Combine(constant.ErrResourceUnavailable, err), "failed to clear WAL")
@@ -833,7 +834,8 @@ func (fc *followerController) InstallSnapshot(stream proto.OxiaLogReplication_Se
 			if initErr == nil {
 				fc.db = db
 				// The follower is left with the entries of the recovered
-				// database: none if the snapshot loader wiped it already
+				// database: the one it had, or the snapshot if it was in
+				// place already
 				fc.lastAppendedOffset.Store(commitOffset)
 				fc.commitOffset.Store(commitOffset)
 				fc.advertisedCommitOffset.Store(commitOffset)

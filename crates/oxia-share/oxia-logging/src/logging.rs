@@ -22,7 +22,7 @@ use std::io;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use tracing::Level;
-use tracing::level_filters::LevelFilter;
+use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{Registry, fmt, reload};
@@ -37,13 +37,16 @@ mod tests;
 /// `DefaultLogLevel`.
 pub const DEFAULT_LOG_LEVEL: Level = Level::INFO;
 
+/// Where grpc-compio opens the span of a call, at info.
+const CALL_SPANS: &str = "grpc_compio::trace";
+
 /// The logger of the process, once configured.
 static LOGGER: OnceLock<Mutex<Logger>> = OnceLock::new();
 
 struct Logger {
     /// The level of the logs, as Go's `LogLevel`.
     level: Level,
-    handle: reload::Handle<LevelFilter, Registry>,
+    handle: reload::Handle<Targets, Registry>,
 }
 
 /// Configures the logger of the process, as Go's `ConfigureLogger`: it logs
@@ -59,7 +62,7 @@ pub fn configure_logger(level: Level, json: bool) {
     let mut configured = false;
     let logger = LOGGER.get_or_init(|| {
         configured = true;
-        let (filter, handle) = reload::Layer::new(LevelFilter::from_level(level));
+        let (filter, handle) = reload::Layer::new(filter(level));
         let logs = tracing_subscriber::registry().with(filter);
         let format = fmt::layer().with_writer(io::stdout);
         if json {
@@ -106,5 +109,21 @@ pub fn parse_log_level(level: &str) -> Option<Level> {
 fn set_level(logger: &mut Logger, level: Level) {
     logger.level = level;
     // Fails only once the subscriber is gone, which the global one never is
-    let _ = logger.handle.reload(LevelFilter::from_level(level));
+    let _ = logger.handle.reload(filter(level));
+}
+
+/// What is logged at `level`: what is at `level` or above.
+///
+/// Info leaves out the spans of the calls: the logger formats the fields of
+/// each one, which shows in the CPU of small reads, while only a line that is
+/// logged inside a span has them. Debug keeps them, to tell the calls apart.
+fn filter(level: Level) -> Targets {
+    let call_spans = if level == Level::INFO {
+        Level::WARN
+    } else {
+        level
+    };
+    Targets::new()
+        .with_default(level)
+        .with_target(CALL_SPANS, call_spans)
 }

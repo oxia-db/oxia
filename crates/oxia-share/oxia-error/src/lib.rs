@@ -12,11 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The statuses that the calls end with, as grpc-go gives them, and the errors
-//! of Oxia's protocol, which map to them.
+//! The errors of Oxia's protocol, and the statuses of gRPC that they are to the
+//! clients.
 
 mod errors;
-mod status;
 
-pub use self::errors::{LeaderHint, ProtocolError, with_unknown_reason};
-pub use self::status::{Code, Status, code_of};
+pub use self::errors::{LeaderHint, ProtocolError, code_name, with_unknown_reason};
+pub use grpc_compio::{Code, Status};

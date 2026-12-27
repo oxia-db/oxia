@@ -19,39 +19,17 @@
 //! checks them: here the options of each server do it, as the data server's
 //! `Options::read` does.
 
-use std::path::{Path, PathBuf};
-use std::{fs, io};
+use std::fs;
+use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 
+use crate::error::CodecError;
+
 #[cfg(test)]
 #[path = "test/codec.rs"]
 mod tests;
-
-/// Why a configuration file couldn't be read.
-#[derive(Debug, thiserror::Error)]
-pub enum CodecError {
-    /// The file couldn't be read.
-    #[error("failed to read {}: {source}", path.display())]
-    Read {
-        /// The path of the file.
-        path: PathBuf,
-        /// What reading it failed with.
-        #[source]
-        source: io::Error,
-    },
-    /// The file isn't YAML, or has a value that its key can't take.
-    #[error("failed to parse {} as YAML: {source}", path.display())]
-    Parse {
-        /// The path of the file.
-        path: PathBuf,
-        /// What parsing it failed with, boxed: it holds the place of the
-        /// failure in the file, with an excerpt of it.
-        #[source]
-        source: Box<serde_saphyr::Error>,
-    },
-}
 
 /// Reads the YAML file at `path` into options, as Go's yaml.v3 decodes one
 /// into options that have no value yet. As yaml.v3 does:

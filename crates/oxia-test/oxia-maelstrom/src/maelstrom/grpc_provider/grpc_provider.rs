@@ -22,14 +22,16 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use buffa_types::google::protobuf::Int64Value;
-use oxia_error::Status;
-use oxia_rpc::client_pool::ClientPool;
+use oxia_error::{Status, code_name};
+use oxia_rpc::client::ClientPool;
+use oxia_rpc::headers::METADATA_INSTANCE_ID;
 use oxia_rt::Runtime;
 use serde::Serialize;
 
 use super::replicate::ReplicateServerStream;
+use crate::error::MessageError;
 use crate::maelstrom::messages::{
-    BaseMessageBody, Message, MessageError, MsgType, Output, OxiaMessage, OxiaProto,
+    BaseMessageBody, Message, MsgType, Output, OxiaMessage, OxiaProto,
 };
 use crate::proto::replication::{
     AddFollowerResponse, BecomeLeaderResponse, DeleteShardResponse, GetStatusResponse,
@@ -80,16 +82,11 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
         instance_id: &str,
     ) -> Rc<Self> {
         let instance_id = instance_id.to_owned();
-        let metadata = Rc::new(move || {
-            HashMap::from([(
-                oxia_rpc::grpc::METADATA_INSTANCE_ID.to_owned(),
-                instance_id.clone(),
-            )])
-        });
+        let headers = Rc::new(move || vec![(METADATA_INSTANCE_ID, instance_id.clone())]);
         Rc::new(GrpcProvider {
             runtime: runtime.clone(),
             output,
-            pool: ClientPool::new(runtime, None, Some(metadata)),
+            pool: ClientPool::new(None, Some(headers)),
             internal: internal.to_owned(),
             public: public.to_owned(),
             replicate_streams: RefCell::default(),
@@ -212,7 +209,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
 pub(super) fn status_text(status: Status) -> String {
     format!(
         "rpc error: code = {} desc = {}",
-        status.code(),
+        code_name(status.code()),
         status.message()
     )
 }

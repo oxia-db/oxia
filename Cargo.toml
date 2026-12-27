@@ -16,24 +16,22 @@
 [workspace]
 members = [
     "crates/oxia-cli",
-    "crates/oxia-dataserver/oxia-dataserver",
-    "crates/oxia-dataserver/oxia-dscp",
-    "crates/oxia-dataserver/oxia-dsdp/oxia-checksum",
-    "crates/oxia-dataserver/oxia-dsdp/oxia-db",
-    "crates/oxia-dataserver/oxia-dsdp/oxia-dsdp",
-    "crates/oxia-dataserver/oxia-dsdp/oxia-key",
-    "crates/oxia-dataserver/oxia-dsdp/oxia-wal",
+    "crates/oxia-dataserver/oxia-crc",
+    "crates/oxia-dataserver/oxia-ctl",
+    "crates/oxia-dataserver/oxia-db",
+    "crates/oxia-dataserver/oxia-key",
+    "crates/oxia-dataserver/oxia-server",
+    "crates/oxia-dataserver/oxia-shard",
+    "crates/oxia-share/oxia-async",
     "crates/oxia-share/oxia-auth",
     "crates/oxia-share/oxia-backoff",
     "crates/oxia-share/oxia-config",
     "crates/oxia-share/oxia-error",
-    "crates/oxia-share/oxia-http",
     "crates/oxia-share/oxia-logging",
     "crates/oxia-share/oxia-metrics",
     "crates/oxia-share/oxia-proto",
     "crates/oxia-share/oxia-rpc",
     "crates/oxia-share/oxia-rt",
-    "crates/oxia-share/oxia-stream",
     "crates/oxia-share/oxia-tls",
     "crates/oxia-share/oxia-yaml",
     "crates/oxia-test/oxia-compat",
@@ -68,39 +66,44 @@ clap_complete = "4.6"
 # roble's version (docs/rust/implementation-plan.md §2). Its default features
 # are its runtime and, on Linux, io_uring.
 compio = "0.19.2"
-# compio's IO, at compio's version, for its buffered stream with the traits of
-# futures' IO (`compat`), which HTTP/1.1 reads and writes. Not
-# through compio's `io-compat`, which puts QUIC's crates in Cargo.lock.
-compio-io = "0.10.1"
 # roble's, with its features: the default ones add a C FFI and a panic handler.
 crc-fast = { version = "1.10", default-features = false, features = ["std"] }
+# The HTTP client that fetches the documents of an OIDC issuer.
+cyper = { version = "0.9.0", default-features = false, features = ["rustls"] }
 # TLS on compio, with rustls on ring: compio-tls at compio's version. Not
 # through compio's `rustls` or `ring`, which put QUIC's crates in Cargo.lock.
 compio-tls = { version = "0.10", default-features = false, features = ["ring"] }
 # Simulated builds (`--cfg compio_sim`, docs/rust/5-testing.md) only: compio
 # 0.19.2 with the hooks that compio-sim needs, as the interim compio-dst
-# crates, which keep compio's library names (`compio`, `compio_io`,
+# crates, which keep compio's library names (`compio` and
 # `compio_tls`), so the code is the same in both builds. A crate takes the
 # crates above under `cfg(not(compio_sim))` and these under `cfg(compio_sim)`:
 # a second compio wouldn't see the simulated clock. Once compio ships the
 # hooks, only the manifests change (compio-rs/compio#1217).
 compio-dst = "=0.19.2-dst.5"
-compio-dst-io = "=0.10.1-dst.5"
 compio-dst-tls = { version = "=0.10.0-dst.5", default-features = false, features = ["ring"] }
 # The deterministic simulation of compio: a seeded scheduler, virtual time,
 # and simulated machines, processes, disks and networks, under `--cfg
 # compio_sim` only. Each of its versions works with one compio-dst: the one
 # grpc-compio pins.
-compio-sim = { version = "0.4.8", default-features = false }
-# The traits of the IO of compio's buffered stream.
-futures-io = "0.3"
+compio-sim = { version = "0.4.12", default-features = false }
+# The write-ahead log of the shards: one writer and many cursors on compio, in
+# the format of the Go WAL (`Format::V1`). It pins the compio-dst that
+# grpc-compio pins.
+fanwal = "0.9"
+# The trait of the streams that the handlers reply with.
+futures-core = "0.3"
+# The streams that the services of the tests reply with.
+futures-util = { version = "0.3", default-features = false }
+# The random numbers of the system, for the jitter of the backoffs: compio-sim
+# gives those of the seed.
+getrandom = "0.4"
 # gRPC on compio: the servers and clients of the TCP and TLS ports. Its API
 # may change between minor versions before 1.0.
-grpc-compio = { version = "0.11.0", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
-# The parser of the heads of HTTP/1.1 messages, for the endpoint that serves the
-# metrics to Prometheus, as Go's net/http does, and the client that fetches
-# the discovery document and the keys of an OIDC issuer. No dependencies.
-httparse = "1.10"
+grpc-compio = { version = "0.13.0", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
+# Its generator of the services that the servers implement. Its default features
+# are those of prost-build, which it is made on.
+grpc-compio-build = "0.13.0"
 # The JWS of the tokens that the OIDC provider verifies, their signatures and
 # their claims, as go-oidc and go-jose check them: with the pure-Rust crypto of
 # RustCrypto, as the crate has no ring backend, and its PEM keys, which the
@@ -108,7 +111,7 @@ httparse = "1.10"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 # The heads of the requests and responses of gRPC and of the metrics endpoint.
 http = "1"
-# The numbers of the errors of an accept that grpc-go retries.
+# The numbers of the errors of the system, for the tests.
 libc = "0.2"
 # What roble records its metrics with, for its `Producer`, which exports the
 # histograms through a reader of the SDK. At roble's version: the producer
@@ -133,33 +136,36 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
     "experimental_metrics_custom_reader",
     "experimental_metrics_producer",
 ] }
+oxia-async = { path = "crates/oxia-share/oxia-async" }
 oxia-auth = { path = "crates/oxia-share/oxia-auth" }
 oxia-backoff = { path = "crates/oxia-share/oxia-backoff" }
-oxia-checksum = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-checksum" }
 oxia-config = { path = "crates/oxia-share/oxia-config" }
-oxia-dataserver = { path = "crates/oxia-dataserver/oxia-dataserver" }
-oxia-dscp = { path = "crates/oxia-dataserver/oxia-dscp" }
-oxia-dsdp = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-dsdp" }
-oxia-db = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-db" }
+oxia-crc = { path = "crates/oxia-dataserver/oxia-crc" }
+oxia-ctl = { path = "crates/oxia-dataserver/oxia-ctl" }
+oxia-db = { path = "crates/oxia-dataserver/oxia-db" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }
-oxia-http = { path = "crates/oxia-share/oxia-http" }
-oxia-key = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-key" }
+oxia-key = { path = "crates/oxia-dataserver/oxia-key" }
 oxia-logging = { path = "crates/oxia-share/oxia-logging" }
 oxia-metrics = { path = "crates/oxia-share/oxia-metrics" }
 oxia-proto = { path = "crates/oxia-share/oxia-proto" }
 oxia-rpc = { path = "crates/oxia-share/oxia-rpc" }
 oxia-rt = { path = "crates/oxia-share/oxia-rt" }
-oxia-stream = { path = "crates/oxia-share/oxia-stream" }
+oxia-server = { path = "crates/oxia-dataserver/oxia-server" }
+oxia-shard = { path = "crates/oxia-dataserver/oxia-shard" }
 oxia-tls = { path = "crates/oxia-share/oxia-tls" }
-oxia-wal = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-wal" }
 oxia-yaml = { path = "crates/oxia-share/oxia-yaml" }
+# The code that the build script of oxia-proto generates, as tokens, for
+# grpc-compio-build.
+proc-macro2 = "1"
 # The registry and the text encoder that the exporter fills. Its default
 # features add protobuf, which the text format doesn't need.
 prometheus = { version = "0.14", default-features = false }
 # A protobuf compiler in Rust, so that building needs no protoc.
 protox = "0.10"
-# The output of `oxia-rs version -o json`, the options of a shard's term,
-# which its database keeps as Go writes them, and the configuration files of
+# As proc-macro2.
+quote = "1"
+# The output of `oxia-rs version -o json`, the configuration of a shard's term,
+# which its database keeps as Go writes it, and the configuration files of
 # the servers.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -187,23 +193,21 @@ ring = "0.17"
 # The certificates of the system, which Go's TLS trusts when no authority is
 # configured, for rustls.
 rustls-native-certs = "0.8"
-# The streams of a core, by ids that are never used again, so that a frame that
-# comes late for a stream finds none.
-slotmap = "1.1.1"
 # SIGINT and SIGTERM, caught as Go's signal.Notify: its handler only writes to a
 # pipe, which is safe in a signal handler, and it is installed before it
 # returns.
 signal-hook = "0.4.6"
-# The socket of a server, which it binds as Go's `net.Listen` does, and the
-# options of the connections it accepts, where compio sets neither. compio's
-# version, with the features that compio turns on: `all` adds the count of the
-# keep-alive probes.
+# The options of a socket that std doesn't set: IPv4's clients on IPv6's, and in
+# tests, sharing a port. compio's version, with the features that compio turns on.
 socket2 = { version = "0.6", features = ["all"] }
 # The `Display` and `Error` impls of the error types, derived.
 thiserror = "2"
 # The locks of the log, and the queues between the cores, with none of tokio's
 # runtime: its default features are none.
 tokio = "1"
+# The contexts and the trackers of the tasks: futures that run on any runtime. The
+# trackers are behind the feature that turns on tokio's, which nothing starts.
+tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
 # The logs (D23), which roble writes through too. Its default features add the
 # `#[instrument]` macro, which nothing uses.
 tracing = { version = "0.1", default-features = false, features = ["std"] }
@@ -268,7 +272,7 @@ needless_for_each = "warn"
 # "Prefer `format!`" to `+` for concatenation.
 string_add = "warn"
 # The code of a module `m` with submodules lives in `m/m.rs`, beside the
-# declarations of `m/mod.rs` (CLAUDE.md, "Module files"), as `db.go` does in
+# declarations of `m/mod.rs` (the rust-code skill, "Module files"), as `db.go` does in
 # the Go package `database`.
 module_inception = "allow"
 

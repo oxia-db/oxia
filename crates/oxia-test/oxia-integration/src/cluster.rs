@@ -21,9 +21,9 @@ use std::rc::Rc;
 use compio_sim::fs::Disk;
 use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
-use oxia_dataserver::option::Options;
-use oxia_dataserver::server::{Host, Server, StartError};
-use oxia_rt::Runtime;
+use oxia_server::config::Config;
+use oxia_server::error::DataServerError;
+use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
 use tokio::sync::oneshot;
 
 use crate::fs::SimFileFs;
@@ -42,6 +42,13 @@ pub const DATABASE_DIR: &str = "/oxia/db";
 /// The directory of the WAL of a server, on the disk of its machine.
 pub const WAL_DIR: &str = "/oxia/wal";
 
+/// Where a server puts the files of a snapshot that it installs for `shard`, on
+/// the disk of its machine, until it has them all.
+#[must_use]
+pub fn install_dir(shard: i64) -> PathBuf {
+    format!("{DATABASE_DIR}/snapshots/shard-{shard}/install").into()
+}
+
 /// A cluster of data servers in a simulation of compio-sim's, whose every
 /// choice follows from its seed: the order of the tasks, the latencies of the
 /// network, and what the servers draw. It is made, and used, in the body of a
@@ -55,9 +62,8 @@ pub const WAL_DIR: &str = "/oxia/wal";
 /// network, which a test can partition, clog and slow down
 /// (`compio_sim::net`) between the [`machine`](Self::machine)s.
 pub struct Cluster {
-    runtime: Runtime,
     cores: NonZeroUsize,
-    configure: fn(&mut Options),
+    configure: fn(&mut Config),
     servers: Vec<Slot>,
 }
 
@@ -83,11 +89,11 @@ impl Cluster {
     /// Outside a simulation of compio-sim's.
     #[must_use]
     pub fn new(servers: usize, cores: NonZeroUsize) -> Cluster {
-        Cluster::with_options(servers, cores, |_| {})
+        Cluster::with_config(servers, cores, |_| {})
     }
 
     /// A cluster as [`new`](Self::new) makes, whose servers start with the
-    /// options that `configure` changes from the defaults, e.g. a shorter
+    /// configuration that `configure` changes from the defaults, e.g. a shorter
     /// retention of the WAL. The cluster sets the cores, the ports and the
     /// directories after it, as they make the server on its machine.
     ///
@@ -95,11 +101,7 @@ impl Cluster {
     ///
     /// Outside a simulation of compio-sim's.
     #[must_use]
-    pub fn with_options(
-        servers: usize,
-        cores: NonZeroUsize,
-        configure: fn(&mut Options),
-    ) -> Cluster {
+    pub fn with_config(servers: usize, cores: NonZeroUsize, configure: fn(&mut Config)) -> Cluster {
         let datacenter = machine::add_datacenter();
         let servers = (0..servers)
             .map(|i| {
@@ -118,17 +120,10 @@ impl Cluster {
             })
             .collect();
         Cluster {
-            runtime: Runtime::compio(),
             cores,
             configure,
             servers,
         }
-    }
-
-    /// The runtime of the test, which no crash of a server ends.
-    #[must_use]
-    pub fn runtime(&self) -> &Runtime {
-        &self.runtime
     }
 
     /// How many servers the cluster has.
@@ -187,33 +182,35 @@ impl Cluster {
     ///
     /// # Errors
     ///
-    /// As [`Server::start_on`], whose process then ends.
+    /// As [`Server::bootstrap`], whose process then ends.
     ///
     /// # Panics
     ///
     /// If it runs already.
-    pub async fn start(&self, i: usize) -> Result<(), StartError> {
+    pub async fn start(&self, i: usize) -> Result<(), DataServerError> {
         assert!(!self.is_running(i), "server {i} runs already");
         let slot = &self.servers[i];
         let (started, starting) = oneshot::channel();
         let (close, closing) = oneshot::channel::<oneshot::Sender<()>>();
         let main = Rc::new(Cell::new(Some((started, closing))));
-        let host = Rc::new(SimHost);
-        let options = self.options();
+        let config = self.config();
         // A process boots its main again only on a restart, which the cluster
         // doesn't do: a crashed server starts as a new process
         let process = process::Builder::new(format!("server-{i}"))
+            // A core for each data slot
+            .cores(self.cores.get())
             .machine(slot.machine)
             .spawn(move || {
-                let (main, host, options) = (main.take(), Rc::clone(&host), options.clone());
+                let (main, config) = (main.take(), config.clone());
                 async move {
                     let (started, closing) = main.expect("the cluster boots a process once");
-                    match Server::start_on(&*host, options).await {
+                    let config = ServerConfig::on(config, SimFileFs);
+                    match Server::bootstrap(config, CancellationToken::new()).await {
                         Ok(server) => {
                             let _ = started.send(Ok(()));
                             // Closed by [`Cluster::close`], or once the cluster is gone
                             let closed = closing.await;
-                            server.close().await;
+                            let _ = server.close().await;
                             let _ = closed.map(|closed| closed.send(()));
                         }
                         Err(error) => {
@@ -226,6 +223,18 @@ impl Cluster {
             .await
             .expect("a server's process reports its start")?;
         *slot.running.borrow_mut() = Some(Running { process, close });
+        Ok(())
+    }
+
+    /// Starts every server, as [`start`](Self::start) does.
+    ///
+    /// # Errors
+    ///
+    /// As [`start`](Self::start), for the first server that fails to start.
+    pub async fn start_all(&self) -> Result<(), DataServerError> {
+        for i in 0..self.len() {
+            self.start(i).await?;
+        }
         Ok(())
     }
 
@@ -248,14 +257,11 @@ impl Cluster {
     /// # Errors
     ///
     /// As [`start`](Self::start), for the first server that fails to start.
-    pub async fn restart_all(&self) -> Result<(), StartError> {
+    pub async fn restart_all(&self) -> Result<(), DataServerError> {
         for i in 0..self.len() {
             self.close(i).await;
         }
-        for i in 0..self.len() {
-            self.start(i).await?;
-        }
-        Ok(())
+        self.start_all().await
     }
 
     /// Crashes the machine of server `i`: its tasks end where they are, its
@@ -275,17 +281,19 @@ impl Cluster {
         }
     }
 
-    fn options(&self) -> Options {
-        let mut options = Options::default();
-        (self.configure)(&mut options);
-        options.server.cores = self.cores.get();
+    fn config(&self) -> Config {
+        let mut config = Config::default();
+        (self.configure)(&mut config);
+        config.server.cores = self.cores.get();
         // Every address of its machine, as a server binds by default: a socket of
         // IPv6's that takes IPv4's clients too, where the system maps them
-        options.server.public.bind_address = format!(":{PUBLIC_PORT}");
-        options.server.internal.bind_address = format!(":{INTERNAL_PORT}");
-        options.storage.database.dir = PathBuf::from(DATABASE_DIR);
-        options.storage.wal.dir = PathBuf::from(WAL_DIR);
-        options
+        config.server.public.bind_address = format!(":{PUBLIC_PORT}");
+        config.server.internal.bind_address = format!(":{INTERNAL_PORT}");
+        config.storage.database.dir = PathBuf::from(DATABASE_DIR);
+        config.storage.wal.dir = PathBuf::from(WAL_DIR);
+        // They are the process's, which has every server of the simulation
+        config.observability.metric.enabled = Some(false);
+        config
     }
 }
 
@@ -295,21 +303,5 @@ impl std::fmt::Debug for Cluster {
         f.debug_struct("Cluster")
             .field("running", &running)
             .finish_non_exhaustive()
-    }
-}
-
-/// What a server of the cluster runs on, in its process: roble's filesystem on
-/// its machine's disk, and the runtime of the process. Its sockets are those
-/// of [`Server::try_new`], which compio-sim simulates.
-struct SimHost;
-
-impl Host for SimHost {
-    type Fs = SimFileFs;
-    fn fs(&self) -> SimFileFs {
-        SimFileFs
-    }
-
-    fn runtime(&self) -> Runtime {
-        Runtime::compio()
     }
 }

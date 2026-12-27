@@ -25,4 +25,3 @@ mod replicate;
 pub(crate) mod tests;
 
 pub use self::grpc_provider::GrpcProvider;
-pub use self::replicate::REPLICATE_STREAM_GAP_TIMEOUT;

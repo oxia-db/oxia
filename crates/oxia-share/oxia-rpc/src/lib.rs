@@ -12,24 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! gRPC, for the clients and the servers, as `common/rpc` and
-//! `oxiad/common/rpc` are in Go.
-//!
-//! Only the authority of a request, the check of the instance id of the
-//! internal port, the options of the authentication, gRPC's wire format, the
-//! server's side of a connection, and the client's, over TCP or TLS, with its
-//! unary calls, which grpc-go gives the Go code, the metrics of the calls, and
-//! the pool of the clients' connections are ported yet.
+//! The gRPC clients of Oxia, as `common/rpc` is in Go: over TCP or TLS, with
+//! their pool, the limits of gRPC's messages and metadata that both sides keep,
+//! and the [`authority`] and the [`headers`] that a call names. The servers, and the
+//! checks of the authority and of the instance id of a call, are in `oxia-server`.
 
 pub mod authority;
-pub mod client_pool;
-pub mod connection;
+pub mod client;
+pub mod error;
 pub mod grpc;
-pub mod grpc_server;
-pub mod grpcmetrics;
-pub mod instance_id;
-pub mod metadata;
+pub mod headers;
 mod proxy;
 
-// The allocator of the tests, whose counters `allocated_bytes` reads (D39)
-oxia_rt::test_global_allocator!();
+#[cfg(any(test, feature = "test-util"))]
+#[path = "test/lib.rs"]
+pub mod tests;

@@ -20,7 +20,8 @@ use std::sync::{Mutex, PoisonError};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{BaseMessageBody, ErrorResponse, Message, MessageError, MsgType, OxiaStreamMessage};
+use super::{BaseMessageBody, ErrorResponse, Message, MsgType, OxiaStreamMessage};
+use crate::error::MessageError;
 
 #[cfg(test)]
 #[path = "../../test/maelstrom/messages/output.rs"]
