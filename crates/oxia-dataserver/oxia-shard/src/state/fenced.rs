@@ -31,7 +31,7 @@ use roble::Fs;
 use crate::env::ShardEnv;
 use crate::error::ShardError;
 use crate::message::Stream;
-use crate::provider::ReplicationProvider;
+use crate::replication::ReplicationProvider;
 use crate::state::follower::{Follower, snapshot};
 use crate::state::leader;
 use crate::state::{Changed, ShardRole, ShardState};

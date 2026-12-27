@@ -29,7 +29,7 @@ use super::leader::Leader;
 use super::session::Sessions;
 use super::{checksums, split_filter};
 use crate::error::ShardError;
-use crate::provider::ReplicationProvider;
+use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::{FollowerHead, Proposal, ProposalWriter, Quorum};
 use crate::state::{Changed, ShardState};
 use crate::storage::log::Log;

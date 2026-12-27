@@ -30,7 +30,7 @@ use roble::Fs;
 
 use crate::env::ShardEnv;
 use crate::error::ShardError;
-use crate::provider::tests::FakeReplicationProvider;
+use crate::replication::tests::FakeReplicationProvider;
 use crate::storage;
 use crate::storage::log::Log;
 use crate::storage::log::tests::{

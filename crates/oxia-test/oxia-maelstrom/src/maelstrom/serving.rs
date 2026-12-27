@@ -24,7 +24,7 @@ use oxia_config::Config;
 use oxia_rpc::client::ClientPool;
 use oxia_rt::{JoinHandle, sleep, spawn, timeout};
 use oxia_server::{CancellationToken, DataServer, Lifecycle};
-use oxia_shard::provider::{ReplicationProvider, ReplicationProviderFactory};
+use oxia_shard::replication::{ReplicationProvider, ReplicationProviderFactory};
 use roble::FileFs;
 
 use crate::error::NodeError;

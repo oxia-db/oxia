@@ -25,7 +25,7 @@ use roble::Fs;
 use super::session::Sessions;
 use crate::error::ShardError;
 use crate::message::Stream;
-use crate::provider::ReplicationProvider;
+use crate::replication::ReplicationProvider;
 use crate::state::fenced::{Fenced, check_new_term, fence};
 use crate::state::leader::quorum::Quorum;
 use crate::state::{Changed, ShardRole};

@@ -23,7 +23,7 @@ use oxia_proto::replication::{
 };
 use tokio::sync::Notify;
 
-use crate::provider::*;
+use crate::replication::*;
 
 pub(super) const FOLLOWER: &str = "follower-1:6649";
 

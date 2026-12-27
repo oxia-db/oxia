@@ -18,7 +18,7 @@ use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, Rea
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::provider::ReplicationProvider;
+use crate::replication::ReplicationProvider;
 use crate::{Gets, Keys, LocalShard, Notifications, Records, SequenceUpdates, ShardReader};
 
 /// The reads of the clients go to the replica of the leader.

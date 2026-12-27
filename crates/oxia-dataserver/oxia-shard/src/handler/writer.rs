@@ -21,7 +21,7 @@ use roble::Fs;
 use tokio::sync::mpsc;
 
 use crate::error::ShardError;
-use crate::provider::ReplicationProvider;
+use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::{Proposal, ProposalWriter};
 use crate::{LocalShard, Promise, Role, ShardWriter};
 

@@ -29,7 +29,7 @@ use oxia_logging::configure_logger;
 use oxia_metrics::gather;
 use oxia_proto::services::find_call_type;
 use oxia_rpc::client::{Client, build_endpoint};
-use oxia_shard::provider::ReplicationProviderFactory;
+use oxia_shard::replication::ReplicationProviderFactory;
 use oxia_shard::tests::TempDir;
 use oxia_tls::{ClientTlsConfig, TlsOptions};
 use roble::FileFs;

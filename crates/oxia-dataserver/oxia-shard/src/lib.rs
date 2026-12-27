@@ -21,7 +21,7 @@
 //! The state of a shard is the role that it has in its term, as Go's leader and follower controllers:
 //! `NotMember` before its first term, `Fenced` between two leaders, a `Follower` of the leader of its
 //! term, or its `Leader`, which has the `Quorum`, and sends the entries to the other members with the
-//! calls of a [`provider`]. The `Log` and the `Replica`, this member's copy of the shard with its
+//! calls of [`replication`]. The `Log` and the `Replica`, this member's copy of the shard with its
 //! [database](oxia_db), go from one role to the next, open (`storage`).
 //!
 //! One loop alone changes the state (`shard`), by the messages of the coordinator and of the leaders
@@ -43,8 +43,8 @@ pub mod error;
 mod handler;
 mod message;
 mod metrics;
-pub mod provider;
 mod published;
+pub mod replication;
 mod shard;
 mod state;
 mod storage;
@@ -323,7 +323,7 @@ pub trait ShardControl {
 /// follower. A leader of the same term steps down for it.
 ///
 /// It is what a follower takes from its leader. What a leader calls its followers with is a
-/// [`ReplicationProvider`](provider::ReplicationProvider).
+/// [`ReplicationProvider`](replication::ReplicationProvider).
 pub trait ShardReplication {
     /// Truncates the log after `head_offset`, which the leader of `term` chose, as Go's `Truncate`,
     /// and makes the fenced shard a follower. Returns the offset of the last entry left. A leader

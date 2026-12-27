@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What a leader calls the other members of its shard with, as Go's
-//! `oxiad/dataserver/rpc/rpc_provider.go`: a [`ReplicationProvider`], which opens the streams of
-//! `Replicate` and `SendSnapshot`, and calls `Truncate`. It is the [`GrpcReplicationProvider`],
-//! outside of the tests. What a follower takes from its leader is
-//! [`ShardReplication`](crate::ShardReplication).
+//! How a shard reaches its other members: what its leader sends them, as Go's
+//! `oxiad/dataserver/rpc/rpc_provider.go`. It calls them with a [`ReplicationProvider`], which opens
+//! the streams of `Replicate` and `SendSnapshot`, and calls `Truncate`. It is the
+//! [`GrpcReplicationProvider`], outside of the tests. What comes in from a leader, on the other
+//! side, is in `handler::replication`, which serves [`ShardReplication`](crate::ShardReplication).
 //!
 //! Go turns the errors of the calls into Oxia's with `FromGrpcError`. Here
 //! they stay statuses, which a caller reads with
@@ -152,5 +152,5 @@ pub trait SendSnapshotClient {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "../test/provider/mod.rs"]
+#[path = "../test/replication/mod.rs"]
 pub mod tests;

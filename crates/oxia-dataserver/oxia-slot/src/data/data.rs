@@ -26,7 +26,7 @@ use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_async::{CancellationToken, Tasks};
 use oxia_db::{Factory, FactoryConfig};
 use oxia_metrics as metric;
-use oxia_shard::provider::ReplicationProvider;
+use oxia_shard::replication::ReplicationProvider;
 use oxia_shard::{Director, DirectorConfig, LeaderCount, LogConfig, ShardDirector};
 use roble::Fs;
 use tokio::sync::oneshot;

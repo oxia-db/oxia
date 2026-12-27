@@ -20,7 +20,7 @@ use oxia_proto::replication::TruncateResponse;
 use oxia_rt::spawn;
 use std::time::Duration;
 
-use crate::provider::tests::FakeReplicationProvider;
+use crate::replication::tests::FakeReplicationProvider;
 use crate::{NewFollower, Role, Shard, ShardControl};
 use oxia_db::tests::{get_value, put, puts, write_entry};
 

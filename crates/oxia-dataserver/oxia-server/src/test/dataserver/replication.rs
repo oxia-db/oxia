@@ -33,8 +33,8 @@ use oxia_proto::replication::{
 };
 use oxia_rpc::client::Client;
 use oxia_shard::INVALID_OFFSET;
-use oxia_shard::provider::InstanceIdSource;
-use oxia_shard::provider::tests::FakeReplicationProvider;
+use oxia_shard::replication::InstanceIdSource;
+use oxia_shard::replication::tests::FakeReplicationProvider;
 use oxia_tls::ClientTlsConfig;
 
 use super::fixtures::{

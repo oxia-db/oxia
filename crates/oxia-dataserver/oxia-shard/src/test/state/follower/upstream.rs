@@ -28,7 +28,7 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::Role;
-use crate::provider::tests::FakeReplicationProvider;
+use crate::replication::tests::FakeReplicationProvider;
 use crate::storage::log::Log;
 use crate::storage::log::LogReader;
 use crate::storage::log::tests::{TempDir, append_all, entry_at};

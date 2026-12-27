@@ -38,7 +38,7 @@ use roble::Fs;
 use roble::sim::SimFs;
 use tokio::sync::mpsc;
 
-use crate::provider::tests::{FakeReplicationProvider, SnapshotEvent};
+use crate::replication::tests::{FakeReplicationProvider, SnapshotEvent};
 use oxia_db::Database;
 use oxia_db::kvstore::tests::metric;
 use oxia_db::tests::write;

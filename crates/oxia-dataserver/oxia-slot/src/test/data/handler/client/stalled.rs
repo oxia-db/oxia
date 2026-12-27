@@ -31,7 +31,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::SnapshotChunk;
 use oxia_rt::spawn;
 use oxia_shard::error::ShardError;
-use oxia_shard::provider::GrpcReplicationProvider;
+use oxia_shard::replication::GrpcReplicationProvider;
 use oxia_shard::tests::{new_director, simulate};
 use oxia_shard::{
     Director, Leadership, LocalShard, NewTermConfig, Role, Shard, ShardControl, ShardDirector,

@@ -150,7 +150,7 @@ oxia-shard        ShardDirector, Shard, and a trait for each of its callers: Sha
   storage           how the files of the shard open and close together
     log             the Log, for the one who writes it, its LogReaders, and its offsets
     replica         Replica: the database, and what applies the log to it
-  provider          what a leader calls the other members with
+  replication       how a shard reaches its other members: what its leader calls them with
 
 oxia-db           Database, DatabaseReader, DbError
   db                the Db, which makes the changes, its DbReaders, and what it keeps

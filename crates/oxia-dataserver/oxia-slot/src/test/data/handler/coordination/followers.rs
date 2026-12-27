@@ -18,7 +18,7 @@ use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{
     AddFollowerRequest, BecomeLeaderRequest, EntryId, FreezeShardRequest, RemoveObserverRequest,
 };
-use oxia_shard::provider::tests::FakeReplicationProvider;
+use oxia_shard::replication::tests::FakeReplicationProvider;
 use oxia_shard::{FollowerHead, NewFollower, Observer, Shard, ShardControl};
 
 use super::fixtures::{

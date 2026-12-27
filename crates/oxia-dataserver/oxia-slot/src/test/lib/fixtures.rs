@@ -34,7 +34,7 @@ use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
 use oxia_proto::replication::KeySortingType;
-use oxia_shard::provider::{GrpcReplicationProvider, ReplicationProviderFactory};
+use oxia_shard::replication::{GrpcReplicationProvider, ReplicationProviderFactory};
 use oxia_shard::tests::TempDir;
 use oxia_shard::{Director, LeaderCount};
 use roble::FileFs;

@@ -25,7 +25,7 @@ use oxia_rt::spawn;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::provider::tests::FakeReplicationProvider;
+use crate::replication::tests::FakeReplicationProvider;
 use crate::state::leader::quorum::Proposal;
 use crate::state::leader::session::MIN_SESSION_TIMEOUT;
 use crate::state::leader::session::tests::*;

@@ -51,7 +51,7 @@ use oxia_rpc::grpc::{
     TCP_KEEPALIVE_RETRIES,
 };
 use oxia_shard::Director;
-use oxia_shard::provider::ReplicationProvider;
+use oxia_shard::replication::ReplicationProvider;
 use roble::Fs;
 
 use super::handler::{ClientService, CoordinationService, ReplicationService};

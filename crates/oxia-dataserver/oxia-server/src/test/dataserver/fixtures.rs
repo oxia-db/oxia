@@ -45,7 +45,7 @@ use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::NewTermRequest;
 use oxia_rpc::client::{Client, ClientStream, build_endpoint};
 use oxia_rt::{JoinHandle, spawn};
-use oxia_shard::provider::{InstanceIdSource, ReplicationProvider, ReplicationProviderFactory};
+use oxia_shard::replication::{InstanceIdSource, ReplicationProvider, ReplicationProviderFactory};
 use oxia_slot::Manifest;
 use oxia_tls::{ClientTlsConfig, TlsOptions};
 use roble::{FileFs, Fs};

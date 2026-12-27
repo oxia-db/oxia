@@ -19,7 +19,7 @@ use std::rc::Rc;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::provider::ReplicationProvider;
+use crate::replication::ReplicationProvider;
 use crate::{LocalShard, ShardSession};
 
 /// The sessions of the clients are those of the term that the shard leads.

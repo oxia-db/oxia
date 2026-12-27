@@ -26,7 +26,7 @@ use std::thread;
 
 use oxia_async::CancellationToken;
 use oxia_config::Config;
-use oxia_shard::provider::ReplicationProviderFactory;
+use oxia_shard::replication::ReplicationProviderFactory;
 use oxia_slot::Manifest;
 use roble::FileFs;
 use tokio::sync::mpsc;

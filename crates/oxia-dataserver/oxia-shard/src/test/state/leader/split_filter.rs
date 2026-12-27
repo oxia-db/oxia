@@ -31,7 +31,7 @@ use oxia_proto::replication::{LogEntry, SnapshotResponse};
 use oxia_rt::spawn;
 
 use super::*;
-use crate::provider::tests::SnapshotEvent;
+use crate::replication::tests::SnapshotEvent;
 use crate::state::leader::quorum::append_value;
 use crate::state::leader::tests::{
     Env, NAMESPACE, add_follower, become_leader, capture_logs, follower_head, freeze,

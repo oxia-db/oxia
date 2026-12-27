@@ -31,7 +31,7 @@ use roble::sim::SimFs;
 
 use super::super::replica::tests::started;
 use super::*;
-use crate::provider::tests::FakeReplicationProvider;
+use crate::replication::tests::FakeReplicationProvider;
 use crate::storage;
 use crate::storage::log::Log;
 use crate::storage::log::tests::{NAMESPACE, SEGMENT_SIZE, append_all, log_config_with, run};

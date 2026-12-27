@@ -20,7 +20,7 @@ use oxia_db::tests::poll_now;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
 use oxia_shard::error::ShardError;
-use oxia_shard::provider::tests::FakeReplicationProvider;
+use oxia_shard::replication::tests::FakeReplicationProvider;
 use oxia_shard::tests::{append_all, open};
 use oxia_shard::{INVALID_OFFSET, Shard, ShardControl};
 

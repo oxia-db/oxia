@@ -23,7 +23,7 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::message::Stream;
 use crate::message::{Answer, ShardMessage};
-use crate::provider::ReplicationProvider;
+use crate::replication::ReplicationProvider;
 use crate::state::fenced::Fenced;
 use crate::state::follower::Follower;
 use crate::state::leader::Leader;

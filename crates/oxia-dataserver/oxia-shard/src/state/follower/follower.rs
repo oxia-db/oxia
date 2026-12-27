@@ -24,7 +24,7 @@ use super::snapshot;
 use super::upstream::Upstream;
 use crate::error::ShardError;
 use crate::message::Stream;
-use crate::provider::ReplicationProvider;
+use crate::replication::ReplicationProvider;
 use crate::state::fenced::{check_new_term, fence, truncate};
 use crate::state::leader;
 use crate::state::{Changed, ShardRole};

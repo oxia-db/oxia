@@ -21,7 +21,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::message::Stream;
-use crate::provider::ReplicationProvider;
+use crate::replication::ReplicationProvider;
 use crate::state::fenced::{check_new_term, fence};
 use crate::state::follower::snapshot;
 use crate::state::{Changed, ShardRole};

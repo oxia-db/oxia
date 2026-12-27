@@ -28,7 +28,7 @@ use crate::SplitRange;
 use crate::env::ShardEnv;
 use crate::error::ShardError;
 use crate::message::Stream;
-use crate::provider::ReplicationProvider;
+use crate::replication::ReplicationProvider;
 use crate::state::{Changed, ShardRole, ShardState};
 use crate::storage;
 use crate::storage::log::Log;

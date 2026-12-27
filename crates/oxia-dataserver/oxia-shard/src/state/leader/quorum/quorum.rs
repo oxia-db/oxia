@@ -36,7 +36,7 @@ use super::votes::{Ack, Votes};
 use super::{Proposal, ProposalWriter};
 use crate::env::ShardEnv;
 use crate::error::ShardError;
-use crate::provider::ReplicateStreamProvider;
+use crate::replication::ReplicateStreamProvider;
 use crate::state::leader::quorum::Committed;
 use crate::storage::log::{Log, LogReader};
 use crate::storage::replica::{Answer, Answers, Replica};

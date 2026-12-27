@@ -17,7 +17,7 @@
 use roble::sim::SimFs;
 
 use super::*;
-use crate::provider::tests::FakeReplicationProvider;
+use crate::replication::tests::FakeReplicationProvider;
 
 /// A shard whose files aren't open has no member here, whatever the stream of a leader, or a freeze,
 /// says of it as it ends.

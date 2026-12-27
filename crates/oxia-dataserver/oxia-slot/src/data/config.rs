@@ -24,7 +24,7 @@ use fanwal::Permits;
 use oxia_async::Watch;
 use oxia_config::{Config, StorageConfig};
 use oxia_shard::LeaderCount;
-use oxia_shard::provider::ReplicationProviderFactory;
+use oxia_shard::replication::ReplicationProviderFactory;
 
 use crate::assignments::Assignments;
 

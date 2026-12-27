@@ -24,7 +24,7 @@ use oxia_rpc::headers::{
 use roble::Fs;
 
 use super::sending::Sending;
-use crate::provider::ReplicateStreamProvider;
+use crate::replication::ReplicateStreamProvider;
 use crate::state::leader::quorum::Voter;
 use crate::storage::replica::Replica;
 

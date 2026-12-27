@@ -22,7 +22,7 @@ use crate::message::{
     ADD_FOLLOWER, BECOME_LEADER, DELETE_SHARD, FREEZE_SHARD, NEW_TERM, REMOVE_OBSERVER,
     ShardMessage,
 };
-use crate::provider::ReplicationProvider;
+use crate::replication::ReplicationProvider;
 use crate::{
     FencedHead, Leadership, LocalShard, NewFollower, NewTermConfig, ShardControl, ShardStatus,
 };

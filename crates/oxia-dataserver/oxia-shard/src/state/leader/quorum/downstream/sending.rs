@@ -35,7 +35,7 @@ use super::downstream::Target;
 use super::snapshot_metrics::SnapshotMetrics;
 use crate::env::ShardEnv;
 use crate::error::ShardError;
-use crate::provider::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
+use crate::replication::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
 use crate::state::leader::quorum::Voter;
 use crate::storage::log::{LogReader, to_offset};
 use crate::storage::replica::Replica;

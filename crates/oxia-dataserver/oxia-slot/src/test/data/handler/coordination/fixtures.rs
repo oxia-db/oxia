@@ -27,7 +27,7 @@ use oxia_db::tests::Logs;
 use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
-use oxia_shard::provider::{
+use oxia_shard::replication::{
     GrpcReplicationProvider, ReplicationProvider, ReplicationProviderFactory,
 };
 use oxia_shard::tests::TempDir;

@@ -12,13 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The calls of the leaders of other servers to a shard: its [`ShardReplication`].
+//! The calls of the leaders of other servers to a shard, what comes in from them: its
+//! [`ShardReplication`]. What a leader here sends to the other members is in [`crate::replication`].
 
 use roble::Fs;
 
 use crate::error::ShardError;
 use crate::message::{REPLICATE, SEND_SNAPSHOT, ShardMessage, Stream, TRUNCATE};
-use crate::provider::ReplicationProvider;
+use crate::replication::ReplicationProvider;
 use crate::{LocalShard, ShardReplication, SplitRange};
 use oxia_stream::{Replies, Requests};
 
