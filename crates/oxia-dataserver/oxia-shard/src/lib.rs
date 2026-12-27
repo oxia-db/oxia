@@ -50,6 +50,7 @@ mod storage;
 
 use std::rc::Rc;
 
+use futures_util::Stream;
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
 };
@@ -89,28 +90,25 @@ pub trait ShardWriter {
     /// - [`ShardError::EntryTooLarge`]: the write doesn't fit in a segment of the log.
     async fn write(&self, request: WriteRequest) -> Result<Promise<WriteResponse>, ShardError>;
 
-    /// Writes the requests of a stream, which `next` gives until there is none, and has `answer` take
-    /// the response to each, in their order. It writes on while `answer` waits for the client, up to
-    /// [`MAX_WRITE_STREAM_PENDING_WRITES`] writes without their answer: a client that doesn't take
-    /// the responses has to stop sending.
+    /// The responses to the writes of `requests`, in their order: it takes them one after the other,
+    /// and up to [`MAX_WRITE_STREAM_PENDING_WRITES`] of them before the first has its response. It
+    /// does so only while it is polled.
     ///
-    /// It ends after the last response. The shard ends it, wherever it waits, as it follows another
-    /// leader, or closes, but not as it leads again in a later term. Dropping it ends it too: the
-    /// shard goes on with the writes that it took.
-    ///
-    /// # Errors
-    ///
-    /// The first of `next`, of `answer`, and of the writes, as [`write`](Self::write) and its promise
-    /// give them. [`ShardError::NotLeader`] if the shard ends it.
-    async fn write_stream<E: From<ShardError>>(
+    /// It ends after the last response, or with the first error: of `requests`, or of a write, as
+    /// [`write`](Self::write) and its promise give it. The shard ends it, with
+    /// [`ShardError::NotLeader`], as it follows another leader, or closes, but not as it leads again in
+    /// a later term. Dropped, it leaves the writes that it took to the shard, which goes on with them.
+    fn write_stream<E: From<ShardError>>(
         &self,
-        next: impl AsyncFnMut() -> Result<Option<WriteRequest>, E>,
-        answer: impl AsyncFnMut(WriteResponse) -> Result<(), E>,
-    ) -> Result<(), E>;
+        requests: impl Stream<Item = Result<WriteRequest, E>>,
+    ) -> impl Stream<Item = Result<WriteResponse, E>>;
 }
 
 /// What the clients of a shard read it with: the replica of its leader, and the shard itself, which
 /// passes their reads on to it.
+///
+/// What a read gives isn't a `Stream`, whose items own what they have: each result lends from the
+/// buffer of the database until the next one is taken, without a copy.
 ///
 /// A read, by [`read`](Self::read), [`list`](Self::list) or [`range_scan`](Self::range_scan), is a
 /// cursor, which reads on as its results are taken. It borrows nothing of the shard, and goes on

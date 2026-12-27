@@ -2909,6 +2909,7 @@ dependencies = [
  "compio",
  "compio-dst",
  "fanwal",
+ "futures-util",
  "grpc-compio",
  "http",
  "oxia-async",

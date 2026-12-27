@@ -19,6 +19,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use futures_util::{Stream, stream};
 use grpc_compio::server::{SlotContext, Slots};
 use oxia_proto::io::oxia::proto::v1::__buffa::view::{
     ListRequestView, RangeScanRequestView, ReadRequestView,
@@ -134,12 +135,11 @@ impl ShardWriter for FakeShard {
         unimplemented!()
     }
 
-    async fn write_stream<E: From<ShardError>>(
+    fn write_stream<E: From<ShardError>>(
         &self,
-        _: impl AsyncFnMut() -> Result<Option<WriteRequest>, E>,
-        _: impl AsyncFnMut(WriteResponse) -> Result<(), E>,
-    ) -> Result<(), E> {
-        unimplemented!()
+        _: impl Stream<Item = Result<WriteRequest, E>>,
+    ) -> impl Stream<Item = Result<WriteResponse, E>> {
+        stream::poll_fn(|_| unimplemented!())
     }
 }
 

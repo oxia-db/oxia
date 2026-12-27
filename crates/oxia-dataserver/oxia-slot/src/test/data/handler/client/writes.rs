@@ -300,6 +300,28 @@ async fn test_write_stream_slow_client_does_not_block_write_callbacks() {
     .await;
 }
 
+/// A client may send as many small writes as the shard takes at once before it reads one response: it
+/// gets all of them.
+#[compio::test]
+async fn test_write_stream_of_a_client_that_sends_all_before_it_reads() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let (caller, served) = Calls::new(&env).write_stream(&led).await;
+        for i in 0..MAX_WRITE_STREAM_PENDING_WRITES {
+            let write = puts(vec![put(format!("k-{i}"), "v")]);
+            let sent = oxia_rt::timeout(Duration::from_secs(10), caller.send(write)).await;
+            sent.expect("the shard takes the write");
+        }
+        caller.half_close();
+        let (responses, status) = finish(&caller).await;
+        assert_eq!(status.code(), Code::Ok, "{}", status.message());
+        assert_eq!(responses.len(), MAX_WRITE_STREAM_PENDING_WRITES);
+        served.await.unwrap();
+        led.close().await.unwrap();
+    })
+    .await;
+}
+
 #[compio::test]
 async fn test_write_stream_sends_no_response_after_a_failed_write() {
     let mut both_written = 0;

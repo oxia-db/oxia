@@ -35,8 +35,8 @@ use crate::{Replies, Requests};
 mod tests;
 
 /// The replies of a handler on a task of its own that wait for the call to
-/// send them. The transport has a queue too.
-const REPLIES: usize = 16;
+/// send them, for most calls. The transport has a queue too.
+pub const REPLIES: usize = 16;
 
 /// The replies of the handler that `handler` starts, which runs as the call
 /// reads them.
@@ -73,7 +73,8 @@ impl TaskReplies {
 
 /// The replies of the handler that `handler` starts, on a task of its own, of the `tasks` of its
 /// server, to the `requests` of the client, of which at most `ahead` wait for it. One that doesn't
-/// decode ends the call at once, without those that still wait.
+/// decode ends the call at once, without those that still wait. At most `behind` replies wait for the
+/// call, such as [`REPLIES`].
 ///
 /// The handler can outlive its call, and has no context, which would cut it: it ends by itself, once
 /// its client is gone at the latest.
@@ -81,12 +82,13 @@ pub fn stream_apart<T: 'static, F>(
     tasks: &Tasks,
     mut requests: Streaming<T>,
     ahead: usize,
+    behind: usize,
     handler: impl FnOnce(Requests<T>, Replies) -> F,
 ) -> ReplyStream
 where
     F: Future<Output = Result<(), Status>> + 'static,
 {
-    let (replies, received) = mpsc::channel(REPLIES);
+    let (replies, received) = mpsc::channel(behind);
     let (passed, taken) = mpsc::channel(ahead);
     let mut answer = tasks.run(handler(Requests::new(taken), Replies::new(replies)));
     // The transport passes the requests on the task of the call only

@@ -33,7 +33,7 @@ use oxia_rpc::headers::{
 };
 use oxia_shard::error::ShardError;
 use oxia_shard::{ShardDirector, ShardReplication, SplitRange};
-use oxia_stream::{ReplyStream, stream_apart};
+use oxia_stream::{REPLIES, ReplyStream, stream_apart};
 
 use crate::DataSlot;
 
@@ -107,6 +107,7 @@ impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
             &self.tasks,
             entries,
             ENTRIES_AHEAD,
+            REPLIES,
             |requests, replies| async move {
                 let Head {
                     shard,
@@ -140,7 +141,7 @@ impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
         let headers = request.metadata().clone().into_headers();
         let chunks = request.into_inner();
         // One chunk at a time: they are large
-        let installed = stream_apart(&self.tasks, chunks, 1, |requests, replies| async move {
+        let installed = stream_apart(&self.tasks, chunks, 1, 1, |requests, replies| async move {
             let Head {
                 shard,
                 namespace,

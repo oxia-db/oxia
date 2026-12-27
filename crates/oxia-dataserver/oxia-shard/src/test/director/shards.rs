@@ -14,11 +14,11 @@
 
 //! The tests of the shards that a director holds.
 
-use std::future::pending;
 use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
+use futures_util::{StreamExt, stream};
 use oxia_db::tests::poll_now;
 
 use super::fixtures::{NAMESPACE, lead, simulate};
@@ -187,13 +187,13 @@ async fn test_shard_director_close_ends_the_calls_of_every_shard_at_once() {
         let first = lead(&env, 1, 1, None).await;
         let second = lead(&env, 2, 1, None).await;
         let reading = first.reading().await.unwrap();
-        let mut streaming = pin!(second.write_stream(pending, async |_| Ok(())));
-        assert!(poll_now(streaming.as_mut()).is_pending());
+        let mut streaming = pin!(second.write_stream(stream::pending::<Result<_, ShardError>>()));
+        assert!(poll_now(streaming.next()).is_pending());
         let mut closing = pin!(env.director.close());
         assert!(poll_now(closing.as_mut()).is_pending());
-        let ended = streaming.await;
+        let ended = streaming.next().await;
         assert!(
-            matches!(ended, Err(ShardError::NotLeader { .. })),
+            matches!(ended, Some(Err(ShardError::NotLeader { .. }))),
             "{ended:?}"
         );
         for err in [

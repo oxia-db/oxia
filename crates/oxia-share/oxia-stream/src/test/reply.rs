@@ -133,23 +133,29 @@ impl Service for Apart {
     async fn call(&self, mut call: Call) -> Status {
         let (ends, tasks) = (Rc::clone(&self.ends), tasks());
         let requests = call.requests.into_streaming(BytesCodec);
-        let mut replies = stream_apart(&tasks, requests, 2, |mut requests, replies| async move {
-            loop {
-                match requests.next().await {
-                    Ok(Some(request)) if request == "refuse" => {
-                        return Err(Status::aborted("refused"));
-                    }
-                    Ok(Some(request)) if request == "panic" => panic!("the handler panics"),
-                    Ok(Some(request)) => replies.send(request).await?,
-                    Ok(None) => break ends.borrow_mut().push("half-closed"),
-                    Err(error) => {
-                        ends.borrow_mut().push("cancelled");
-                        return Err(error.into());
+        let mut replies = stream_apart(
+            &tasks,
+            requests,
+            2,
+            REPLIES,
+            |mut requests, replies| async move {
+                loop {
+                    match requests.next().await {
+                        Ok(Some(request)) if request == "refuse" => {
+                            return Err(Status::aborted("refused"));
+                        }
+                        Ok(Some(request)) if request == "panic" => panic!("the handler panics"),
+                        Ok(Some(request)) => replies.send(request).await?,
+                        Ok(None) => break ends.borrow_mut().push("half-closed"),
+                        Err(error) => {
+                            ends.borrow_mut().push("cancelled");
+                            return Err(error.into());
+                        }
                     }
                 }
-            }
-            Ok(())
-        });
+                Ok(())
+            },
+        );
         while let Some(reply) = poll_fn(|cx| Pin::new(&mut replies).poll_next(cx)).await {
             match reply {
                 Ok(reply) => call.responses.send_message(reply).await.unwrap(),

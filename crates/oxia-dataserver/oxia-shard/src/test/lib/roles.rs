@@ -15,16 +15,16 @@
 //! The tests of the calls that open a shard and move it from one role to the next, and of
 //! those that it serves in each.
 
-use std::future::pending;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
+use futures_util::{StreamExt, TryStreamExt, stream};
 use oxia_db::tests::{CapturedLogs, poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::{ListRequestView, PutRequest, WriteRequest};
+use oxia_proto::io::oxia::proto::v1::{ListRequestView, PutRequest};
 use oxia_stream::LocalClient;
 
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, Sd, lead, simulate};
@@ -215,7 +215,10 @@ fn streams(sd: &Sd) -> [Stream<'_>; 3] {
         while updates.next().await.is_some() {}
         Ok(())
     };
-    let writes = sd.write_stream(pending, async |_| Ok(()));
+    let writes = async {
+        let responses = sd.write_stream(stream::pending::<Result<_, ShardError>>());
+        responses.try_for_each(async |_| Ok(())).await
+    };
     [Box::pin(notifications), Box::pin(updates), Box::pin(writes)]
 }
 
@@ -446,19 +449,18 @@ async fn lead_again(sd: &Sd, term: i64) -> Result<(), ShardError> {
 async fn it_ends_a_stream_that_is_older_than_the_files() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
-        let requests = async || pending::<Result<Option<WriteRequest>, ShardError>>().await;
-        let mut stream = pin!(sd.write_stream(requests, async |_| Ok(())));
-        assert!(poll_now(stream.as_mut()).is_pending());
+        let mut stream = pin!(sd.write_stream(stream::pending::<Result<_, ShardError>>()));
+        assert!(poll_now(pin!(stream.next())).is_pending());
 
         env.fs.fail_at(1);
         sd.delete(NAMESPACE, 1).await.unwrap_err();
         env.fs.stop_failing();
         sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
-        assert!(poll_now(stream.as_mut()).is_pending());
+        assert!(poll_now(pin!(stream.next())).is_pending());
         sd.truncate(NAMESPACE, 2, INVALID_OFFSET).await.unwrap();
-        let ended = poll_now(stream.as_mut());
+        let ended = poll_now(pin!(stream.next()));
         assert!(
-            matches!(ended, Poll::Ready(Err(ShardError::NotLeader { .. }))),
+            matches!(ended, Poll::Ready(Some(Err(ShardError::NotLeader { .. })))),
             "{ended:?}"
         );
         sd.close().await.unwrap();

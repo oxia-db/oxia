@@ -18,12 +18,14 @@
 //! status that the call ends with. The shard goes on with what the client asked for, even once it is
 //! gone (see [`oxia_stream`]).
 
+use std::pin::pin;
 use std::rc::Rc;
 
 use buffa::Message;
 use buffa::types::bytes_encoded_len;
 use buffa::view::OwnedView;
 use bytes::Bytes;
+use futures_util::{TryStreamExt, stream};
 use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
@@ -33,7 +35,7 @@ use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CloseSessionResponse, CreateSessionRequest, CreateSessionResponse,
     GetSequenceUpdatesRequest, GetSequenceUpdatesResponse, KeepAliveResponse, ListRequest,
     ListResponse, NotificationsRequest, RangeScanRequest, RangeScanResponse, ReadRequest,
-    ReadResponse, SessionHeartbeat, ShardAssignmentsRequest, WriteRequest, WriteResponse,
+    ReadResponse, SessionHeartbeat, ShardAssignmentsRequest, WriteRequest,
 };
 use oxia_proto::services::RequestView;
 use oxia_proto::services::v1::oxia_client_server::OxiaClient;
@@ -41,7 +43,9 @@ use oxia_rpc::authority;
 use oxia_rpc::error::AuthorityError;
 use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
 use oxia_shard::error::ShardError;
-use oxia_shard::{Role, ShardDirector, ShardReader, ShardSession, ShardWriter};
+use oxia_shard::{
+    MAX_WRITE_STREAM_PENDING_WRITES, Role, ShardDirector, ShardReader, ShardSession, ShardWriter,
+};
 use oxia_stream::{Batches, ClientGone, ReplyStream, TaskReplies, stream_apart, stream_replies};
 
 use crate::DataSlot;
@@ -179,24 +183,30 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
             &self.tasks,
             writes,
             WRITES_AHEAD,
-            |mut requests, replies| async move {
+            // The shard takes the writes only while there is room for a response: as many as it takes at
+            // once, so that a client may send them all before it reads the first
+            MAX_WRITE_STREAM_PENDING_WRITES,
+            |requests, replies| async move {
                 let failed = "Failed to perform write operation";
                 let leader = service.leader(shard);
                 let leader = leader.map_err(|error| service.complain(failed, shard, error))?;
-                let next = async || {
+                let requests = stream::try_unfold(requests, async |mut requests| {
                     let request = requests.next().await?;
                     request.as_ref().map_or(Ok(()), check_keys)?;
-                    Ok(request)
-                };
-                let answer = async |response: WriteResponse| {
-                    let sent = replies.send(response.encode_to_vec()).await;
-                    sent.map_err(Status::from)
+                    Ok::<_, Status>(request.map(|request| (request, requests)))
+                });
+                let mut responses = pin!(leader.write_stream(requests));
+                let writing = async {
+                    while let Some(response) = responses.try_next().await? {
+                        replies.send(response.encode_to_vec()).await?;
+                    }
+                    Ok(())
                 };
                 let written = tokio::select! {
                     biased;
-                    // The others may wait for a write that no follower takes
+                    // The other may wait for a write that no follower takes
                     () = replies.client_gone() => Err(ClientGone.into()),
-                    written = leader.write_stream(next, answer) => written,
+                    written = writing => written,
                 };
                 written.map_err(|error: Status| complain(failed, error))
             },
