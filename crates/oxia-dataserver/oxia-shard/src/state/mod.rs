@@ -22,8 +22,8 @@
 //! - [`Follower`](follower::Follower), which can lead its term too;
 //! - [`Leader`](leader::Leader), which steps down for another leader of its term, and follows it.
 //!
-//! A later term fences any of them, and a deletion ends any of them. The [event loop](crate::shard) has the state, and passes the messages
-//! on, one at a time.
+//! A later term fences any of them, and a deletion ends any of them. The [event loop](crate::shard)
+//! has the state, and passes the messages on, one at a time.
 
 pub(crate) mod fenced;
 pub(crate) mod follower;

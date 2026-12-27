@@ -38,9 +38,8 @@ pub(crate) struct ShardEnv<F: Fs, R> {
     pub(crate) ctx: CancellationToken,
     /// The context of the streams of the clients, as the one of Go's leader controller, in that
     /// of the shard: the streams go on across the terms that this member leads. Once the shard
-    /// follows another leader, [`end_streams`](Self::end_streams) has another take its place, for
-    /// the streams of the next time that it leads.
-    streams: RefCell<Rc<CancellationToken>>,
+    /// follows another leader, another takes its place, for the streams of the next time that it leads.
+    pub(crate) streams: RefCell<Rc<CancellationToken>>,
     /// What the clients see of the shard, which its role owns.
     pub(crate) published: Rc<Published<F, R>>,
     pub(crate) metrics: ShardMetrics,
@@ -72,12 +71,6 @@ impl<F: Fs, R> ShardEnv<F, R> {
     /// in an `Rc`: a token takes a lock to be cloned.
     pub(crate) fn streams(&self) -> Rc<CancellationToken> {
         Rc::clone(&self.streams.borrow())
-    }
-
-    /// Ends the streams that the clients opened: another member leads from now on.
-    pub(crate) fn end_streams(&self) {
-        let next = Rc::new(self.ctx.child_token());
-        self.streams.replace(next).cancel();
     }
 
     /// Why a change whose context is cancelled waits for another server no longer: the shard

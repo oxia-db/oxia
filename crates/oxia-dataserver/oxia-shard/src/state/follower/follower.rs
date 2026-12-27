@@ -14,6 +14,8 @@
 
 //! A shard that follows the leader of its term.
 
+use std::rc::Rc;
+
 use oxia_async::{CancellationToken, Promise};
 use oxia_db::INVALID_TERM;
 use roble::Fs;
@@ -44,7 +46,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
     /// only what is in the range of `split`, if any, of what it applies.
     pub(crate) fn new(log: Log, replica: Replica<F, R>, split: Option<SplitRange>) -> Self {
         // Another member leads: the streams that the clients opened here end
-        replica.env().end_streams();
+        let env = replica.env();
+        let next = Rc::new(env.ctx.child_token());
+        env.streams.replace(next).cancel();
         // A stream alone makes no follower, as in Go, but its first entry does
         replica.publish(Role::Fenced);
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());

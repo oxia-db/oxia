@@ -122,7 +122,8 @@ async fn first_chunk<F: Fs, R>(
     let Some(first) = first.await? else {
         return Ok(None);
     };
-    check_snapshot_term(replica, decode_chunk(&first)?.term)?;
+    let chunk = SnapshotChunkView::decode_view(&first).map_err(ShardError::InvalidMessage)?;
+    check_snapshot_term(replica, chunk.term)?;
     Ok(Some(first))
 }
 
@@ -155,7 +156,10 @@ async fn load<F: Fs, R>(
     let loader = databases.load_snapshot(&env.namespace, env.shard).await;
     let mut loader = loader.map_err(failed("failed to create snapshot loader"))?;
     let loaded = async {
-        let size = load_chunks(ctx, env, &mut loader, first, requests).await?;
+        let mut size = load_chunk(env, &mut loader, first).await?;
+        while let Some(chunk) = next_chunk(ctx, requests, "failed to read snapshot chunk").await? {
+            size += load_chunk(env, &mut loader, &chunk).await?;
+        }
         let finished = loader.finish().await;
         finished.map_err(failed("failed to complete snapshot"))?;
         if let Some(split) = split {
@@ -217,26 +221,12 @@ async fn replace<F: Fs + 'static, R: 'static>(
     Ok((log, replica))
 }
 
-async fn load_chunks<F: Fs, R>(
-    ctx: &CancellationToken,
-    env: &ShardEnv<F, R>,
-    loader: &mut SnapshotLoader<F>,
-    first: &Bytes,
-    requests: &mut Requests,
-) -> Result<usize, ShardError> {
-    let mut size = load_chunk(env, loader, first).await?;
-    while let Some(chunk) = next_chunk(ctx, requests, "failed to read snapshot chunk").await? {
-        size += load_chunk(env, loader, &chunk).await?;
-    }
-    Ok(size)
-}
-
 async fn load_chunk<F: Fs, R>(
     env: &ShardEnv<F, R>,
     loader: &mut SnapshotLoader<F>,
     chunk: &Bytes,
 ) -> Result<usize, ShardError> {
-    let chunk = decode_chunk(chunk)?;
+    let chunk = SnapshotChunkView::decode_view(chunk).map_err(ShardError::InvalidMessage)?;
     let name = String::from_utf8_lossy(chunk.name);
     tracing::info!(
         namespace = env.namespace,
@@ -263,10 +253,6 @@ async fn next_chunk(
         Some(Ok(next)) => Ok(next),
         Some(Err(_)) | None => Err(ShardError::StreamEnded.unavailable(context)),
     }
-}
-
-fn decode_chunk(chunk: &Bytes) -> Result<SnapshotChunkView<'_>, ShardError> {
-    SnapshotChunkView::decode_view(chunk).map_err(ShardError::InvalidMessage)
 }
 
 /// An error of the database, which failed `context`.
