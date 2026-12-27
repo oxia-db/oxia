@@ -182,7 +182,11 @@ pub(crate) async fn open_log(
     let applied = WatchedOffset::at(applied_offset);
     let buffer = log_buffer();
     let nothing = async || Ok(());
-    Log::open(config, &buffer, namespace, shard, &applied, nothing).await
+    let committed = WatchedOffset::at(applied_offset);
+    Log::open(
+        config, &buffer, namespace, shard, &applied, &committed, nothing,
+    )
+    .await
 }
 
 /// Opens the log of `shard` in `dir`, whose database applied the entries up
@@ -373,10 +377,14 @@ async fn test_shard_log_chains_the_crcs() {
 async fn test_shard_log_truncate_keeps_the_committed_entries() {
     run("truncate", async |dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
-        let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
-        let mut log = opened.unwrap();
+        let [applied, committed] = [(); 2].map(|()| WatchedOffset::at(INVALID_OFFSET));
+        let (buffer, nothing) = (log_buffer(), async || Ok(()));
+        let opened = Log::open(
+            &config, &buffer, NAMESPACE, 0, &applied, &committed, nothing,
+        );
+        let mut log = opened.await.unwrap();
         append_all(log.wal(), (0..10).map(|o| entry(1, o, 10))).await;
-        log.commit_up_to(5);
+        committed.set(5);
         let below = log.truncate(3).await.unwrap_err();
         assert!(matches!(below, fanwal::Error::BelowCommit { commit: 5 }));
         assert_eq!(log.reader().last_offset(), 9);
@@ -397,6 +405,7 @@ async fn test_shard_log_trims_the_applied_segments_after_before_trim() {
         run("trim", async |dir| {
             let config = log_config_with(&dir, SEGMENT_SIZE);
             let applied = WatchedOffset::at(INVALID_OFFSET);
+            let committed = WatchedOffset::at(INVALID_OFFSET);
             let calls = Rc::new(Cell::new(0));
             let called = Rc::clone(&calls);
             let before_trim = async move || {
@@ -407,11 +416,19 @@ async fn test_shard_log_trims_the_applied_segments_after_before_trim() {
                 }
             };
             let buffer = log_buffer();
-            let opened = Log::open(&config, &buffer, NAMESPACE, 0, &applied, before_trim);
-            let mut log = opened.await.unwrap();
+            let opened = Log::open(
+                &config,
+                &buffer,
+                NAMESPACE,
+                0,
+                &applied,
+                &committed,
+                before_trim,
+            );
+            let log = opened.await.unwrap();
             append_all(log.wal(), (0..40).map(|offset| entry(1, offset, 8 * 1024))).await;
             assert_eq!((log.reader().start_offset(), calls.get()), (0, 0));
-            log.commit_up_to(39);
+            committed.set(39);
             applied.set(39);
             for _ in 0..100 {
                 if log.reader().start_offset() > 0 {
@@ -531,26 +548,6 @@ async fn test_shard_log_append_refuses_another_offset_than_the_next() {
     .await;
 }
 
-/// What a leader told a member is no commit offset of its own, and goes back only to that.
-#[compio::test]
-async fn test_shard_log_hears_of_more_than_it_commits() {
-    run("heard", async |dir| {
-        let config = log_config_with(&dir, SEGMENT_SIZE);
-        let mut log = open_log(&config, NAMESPACE, 0, 1).await.unwrap();
-        let both = |log: &Log| (log.reader().quorum_commit_offset(), log.heard_offset());
-        assert_eq!(both(&log), (1, 1));
-        log.hear(5);
-        log.hear(3);
-        assert_eq!(both(&log), (1, 5));
-        log.commit_up_to(2);
-        assert_eq!(both(&log), (2, 5));
-        log.forget_heard();
-        assert_eq!(both(&log), (2, 2));
-        log.close().await.unwrap();
-    })
-    .await;
-}
-
 /// The files of a log that isn't open go, and it opens again, empty. There can be none to remove,
 /// nor any of its namespace.
 #[compio::test]
@@ -582,7 +579,7 @@ async fn test_delete_log_removes_its_files() {
 
     run("delete", async |dir| {
         for (shard, closed) in [(0, false), (1, true)] {
-            let (_, log, _) = open_in(&dir, shard).await;
+            let (_, (log, ..)) = open_in(&dir, shard).await;
             append_all(log.wal(), (0..3).map(|o| entry(1, o, 10))).await;
             if closed {
                 log.wal().clone().close().await.unwrap();

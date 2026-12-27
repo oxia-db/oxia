@@ -598,10 +598,12 @@ async fn test_leader_controller_logs_a_failed_delete_of_orphaned_ephemerals() {
 #[compio::test]
 async fn test_leader_controller_become_leader_fails_when_the_features_cant_be_enabled() {
     simulate(async |env| {
-        let (shard_ctx, mut log, db) = env.open_files().await;
-        log.hear(5);
+        let (shard_ctx, (log, db, mut commit)) = env.open_files().await;
+        commit.hear(5);
         let wal = log.wal().clone();
-        let (state, fenced) = ShardState::new(shard_ctx, log, db).new_term(1, None).await;
+        let (state, fenced) = ShardState::new(shard_ctx, (log, db, commit))
+            .new_term(1, None)
+            .await;
         assert_eq!(fenced.unwrap().commit_offset, 5);
         let state = state.unwrap();
         wal.close().await.unwrap();
@@ -621,7 +623,7 @@ async fn test_leader_controller_become_leader_fails_when_the_features_cant_be_en
         assert_eq!((state.role(), term), (Role::Fenced, 1));
         let (state, fenced) = state.new_term(2, None).await;
         assert_eq!(fenced.unwrap().commit_offset, 5);
-        let (log, db) = state.unwrap().stop().await;
+        let (log, db, _) = state.unwrap().stop().await;
         let _ = storage::close(log, db).await;
     })
     .await;

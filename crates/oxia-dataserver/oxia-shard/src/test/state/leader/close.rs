@@ -60,11 +60,8 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         let env = env.with_checksum_interval(Duration::from_millis(10));
         *env.replication_provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
         env.replication_provider.block_snapshot.set(true);
-        let (shard_ctx, log, db) = env.open_files().await;
-        let (state, ctx) = (
-            ShardState::new(shard_ctx, log, db),
-            CancellationToken::new(),
-        );
+        let (shard_ctx, files) = env.open_files().await;
+        let (state, ctx) = (ShardState::new(shard_ctx, files), CancellationToken::new());
         let (state, fenced) = ShardState::new_term(state, 1, None).await;
         fenced.unwrap();
         let invalid = (INVALID_TERM, INVALID_OFFSET);
@@ -96,7 +93,7 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         let db = format!("{:?}", state.reader());
         assert_eq!(db, "DbReader { handles: 6, .. }");
 
-        let (log, db) = state.stop().await;
+        let (log, db, _) = state.stop().await;
         assert_eq!(format!("{:?}", db.reader()), "DbReader { handles: 1, .. }");
         assert_eq!(env.replication_provider.open.get(), 0);
         let closed = oxia_rt::timeout(Duration::from_secs(10), storage::close(log, db)).await;
@@ -111,11 +108,8 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
 #[compio::test]
 async fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
     simulate(async |env| {
-        let (shard_ctx, log, db) = env.open_files().await;
-        let (state, ctx) = (
-            ShardState::new(shard_ctx, log, db),
-            CancellationToken::new(),
-        );
+        let (shard_ctx, files) = env.open_files().await;
+        let (state, ctx) = (ShardState::new(shard_ctx, files), CancellationToken::new());
         let (state, fenced) = ShardState::new_term(state, 1, None).await;
         fenced.unwrap();
         let leadership = become_leader_request(1, 2, &[]);
@@ -136,7 +130,7 @@ async fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
             let err = refused.unwrap_err();
             assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         }
-        let (log, db) = state.stop().await;
+        let (log, db, _) = state.stop().await;
         storage::close(log, db).await.unwrap();
     })
     .await;
@@ -149,8 +143,8 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
     for turns in 0..10 {
         simulate(async move |env| {
             env.append_writes(0..1).await;
-            let (shard_ctx, log, db) = env.open_files().await;
-            let (state, fenced) = ShardState::new(shard_ctx, log, db).new_term(2, None).await;
+            let (shard_ctx, files) = env.open_files().await;
+            let (state, fenced) = ShardState::new(shard_ctx, files).new_term(2, None).await;
             fenced.unwrap();
             let state = state.unwrap();
             let shard_ctx = state.shard_ctx().tasks.ctx().clone();
@@ -168,7 +162,7 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
             let (state, led) = leading.await;
             let err = led.unwrap_err();
             assert!(matches!(err, ShardError::Closed), "{turns}: {err}");
-            let (log, db) = state.unwrap().stop().await;
+            let (log, db, _) = state.unwrap().stop().await;
             storage::close(log, db).await.unwrap();
         })
         .await;
@@ -181,8 +175,8 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
 #[compio::test]
 async fn test_leader_controller_closes_with_sessions_that_wait_for_room() {
     simulate(async |env| {
-        let (shard_ctx, log, db) = env.open_files().await;
-        let (state, fenced) = ShardState::new(shard_ctx, log, db).new_term(1, None).await;
+        let (shard_ctx, files) = env.open_files().await;
+        let (state, fenced) = ShardState::new(shard_ctx, files).new_term(1, None).await;
         fenced.unwrap();
         // No other member holds its entries
         let (leadership, ctx) = (become_leader_request(1, 2, &[]), CancellationToken::new());
@@ -204,7 +198,7 @@ async fn test_leader_controller_closes_with_sessions_that_wait_for_room() {
         }
 
         let stopped = oxia_rt::timeout(Duration::from_secs(10), state.stop()).await;
-        let (log, db) = stopped.expect("the leader waits for room");
+        let (log, db, _) = stopped.expect("the leader waits for room");
         let last = MAX_UNAPPLIED_WRITES as i64 - 1;
         assert_eq!(log.reader().last_offset(), last);
         let [first, second, third] = created;

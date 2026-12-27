@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use buffa::EnumValue;
 use oxia_async::{CancellationToken, Promise, Tasks};
-use oxia_db::{DatabaseReader, Db, DbReader, INVALID_TERM, feature};
+use oxia_db::{DatabaseReader, DbReader, INVALID_TERM, feature};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
@@ -31,7 +31,8 @@ use crate::state::apply_committed::ApplyWorker;
 use crate::state::fenced::{Fenced, check_new_term, fence};
 use crate::state::leader::quorum::Quorum;
 use crate::state::{Outcome, ShardRole};
-use crate::storage::log::{Log, LogReader};
+use crate::storage::OpenFiles;
+use crate::storage::log::{LogReader, WatchedOffset};
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Role, SplitRange};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their
@@ -41,6 +42,7 @@ pub(crate) struct Leader<F: Fs, R> {
     pub(super) shard_ctx: Rc<ShardContext<F, R>>,
     /// The log, which the quorum has.
     pub(super) log: LogReader,
+    pub(super) committed: WatchedOffset,
     pub(super) worker: ApplyWorker<F>,
     pub(super) quorum: Rc<Quorum<F, R>>,
     pub(super) sessions: Rc<Sessions>,
@@ -148,10 +150,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
     /// Ends the parts of the leader, and gives back the log and the database. The clients that come
     /// from now on hear that the shard doesn't lead. The proposals not applied yet fail, and are
     /// left to the next leader.
-    pub(super) async fn close(self) -> (Log, Db<F>) {
+    pub(super) async fn close(self) -> OpenFiles<F> {
         let Leader {
             shard_ctx,
             log: reader,
+            committed: _,
             worker,
             quorum,
             sessions,
@@ -159,19 +162,19 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         } = self;
         shard_ctx.become_fenced(quorum.term(), reader);
         tasks.ctx().cancel();
-        let log = quorum.close().await;
+        let (log, commit) = quorum.close().await;
         let db = worker.stop().await;
         // The proposals of the others are answered: they end
         sessions.close().await;
         tasks.close().await;
-        (log, db)
+        (log, db, commit)
     }
 
     /// Stops leading, for another leader of the same term, as Go's.
     async fn step_down(self) -> Fenced<F, R> {
         let shard_ctx = Rc::clone(&self.shard_ctx);
-        let (log, db) = self.stop().await;
-        Fenced::new(shard_ctx, log, db)
+        let files = self.stop().await;
+        Fenced::new(shard_ctx, files)
     }
 
     fn check_stream_term(&self, term: i64) -> Result<(), ShardError> {
@@ -191,10 +194,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Lead
         &self.worker.reader
     }
 
-    async fn stop(self) -> (Log, Db<F>) {
-        let (mut log, db) = self.close().await;
-        log.forget_heard();
-        (log, db)
+    async fn stop(self) -> OpenFiles<F> {
+        let (log, db, mut commit) = self.close().await;
+        commit.forget_heard();
+        (log, db, commit)
     }
 
     fn leader(&self) -> Result<&Leader<F, R>, ShardError> {
@@ -215,8 +218,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Lead
             return (Some(self.into()), Err(ShardError::RoleInvalid { role }));
         }
         let shard_ctx = Rc::clone(&self.shard_ctx);
-        let (log, db) = self.stop().await;
-        fence(shard_ctx, log, db, term, config).await
+        let files = self.stop().await;
+        fence(shard_ctx, files, term, config).await
     }
 
     async fn become_leader(self, _: &CancellationToken, _: &Leadership) -> Outcome<F, R, ()> {

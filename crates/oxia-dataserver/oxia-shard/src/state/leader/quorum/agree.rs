@@ -67,7 +67,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
                 INVALID_OFFSET
             });
         }
-        let leader_commit_offset = log.quorum_commit_offset();
+        let leader_commit_offset = self.committed.get();
         if leader_head.term == INVALID_TERM && head.offset <= leader_commit_offset {
             return Ok(INVALID_OFFSET);
         }
@@ -169,7 +169,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// committed entries up to `offset`, and that has no other entry, as Go's
     /// `canStreamAfter`.
     fn can_stream_after(&self, offset: i64) -> bool {
-        let commit_offset = self.reader.quorum_commit_offset();
+        let commit_offset = self.committed.get();
         if offset == INVALID_OFFSET || offset > commit_offset {
             return false;
         }

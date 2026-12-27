@@ -23,7 +23,7 @@ use buffa::{Message, MessageView};
 use bytes::Bytes;
 use fanwal::Append;
 use oxia_async::{CancellationToken, Promise, Resolver, Tasks, promise};
-use oxia_db::{Database, DatabaseReader, Db, DbReader, INVALID_OFFSET, INVALID_TERM};
+use oxia_db::{Database, DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use roble::Fs;
@@ -32,12 +32,14 @@ use tokio::sync::mpsc;
 use crate::change::Stream;
 use crate::context::ShardContext;
 use crate::error::ShardError;
+use crate::state::CommitOffset;
 use crate::state::apply_committed::{ApplyWorker, Applying};
+use crate::storage::OpenFiles;
 use crate::storage::log::Log;
 use oxia_stream::{Replies, Requests};
 
 /// Follower ← leader: appends the entries that the leader sends at the offsets that it gave them,
-/// acknowledges those that are durable, and moves the quorum commit offset, up to which its
+/// acknowledges those that are durable, and moves the commit offset, up to which its
 /// worker applies them.
 ///
 /// It has the log and the database of the shard for as long as the shard follows. Its
@@ -51,20 +53,19 @@ pub(super) struct Upstream<F: Fs, R> {
     open: Weak<()>,
     /// The loop, in the context of the role.
     tasks: Tasks,
-    /// The log, which the loop gives back as it ends.
-    log: Promise<Log>,
+    /// The log, and what is committed of it, which the loop gives back as it ends.
+    log: Promise<(Log, CommitOffset)>,
 }
 
 impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
-    /// Takes `log` and `db`, whose role ended, for the entries of the leader of their term. It applies
+    /// Takes `files`, whose role ended, for the entries of the leader of their term. It applies
     /// only what is in `hash_range` of them, if any.
     pub(super) fn new(
         shard_ctx: Rc<ShardContext<F, R>>,
-        log: Log,
-        db: Db<F>,
+        files: OpenFiles<F>,
         hash_range: Option<HashRange>,
     ) -> Self {
-        let (upstream, following) = Self::with_loop_held_back(shard_ctx, log, db, hash_range);
+        let (upstream, following) = Self::with_loop_held_back(shard_ctx, files, hash_range);
         upstream.tasks.spawn(following.run_event_loop());
         upstream
     }
@@ -73,12 +74,13 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
     /// it step by step.
     fn with_loop_held_back(
         shard_ctx: Rc<ShardContext<F, R>>,
-        log: Log,
-        db: Db<F>,
+        files: OpenFiles<F>,
         hash_range: Option<HashRange>,
     ) -> (Self, Following<F, R>) {
+        let (log, db, commit) = files;
         let term = db.reader().term().number;
-        let applying = Applying::new(&shard_ctx, term, log.reader()).filter(hash_range);
+        let applying =
+            Applying::new(&shard_ctx, term, log.reader(), commit.committed()).filter(hash_range);
         let tasks = Tasks::new(shard_ctx.tasks.ctx().child_token());
         let (streams, to_serve) = mpsc::unbounded_channel();
         let (give_back, given_back) = promise();
@@ -87,6 +89,7 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
             shard_ctx: Rc::clone(&shard_ctx),
             term,
             log,
+            commit,
             give_back,
             in_flight: VecDeque::new(),
             streams: to_serve,
@@ -133,12 +136,12 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
 
     /// Ends the stream, if one is open, and waits for the entries in flight. Returns the log,
     /// which then ends where the member says it does, and the database.
-    pub(super) async fn close(self) -> (Log, Db<F>) {
+    pub(super) async fn close(self) -> OpenFiles<F> {
         self.tasks.close().await;
         let log = self.log.await;
         let db = self.worker.stop().await;
-        let log = log.expect("the loop that had the log panicked");
-        (log, db)
+        let (log, commit) = log.expect("the loop that had the log panicked");
+        (log, db, commit)
     }
 }
 
@@ -154,8 +157,9 @@ struct Following<F: Fs, R> {
     /// The term of the shard, which is that of the leader.
     term: i64,
     log: Log,
-    /// Where the log goes once the loop ends.
-    give_back: Resolver<Log>,
+    commit: CommitOffset,
+    /// Where the two go once the loop ends.
+    give_back: Resolver<(Log, CommitOffset)>,
     /// The entries appended to the log, and not durable yet, in their order.
     in_flight: VecDeque<InFlight>,
     streams: mpsc::UnboundedReceiver<LeaderStream>,
@@ -193,7 +197,7 @@ impl<F: Fs + 'static, R: 'static> Following<F, R> {
             let appended = next_appended(&mut self.in_flight).await;
             self.on_appended(appended);
         }
-        self.give_back.resolve(self.log);
+        self.give_back.resolve((self.log, self.commit));
         if let Some(stream) = open {
             stream.end(Err(ShardError::StreamEnded));
         }
@@ -226,7 +230,7 @@ impl<F: Fs + 'static, R: 'static> Following<F, R> {
                 let last = self.log.reader().durable_offset();
                 let durable = self.in_flight.partition_point(|entry| entry.offset <= last);
                 self.in_flight.drain(..durable);
-                self.move_quorum_commit_offset();
+                self.commit_heard();
                 if let Some(stream) = &mut self.stream {
                     stream.ack(first..=last);
                 }
@@ -244,7 +248,7 @@ impl<F: Fs + 'static, R: 'static> Following<F, R> {
             Ok(None) => return self.end(Ok(())),
             Err(error) => Err(error),
         };
-        self.move_quorum_commit_offset();
+        self.commit_heard();
         if let Err(error) = taken {
             self.end(Err(error));
         }
@@ -268,7 +272,7 @@ impl<F: Fs + 'static, R: 'static> Following<F, R> {
             return Err(ShardError::TermInvalid { term, current });
         }
         self.takes_cumulative_acks = request.cumulative_acks_supported;
-        self.log.hear(request.commit_offset);
+        self.commit.hear(request.commit_offset);
         let Some(entry) = request.entry.as_option() else {
             tracing::debug!(
                 namespace = shard_ctx.namespace(),
@@ -343,10 +347,10 @@ impl<F: Fs + 'static, R: 'static> Following<F, R> {
 
     /// An entry is committed here once the leader committed it, and it is durable
     /// here: the log never drops it from then on.
-    fn move_quorum_commit_offset(&mut self) {
+    fn commit_heard(&mut self) {
         let durable_offset = self.log.reader().durable_offset();
-        let offset = self.log.heard_offset().min(durable_offset);
-        self.log.commit_up_to(offset);
+        let offset = self.commit.heard().min(durable_offset);
+        self.commit.commit(offset);
     }
 }
 

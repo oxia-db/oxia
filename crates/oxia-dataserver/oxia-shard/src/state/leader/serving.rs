@@ -23,7 +23,7 @@ use roble::Fs;
 use super::session::Sessions;
 use super::{Leader, LeaderReader};
 use crate::state::leader::quorum::Quorum;
-use crate::storage::log::LogReader;
+use crate::storage::log::{LogReader, WatchedOffset};
 use crate::{Role, ShardStatus};
 
 /// What a leader serves its clients with, which it [shows](crate::context::View) while it
@@ -37,6 +37,7 @@ pub(crate) struct Serving<F: Fs, R> {
     /// For the reads.
     pub(crate) reader: LeaderReader<F>,
     pub(super) log: LogReader,
+    pub(super) committed: WatchedOffset,
     pub(super) term: Term,
     /// Whether the writes are frozen, for a split.
     pub(crate) is_frozen: Cell<bool>,
@@ -50,6 +51,7 @@ impl<F: Fs + 'static, R: 'static> Serving<F, R> {
             sessions: Rc::clone(&leader.sessions),
             reader: LeaderReader::new(leader),
             log: leader.log.clone(),
+            committed: leader.committed.clone(),
             term: leader.worker.reader.term(),
             is_frozen: Cell::new(false),
         }
@@ -61,7 +63,7 @@ impl<F: Fs + 'static, R: 'static> Serving<F, R> {
             term: self.term.number,
             role: Role::Leader,
             head_offset: self.log.durable_offset(),
-            commit_offset: self.log.quorum_commit_offset(),
+            commit_offset: self.committed.get(),
             stats: None,
             term_features: Some(self.term.config.features.clone()),
         }

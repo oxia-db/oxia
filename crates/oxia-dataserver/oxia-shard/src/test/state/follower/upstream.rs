@@ -29,8 +29,8 @@ use roble::sim::SimFs;
 use super::*;
 use crate::Role;
 use crate::replication::tests::FakeReplicationProvider;
-use crate::storage::log::Log;
 use crate::storage::log::LogReader;
+use crate::storage::log::WatchedOffset;
 use crate::storage::log::tests::{TempDir, append_all, entry_at};
 use crate::storage::tests::open_in;
 
@@ -131,14 +131,13 @@ async fn test_upstream_commit_offset_advertisement() {
         let upstream = env.upstream().await;
         for (advertised, committed) in [(0, 0), (5, 1)] {
             env.add_request(advertisement(advertised)).await;
-            env.eventually(|| env.reader.quorum_commit_offset() == committed)
-                .await;
+            env.eventually(|| env.committed.get() == committed).await;
         }
         // An advertisement alone makes no follower
         assert_ne!(env.shard.role(), Role::Follower);
         upstream.close().await;
-        assert_eq!(env.reader.quorum_commit_offset(), 1);
-        let heard_offset = env.parts.borrow().as_ref().unwrap().0.heard_offset();
+        assert_eq!(env.committed.get(), 1);
+        let heard_offset = env.parts.borrow().as_ref().unwrap().2.heard();
         assert_eq!(heard_offset, 5);
         assert!(env.responses().await.is_empty());
     })
@@ -269,8 +268,7 @@ async fn test_upstream_logs_requests_at_debug_level() {
             assert_eq!(env.get_response().await, 0);
         }
         env.add_request(advertisement(0)).await;
-        env.eventually(|| env.reader.quorum_commit_offset() == 0)
-            .await;
+        env.eventually(|| env.committed.get() == 0).await;
         upstream.close().await;
         let logs = logs.lines("oxia_shard::state::follower::upstream");
         for message in [
@@ -429,7 +427,7 @@ async fn the_acks_that_wait_hold_up_nothing() {
             ..advertisement(4)
         });
         term.run();
-        assert_eq!(env.reader.quorum_commit_offset(), 4);
+        assert_eq!(env.committed.get(), 4);
         for offset in 0..6 {
             assert_eq!(leader.acks(), [offset]);
             term.run();
@@ -490,9 +488,9 @@ async fn an_entry_that_comes_again_is_acknowledged_with_those_after_it() {
 #[compio::test]
 async fn a_failed_append_does_not_end_the_next_stream() {
     simulate(async |env| {
-        let (log, db) = env.parts.take().unwrap();
+        let files = env.parts.take().unwrap();
         let (mut upstream, mut following) =
-            Upstream::with_loop_held_back(Rc::clone(&env.shard), log, db, None);
+            Upstream::with_loop_held_back(Rc::clone(&env.shard), files, None);
         let mut open = |following: &mut Following<_, _>| {
             let (caller, requests, replies) = LocalClient::open(AHEAD);
             let ended = upstream.follow(Stream { requests, replies });
@@ -528,9 +526,9 @@ async fn a_failed_append_does_not_end_the_next_stream() {
 #[compio::test]
 async fn the_future_of_the_loop_is_small() {
     simulate(async |env| {
-        let (log, db) = env.parts.take().unwrap();
+        let files = env.parts.take().unwrap();
         let (upstream, following) =
-            Upstream::with_loop_held_back(Rc::clone(&env.shard), log, db, None);
+            Upstream::with_loop_held_back(Rc::clone(&env.shard), files, None);
         let run = following.run_event_loop();
         let size = size_of_val(&run);
         assert!(size <= 1536, "{size}");
@@ -543,7 +541,7 @@ async fn the_future_of_the_loop_is_small() {
 /// The messages that wait for either end of the call.
 const AHEAD: usize = 16;
 
-type Parts = (Log, Db<SimFs>);
+type Parts = OpenFiles<SimFs>;
 
 /// A follower in term 1, and a call of its leader.
 struct Env {
@@ -551,6 +549,7 @@ struct Env {
     /// The log and the database, but while an upstream has them.
     parts: Rc<RefCell<Option<Parts>>>,
     reader: LogReader,
+    committed: WatchedOffset,
     caller: Rc<LocalClient>,
     end: RefCell<Option<Stream>>,
 }
@@ -642,8 +641,8 @@ impl Leader {
 
 impl Env {
     async fn upstream(&self) -> Serving {
-        let (log, db) = self.parts.take().unwrap();
-        let mut upstream = Upstream::new(Rc::clone(&self.shard), log, db, None);
+        let files = self.parts.take().unwrap();
+        let mut upstream = Upstream::new(Rc::clone(&self.shard), files, None);
         let stream = self.end.borrow_mut().take().unwrap();
         let ended = upstream.follow(stream);
         Serving {
@@ -654,9 +653,9 @@ impl Env {
     }
 
     fn stepped(&self) -> Stepped {
-        let (log, db) = self.parts.take().unwrap();
+        let files = self.parts.take().unwrap();
         let (upstream, following) =
-            Upstream::with_loop_held_back(Rc::clone(&self.shard), log, db, None);
+            Upstream::with_loop_held_back(Rc::clone(&self.shard), files, None);
         Stepped {
             upstream,
             following: Box::pin(following.run_event_loop()),
@@ -745,20 +744,21 @@ fn advertisement(commit_offset: i64) -> Append {
 async fn simulate(test: impl AsyncFnOnce(Env)) {
     let _logged = log_to_nowhere();
     let wal_dir = TempDir::new("upstream");
-    let (shard, log, db) = open_in(&wal_dir.0, 0).await;
-    let reader = log.reader().clone();
+    let (shard, files) = open_in(&wal_dir.0, 0).await;
+    let (reader, committed) = (files.0.reader().clone(), files.2.committed().clone());
     shard.become_fenced(1, reader.clone());
-    let parts = Rc::new(RefCell::new(Some((log, db))));
+    let parts = Rc::new(RefCell::new(Some(files)));
     let (caller, requests, replies) = LocalClient::open(AHEAD);
     test(Env {
         shard,
         parts: Rc::clone(&parts),
         reader,
+        committed,
         caller: Rc::new(caller),
         end: RefCell::new(Some(Stream { requests, replies })),
     })
     .await;
-    let (log, db) = parts.take().expect("the test closed its upstream");
+    let (log, db, _) = parts.take().expect("the test closed its upstream");
     // A test may have closed it
     let _ = log.close().await;
     db.close().await.unwrap();

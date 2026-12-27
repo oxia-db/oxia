@@ -19,7 +19,7 @@
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise};
-use oxia_db::{Database, Db, DbReader};
+use oxia_db::{Database, DbReader};
 use roble::Fs;
 
 use crate::change::Stream;
@@ -29,21 +29,21 @@ use crate::replication::ReplicationProvider;
 use crate::state::fenced::{check_new_term, fence};
 use crate::state::follower::snapshot;
 use crate::state::{Outcome, ShardRole};
-use crate::storage::log::Log;
+use crate::storage::OpenFiles;
 use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// A shard that has no term yet: a leader called this member before the coordinator did,
 /// or the member lost its files. It takes a new term, or the snapshot of a leader.
 pub(crate) struct NotMember<F: Fs, R> {
     shard_ctx: Rc<ShardContext<F, R>>,
-    log: Log,
-    db: Db<F>,
+    files: OpenFiles<F>,
 }
 
 impl<F: Fs, R> NotMember<F, R> {
-    pub(crate) fn new(shard_ctx: Rc<ShardContext<F, R>>, log: Log, db: Db<F>) -> Self {
+    pub(crate) fn new(shard_ctx: Rc<ShardContext<F, R>>, files: OpenFiles<F>) -> Self {
+        let (log, ..) = &files;
         shard_ctx.become_not_member(log.reader().clone());
-        NotMember { shard_ctx, log, db }
+        NotMember { shard_ctx, files }
     }
 }
 
@@ -53,11 +53,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for NotM
     }
 
     fn reader(&self) -> &DbReader<F> {
-        self.db.reader()
+        self.files.1.reader()
     }
 
-    async fn stop(self) -> (Log, Db<F>) {
-        (self.log, self.db)
+    async fn stop(self) -> OpenFiles<F> {
+        self.files
     }
 
     async fn new_term(
@@ -68,7 +68,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for NotM
         if let Err(error) = check_new_term(&self, term, config) {
             return (Some(self.into()), Err(error));
         }
-        fence(self.shard_ctx, self.log, self.db, term, config).await
+        fence(self.shard_ctx, self.files, term, config).await
     }
 
     async fn become_leader(self, _: &CancellationToken, _: &Leadership) -> Outcome<F, R, ()> {

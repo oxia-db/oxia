@@ -549,8 +549,8 @@ trim.
 
 **One owner writes it, and anyone reads it** (D52), as the database (§5):
 
-- **`Log`**, for the owner (§3.3). It appends an entry, moves the quorum commit offset,
-  truncates the log or starts it over, closes it, and deletes it. Each takes the log by
+- **`Log`**, for the owner (§3.3). It appends an entry, truncates the
+  log or starts it over, closes it, and deletes it. Each takes the log by
   `&mut self`, or by value, and there is only one, which goes from one state of the shard
   to the next. So nothing else writes to it, and a quorum or an upstream that ended, and
   gave it back, can't any more.
@@ -562,12 +562,11 @@ trim.
 | Offset | The entry is | Who moves it | Who waits for it |
 |---|---|---|---|
 | `durable_offset` | On this server's disk. | The log. | The downstreams, and the quorum: it is this server's vote. |
-| `quorum_commit_offset` | On the disks of a majority, and on this one. The log never drops it, by a truncation or a recovery. | Who has the log: the quorum counts the members, and an upstream hears it from the leader. | The local replica. A downstream passes it on to its member. |
+| The commit offset, `CommitOffset` | On the disks of a majority, and on this one. The log never drops it, by a truncation or a recovery. | The state of the shard, which has it beside the log: the quorum counts the members, and an upstream hears it from the leader. | The worker that applies. A downstream passes it on to its member. |
 | `applied_offset` | In the database. | The worker that applies. | The log, which trims up to it. |
 
-In the protocol and in Go, a `commit_offset` is the quorum's. The one that a follower
-hears from its leader can be past what the follower holds. The log keeps that one too,
-from one state to the next, and a fenced member reports it, so that the next leader
+The one that a follower hears from its leader can be past what the follower holds.
+`CommitOffset` keeps that one too, from one state to the next, and a fenced member reports it, so that the next leader
 truncates nothing that is committed.
 
 - **Appending.** A proposal or a replicated entry is appended without waiting: fanwal

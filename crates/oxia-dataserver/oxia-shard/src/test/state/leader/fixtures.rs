@@ -87,8 +87,7 @@ impl Env {
         let key_sorting = Some(Encoder::Hierarchical);
         let shard_ctx = Rc::new(shard_ctx);
         let opened = storage::open(Rc::clone(&shard_ctx), NAMESPACE, key_sorting).await;
-        let (log, db) = opened.unwrap();
-        (shard_ctx, log, db)
+        (shard_ctx, opened.unwrap())
     }
 
     /// The leader of term 1, alone, that no shard runs: a test that ends it does so before any
@@ -96,8 +95,8 @@ impl Env {
     pub(in crate::state::leader) async fn lead_files(
         &self,
     ) -> ShardState<SimFs, FakeReplicationProvider> {
-        let (shard_ctx, log, db) = self.open_files().await;
-        let state = ShardState::new(shard_ctx, log, db);
+        let (shard_ctx, files) = self.open_files().await;
+        let state = ShardState::new(shard_ctx, files);
         let (state, fenced) = state.new_term(1, None).await;
         fenced.unwrap();
         let (leadership, ctx) = (become_leader_request(1, 1, &[]), CancellationToken::new());
