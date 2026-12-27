@@ -344,8 +344,9 @@ impl<S: Subscriber> Layer<S> for BuggyLogger {
         let mut line = Line::default();
         event.record(&mut line);
         assert!(!line.message.starts_with(self.bug), "a bug");
-        if let Some(port) = line.internal_port {
-            let _ = self.started.send(port);
+        if line.grpc_server == "internal" {
+            let (_, port) = line.bind_address.rsplit_once(':').unwrap();
+            let _ = self.started.send(port.parse().unwrap());
         }
     }
 }
@@ -353,19 +354,22 @@ impl<S: Subscriber> Layer<S> for BuggyLogger {
 #[derive(Default)]
 struct Line {
     message: String,
-    internal_port: Option<u16>,
+    grpc_server: String,
+    bind_address: String,
 }
 
 impl Visit for Line {
-    fn record_u64(&mut self, field: &LogField, value: u64) {
-        if field.name() == "internal_port" {
-            self.internal_port = u16::try_from(value).ok();
+    fn record_str(&mut self, field: &LogField, value: &str) {
+        if field.name() == "grpc_server" {
+            value.clone_into(&mut self.grpc_server);
         }
     }
 
     fn record_debug(&mut self, field: &LogField, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
-            self.message = format!("{value:?}");
+        match field.name() {
+            "message" => self.message = format!("{value:?}"),
+            "bind_address" => self.bind_address = format!("{value:?}"),
+            _ => {}
         }
     }
 }

@@ -31,14 +31,13 @@ use oxia_proto::replication::{Feature, KeySortingType};
 use oxia_rpc::client::Client;
 use oxia_tls::TlsOptions;
 
-use super::close::fail_ctl_slot;
 use super::fixtures::{
-    DataDir, READ, WRITE, are_free, assert_ready, authenticate, boot, call, config, connect,
-    databases, new_server, ports,
+    DataDir, GET_SHARD_ASSIGNMENTS, READ, WRITE, are_free, assert_ready, authenticate, boot, call,
+    config, connect, databases, new_server, panic_on_logs, ports, run_alone, start,
 };
+use crate::StandaloneShards;
 use crate::config::Config;
 use crate::error::DataServerError;
-use crate::{CancellationToken, DataServer, Lifecycle, StandaloneShards};
 
 const OK: EnumValue<Status> = EnumValue::Known(Status::OK);
 
@@ -63,9 +62,9 @@ async fn test_standalone_start_leads_the_shards() {
     let dir = DataDir::new("slots-standalone");
     for _ in 0..2 {
         let server = boot(new_server(config(3, &dir)).standalone(SHARDS)).await;
-        let mut server = server.unwrap();
-        assert!(server.metrics_port().is_some());
-        let client = connect(server.public_port().unwrap());
+        let server = server.unwrap();
+        assert!(server.ports.metrics.is_some());
+        let client = connect(server.ports.public);
         assert_ready(&client).await;
         for shard in 0..4 {
             let key = format!("key-{shard}");
@@ -118,8 +117,8 @@ async fn test_standalone_start_fails_when_a_shard_does_not_lead() {
 
     let shards = StandaloneShards { count: 1, ..SHARDS };
     let server = boot(new_server(config.clone()).standalone(shards)).await;
-    let mut server = server.unwrap();
-    let port = server.public_port().unwrap();
+    let server = server.unwrap();
+    let port = server.ports.public;
     server.close().await.unwrap();
 
     // One that fails once the shards lead
@@ -133,23 +132,24 @@ async fn test_standalone_start_fails_when_a_shard_does_not_lead() {
     server.unwrap().close().await.unwrap();
 }
 
-/// One that fails cancels its context as a member of a cluster does, and its close says why.
+/// One whose slot fails ends as a member of a cluster does, and its close says why.
 #[compio::test]
 async fn test_standalone_stops_when_a_slot_fails() {
-    let _ports = ports();
-    let dir = DataDir::new("slots-standalone-failed");
-    let ctx = CancellationToken::new();
-    let server = DataServer::new(ctx.clone(), config(1, &dir)).standalone(ONE_SHARD);
-    let mut server = boot(server).await.unwrap();
-    let port = server.public_port();
-    assert!(port.is_some());
-    assert_eq!(server.internal_port(), None);
-    fail_ctl_slot(&server.ctl.as_ref().unwrap().mailbox()).await;
-    ctx.cancelled().await;
-    // It is known as long as the server is
-    assert_eq!(server.public_port(), port);
-    let error = server.close().await.unwrap_err().to_string();
-    assert!(error.contains("slot ctl panicked"), "{error}");
+    let dir = DataDir::for_child("slots-standalone-failed");
+    let test = "test_standalone_stops_when_a_slot_fails";
+    if run_alone(module_path!(), test, &dir) {
+        return;
+    }
+    let mut panicked = panic_on_logs(&["Failed to add client for shards assignments"]);
+    let server = boot(new_server(config(1, &dir)).standalone(ONE_SHARD)).await;
+    let server = server.unwrap();
+    assert_eq!(server.ports.internal, None);
+    let client = connect(server.ports.public);
+    // Of the namespace `a`, which there isn't
+    let _failed = start(&client, GET_SHARD_ASSIGNMENTS, &[], &[b"\x0a\x01a"]).await;
+    panicked.recv().await.unwrap();
+    let error = server.end().await.unwrap_err().to_string();
+    assert!(error.contains("slot data-0 panicked"), "{error}");
 }
 
 #[compio::test]
@@ -157,8 +157,8 @@ async fn test_standalone_secondary_index_name_validation() {
     let _ports = ports();
     let dir = DataDir::new("slots-index-name");
     let server = boot(new_server(config(1, &dir)).standalone(ONE_SHARD)).await;
-    let mut server = server.unwrap();
-    let client = connect(server.public_port().unwrap());
+    let server = server.unwrap();
+    let client = connect(server.ports.public);
     let indexed = PutRequest {
         secondary_indexes: vec![SecondaryIndex {
             index_name: b"tenant/users".to_vec(),
@@ -183,8 +183,8 @@ async fn test_standalone_sequence_key_validation() {
         ..put(key, "")
     };
     let server = boot(new_server(config(1, &dir)).standalone(ONE_SHARD)).await;
-    let mut server = server.unwrap();
-    let client = connect(server.public_port().unwrap());
+    let server = server.unwrap();
+    let client = connect(server.ports.public);
     write(&client, 0, vec![sequential("a", Some("x"), &[1, 1])]).await;
     let puts = vec![
         sequential("a", Some("x"), &[1]),
@@ -207,8 +207,8 @@ async fn test_standalone_corrupted_committed_wal_entry() {
     let _ports = ports();
     let dir = DataDir::new("slots-corrupted");
     let server = boot(new_server(config(1, &dir)).standalone(ONE_SHARD)).await;
-    let mut server = server.unwrap();
-    let client = connect(server.public_port().unwrap());
+    let server = server.unwrap();
+    let client = connect(server.ports.public);
     assert_eq!(
         write(&client, 0, vec![put("key", "value")]).await.puts[0].status,
         OK
@@ -310,8 +310,8 @@ async fn test_new_standalone_authenticates_public_requests() {
     let mut config = config(1, &dir);
     let token = authenticate(&mut config, &dir);
     let server = boot(new_server(config).standalone(ONE_SHARD)).await;
-    let mut server = server.unwrap();
-    let client = connect(server.public_port().unwrap());
+    let server = server.unwrap();
+    let client = connect(server.ports.public);
     let request = WriteRequest {
         shard: Some(0),
         ..puts(vec![put("a", "value")])
@@ -330,8 +330,8 @@ async fn test_compat_public_rpc_server() {
     let _ports = ports();
     let dir = DataDir::new("slots-compat");
     let server = boot(new_server(config(1, &dir)).standalone(ONE_SHARD)).await;
-    let mut server = server.unwrap();
-    let client = &connect(server.public_port().unwrap());
+    let server = server.unwrap();
+    let client = &connect(server.ports.public);
     for key in ["a", "b"] {
         let request = WriteRequest {
             shard: Some(0),

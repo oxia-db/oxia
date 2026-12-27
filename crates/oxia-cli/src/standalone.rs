@@ -23,7 +23,6 @@ use oxia_banner::Banner;
 use oxia_config::Duration;
 use oxia_proto::replication::KeySortingType;
 use oxia_server::config::{Config, DEFAULT_WAL_CACHE_SIZE_BYTES};
-use oxia_server::error::DataServerError;
 use oxia_server::{DataServer, Lifecycle, StandaloneShards};
 use oxia_signal::notify_context;
 
@@ -98,21 +97,9 @@ impl Cmd {
         }
         let signalled = notify_context()?;
         version::register_metric(&Info::current());
-        let ctx = signalled.child_token();
-        let mut server = DataServer::new(ctx.clone(), config).standalone(shards);
-        match server.bootstrap().await {
-            // A signal that comes during the start ends the process as one that comes after it
-            Err(DataServerError::Cancelled) => return Ok(()),
-            started => started.map_err(io::Error::other)?,
-        }
-        tracing::info!(
-            public_port = server.public_port(),
-            wal_dir = %self.wal_dir.display(),
-            data_dir = %self.data_dir.display(),
-            "Started the standalone server"
-        );
-        ctx.cancelled().await;
-        // A server that fails cancels it too, and its close says why
+        let mut server = DataServer::new(signalled.child_token(), config).standalone(shards);
+        server.bootstrap().await.map_err(io::Error::other)?;
+        // A server that fails ends its bootstrap too, and its close says why
         if signalled.is_cancelled() {
             tracing::info!("Shutting down the standalone server");
         }

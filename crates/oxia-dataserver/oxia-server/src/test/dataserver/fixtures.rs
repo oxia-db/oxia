@@ -16,6 +16,7 @@
 //! the shards that it finds there, and a client of its ports, which are on
 //! 127.0.0.1.
 
+use std::fmt::Debug;
 use std::fs;
 use std::io;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -28,6 +29,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use buffa::Message;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue};
+use oxia_async::Broken;
 use oxia_auth::{AuthOptions, PROVIDER_OIDC, TOKEN_PREFIX};
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_ctl::manifest::Manifest;
@@ -39,12 +41,19 @@ use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::NewTermRequest;
 use oxia_rpc::client::{Client, ClientStream, build_endpoint};
+use oxia_rt::{JoinHandle, spawn};
 use oxia_shard::replication::ReplicationProvider;
 use roble::{FileFs, Fs};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tracing::field::{Field, Visit};
+use tracing::{Event, Subscriber};
+use tracing_subscriber::Layer;
+use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::config::Config;
 use crate::error::DataServerError;
-use crate::{CancellationToken, DataServer, Lifecycle};
+use crate::{CancellationToken, DataServer, Lifecycle, Ports};
 
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
@@ -52,6 +61,7 @@ pub(super) const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLead
 pub(super) const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
 pub(super) const PUSH_SHARD_ASSIGNMENTS: &str =
     "/replication.OxiaCoordination/PushShardAssignments";
+pub(super) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 pub(super) const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
 pub(super) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
 pub(super) const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
@@ -83,16 +93,87 @@ pub(super) fn new_server(config: Config) -> DataServer {
     DataServer::new(CancellationToken::new(), config)
 }
 
-/// `server`, once it has started.
-pub(super) async fn boot<F, R>(
-    mut server: DataServer<F, R>,
-) -> Result<DataServer<F, R>, DataServerError>
+/// A server that runs on a task of its own, which ends with it. Dropped, it is one that is dropped
+/// as it runs.
+#[derive(Debug)]
+pub(super) struct Running {
+    pub(super) ctx: CancellationToken,
+    pub(super) ports: Ports,
+    serving: JoinHandle<Result<(), DataServerError>>,
+}
+
+impl Running {
+    /// Has the server end, as its host does, and waits until it has closed.
+    pub(super) async fn close(self) -> Result<(), DataServerError> {
+        self.ctx.cancel();
+        self.end().await
+    }
+
+    /// Waits until the server has ended, whoever ends it, and has closed.
+    pub(super) async fn end(self) -> Result<(), DataServerError> {
+        self.serving.await.unwrap()
+    }
+}
+
+/// Runs `server`: it is ready.
+pub(super) async fn boot<F, R>(mut server: DataServer<F, R>) -> Result<Running, DataServerError>
 where
     F: Fs + Clone + Send + Sync + 'static,
     R: ReplicationProvider + 'static,
 {
-    server.bootstrap().await?;
-    Ok(server)
+    let ctx = server.ctx.clone();
+    let ready = server.ready();
+    let serving = spawn(async move {
+        server.bootstrap().await?;
+        server.close().await
+    });
+    match ready.await {
+        Ok(ports) => Ok(Running {
+            ctx,
+            ports,
+            serving,
+        }),
+        Err(Broken) => Err(serving.await.unwrap().expect_err("nothing cancels it")),
+    }
+}
+
+/// Has every thread of the process that logs a line that starts with one of `bugs` panic, once it
+/// has said so to the receiver. The test must have the process to itself ([`run_alone`]).
+pub(super) fn panic_on_logs(bugs: &'static [&'static str]) -> UnboundedReceiver<()> {
+    let (panics, panicked) = unbounded_channel();
+    let logger = tracing_subscriber::registry().with(BuggyLogger { bugs, panics });
+    logger.init();
+    panicked
+}
+
+/// It reads each event by itself: the formatter of `tracing_subscriber` keeps the line that its
+/// writer panicked on, and gives it again with the next one, here that of the panic.
+struct BuggyLogger {
+    bugs: &'static [&'static str],
+    panics: UnboundedSender<()>,
+}
+
+impl<S: Subscriber> Layer<S> for BuggyLogger {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let mut message = Logged::default();
+        event.record(&mut message);
+        if self.bugs.iter().any(|&bug| message.0.starts_with(bug)) {
+            self.panics.send(()).unwrap();
+            panic!("a bug");
+        }
+    }
+}
+
+/// The message of an event.
+#[derive(Default)]
+struct Logged(String);
+
+impl Visit for Logged {
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        }
+    }
 }
 
 /// The configuration of a server of `cores` on ports that the system picks, with

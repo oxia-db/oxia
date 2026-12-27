@@ -18,9 +18,10 @@ use std::error::Error;
 
 /// The life of a server, which is made, in a context, before it starts.
 ///
-/// Whoever runs it waits for the end of that context, which comes from outside, such as from a
-/// signal, or from the server, once it fails. They close it then, which says why. The close cancels
-/// the context too, for all that the server runs.
+/// The context goes both ways. It comes from outside, such as from a signal, which ends the server,
+/// and the server cancels it once it fails. Whoever runs the server waits for its
+/// [`bootstrap`](Self::bootstrap), which lasts as long as the context, then closes it:
+/// `server.bootstrap().await?; server.close().await`.
 #[allow(
     async_fn_in_trait,
     reason = "a server runs on the thread that started it: its futures are not sent"
@@ -29,15 +30,17 @@ pub trait Lifecycle {
     /// Why the server doesn't start, or failed.
     type Error: Error;
 
-    /// Starts the server, and returns once it is ready, whatever its start waits for: at once if it
-    /// runs already. One that has closed doesn't start again, as its context is cancelled.
+    /// Starts the server, and returns once it has to end: its context was cancelled, whoever did,
+    /// as it started or once it ran. Its [`close`](Self::close) comes next, which says why a server
+    /// that ran failed.
     ///
-    /// A start that is dropped before it returns leaves a server to close.
+    /// One that is called again on a server that runs only waits for its end, and on a server that
+    /// has closed it returns at once, as the context is cancelled.
     ///
     /// # Errors
     ///
-    /// Why it can't start, or that its context was cancelled before it was ready, which it doesn't
-    /// wait past. What it had started has then ended, and nothing is left behind, such as a port.
+    /// Why the server can't start. What it had started has then ended, and nothing is left behind,
+    /// such as a port.
     async fn bootstrap(&mut self) -> Result<(), Self::Error>;
 
     /// Cancels the context of the server, closes it in order, and returns once all that it runs has

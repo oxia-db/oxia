@@ -18,6 +18,14 @@
 
 use std::process::{Command, Output};
 
+/// The start of the line that a server logs once it is ready, up to the port of the clients.
+#[cfg(target_os = "linux")]
+const PUBLIC_PORT: &str = r#"Started Grpc server grpc_server="public" bind_address=127.0.0.1:"#;
+
+/// The one that follows it, of a data server, up to the port of the cluster.
+#[cfg(target_os = "linux")]
+const INTERNAL_PORT: &str = r#"Started Grpc server grpc_server="internal" bind_address=127.0.0.1:"#;
+
 fn oxia_rs(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_oxia-rs"))
         .args(args)
@@ -98,7 +106,7 @@ fn test_server_stops_on_sigterm() {
         "--db-cache-size-mb",
         "1",
     ]);
-    server.wait_for("Started the data server");
+    server.wait_for(INTERNAL_PORT);
     std::net::TcpStream::connect(("127.0.0.1", server.public_port())).unwrap();
     let logs = server.stop("TERM");
     assert!(logs.contains("Shutting down the data server"), "{logs}");
@@ -138,7 +146,7 @@ async fn test_server_names_the_client_of_a_call() {
         "--db-cache-size-mb",
         "1",
     ]);
-    server.wait_for("Started the data server");
+    server.wait_for(INTERNAL_PORT);
     let port = server.internal_port();
     call(
         port,
@@ -182,7 +190,7 @@ fn test_server_with_sconfig() {
     let path = dir.path("dataserver.yaml");
     std::fs::write(&path, config("info")).unwrap();
     let server = RunningServer::start(&["server", "--sconfig", &path]);
-    server.wait_for("Started the data server");
+    server.wait_for(INTERNAL_PORT);
 
     std::fs::write(&path, "server: [").unwrap();
     server.wait_for("parse updated configuration file failed");
@@ -281,7 +289,7 @@ fn test_standalone_stops_on_sigterm() {
         "--db-cache-size-mb",
         "1",
     ]);
-    server.wait_for("Started the standalone server");
+    server.wait_for(PUBLIC_PORT);
     std::net::TcpStream::connect(("127.0.0.1", server.public_port())).unwrap();
     let logs = server.stop("TERM");
     assert!(
@@ -342,7 +350,7 @@ fn test_standalone_closes_whatever_signals_follow_the_first() {
         "--shards",
         "16",
     ]);
-    server.wait_for("Started the standalone server");
+    server.wait_for(PUBLIC_PORT);
     let pid = Pid::from_child(&server.child);
     kill_process(pid, Signal::TERM).unwrap();
     let mut followed = 0;
@@ -381,7 +389,7 @@ async fn test_standalone_names_the_client_of_a_call() {
         "--db-cache-size-mb",
         "1",
     ]);
-    server.wait_for("Started the standalone server");
+    server.wait_for(PUBLIC_PORT);
     // Of the namespace `a`, which there isn't
     call(
         server.public_port(),
@@ -444,7 +452,7 @@ fn test_health_checks_the_readiness_of_a_standalone_server() {
         "--data-dir",
         &data,
     ]);
-    server.wait_for("Started the standalone server");
+    server.wait_for(PUBLIC_PORT);
     let port = format!("--port={}", server.public_port());
     let health =
         |args: &[&str]| oxia_rs(&[&["health", "--host=127.0.0.1", &port][..], args].concat());
@@ -497,7 +505,7 @@ fn test_server_prints_no_banner_with_json_logs() {
         "--db-cache-size-mb",
         "1",
     ]);
-    server.wait_for("Started the data server");
+    server.wait_for("Started Grpc server");
     let logs = server.stop("TERM");
     assert_no_banner(&logs);
 }
@@ -521,7 +529,7 @@ fn test_standalone_prints_no_banner_with_json_logs() {
         "--db-cache-size-mb",
         "1",
     ]);
-    server.wait_for("Started the standalone server");
+    server.wait_for("Started Grpc server");
     let logs = server.stop("TERM");
     assert_no_banner(&logs);
 }
@@ -633,17 +641,17 @@ impl RunningServer {
     }
 
     fn public_port(&self) -> u16 {
-        self.port("public_port=")
+        self.port(PUBLIC_PORT)
     }
 
     fn internal_port(&self) -> u16 {
-        self.port("internal_port=")
+        self.port(INTERNAL_PORT)
     }
 
-    /// The port that the output has after `field`.
-    fn port(&self, field: &str) -> u16 {
+    /// The port of the address that the output has after `line`.
+    fn port(&self, line: &str) -> u16 {
         let output = self.output.lock().unwrap();
-        let (_, rest) = output.split_once(field).unwrap();
+        let (_, rest) = output.split_once(line).unwrap();
         let digits = rest.split(|c: char| !c.is_ascii_digit()).next().unwrap();
         digits.parse().unwrap()
     }

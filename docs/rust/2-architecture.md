@@ -106,12 +106,14 @@ thing, the latest assignments. For the rest, they send each other the messages o
   The endpoint of the metrics, grpc-compio's `HttpServer`, has a slot of its own,
   `metrics`, so a scrape holds up no data slot ([compatibility](4-compatibility.md) §4).
 - **The context tells of the end of a server.** The server is no actor (D53), and no
-  task watches it: a `DataServer` is made from what it starts from, and has the ports,
-  the two sets of slots and the metrics once its `bootstrap` returns. Each slot has
+  task watches it: a `DataServer` is made from what it starts from, and its `bootstrap`
+  lasts as long as the context. It starts the two sets of slots and the metrics, then
+  keeps the promise that `ready` gave, with the ports. Each slot has
   the context of the server, and cancels it as the slot ends, as when a port can accept
   no more. What the server runs has a child of that context, but for the shards, which
-  close in their turn. Whoever started the server waits for that one context, which a
-  signal cancels too, and then closes the server, which says why it failed, if it did.
+  close in their turn. The `bootstrap` waits for that one context, which a signal
+  cancels too, and whoever runs the server then closes it, which says why it failed, if
+  it did.
   Until then the other slots go on. The close cancels the context itself, and waits for
   all that the server runs: nothing of it is left.
 - **The server follows its configuration.** It is given a `Config`, which never changes,
@@ -789,18 +791,19 @@ too, `oxia_server_kv_*`, but for those named after Pebble.
 The data server is a library, `oxia-server`, and the `oxia-rs` binary (D14) is one user
 of it (D3). A `DataServer` is made from a context that the host gives it and its
 configuration, for a member of a cluster or a standalone server, and runs nothing until
-its `bootstrap`, which returns once it serves. The `close` ends it, for good: another
-start takes a new server. The two are the trait `Lifecycle`, which the coordinator will
-have too.
+its `bootstrap`, which returns once the server has to end, or fails if it can't start.
+The `close`, which comes next, ends it, for good: another start takes a new server. The
+two are the trait `Lifecycle`, which the coordinator will have too. A host that needs the
+ports, or to know when the server serves, asks for a promise of them (`ready`) first.
 
 - **Oxia owns its threads** (D9). Starting a server, on a compio runtime of the host's,
   starts its data slots and its ctl slot. The runtime has to last as long as the server.
   Dropped, the server closes too, but nothing waits.
 - **The context goes both ways** (§2). It is a `CancellationToken`, as Go's
   `context.Context`, and each server has its own. The host cancels it to end the start,
-  or to close the server. The server cancels it if it fails, and as it closes: the host
-  has nothing else to watch: once it is cancelled, the host closes the server, which
-  says why.
+  or to close the server. The server cancels it if it fails, and as it closes. The host
+  has nothing else to watch than the `bootstrap`: once it returns, the host closes the
+  server, which says why.
 - **The host talks through the services.** It opens streams to shards through the
   services, with the messages of the calls ([routing](3-routing.md) §11). It never
   touches a shard's state, which it couldn't: that state is `!Send`.

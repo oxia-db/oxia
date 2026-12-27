@@ -19,17 +19,15 @@
 //!
 //! A [`DataServer`] is made in a context, from its configuration, and starts once it is told to. It is
 //! a member of a cluster, whose coordinator gives it its shards, or a
-//! [standalone](DataServer::standalone) one, which leads every shard itself. Whoever starts it waits
-//! for its context, which ends if the server fails too, and closes it:
+//! [standalone](DataServer::standalone) one, which leads every shard itself. Its bootstrap lasts until
+//! its context ends, which it does if the server fails too, and whoever runs it closes it then:
 //!
 //! ```no_run
 //! # use oxia_server::error::DataServerError;
 //! # use oxia_server::{CancellationToken, DataServer, Lifecycle, config::Config};
 //! # async fn run(config: Config, ctx: CancellationToken) -> Result<(), DataServerError> {
-//! let mut server = DataServer::new(ctx.clone(), config);
+//! let mut server = DataServer::new(ctx, config);
 //! server.bootstrap().await?;
-//! println!("serving on {:?}", server.public_port());
-//! ctx.cancelled().await;
 //! server.close().await
 //! # }
 //! ```
@@ -41,9 +39,9 @@ pub mod grpc;
 mod slot;
 
 pub use self::config::{DataServerConfig, StandaloneShards};
-pub use self::dataserver::DataServer;
-/// The context of a server, as Go's `context.Context`.
-pub use oxia_async::CancellationToken;
+pub use self::dataserver::{DataServer, Ports};
+/// The context of a server, as Go's `context.Context`, and the promise of its [`Ports`].
+pub use oxia_async::{CancellationToken, Promise};
 /// How a server starts and closes.
 pub use oxia_lifecycle::Lifecycle;
 

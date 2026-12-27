@@ -25,15 +25,13 @@ use oxia_proto::replication::{
 };
 
 use super::fixtures::{
-    BECOME_LEADER, DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, bind_instance, boot, call,
-    config, connect, coordinate, get_metrics, new_server, new_term_request, ports, seed_shard,
-    start, value,
+    BECOME_LEADER, DataDir, GET_SHARD_ASSIGNMENTS, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS,
+    bind_instance, boot, call, config, connect, coordinate, get_metrics, new_server,
+    new_term_request, ports, seed_shard, start, value,
 };
-use crate::Lifecycle;
 
 const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
 const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
-const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 
 /// A server that leads a shard, with a follower behind the first entry of its
 /// log, and takes a write and a session through its public port, serves Go's
@@ -61,18 +59,15 @@ async fn test_server_serves_the_go_metrics() {
     let mut config = config(1, &leader_dir);
     // The client of the test calls the authority `a:1`
     config.feature_flags.authority_validation = Some(false);
-    let mut server = boot(new_server(config)).await.unwrap();
-    let mut follower = boot(new_server(self::config(1, &follower_dir)))
+    let server = boot(new_server(config)).await.unwrap();
+    let follower = boot(new_server(self::config(1, &follower_dir)))
         .await
         .unwrap();
-    let (public, follower_port) = (
-        server.public_port().unwrap(),
-        follower.internal_port().unwrap(),
-    );
-    let metrics_port = server.metrics_port().unwrap();
+    let (public, follower_port) = (server.ports.public, follower.ports.internal.unwrap());
+    let metrics_port = server.ports.metrics.unwrap();
     let follower_address = format!("127.0.0.1:{follower_port}");
     let follower_label = format!("follower=\"{follower_address}\"");
-    let coordinator = connect(server.internal_port().unwrap());
+    let coordinator = connect(server.ports.internal.unwrap());
     let to_follower = connect(follower_port);
     let new_term = NewTermRequest {
         namespace: NAMESPACE.into(),

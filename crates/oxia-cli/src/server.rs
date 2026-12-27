@@ -20,7 +20,6 @@ use oxia_banner::Banner;
 use oxia_config::Duration as DurationFlag;
 use oxia_ctl::manifest::read_instance_id;
 use oxia_server::config::{Config, DEFAULT_WAL_CACHE_SIZE_BYTES};
-use oxia_server::error::DataServerError;
 use oxia_server::{DataServer, DataServerConfig, Lifecycle};
 use oxia_signal::notify_context;
 use oxia_tls::TlsOptions;
@@ -178,20 +177,9 @@ impl Cmd {
         }
         let signalled = notify_context()?;
         version::register_metric(&Info::current());
-        let ctx = signalled.child_token();
-        let mut server = DataServer::new(ctx.clone(), config);
-        match server.bootstrap().await {
-            // A signal that comes during the start ends the process as one that comes after it
-            Err(DataServerError::Cancelled) => return Ok(()),
-            started => started.map_err(io::Error::other)?,
-        }
-        tracing::info!(
-            public_port = server.public_port(),
-            internal_port = server.internal_port(),
-            "Started the data server"
-        );
-        ctx.cancelled().await;
-        // A server that fails cancels it too, and its close says why
+        let mut server = DataServer::new(signalled.child_token(), config);
+        server.bootstrap().await.map_err(io::Error::other)?;
+        // A server that fails ends its bootstrap too, and its close says why
         if signalled.is_cancelled() {
             tracing::info!("Shutting down the data server");
         }

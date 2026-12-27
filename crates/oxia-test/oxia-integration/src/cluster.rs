@@ -74,10 +74,18 @@ struct Slot {
     running: RefCell<Option<Running>>,
 }
 
-/// The process of a server that runs, and what closes it.
+/// The process of a server that runs. Dropped, it has the server close.
 struct Running {
     process: Process,
-    close: oneshot::Sender<oneshot::Sender<()>>,
+    ctx: CancellationToken,
+    /// Resolves once the server has closed, whoever ended it, or its process has.
+    closed: oneshot::Receiver<Result<(), DataServerError>>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.ctx.cancel();
+    }
 }
 
 impl Cluster {
@@ -190,10 +198,11 @@ impl Cluster {
     pub async fn start(&self, i: usize) -> Result<(), DataServerError> {
         assert!(!self.is_running(i), "server {i} runs already");
         let slot = &self.servers[i];
-        let (started, starting) = oneshot::channel();
-        let (close, closing) = oneshot::channel::<oneshot::Sender<()>>();
-        let main = Rc::new(Cell::new(Some((started, closing))));
-        let config = self.config();
+        let ctx = CancellationToken::new();
+        let mut server = DataServer::new(ctx.clone(), self.config()).fs(SimFileFs);
+        let ready = server.ready();
+        let (closes, closed) = oneshot::channel();
+        let main = Rc::new(Cell::new(Some((server, closes))));
         // A process boots its main again only on a restart, which the cluster
         // doesn't do: a crashed server starts as a new process
         let process = process::Builder::new(format!("server-{i}"))
@@ -201,29 +210,26 @@ impl Cluster {
             .cores(self.cores.get())
             .machine(slot.machine)
             .spawn(move || {
-                let (main, config) = (main.take(), config.clone());
+                let main = main.take();
                 async move {
-                    let (started, closing) = main.expect("the cluster boots a process once");
-                    let mut server =
-                        DataServer::new(CancellationToken::new(), config).fs(SimFileFs);
-                    match server.bootstrap().await {
-                        Ok(()) => {
-                            let _ = started.send(Ok(()));
-                            // Closed by [`Cluster::close`], or once the cluster is gone
-                            let closed = closing.await;
-                            let _ = server.close().await;
-                            let _ = closed.map(|closed| closed.send(()));
-                        }
-                        Err(error) => {
-                            let _ = started.send(Err(error));
-                        }
-                    }
+                    let (mut server, closes) = main.expect("the cluster boots a process once");
+                    let serving = async {
+                        server.bootstrap().await?;
+                        server.close().await
+                    };
+                    let _ = closes.send(serving.await);
                 }
             });
-        starting
-            .await
-            .expect("a server's process reports its start")?;
-        *slot.running.borrow_mut() = Some(Running { process, close });
+        if ready.await.is_err() {
+            return closed
+                .await
+                .expect("a server's process says why it fails to start");
+        }
+        *slot.running.borrow_mut() = Some(Running {
+            process,
+            ctx,
+            closed,
+        });
         Ok(())
     }
 
@@ -242,11 +248,10 @@ impl Cluster {
     /// Closes server `i` as its process would on a signal, if it runs.
     pub async fn close(&self, i: usize) {
         let running = self.servers[i].running.borrow_mut().take();
-        if let Some(running) = running {
-            let (closed, closing) = oneshot::channel();
-            // Answered once the server closed, or at once if its process ended
-            let _ = running.close.send(closed);
-            let _ = closing.await;
+        if let Some(mut running) = running {
+            running.ctx.cancel();
+            // At once if its process ended
+            let _ = (&mut running.closed).await;
             process::kill(running.process);
         }
     }

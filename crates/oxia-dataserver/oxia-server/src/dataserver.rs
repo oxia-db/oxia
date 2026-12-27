@@ -24,7 +24,7 @@ use std::net::SocketAddr;
 use std::rc::Rc;
 
 use grpc_compio::server::{SlotHandle, SlotsHandle};
-use oxia_async::CancellationToken;
+use oxia_async::{CancellationToken, Promise, Resolver, promise};
 use oxia_ctl::manifest::Manifest;
 use oxia_lifecycle::Lifecycle;
 use oxia_metrics::PrometheusMetrics;
@@ -81,6 +81,20 @@ where
     ctl: Option<SlotHandle<CtlSlot<Director<F, R>>>>,
     /// None until the slots are ready, and if they are disabled.
     metrics: Option<PrometheusMetrics>,
+    /// Who waits for the server to be ready, if anyone.
+    ready: Option<Resolver<Ports>>,
+}
+
+/// The ports of a server that is [ready](DataServer::ready).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ports {
+    /// The one that the clients call, as Go's `PublicPort`.
+    pub public: u16,
+    /// The one that the coordinator and the other members call, as Go's `InternalPort`. A
+    /// [standalone](DataServer::standalone) server has none.
+    pub internal: Option<u16>,
+    /// The one that the metrics are served on, if they are enabled.
+    pub metrics: Option<u16>,
 }
 
 impl DataServer {
@@ -105,6 +119,7 @@ impl DataServer {
             data: None,
             ctl: None,
             metrics: None,
+            ready: None,
         }
     }
 }
@@ -121,6 +136,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataServer<F, R>
             data: None,
             ctl: None,
             metrics: None,
+            ready: None,
         }
     }
 
@@ -144,6 +160,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataServer<F, R>
             data: None,
             ctl: None,
             metrics: None,
+            ready: None,
         }
     }
 
@@ -166,29 +183,14 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataServer<F, R>
         }
     }
 
-    /// The port that the clients call, as Go's `PublicPort`, once the server has started.
-    #[must_use]
-    pub fn public_port(&self) -> Option<u16> {
-        self.grpc_port(0)
-    }
-
-    /// The port that the coordinator and the other members call, as Go's `InternalPort`, once the
-    /// server has started. A [standalone](Self::standalone) one has none.
-    #[must_use]
-    pub fn internal_port(&self) -> Option<u16> {
-        self.grpc_port(1)
-    }
-
-    /// The port that the metrics are served on, if they are, once the server has started.
-    #[must_use]
-    pub fn metrics_port(&self) -> Option<u16> {
-        self.metrics.as_ref().map(PrometheusMetrics::port)
-    }
-
-    /// The port of a gRPC server of the data slots: 0 for the public one, 1 for the internal one.
-    fn grpc_port(&self, server: usize) -> Option<u16> {
-        let addresses = self.data.as_ref()?.local_addrs();
-        addresses.get(server).map(SocketAddr::port)
+    /// The ports of the server, once it is ready: every slot serves, and the metrics if they are
+    /// enabled. It is asked before the [`bootstrap`](Lifecycle::bootstrap), which lasts as long as
+    /// the server. The promise is broken if the start fails, or if the context is cancelled first. A
+    /// second one takes the place of the first, which breaks.
+    pub fn ready(&mut self) -> Promise<Ports> {
+        let (resolver, ready) = promise();
+        self.ready = Some(resolver);
+        ready
     }
 }
 
@@ -199,12 +201,12 @@ where
 {
     type Error = DataServerError;
 
-    /// Starts the server, and waits until it is ready, or until its context is cancelled. It is
-    /// ready once every slot serves, and the metrics if they are enabled. It must be called on a
-    /// runtime of compio's, which the server needs until it has ended.
+    /// Starts the server, then waits for the end of its context: whoever runs the server only has
+    /// this to wait for, and [closes](Self::close) it then. It must be called on a runtime of
+    /// compio's, which the server needs until it has closed. The server says when it is
+    /// [ready](Self::ready).
     ///
-    /// The caller then waits for the context, and [closes](Self::close) the server,
-    /// which doesn't close by itself. The context ends for whoever cancels it, and if the server
+    /// The context ends for whoever cancels it, during the start or after it, and if the server
     /// fails: a slot that ends, as when a port can accept no more, cancels it, and the close says
     /// why. The other slots go on until that close.
     ///
@@ -215,23 +217,24 @@ where
     ///
     /// # Errors
     ///
-    /// - [`DataServerError::Cancelled`]: the context was cancelled first. Before the start, nothing
-    ///   starts. During it, what had started has closed, as `close` does it. A slot that failed
-    ///   meanwhile counts first.
-    /// - Any other: the configuration is refused; the `MANIFEST` can't be opened, the TLS or the
-    ///   authentication of a port can't be configured, a port can't be bound, that of the
-    ///   metrics too, or a slot fails as it starts.
+    /// The start failed: the configuration is refused; the `MANIFEST` can't be opened, the TLS or
+    /// the authentication of a port can't be configured, a port can't be bound, that of the metrics
+    /// too, or a slot fails as it starts, but for one whose end cancels the context first: the close
+    /// then says why.
     ///
     /// What the server started has then ended, and its ports are free. Its context may be cancelled:
     /// another start takes a new server, in a new one.
     async fn bootstrap(&mut self) -> Result<(), DataServerError> {
+        // Dropped before the server is ready, it breaks the promise
+        let ready = self.ready.take();
+        let (ctx, standalone) = (&self.ctx, self.standalone);
         if self.data.is_some() {
+            ctx.cancelled().await;
             return Ok(());
         }
-        let (ctx, standalone) = (&self.ctx, self.standalone);
         let (mut config, fs) = (self.config.config().clone(), self.fs.clone());
         if ctx.is_cancelled() {
-            return Err(DataServerError::Cancelled);
+            return Ok(());
         }
         if let Some(shards) = &standalone {
             // Its shards have no checksums of their databases, and no followers to call
@@ -268,8 +271,10 @@ where
             };
             Ok::<_, DataServerError>((member, public, metrics))
         };
-        let opened = ctx.run_until_cancelled(opening).await;
-        let (member, public, metrics) = opened.ok_or(DataServerError::Cancelled)??;
+        let Some(opened) = ctx.run_until_cancelled(opening).await else {
+            return Ok(());
+        };
+        let (member, public, metrics) = opened?;
         let data_slots = config.server.cores().get();
 
         let bridge = Bridge::new();
@@ -296,7 +301,7 @@ where
                 tokio::try_join!(biased; data.ready(), ctl.ready())?;
                 Ok(())
             } => ready,
-            () = ctx.cancelled() => Err(DataServerError::Cancelled),
+            () = ctx.cancelled() => return Ok(()),
         };
         if started.is_ok()
             && let Some((address, tls)) = metrics
@@ -318,6 +323,15 @@ where
         for (name, address) in ["public", "internal"].iter().zip(&addresses) {
             tracing::info!(grpc_server = name, bind_address = %address, "Started Grpc server");
         }
+        if let Some(ready) = ready {
+            let port = |server: usize| addresses.get(server).map(SocketAddr::port);
+            ready.resolve(Ports {
+                public: port(0).expect("the data slots serve the public port"),
+                internal: port(1),
+                metrics: self.metrics.as_ref().map(PrometheusMetrics::port),
+            });
+        }
+        ctx.cancelled().await;
         Ok(())
     }
 
