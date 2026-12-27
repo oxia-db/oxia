@@ -20,17 +20,15 @@
 
 use std::rc::Rc;
 
-use grpc_compio::server::{Call, SlotContext};
+use grpc_compio::server::Call;
 use grpc_compio::service::{Layer, Next};
 use http::HeaderMap;
 use oxia_ctl::SlotAssignments;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_rpc::authority::from_header;
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
-use oxia_shard::ShardDirector;
 
 use super::method::find_method;
-use crate::slot::DataSlot;
 
 /// The authority that a call was sent to, if it names one, which the request of
 /// a `GetShardAssignments` carries: no other service needs it.
@@ -91,23 +89,29 @@ fn check_authority(assignments: &SlotAssignments, authority: Option<&str>) -> Re
     Ok(())
 }
 
-/// Checks that a call to the internal port names the instance that the server
-/// is bound to, and that one for a shard doesn't come as the server closes.
-#[derive(Debug)]
-pub(crate) struct InstanceCheck<D: ShardDirector + 'static> {
-    /// The data slot of the port, which knows the instance.
-    pub(crate) slot_ctx: SlotContext<DataSlot<D>>,
+/// What a slot knows of its server, for the check of the calls that come from the cluster.
+pub(crate) trait ServerInstance: 'static {
+    /// The instance that the server is bound to, if it is.
+    async fn instance_id(&self) -> Option<&str>;
+
+    /// Whether the server closes: no call opens a shard any more.
+    fn is_closing(&self) -> bool;
 }
 
-impl<D: ShardDirector + 'static> Layer for InstanceCheck<D> {
+/// Checks that a call from the cluster names the instance that the server is bound to, and that one
+/// for a shard doesn't come as the server closes.
+#[derive(Debug)]
+pub(crate) struct InstanceCheck<S>(pub(crate) S);
+
+impl<S: ServerInstance> Layer for InstanceCheck<S> {
     async fn call(&self, call: Call, next: Next<'_>) -> Status {
-        let bound = DataSlot::fetch_instance_id(&self.slot_ctx).await;
+        let bound = self.0.instance_id().await;
         if let Err(status) = check_instance_id(call.path(), bound, call.headers()) {
             return status;
         }
         // Nothing opens a shard any more. One that no call opened before must not look like one
         // that lost its files, which its leader would send all of them again
-        if self.slot_ctx.local().is_closing() && find_method(call.path()).is_some() {
+        if self.0.is_closing() && find_method(call.path()).is_some() {
             return ProtocolError::ResourceUnavailable.into();
         }
         next.run(call).await
@@ -141,11 +145,7 @@ const UNCHECKED: [(&str, &str); 3] = [
 /// `ErrNotInitialized`, with its details, which the coordinator retries.
 /// The id is quoted with `{:?}` where Go uses `%q`: the two quote a printable
 /// id alike, and escape the others each their own way.
-pub(crate) fn check_instance_id(
-    path: &str,
-    bound: Option<&str>,
-    metadata: &HeaderMap,
-) -> Result<(), Status> {
+fn check_instance_id(path: &str, bound: Option<&str>, metadata: &HeaderMap) -> Result<(), Status> {
     if UNCHECKED.contains(&split_path(path)) {
         return Ok(());
     }

@@ -26,9 +26,9 @@ use oxia_shard::ShardDirector;
 
 use super::CtlSlot;
 use super::ctl::FsOf;
-use super::service::{CtlInstanceCheck, CtlService};
+use super::service::CtlService;
 use crate::config::DataServerConfig;
-use crate::grpc::build_server;
+use crate::grpc::{InstanceCheck, build_server};
 use crate::slot::Bridge;
 
 /// The ctl slot of a server, the only one of its set, before it starts.
@@ -104,6 +104,6 @@ pub(crate) fn serve_calls<D: ShardDirector + 'static>(
         .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
     build_server(None, None)
         .bridge(calls)
-        .layer(CtlInstanceCheck { slot_ctx })
+        .layer(InstanceCheck(slot_ctx))
         .add_service(service)
 }

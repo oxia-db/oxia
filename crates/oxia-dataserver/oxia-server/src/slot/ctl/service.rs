@@ -22,8 +22,7 @@
 use buffa::{EnumValue, Message};
 use bytes::Bytes;
 use grpc_compio::codec::Streaming;
-use grpc_compio::server::{Call, SlotContext};
-use grpc_compio::service::{Layer, Next};
+use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
 use oxia_ctl::Binding;
 use oxia_ctl::error::CtlError;
@@ -38,7 +37,6 @@ use oxia_shard::{ShardDirector, feature};
 use tracing::field::display;
 
 use super::CtlSlot;
-use crate::grpc::check_instance_id;
 use crate::slot::run::run_to_end;
 
 #[cfg(test)]
@@ -149,21 +147,4 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CtlService<D> {
 /// binary supports.
 fn list_features() -> Vec<EnumValue<Feature>> {
     feature::SUPPORTED.map(EnumValue::from).into()
-}
-
-/// Checks that a call names the instance that the server is bound to, as the internal port does for
-/// those of a shard. The slot knows the instance itself.
-#[derive(Debug)]
-pub(super) struct CtlInstanceCheck<D: ShardDirector + 'static> {
-    pub(super) slot_ctx: SlotContext<CtlSlot<D>>,
-}
-
-impl<D: ShardDirector + 'static> Layer for CtlInstanceCheck<D> {
-    async fn call(&self, call: Call, next: Next<'_>) -> Status {
-        let bound = self.slot_ctx.local().instance_id();
-        match check_instance_id(call.path(), bound, call.headers()) {
-            Ok(()) => next.run(call).await,
-            Err(refused) => refused,
-        }
-    }
 }

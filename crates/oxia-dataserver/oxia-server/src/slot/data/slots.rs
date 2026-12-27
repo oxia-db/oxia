@@ -130,7 +130,7 @@ where
                         server
                             .route_by(placement, route_internal_call)
                             .bridge(&calls)
-                            .layer(InstanceCheck { slot_ctx })
+                            .layer(InstanceCheck(slot_ctx))
                             .add_routes(routes),
                     )
                 }

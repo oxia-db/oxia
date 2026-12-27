@@ -149,7 +149,7 @@ impl TestServer {
                     if start.has_services() {
                         router = router.add_routes(internal_routes(&slot_ctx));
                     }
-                    Ok::<_, BoxError>(router.layer(InstanceCheck { slot_ctx }))
+                    Ok::<_, BoxError>(router.layer(InstanceCheck(slot_ctx)))
                 }
             })
             .serve();

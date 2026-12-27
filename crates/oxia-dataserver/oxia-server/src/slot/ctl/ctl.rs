@@ -30,6 +30,7 @@ use super::ToCtl;
 use super::config_watch::watch_config;
 use super::initial_shards::lead_initial_shards;
 use crate::config::DataServerConfig;
+use crate::grpc::ServerInstance;
 use crate::slot::{DataSlot, ToData};
 
 #[cfg(test)]
@@ -85,11 +86,6 @@ impl<D: ShardDirector> CtlSlot<D> {
     /// What the slot runs beside its messages, whose context ends with that of the server.
     pub(super) fn tasks(&self) -> &Tasks {
         &self.tasks
-    }
-
-    /// The instance that the server is bound to, if it is.
-    pub(super) fn instance_id(&self) -> Option<&str> {
-        self.ctl.instance_id()
     }
 
     /// Binds the server to `instance_id`, as [`ServerCtl::bind`], one handshake at a time.
@@ -163,6 +159,16 @@ impl<D: ShardDirector + 'static> Mailbox for CtlSlot<D> {
     /// Ends the tasks of the slot, and waits for them.
     async fn stop(&self, _: &SlotContext<Self>) {
         self.tasks.close().await;
+    }
+}
+
+impl<D: ShardDirector + 'static> ServerInstance for SlotContext<CtlSlot<D>> {
+    async fn instance_id(&self) -> Option<&str> {
+        self.local().ctl.instance_id()
+    }
+
+    fn is_closing(&self) -> bool {
+        self.local().check_open().is_err()
     }
 }
 

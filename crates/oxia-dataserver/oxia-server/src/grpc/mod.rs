@@ -22,8 +22,8 @@
 //!   data slot has that shard, and grpc-compio takes the call there;
 //! - `admission`: whether the port admits the call there, by its authority or its instance.
 //!
-//! The services are the slots': `slot::data` has those of the shards, and `slot::ctl` that of the
-//! whole server, whose calls leave the internal port after `method`.
+//! It says how a call gets in, and names no slot: the slots use it, with the services, which are
+//! theirs. A call for the whole server leaves the internal port after `method`, for the ctl slot.
 //!
 //! The Go server leaves gRPC to grpc-go 1.85, and grpc-compio does what
 //! grpc-go does where a client can tell: it checks the head of a request in
@@ -36,9 +36,7 @@ mod admission;
 mod method;
 mod server;
 
-pub(crate) use self::admission::{
-    AuthorityCheck, CalledAuthority, InstanceCheck, check_instance_id,
-};
+pub(crate) use self::admission::{AuthorityCheck, CalledAuthority, InstanceCheck, ServerInstance};
 #[cfg(test)]
 pub(crate) use self::method::find_method;
 pub(crate) use self::method::{opens_shard, route_call, route_internal_call};

@@ -20,6 +20,9 @@
 //! directory of the slot that receives it. Another takes the calls for the whole server from the
 //! internal port of the data slots to the ctl slot, which serves them. A data slot tells grpc-compio which one has the shard of
 //! a call ([`ShardPlacement`](data::ShardPlacement)).
+//!
+//! Each slot has the services that it serves. The slots use `grpc`, for how a call gets in, and never
+//! the other way.
 
 mod ctl;
 mod data;

@@ -34,6 +34,7 @@ use tokio::sync::oneshot;
 
 use super::initial_shards::lead_shards;
 use super::{DataSlotConfig, ToData};
+use crate::grpc::ServerInstance;
 use crate::slot::{CtlSlot, ToCtl};
 
 #[cfg(test)]
@@ -139,11 +140,6 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
     /// What the slot does with its calls.
     pub(crate) fn status(&self) -> SlotStatus {
         self.status.get()
-    }
-
-    /// Whether the server closes, as far as the slot knows.
-    pub(crate) fn is_closing(&self) -> bool {
-        self.status() == SlotStatus::Closing
     }
 
     /// The slot that has `shard`, as far as the slot of `slot_ctx` knows without asking: itself, or
@@ -319,6 +315,16 @@ impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
     async fn stop(&self, _: &SlotContext<Self>) {
         self.director.close().await;
         self.tasks.close().await;
+    }
+}
+
+impl<D: ShardDirector + 'static> ServerInstance for SlotContext<DataSlot<D>> {
+    async fn instance_id(&self) -> Option<&str> {
+        DataSlot::fetch_instance_id(self).await
+    }
+
+    fn is_closing(&self) -> bool {
+        self.local().status() == SlotStatus::Closing
     }
 }
 
