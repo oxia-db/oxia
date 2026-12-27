@@ -142,6 +142,26 @@ pub trait ShardReplication {
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError>;
+
+    /// Installs the snapshot that the leader of `term` sends, as Go's `InstallSnapshot`: once its
+    /// last chunk is there, it replaces the log and the database, answers the commit offset of the
+    /// snapshot, and makes the shard a follower. Until then, an install that fails leaves the shard
+    /// fenced with all that it had, and after that with the database that is on disk, whole.
+    /// `split` is as for [`append_entries`](Self::append_entries).
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::StreamAlreadyOpen`]: a replication stream is open.
+    /// - [`ShardError::TermInvalid`]: the snapshot's term isn't the shard's.
+    /// - [`ShardError::ChangeFailed`]: the stream, the log, the database, or the snapshot's files
+    ///   failed, or a later term, a deletion or the next snapshot came as it waited for a chunk.
+    async fn install_snapshot(
+        &self,
+        term: i64,
+        split: Option<SplitRange>,
+        requests: Requests,
+        replies: Replies,
+    ) -> Result<(), ShardError>;
 }
 
 /// The shards of a data slot, by their id, as Go's `ShardsDirector`. It only holds them: a call

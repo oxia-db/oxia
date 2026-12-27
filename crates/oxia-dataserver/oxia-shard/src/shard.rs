@@ -48,8 +48,9 @@ use crate::{DirectorConfig, LeaderCount, Role, ShardStatus};
 /// its turn never starts, and one that has started goes on to its end.
 ///
 /// None waits for another server that may be gone while a call waits that the shard needs more: a later
-/// [term](crate::ShardControl::new_term) and the [deletion](crate::ShardControl::delete) of the shard end
-/// that wait as they come. The rest of the calls before them have their turn all the same.
+/// [term](crate::ShardControl::new_term), the [deletion](crate::ShardControl::delete) of the shard, and the
+/// next stream or [snapshot](crate::ShardReplication::install_snapshot) of its leader end that wait as they
+/// come. The rest of the calls before them have their turn all the same.
 ///
 /// Once it is [closed](Self::close), or [deleted](crate::ShardControl::delete), or once its director
 /// closes or is dropped, it refuses every call, with [`ShardError::Closed`].
@@ -82,6 +83,8 @@ pub(crate) struct ShardInner<F: Fs, R> {
     /// other members, and a snapshot for its leader. A call that the shard needs more
     /// [ends](Shard::end_waits) it as it comes, and those that come from then on wait in the next one.
     pub(crate) waits: RefCell<CancellationToken>,
+    /// The part of `waits` that the snapshots have, which the next stream of their leader ends too.
+    pub(crate) installs: RefCell<CancellationToken>,
     /// Whether the files opened once.
     pub(crate) has_opened: Cell<bool>,
     /// What the shard shows. A change of it leaves the one from before until its next state begins. A
@@ -189,6 +192,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             tasks,
             leaders,
             state: Arc::default(),
+            installs: RefCell::new(waits.child_token()),
             waits: RefCell::new(waits),
             has_opened: Cell::default(),
             leaders_count,
@@ -317,6 +321,7 @@ impl<F: Fs, R> Shard<F, R> {
     /// Ends what the calls that have come wait for another server for, whether they have started or not.
     pub(crate) fn end_waits(&self) {
         let next = self.inner.tasks.ctx().child_token();
+        self.inner.installs.replace(next.child_token()).cancel();
         self.inner.waits.replace(next).cancel();
     }
 

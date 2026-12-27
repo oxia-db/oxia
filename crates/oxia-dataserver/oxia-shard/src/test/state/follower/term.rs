@@ -24,6 +24,7 @@ use crate::error::ShardError;
 use oxia_db::kvstore::tests::Op;
 use oxia_db::tests::put_raw;
 use oxia_db::{DatabaseReader, INVALID_OFFSET, INVALID_TERM};
+use roble::Fs;
 
 #[compio::test]
 async fn test_follower_new_term() {
@@ -461,6 +462,59 @@ async fn test_follower_controller_new_term_reports_the_advertised_commit_offset(
         fc.close().await;
     })
     .await;
+}
+
+/// So does one that starts over from the snapshot of a leader. Not in the Go tests.
+#[compio::test]
+async fn test_follower_forgets_the_commit_offset_that_its_leader_told_it_with_a_snapshot() {
+    simulate(async |env| {
+        let fc = follower_told(&env, 500).await;
+        let chunks = env.snapshot_chunks(1).await;
+        env.install_snapshot(&fc, &chunks).await.unwrap();
+        assert_eq!(new_term(&fc, 2).await.unwrap().commit_offset, 99);
+        fc.close().await;
+    })
+    .await;
+}
+
+/// A member whose install of a snapshot fails as it replaces what the member had still knows it.
+/// Not in the Go tests.
+#[compio::test]
+async fn test_follower_knows_the_commit_offset_that_its_leader_told_it_after_a_failed_install() {
+    on_disk("follower-told-install", async |env| {
+        let fc = follower_told(&env, 5).await;
+        let chunks = env.snapshot_chunks(1).await;
+        env.fs
+            .fail_when(|op, path| op == Op::Rename && path.iter().any(|dir| dir == "install"));
+        let err = env.install_snapshot(&fc, &chunks).await.unwrap_err();
+        assert!(
+            err.to_string().starts_with("failed to complete snapshot: "),
+            "{err}"
+        );
+        env.fs.heal();
+
+        // And its log is still there
+        let res = new_term(&fc, 2).await.unwrap();
+        assert_eq!((head(&res), res.commit_offset), ((1, 0), 5));
+        fc.close().await;
+    })
+    .await;
+}
+
+/// A follower of term 1 that holds the entry 0, whose leader told it that those up to
+/// `commit_offset` are committed.
+async fn follower_told<F: Fs + 'static>(env: &Env<F>, commit_offset: i64) -> Fc<F> {
+    let fc = env.replicating_follower().await;
+    let stream = env.append_entries(&fc, 1);
+    stream
+        .add_request(add_request(1, 0, &[("a", "0")], INVALID_OFFSET))
+        .await;
+    assert_eq!(stream.get_response().await, 0);
+    stream.add_request(advertisement(commit_offset)).await;
+    stream.end().await.unwrap();
+    env.eventually(async || fc.applied_offset().await == 0)
+        .await;
+    fc
 }
 
 #[compio::test]

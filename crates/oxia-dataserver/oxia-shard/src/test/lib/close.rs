@@ -17,11 +17,12 @@
 use std::pin::pin;
 use std::time::Duration;
 
-use oxia_db::tests::CapturedLogs;
+use oxia_db::tests::{CapturedLogs, poll_now};
+use oxia_stream::LocalClient;
 
-use crate::ShardControl;
 use crate::director::tests::{fenced, simulate};
 use crate::error::ShardError;
+use crate::{ShardControl, ShardReplication};
 
 /// A close goes on to its end though its caller goes away: the next one waits for it, and finds the files
 /// closed.
@@ -70,4 +71,30 @@ async fn a_shard_goes_on_after_its_database_failed() {
     })
     .await;
     assert_eq!(logs.lines("Closed the shard with error").len(), 1);
+}
+
+/// The files close though the caller of the close goes away while a change still runs, and nobody closes
+/// the shard again.
+#[compio::test]
+async fn a_close_goes_on_without_its_caller_behind_a_change() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        sd.new_term(Some(1), None).await.unwrap();
+        let weak = sd.db().await.unwrap().downgrade();
+        let (_leader, requests, replies) = LocalClient::open(1);
+        let mut installing = pin!(sd.install_snapshot(1, None, requests, replies));
+        assert!(poll_now(installing.as_mut()).is_pending());
+        // It waits for its first chunk
+        oxia_rt::sleep(Duration::from_millis(10)).await;
+        assert!(poll_now(pin!(sd.close())).is_pending());
+        installing.await.unwrap_err();
+        let closed = async {
+            while weak.upgrade().is_some() {
+                oxia_rt::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        let closed = oxia_rt::timeout(Duration::from_secs(10), closed).await;
+        closed.expect("nobody closes the files");
+    })
+    .await;
 }
