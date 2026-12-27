@@ -17,7 +17,7 @@
 
 mod config;
 mod data;
-mod handler;
+pub(super) mod handler;
 mod shared;
 
 pub use self::config::DataSlotConfig;
