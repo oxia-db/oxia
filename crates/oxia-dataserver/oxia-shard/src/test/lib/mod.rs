@@ -28,6 +28,8 @@ mod paths;
 mod roles;
 #[cfg(test)]
 mod snapshots;
+#[cfg(test)]
+mod unanswered;
 
 pub use self::fixtures::count_leader;
 pub(crate) use self::fixtures::new_shard;

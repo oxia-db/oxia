@@ -12,12 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A shard that leads its term, from `oxiad/dataserver/controller/lead`.
+//! A shard that leads its term, from `oxiad/dataserver/controller/lead`: the [`Leader`], and how a
+//! fenced shard [becomes it](become_leader()).
+//!
+//! It serves the clients, who take what they need of what it [serves](Serving) them with: it proposes their
+//! writes to the [`quorum`] of the term, which has what a majority of its members holds, keeps their
+//! sessions ([`session`]), and has them read its database ([`LeaderReader`]).
 
+mod become_leader;
+mod leader;
 pub(crate) mod quorum;
+mod reader;
+mod serving;
 pub(crate) mod session;
 
+pub use self::become_leader::Leadership;
+pub(crate) use self::become_leader::become_leader;
+pub(crate) use self::leader::Leader;
 pub use self::quorum::{FollowerHead, NewFollower, Observer, Promise};
+pub(crate) use self::reader::LeaderReader;
+pub(crate) use self::serving::Serving;
 
 #[cfg(test)]
 #[path = "../../test/state/leader/mod.rs"]

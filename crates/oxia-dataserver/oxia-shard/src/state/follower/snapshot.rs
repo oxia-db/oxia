@@ -73,11 +73,11 @@ impl SnapshotStream {
 ///   snapshot failed.
 pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: &Shard<F, R>,
-    state: ShardState<F>,
+    state: ShardState<F, R>,
     term: i64,
     split: Option<SplitRange>,
     mut stream: SnapshotStream,
-) -> Outcome<F, ()> {
+) -> Outcome<F, R, ()> {
     tracing::info!(
         namespace = shard.inner.namespace,
         shard = shard.inner.id,
@@ -120,8 +120,8 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
 
 /// The first chunk of a snapshot, if the leader sends one: the shard, which is in `state`, stays
 /// as it is until then.
-async fn first_chunk<F: Fs + 'static>(
-    state: &ShardState<F>,
+async fn first_chunk<F: Fs + 'static, R: ReplicationProvider + 'static>(
+    state: &ShardState<F, R>,
     stream: &mut SnapshotStream,
 ) -> Result<Option<Bytes>, ShardError> {
     let first = stream.next_chunk("failed to read first snapshot chunk");

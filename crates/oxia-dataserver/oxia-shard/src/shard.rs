@@ -33,9 +33,11 @@ use oxia_metrics::{
 use roble::Fs;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+use crate::director::CountedLeader;
 use crate::error::ShardError;
 use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
+use crate::state::leader::Serving;
 use crate::state::{Outcome, ShardState};
 use crate::{DirectorConfig, LeaderCount, Role, ShardStatus};
 
@@ -45,7 +47,8 @@ use crate::{DirectorConfig, LeaderCount, Role, ShardStatus};
 ///
 /// The calls of the coordinator and of the leaders of other servers open it, and move it from one
 /// state to the next, one at a time, in the order in which they come. A call whose caller goes away before
-/// its turn never starts, and one that has started goes on to its end.
+/// its turn never starts, and one that has started goes on to its end, but for
+/// [`become_leader`](crate::ShardControl::become_leader), which ends with its caller.
 ///
 /// None waits for another server that may be gone while a call waits that the shard needs more: a later
 /// [term](crate::ShardControl::new_term), the [deletion](crate::ShardControl::delete) of the shard, and the
@@ -78,7 +81,7 @@ pub(crate) struct ShardInner<F: Fs, R> {
     /// Only [`turn`](Shard::turn) and [`close`](Shard::close) lock it, and no part of the shard waits for
     /// either: they wait for the parts.
     /// An `Arc`, for a guard that a task holds.
-    state: Arc<Mutex<StatePlace<F>>>,
+    state: Arc<Mutex<StatePlace<F, R>>>,
     /// What the calls wait for another server in, which may be gone: an election and a new follower for the
     /// other members, and a snapshot for its leader. A call that the shard needs more
     /// [ends](Shard::end_waits) it as it comes, and those that come from then on wait in the next one.
@@ -92,7 +95,7 @@ pub(crate) struct ShardInner<F: Fs, R> {
     /// clients, and for a coordinator that checks that the shard has one.
     ///
     /// The leader's has a handle on the quorum, which has one on the shard: the close takes it down.
-    pub(crate) view: RefCell<View>,
+    pub(crate) view: RefCell<View<F, R>>,
     /// The context of the streams of the clients, as the one of Go's leader controller, in that of the
     /// shard: the streams go on across the terms that this member leads. Once the shard follows another
     /// leader, another takes its place, for the streams of the next time that it leads.
@@ -119,11 +122,11 @@ pub(crate) struct ShardInner<F: Fs, R> {
 }
 
 /// The place of the state of a shard, which is empty if its files aren't open.
-pub(crate) type StatePlace<F> = Option<Box<ShardState<F>>>;
+pub(crate) type StatePlace<F, R> = Option<Box<ShardState<F, R>>>;
 
 /// What a shard shows to those who don't wait for its changes: the clients, and who asks for its
 /// status.
-pub(crate) enum View {
+pub(crate) enum View<F: Fs, R> {
     /// The files of the shard aren't open: it has no member here.
     Closed,
     /// A member that doesn't lead, with its log.
@@ -131,6 +134,13 @@ pub(crate) enum View {
         role: Role,
         term: i64,
         log: LogReader,
+    },
+    /// The leader, which serves the clients.
+    Leader {
+        serving: Rc<Serving<F, R>>,
+        /// The shard counts as a leader for as long as it shows this. It isn't in `serving`, which a call
+        /// can hold for longer.
+        _counted: CountedLeader,
     },
 }
 
@@ -244,7 +254,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// # Errors
     ///
     /// [`ShardError::Closed`]: the shard closes, or is deleted.
-    pub(crate) async fn turn(&self) -> Result<OwnedMutexGuard<StatePlace<F>>, ShardError> {
+    pub(crate) async fn turn(&self) -> Result<OwnedMutexGuard<StatePlace<F, R>>, ShardError> {
         let ctx = self.inner.tasks.ctx();
         let turn = ctx.run_until_cancelled(Arc::clone(&self.inner.state).lock_owned());
         // The lock can be got though the context is cancelled already: the call would open the files of a shard
@@ -261,10 +271,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// left the files closed, for the next call to open.
     pub(crate) async fn with_state<T: 'static>(
         &self,
-        turn: OwnedMutexGuard<StatePlace<F>>,
+        turn: OwnedMutexGuard<StatePlace<F, R>>,
         name: &'static str,
         term: i64,
-        make: impl AsyncFnOnce(ShardState<F>, &Shard<F, R>) -> Outcome<F, T> + 'static,
+        make: impl AsyncFnOnce(ShardState<F, R>, &Shard<F, R>) -> Outcome<F, R, T> + 'static,
     ) -> Result<T, ShardError> {
         let changed = self.run(turn, name, term, async move |shard, place| {
             let state = place.take().ok_or(ShardError::Closed)?;
@@ -282,10 +292,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// its failure is then logged, with `name` and `term`, as nobody else hears of it.
     pub(crate) async fn run<T: 'static>(
         &self,
-        mut turn: OwnedMutexGuard<StatePlace<F>>,
+        mut turn: OwnedMutexGuard<StatePlace<F, R>>,
         name: &'static str,
         term: i64,
-        make: impl AsyncFnOnce(&Self, &mut StatePlace<F>) -> Result<T, ShardError> + 'static,
+        make: impl AsyncFnOnce(&Self, &mut StatePlace<F, R>) -> Result<T, ShardError> + 'static,
     ) -> Result<T, ShardError> {
         let (shard, (answer, answered)) = (self.clone(), promise());
         self.inner.tasks.spawn(async move {
@@ -329,14 +339,16 @@ impl<F: Fs, R> Shard<F, R> {
         match *self.inner.view.borrow() {
             View::Closed => Role::NotMember,
             View::Member { role, .. } => role,
+            View::Leader { .. } => Role::Leader,
         }
     }
 
     /// Shows `view`, and counts the shard by it.
-    fn show(&self, view: View) {
-        let count_of = |view: &View| match view {
+    fn show(&self, view: View<F, R>) {
+        let count_of = |view: &View<F, R>| match view {
             View::Closed => None,
             View::Member { .. } => Some(&self.inner.followers_count),
+            View::Leader { .. } => Some(&self.inner.leaders_count),
         };
         if let Some(count) = count_of(&view) {
             count.inc();
@@ -371,6 +383,14 @@ impl<F: Fs, R> Shard<F, R> {
             *role = Role::Follower;
         }
     }
+
+    /// The shard leads, and serves its clients with `serving` from now on.
+    pub(crate) fn become_leader_with(&self, serving: Serving<F, R>) {
+        self.show(View::Leader {
+            serving: Rc::new(serving),
+            _counted: self.inner.leaders.count_one(),
+        });
+    }
 }
 
 impl<F: Fs + 'static, R: 'static> Shard<F, R> {
@@ -391,6 +411,7 @@ impl<F: Fs + 'static, R: 'static> Shard<F, R> {
                 stats: None,
                 term_features: None,
             }),
+            View::Leader { serving, .. } => Ok(serving.status()),
         }
     }
 
@@ -398,6 +419,40 @@ impl<F: Fs + 'static, R: 'static> Shard<F, R> {
     pub(crate) fn shown(&self) -> (Option<i64>, bool) {
         let term = self.status().ok().map(|status| status.term);
         (term, self.role() == Role::Leader)
+    }
+
+    /// What the leader of the shard serves its clients with. A read goes on with it while the shard
+    /// changes, and may hold it while it waits for the disk: the files close after the read. What
+    /// waits for anything else takes the part that it needs first, as the files would wait for it too.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::Closed`]: the shard is closed, or closes.
+    /// - [`ShardError::NotLeader`]: the shard doesn't lead.
+    pub(crate) fn leader(&self) -> Result<Rc<Serving<F, R>>, ShardError> {
+        if self.inner.tasks.is_closing() {
+            return Err(ShardError::Closed);
+        }
+        match &*self.inner.view.borrow() {
+            View::Leader { serving, .. } => Ok(Rc::clone(serving)),
+            // With the role of the shard, which tells the client where to go
+            _ => Err(ShardError::NotLeader { role: self.role() }),
+        }
+    }
+
+    /// The [leader](Self::leader), for a call that writes. A client whose writes are frozen hears so
+    /// at once: the answer of the quorum would come after those to its writes before it, which may
+    /// wait for a majority until the term ends.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`leader`](Self::leader), also while the writes are frozen.
+    pub(crate) fn writer(&self) -> Result<Rc<Serving<F, R>>, ShardError> {
+        let leader = self.leader()?;
+        if leader.is_frozen.get() {
+            return Err(ShardError::NotLeader { role: Role::Leader });
+        }
+        Ok(leader)
     }
 }
 

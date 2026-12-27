@@ -14,9 +14,9 @@
 
 //! The tests of the shards that a director holds.
 
-use super::fixtures::{ASSIGNED, NAMESPACE, fenced, simulate};
+use super::fixtures::{ASSIGNED, NAMESPACE, simulate};
 use crate::error::ShardError;
-use crate::{Role, ShardControl, ShardDirector};
+use crate::{INVALID_OFFSET, Leadership, Role, ShardControl, ShardDirector, ShardReplication};
 
 /// The slot runs a shard once: it stays as its calls left it.
 #[compio::test]
@@ -84,6 +84,54 @@ async fn test_shard_director_makes_only_the_shards_of_its_slot() {
     .await;
 }
 
+/// A shard is given in the role that the call expects, or in any role to one that expects none. A
+/// client that expects a leader hears the role of the shard, which tells it where to go.
+#[compio::test]
+async fn test_shard_director_get_checks_the_role() {
+    simulate(async |env| {
+        let director = &env.director;
+        let shard = director.get_or_create(1, NAMESPACE).unwrap();
+        let check = |role| {
+            director.get(1, None).unwrap();
+            assert!(director.get(1, Some(role)).unwrap().is_same(&shard));
+            for other in [Role::NotMember, Role::Fenced, Role::Follower, Role::Leader] {
+                if other == role {
+                    continue;
+                }
+                let error = director.get(1, Some(other)).unwrap_err();
+                let refused = match error {
+                    ShardError::NotLeader { role: r } => r == role && other == Role::Leader,
+                    ShardError::RoleInvalid { role: r } => r == role && other != Role::Leader,
+                    _ => false,
+                };
+                assert!(refused, "{other:?} of a {role:?}: {error}");
+            }
+        };
+        check(Role::NotMember);
+        shard.new_term(Some(1), None).await.unwrap();
+        check(Role::Fenced);
+        let leadership = Leadership {
+            term: 1,
+            replication_factor: 1,
+            ..Leadership::default()
+        };
+        shard.become_leader(leadership).await.unwrap();
+        check(Role::Leader);
+        shard.truncate(1, INVALID_OFFSET).await.unwrap();
+        check(Role::Follower);
+
+        // A closed one has no role, but is here for the late calls
+        shard.close().await;
+        for role in [Role::Fenced, Role::Follower, Role::Leader] {
+            let error = director.get(1, Some(role)).unwrap_err();
+            assert!(matches!(error, ShardError::Closed), "{error}");
+        }
+        assert!(director.get(1, None).unwrap().is_same(&shard));
+        director.close().await;
+    })
+    .await;
+}
+
 /// A deleted shard stays, and refuses its calls, until the director forgets
 /// it. The next one of its id is a new one.
 #[compio::test]
@@ -110,34 +158,13 @@ async fn test_shard_director_remove_forgets_a_deleted_shard() {
     .await;
 }
 
-/// A shard is given in the role that the call expects. A client that expects a leader hears the role of the
-/// shard. A closed one is here for the late calls, and no other comes.
+/// A closed director makes no shard.
 #[compio::test]
-async fn test_shard_director_get_checks_the_role_of_a_fenced_shard() {
+async fn a_closed_director_makes_no_shard() {
     simulate(async |env| {
-        let director = &env.director;
-        let shard = fenced(&env, 1, 1, None).await;
-        director.get(1, Some(Role::Fenced)).unwrap();
-        let error = director.get(1, Some(Role::Leader)).unwrap_err();
-        let role = Role::Fenced;
-        assert!(
-            matches!(error, ShardError::NotLeader { role: r } if r == role),
-            "{error}"
-        );
-        let error = director.get(1, Some(Role::Follower)).unwrap_err();
-        assert!(
-            matches!(error, ShardError::RoleInvalid { role: r } if r == role),
-            "{error}"
-        );
-
-        director.close().await;
-        for error in [
-            shard.get_status().await.map(drop).unwrap_err(),
-            director.get(1, Some(Role::Fenced)).map(drop).unwrap_err(),
-            director.get_or_create(2, NAMESPACE).map(drop).unwrap_err(),
-        ] {
-            assert!(matches!(error, ShardError::Closed), "{error}");
-        }
+        env.director.close().await;
+        let err = env.director.get_or_create(1, NAMESPACE).unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
     })
     .await;
 }

@@ -17,19 +17,84 @@
 use std::pin::pin;
 use std::time::Duration;
 
-use oxia_db::tests::{CapturedLogs, poll_now};
+use oxia_db::tests::{CapturedLogs, poll_now, put, puts};
 use oxia_stream::LocalClient;
 
-use crate::director::tests::{fenced, simulate};
+use crate::director::tests::{follow_with_entry, lead, simulate};
 use crate::error::ShardError;
 use crate::{ShardControl, ShardReplication};
+
+#[compio::test]
+async fn test_shards_director_get_or_create_follower_after_close() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        sd.close().await;
+
+        let err = sd.new_term(Some(1), None).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        let err = sd.truncate(1, 0).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+    })
+    .await;
+}
+
+/// A shard that fails to close is closed all the same.
+#[compio::test]
+async fn test_shards_director_close_when_the_database_fails_to_close() {
+    for leading in [true, false] {
+        let logs = CapturedLogs::new(tracing::Level::ERROR);
+        for n in 1..=40 {
+            simulate(async |env| {
+                let sd = if leading {
+                    let sd = lead(&env, 1, 1, None).await;
+                    sd.write_and_wait(puts(vec![put("k", "v")])).await.unwrap();
+                    sd
+                } else {
+                    let sd = env.shard(1);
+                    sd.new_term(Some(1), None).await.unwrap();
+                    sd
+                };
+                let fs = env.fs.clone();
+                fs.fail_at(n);
+                sd.close().await;
+                fs.stop_failing();
+                let err = sd.get_status().await.unwrap_err();
+                assert!(matches!(err, ShardError::Closed), "{err}");
+            })
+            .await;
+        }
+        let failures = logs.lines("Closed the shard with error");
+        assert!(!failures.is_empty() || !leading, "no close failed");
+    }
+}
+
+/// A shard with an entry in its log that fails to close is logged, and is
+/// closed all the same.
+#[compio::test]
+async fn test_shards_director_close_logs_the_shard_that_fails_to_close() {
+    let logs = CapturedLogs::new(tracing::Level::ERROR);
+    simulate(async |env| {
+        let sd = env.shard(1);
+        follow_with_entry(&sd).await;
+        sd.close_log().await;
+
+        sd.close().await;
+        // It says so once
+        sd.close().await;
+        let err = sd.get_status().await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+    })
+    .await;
+    let logged = logs.lines("Closed the shard with error");
+    assert_eq!(logged.len(), 1, "{logged:?}");
+}
 
 /// A close goes on to its end though its caller goes away: the next one waits for it, and finds the files
 /// closed.
 #[compio::test]
 async fn a_close_goes_on_without_its_caller() {
     simulate(async |env| {
-        let sd = fenced(&env, 1, 1, None).await;
+        let sd = lead(&env, 1, 1, None).await;
         let reading = sd.db().await.unwrap();
         let weak = reading.downgrade();
         {
@@ -49,28 +114,6 @@ async fn a_close_goes_on_without_its_caller() {
         sd.close().await;
     })
     .await;
-}
-
-/// A shard that fails to close is closed all the same, and one whose new term isn't stored stays in its own.
-#[compio::test]
-async fn a_shard_goes_on_after_its_database_failed() {
-    let logs = CapturedLogs::new(tracing::Level::ERROR);
-    simulate(async |env| {
-        let sd = fenced(&env, 1, 1, None).await;
-        env.fs.fail_at(1);
-        let err = sd.new_term(Some(2), None).await.unwrap_err();
-        let failed = err.to_string();
-        assert!(failed.starts_with("persistent term failed: "), "{failed}");
-        env.fs.stop_failing();
-        assert_eq!(sd.term().await, 1);
-
-        sd.close_log().await;
-        sd.close().await;
-        let err = sd.new_term(Some(2), None).await.unwrap_err();
-        assert!(matches!(err, ShardError::Closed), "{err}");
-    })
-    .await;
-    assert_eq!(logs.lines("Closed the shard with error").len(), 1);
 }
 
 /// The files close though the caller of the close goes away while a change still runs, and nobody closes

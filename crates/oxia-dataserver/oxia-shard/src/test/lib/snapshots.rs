@@ -24,7 +24,7 @@ use oxia_error::Status;
 use crate::director::tests::{NAMESPACE, closing_well, new_director};
 use crate::error::ShardError;
 use crate::replication::GrpcReplicationProvider;
-use crate::{Director, ShardControl, ShardDirector};
+use crate::{Director, Leadership, Shard, ShardControl, ShardDirector};
 
 /// A shard removes the snapshots that a previous run left of it, and of no
 /// other shard, before it first opens, and leaves those that it makes later as it
@@ -44,6 +44,7 @@ async fn test_shards_director_removes_its_old_snapshots_once() {
         assert!(!taken.is_empty());
         for term in 1..=2 {
             sd.new_term(Some(term), None).await.unwrap();
+            lead(&sd, term).await;
             assert_eq!(files(snapshot.base_path()), taken);
         }
         assert_eq!(files(&other), ["a"]);
@@ -106,4 +107,14 @@ fn files(dir: &Path) -> Vec<OsString> {
     let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
     names.sort();
     names
+}
+
+/// Has the shard lead `term` alone.
+async fn lead(sd: &Shard<FaultFs, GrpcReplicationProvider>, term: i64) {
+    let leadership = Leadership {
+        term,
+        replication_factor: 1,
+        ..Leadership::default()
+    };
+    sd.become_leader(leadership).await.unwrap();
 }

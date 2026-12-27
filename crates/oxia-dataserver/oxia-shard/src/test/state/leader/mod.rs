@@ -12,8 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of a shard that leads, with their shared fixtures.
+//! The tests of a shard that leads, through its calls, one file per behavior, with
+//! their shared fixtures.
 
+mod apply;
+mod close;
 mod fixtures;
+mod followers;
+mod metrics;
+mod recovery;
+mod requests;
+mod status;
+mod term;
+mod write;
 
-pub(crate) use self::fixtures::{Env, NAMESPACE, SHARD, capture_logs, capture_logs_at, simulate};
+#[allow(unused_imports, reason = "the tests of the next parts use the rest")]
+pub(super) use self::fixtures::leader_of;
+#[allow(unused_imports, reason = "the tests of the next parts use the rest")]
+pub(crate) use self::fixtures::{Env, Lc, NAMESPACE, SHARD, panicking_waker, simulate};
+#[allow(unused_imports, reason = "the tests of the next parts use the rest")]
+pub(super) use self::requests::entries;
+#[allow(unused_imports, reason = "the tests of the next parts use the rest")]
+pub(crate) use self::requests::{
+    become_leader, become_leader_request, become_leader_with, capture_logs, capture_logs_at,
+    follower_head, get, new_term, new_term_with_features, write,
+};
