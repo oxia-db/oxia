@@ -12,4 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What a data slot serves.
+//! What a data slot serves, by what comes to it:
+//!
+//! - the clients' calls for a shard, and for the assignments, on the public port: [`ClientService`].
+//!
+//! A call comes to its service on the slot of its shard, once it is admitted. The calls for the whole
+//! server, and the health checks, are the ctl slot's.
+
+mod client;
+
+pub(crate) use self::client::ClientService;
