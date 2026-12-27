@@ -18,7 +18,6 @@
 
 use grpc_compio::server::Call;
 use grpc_compio::service::{Layer, Next};
-use http::HeaderMap;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
 
@@ -33,16 +32,55 @@ pub(crate) trait ServerInstance: 'static {
     fn is_closing(&self) -> bool;
 }
 
-/// Checks that a call from the cluster names the instance that the server is bound to, and that one
-/// for a shard doesn't come as the server closes.
+/// The paths of the methods that a call names without an instance id, as Go's
+/// `insIDValidationMethodsWhiteList`: the handshake, which binds the server to one, and the health
+/// checks.
+const UNCHECKED: [&str; 3] = [
+    "/replication.OxiaCoordination/Handshake",
+    "/grpc.health.v1.Health/Check",
+    "/grpc.health.v1.Health/Watch",
+];
+
+/// Checks that a call from the cluster names the instance that the server is bound to, once, in its
+/// `instance-id` header, and then that one for a shard doesn't come as the server closes.
+///
+/// The statuses are Go's. The one of a server that isn't bound yet, or to an empty id, as Go has it, is
+/// `ErrNotInitialized`, with its details, which the coordinator retries. An unexpected id is quoted
+/// with `{:?}` where Go uses `%q`: the two quote a printable id alike, and escape the others each their
+/// own way.
 #[derive(Debug)]
 pub(crate) struct InstanceControl<S>(pub(crate) S);
 
 impl<S: ServerInstance> Layer for InstanceControl<S> {
     async fn call(&self, call: Call, next: Next<'_>) -> Status {
-        let bound = self.0.instance_id();
-        if let Err(status) = check_instance_id(call.path(), bound, call.headers()) {
-            return status;
+        if !UNCHECKED.contains(&call.path()) {
+            let bound = self.0.instance_id().filter(|bound| !bound.is_empty());
+            let Some(bound) = bound else {
+                return ProtocolError::NotInitialized.into();
+            };
+            let mut ids = call.headers().get_all(METADATA_INSTANCE_ID).iter();
+            let id = match (ids.next(), ids.next()) {
+                (None, _) => {
+                    let message = "oxia: instance id not identified";
+                    return Status::new(Code::Unauthenticated, message);
+                }
+                (Some(_), Some(_)) => {
+                    let message = format!(
+                        "oxia: instance id metadata {METADATA_INSTANCE_ID:?} must be provided only once"
+                    );
+                    return Status::new(Code::InvalidArgument, message);
+                }
+                (Some(id), None) => id.as_bytes(),
+            };
+            if id.is_empty() {
+                let message = "oxia: instance id must not be empty";
+                return Status::new(Code::InvalidArgument, message);
+            }
+            if id != bound.as_bytes() {
+                let id = String::from_utf8_lossy(id);
+                let message = format!("oxia: unexpected instance id {id:?}");
+                return Status::new(Code::PermissionDenied, message);
+            }
         }
         // Nothing opens a shard any more. One that no call opened before must not look like one
         // that lost its files, which its leader would send all of them again
@@ -51,74 +89,6 @@ impl<S: ServerInstance> Layer for InstanceControl<S> {
         }
         next.run(call).await
     }
-}
-
-/// The service and the method of a call's `path`, empty if it has another
-/// form, which no call that goes unchecked has.
-fn split_path(path: &str) -> (&str, &str) {
-    let path = path
-        .strip_prefix('/')
-        .and_then(|path| path.rsplit_once('/'));
-    path.unwrap_or_default()
-}
-
-/// The methods, by service and name, that a call names without an instance
-/// id, as Go's `insIDValidationMethodsWhiteList`: the handshake, which binds
-/// the server to one, and the health checks.
-const UNCHECKED: [(&str, &str); 3] = [
-    ("replication.OxiaCoordination", "Handshake"),
-    ("grpc.health.v1.Health", "Check"),
-    ("grpc.health.v1.Health", "Watch"),
-];
-
-/// Checks the instance id of a call to the method of `path`: its `metadata`
-/// must name `bound`, the instance that the server is bound to, in the
-/// `instance-id` header. It is None, or empty as Go has it, until a handshake
-/// binds it.
-///
-/// The statuses are Go's. The one of a server that isn't bound yet is
-/// `ErrNotInitialized`, with its details, which the coordinator retries.
-/// The id is quoted with `{:?}` where Go uses `%q`: the two quote a printable
-/// id alike, and escape the others each their own way.
-fn check_instance_id(path: &str, bound: Option<&str>, metadata: &HeaderMap) -> Result<(), Status> {
-    if UNCHECKED.contains(&split_path(path)) {
-        return Ok(());
-    }
-    let Some(bound) = bound.filter(|bound| !bound.is_empty()) else {
-        return Err(ProtocolError::NotInitialized.into());
-    };
-    let mut ids = metadata.get_all(METADATA_INSTANCE_ID).iter();
-    let id = match (ids.next(), ids.next()) {
-        (None, _) => {
-            return Err(Status::new(
-                Code::Unauthenticated,
-                "oxia: instance id not identified",
-            ));
-        }
-        (Some(id), None) if id.is_empty() => {
-            return Err(Status::new(
-                Code::InvalidArgument,
-                "oxia: instance id must not be empty",
-            ));
-        }
-        (Some(id), None) => id.as_bytes(),
-        (Some(_), Some(_)) => {
-            return Err(Status::new(
-                Code::InvalidArgument,
-                format!(
-                    "oxia: instance id metadata {METADATA_INSTANCE_ID:?} must be provided only once"
-                ),
-            ));
-        }
-    };
-    if id != bound.as_bytes() {
-        let id = String::from_utf8_lossy(id);
-        return Err(Status::new(
-            Code::PermissionDenied,
-            format!("oxia: unexpected instance id {id:?}"),
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

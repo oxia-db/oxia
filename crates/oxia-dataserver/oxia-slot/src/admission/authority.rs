@@ -37,8 +37,12 @@ pub(crate) struct CalledAuthority(pub(crate) Option<String>);
 const GET_SHARD_ASSIGNMENTS: &str = "/GetShardAssignments";
 
 /// Checks the authority that a call to the public port was sent to, when
-/// `validate` is on: it must be one that the assignments allow, and the call
-/// is refused until they come.
+/// `validate` is on, as Go's `validateAuthority`: it must be one that the
+/// assignments allow, and every call is refused until they come.
+///
+/// The statuses are `NotInitialized` before the assignments come;
+/// `InvalidArgument` when the call names no authority, or one that isn't a
+/// `host:port` pair; and `PermissionDenied` when the assignments don't allow it.
 #[derive(Debug)]
 pub(crate) struct AuthorityControl {
     /// The slot's assignments.
@@ -49,10 +53,20 @@ pub(crate) struct AuthorityControl {
 
 impl Layer for AuthorityControl {
     async fn call(&self, mut call: Call, next: Next<'_>) -> Status {
-        if self.validate
-            && let Err(refused) = check_authority(&self.assignments, call.authority())
-        {
-            return refused;
+        if self.validate {
+            if !self.assignments.initialized() {
+                return ProtocolError::NotInitialized.into();
+            }
+            let authority = match from_header(call.authority()) {
+                Ok(authority) => authority,
+                Err(error) => {
+                    return Status::invalid_argument(format!("oxia: invalid authority: {error}"));
+                }
+            };
+            if !self.assignments.has_authority(authority) {
+                let message = format!("oxia: unexpected authority {authority:?}");
+                return Status::permission_denied(message);
+            }
         }
         if call.path().ends_with(GET_SHARD_ASSIGNMENTS) {
             let authority = CalledAuthority(call.authority().map(str::to_owned));
@@ -60,26 +74,4 @@ impl Layer for AuthorityControl {
         }
         next.run(call).await
     }
-}
-
-/// Checks the `authority` that a call to the public port was sent to, as Go's
-/// `validateAuthority`: it must be one that the `assignments` allow, and every
-/// call is refused until they come.
-///
-/// # Errors
-///
-/// `NotInitialized` before the assignments come; `InvalidArgument` when the
-/// call names no authority, or one that isn't a `host:port` pair; and
-/// `PermissionDenied` when the assignments don't allow it.
-fn check_authority(assignments: &SlotAssignments, authority: Option<&str>) -> Result<(), Status> {
-    if !assignments.initialized() {
-        return Err(ProtocolError::NotInitialized.into());
-    }
-    let authority = from_header(authority)
-        .map_err(|error| Status::invalid_argument(format!("oxia: invalid authority: {error}")))?;
-    if !assignments.has_authority(authority) {
-        let message = format!("oxia: unexpected authority {authority:?}");
-        return Err(Status::permission_denied(message));
-    }
-    Ok(())
 }
