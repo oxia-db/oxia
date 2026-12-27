@@ -14,6 +14,8 @@
 
 //! The tests of what the votes of a term commit.
 
+use oxia_db::INVALID_OFFSET;
+
 use super::*;
 
 impl Votes {

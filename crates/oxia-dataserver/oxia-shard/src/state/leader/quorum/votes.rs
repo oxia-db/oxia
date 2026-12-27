@@ -14,7 +14,6 @@
 
 //! Which entries of its log a term commits, by the votes of its members.
 
-use oxia_db::INVALID_OFFSET;
 use tokio::sync::mpsc;
 
 use super::majority;
@@ -105,9 +104,17 @@ impl Votes {
     }
 
     /// The last entry that the votes commit, with those before it: one of the term, which a
-    /// majority holds. None before the first.
+    /// majority holds. None before the first. The leader is in the majority: a follower that
+    /// acknowledges an entry that the leader doesn't have, which only a broken or hostile one does,
+    /// commits nothing.
     pub(super) fn committed(&self) -> Option<i64> {
-        let offset = self.majority_offset();
+        let offset = if self.required == 0 {
+            self.durable_offset
+        } else {
+            let held = self.ack_offsets.iter();
+            let held = held.map(|offset| self.durable_offset.min(*offset));
+            held.filter(|offset| self.majority_holds(*offset)).max()?
+        };
         (offset >= self.first_offset).then_some(offset)
     }
 
@@ -115,19 +122,6 @@ impl Votes {
     /// whoever has joined.
     pub(super) fn majority_holds(&self, offset: i64) -> bool {
         self.holders(offset) > self.required
-    }
-
-    /// The last entry that a majority holds, or [`INVALID_OFFSET`]. The leader is in it: a
-    /// follower that acknowledges an entry that the leader doesn't have, which only a
-    /// broken or hostile one does, commits nothing.
-    fn majority_offset(&self) -> i64 {
-        if self.required == 0 {
-            return self.durable_offset;
-        }
-        let held = self.ack_offsets.iter();
-        let held = held.map(|offset| self.durable_offset.min(*offset));
-        let held = held.filter(|offset| self.majority_holds(*offset));
-        held.max().unwrap_or(INVALID_OFFSET)
     }
 
     /// How many members hold the entry at `offset`, the leader with them.

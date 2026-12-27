@@ -172,7 +172,7 @@ async fn the_writes_that_wait_as_the_term_ends_are_in_no_log() {
         assert_not_leader(now(quorum.has_room_for("f1")));
         assert_not_leader(now(quorum.freeze(true)));
         assert_not_leader(now(quorum.held(5000)));
-        assert_not_leader(now(quorum.settled()));
+        assert_not_leader(now(quorum.settle()));
 
         // The other hears it as the task sees that the term ended, though entries are in flight
         term.run();

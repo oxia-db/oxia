@@ -136,7 +136,8 @@ impl LiveSessions {
     /// Keeps the session `id` alive, at `now`: its deadline moves to `now`
     /// plus its timeout. Allocates nothing.
     pub(super) fn keep_alive(&self, id: i64, now: Instant) -> Result<(), ShardError> {
-        self.find(id)?.heartbeat(now);
+        let session = self.find(id)?;
+        session.deadline.set(now + session.timeout);
         Ok(())
     }
 

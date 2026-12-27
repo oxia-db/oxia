@@ -102,7 +102,7 @@ fn test_session_manager_keep_alive_allocations() {
     assert_eq!(n, 0);
 }
 
-/// A keep-alive of a session that was removed fails, and a heartbeat that
+/// A keep-alive of a session that was removed fails, and a new deadline that
 /// races with the removal, on the record of the session, is harmless.
 #[test]
 fn test_session_keep_alive_after_remove() {
@@ -113,7 +113,7 @@ fn test_session_keep_alive_after_remove() {
     live.remove_session(1);
     let err = live.keep_alive(1, at(1)).unwrap_err();
     assert!(matches!(err, ShardError::SessionNotFound), "{err}");
-    session.heartbeat(at(1));
+    session.deadline.set(at(11));
     // A second removal is the no-op of the loser of a race of the expiry
     // and of the close of the session
     live.remove_session(1);

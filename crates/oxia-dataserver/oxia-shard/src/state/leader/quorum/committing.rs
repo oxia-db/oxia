@@ -78,7 +78,7 @@ impl<F: Fs + 'static, R: 'static> Committing<F, R> {
                     has_new_votes = true;
                 }
                 Some(ack) = self.acks.recv() => {
-                    self.on_ack(&ack);
+                    self.state.borrow_mut().votes.take(&ack);
                     has_new_votes = true;
                 }
                 // Last: those that came together count once
@@ -106,15 +106,11 @@ impl<F: Fs + 'static, R: 'static> Committing<F, R> {
         }
         // The members say nothing more: this is all that they hold
         while let Ok(ack) = self.acks.try_recv() {
-            self.on_ack(&ack);
+            self.state.borrow_mut().votes.take(&ack);
         }
         let mut state = self.state.borrow_mut();
         state.count();
         state.settled_log = state.log.take();
-    }
-
-    fn on_ack(&mut self, ack: &Ack) {
-        self.state.borrow_mut().votes.take(ack);
     }
 
     /// A durable entry is a vote of the leader. The replica has its answer before it is committed.

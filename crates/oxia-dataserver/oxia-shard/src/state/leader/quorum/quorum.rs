@@ -275,7 +275,10 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             timestamp: env.now_millis(),
             ..LogEntry::default()
         };
-        check_entry_size(&entry, self.max_entry_size)?;
+        let (size, max) = (entry.encoded_len() as usize, self.max_entry_size);
+        if size > max {
+            return Err(ShardError::EntryTooLarge { size, max });
+        }
         tracing::debug!(
             namespace = env.namespace,
             shard = env.shard,
@@ -303,20 +306,15 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
 
     /// Waits until the entries proposed so far are durable, or dropped by the log. Returns the
     /// offset of the last durable one.
-    async fn settle(&self) -> Result<i64, ShardError> {
-        drop(self.state()?);
-        let (reached, settled) = promise();
-        let _ = self.in_flight.send(InFlight::Mark(reached));
-        settled.await.map_err(|_| NOT_LEADER)
-    }
-
-    /// Waits until the entries proposed so far are durable, or dropped by the log.
     ///
     /// # Errors
     ///
     /// [`ShardError::NotLeader`]: the term ended.
-    pub(crate) async fn settled(&self) -> Result<(), ShardError> {
-        self.settle().await.map(drop)
+    pub(crate) async fn settle(&self) -> Result<i64, ShardError> {
+        drop(self.state()?);
+        let (reached, settled) = promise();
+        let _ = self.in_flight.send(InFlight::Mark(reached));
+        settled.await.map_err(|_| NOT_LEADER)
     }
 
     /// Waits until the write that `written` promises the answer of is durable.
@@ -329,7 +327,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             biased;
             // Applied already, or dropped
             committed = written => committed.map(drop),
-            settled = self.settled() => settled,
+            settled = self.settle() => settled.map(drop),
         }
     }
 
@@ -410,19 +408,6 @@ const ENTRY_OVERHEAD: u64 = 12;
 fn max_entry_size(config: &LogConfig) -> usize {
     let size = config.segment_size - ENTRY_OVERHEAD;
     usize::try_from(size).unwrap_or(usize::MAX)
-}
-
-/// Checks that `entry`, encoded, is of at most `max` bytes.
-///
-/// # Errors
-///
-/// [`ShardError::EntryTooLarge`]: it isn't.
-fn check_entry_size(entry: &LogEntry, max: usize) -> Result<(), ShardError> {
-    let size = entry.encoded_len() as usize;
-    if size > max {
-        return Err(ShardError::EntryTooLarge { size, max });
-    }
-    Ok(())
 }
 
 #[cfg(test)]

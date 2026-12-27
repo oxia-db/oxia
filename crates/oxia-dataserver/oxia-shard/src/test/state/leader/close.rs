@@ -453,7 +453,7 @@ async fn a_term_whose_quorum_panicked_does_not_end_well() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let quorum = lc.quorum().await;
-        let mut settled = pin!(quorum.settled());
+        let mut settled = pin!(quorum.settle());
         let waker = panicking_waker();
         let polled = settled.as_mut().poll(&mut Context::from_waker(&waker));
         assert!(polled.is_pending());

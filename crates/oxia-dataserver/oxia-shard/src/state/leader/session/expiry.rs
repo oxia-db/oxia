@@ -34,25 +34,22 @@ pub(super) async fn run_event_loop(ctx: CancellationToken, state: Rc<State>) {
         tokio::select! {
             biased;
             () = ctx.cancelled() => return,
-            () = until(next_deadline) => state.expire_due(&ctx).await,
+            () = until(next_deadline) => {}
             // Its deadline may be the earliest
-            () = state.started.notified() => {}
+            () = state.started.notified() => continue,
+        }
+        // In batches, one at a time, as Go's `expireSessions`
+        let due = state.live.borrow_mut().collect_due_sessions(Instant::now());
+        for batch in due.chunks(EXPIRY_BATCH_SIZE) {
+            if ctx.is_cancelled() {
+                return;
+            }
+            state.expire(batch, Instant::now()).await;
         }
     }
 }
 
 impl State {
-    /// Deletes the sessions that are due, in batches, one at a time, as Go's `expireSessions`.
-    async fn expire_due(&self, ctx: &CancellationToken) {
-        let due = self.live.borrow_mut().collect_due_sessions(Instant::now());
-        for batch in due.chunks(EXPIRY_BATCH_SIZE) {
-            if ctx.is_cancelled() {
-                return;
-            }
-            self.expire(batch, Instant::now()).await;
-        }
-    }
-
     /// Deletes the sessions of `batch`, which were due, but for those that got a keep-alive before
     /// `now`, while the batches before were in flight. If the write fails, they are forgotten all
     /// the same, as with Go's: their records are left to the next leader, which restores them.

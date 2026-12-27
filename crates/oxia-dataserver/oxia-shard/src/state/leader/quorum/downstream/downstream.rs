@@ -52,13 +52,6 @@ impl Target {
     pub(super) fn is_observer(&self) -> bool {
         matches!(self, Target::Observer { .. })
     }
-
-    pub(super) fn advertises_commit(&self) -> bool {
-        match self {
-            Target::Follower { advertise_commit } => *advertise_commit,
-            Target::Observer { .. } => true,
-        }
-    }
 }
 
 /// Leader → another member: sends it the durable entries of the log after its last

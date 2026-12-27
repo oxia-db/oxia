@@ -17,7 +17,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use oxia_async::{CancellationToken, Tasks, promise};
 use oxia_db::StoredSession;
@@ -28,7 +28,7 @@ use tokio::sync::Notify;
 use super::expiry;
 use super::live::LiveSessions;
 use super::records::Records;
-use super::session::validate_session_timeout;
+use super::session::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT};
 use crate::Role;
 use crate::env::ShardEnv;
 use crate::error::ShardError;
@@ -94,7 +94,10 @@ impl Sessions {
         timeout_ms: u32,
         identity: &[u8],
     ) -> Result<i64, ShardError> {
-        validate_session_timeout(timeout_ms)?;
+        let timeout = Duration::from_millis(u64::from(timeout_ms));
+        if !(MIN_SESSION_TIMEOUT..=MAX_SESSION_TIMEOUT).contains(&timeout) {
+            return Err(ShardError::InvalidSessionTimeout { timeout_ms });
+        }
         self.check_leading()?;
         let state = Rc::clone(&self.state);
         let identity: Box<[u8]> = identity.into();

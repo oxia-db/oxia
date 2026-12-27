@@ -61,7 +61,7 @@ async fn test_leader_controller_failed_apply_until_new_term() {
             let mut failure = append_value(&quorum, value.clone()).await;
             let next = Proposal::Write(puts(vec![put("a", "0")]));
             let mut next_failure = quorum.write(next).await.unwrap();
-            quorum.settled().await.unwrap();
+            quorum.settle().await.unwrap();
 
             oxia_rt::sleep(Duration::from_secs(1)).await;
             assert!(!is_answered(&mut failure));
@@ -88,7 +88,7 @@ async fn test_leader_controller_failed_apply_until_new_term() {
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         let quorum = lc.quorum().await;
         let failure = append_value(&quorum, vec![0xff]).await;
-        quorum.settled().await.unwrap();
+        quorum.settle().await.unwrap();
         oxia_rt::sleep(Duration::from_secs(1)).await;
         lc.close().await.unwrap();
         let err = failure.await.unwrap_err();
@@ -117,7 +117,7 @@ async fn test_leader_controller_failed_apply_until_new_term() {
         let mut b_failure = quorum.write(b).await.unwrap();
         let c = Proposal::Write(puts(vec![put("c", "c")]));
         let mut c_failure = quorum.write(c).await.unwrap();
-        quorum.settled().await.unwrap();
+        quorum.settle().await.unwrap();
         oxia_rt::sleep(Duration::from_millis(10)).await;
         env.fs.stop_failing();
         assert!(env.fs.ops() > ops);
@@ -152,7 +152,7 @@ async fn test_leader_controller_logs_a_failed_apply() {
             become_leader(&lc, 1, 1, &[]).await.unwrap();
             let quorum = lc.quorum().await;
             let failure = append_value(&quorum, LogEntryValue::default().encode_to_vec()).await;
-            quorum.settled().await.unwrap();
+            quorum.settle().await.unwrap();
             oxia_rt::sleep(Duration::from_secs(1)).await;
             lc.close().await.unwrap();
             failure.await.unwrap_err();

@@ -42,13 +42,16 @@ type State = ShardState<SimFs, FakeReplicationProvider>;
 async fn test_session_manager_through_the_leader() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
-        for timeout_ms in [60 * 60 * 1000, 1000] {
+        // From 2 s to 5 min, as Go's `createSession` checks it
+        for timeout_ms in [0, 1000, 1999, 300_001, 60 * 60 * 1000] {
             let err = create_session(&lc, timeout_ms).await.unwrap_err();
-            assert!(
-                matches!(err, ShardError::InvalidSessionTimeout { .. }),
-                "{err}"
+            assert_eq!(
+                err.to_string(),
+                format!("timeoutMs={timeout_ms}: oxia: invalid session timeout")
             );
         }
+        let longest = create_session(&lc, 300_000).await.unwrap();
+        close_session(&lc, longest).await.unwrap();
 
         let id = create_session(&lc, 5000).await.unwrap();
         assert_eq!(session_metadata(&lc, id).await.unwrap().timeout_ms, 5000);

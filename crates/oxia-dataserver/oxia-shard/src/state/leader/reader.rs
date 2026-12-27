@@ -127,26 +127,21 @@ impl<F: Fs + 'static> ShardReader for ReplicaReader<F> {
         };
         let shard = self.shard;
         tracing::debug!(shard, offset, "Sending first dummy notification");
+        // It tells the client that it gets those after `offset`
+        let confirmation = NotificationBatch {
+            shard,
+            offset,
+            ..NotificationBatch::default()
+        };
         Ok(Notifications {
             shard,
             streams: Rc::clone(&self.streams),
-            first: (offset, confirmation(shard, offset)),
+            first: (offset, confirmation.encode_to_vec()),
             is_confirmed: false,
             reader: self.db.notifications(offset),
             given: 0,
         })
     }
-}
-
-/// The batch that tells a client that it gets the notifications of `shard` after `offset`: an
-/// empty one.
-fn confirmation(shard: i64, offset: i64) -> Vec<u8> {
-    let batch = NotificationBatch {
-        shard,
-        offset,
-        ..NotificationBatch::default()
-    };
-    batch.encode_to_vec()
 }
 
 /// The last keys of a sequence, as a client gets them. They end as the shard follows another leader,

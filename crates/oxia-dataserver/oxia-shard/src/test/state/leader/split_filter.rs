@@ -184,7 +184,7 @@ async fn test_leader_controller_apply_deferred_split_filter() {
 
             let (quorum, db) = (lc.quorum().await, lc.db().await.unwrap());
             let failure = append_value(&quorum, vec![0xff]).await;
-            quorum.settled().await.unwrap();
+            quorum.settle().await.unwrap();
 
             let stopped = Rc::new(Cell::new(false));
             let deletion = {

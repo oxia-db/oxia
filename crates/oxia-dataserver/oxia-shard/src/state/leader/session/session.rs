@@ -17,10 +17,8 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-use crate::error::ShardError;
-
 /// The longest timeout of a session.
-const MAX_SESSION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+pub(super) const MAX_SESSION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// The shortest timeout of a session.
 pub(crate) const MIN_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
@@ -52,24 +50,3 @@ pub(super) struct Session {
     /// its deadline when the queued one comes.
     pub(super) queued_at: Cell<Option<Instant>>,
 }
-
-impl Session {
-    /// Moves the deadline of the session to `now` plus its timeout.
-    pub(super) fn heartbeat(&self, now: Instant) {
-        self.deadline.set(now + self.timeout);
-    }
-}
-
-/// Checks the timeout of a new session, `timeout_ms`, against the bounds of
-/// the timeouts, as Go's `createSession` does.
-pub(super) fn validate_session_timeout(timeout_ms: u32) -> Result<(), ShardError> {
-    let timeout = Duration::from_millis(u64::from(timeout_ms));
-    if timeout > MAX_SESSION_TIMEOUT || timeout < MIN_SESSION_TIMEOUT {
-        return Err(ShardError::InvalidSessionTimeout { timeout_ms });
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-#[path = "../../../test/state/leader/session/session.rs"]
-mod tests;

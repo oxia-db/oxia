@@ -26,7 +26,7 @@ use fanwal::{Cursor, Entry};
 use oxia_async::CancellationToken;
 use oxia_backoff::backoff::new_back_off;
 use oxia_db::{DatabaseReader, DbReader, INVALID_OFFSET, Snapshot};
-use oxia_error::Code;
+use oxia_error::{Code, ProtocolError};
 use oxia_metrics::SyncGauge;
 use oxia_proto::replication::{Append, LogEntry, SnapshotChunk};
 use roble::Fs;
@@ -121,7 +121,10 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 );
                 continue;
             }
-            if error.is_not_member() {
+            // It lost its files, or never had any
+            if let ShardError::Rpc(status) = &error
+                && ProtocolError::from_status(status) == Some(ProtocolError::NodeIsNotMember)
+            {
                 tracing::warn!(
                     namespace = env.namespace,
                     shard = self.shard,
@@ -346,6 +349,10 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         stream: &R::Replicate,
         cursor: &mut Cursor,
     ) -> Result<(), ShardError> {
+        let advertises_commit = match &self.target {
+            Target::Follower { advertise_commit } => *advertise_commit,
+            Target::Observer { .. } => true,
+        };
         let mut commit = self.log.subscribe_quorum_commit();
         let mut sent_commit_offset = INVALID_OFFSET;
         loop {
@@ -353,7 +360,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             let read = tokio::select! {
                 biased;
                 read = cursor.next() => Some(read?.ok_or(fanwal::Error::Closed)?),
-                () = commit.wait(advanced), if self.target.advertises_commit() => None,
+                () = commit.wait(advanced), if advertises_commit => None,
             };
             let commit_offset = self.log.quorum_commit_offset();
             let append = self.append_of(read, commit_offset)?;

@@ -113,7 +113,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let env = &self.env;
         let (name, head) = (&follower.name, &follower.head_entry_id);
         let member = Member::Follower(name.clone());
-        if self.has_member(&member)? {
+        if self.state()?.downstreams.contains_key(&member) {
             return Ok(());
         }
         let agreed = self.agree(ctx, name, env.shard, head, follower.commit_offset);
@@ -168,10 +168,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         Ok(!state.votes.is_full() || state.downstreams.contains_key(&member))
     }
 
-    fn has_member(&self, member: &Member) -> Result<bool, ShardError> {
-        Ok(self.state()?.downstreams.contains_key(member))
-    }
-
     /// Attaches `member`, which observes the shard for `observer`, once its log ends
     /// where it matches the one of the leader. One already attached is left as it is. It
     /// gets the entries of `replica`, the leader's, in its term, which the coordinator
@@ -194,7 +190,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             name: name.clone(),
             shard,
         };
-        if self.has_member(&member)? {
+        if self.state()?.downstreams.contains_key(&member) {
             return Ok(());
         }
         // The commit offset of an observer is of the shard that it observes for, not of

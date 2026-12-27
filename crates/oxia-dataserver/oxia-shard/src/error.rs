@@ -273,13 +273,6 @@ impl ShardError {
         }
     }
 
-    /// Whether a member said, to a call of its leader, that it isn't one: it lost its files,
-    /// or never had any.
-    pub(crate) fn is_not_member(&self) -> bool {
-        matches!(self, ShardError::Rpc(status)
-            if ProtocolError::from_status(status) == Some(ProtocolError::NodeIsNotMember))
-    }
-
     /// The status of the error, as Go's `IntoGrpcStatusError` gives it: the code
     /// and the reason of its protocol error, or `Unknown` with its text.
     pub(crate) fn status(&self) -> Status {
