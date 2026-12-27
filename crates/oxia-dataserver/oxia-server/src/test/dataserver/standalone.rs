@@ -29,6 +29,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::replication::{Feature, KeySortingType};
 use oxia_rpc::client::Client;
+use oxia_server_config::{Config, InitialShards};
 use oxia_tls::TlsOptions;
 
 use super::fixtures::{
@@ -36,8 +37,6 @@ use super::fixtures::{
     config, connect, databases, get_metrics, panic_on_logs, ports, run_alone, standalone, start,
     start_error,
 };
-use crate::InitialShards;
-use crate::config::Config;
 use crate::error::DataServerError;
 
 const OK: EnumValue<Status> = EnumValue::Known(Status::OK);

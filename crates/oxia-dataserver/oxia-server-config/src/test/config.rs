@@ -22,7 +22,7 @@ use oxia_tls::TlsOptions;
 use oxia_yaml::CodecError;
 
 use super::*;
-use crate::config::{
+use crate::{
     ChecksumSchedulerConfig, DEFAULT_WAL_CACHE_SIZE_BYTES, DatabaseConfig, GrpcPortConfig,
     NotificationConfig, WalConfig,
 };

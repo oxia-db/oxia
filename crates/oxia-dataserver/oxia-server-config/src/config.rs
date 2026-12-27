@@ -21,10 +21,10 @@ use oxia_yaml::{self as codec, null_as_default};
 use serde::Deserialize;
 
 use super::{FeatureFlagsConfig, ReplicationConfig, SchedulerConfig, ServerConfig, StorageConfig};
-use crate::config::error::ConfigError;
+use crate::error::ConfigError;
 
 #[cfg(test)]
-#[path = "../test/config/config.rs"]
+#[path = "test/config.rs"]
 mod tests;
 
 /// The configuration of a data server, as Go's `Options`.
@@ -53,7 +53,7 @@ pub struct Config {
 
 impl Config {
     /// Reads the configuration from the file at `path`, over the `flags`, which
-    /// [fill](Self::merge) what the file leaves out, then
+    /// fill what the file leaves out, then
     /// [completes](Self::complete) it, as Go's `TryReadAndInitConf` does.
     ///
     /// The zero values count as left out, so a flag wins over a `false` of the
@@ -83,7 +83,7 @@ impl Config {
 
     /// Gives the keys that aren't set the values of `other`, such as those of the
     /// flags, as [`fill_unset`](oxia_yaml::fill_unset) does.
-    pub fn merge(&mut self, other: Self) {
+    fn merge(&mut self, other: Self) {
         let Self {
             server,
             replication,

@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::thread;
 
 use oxia_ctl::manifest::Manifest;
-use oxia_server::config::Config;
+use oxia_server_config::Config;
 use oxia_shard::replication::ReplicationProviderFactory;
 use roble::FileFs;
 use tokio::sync::mpsc;

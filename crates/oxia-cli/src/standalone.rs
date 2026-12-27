@@ -22,8 +22,8 @@ use clap::{ArgAction, Args};
 use oxia_banner::Banner;
 use oxia_config::Duration;
 use oxia_proto::replication::KeySortingType;
-use oxia_server::config::{Config, DEFAULT_WAL_CACHE_SIZE_BYTES};
-use oxia_server::{DataServer, InitialShards, Lifecycle};
+use oxia_server::{DataServer, Lifecycle};
+use oxia_server_config::{Config, DEFAULT_WAL_CACHE_SIZE_BYTES, InitialShards};
 use oxia_signal::notify_context;
 
 use crate::common::version::{self, Info};

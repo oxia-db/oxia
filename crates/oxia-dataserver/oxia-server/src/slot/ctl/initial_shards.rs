@@ -20,9 +20,9 @@
 use grpc_compio::routing::SlotId;
 use oxia_ctl::error::CtlError;
 use oxia_ctl::{Found, ServerCtl, generate_assignments};
+use oxia_server_config::InitialShards;
 use tokio::sync::oneshot;
 
-use crate::config::InitialShards;
 use crate::error::DataServerError;
 use crate::slot::ToData;
 

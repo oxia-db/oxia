@@ -19,10 +19,10 @@
 
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_proto::replication::Feature;
+use oxia_server_config::InitialShards;
 use oxia_shard::error::ShardError;
 use oxia_shard::{Leadership, NewTermConfig, Shard, ShardDirector};
 
-use crate::config::InitialShards;
 use crate::error::DataServerError;
 
 #[cfg(test)]

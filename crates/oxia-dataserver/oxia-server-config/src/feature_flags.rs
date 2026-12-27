@@ -18,7 +18,7 @@ use oxia_yaml::fill_unset;
 use serde::Deserialize;
 
 #[cfg(test)]
-#[path = "../test/config/feature_flags.rs"]
+#[path = "test/feature_flags.rs"]
 mod tests;
 
 /// The behaviors that are rolled out with a flag, as Go's
@@ -32,7 +32,7 @@ pub struct FeatureFlagsConfig {
 }
 
 impl FeatureFlagsConfig {
-    pub(super) fn merge(&mut self, other: Self) {
+    pub(crate) fn merge(&mut self, other: Self) {
         let Self {
             authority_validation,
         } = other;
@@ -40,7 +40,7 @@ impl FeatureFlagsConfig {
     }
 
     /// Gives the keys that aren't set their default, as Go's `WithDefault`.
-    pub(super) fn fill_defaults(&mut self) {
+    pub(crate) fn fill_defaults(&mut self) {
         self.authority_validation = Some(self.is_authority_validation_enabled());
     }
 

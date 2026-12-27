@@ -19,10 +19,10 @@ use oxia_yaml::null_as_default;
 use serde::Deserialize;
 
 use super::{DatabaseConfig, NotificationConfig, WalConfig};
-use crate::config::error::ConfigError;
+use crate::error::ConfigError;
 
 #[cfg(test)]
-#[path = "../../test/config/storage/storage.rs"]
+#[path = "../test/storage/storage.rs"]
 mod tests;
 
 /// Where a data server keeps its data, as Go's `StorageOptions`.
@@ -41,7 +41,7 @@ pub struct StorageConfig {
 }
 
 impl StorageConfig {
-    pub(in crate::config) fn merge(&mut self, other: Self) {
+    pub(crate) fn merge(&mut self, other: Self) {
         let Self {
             wal,
             database,
@@ -53,7 +53,7 @@ impl StorageConfig {
     }
 
     /// Gives the keys that aren't set their default, as Go's `WithDefault`.
-    pub(in crate::config) fn fill_defaults(&mut self) {
+    pub(crate) fn fill_defaults(&mut self) {
         self.wal.fill_defaults();
         self.database.fill_defaults();
         self.notification.fill_defaults();
@@ -62,7 +62,7 @@ impl StorageConfig {
     /// Checks that the logs don't share their directory with the databases. Both keep each shard in
     /// `<dir>/<namespace>/shard-<id>`, and manage it as their own: they would delete each other's
     /// files.
-    pub(in crate::config) fn validate(&self) -> Result<(), ConfigError> {
+    pub(crate) fn validate(&self) -> Result<(), ConfigError> {
         let Self { wal, database, .. } = self;
         if is_same_dir(&wal.dir, &database.dir)? {
             return Err(ConfigError::DirectoryConflict {

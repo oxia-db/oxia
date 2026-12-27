@@ -33,13 +33,13 @@ use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
 use oxia_proto::replication::KeySortingType;
+use oxia_server_config::{Config, InitialShards};
 use oxia_shard::replication::{GrpcReplicationProvider, ReplicationProviderFactory};
 use oxia_shard::tests::TempDir;
 use oxia_shard::{Director, LeaderCount};
 use roble::sim::SimFs;
 use tokio::sync::{Barrier, oneshot};
 
-use crate::config::{Config, InitialShards};
 use crate::slot::{CtlSlot, DataSlot, DataSlotConfig, ToCtl};
 
 /// The instance that the servers are bound to.

@@ -28,6 +28,7 @@ use oxia_ctl::Assignments;
 use oxia_db::tests::poll_now;
 use oxia_error::Code;
 use oxia_proto::replication::KeySortingType;
+use oxia_server_config::{Config, InitialShards};
 use oxia_shard::Shard;
 use oxia_shard::error::ShardError;
 use oxia_shard::replication::{
@@ -38,8 +39,6 @@ use roble::FileFs;
 use tokio::sync::Barrier;
 
 use super::*;
-use crate::config::Config;
-use crate::config::InitialShards;
 use crate::error::DataServerError;
 use crate::slot::tests::fixtures::{
     HeldCtl, INSTANCE, Start, TestCtl, TestData, leading, new_data_slot, on_data_slots, stop,

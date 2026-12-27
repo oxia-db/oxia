@@ -2576,6 +2576,7 @@ dependencies = [
  "oxia-proto",
  "oxia-rpc",
  "oxia-server",
+ "oxia-server-config",
  "oxia-signal",
  "oxia-tls",
  "rcgen",
@@ -2714,6 +2715,7 @@ dependencies = [
  "oxia-rpc",
  "oxia-rt",
  "oxia-server",
+ "oxia-server-config",
  "oxia-shard",
  "quanta",
  "roble",
@@ -2765,6 +2767,7 @@ dependencies = [
  "oxia-rpc",
  "oxia-rt",
  "oxia-server",
+ "oxia-server-config",
  "oxia-shard",
  "protox",
  "roble",
@@ -2889,7 +2892,6 @@ dependencies = [
  "grpc-compio",
  "http",
  "jsonwebtoken",
- "num_cpus",
  "oxia-async",
  "oxia-auth",
  "oxia-config",
@@ -2905,20 +2907,35 @@ dependencies = [
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
+ "oxia-server-config",
  "oxia-shard",
  "oxia-tls",
- "oxia-yaml",
  "protox",
  "rcgen",
  "roble",
  "rustix",
- "serde",
  "serde_json",
  "socket2",
  "thiserror",
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-server-config"
+version = "0.0.0-dev"
+dependencies = [
+ "num_cpus",
+ "oxia-auth",
+ "oxia-config",
+ "oxia-db",
+ "oxia-proto",
+ "oxia-tls",
+ "oxia-yaml",
+ "serde",
+ "thiserror",
+ "tracing",
 ]
 
 [[package]]

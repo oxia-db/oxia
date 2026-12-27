@@ -29,6 +29,8 @@ use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::spawn;
+use oxia_server_config::error::ConfigError;
+use oxia_server_config::{Config, InitialShards};
 use oxia_shard::replication::InstanceIdSource;
 use oxia_shard::replication::tests::FakeReplicationProvider;
 use oxia_tls::{ClientTlsConfig, TlsOptions};
@@ -39,10 +41,8 @@ use super::fixtures::{
     boot, config, connect, coordinate, get_metrics, health, new_server, new_server_with,
     new_term_request, ports, run_alone, standalone, standalone_in, start, start_error, value,
 };
-use crate::config::Config;
-use crate::config::error::ConfigError;
 use crate::error::DataServerError;
-use crate::{CancellationToken, DataServer, InitialShards, Lifecycle};
+use crate::{CancellationToken, DataServer, Lifecycle};
 
 /// The only shard of a server that has initial ones.
 const ONE_SHARD: InitialShards = InitialShards {

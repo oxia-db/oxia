@@ -17,10 +17,10 @@
 use std::path::{Path, PathBuf};
 
 use super::Config;
-use crate::config::error::ConfigError;
+use crate::error::ConfigError;
 
 #[cfg(test)]
-#[path = "../test/config/dataserver.rs"]
+#[path = "test/dataserver.rs"]
 mod tests;
 
 /// The configuration of a data server, and where it comes from: a [`Config`], which never changes,
@@ -31,12 +31,14 @@ pub struct DataServerConfig {
     file: Option<ConfigFile>,
 }
 
-/// The file of a configuration.
+/// The file of a configuration: whoever follows it reads each version of it with [`Config::read`],
+/// over the same flags.
 #[derive(Debug, Clone)]
-pub(crate) struct ConfigFile {
-    pub(crate) path: PathBuf,
+pub struct ConfigFile {
+    /// Where the file is.
+    pub path: PathBuf,
     /// What fills the keys that the file leaves out.
-    pub(crate) flags: Config,
+    pub flags: Config,
 }
 
 impl From<Config> for DataServerConfig {
@@ -69,7 +71,8 @@ impl DataServerConfig {
     }
 
     /// The file that the configuration comes from, if it does.
-    pub(crate) fn file(&self) -> Option<&ConfigFile> {
+    #[must_use]
+    pub fn file(&self) -> Option<&ConfigFile> {
         self.file.as_ref()
     }
 }

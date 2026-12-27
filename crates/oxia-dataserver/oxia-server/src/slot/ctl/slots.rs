@@ -22,12 +22,12 @@ use oxia_ctl::Assignments;
 use oxia_ctl::manifest::Manifest;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
+use oxia_server_config::DataServerConfig;
 use oxia_shard::{LeaderCount, ShardDirector};
 
 use super::CtlSlot;
 use super::ctl::FsOf;
 use super::service::CtlService;
-use crate::config::DataServerConfig;
 use crate::slot::Bridge;
 use crate::slot::instance::InstanceCheck;
 use crate::slot::server::build_server;

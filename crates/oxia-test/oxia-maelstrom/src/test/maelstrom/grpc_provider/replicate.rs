@@ -27,7 +27,7 @@ use crate::proto::replication::{
     BecomeLeaderRequest, GetStatusRequest, NewTermRequest, ServingStatus,
 };
 use oxia_ctl::manifest::Manifest;
-use oxia_server::config::Config;
+use oxia_server_config::Config;
 use oxia_shard::replication::ReplicationProviderFactory;
 use roble::FileFs;
 

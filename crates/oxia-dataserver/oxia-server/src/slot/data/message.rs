@@ -14,9 +14,9 @@
 
 //! What a data slot is told.
 
+use oxia_server_config::InitialShards;
 use tokio::sync::oneshot;
 
-use crate::config::InitialShards;
 use crate::error::DataServerError;
 
 /// What a data slot is told by the ctl slot.

@@ -28,6 +28,7 @@ use oxia_ctl::manifest::Manifest;
 use oxia_lifecycle::Lifecycle;
 use oxia_metrics::PrometheusMetrics;
 use oxia_net::resolve_bind_address;
+use oxia_server_config::{DataServerConfig, InitialShards};
 use oxia_shard::Director;
 use oxia_shard::replication::{
     GrpcReplicationProvider, ReplicationProvider, ReplicationProviderFactory,
@@ -35,7 +36,6 @@ use oxia_shard::replication::{
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
 
-use crate::config::{DataServerConfig, InitialShards};
 use crate::error::DataServerError;
 use crate::slot::{
     Bridge, CtlSlot, CtlSlots, DataSlot, DataSlotConfig, DataSlots, GrpcServer, ToCtl,
@@ -87,7 +87,7 @@ impl DataServer {
     /// A member of a cluster, as Go's `New`, whose coordinator gives it its shards, unless it
     /// has [`initial_shards`](Self::initial_shards). Its files are on the disk.
     ///
-    /// The `config` is a [`Config`](crate::config::Config), which never changes, or a
+    /// The `config` is a [`Config`](oxia_server_config::Config), which never changes, or a
     /// [`DataServerConfig`] of a file: the server watches it as it runs, and applies what it can of
     /// each version, the level of the logs.
     ///

@@ -19,10 +19,10 @@ use std::time::Duration;
 
 use oxia_db::tests::CapturedLogs;
 use oxia_rt::spawn;
+use oxia_server_config::DataServerConfig;
 use tracing::Level;
 
 use super::*;
-use crate::config::DataServerConfig;
 
 /// The changes of the file are applied over the flags, one that came before the watch too. A version
 /// that is refused is left out, and the same one, written in another way, is no change.

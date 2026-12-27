@@ -22,6 +22,7 @@ use oxia_db::tests::CapturedLogs;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{NewTermRequest, NewTermResponse};
 use oxia_rt::spawn;
+use oxia_server_config::DataServerConfig;
 use oxia_shard::replication::tests::FakeReplicationProvider;
 
 use super::fixtures::{
@@ -29,7 +30,7 @@ use super::fixtures::{
     config, connect, coordinate, health, new_server, new_server_with, new_term_request,
     panic_on_logs, ports, run_alone, start, wait_free,
 };
-use crate::{CancellationToken, DataServer, DataServerConfig};
+use crate::{CancellationToken, DataServer};
 
 /// The close ends the health checks, which say `NOT_SERVING` first, and the
 /// stream of the coordinator, closes the shards, and frees the ports. A server

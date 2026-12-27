@@ -24,13 +24,14 @@ described as it is in `main` at `a804a440`.
 
 The data server is three crates (D51): `oxia-server` uses `oxia-ctl` and `oxia-shard`,
 which know neither each other nor it. It alone knows the ports and how many cores and
-threads there are, and starts the slots. The
-[implementation plan](implementation-plan.md) §2 has all the crates, and what each
-directory of these holds.
+threads there are, and starts the slots. Its configuration is a crate below it,
+`oxia-server-config`, which has no trait: the values of the file, and `ConfigError`, why
+they can't be read or are refused. The [implementation plan](implementation-plan.md) §2
+has all the crates, and what each directory of these holds.
 
-Each has the traits that say what it does at its root, with its one error (D52), and so
-does `oxia-db`, below the shards. A method of a trait is a whole operation, so that a
-caller has no step to remember between two calls:
+Each of the three has the traits that say what it does at its root, with its one error
+(D52), and so does `oxia-db`, below the shards. A method of a trait is a whole
+operation, so that a caller has no step to remember between two calls:
 
 | Crate | Trait | Type | Error |
 |---|---|---|---|
@@ -794,13 +795,14 @@ too, `oxia_server_kv_*`, but for those named after Pebble.
 
 The data server is a library, `oxia-server`, and the `oxia-rs` binary (D14) is one user
 of it (D3). A `DataServer` is made from a context that the host gives it and its
-configuration, and with the shards that it leads by itself if it has no coordinator
-(`initial_shards`), and runs nothing until its `bootstrap`, which returns once the server
-has to end, or fails if it can't start. The `close`, which comes next, ends it, for good:
-another start takes a new server. The two are the trait `Lifecycle`, which the coordinator
-will have too. A host that has more to do as the server runs has the two on a task of its
-own. It knows the ports, as it gave them to the server, and asks the health service of a
-port whether the server serves, as whoever runs it as a process does.
+configuration (`oxia-server-config`), and with the shards that it leads by itself if it
+has no coordinator (`initial_shards`), and runs nothing until its `bootstrap`, which
+returns once the server has to end, or fails if it can't start. The `close`, which comes
+next, ends it, for good: another start takes a new server. The two are the trait
+`Lifecycle`, which the coordinator will have too. A host that has more to do as the
+server runs has the two on a task of its own. It knows the ports, as it gave them to the
+server, and asks the health service of a port whether the server serves, as whoever runs
+it as a process does.
 
 - **Oxia owns its threads** (D9). Starting a server, on a compio runtime of the host's,
   starts its data slots and its ctl slot. The runtime has to last as long as the server.

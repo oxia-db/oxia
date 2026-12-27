@@ -17,8 +17,7 @@
 use oxia_async::CancellationToken;
 use oxia_file::watch_file;
 use oxia_logging::reconfigure_logger;
-
-use crate::config::{Config, ConfigFile};
+use oxia_server_config::{Config, ConfigFile};
 
 #[cfg(test)]
 #[path = "../../test/slot/ctl/config_watch.rs"]

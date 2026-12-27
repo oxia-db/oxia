@@ -17,6 +17,9 @@
 //!
 //! As in Go, a value that isn't set is the zero value of its key, and its
 //! default replaces it: a key that is `0` or empty has its default too.
+//!
+//! A server is given a [`DataServerConfig`]: a [`Config`], which never changes, or that of a file,
+//! which the server follows. One without a coordinator is given its [`InitialShards`] too.
 
 mod config;
 mod dataserver;
@@ -29,8 +32,7 @@ mod server;
 mod storage;
 
 pub use self::config::Config;
-pub(crate) use self::dataserver::ConfigFile;
-pub use self::dataserver::DataServerConfig;
+pub use self::dataserver::{ConfigFile, DataServerConfig};
 pub use self::feature_flags::FeatureFlagsConfig;
 pub use self::initial_shards::InitialShards;
 pub use self::replication::ReplicationConfig;

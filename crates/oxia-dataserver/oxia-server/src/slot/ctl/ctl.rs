@@ -23,13 +23,13 @@ use oxia_ctl::error::CtlError;
 use oxia_ctl::manifest::Manifest;
 use oxia_ctl::{Assignments, Binding, Ctl, ServerCtl};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
+use oxia_server_config::DataServerConfig;
 use oxia_shard::{LeaderCount, ShardDirector, ShardReader};
 use tokio::sync::Mutex;
 
 use super::ToCtl;
 use super::config_watch::watch_config;
 use super::initial_shards::lead_initial_shards;
-use crate::config::DataServerConfig;
 use crate::slot::instance::ServerInstance;
 use crate::slot::{DataSlot, ToData};
 

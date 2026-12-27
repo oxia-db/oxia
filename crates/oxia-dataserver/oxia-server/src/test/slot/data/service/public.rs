@@ -27,9 +27,9 @@ use oxia_proto::replication::{
     BecomeLeaderRequest, KeySortingType, NewTermOptions, NewTermRequest,
 };
 use oxia_rpc::client::{Client, ClientStream};
+use oxia_server_config::InitialShards;
 use oxia_shard::tests::NAMESPACE;
 
-use crate::config::InitialShards;
 use crate::slot::tests::server::{
     AUTHORITY, BECOME_LEADER, GET_SHARD_ASSIGNMENTS, ID, NEW_TERM, Port, Start, TestServer, WRITE,
     WRITE_STREAM, headers, with_server,

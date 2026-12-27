@@ -19,9 +19,8 @@ use std::io;
 use grpc_compio::transport;
 use oxia_ctl::error::CtlError;
 use oxia_error::Status;
+use oxia_server_config::error::ConfigError;
 use oxia_tls::TlsError;
-
-use crate::config::error::ConfigError;
 
 /// Why the data server doesn't start, or fails once it does. A call fails with a [`Status`].
 ///

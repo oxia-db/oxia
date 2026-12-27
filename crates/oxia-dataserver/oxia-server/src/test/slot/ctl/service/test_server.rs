@@ -37,13 +37,13 @@ use oxia_error::Status;
 use oxia_proto::replication::HandshakeRequest;
 use oxia_proto::services::BytesCodec;
 use oxia_rt::{JoinHandle, spawn};
+use oxia_server_config::Config;
 use oxia_shard::LeaderCount;
 use oxia_shard::tests::TempDir;
 use roble::sim::SimFs;
 use tokio::sync::mpsc;
 use tracing::subscriber::{DefaultGuard, NoSubscriber};
 
-use crate::config::Config;
 use crate::slot::serve_calls;
 use crate::slot::server::build_server;
 use crate::slot::tests::fixtures::{TestCtl, TestData, leading, new_data_slot};

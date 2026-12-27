@@ -23,12 +23,12 @@ use serde::Deserialize;
 use super::GrpcPortConfig;
 
 #[cfg(test)]
-#[path = "../../test/config/server/server.rs"]
+#[path = "../test/server/server.rs"]
 mod tests;
 
 /// The section `server` of the configuration, as Go's `ServerOptions`: the ports of a data server,
-/// and the cores that serve them. The whole configuration is a [`Config`](crate::config::Config),
-/// and a [`DataServerConfig`](crate::config::DataServerConfig) says where it comes from too.
+/// and the cores that serve them. The whole configuration is a [`Config`](crate::Config),
+/// and a [`DataServerConfig`](crate::DataServerConfig) says where it comes from too.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct ServerConfig {
@@ -47,7 +47,7 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
-    pub(in crate::config) fn merge(&mut self, other: Self) {
+    pub(crate) fn merge(&mut self, other: Self) {
         let Self {
             public,
             internal,
@@ -59,7 +59,7 @@ impl ServerConfig {
     }
 
     /// Gives the keys that aren't set their default, as Go's `WithDefault`.
-    pub(in crate::config) fn fill_defaults(&mut self) {
+    pub(crate) fn fill_defaults(&mut self) {
         self.public.fill_defaults(DEFAULT_PUBLIC_PORT);
         self.internal.fill_defaults(DEFAULT_INTERNAL_PORT);
         self.cores = self.cores().get();

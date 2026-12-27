@@ -29,7 +29,7 @@ pub struct ReplicationConfig {
 }
 
 impl ReplicationConfig {
-    pub(super) fn merge(&mut self, other: Self) {
+    pub(crate) fn merge(&mut self, other: Self) {
         let Self { tls } = other;
         self.tls.merge(tls);
     }

@@ -44,6 +44,7 @@ use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::NewTermRequest;
 use oxia_rpc::client::{Client, ClientStream, build_endpoint};
 use oxia_rt::{JoinHandle, spawn};
+use oxia_server_config::{Config, InitialShards};
 use oxia_shard::replication::{InstanceIdSource, ReplicationProvider, ReplicationProviderFactory};
 use oxia_tls::{ClientTlsConfig, TlsOptions};
 use roble::{FileFs, Fs};
@@ -54,9 +55,8 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
 
-use crate::config::Config;
 use crate::error::DataServerError;
-use crate::{CancellationToken, DataServer, InitialShards, Lifecycle};
+use crate::{CancellationToken, DataServer, Lifecycle};
 
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";

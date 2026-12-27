@@ -21,7 +21,7 @@ use oxia_yaml::{fill_unset, null_as_default};
 use serde::Deserialize;
 
 #[cfg(test)]
-#[path = "../../test/config/storage/wal.rs"]
+#[path = "../test/storage/wal.rs"]
 mod tests;
 
 /// The default of [`WalConfig::cache_size_bytes`].
@@ -89,7 +89,7 @@ impl WalConfig {
     /// Warns of the keys that a Rust data server takes, as Go's, and ignores, when they ask
     /// for another behaviour than its own: every write of a log waits for the disk, and a log
     /// removes its oldest segment once the database applied it.
-    pub(crate) fn warn_ignored(&self) {
+    pub fn warn_ignored(&self) {
         if self.sync == Some(false) {
             tracing::warn!(
                 "storage.wal.sync is ignored: every write of the wal waits for the disk"

@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use oxia_server_config::Config;
+
 use super::fixtures::new_server;
-use crate::config::Config;
 
 /// What a server starts from shows its configuration, and that it has a coordinator.
 #[test]

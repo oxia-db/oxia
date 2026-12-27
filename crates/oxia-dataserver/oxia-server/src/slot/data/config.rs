@@ -22,10 +22,9 @@ use std::time::Duration;
 use fanwal::Permits;
 use oxia_async::Watch;
 use oxia_ctl::Assignments;
+use oxia_server_config::{Config, StorageConfig};
 use oxia_shard::LeaderCount;
 use oxia_shard::replication::ReplicationProviderFactory;
-
-use crate::config::{Config, StorageConfig};
 
 #[cfg(test)]
 #[path = "../../test/slot/data/config.rs"]

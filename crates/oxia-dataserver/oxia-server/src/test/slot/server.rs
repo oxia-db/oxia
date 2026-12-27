@@ -34,13 +34,13 @@ use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinatio
 use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplicationServer;
 use oxia_proto::services::v1::oxia_client_server as v1;
 use oxia_rpc::client::{Client, build_endpoint};
+use oxia_server_config::InitialShards;
 use oxia_shard::tests::NAMESPACE;
 use oxia_shard::tests::TempDir;
 use oxia_shard::{LeaderCount, Shard, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::fixtures::{self, HeldCtl, INSTANCE, TestCtl, TestData, new_ctl_slot, new_data_slot};
-use crate::config::InitialShards;
 use crate::slot::data::service::{
     ClientService, CoordinationService, HealthService, ReplicationService,
 };

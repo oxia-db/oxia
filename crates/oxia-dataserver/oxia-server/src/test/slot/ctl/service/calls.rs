@@ -32,12 +32,12 @@ use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::services::FromWire;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
+use oxia_server_config::Config;
 use oxia_shard::LeaderCount;
 use roble::sim::SimFs;
 
 use super::super::CtlService;
 use super::test_server::run;
-use crate::config::Config;
 use crate::slot::tests::fixtures::{TestCtl, leading, no_routes};
 
 /// The features that the server announces, as their encoding lists them.
