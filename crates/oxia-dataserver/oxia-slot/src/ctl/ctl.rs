@@ -55,7 +55,8 @@ pub(super) type FsOf<D> = <<D as ShardDirector>::Shard as ShardReader>::Fs;
 /// It knows nothing of the shards but their slot, and how many of each slot lead.
 pub struct CtlSlot<D: ShardDirector> {
     /// What the slot runs beside its messages, in a child of the context of the server. Once that
-    /// context ends, the server closes: it is bound no more, and its assignments stay.
+    /// context ends, the server closes: it is bound no more, and its assignments stay. The slot stops
+    /// only after the data slots, whose calls it still answers.
     tasks: Tasks,
     /// Cancels the context of the server as the slot ends, whatever ends it. Not the one of the
     /// tasks: a cancel doesn't reach the parent, and the end of a slot ends the whole server.
@@ -150,7 +151,9 @@ impl<D: ShardDirector> CtlSlot<D> {
     /// On a server that has initial shards, which no coordinator calls.
     pub(super) async fn bind(&self, instance_id: &str) -> Result<Binding, SlotError> {
         let _binding = self.binding.lock().await;
-        self.check_open()?;
+        if self.tasks.is_closing() {
+            return Err(SlotError::ServerClosing);
+        }
         let manifest = self.manifest.as_ref();
         let manifest = manifest.expect("a standalone server has no internal port");
         manifest.set_instance_id(instance_id).await
@@ -164,7 +167,9 @@ impl<D: ShardDirector> CtlSlot<D> {
     ///
     /// [`SlotError::ServerClosing`]: the server closes, and the data slots keep the version before.
     pub(super) fn assign(&self, assignments: ShardAssignments) -> Result<(), SlotError> {
-        self.check_open()?;
+        if self.tasks.is_closing() {
+            return Err(SlotError::ServerClosing);
+        }
         let assignments = if self.manifest.is_none() {
             Assignments::standalone(assignments)
         } else {
@@ -221,21 +226,12 @@ impl<D: ShardDirector> CtlSlot<D> {
             None => Found::None { instance_id },
         }
     }
-
-    /// Whether the server takes changes: not once its context has ended, though the slot stops only
-    /// after the data slots, whose calls it still answers.
-    pub(super) fn check_open(&self) -> Result<(), SlotError> {
-        if self.tasks.ctx().is_cancelled() {
-            return Err(SlotError::ServerClosing);
-        }
-        Ok(())
-    }
 }
 
 impl<D: ShardDirector> fmt::Debug for CtlSlot<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CtlSlot")
-            .field("closing", &self.check_open().is_err())
+            .field("closing", &self.tasks.is_closing())
             .field("routes", &self.routes)
             .finish_non_exhaustive()
     }
@@ -299,7 +295,7 @@ impl<D: ShardDirector + 'static> ServerInstance for SlotContext<CtlSlot<D>> {
     }
 
     fn is_closing(&self) -> bool {
-        self.local().check_open().is_err()
+        self.local().tasks.is_closing()
     }
 }
 

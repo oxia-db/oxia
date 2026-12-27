@@ -158,7 +158,7 @@ impl Sessions {
 
     /// Checks that the term hasn't ended.
     fn check_leading(&self) -> Result<(), ShardError> {
-        if self.tasks.ctx().is_cancelled() {
+        if self.tasks.is_closing() {
             return Err(ShardError::NotLeader { role: Role::Leader });
         }
         Ok(())

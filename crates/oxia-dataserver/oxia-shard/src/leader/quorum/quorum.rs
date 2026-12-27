@@ -229,7 +229,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     ///
     /// [`ShardError::NotLeader`]: the term ended. From then on, only its task changes it.
     pub(super) fn state(&self) -> Result<RefMut<'_, State>, ShardError> {
-        if self.ctx().is_cancelled() {
+        if self.tasks.is_closing() {
             return Err(NOT_LEADER);
         }
         Ok(self.state.borrow_mut())

@@ -57,6 +57,13 @@ impl Tasks {
         &self.ctx
     }
 
+    /// Whether the context of the tasks has ended, so that they end: by [`close`](Self::close), or by
+    /// the context of whoever started the component.
+    #[must_use]
+    pub fn is_closing(&self) -> bool {
+        self.ctx.is_cancelled()
+    }
+
     /// Starts `task`.
     pub fn spawn(&self, task: impl Future<Output = ()> + 'static) {
         spawn(self.tracker.track_future(task)).detach();

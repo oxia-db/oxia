@@ -49,7 +49,9 @@ pub(super) async fn lead_initial_shards<D: ShardDirector>(
     shards: InitialShards,
     mail: impl AsyncFn(SlotId, ToData),
 ) -> Result<(), SlotError> {
-    slot.check_open()?;
+    if slot.tasks().is_closing() {
+        return Err(SlotError::ServerClosing);
+    }
     let count = shards.count.max(1);
     let mut placed = vec![Vec::new(); slot.data_slots().count()];
     for shard in 0..i64::from(count) {

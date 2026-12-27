@@ -103,3 +103,17 @@ async fn a_task_that_panics_as_it_runs_gives_nothing() {
     assert_eq!(running.await, None::<()>);
     tasks.close().await;
 }
+
+#[compio::test]
+async fn tasks_are_closing_once_their_context_ends() {
+    let closed = Tasks::new(CancellationToken::new());
+    assert!(!closed.is_closing());
+    closed.close().await;
+    assert!(closed.is_closing());
+
+    let component = CancellationToken::new();
+    let below = Tasks::new(component.child_token());
+    assert!(!below.is_closing());
+    component.cancel();
+    assert!(below.is_closing());
+}

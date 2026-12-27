@@ -277,7 +277,7 @@ async fn test_data_slot_stop_waits_for_its_tasks() {
         });
         state.stop(slot_ctx).await;
         assert!(done.get());
-        assert!(state.tasks().ctx().is_cancelled());
+        assert!(state.tasks().is_closing());
     };
     on_data_slot(Start::Bound, check, stop).await;
 }
