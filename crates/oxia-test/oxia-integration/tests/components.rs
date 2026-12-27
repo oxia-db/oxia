@@ -30,7 +30,7 @@ use std::time::Duration;
 use buffa::Message;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue};
-use oxia_config::DEFAULT_NAMESPACE;
+use oxia_config_old::DEFAULT_NAMESPACE;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_integration::Cluster;
 use oxia_proto::io::oxia::proto::v1::{

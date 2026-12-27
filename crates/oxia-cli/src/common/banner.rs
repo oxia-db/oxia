@@ -18,7 +18,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use oxia_config::MetricOptions;
+use oxia_config_old::MetricOptions;
 use oxia_ctl::manifest::read_instance_id;
 use oxia_rt::Runtime;
 use roble::FileFs;

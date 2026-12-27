@@ -16,16 +16,16 @@
 [workspace]
 members = [
     "crates/oxia-cli",
-    "crates/oxia-dataserver/oxia-crc",
     "crates/oxia-dataserver/oxia-ctl",
     "crates/oxia-dataserver/oxia-db",
     "crates/oxia-dataserver/oxia-key",
-    "crates/oxia-dataserver/oxia-server",
-    "crates/oxia-dataserver/oxia-shard",
+    "crates/oxia-dataserver/oxia-server-old",
+    "crates/oxia-dataserver/oxia-shard-old",
     "crates/oxia-share/oxia-async",
     "crates/oxia-share/oxia-auth",
     "crates/oxia-share/oxia-backoff",
-    "crates/oxia-share/oxia-config",
+    "crates/oxia-share/oxia-config-old",
+    "crates/oxia-share/oxia-crc",
     "crates/oxia-share/oxia-error",
     "crates/oxia-share/oxia-logging",
     "crates/oxia-share/oxia-metrics",
@@ -139,8 +139,8 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
 oxia-async = { path = "crates/oxia-share/oxia-async" }
 oxia-auth = { path = "crates/oxia-share/oxia-auth" }
 oxia-backoff = { path = "crates/oxia-share/oxia-backoff" }
-oxia-config = { path = "crates/oxia-share/oxia-config" }
-oxia-crc = { path = "crates/oxia-dataserver/oxia-crc" }
+oxia-config-old = { path = "crates/oxia-share/oxia-config-old" }
+oxia-crc = { path = "crates/oxia-share/oxia-crc" }
 oxia-ctl = { path = "crates/oxia-dataserver/oxia-ctl" }
 oxia-db = { path = "crates/oxia-dataserver/oxia-db" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }
@@ -150,8 +150,8 @@ oxia-metrics = { path = "crates/oxia-share/oxia-metrics" }
 oxia-proto = { path = "crates/oxia-share/oxia-proto" }
 oxia-rpc = { path = "crates/oxia-share/oxia-rpc" }
 oxia-rt = { path = "crates/oxia-share/oxia-rt" }
-oxia-server = { path = "crates/oxia-dataserver/oxia-server" }
-oxia-shard = { path = "crates/oxia-dataserver/oxia-shard" }
+oxia-server-old = { path = "crates/oxia-dataserver/oxia-server-old" }
+oxia-shard-old = { path = "crates/oxia-dataserver/oxia-shard-old" }
 oxia-tls = { path = "crates/oxia-share/oxia-tls" }
 oxia-yaml = { path = "crates/oxia-share/oxia-yaml" }
 # The code that the build script of oxia-proto generates, as tokens, for

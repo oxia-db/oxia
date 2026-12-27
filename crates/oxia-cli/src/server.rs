@@ -18,11 +18,11 @@ use std::time::Duration;
 use std::{fs, thread};
 
 use clap::{ArgAction, Args};
-use oxia_config::Duration as DurationFlag;
+use oxia_config_old::Duration as DurationFlag;
 use oxia_rt::Runtime;
-use oxia_server::config::Config;
-use oxia_server::error::DataServerError;
-use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
+use oxia_server_old::config::Config;
+use oxia_server_old::error::DataServerError;
+use oxia_server_old::{CancellationToken, DataServer, Server, ServerConfig};
 use oxia_tls::TlsOptions;
 use oxia_yaml as codec;
 use signal_hook::consts::{SIGINT, SIGTERM};

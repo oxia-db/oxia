@@ -17,7 +17,7 @@
 use std::io;
 
 use oxia_ctl::error::CtlError;
-use oxia_server::error::DataServerError;
+use oxia_server_old::error::DataServerError;
 
 use crate::error::{DispatchError, MessageError};
 

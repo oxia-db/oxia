@@ -21,9 +21,9 @@ use std::rc::Rc;
 use compio_sim::fs::Disk;
 use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
-use oxia_server::config::Config;
-use oxia_server::error::DataServerError;
-use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
+use oxia_server_old::config::Config;
+use oxia_server_old::error::DataServerError;
+use oxia_server_old::{CancellationToken, DataServer, Server, ServerConfig};
 use tokio::sync::oneshot;
 
 use crate::fs::SimFileFs;

@@ -19,7 +19,7 @@ use http::{HeaderMap, HeaderName};
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, HandshakeRequest, NewTermRequest};
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
-use oxia_shard::rpc::ReplicationRpcProvider;
+use oxia_shard_old::rpc::ReplicationRpcProvider;
 use roble::FileFs;
 
 use super::*;
