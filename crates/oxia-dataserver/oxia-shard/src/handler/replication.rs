@@ -29,11 +29,11 @@ use crate::{Shard, ShardReplication, SplitRange};
 /// They change the shard, in their turn.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Shard<F, R> {
     async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
+        self.ensure_open(None).await?;
         let turn = self.turn().await?;
-        let truncated =
-            self.with_state(turn, ("Truncate", term), None, async move |state, shard| {
-                state.truncate(shard, term, head_offset).await
-            });
+        let truncated = self.with_state(turn, "Truncate", term, async move |state, shard| {
+            state.truncate(shard, term, head_offset).await
+        });
         truncated.await
     }
 
@@ -46,12 +46,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
     ) -> Result<(), ShardError> {
         let (_, turn) = self.leader_turn(term).await?;
         let stream = Stream { requests, replies };
-        let started = self.with_state(
-            turn,
-            ("Replicate", term),
-            None,
-            async move |state, shard| state.replicate(shard, term, split, stream).await,
-        );
+        let started = self.with_state(turn, "Replicate", term, async move |state, shard| {
+            state.replicate(shard, term, split, stream).await
+        });
         // The follower serves it, while the shard takes other calls
         let ended = started.await?;
         ended.await.unwrap_or(Err(ShardError::StreamEnded))
@@ -72,32 +69,27 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
             );
         }
         let stream = Stream { requests, replies };
-        let installed = self.with_state(
-            turn,
-            ("SendSnapshot", term),
-            None,
-            async move |state, shard| {
-                state
-                    .install_snapshot(shard, &ctx, term, split, stream)
-                    .await
-            },
-        );
+        let installed = self.with_state(turn, "SendSnapshot", term, async move |state, shard| {
+            state
+                .install_snapshot(shard, &ctx, term, split, stream)
+                .await
+        });
         installed.await
     }
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// The [turn](Self::turn) of a stream or a snapshot of the leader of `term`, or of one that doesn't say
-    /// it, and what it waits for that leader in.
+    /// it, and what an install of it waits for that leader in.
     ///
     /// The leader gave up on the snapshot that the shard installs, whose connection may be dead, which the
     /// server only notices after two hours: this ends it, unless it may be of an earlier leader.
     ///
     /// # Errors
     ///
-    /// Those of [`turn`](Self::turn), and [`ShardError::StreamEnded`]: the leader doesn't say its term, and
-    /// the shard has a later one since it called, or leads. It is of an earlier term then: a leader calls
-    /// this member only once the coordinator has had the answer to the new term.
+    /// Those of [`ensure_open`](Self::ensure_open), and [`ShardError::StreamEnded`]: the leader doesn't say
+    /// its term, and the shard has a later one since it called, or leads. It is of an earlier term then: a
+    /// leader calls this member only once the coordinator has had the answer to the new term.
     async fn leader_turn(
         &self,
         term: i64,
@@ -108,11 +100,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         ),
         ShardError,
     > {
+        self.ensure_open(None).await?;
         let (says_term, (term_before, led)) = (term != INVALID_TERM, self.shown());
         if says_term && Some(term) >= term_before {
-            self.end_waits();
+            let next = self.inner.waits.borrow().child_token();
+            self.inner.installs.replace(next).cancel();
         }
-        let (ctx, turn) = (self.wait_ctx(), self.turn().await?);
+        let ctx = self.inner.installs.borrow().child_token();
+        let turn = self.turn().await?;
         let (term_now, leads) = self.shown();
         if !says_term && (term_now > term_before || leads && !led) {
             return Err(ShardError::StreamEnded);

@@ -70,6 +70,8 @@ async fn a_term_that_does_not_rise_ends_no_stream() {
             let mut stream = pin!(stream);
             assert!(poll_now(stream.as_mut()).is_pending());
             assert_eq!(fencing.await.is_ok(), term == 2);
+            // It has its turn now, which it takes as it is polled
+            assert!(poll_now(stream.as_mut()).is_pending());
             let err = sd.truncate(2, INVALID_OFFSET).await.unwrap_err();
             assert!(matches!(err, ShardError::StreamAlreadyOpen), "{err}");
             assert!(poll_now(stream.as_mut()).is_pending());

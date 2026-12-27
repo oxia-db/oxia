@@ -374,6 +374,26 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
+    /// Opens the files if they aren't open, the database with `key_sorting` if it is new, in a turn of its own.
+    /// So a call that then waits for its turn knows the term of the shard as it comes, as in Go.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`turn`](Self::turn), and of the files.
+    pub(crate) async fn ensure_open(&self, key_sorting: Option<Encoder>) -> Result<(), ShardError> {
+        if self.status().is_ok() {
+            return Ok(());
+        }
+        let turn = self.turn().await?;
+        let opened = self.run(turn, "Open", INVALID_TERM, async move |shard, place| {
+            if place.is_none() {
+                *place = Some(Box::new(ShardState::open(shard, key_sorting).await?));
+            }
+            Ok(())
+        });
+        opened.await
+    }
+
     /// Opens the database of the shard, in its namespace, with the key sorting `key_sorting`, or with its
     /// own without one, then its log. They stay open from one state to the next: only a snapshot, or
     /// another key sorting, replaces them, and only a failure has them open again.

@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use oxia_db::tests::{CapturedLogs, poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_key::compare::Encoder;
 use oxia_rt::{JoinHandle, spawn, yield_now};
 
 use crate::shard::*;

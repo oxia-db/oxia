@@ -259,13 +259,16 @@ in which they came, across all that it waits for: flushes, syncs and RPCs.
 Each call of the coordinator, and of a leader on another server, is a method of the shard
 (`handler/control.rs`, `handler/replication.rs`), which does this itself, from top to bottom:
 
-1. It ends what the others wait for another server for, if the shard needs it more (`end_waits`, below).
-2. It waits for its turn, which is the lock of the state (`turn`). It waits in the call: one whose
-   caller goes away meanwhile never starts. It hears at once if the shard closes.
-3. It takes the state by value and leaves the next one (`with_state`), after it opened the files, if they
-   weren't open. The calls that only a leader takes use the leader, and open nothing (`with_leader`). From
-   here on, it runs in a task of the shard, to its end, even if the caller goes away.
-4. The caller hears the answer, and only then has the next one its turn: so whoever hears it finds the
+1. It opens the files, if they aren't open, in a turn of its own (`ensure_open`): it then knows the
+   term of the shard, as in Go. The calls that only a leader takes open nothing.
+2. It ends what the others wait for another server for, if the shard needs it more (`end_waits`, below).
+3. It waits for its turn, which is the lock of the state (`turn`). It waits in the call: one whose
+   caller goes away meanwhile never starts. It hears at once if the shard closes. The turn is given to a
+   call whether that looks or not, so whoever calls the shard polls the call to its end, or drops it.
+4. It takes the state by value and leaves the next one (`with_state`), or uses the leader
+   (`with_leader`). From here on, it runs in a task of the shard, to its end, even if the caller goes
+   away.
+5. The caller hears the answer, and only then has the next one its turn: so whoever hears it finds the
    shard in its next state.
 
 One that panics leaves no state: the shard shows itself closed, and the next one opens the files again. A
@@ -328,15 +331,16 @@ coroutine that waits, then calls a method. It is named for what it does, as `tak
 **What ends a change early.** A change can wait for another server: an election for its
 followers, a leader for one that joins, the install of a snapshot for its next chunk. That
 server may be gone, and its connection can seem alive for two hours
-([routing](3-routing.md) §8). So they wait in one context of the shard (`waits`), which ends that wait and
-nothing else. A call that ends it puts the next one there, for those that come from then on. What can't be cut, such as a flush, runs to its end. These cancel it:
+([routing](3-routing.md) §8). So they wait in a context of the shard (`waits`), or an install in a child of it
+(`installs`), which ends that wait and nothing else. A call that ends one puts the next one there, for
+those that come from then on. What can't be cut, such as a flush, runs to its end. These cancel it:
 
 - **A later term** than the one that the shard shows. The member has to take part in the election.
   An election, a new follower and an install that wait before it end as their turn comes. The
   others have their turn, as in Go.
 - **The deletion of the shard.** A split that starts over deletes members that may still
   be installing a snapshot.
-- **The next snapshot of the leader, or its next stream**, for the install of a snapshot: the
+- **The next snapshot of the leader, or its next stream**, for the install of a snapshot alone: the
   leader gave up on that one.
 - **The close of the shard**, whose context is the parent of that of the change.
 
@@ -348,7 +352,8 @@ in Go, whose leader waits for its followers with the context of the call.
 A member without a term can't tell a late call from the next one: a new term, a deletion or a
 snapshot of term 3 that comes while it installs the one of the leader of term 5 ends that install.
 It ends as if the call had come before the snapshot, and loses nothing: the member had nothing yet.
-After a late new term, the leader of term 5 is refused until the next election.
+After a late new term, the leader of term 5 is refused until the next election. In Go, the late call
+waits for the install, and is then refused.
 
 **What runs while an entry is applied.** An apply waits when it reads from disk, and a
 long one, such as a range delete over many records, also yields as it goes, so that the

@@ -196,7 +196,7 @@ async fn test_leader_controller_logs() {
     assert_eq!(
         logs,
         [
-            "INFO oxia_shard::change: Opened the shard namespace=\"default\" shard=1 \
+            "INFO oxia_shard::state::state: Opened the shard namespace=\"default\" shard=1 \
              term=-1 commit_offset=0",
             "ERROR oxia_shard::state::fenced: Rejecting new term: it pins features not supported \
              by this binary namespace=\"default\" shard=1 new_term=1 unsupported=[Unknown(999)]",
