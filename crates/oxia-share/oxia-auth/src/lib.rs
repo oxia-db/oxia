@@ -15,20 +15,20 @@
 //! The authentication of the calls, from `oxiad/common/rpc/auth`: the options
 //! of a port, the interface of the providers that check a token and their
 //! construction from the options, the cache of the tokens they verified, the
-//! interceptor that checks the bearer token of each call, and the OIDC
-//! provider.
+//! check of the bearer token of each call before a server routes it, and the
+//! OIDC provider.
 
 mod auth;
+mod delegator;
 pub mod error;
-mod interceptor;
 pub mod oidc;
 mod token_cache;
 
 pub use self::auth::{
     AuthOptions, Authenticated, AuthenticationProvider, PROVIDER_OIDC, new_authentication_provider,
 };
+pub use self::delegator::{GrpcAuthenticationDelegator, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX};
 pub use self::error::{AuthError, ProviderError};
-pub use interceptor::{GrpcAuthenticationDelegator, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX};
 
 // The tests of `auth`, whose helpers the tests of other modules use
 #[cfg(test)]

@@ -60,7 +60,7 @@ pub(crate) async fn public_router<D: ShardDirector + 'static>(
     while is_standalone && !assignments.initialized() {
         assignments.changed().await;
     }
-    let server = port.build_server(slot_ctx.local().runtime()).await?;
+    let server = port.build_server().await?;
     let check = AuthorityCheck {
         assignments,
         validate,
@@ -76,7 +76,7 @@ pub(crate) async fn internal_router<D: ShardDirector + 'static>(
     slot_ctx: SlotContext<DataSlot<D>>,
     port: Port,
 ) -> Result<Router, BoxError> {
-    let server = port.build_server(slot_ctx.local().runtime()).await?;
+    let server = port.build_server().await?;
     let routes = internal_routes(&slot_ctx);
     Ok(server
         .route_by(Placed(slot_ctx.clone()), route_call)

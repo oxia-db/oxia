@@ -16,11 +16,12 @@
 //! `/.well-known/openid-configuration` (OpenID Connect Discovery 1.0), names
 //! its JWK set, which is fetched when a token needs a key that isn't known.
 
+use std::rc::Rc;
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use jsonwebtoken::jwk::{Jwk, JwkSet};
-use oxia_rt::Runtime;
+use oxia_async::Tasks;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::{Mutex, oneshot};
@@ -35,15 +36,15 @@ mod tests;
 
 /// The least time between two fetches of an issuer's keys, so that tokens
 /// with unknown key ids don't make the server fetch them over and over.
-pub const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 /// What the provider reads of an issuer's discovery document.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ProviderMetadata {
+pub(super) struct ProviderMetadata {
     /// The issuer, which must be the one that was asked for.
-    pub issuer: String,
+    issuer: String,
     /// The URL of the issuer's JWK set.
-    pub jwks_uri: String,
+    jwks_uri: String,
 }
 
 impl ProviderMetadata {
@@ -53,7 +54,10 @@ impl ProviderMetadata {
     ///
     /// The reason, as text, when the document can't be fetched or decoded,
     /// or names another issuer.
-    pub async fn discover(client: &HttpClient, issuer: &str) -> Result<ProviderMetadata, String> {
+    pub(super) async fn discover(
+        client: &HttpClient,
+        issuer: &str,
+    ) -> Result<ProviderMetadata, String> {
         let url = format!(
             "{}/.well-known/openid-configuration",
             issuer.trim_end_matches('/')
@@ -75,12 +79,14 @@ impl ProviderMetadata {
 /// key id that they don't have, at most once per [`MIN_REFRESH_INTERVAL`].
 /// One fetch runs at a time: the tokens that need one meanwhile wait for it.
 /// A fetch is a task of its own, as go-oidc's: a call that goes away, as one
-/// that its client resets, leaves it running, for the calls after it. It
-/// belongs to one core, which alone verifies with it.
+/// that its client resets, leaves it running, for the calls after it. The
+/// owner of the key set has it among its tasks, whose close ends it: the issuer
+/// may never answer. The key set belongs to one core, which alone verifies with
+/// it.
 #[derive(Debug)]
-pub struct RemoteKeySet {
+pub(super) struct RemoteKeySet {
+    tasks: Rc<Tasks>,
     /// Runs the fetches.
-    runtime: Runtime,
     client: HttpClient,
     issuer: String,
     audiences: Vec<String>,
@@ -94,10 +100,9 @@ pub struct RemoteKeySet {
 
 impl RemoteKeySet {
     /// The verifier of the tokens of `metadata`'s issuer for one of
-    /// `audiences`, which fetches the keys with `client`, in tasks of `runtime`.
-    #[must_use]
-    pub fn new(
-        runtime: Runtime,
+    /// `audiences`, which fetches the keys with `client`, in `tasks`.
+    pub(super) fn new(
+        tasks: Rc<Tasks>,
         client: HttpClient,
         metadata: ProviderMetadata,
         audiences: &[String],
@@ -108,7 +113,7 @@ impl RemoteKeySet {
             &JwkSet { keys: Vec::new() },
         );
         RemoteKeySet {
-            runtime,
+            tasks,
             client,
             issuer: metadata.issuer,
             audiences: audiences.to_vec(),
@@ -124,8 +129,8 @@ impl RemoteKeySet {
     /// # Errors
     ///
     /// Those of [`IdTokenVerifier::verify`], and [`AuthError::Verify`] when
-    /// the keys can't be fetched.
-    pub async fn verify(&self, raw: &str) -> Result<IdToken, AuthError> {
+    /// the keys can't be fetched, or the tasks of the key set close first.
+    pub(super) async fn verify(&self, raw: &str) -> Result<IdToken, AuthError> {
         if let Ok(header) = jsonwebtoken::decode_header(raw) {
             let key_id = header.kid.as_deref();
             if !self.verifier().has_key(key_id) {
@@ -148,14 +153,15 @@ impl RemoteKeySet {
         }
         *last_fetch = Some(now);
         let (done, fetched) = oneshot::channel();
-        let fetch = self.fetch();
-        self.runtime
-            .spawn(async move {
-                let result = fetch.await;
-                drop(last_fetch);
-                let _ = done.send(result);
-            })
-            .detach();
+        let (ctx, fetch) = (self.tasks.ctx().clone(), self.fetch());
+        self.tasks.spawn(async move {
+            let result = ctx.run_until_cancelled(fetch).await;
+            drop(last_fetch);
+            let _ = done.send(result.unwrap_or_else(|| {
+                let closing = "oidc: fetching keys: the server is closing";
+                Err(AuthError::Verify(closing.to_owned()))
+            }));
+        });
         fetched.await.expect("the task of a fetch sends its result")
     }
 

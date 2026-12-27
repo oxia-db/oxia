@@ -45,7 +45,7 @@ const ALGORITHMS: [Algorithm; 9] = [
 
 /// The verifier of the ID tokens of an issuer.
 #[derive(Debug, Clone)]
-pub struct IdTokenVerifier {
+pub(super) struct IdTokenVerifier {
     issuer: String,
     audiences: Vec<String>,
     /// The keys, by their key id: none for a static key, and an empty one for
@@ -55,18 +55,17 @@ pub struct IdTokenVerifier {
 
 /// The claims of a verified token.
 #[derive(Debug)]
-pub struct IdToken {
+pub(super) struct IdToken {
     /// When the token expires, from its `exp` claim.
-    pub expiry: SystemTime,
+    pub(super) expiry: SystemTime,
     /// All the claims of the token.
-    pub claims: Map<String, Value>,
+    pub(super) claims: Map<String, Value>,
 }
 
 impl IdTokenVerifier {
     /// The verifier of the tokens of `issuer` for one of `audiences`, with
     /// the static `keys`, such as those of a file, which have no key id.
-    #[must_use]
-    pub fn from_keys(issuer: &str, audiences: &[String], keys: Vec<DecodingKey>) -> Self {
+    pub(super) fn from_keys(issuer: &str, audiences: &[String], keys: Vec<DecodingKey>) -> Self {
         let keys = keys.into_iter().map(|key| (None, key)).collect();
         IdTokenVerifier::new(issuer, audiences, keys)
     }
@@ -74,8 +73,7 @@ impl IdTokenVerifier {
     /// The verifier of the tokens of `issuer` for one of `audiences`, with
     /// the JWK set that the issuer publishes. The keys that `jsonwebtoken`
     /// can't use are left out.
-    #[must_use]
-    pub fn from_jwk_set(issuer: &str, audiences: &[String], jwk_set: &JwkSet) -> Self {
+    pub(super) fn from_jwk_set(issuer: &str, audiences: &[String], jwk_set: &JwkSet) -> Self {
         let keys = jwk_set.keys.iter().filter_map(|jwk| {
             let key = DecodingKey::from_jwk(jwk).ok()?;
             Some((Some(jwk.common.key_id.clone().unwrap_or_default()), key))
@@ -98,8 +96,7 @@ impl IdTokenVerifier {
     /// Whether a key may verify a token of `key_id`: any key for a token
     /// without one, and else a key of that id or a static key, as go-oidc's
     /// key sets try them.
-    #[must_use]
-    pub fn has_key(&self, key_id: Option<&str>) -> bool {
+    pub(super) fn has_key(&self, key_id: Option<&str>) -> bool {
         self.keys.iter().any(|(id, _)| tries(id.as_deref(), key_id))
     }
 
@@ -114,7 +111,7 @@ impl IdTokenVerifier {
     /// allowed, as Go's provider; [`AuthError::Verify`] when the token is
     /// malformed, of another algorithm, signed by no key, or fails a check
     /// of its claims.
-    pub fn verify(&self, raw: &str) -> Result<IdToken, AuthError> {
+    pub(super) fn verify(&self, raw: &str) -> Result<IdToken, AuthError> {
         let header = jsonwebtoken::decode_header(raw).map_err(verify_error)?;
         if !ALGORITHMS.contains(&header.alg) {
             let error = format!("oidc: unsupported signature algorithm {:?}", header.alg);
