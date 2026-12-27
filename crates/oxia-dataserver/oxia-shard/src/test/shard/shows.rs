@@ -14,8 +14,8 @@
 
 //! The tests of what a shard shows, and of what it has, before its files open.
 
-use super::*;
 use crate::director::tests::Env;
+use crate::shard::*;
 
 /// A shard whose files aren't open has no member here, whatever the stream of a leader, or a freeze,
 /// says of it as it ends.

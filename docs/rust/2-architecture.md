@@ -50,7 +50,7 @@ and `ShardError` give theirs, as Go's `IntoGrpcStatusError` does.
   for the leader's, and is refused at once if the shard has another role. One that
   changes the shard asks for no role: it waits for the changes before it, and the shard
   checks its role as it starts (§3.2). So the director has no copy of the calls of a
-  shard, and what a shard is made of, its loop (§3.2) and its state (§3.3), stays
+  shard, and what a shard is made of, its changes (§3.2) and its state (§3.3), stays
   inside it. What the director does itself is about which shards there are: it makes the
   one that a call opens, in the namespace that this names (`get_or_create`), forgets one that was deleted (`remove`), and
   closes them all, together (`close`).
@@ -188,7 +188,7 @@ What the Go server shares across shards, and what becomes of it:
 | One cache of verified tokens, and one copy of each OIDC issuer's keys. | One of each per core: a core verifies the tokens of its own calls, and fetches an issuer's keys on the first token that needs them. |
 | One block cache. | One per core, each with a quota of the configured size, adjusted between the cores as they need it (§5). |
 | One snapshot counter, for the names under `snapshots`. | One per core, in its factory of databases: the path has the shard's id, and the counter outlives a database, so that one opened again never names a snapshot after one still held. |
-| One shards director, whose lock each shard's change of role takes. | One per core, for the shards it runs. Each shard has a loop, and no lock (§3.2). |
+| One shards director, whose lock each shard's change of role takes. | One per core, for the shards it runs. The changes of a shard have its state in turn (§3.2). |
 | One assignment dispatcher, whose lock each call of a client takes. | One per core, over the version that they share ([routing](3-routing.md) §9). |
 | One checksum scheduler, which walks every leader. | None: each leader has a task of its own for it, which ends with its term (§3.3). |
 | One meter provider, set when the process starts. | The same: one for the process (§6). |
@@ -249,51 +249,51 @@ guarantees, each now by construction or by a single task:
 6. A follower acknowledges an entry only after syncing it, and applies only up to the
    commit offset the leader advertised.
 
-**The last lock goes too: a shard has a control loop** (D53). In Go, a change of term or role
+**The changes of a shard have its state in turn** (D53). In Go, a change of term or role
 holds the controller's write lock for as long as it takes, and every request checks the
 role under the read lock, so a request that arrives during the change waits and then sees
-the result. A single thread doesn't give that for free, because the change waits on
-flushes, syncs and RPCs, and the others would run in between. So each shard has one loop, a
-task of its own, which alone changes its state (§3.3). It waits for one thing at a time, and
-looks for them in this order:
+the result. Here the lock is left for the changes alone: the clients don't take it. The
+state of a shard (§3.3) is in a fair mutex, which one change at a time holds, in the order
+in which they came, across all that it waits for: flushes, syncs and RPCs.
 
-1. The end of its context, which the server cancels as it closes. It ends the loop.
-2. What the coordinator asks for, then what the leaders on other servers ask for. Each comes by a
-   channel of its own.
-3. The end of the change that is under way. A deletion says with it that the files are gone:
-   the loop then cancels the context of the shard itself, answers, and ends as in 1.
+Each call of the coordinator, and of a leader on another server, is a change, and all of them go
+through one function, `Shard::change`. It runs in a task of the shard, to its end, and:
 
-It handles each in a plain function, which waits for nothing. What takes time runs beside
-the loop: a change is a task of its own, which takes the state by value, and comes back
-with the next one and with the answer to its caller. The loop takes the state first, so
-whoever hears the answer finds the shard in its next state. The changes that come meanwhile
-wait in the loop. Those of the coordinator start before those of the leaders, so that an election
-waits for no stream, and those of one path in the order in which they came. After the loop, those that
-wait hear that the shard is closed, the change under way ends, then the state, and the files
-close.
+1. It takes its place among the changes that were asked for, and ends the one that runs, if it makes
+   that void (below).
+2. It waits for its turn. It is refused at once as the shard closes, and once it has its turn, if a
+   later term waits behind it: the election needs this member, and the others are of earlier terms.
+3. It opens the files, if they aren't open.
+4. It takes the state by value, and leaves the next one.
+5. The caller hears the answer, and only then has the next change its turn: so whoever hears it finds
+   the shard in its next state.
 
-What the director holds is the `Shard`, which has the trait of each caller. It is a handle,
-whose clones are the same shard: the calls, the loop and the parts of the shard hold it too,
-for its id, its namespace, its configuration, its tasks, what it shows, and its metrics. It
-starts the loop as it is made, and nobody else knows of it. What only the loop needs, which is
-the state, the changes that wait and the one under way, is in its local variables.
+A change that panics leaves no state: the shard shows itself closed, and the next change opens the files
+again. A deletion leaves none either, and cancels the context of the shard, which then takes no call.
 
-A shard ends by its close, by its deletion, or as its director closes or is dropped, which cancel
-its context. It doesn't end as its last holder goes. As the loop ends, it closes the files, and takes
-down what the shard shows: a leader shows its quorum, which holds the shard, so the two would keep
-each other for ever. No part of a shard asks it for a change, or closes it: the loop waits for the
-part, which would wait for the loop.
+What the director holds is the `Shard`, which has the trait of each caller. It is a handle, whose
+clones are the same shard: the calls, the changes and the parts of the shard hold it too, for its id,
+its namespace, its configuration, its tasks, what it shows, and its metrics.
+
+A shard ends by its close, or by its deletion. It doesn't end as its last holder goes. The close cancels
+its context, so that the changes that wait hear that the shard is closed, waits for the one that runs,
+closes the files, and takes down what the shard shows: a leader shows its quorum, which holds the
+shard, so the two would keep each other for ever. No part of a shard asks it for a change, or closes
+it: a change waits for the parts, which would wait for the change. A director that is dropped without
+its close, as its server panics, has its shards refuse their calls, and leaves their files open: the
+process ends.
 
 **What a shard shows** changes in one line of the state that begins: `become_fenced`,
 `become_follower`, `become_leader_with`, `become_not_member`, or `become_closed` without the files.
 
-**No order between the two paths is needed.** The terms give it: a leader calls this member only
-once the coordinator has had its answer to the new term, and a change of an earlier term is
-refused. Only a leader that doesn't say its term could be taken for another: so once a change of
-the coordinator has raised the term, or made this member its leader, the streams and the snapshots
-without a term that wait end, before the answer is given. They are of an earlier leader.
+**What the terms order.** A leader calls this member only once the coordinator has had its answer to the
+new term, and a change of an earlier term is refused. Only a leader that doesn't say its term could be
+taken for another: so once a change of the coordinator has raised the term, or made this member its
+leader, the streams and the snapshots without a term that wait end, before the answer is given. They
+are of an earlier leader. A term that the coordinator repeats, as its answer was lost, fences the shard
+again: a stream that the new leader opened meanwhile ends, and the leader opens the next one.
 
-**Who doesn't wait.** The clients and `GetStatus` don't go through the loop. Each state
+**Who doesn't wait.** The clients and `GetStatus` wait for no change. Each state
 shows itself as it starts: its term and a reader of its log, and a leader what its
 clients need, which is its quorum, its sessions and a reader of its database. The shard
 passes the call of a client on to them, and the call then goes on without the shard: so a
@@ -310,19 +310,19 @@ member here from then on. A coordinator that takes over gives each member 3 s to
 is in its place, and elects a new leader otherwise: a status that waited for the install of a
 snapshot would cost an election.
 
-**A state is set directly, and a loop is for the order.** A shard is on one thread, so a read
+**A state is set directly, and a turn is for the order.** A shard is on one thread, so a read
 and a write don't conflict. What one part has to know of another is a state that is set
-directly, as what a shard shows. A loop is there for the order of the changes of the
+directly, as what a shard shows. The turns are there for the order of the changes of the
 state, so that no transition is unexpected, and for nothing else. The limit is the `await`:
 the state can change at each of them. So what is looked at before one is looked at again after
-it, or it belongs to a change in the loop, and no `RefCell` is borrowed across one.
+it, or it belongs to a change, and no `RefCell` is borrowed across one.
 
-**Only the shard is a state machine, with a control loop.** The loop makes the changes of the
-control path, those of the coordinator and of the leaders on other servers, one at a time. The
-data path calls directly: the clients call the leader, and the entries of a stream go to its
-worker. Everything else is called by its methods too. What has to wait for the disk, the
-network or the clock is a worker: a coroutine that waits, then calls a method. It is named for
-what it does, as `take_entries` or `expire_sessions`, and gets no commands by a channel.
+**Only the shard is a state machine**, and `Shard::change` alone changes its state, for the
+coordinator and for the leaders on other servers. The data path calls directly: the clients
+call the leader, and the entries of a stream go to its worker. Everything else is called by
+its methods too. What has to wait for the disk, the network or the clock is a worker: a
+coroutine that waits, then calls a method. It is named for what it does, as `take_entries` or
+`expire_sessions`, and gets no commands by a channel.
 
 **What ends a change early.** A change can wait for another server: an election for its
 followers, a leader for one that joins, the install of a snapshot for its next chunk. That
@@ -330,15 +330,15 @@ server may be gone, and its connection can seem alive for two hours
 ([routing](3-routing.md) §8). So each change has a context, which ends that wait and
 nothing else. What can't be cut, such as a flush, runs to its end. These cancel it:
 
-- **A later term**, which also goes ahead of what else the coordinator asked for: that is of
-  earlier terms, and hears so after it. The member has to take part in the election.
+- **A later term.** The member has to take part in the election. Those that wait before it are
+  refused as their turn comes.
 - **The deletion of the shard.** A split that starts over deletes members that may still
   be installing a snapshot.
 - **The next snapshot of the same leader, or its next stream**, for the install of a
   snapshot: the leader gave up on that one.
 - **The close of the shard**, whose context is the parent of that of the change.
 
-A call that the shard would refuse cancels nothing, and goes ahead of nothing: a new term
+A call that the shard would refuse cancels nothing: a new term
 that pins a feature that this binary doesn't support, or the deletion of an earlier term. A
 caller that goes away cancels nothing either, but for the coordinator's `BecomeLeader`, as
 in Go, whose leader waits for its followers with the context of the call.
@@ -382,7 +382,7 @@ Who owns what, which the directories follow (D52):
 
 ```
 Director          the shards of a data slot, by their id
-└─ Shard          a shard, whose control loop changes its state, one of:
+└─ Shard          a shard, whose changes have its state in turn, one of:
    ├─ NotMember   the Log and the database
    ├─ Fenced      the Log, and the worker
    ├─ Follower    the Log, or the EntriesWorker, which has it for a stream, and the worker

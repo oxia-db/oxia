@@ -87,7 +87,7 @@ API. `just rust-module-files` checks it, and `just rust-lint` and CI run it.
 The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
 - **Root**: `lib.rs`, with the traits of the crate that others use, one after the other, so that it shows the whole API;
   `error.rs`, with its only error type; and what the crate is about, with a file for each thing that is worth a name,
-  e.g. `shard.rs`, `shard_control.rs` and `log.rs` of `oxia-shard`. A directory never repeats the name of its crate, and
+  e.g. `shard.rs`, `director.rs` and `log.rs` of `oxia-shard`. A directory never repeats the name of its crate, and
   what is a line or two, or has one user, is with that user. A part that has files of its own is a directory, e.g.
   `state/`.
 - **Ownership**: a directory is inside the one of its owner, e.g. the quorum in `leader/`, as only a leader has one.
@@ -123,11 +123,11 @@ The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
 
 ## State and loops
 
-- **Only the shard is a state machine**, with a control loop (`shard_control.rs` of `oxia-shard`), which makes the changes of
-  the control path, the coordinator's and the leaders', one at a time. The data path calls directly, and everything
-  else is called by its methods. What has to wait for the disk, the network or the clock is a worker: a coroutine that
-  waits, then calls a method. It is named for what it does (`expire_sessions`, not `run_loop`), and gets no commands
-  by a channel ([docs/rust/2-architecture.md](../../../docs/rust/2-architecture.md) §3.2).
+- **Only the shard is a state machine**: `Shard::change` of `oxia-shard` alone changes its state, for the calls of the
+  coordinator and of the leaders, one at a time. The data path calls directly, and everything else is called by its
+  methods. What has to wait for the disk, the network or the clock is a worker: a coroutine that waits, then calls a
+  method. It is named for what it does (`expire_sessions`, not `run_loop`), and gets no commands by a channel
+  ([docs/rust/2-architecture.md](../../../docs/rust/2-architecture.md) §3.2).
 
 ## Files and tests
 

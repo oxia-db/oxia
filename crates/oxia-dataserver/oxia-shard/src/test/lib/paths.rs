@@ -79,10 +79,10 @@ async fn a_term_that_does_not_rise_ends_no_stream() {
     }
 }
 
-/// What the coordinator asks for goes ahead of what a leader asked for before: the shard is fenced
-/// again, and then follows.
+/// What the coordinator asks for waits for what a leader asked for before, also a term that is repeated:
+/// the shard follows, and is then fenced again.
 #[compio::test]
-async fn the_coordinator_goes_ahead_of_a_leader() {
+async fn the_coordinator_waits_for_a_leader_that_came_before() {
     simulate(async |env| {
         let sd = env.shard(1);
         sd.new_term(Some(2), None).await.unwrap();
@@ -94,7 +94,7 @@ async fn the_coordinator_goes_ahead_of_a_leader() {
         truncating.await.unwrap();
         assert_eq!(
             (sd.settled_role().await, sd.term().await),
-            (Role::Follower, 2)
+            (Role::Fenced, 2)
         );
         sd.close().await;
     })

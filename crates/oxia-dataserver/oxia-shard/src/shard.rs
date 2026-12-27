@@ -13,14 +13,14 @@
 // limitations under the License.
 
 //! A shard on this server: what everyone holds of it, how it starts and closes, and what it shows to
-//! those who don't wait for its changes. `shard_control` has how it changes.
+//! those who don't wait for its changes. [`Shard::change`] has how it changes.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::{fmt, io};
 
 use buffa::EnumValue;
-use oxia_async::{CancellationToken, Tasks};
+use oxia_async::{CancellationToken, Resolver, Tasks, promise};
 #[cfg(any(test, feature = "test-util"))]
 use oxia_db::WeakDbReader;
 use oxia_db::{Database, DatabaseReader, INVALID_TERM, Stats};
@@ -31,27 +31,25 @@ use oxia_metrics::{
 };
 use oxia_proto::replication::Feature;
 use roble::Fs;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::Mutex;
 
 use crate::director::CountedLeader;
 use crate::error::ShardError;
 use crate::log::{Log, LogReader, WatchedOffset};
-use crate::messages::{ControlChange, ReplicationChange};
 use crate::replication::ReplicationProvider;
 use crate::state::leader::Serving;
-use crate::state::{CommitOffset, OpenFiles};
+use crate::state::{CommitOffset, OpenFiles, Outcome, ShardState};
 use crate::{DirectorConfig, LeaderCount};
 
 /// A shard of a [`Director`](crate::Director), on this server, beside its other members on theirs. It
-/// has the traits of all of its callers. The clients take what it shows, and the other calls are
-/// changes for its control loop to make.
+/// has the traits of all of its callers. The clients take what it shows, and the other calls
+/// [change](Self::change) it.
 ///
 /// The calls of the coordinator and of the leaders of other servers open it, and move it from one
-/// state to the next, one at a time. Those that wait start in the order in which they came, but the
-/// coordinator's go ahead of the leaders', and the latest [term](crate::ShardControl::new_term) after
-/// the shard's ahead of them all. A call goes on to its end even if its caller goes away, but for
-/// [`become_leader`](crate::ShardControl::become_leader). The one under way ends early for a later
-/// term, if it waits for another server, and so it does for the
+/// state to the next, one at a time, in the order in which they come. A call goes on to its end even if
+/// its caller goes away, but for [`become_leader`](crate::ShardControl::become_leader). One that waits is
+/// refused once a later [term](crate::ShardControl::new_term) waits behind it, and one that runs ends
+/// early for that, if it waits for another server. So it does for the
 /// [deletion](crate::ShardControl::delete) of the shard, and for the next
 /// [snapshot](crate::ShardReplication::install_snapshot) of the same leader.
 ///
@@ -59,30 +57,38 @@ use crate::{DirectorConfig, LeaderCount};
 /// closes or is dropped, it refuses every call, with [`ShardError::Closed`].
 ///
 /// This is a handle, whose clones are the same shard: its director has one, and so do its calls, its
-/// control loop, and the parts of its state. The shard doesn't end as they are dropped.
+/// changes, and the parts of its state. The shard doesn't end as they are dropped.
 pub struct Shard<F: Fs, R> {
     pub(crate) inner: Rc<ShardInner<F, R>>,
 }
 
-/// What a shard has, but for its [state](ShardState), which its control loop alone has.
+/// What a shard has.
 pub(crate) struct ShardInner<F: Fs, R> {
     pub(crate) id: i64,
     /// The one of the call that made it, where its files are.
     pub(crate) namespace: String,
     /// The configuration of its director.
     pub(crate) config: Rc<DirectorConfig<F, R>>,
-    /// The control loop. The context is a child of the director's, and the parent of those of the parts:
-    /// once it is cancelled, the shard is closed, or closes. It answers no call from then on: another
-    /// member may lead it since, and what this one has is then old.
-    ///
-    /// No part of the shard waits for its [close](Shard::close): the loop waits for the part.
+    /// The changes, and the close. The context is a child of the director's, and the parent of those of
+    /// the parts: once it is cancelled, the shard is closed, or closes. It answers no call from then on:
+    /// another member may lead it since, and what this one has is then old.
     pub(crate) tasks: Tasks,
+    /// What the shard is. One change at a time has it, in the order in which they came, and leaves None if
+    /// the files aren't open: no call opened them yet, or they didn't open again after a failure.
+    ///
+    /// Only [`change`](Shard::change) and [`close`](Shard::close) lock it, and no part of the shard
+    /// waits for either: they wait for the parts.
+    state: Mutex<Option<Box<ShardState<F, R>>>>,
+    /// The changes that were asked for, and haven't ended, in the order in which they came. A call
+    /// that comes ends those that it makes void.
+    changes: RefCell<Vec<Rc<Change>>>,
+    /// Whether the files opened once.
+    has_opened: Cell<bool>,
     /// What the shard shows. A change of it leaves the one from before until its next state begins. A
     /// leader is the exception: it takes its own down before anything else as it stops, for its
     /// clients, and for a coordinator that checks that the shard has one.
     ///
-    /// The leader's has a handle on the quorum, which has one on the shard: the control loop takes it down
-    /// as it ends.
+    /// The leader's has a handle on the quorum, which has one on the shard: the close takes it down.
     pub(crate) view: RefCell<View<F, R>>,
     /// The context of the streams of the clients, as the one of Go's leader controller, in that of the
     /// shard: the streams go on across the terms that this member leads. Once the shard follows another
@@ -99,15 +105,10 @@ pub(crate) struct ShardInner<F: Fs, R> {
     pub(crate) wal_checksum: SyncGauge,
     /// Counts the shards of the slot that lead.
     pub(crate) leaders: LeaderCount,
-    /// The control path, to the control loop: what the coordinator asks for, and what the leaders
-    /// on other servers do. The data of the shard has no channel here: the clients' reads and
-    /// writes call the leader, and the entries of a stream go to its worker, so that only the start
-    /// of a stream comes as a change.
-    ///
-    /// No part of the shard sends a change and waits for its answer: the loop, or the change under way,
-    /// waits for the part.
-    pub(crate) control: UnboundedSender<Box<ControlChange>>,
-    pub(crate) replication: UnboundedSender<Box<ReplicationChange>>,
+    /// Where the shard counts itself: one that is open and doesn't lead is a follower, as Go's controllers
+    /// count.
+    leaders_count: Rc<UpDownCounter>,
+    followers_count: Rc<UpDownCounter>,
     /// The database and the log since the files opened last, for the tests, which look at them in any
     /// state.
     #[cfg(any(test, feature = "test-util"))]
@@ -166,6 +167,54 @@ pub(crate) enum View<F: Fs, R> {
     },
 }
 
+/// What a call asks a shard to change.
+#[derive(Clone, Copy)]
+pub(crate) struct Asked {
+    pub(crate) call: Call,
+    /// The term that the caller says, or [`INVALID_TERM`].
+    pub(crate) term: i64,
+    /// What a new term has the files open with, if the database is new.
+    pub(crate) key_sorting: Option<Encoder>,
+    /// Whether this binary supports the features that a new term pins: the shard refuses it otherwise.
+    pub(crate) is_supported: bool,
+}
+
+/// The calls that change a shard, by their names in the logs, which are those of the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Call {
+    // Of the coordinator
+    NewTerm,
+    BecomeLeader,
+    AddFollower,
+    RemoveObserver,
+    FreezeShard,
+    DeleteShard,
+    // Of a leader on another server
+    Truncate,
+    Replicate,
+    SendSnapshot,
+}
+
+/// A change that was asked for, and hasn't ended.
+struct Change {
+    asked: Asked,
+    /// What it waits for its turn in, and for another server.
+    ctx: CancellationToken,
+    /// Once it runs: the term that it is of, its own or the shard's, the later one.
+    runs_in: Cell<Option<i64>>,
+    /// Why it is refused, if it is before its turn has come.
+    refused: Cell<Option<ShardError>>,
+}
+
+/// The place of a change among those of its shard, from when it is asked for until it has ended,
+/// however it does.
+struct Turn<F: Fs + 'static, R: ReplicationProvider + 'static> {
+    shard: Shard<F, R>,
+    change: Rc<Change>,
+    /// The role that the shard had, while the change has its state: that is gone if the change panics.
+    took: Option<Role>,
+}
+
 impl<F: Fs, R> Clone for Shard<F, R> {
     fn clone(&self) -> Self {
         let inner = Rc::clone(&self.inner);
@@ -182,9 +231,9 @@ impl<F: Fs, R> fmt::Debug for Shard<F, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
-    /// The shard `id` of `namespace`, of the director of `config`, which no call opened yet, and
-    /// its control loop. `ctx` is its context, whose parent ends it. It counts itself in
-    /// `leaders_count` or in `followers_count`, and in `leaders` while it serves its clients.
+    /// The shard `id` of `namespace`, of the director of `config`, which no call opened yet. `ctx`
+    /// is its context, whose parent ends it. It counts itself in `leaders_count` or in
+    /// `followers_count`, and in `leaders` while it serves its clients.
     pub(crate) fn new(
         ctx: CancellationToken,
         id: i64,
@@ -194,8 +243,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         leaders_count: Rc<UpDownCounter>,
         followers_count: Rc<UpDownCounter>,
     ) -> Self {
-        let (control, of_control) = unbounded_channel();
-        let (replication, of_replication) = unbounded_channel();
         let labels = labels_for_shard(namespace, id);
         let latency = |name, description| new_latency_histogram(name, description, &labels);
         let gauge = |name, description| new_sync_gauge(name, description, Unit::NONE, &labels);
@@ -224,28 +271,175 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             ),
             tasks,
             leaders,
-            control,
-            replication,
+            state: Mutex::default(),
+            changes: RefCell::default(),
+            has_opened: Cell::default(),
+            leaders_count,
+            followers_count,
             #[cfg(any(test, feature = "test-util"))]
             files: RefCell::default(),
         };
         let shard = Shard {
             inner: Rc::new(inner),
         };
-        let control_loop = shard.clone().run_control_loop(
-            of_control,
-            of_replication,
-            leaders_count,
-            followers_count,
-        );
-        shard.inner.tasks.spawn(control_loop);
         shard
     }
 
     /// Closes the shard, as the server shuts down, and waits until its files are closed. One that fails
     /// to close is logged, and is closed all the same. Closing it again does nothing.
     pub async fn close(&self) {
+        // The change that runs ends, and those that wait hear that the shard is closed
         self.inner.tasks.close().await;
+        // To its end, even if the caller goes away. A part that panicked took the files with it
+        let shard = self.clone();
+        let closed = self
+            .inner
+            .tasks
+            .run(async move { shard.close_files().await });
+        let _ = closed.await;
+    }
+
+    /// Closes the files, if they are open, once every reader of the database is dropped, such as those of
+    /// the reads in progress. Both close even if one fails to, which nobody but the log hears of.
+    async fn close_files(&self) {
+        let mut place = self.inner.state.lock().await;
+        let Some(state) = place.take() else {
+            return;
+        };
+        let role = self.role();
+        let (log, db, _) = state.stop().await;
+        let log = log.close().await;
+        match db.close().await.map_err(ShardError::from).and(log) {
+            Ok(()) => tracing::info!(shard = self.inner.id, "Closed the shard"),
+            Err(error) => {
+                tracing::error!(shard = self.inner.id, %error, "Closed the shard with error");
+            }
+        }
+        self.become_closed();
+        self.count(Some(role), None);
+    }
+
+    /// Changes the shard by `make`, on its state, for the call that `asked`, and returns the
+    /// answer: all the changes end in this one way.
+    ///
+    /// It waits for its turn, opens the files first if they aren't open, and goes on to its end even if
+    /// the caller goes away, but for an election, which ends with its call, as Go's. What it waits for
+    /// another server in is the context that `make` gets, which is cancelled once a later call makes the
+    /// change void.
+    ///
+    /// # Errors
+    ///
+    /// Those of `make`, and of the files, and:
+    ///
+    /// - [`ShardError::Closed`]: the shard closes, or the change panicked.
+    /// - [`ShardError::TermInvalid`]: a later term waits behind it.
+    /// - [`ShardError::StreamEnded`]: the same, for a leader that doesn't say its term, or the
+    ///   shard has a new leader meanwhile.
+    /// - [`ShardError::NotLeader`]: only a leader takes the change, and the files aren't open.
+    pub(crate) async fn change<T: 'static>(
+        &self,
+        asked: Asked,
+        make: impl AsyncFnOnce(ShardState<F, R>, &Shard<F, R>, &CancellationToken) -> Outcome<F, R, T>
+        + 'static,
+    ) -> Result<T, ShardError> {
+        let shard = self.clone();
+        let ctx = shard.inner.tasks.ctx().child_token();
+        if ctx.is_cancelled() {
+            return Err(ShardError::Closed);
+        }
+        let is_election = asked.call == Call::BecomeLeader;
+        let _ends_with_its_call = is_election.then(|| ctx.clone().drop_guard());
+        let mut turn = Turn::new(self, asked, ctx);
+        let (answer, answered) = promise();
+        self.inner.tasks.spawn(async move {
+            let ctx = turn.change.ctx.clone();
+            let place = ctx.run_until_cancelled(shard.inner.state.lock()).await;
+            let Some(mut place) = place.filter(|_| !ctx.is_cancelled()) else {
+                let refused = turn.change.refused.take();
+                let error = refused.unwrap_or_else(|| shard.interrupted());
+                return turn.answer(answer, Err(error));
+            };
+            if place.is_none() && asked.opens_files() {
+                match Box::pin(shard.open_state(asked)).await {
+                    Ok(state) => *place = Some(state),
+                    Err(error) => return turn.answer(answer, Err(error)),
+                }
+                shard.count(None, Some(shard.role()));
+            }
+            let Some(state) = place.take() else {
+                let role = Role::NotMember;
+                return turn.answer(answer, Err(ShardError::NotLeader { role }));
+            };
+            let term = state.term();
+            if let Err(error) = turn.start(term) {
+                *place = Some(state);
+                return turn.answer(answer, Err(error));
+            }
+            // Apart: a task has room for the largest change otherwise, and moving it about would take most
+            // of a stack
+            let (next, result) = Box::pin(make(*state, &shard, &ctx)).await;
+            *place = next.map(Box::new);
+            turn.end(term, place.as_deref(), &result);
+            // Before the next change has its turn
+            turn.answer(answer, result);
+            drop(place);
+        });
+        answered.await.unwrap_or(Err(ShardError::Closed))
+    }
+
+    /// Ends the change that runs early, if one that was asked for since makes it void.
+    fn end_void(&self) {
+        let changes = self.inner.changes.borrow();
+        let mut changes = changes
+            .iter()
+            .skip_while(|change| change.runs_in.get().is_none());
+        if let Some(running) = changes.next()
+            && changes.any(|later| later.asked.makes_void(running))
+        {
+            running.ctx.cancel();
+        }
+    }
+
+    /// Counts the shard in the role `after`, and no longer in `before`, for the metrics. None is a shard
+    /// whose files aren't open.
+    fn count(&self, before: Option<Role>, after: Option<Role>) {
+        let count_of = |role| match role {
+            Role::Leader => &self.inner.leaders_count,
+            Role::NotMember | Role::Fenced | Role::Follower => &self.inner.followers_count,
+        };
+        if let Some(role) = after {
+            count_of(role).inc();
+        }
+        if let Some(role) = before {
+            count_of(role).dec();
+        }
+    }
+
+    /// The state of the shard, whose files the change that `asked` opens. The snapshots that a previous
+    /// run left go first, unless the files opened in this one, which has its own.
+    async fn open_state(&self, asked: Asked) -> Result<Box<ShardState<F, R>>, ShardError> {
+        let ShardInner {
+            id,
+            namespace,
+            config,
+            has_opened,
+            ..
+        } = &*self.inner;
+        if !has_opened.get() {
+            let removed = config.databases.remove_snapshots(*id).await;
+            removed.map_err(ShardError::SnapshotRemovalFailed)?;
+        }
+        let files = self.open_files(asked.key_sorting).await?;
+        has_opened.set(true);
+        let (_, db, commit) = &files;
+        tracing::info!(
+            namespace,
+            shard = id,
+            term = db.reader().term().number,
+            commit_offset = commit.committed().get(),
+            "Opened the shard"
+        );
+        Ok(Box::new(ShardState::new(self, files)))
     }
 
     /// Opens the database of the shard, in its namespace, with the key sorting `key_sorting`, or with its
@@ -311,6 +505,162 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
                 let _ = db.close().await;
                 Err(error)
             }
+        }
+    }
+}
+
+impl Asked {
+    pub(crate) fn new(call: Call, term: i64) -> Self {
+        Asked {
+            call,
+            term,
+            key_sorting: None,
+            is_supported: true,
+        }
+    }
+
+    /// Whether a shard whose files aren't open opens them for it. Not for one that only a leader takes.
+    fn opens_files(self) -> bool {
+        use Call::{AddFollower, FreezeShard, RemoveObserver};
+        !matches!(self.call, AddFollower | RemoveObserver | FreezeShard)
+    }
+
+    /// The term that it fences the shard in, if it is after `term`, and if the shard takes it.
+    fn new_term_after(self, term: i64) -> Option<i64> {
+        let is_taken = self.call == Call::NewTerm && self.is_supported && self.term > term;
+        is_taken.then_some(self.term)
+    }
+
+    /// Whether the change that is `running` ends for this one, rather than wait for another server that
+    /// may be gone. One that the shard would refuse ends nothing.
+    ///
+    /// - A later term: the member has to take part in the election.
+    /// - The deletion of the shard: a split that starts over deletes members that may still be
+    ///   installing a snapshot.
+    /// - The next snapshot, or the next stream, of the leader whose snapshot it installs, as its
+    ///   next stream takes the place of the one before: it gave up on the first, whose connection
+    ///   may be dead, which the server only notices after two hours. One that doesn't say its term
+    ///   may be of an earlier leader.
+    fn makes_void(self, running: &Change) -> bool {
+        let Some(term) = running.runs_in.get() else {
+            return false;
+        };
+        match self.call {
+            Call::NewTerm => self.new_term_after(term).is_some(),
+            Call::DeleteShard => self.term >= term,
+            Call::Replicate | Call::SendSnapshot => {
+                let is_install = running.asked.call == Call::SendSnapshot;
+                is_install && self.term == term && self.term != INVALID_TERM
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether it is the stream or the snapshot of a leader that doesn't say its term.
+    fn is_stream_without_term(self) -> bool {
+        matches!(self.call, Call::Replicate | Call::SendSnapshot) && self.term == INVALID_TERM
+    }
+
+    fn is_of_coordinator(self) -> bool {
+        !matches!(
+            self.call,
+            Call::Truncate | Call::Replicate | Call::SendSnapshot
+        )
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Turn<F, R> {
+    /// The place of the change that `asked`, behind all that wait, which waits in `ctx`.
+    fn new(shard: &Shard<F, R>, asked: Asked, ctx: CancellationToken) -> Self {
+        let change = Rc::new(Change {
+            asked,
+            ctx,
+            runs_in: Cell::default(),
+            refused: Cell::default(),
+        });
+        shard.inner.changes.borrow_mut().push(Rc::clone(&change));
+        shard.end_void();
+        Turn {
+            shard: shard.clone(),
+            change,
+            took: None,
+        }
+    }
+
+    /// The change has its turn, on a shard in `term`, unless a later term waits: the election needs this
+    /// member, and the others are of earlier terms.
+    fn start(&mut self, term: i64) -> Result<(), ShardError> {
+        let (asked, changes) = (self.change.asked, &self.shard.inner.changes);
+        let later = changes
+            .borrow()
+            .iter()
+            .filter_map(|c| c.asked.new_term_after(term))
+            .max();
+        // One that says none is the next one, for a server without a coordinator
+        let is_next_term = asked.call == Call::NewTerm && asked.term == INVALID_TERM;
+        if let Some(current) = later.filter(|later| asked.term < *later && !is_next_term) {
+            let term = asked.term;
+            return Err(match asked.is_stream_without_term() {
+                true => ShardError::StreamEnded,
+                false => ShardError::TermInvalid { term, current },
+            });
+        }
+        self.change.runs_in.set(Some(asked.term.max(term)));
+        self.shard.end_void();
+        self.took = Some(self.shard.role());
+        Ok(())
+    }
+
+    /// The change, on a shard in `term`, ended with `result`, and leaves `next`, or none if the files are
+    /// closed. A deletion ends the shard.
+    fn end<T>(
+        &mut self,
+        term: i64,
+        next: Option<&ShardState<F, R>>,
+        result: &Result<T, ShardError>,
+    ) {
+        let (shard, asked, before) = (&self.shard, self.change.asked, self.took.take());
+        if next.is_none() {
+            shard.become_closed();
+        }
+        let after = next.map(|_| shard.role());
+        shard.count(before, after);
+        if asked.call == Call::DeleteShard && result.is_ok() {
+            shard.inner.tasks.ctx().cancel();
+        }
+        // A leader of the later term calls this member only once the coordinator has had the answer: the
+        // streams that wait and don't say their term are of earlier ones
+        let is_later = next.is_some_and(|next| next.term() > term);
+        let has_become_leader = before != after && after == Some(Role::Leader);
+        if asked.is_of_coordinator() && (is_later || has_become_leader) {
+            let changes = shard.inner.changes.borrow();
+            for waiting in changes.iter().filter(|c| c.asked.is_stream_without_term()) {
+                waiting.refused.set(Some(ShardError::StreamEnded));
+                waiting.ctx.cancel();
+            }
+        }
+    }
+
+    /// Ends the turn, and gives `result` to the caller. A failure is logged if they are gone: nobody else
+    /// hears of it.
+    fn answer<T>(self, answer: Resolver<Result<T, ShardError>>, result: Result<T, ShardError>) {
+        let (id, Asked { call, term, .. }) = (self.shard.inner.id, self.change.asked);
+        drop(self);
+        if let Err(Err(error)) = answer.try_resolve(result) {
+            tracing::warn!(shard = id, term, %error, "{call:?} failed");
+        }
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for Turn<F, R> {
+    fn drop(&mut self) {
+        let mut changes = self.shard.inner.changes.borrow_mut();
+        changes.retain(|change| !Rc::ptr_eq(change, &self.change));
+        drop(changes);
+        // It panicked, and its state went with it
+        if self.took.is_some() {
+            self.shard.become_closed();
+            self.shard.count(self.took, None);
         }
     }
 }
@@ -434,5 +784,5 @@ impl<F: Fs + 'static, R: 'static> Shard<F, R> {
 }
 
 #[cfg(test)]
-#[path = "test/shard.rs"]
+#[path = "test/shard/mod.rs"]
 mod tests;

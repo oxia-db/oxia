@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the control loop of a shard: what waits and what doesn't, and how it ends.
+//! The tests of the changes of a shard: what waits and what doesn't, and how they end.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -23,10 +23,9 @@ use std::time::Duration;
 use buffa::EnumValue;
 use oxia_db::tests::{CapturedLogs, get_value, poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
-use oxia_metrics::{Unit, new_up_down_counter};
 use oxia_rt::{JoinHandle, spawn, yield_now};
 
-use super::*;
+use crate::shard::*;
 
 use crate::state::leader::tests::{
     Env, Lc, NAMESPACE, SHARD, add_follower, add_observer, become_leader, become_leader_request,
@@ -36,7 +35,6 @@ use crate::{
     NewTermConfig, ShardControl, ShardReplication, ShardSession, ShardStatus, ShardWriter,
 };
 use oxia_stream::LocalClient;
-use tokio::sync::mpsc::unbounded_channel;
 
 /// A new term after the one of an election ends it, as it waits for its followers, who may never
 /// commit its entries. Go's waits for the election.
@@ -254,8 +252,8 @@ async fn a_deletion_ends_a_change_that_waits_for_another_server() {
     .await;
 }
 
-/// The calls that wait for a change start in the order in which they came, those of the coordinator
-/// before those of a leader, and each finds the shard as those before it left it.
+/// The calls that wait for a change start in the order in which they came, whoever they are of, and each
+/// finds the shard as those before it left it.
 #[compio::test]
 async fn the_calls_that_wait_start_in_their_order() {
     simulate(async |env| {
@@ -286,11 +284,11 @@ async fn the_calls_that_wait_start_in_their_order() {
         }
         let expected = [
             (0, true),
-            (2, true),
-            (4, true),
-            (5, true),
             (1, true),
+            (2, false),
             (3, false),
+            (4, false),
+            (5, false),
         ];
         assert_eq!(*ended.borrow(), expected);
         assert_eq!(lc.settled_role().await, Role::Follower);
@@ -683,44 +681,68 @@ async fn a_shard_whose_worker_panicked_does_not_say_that_it_closed() {
     .await;
 }
 
-/// A loop that panics doesn't say that it closed the files, and nobody waits for ever.
+/// The answer of a change that panics whoever hears it leaves the shard as the change did: the next one
+/// has its turn, and the files close.
 #[compio::test]
-async fn a_shard_whose_control_loop_panicked_does_not_say_that_it_closed() {
+async fn an_answer_that_panics_does_not_hold_up_the_next_change() {
     simulate(async |env| {
         let logs = CapturedLogs::new(tracing::Level::INFO);
         let lc = env.leader(1).await;
-        let mut fencing = pin!(new_term(&lc, 2));
-        let waker = panicking_waker();
-        let answered = fencing.as_mut().poll(&mut Context::from_waker(&waker));
-        assert!(answered.is_pending());
-        // The loop gives the answer, which wakes the one who waits for it, and it lets go of the shard
-        env.eventually(async || Rc::strong_count(&lc.inner) == 1)
-            .await;
+        {
+            let mut fencing = pin!(new_term(&lc, 2));
+            let waker = panicking_waker();
+            let answered = fencing.as_mut().poll(&mut Context::from_waker(&waker));
+            assert!(answered.is_pending());
+            env.eventually(async || lc.role() == Role::Fenced).await;
+        }
+        let fenced = oxia_rt::timeout(Duration::from_secs(10), new_term(&lc, 3)).await;
+        assert_eq!(fenced.expect("the turn never ends").unwrap().term, 3);
+        assert!(lc.inner.changes.borrow().is_empty());
+        lc.close().await;
+        assert_eq!(logs.lines("Closed the shard").len(), 1);
+    })
+    .await;
+}
 
-        let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
-        closed.expect("it waits for the loop");
-        assert!(logs.lines("Closed the shard").is_empty());
+/// A deletion ends an install that waited before it, once that has its turn: it would wait for its
+/// leader, which may be gone, and the deletion for it.
+#[compio::test]
+async fn a_deletion_ends_an_install_that_waits_before_it() {
+    simulate(async |env| {
+        let lc = uncommitted(&env).await;
+        let electing = elect(&env, &lc).await;
+        let (_leader, requests, replies) = LocalClient::open(1);
+        let mut installing = pin!(lc.install_snapshot(2, None, requests, replies));
+        assert!(poll_now(installing.as_mut()).is_pending());
+        let deleted = oxia_rt::timeout(Duration::from_secs(10), lc.delete(2)).await;
+        deleted.expect("it waits for the install").unwrap();
+        installing.await.unwrap_err();
+        electing.await.unwrap().unwrap_err();
         lc.close().await;
     })
     .await;
 }
 
-/// Every shard of a server has the future of its control loop, all the time: those of the changes, that of
-/// its close, and its state, are apart.
+/// A new term that is repeated, as its answer was lost, fences the shard again, also from the stream that
+/// its new leader opened since: the leader opens the next one.
 #[compio::test]
-async fn the_future_of_the_control_loop_is_small() {
+async fn a_term_that_is_repeated_ends_the_stream_of_its_leader() {
     simulate(async |env| {
-        let lc = env.shard();
-        let (_control, of_control) = unbounded_channel();
-        let (_replication, of_replication) = unbounded_channel();
-        let count = Rc::new(new_up_down_counter("unused", "", Unit::NONE, &[]));
-        let size = size_of_val(&lc.clone().run_control_loop(
-            of_control,
-            of_replication,
-            Rc::clone(&count),
-            count,
-        ));
-        assert!(size <= 512, "{size}");
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let (_leader, requests, replies) = LocalClient::open(1);
+        let mut streaming = pin!(lc.append_entries(1, None, requests, replies));
+        assert!(poll_now(streaming.as_mut()).is_pending());
+        assert_eq!(new_term(&lc, 1).await.unwrap().term, 1);
+        let err = streaming.await.unwrap_err();
+        assert!(matches!(err, ShardError::StreamEnded), "{err}");
+
+        let (_leader, requests, replies) = LocalClient::open(1);
+        let mut streaming = pin!(lc.append_entries(1, None, requests, replies));
+        assert!(poll_now(streaming.as_mut()).is_pending());
+        assert_eq!(lc.settled_role().await, Role::Fenced);
+        assert!(poll_now(streaming.as_mut()).is_pending());
+        lc.close().await;
     })
     .await;
 }

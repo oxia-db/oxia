@@ -25,15 +25,12 @@
 //! next, open (`log`), and one worker applies the one to the other in every state with a term
 //! (`apply_committed`).
 //!
-//! There are three paths into a shard:
+//! There are two paths into a shard:
 //!
-//! - the clients: they are served directly, by what the leader shows (`shard`), and never go through
-//!   the control loop. Neither does the status;
-//! - the coordinator, and
-//! - the leaders on other servers: they ask for changes, a channel for each of the two.
-//!
-//! The control loop of the [`Shard`] alone makes the changes, one at a time, those of the
-//! coordinator first. `state` has what each does in each state, as a table.
+//! - the clients read and write directly, by what the leader shows (`shard`), and wait for no change.
+//!   Neither does the status;
+//! - the coordinator, and the leaders on other servers, change the shard. The changes have its state one
+//!   at a time, in the order in which they came. `state` has what each does in each state, as a table.
 //!
 //! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data server
 //! (`oxia-slot`) runs their calls on the shards.
@@ -48,10 +45,8 @@ mod director;
 pub mod error;
 mod handler;
 mod log;
-mod messages;
 pub mod replication;
 mod shard;
-mod shard_control;
 mod state;
 
 use futures_util::Stream;

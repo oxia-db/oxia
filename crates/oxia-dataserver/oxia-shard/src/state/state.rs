@@ -33,11 +33,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use oxia_async::{CancellationToken, Promise};
 use oxia_db::{Database, DatabaseReader, Db, DbReader, INVALID_TERM};
+use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 use crate::error::ShardError;
 use crate::log::Log;
-use crate::messages::Stream;
 use crate::replication::ReplicationProvider;
 use crate::state::CommitOffset;
 use crate::state::fenced::{Fenced, check_new_term, fence, truncate_to_follow};
@@ -50,12 +50,19 @@ use crate::{FencedHead, Leadership, NewTermConfig, Role, Shard, SplitRange};
 /// worker of a stream, which gives it back as the state ends.
 pub(crate) type OpenFiles<F> = (Log, Db<F>, CommitOffset);
 
+/// A stream of the leader of a shard: what it sends, and the replies to it.
+#[derive(Debug)]
+pub(crate) struct Stream {
+    pub(crate) requests: Requests,
+    pub(crate) replies: Replies,
+}
+
 /// What a change of a shard gives back: the shard in its next state, or as it was if it
 /// refused the change, or none if its files are closed; and the answer to the call.
 pub(crate) type Outcome<F, R, T> = (Option<ShardState<F, R>>, Result<T, ShardError>);
 
 /// A shard whose files are open, in the role that it has in its term.
-pub(crate) enum ShardState<F: Fs + 'static, R: ReplicationProvider + 'static> {
+pub(crate) enum ShardState<F: Fs, R> {
     /// It has no term yet: a leader called this member before the coordinator did, or the member lost
     /// its files. Nothing works on them.
     NotMember(OpenFiles<F>),
@@ -276,9 +283,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         }
     }
 
-    /// Deletes the files of the shard, unless `term` is before its own. The control loop then ends the
-    /// shard.
-    pub(super) async fn delete(self, shard: &Shard<F, R>, term: i64) -> Outcome<F, R, ()> {
+    /// Deletes the files of the shard, unless `term` is before its own. The change then ends the shard.
+    pub(crate) async fn delete(self, shard: &Shard<F, R>, term: i64) -> Outcome<F, R, ()> {
         let current = self.term();
         if term < current {
             tracing::warn!(
@@ -314,7 +320,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
 
     /// The leader of the shard in `term`, for a call of the coordinator. A call of an earlier term is
     /// told so whatever the role of the shard: it isn't to be tried again.
-    pub(super) fn leader_in(
+    pub(crate) fn leader_in(
         &self,
         shard: &Shard<F, R>,
         term: i64,

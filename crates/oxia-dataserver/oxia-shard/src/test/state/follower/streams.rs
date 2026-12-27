@@ -30,9 +30,9 @@ use super::fixtures::*;
 use crate::Shard;
 use crate::error::ShardError;
 use crate::log::LogReader;
-use crate::messages::Stream;
 use crate::replication::tests::FakeReplicationProvider;
 use crate::state::ShardState;
+use crate::state::Stream;
 use crate::state::follower::Follower;
 
 type Following = Follower<DirFs>;

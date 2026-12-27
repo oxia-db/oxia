@@ -32,8 +32,8 @@ use roble::Fs;
 use crate::Shard;
 use crate::error::ShardError;
 use crate::log::Log;
-use crate::messages::Stream;
 use crate::state::CommitOffset;
+use crate::state::Stream;
 
 /// The worker of one stream of the leader: it appends the entries at the offsets that the leader gave
 /// them, acknowledges those that are durable, and moves the commit offset to what the leader committed.

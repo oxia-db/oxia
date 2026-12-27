@@ -79,11 +79,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for Director<F, R> {
-    /// The shards end, and close their files, if the director didn't close, as when its server fails to
-    /// start.
+    /// The shards refuse their calls, if the director didn't close, as when its server panics. Nobody
+    /// closes their files, as only [`Shard::close`] does: the process ends then.
     ///
-    /// Their control loops may never run again. What a leader serves its clients with would then keep
-    /// itself, and the database, for ever: it has a handle on the quorum, which has one on the shard.
+    /// What a leader serves its clients with has a handle on the quorum, which has one on the shard: it
+    /// would keep the shard among the leaders.
     fn drop(&mut self) {
         self.ctx.cancel();
         for shard in self.shards.get_mut().values() {

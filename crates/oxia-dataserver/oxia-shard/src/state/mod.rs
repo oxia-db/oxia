@@ -18,18 +18,14 @@
 //! each of them, as a table.
 //!
 //! In every state with a term, a worker [applies](apply_committed) what is committed. The
-//! control loop of the [`Shard`](crate::Shard) has the state, and has it make the changes, one at a time.
+//! [`Shard`](crate::Shard) has the state, and lends it to its changes, one at a time.
 
 pub(crate) mod apply_committed;
 mod commit_offset;
 pub(crate) mod fenced;
 pub(crate) mod follower;
 pub(crate) mod leader;
-mod make_change;
 mod state;
-mod under_way;
 
 pub(crate) use self::commit_offset::CommitOffset;
-pub(crate) use self::make_change::EndedChange;
-pub(crate) use self::state::{OpenFiles, Outcome, ShardState, now_millis};
-pub(crate) use self::under_way::{Event, UnderWay, ended};
+pub(crate) use self::state::{OpenFiles, Outcome, ShardState, Stream, now_millis};

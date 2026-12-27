@@ -19,13 +19,11 @@
 //! | [`ShardWriter`](crate::ShardWriter) (`writer`) | a client | directly |
 //! | [`ShardReader`](crate::ShardReader) (`reader`) | a client | directly |
 //! | [`ShardSession`](crate::ShardSession) (`session`) | a client | directly |
-//! | [`ShardControl`](crate::ShardControl) (`control`) | the coordinator | through the control loop, but for the status |
-//! | [`ShardReplication`](crate::ShardReplication) (`replication`) | the leader of the shard, on another server | through the control loop |
+//! | [`ShardControl`](crate::ShardControl) (`control`) | the coordinator | as changes, but for the status |
+//! | [`ShardReplication`](crate::ShardReplication) (`replication`) | the leader of the shard, on another server | as changes |
 //!
-//! A call through the control loop is a [`ShardChange`](crate::messages::ShardChange), which waits for its
-//! turn. A direct one never
-//! reaches the loop: it takes what the shard [shows](crate::shard::View), and goes on with that while
-//! the shard changes.
+//! A call that [changes](crate::Shard::change) the shard waits for its turn. A direct one doesn't: it takes
+//! what the shard [shows](crate::shard::View), and goes on with that while the shard changes.
 
 mod control;
 mod reader;

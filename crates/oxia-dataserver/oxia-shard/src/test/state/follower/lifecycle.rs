@@ -29,8 +29,8 @@ use roble::sim::SimFs;
 
 use super::fixtures::*;
 use crate::error::ShardError;
-use crate::messages::Stream;
 use crate::state::ShardState;
+use crate::state::Stream;
 use crate::tests::files::close_files;
 use buffa::Message;
 use oxia_db::kvstore::tests::kv_metric;

@@ -15,27 +15,23 @@
 //! The calls of the leaders of other servers to a shard, what comes in from them: its
 //! [`ShardReplication`]. What a leader here sends to the other members is in [`crate::replication`].
 
-use oxia_async::promise;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::messages::{ReplicationChange, Stream};
 use crate::replication::ReplicationProvider;
+use crate::shard::{Asked, Call};
+use crate::state::Stream;
 use crate::{Shard, ShardReplication, SplitRange};
 use oxia_stream::{Replies, Requests};
 
-/// They are changes, which the control loop makes. A loop that has ended, or that ends, drops them, and
-/// what they answer with: the shard is closed then.
+/// They are changes, which wait for their turn, after those of the coordinator.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Shard<F, R> {
     async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
-        let (answer, answered) = promise();
-        let change = ReplicationChange::Truncate {
-            term,
-            head_offset,
-            answer,
-        };
-        let _ = self.inner.replication.send(Box::new(change));
-        answered.await.unwrap_or(Err(ShardError::Closed))
+        let call = Call::Truncate;
+        let truncated = self.change(Asked::new(call, term), async move |state, shard, _| {
+            state.truncate(shard, term, head_offset).await
+        });
+        truncated.await
     }
 
     async fn append_entries(
@@ -45,16 +41,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        let (answer, answered) = promise();
-        let change = ReplicationChange::Replicate {
-            term,
-            split,
-            stream: Stream { requests, replies },
-            answer,
-        };
-        let _ = self.inner.replication.send(Box::new(change));
+        let (call, stream) = (Call::Replicate, Stream { requests, replies });
+        let started = self.change(Asked::new(call, term), async move |state, shard, _| {
+            state.replicate(shard, term, split, stream).await
+        });
         // The follower serves it, while the shard takes other calls
-        let ended = answered.await.unwrap_or(Err(ShardError::Closed))?;
+        let ended = started.await?;
         ended.await.unwrap_or(Err(ShardError::StreamEnded))
     }
 
@@ -65,14 +57,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        let (answer, answered) = promise();
-        let change = ReplicationChange::InstallSnapshot {
-            term,
-            split,
-            stream: Stream { requests, replies },
-            answer,
-        };
-        let _ = self.inner.replication.send(Box::new(change));
-        answered.await.unwrap_or(Err(ShardError::Closed))
+        let (call, stream) = (Call::SendSnapshot, Stream { requests, replies });
+        let installed = self.change(Asked::new(call, term), async move |state, shard, ctx| {
+            state
+                .install_snapshot(shard, ctx, term, split, stream)
+                .await
+        });
+        installed.await
     }
 }
