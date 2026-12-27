@@ -34,9 +34,9 @@ use oxia_tls::{ClientTlsConfig, TlsOptions};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 use super::fixtures::{
-    DataDir, HEALTH_CHECK, NEW_TERM, READ, WRITE, are_free, authenticate, bind_instance, config,
-    connect, coordinate, get_metrics, health, new_server, new_term_request, ports, run_alone,
-    start, value,
+    DataDir, HEALTH_CHECK, NEW_TERM, READ, WRITE, are_free, authenticate, bind_instance, boot,
+    config, connect, coordinate, get_metrics, health, new_server, new_term_request, ports,
+    run_alone, start, value,
 };
 use crate::config::Config;
 use crate::error::DataServerError;
@@ -57,7 +57,7 @@ async fn test_server_start_binds_the_slots_to_the_instance_of_the_manifest() {
     let dir = DataDir::new("slots-manifest");
     bind_instance(&dir).await;
 
-    let server = new_server(config(2, &dir)).bootstrap().await.unwrap();
+    let mut server = boot(new_server(config(2, &dir))).await.unwrap();
     let client = connect(server.internal_port().unwrap());
     for shard in [1, 2] {
         let request = NewTermRequest {
@@ -76,7 +76,7 @@ async fn test_server_start_serves_the_metrics() {
     let _ports = ports();
     let dir = DataDir::new("slots-metrics");
     let mut config = config(1, &dir);
-    let server = new_server(config.clone()).bootstrap().await.unwrap();
+    let mut server = boot(new_server(config.clone())).await.unwrap();
     let port = server.metrics_port().unwrap();
     let metrics = get_metrics(port);
     assert!(metrics.starts_with("HTTP/1.1 200 OK\r\n"), "{metrics}");
@@ -91,7 +91,7 @@ async fn test_server_start_serves_the_metrics() {
     assert!(are_free([port, port]));
 
     config.observability.metric.enabled = Some(false);
-    let server = new_server(config).bootstrap().await.unwrap();
+    let mut server = boot(new_server(config)).await.unwrap();
     assert_eq!(server.metrics_port(), None);
     server.close().await.unwrap();
 }
@@ -186,13 +186,13 @@ async fn test_server_start_releases_what_it_started_on_error() {
         failing.server.internal.bind_address = internal;
         let valid = failing.clone();
         set(&mut failing, taken.clone());
-        let started = new_server(failing).bootstrap().await;
+        let started = boot(new_server(failing)).await;
         let error = started.unwrap_err().to_string();
         assert!(error.contains(reason), "{reason}: {error}");
         assert!(are_free(picked), "{reason}");
 
-        let started = new_server(valid).bootstrap().await;
-        let server = started.unwrap();
+        let started = boot(new_server(valid)).await;
+        let mut server = started.unwrap();
         let served = [
             server.public_port().unwrap(),
             server.internal_port().unwrap(),
@@ -209,7 +209,7 @@ async fn test_server_start_fails_on_the_port_of_another_server() {
     let _ports = ports();
     let dir = DataDir::new("slots-first");
     let other = DataDir::new("slots-second");
-    let first = new_server(config(2, &dir)).bootstrap().await.unwrap();
+    let mut first = boot(new_server(config(2, &dir))).await.unwrap();
     for port in [first.public_port().unwrap(), first.internal_port().unwrap()] {
         let address = format!("127.0.0.1:{port}");
         let mut public = config(2, &other);
@@ -217,7 +217,7 @@ async fn test_server_start_fails_on_the_port_of_another_server() {
         let mut internal = config(2, &other);
         internal.server.internal.bind_address = address;
         for config in [public, internal] {
-            let error = new_server(config).bootstrap().await.unwrap_err();
+            let error = boot(new_server(config)).await.unwrap_err();
             assert!(matches!(error, DataServerError::Bind { .. }), "{error}");
         }
     }
@@ -235,11 +235,7 @@ async fn test_server_start_fails_with_one_address_for_both_ports() {
     let mut config = config(2, &dir);
     config.server.public.bind_address.clone_from(&address);
     config.server.internal.bind_address = address;
-    let error = new_server(config)
-        .bootstrap()
-        .await
-        .unwrap_err()
-        .to_string();
+    let error = boot(new_server(config)).await.unwrap_err().to_string();
     assert!(error.contains("two servers listen on port"), "{error}");
 }
 
@@ -253,11 +249,8 @@ async fn test_server_start_rejects_same_wal_and_data_dir() {
         |_: Option<ClientTlsConfig>, _: InstanceIdSource| -> Rc<FakeReplicationProvider> {
             unreachable!("the configuration is refused")
         };
-    let started = new_server(config.clone())
-        .replication_provider(replication_provider)
-        .bootstrap()
-        .await;
-    let standalone = new_server(config).standalone(ONE_SHARD).bootstrap().await;
+    let started = boot(new_server(config.clone()).replication_provider(replication_provider)).await;
+    let standalone = boot(new_server(config).standalone(ONE_SHARD)).await;
     for started in [started.map(drop), standalone.map(drop)] {
         let error = started.unwrap_err();
         assert!(matches!(error, DataServerError::SameDir { .. }), "{error}");
@@ -278,7 +271,7 @@ async fn test_server_start_fills_the_defaults() {
     config.server.public.bind_address = "127.0.0.1:0".to_owned();
     config.server.internal.bind_address = "127.0.0.1:0".to_owned();
     config.observability.metric.bind_address = "127.0.0.1:0".to_owned();
-    let server = new_server(config).bootstrap().await.unwrap();
+    let mut server = boot(new_server(config)).await.unwrap();
     server.close().await.unwrap();
     assert!(Path::new("data/db/MANIFEST").exists());
 }
@@ -296,7 +289,7 @@ async fn test_server_start_checks_the_authority_as_its_options_say() {
     ] {
         let mut config = config(1, &dir);
         config.feature_flags.authority_validation = validation;
-        let server = new_server(config).bootstrap().await.unwrap();
+        let mut server = boot(new_server(config)).await.unwrap();
         let client = connect(server.public_port().unwrap());
         let read = start(&client, READ, &[], &[b"\x08\x05"]).await;
         let error = ProtocolError::from_status(&read.end().await.unwrap_err());
@@ -316,7 +309,7 @@ async fn test_server_start_checks_the_authority_before_the_shard() {
     const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
     let _ports = ports();
     let dir = DataDir::new("slots-authority-first");
-    let server = new_server(config(1, &dir)).bootstrap().await.unwrap();
+    let mut server = boot(new_server(config(1, &dir))).await.unwrap();
     let client = connect(server.public_port().unwrap());
     let named = [("shard-id", "5"), ("namespace", "default")];
     for (path, fields, messages) in [
@@ -349,7 +342,7 @@ async fn test_server_start_fails_without_its_manifest() {
     fs::write(&file, b"").unwrap();
     let mut config = config(1, &dir);
     config.storage.database.dir = file.join("db");
-    let error = new_server(config).bootstrap().await.unwrap_err();
+    let error = boot(new_server(config)).await.unwrap_err();
     assert!(matches!(error, DataServerError::Ctl(_)), "{error}");
 }
 
@@ -371,8 +364,8 @@ async fn test_server_start_fails_without_files_to_open() {
     setrlimit(Resource::Nofile, Rlimit { current, ..limit }).unwrap();
     let mut held: Vec<_> = iter::from_fn(|| File::open("/dev/null").ok()).collect();
     let mut failed_slots = 0;
-    let server = loop {
-        match new_server(config(1, &dir)).bootstrap().await {
+    let mut server = loop {
+        match boot(new_server(config(1, &dir))).await {
             Ok(server) => break server,
             Err(DataServerError::Slot(_)) => failed_slots += 1,
             Err(_) => {}
@@ -391,11 +384,9 @@ async fn test_server_start_fails_when_a_slot_panics() {
     let _ports = ports();
     let dir = DataDir::new("slots-panic");
     let config = config(2, &dir);
-    let started = new_server(config)
-        .replication_provider(|_, _| -> Rc<FakeReplicationProvider> {
-            panic!("the calls of a slot")
-        })
-        .bootstrap();
+    let started = boot(new_server(config).replication_provider(
+        |_, _| -> Rc<FakeReplicationProvider> { panic!("the calls of a slot") },
+    ));
     let error = started.await.unwrap_err().to_string();
     // Either of them first
     let error = error.replace("data-1", "data-0");
@@ -410,30 +401,63 @@ async fn test_server_start_does_nothing_in_a_cancelled_context() {
     let dir = DataDir::new("slots-cancelled-before");
     let ctx = CancellationToken::new();
     ctx.cancel();
-    let started = DataServer::new(ctx, config(1, &dir)).bootstrap().await;
+    let started = boot(DataServer::new(ctx, config(1, &dir))).await;
     let error = started.unwrap_err();
     assert!(matches!(error, DataServerError::Cancelled), "{error}");
     assert!(!dir.0.exists());
 }
 
-/// A server that never started has no port, and only its context to close. One that has started starts no more.
+/// A server that never started has no port, and only its context to close. One that runs starts no
+/// more, and one that has closed doesn't start again, nor has anything left to close.
 #[compio::test]
-async fn test_server_before_and_after_its_start() {
+async fn test_server_before_and_after_its_life() {
     let _ports = ports();
     let dir = DataDir::new("slots-idle");
     let ctx = CancellationToken::new();
-    let server = DataServer::new(ctx.clone(), config(1, &dir));
+    let mut server = DataServer::new(ctx.clone(), config(1, &dir));
     let ports = [server.public_port(), server.internal_port()];
     assert_eq!((ports, server.metrics_port()), ([None; 2], None));
     server.close().await.unwrap();
     assert!(ctx.is_cancelled());
+    assert!(!dir.0.exists());
 
-    let server = new_server(config(1, &dir)).bootstrap().await.unwrap();
+    let mut server = new_server(config(1, &dir));
+    server.bootstrap().await.unwrap();
     let port = server.public_port();
     assert!(port.is_some());
-    let server = server.bootstrap().await.unwrap();
+    server.bootstrap().await.unwrap();
     assert_eq!(server.public_port(), port);
+
     server.close().await.unwrap();
+    assert_eq!((server.public_port(), server.metrics_port()), (None, None));
+    server.close().await.unwrap();
+    let again = server.bootstrap().await.unwrap_err();
+    assert!(matches!(again, DataServerError::Cancelled), "{again}");
+}
+
+/// A start that fails has closed what it started, so the close of the server after it only has the
+/// context, and doesn't say again why a slot failed.
+#[compio::test]
+async fn test_server_close_after_a_failed_start() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-failed-start");
+    let mut server = new_server(config(2, &dir))
+        .replication_provider(|_, _| -> Rc<FakeReplicationProvider> { panic!("no data slot") });
+    let error = server.bootstrap().await.unwrap_err();
+    assert!(matches!(error, DataServerError::Slot(_)), "{error}");
+    assert_eq!(server.public_port(), None);
+    server.close().await.unwrap();
+
+    // Nothing starts for a configuration that is refused: only the close ends the context
+    let ctx = CancellationToken::new();
+    let mut refused = config(1, &dir);
+    refused.storage.wal.dir.clone_from(&dir.0);
+    let mut server = DataServer::new(ctx.clone(), refused);
+    let error = server.bootstrap().await.unwrap_err();
+    assert!(matches!(error, DataServerError::SameDir { .. }), "{error}");
+    assert!(!ctx.is_cancelled());
+    server.close().await.unwrap();
+    assert!(ctx.is_cancelled());
 }
 
 /// The end of the context cuts the start of a slot: here of one that waits for the document of an
@@ -476,7 +500,7 @@ async fn cancel_while_a_slot_waits(dir: &DataDir, make: impl FnOnce(DataServer) 
         asked.cancel();
         (issuer, connection)
     });
-    let started = make(DataServer::new(ctx.clone(), config)).bootstrap();
+    let started = boot(make(DataServer::new(ctx.clone(), config)));
     let cancelled = async {
         ctx.cancelled().await;
         // The issuer has 30 s to answer
@@ -518,8 +542,8 @@ async fn test_server_start_cancelled_at_any_time_frees_the_ports() {
             oxia_rt::sleep(delay).await;
             ctx.cancel();
         });
-        match server.bootstrap().await {
-            Ok(server) => server.close().await.unwrap(),
+        match boot(server).await {
+            Ok(mut server) => server.close().await.unwrap(),
             Err(DataServerError::Cancelled) => cancelled += 1,
             Err(error) => panic!("{delay:?}: {error}"),
         }
@@ -527,7 +551,7 @@ async fn test_server_start_cancelled_at_any_time_frees_the_ports() {
         cancelling.await.unwrap();
     }
     assert!(cancelled > 0);
-    let server = new_server(config).standalone(shards).bootstrap().await;
+    let server = boot(new_server(config).standalone(shards)).await;
     server.unwrap().close().await.unwrap();
 }
 
@@ -547,14 +571,15 @@ async fn test_server_start_fails_when_a_slot_that_would_lead_fails() {
         return;
     }
     let logs = CapturedLogs::new(tracing::Level::ERROR);
-    let started = new_server(config(1, &dir))
-        .standalone(ONE_SHARD)
-        .replication_provider(|_, _| -> Rc<FakeReplicationProvider> {
-            // The ctl slot asks it to lead meanwhile
-            std::thread::sleep(Duration::from_millis(100));
-            panic!("no data slot")
-        })
-        .bootstrap();
+    let started = boot(
+        new_server(config(1, &dir))
+            .standalone(ONE_SHARD)
+            .replication_provider(|_, _| -> Rc<FakeReplicationProvider> {
+                // The ctl slot asks it to lead meanwhile
+                std::thread::sleep(Duration::from_millis(100));
+                panic!("no data slot")
+            }),
+    );
     let error = started.await.unwrap_err();
     assert!(matches!(error, DataServerError::Slot(_)), "{error}");
     let message = error.to_string();
@@ -586,7 +611,7 @@ async fn test_server_start_serves_tls_and_checks_the_tokens() {
     config.server.public.tls = tls.clone();
     config.server.internal.tls = tls;
     let token = authenticate(&mut config, &dir);
-    let server = new_server(config).bootstrap().await.unwrap();
+    let mut server = boot(new_server(config)).await.unwrap();
     let client = TlsOptions {
         enabled: Some(true),
         insecure_skip_verify: true,

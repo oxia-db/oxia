@@ -33,8 +33,8 @@ use oxia_tls::TlsOptions;
 
 use super::close::fail_ctl_slot;
 use super::fixtures::{
-    DataDir, READ, WRITE, are_free, assert_ready, authenticate, call, config, connect, databases,
-    new_server, ports,
+    DataDir, READ, WRITE, are_free, assert_ready, authenticate, boot, call, config, connect,
+    databases, new_server, ports,
 };
 use crate::config::Config;
 use crate::error::DataServerError;
@@ -62,11 +62,8 @@ async fn test_standalone_start_leads_the_shards() {
     let _ports = ports();
     let dir = DataDir::new("slots-standalone");
     for _ in 0..2 {
-        let server = new_server(config(3, &dir))
-            .standalone(SHARDS)
-            .bootstrap()
-            .await;
-        let server = server.unwrap();
+        let server = boot(new_server(config(3, &dir)).standalone(SHARDS)).await;
+        let mut server = server.unwrap();
         assert!(server.metrics_port().is_some());
         let client = connect(server.public_port().unwrap());
         assert_ready(&client).await;
@@ -110,10 +107,7 @@ async fn test_standalone_start_fails_when_a_shard_does_not_lead() {
     })
     .await;
     let mut config = config(2, &dir);
-    let started = new_server(config.clone())
-        .standalone(SHARDS)
-        .bootstrap()
-        .await;
+    let started = boot(new_server(config.clone()).standalone(SHARDS)).await;
     let error = started.unwrap_err();
     let DataServerError::Lead { shard, source } = error else {
         panic!("{error}")
@@ -123,22 +117,19 @@ async fn test_standalone_start_fails_when_a_shard_does_not_lead() {
     assert_eq!(refused, Some(ProtocolError::InvalidTerm));
 
     let shards = StandaloneShards { count: 1, ..SHARDS };
-    let server = new_server(config.clone())
-        .standalone(shards)
-        .bootstrap()
-        .await;
-    let server = server.unwrap();
+    let server = boot(new_server(config.clone()).standalone(shards)).await;
+    let mut server = server.unwrap();
     let port = server.public_port().unwrap();
     server.close().await.unwrap();
 
     // One that fails once the shards lead
     config.server.public.bind_address = format!("127.0.0.1:{port}");
     let failing = invalid_authentication(config.clone());
-    let started = new_server(failing).standalone(shards).bootstrap().await;
+    let started = boot(new_server(failing).standalone(shards)).await;
     let error = started.unwrap_err();
     assert!(matches!(error, DataServerError::Slot(_)), "{error}");
     assert!(are_free([port, port]));
-    let server = new_server(config).standalone(shards).bootstrap().await;
+    let server = boot(new_server(config).standalone(shards)).await;
     server.unwrap().close().await.unwrap();
 }
 
@@ -149,7 +140,7 @@ async fn test_standalone_stops_when_a_slot_fails() {
     let dir = DataDir::new("slots-standalone-failed");
     let ctx = CancellationToken::new();
     let server = DataServer::new(ctx.clone(), config(1, &dir)).standalone(ONE_SHARD);
-    let server = server.bootstrap().await.unwrap();
+    let mut server = boot(server).await.unwrap();
     let port = server.public_port();
     assert!(port.is_some());
     assert_eq!(server.internal_port(), None);
@@ -165,11 +156,8 @@ async fn test_standalone_stops_when_a_slot_fails() {
 async fn test_standalone_secondary_index_name_validation() {
     let _ports = ports();
     let dir = DataDir::new("slots-index-name");
-    let server = new_server(config(1, &dir))
-        .standalone(ONE_SHARD)
-        .bootstrap()
-        .await;
-    let server = server.unwrap();
+    let server = boot(new_server(config(1, &dir)).standalone(ONE_SHARD)).await;
+    let mut server = server.unwrap();
     let client = connect(server.public_port().unwrap());
     let indexed = PutRequest {
         secondary_indexes: vec![SecondaryIndex {
@@ -194,11 +182,8 @@ async fn test_standalone_sequence_key_validation() {
         sequence_key_delta: delta.to_vec(),
         ..put(key, "")
     };
-    let server = new_server(config(1, &dir))
-        .standalone(ONE_SHARD)
-        .bootstrap()
-        .await;
-    let server = server.unwrap();
+    let server = boot(new_server(config(1, &dir)).standalone(ONE_SHARD)).await;
+    let mut server = server.unwrap();
     let client = connect(server.public_port().unwrap());
     write(&client, 0, vec![sequential("a", Some("x"), &[1, 1])]).await;
     let puts = vec![
@@ -221,11 +206,8 @@ async fn test_standalone_sequence_key_validation() {
 async fn test_standalone_corrupted_committed_wal_entry() {
     let _ports = ports();
     let dir = DataDir::new("slots-corrupted");
-    let server = new_server(config(1, &dir))
-        .standalone(ONE_SHARD)
-        .bootstrap()
-        .await;
-    let server = server.unwrap();
+    let server = boot(new_server(config(1, &dir)).standalone(ONE_SHARD)).await;
+    let mut server = server.unwrap();
     let client = connect(server.public_port().unwrap());
     assert_eq!(
         write(&client, 0, vec![put("key", "value")]).await.puts[0].status,
@@ -259,10 +241,7 @@ async fn test_new_standalone_fails_when_data_dir_is_file() {
 async fn test_new_standalone_fails_when_shard_has_unsupported_feature() {
     let _ports = ports();
     let dir = DataDir::new("slots-feature");
-    let server = new_server(config(1, &dir))
-        .standalone(ONE_SHARD)
-        .bootstrap()
-        .await;
+    let server = boot(new_server(config(1, &dir)).standalone(ONE_SHARD)).await;
     server.unwrap().close().await.unwrap();
     with_db(&dir, 0, async |db| {
         let request = feature_enable(&[Feature::FEATURE_DB_CHECKSUM]);
@@ -315,13 +294,10 @@ async fn test_new_standalone_releases_what_it_started_on_error() {
     for (set, reason) in cases {
         let mut failing = config(2, &dir);
         set(&mut failing, taken.clone());
-        let started = new_server(failing).standalone(ONE_SHARD).bootstrap().await;
+        let started = boot(new_server(failing).standalone(ONE_SHARD)).await;
         let error = started.unwrap_err().to_string();
         assert!(error.contains(reason), "{reason}: {error}");
-        let server = new_server(config(2, &dir))
-            .standalone(ONE_SHARD)
-            .bootstrap()
-            .await;
+        let server = boot(new_server(config(2, &dir)).standalone(ONE_SHARD)).await;
         server.unwrap().close().await.unwrap();
     }
 }
@@ -333,8 +309,8 @@ async fn test_new_standalone_authenticates_public_requests() {
     let dir = DataDir::new("slots-standalone-authentication");
     let mut config = config(1, &dir);
     let token = authenticate(&mut config, &dir);
-    let server = new_server(config).standalone(ONE_SHARD).bootstrap().await;
-    let server = server.unwrap();
+    let server = boot(new_server(config).standalone(ONE_SHARD)).await;
+    let mut server = server.unwrap();
     let client = connect(server.public_port().unwrap());
     let request = WriteRequest {
         shard: Some(0),
@@ -353,11 +329,8 @@ async fn test_new_standalone_authenticates_public_requests() {
 async fn test_compat_public_rpc_server() {
     let _ports = ports();
     let dir = DataDir::new("slots-compat");
-    let server = new_server(config(1, &dir))
-        .standalone(ONE_SHARD)
-        .bootstrap()
-        .await;
-    let server = server.unwrap();
+    let server = boot(new_server(config(1, &dir)).standalone(ONE_SHARD)).await;
+    let mut server = server.unwrap();
     let client = &connect(server.public_port().unwrap());
     for key in ["a", "b"] {
         let request = WriteRequest {
@@ -435,7 +408,7 @@ async fn write(client: &Client, shard: i64, written: Vec<PutRequest>) -> WriteRe
 
 /// The status of the shard that fails the start of a server with `config`.
 async fn lead_error(config: Config) -> oxia_error::Status {
-    let error = new_server(config).standalone(ONE_SHARD).bootstrap().await;
+    let error = boot(new_server(config).standalone(ONE_SHARD)).await;
     let DataServerError::Lead { shard, source } = error.unwrap_err() else {
         panic!("not a shard");
     };

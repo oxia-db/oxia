@@ -107,7 +107,7 @@ thing, the latest assignments. For the rest, they send each other the messages o
   `metrics`, so a scrape holds up no data slot ([compatibility](4-compatibility.md) §4).
 - **The context tells of the end of a server.** The server is no actor (D53), and no
   task watches it: a `DataServer` is made from what it starts from, and has the ports,
-  the two sets of slots and the metrics once its `bootstrap` returns it. Each slot has
+  the two sets of slots and the metrics once its `bootstrap` returns. Each slot has
   the context of the server, and cancels it as the slot ends, as when a port can accept
   no more. What the server runs has a child of that context, but for the shards, which
   close in their turn. Whoever started the server waits for that one context, which a
@@ -786,11 +786,12 @@ too, `oxia_server_kv_*`, but for those named after Pebble.
 
 ## 6. Embedding
 
-The data server is a library, `oxia-server`, and the `oxia-rs` binary (D14) is one
-user of it (D3). A `DataServer` is made from a context that the host gives it and its
-configuration, for a member of a cluster or a standalone server, and runs nothing until its
-`bootstrap`, which returns it once it serves. The `close` ends it. The two are the trait
-`Lifecycle`, which the coordinator will have too.
+The data server is a library, `oxia-server`, and the `oxia-rs` binary (D14) is one user
+of it (D3). A `DataServer` is made from a context that the host gives it and its
+configuration, for a member of a cluster or a standalone server, and runs nothing until
+its `bootstrap`, which returns once it serves. The `close` ends it, for good: another
+start takes a new server. The two are the trait `Lifecycle`, which the coordinator will
+have too.
 
 - **Oxia owns its threads** (D9). Starting a server, on a compio runtime of the host's,
   starts its data slots and its ctl slot. The runtime has to last as long as the server.

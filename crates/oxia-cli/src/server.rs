@@ -179,12 +179,12 @@ impl Cmd {
         let signalled = notify_context()?;
         version::register_metric(&Info::current());
         let ctx = signalled.child_token();
-        let started = DataServer::new(ctx.clone(), config).bootstrap().await;
-        // A signal that comes during the start ends the process as one that comes after it
-        if let Err(DataServerError::Cancelled) = started {
-            return Ok(());
+        let mut server = DataServer::new(ctx.clone(), config);
+        match server.bootstrap().await {
+            // A signal that comes during the start ends the process as one that comes after it
+            Err(DataServerError::Cancelled) => return Ok(()),
+            started => started.map_err(io::Error::other)?,
         }
-        let server = started.map_err(io::Error::other)?;
         tracing::info!(
             public_port = server.public_port(),
             internal_port = server.internal_port(),

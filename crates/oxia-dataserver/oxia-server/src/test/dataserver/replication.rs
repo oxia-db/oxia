@@ -38,9 +38,9 @@ use oxia_shard::replication::tests::FakeReplicationProvider;
 use oxia_tls::ClientTlsConfig;
 
 use super::fixtures::{
-    BECOME_LEADER, DataDir, GET_STATUS, NEW_TERM, READ, WRITE, bind, bind_instance, call, config,
-    connect, coordinate, databases, get_metrics, new_server, new_term_request, open_log, ports,
-    seed_shard, start, value,
+    BECOME_LEADER, DataDir, GET_STATUS, NEW_TERM, READ, WRITE, bind, bind_instance, boot, call,
+    config, connect, coordinate, databases, get_metrics, new_server, new_term_request, open_log,
+    ports, seed_shard, start, value,
 };
 use crate::Lifecycle;
 
@@ -79,14 +79,8 @@ async fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
         .await;
 
         let servers = [
-            new_server(config(1, &leader_dir))
-                .bootstrap()
-                .await
-                .unwrap(),
-            new_server(config(2, &follower_dir))
-                .bootstrap()
-                .await
-                .unwrap(),
+            boot(new_server(config(1, &leader_dir))).await.unwrap(),
+            boot(new_server(config(2, &follower_dir))).await.unwrap(),
         ];
         let [leader, follower] = servers
             .each_ref()
@@ -114,7 +108,7 @@ async fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
         wait_status(&leader, 0, |status| status.commit_offset >= HEAD).await;
         let follower: GetStatusResponse = coordinate(&follower, GET_STATUS, &status).await;
         assert!(follower.head_offset >= HEAD, "{follower:?}");
-        for server in servers {
+        for mut server in servers {
             server.close().await.unwrap();
         }
 
@@ -168,7 +162,7 @@ async fn test_server_split_as_the_coordinator_drives_it() {
     for dir in &dirs {
         let mut config = config(1, dir);
         config.feature_flags.authority_validation = Some(false);
-        servers.push(new_server(config).bootstrap().await.unwrap());
+        servers.push(boot(new_server(config)).await.unwrap());
     }
     let internal: Vec<_> = servers
         .iter()
@@ -345,7 +339,7 @@ async fn test_server_split_as_the_coordinator_drives_it() {
         let deleted = |status: &GetStatusResponse| !status.shard_stats.split_filter_pending;
         wait_status(coordinator, child, deleted).await;
     }
-    for server in servers {
+    for mut server in servers {
         server.close().await.unwrap();
     }
 
@@ -393,11 +387,9 @@ async fn test_server_start_with_rpc_calls_the_followers_through_it() {
             Rc::new(replication_provider)
         }
     };
-    let server = new_server(config(1, &dir))
-        .replication_provider(new_replication_provider)
-        .bootstrap()
-        .await;
-    let server = server.unwrap();
+    let server =
+        boot(new_server(config(1, &dir)).replication_provider(new_replication_provider)).await;
+    let mut server = server.unwrap();
     let client = connect(server.internal_port().unwrap());
     bind(&client).await;
     let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term_request(1)).await;

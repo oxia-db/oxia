@@ -169,8 +169,8 @@ async fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term
     config.storage.database.dir = db;
     config.storage.wal.dir = dir.join("wal");
     config.observability.metric.enabled = Some(false);
-    let server = DataServer::new(CancellationToken::new(), config);
-    let server = server.bootstrap().await.unwrap();
+    let mut server = DataServer::new(CancellationToken::new(), config);
+    server.bootstrap().await.unwrap();
     let (internal, public) = (
         server.internal_port().unwrap(),
         server.public_port().unwrap(),

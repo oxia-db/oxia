@@ -26,7 +26,8 @@
 //! # use oxia_server::error::DataServerError;
 //! # use oxia_server::{CancellationToken, DataServer, Lifecycle, config::Config};
 //! # async fn run(config: Config, ctx: CancellationToken) -> Result<(), DataServerError> {
-//! let server = DataServer::new(ctx.clone(), config).bootstrap().await?;
+//! let mut server = DataServer::new(ctx.clone(), config);
+//! server.bootstrap().await?;
 //! println!("serving on {:?}", server.public_port());
 //! ctx.cancelled().await;
 //! server.close().await

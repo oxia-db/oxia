@@ -39,10 +39,12 @@ use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::NewTermRequest;
 use oxia_rpc::client::{Client, ClientStream, build_endpoint};
-use roble::FileFs;
+use oxia_shard::replication::ReplicationProvider;
+use roble::{FileFs, Fs};
 
 use crate::config::Config;
-use crate::{CancellationToken, DataServer};
+use crate::error::DataServerError;
+use crate::{CancellationToken, DataServer, Lifecycle};
 
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
@@ -79,6 +81,18 @@ pub(super) async fn wait_free(ports: [u16; 2]) {
 /// A server with `config`, in a context that only it cancels.
 pub(super) fn new_server(config: Config) -> DataServer {
     DataServer::new(CancellationToken::new(), config)
+}
+
+/// `server`, once it has started.
+pub(super) async fn boot<F, R>(
+    mut server: DataServer<F, R>,
+) -> Result<DataServer<F, R>, DataServerError>
+where
+    F: Fs + Clone + Send + Sync + 'static,
+    R: ReplicationProvider + 'static,
+{
+    server.bootstrap().await?;
+    Ok(server)
 }
 
 /// The configuration of a server of `cores` on ports that the system picks, with

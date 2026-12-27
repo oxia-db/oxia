@@ -25,7 +25,7 @@ use oxia_proto::replication::{
 };
 
 use super::fixtures::{
-    BECOME_LEADER, DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, bind_instance, call,
+    BECOME_LEADER, DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, bind_instance, boot, call,
     config, connect, coordinate, get_metrics, new_server, new_term_request, ports, seed_shard,
     start, value,
 };
@@ -61,9 +61,8 @@ async fn test_server_serves_the_go_metrics() {
     let mut config = config(1, &leader_dir);
     // The client of the test calls the authority `a:1`
     config.feature_flags.authority_validation = Some(false);
-    let server = new_server(config).bootstrap().await.unwrap();
-    let follower = new_server(self::config(1, &follower_dir))
-        .bootstrap()
+    let mut server = boot(new_server(config)).await.unwrap();
+    let mut follower = boot(new_server(self::config(1, &follower_dir)))
         .await
         .unwrap();
     let (public, follower_port) = (

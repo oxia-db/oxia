@@ -31,7 +31,7 @@ use oxia_shard::replication::tests::FakeReplicationProvider;
 use tokio::sync::oneshot;
 
 use super::fixtures::{
-    DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, are_free, assert_ready, bind,
+    DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, are_free, assert_ready, bind, boot,
     config, connect, coordinate, health, new_server, new_term_request, ports, run_alone, start,
     wait_free,
 };
@@ -45,7 +45,7 @@ use crate::{CancellationToken, DataServer, DataServerConfig, Lifecycle, Standalo
 async fn test_server_close_ends_the_streams_and_frees_the_ports() {
     let _ports = ports();
     let dir = DataDir::new("slots-close");
-    let server = new_server(config(2, &dir)).bootstrap().await.unwrap();
+    let mut server = boot(new_server(config(2, &dir))).await.unwrap();
     let ports = [
         server.public_port().unwrap(),
         server.internal_port().unwrap(),
@@ -63,13 +63,13 @@ async fn test_server_close_ends_the_streams_and_frees_the_ports() {
     pushed.end().await.unwrap();
     assert_ready(&public).await;
 
-    let closed = spawn(server.close());
+    let closed = spawn(async move { server.close().await });
     assert_eq!(watch.next().await, Some(health(ServingStatus::NOT_SERVING)));
     assert!(watch.end().await.unwrap().is_empty());
     closed.await.unwrap().unwrap();
     assert!(are_free(ports));
 
-    let server = new_server(config(1, &dir)).bootstrap().await.unwrap();
+    let mut server = boot(new_server(config(1, &dir))).await.unwrap();
     let client = connect(server.internal_port().unwrap());
     for shard in [1, 2] {
         // The shard knows the term that it had
@@ -88,7 +88,7 @@ async fn test_server_close_as_soon_as_it_starts() {
     let _ports = ports();
     let dir = DataDir::new("slots-close-at-once");
     for _ in 0..20 {
-        let server = new_server(config(2, &dir)).bootstrap().await.unwrap();
+        let mut server = boot(new_server(config(2, &dir))).await.unwrap();
         let ports = [
             server.public_port().unwrap(),
             server.internal_port().unwrap(),
@@ -106,7 +106,7 @@ async fn test_server_close_goes_in_order_once_its_context_is_cancelled() {
     let dir = DataDir::new("slots-cancelled");
     let ctx = CancellationToken::new();
     let server = DataServer::new(ctx.clone(), config(2, &dir));
-    let server = server.bootstrap().await.unwrap();
+    let mut server = boot(server).await.unwrap();
     let ports = [
         server.internal_port().unwrap(),
         server.metrics_port().unwrap(),
@@ -116,7 +116,7 @@ async fn test_server_close_goes_in_order_once_its_context_is_cancelled() {
     assert_eq!(watch.next().await, Some(health(ServingStatus::SERVING)));
 
     ctx.cancel();
-    let closed = spawn(server.close());
+    let closed = spawn(async move { server.close().await });
     assert_eq!(watch.next().await, Some(health(ServingStatus::NOT_SERVING)));
     assert!(watch.end().await.unwrap().is_empty());
     closed.await.unwrap().unwrap();
@@ -130,7 +130,7 @@ async fn test_server_drop_closes() {
     let dir = DataDir::new("slots-drop");
     let ctx = CancellationToken::new();
     let server = DataServer::new(ctx.clone(), config(1, &dir));
-    let server = server.bootstrap().await.unwrap();
+    let server = boot(server).await.unwrap();
     let ports = [
         server.public_port().unwrap(),
         server.internal_port().unwrap(),
@@ -171,7 +171,7 @@ async fn test_server_end_ends_the_follower_of_its_file() {
         let ctx = CancellationToken::new();
         let from_file = DataServerConfig::read(&path, config(1, &dir)).unwrap();
         let server = DataServer::new(ctx.clone(), from_file);
-        let server = server.bootstrap().await.unwrap();
+        let mut server = boot(server).await.unwrap();
         write("warn");
         while changes() == before {
             oxia_rt::sleep(Duration::from_millis(10)).await;
@@ -201,15 +201,12 @@ async fn test_server_close_reports_a_slot_that_panics_meanwhile() {
     let _ports = ports();
     let dir = DataDir::new("slots-close-panic");
     let config = config(2, &dir);
-    let started = new_server(config)
-        .replication_provider(|_, _| {
-            let replication_provider = FakeReplicationProvider::default();
-            *replication_provider.close.borrow_mut() =
-                Box::new(|| panic!("the close of the calls"));
-            Rc::new(replication_provider)
-        })
-        .bootstrap();
-    let server = started.await.unwrap();
+    let started = boot(new_server(config).replication_provider(|_, _| {
+        let replication_provider = FakeReplicationProvider::default();
+        *replication_provider.close.borrow_mut() = Box::new(|| panic!("the close of the calls"));
+        Rc::new(replication_provider)
+    }));
+    let mut server = started.await.unwrap();
     let ports = [
         server.public_port().unwrap(),
         server.internal_port().unwrap(),
@@ -231,7 +228,7 @@ async fn test_server_stops_when_a_slot_fails() {
     for (name, waits) in [("ctl", true), ("ctl", false), ("data-0", true)] {
         let ctx = CancellationToken::new();
         let server = DataServer::new(ctx.clone(), config(2, &dir));
-        let server = server.bootstrap().await.unwrap();
+        let mut server = boot(server).await.unwrap();
         let ports = [
             server.public_port().unwrap(),
             server.internal_port().unwrap(),

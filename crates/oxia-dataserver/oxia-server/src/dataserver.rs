@@ -229,10 +229,10 @@ where
     ///   metrics too, or a slot fails as it starts.
     ///
     /// What the server started has then ended, and its ports are free. Its context may be cancelled:
-    /// another start takes a new one.
-    async fn bootstrap(mut self) -> Result<Self, DataServerError> {
+    /// another start takes a new server, in a new one.
+    async fn bootstrap(&mut self) -> Result<(), DataServerError> {
         if self.data.is_some() {
-            return Ok(self);
+            return Ok(());
         }
         let (ctx, standalone) = (&self.ctx, self.standalone);
         let is_standalone = standalone.is_some();
@@ -379,7 +379,7 @@ where
         for (name, address) in ["public", "internal"].iter().zip(&addresses) {
             tracing::info!(grpc_server = name, bind_address = %address, "Started Grpc server");
         }
-        Ok(self)
+        Ok(())
     }
 
     /// Closes the server, as Go's `Close`: cancels its context, then waits until all that it runs
@@ -390,7 +390,7 @@ where
     /// Each data slot closes its assignments and its shards, then each port gives the calls left
     /// 5 s to end, and cuts those that still wait for their client. The ctl slot refuses every
     /// change meanwhile. The metrics stop last, as they tell of the close too.
-    async fn close(self) -> Result<(), DataServerError> {
+    async fn close(&mut self) -> Result<(), DataServerError> {
         self.ctx.cancel();
         // The slots of grpc-compio know no context: they are told
         if let Some(data) = &self.data {
@@ -400,11 +400,11 @@ where
             ctl.shutdown();
         }
         // Both, whatever the result of each, and whether the server started or not
-        let data = match self.data {
+        let data = match self.data.take() {
             Some(data) => data.await,
             None => Ok(()),
         };
-        let ctl = match self.ctl {
+        let ctl = match self.ctl.take() {
             Some(ctl) => ctl.await,
             None => Ok(()),
         };
@@ -414,7 +414,7 @@ where
             tracing::error!(%error, "The data server stopped");
         }
         // Last, as they tell of the close too
-        if let Some(metrics) = self.metrics {
+        if let Some(metrics) = self.metrics.take() {
             metrics.close().await;
         }
         closed

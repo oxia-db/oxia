@@ -103,7 +103,7 @@ pub async fn run<W: Write + Send + 'static>(
     let (sender, mut received) = mpsc::unbounded_channel();
     thread::spawn(move || lines.into_iter().try_for_each(|line| sender.send(line)));
     let ctx = CancellationToken::new();
-    let server = start_data_server(ctx.clone(), &dir, &replication).await?;
+    let mut server = start_data_server(ctx.clone(), &dir, &replication).await?;
     let address = |port: Option<u16>| format!("127.0.0.1:{}", port.expect("it has started"));
     let internal = address(server.internal_port());
     let public = address(server.public_port());
@@ -142,9 +142,10 @@ async fn start_data_server<W: Write + Send + 'static>(
     let manifest = Manifest::open(FileFs, &config.storage.database.dir).await?;
     manifest.set_instance_id(INSTANCE_ID).await?;
     let replication = Arc::clone(replication);
-    let server =
+    let mut server =
         DataServer::new(ctx, config).replication_provider(move |_, _| replication.for_core());
-    server.bootstrap().await.map_err(NodeError::Start)
+    server.bootstrap().await.map_err(NodeError::Start)?;
+    Ok(server)
 }
 
 /// Runs `coordinator`, Go's node, on `init` and the rest of the input, and
