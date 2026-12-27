@@ -123,6 +123,8 @@ pub(crate) enum Port {
 /// A server of two data slots, each of which listens on ports of its own, so
 /// that a test chooses the slot that accepts its call.
 pub(crate) struct TestServer {
+    /// The context of the server, which its close cancels before it stops the slots.
+    pub(crate) ctx: CancellationToken,
     data: SlotsHandle<TestData>,
     ctl: Option<SlotHandle<TestCtl>>,
     /// The public and the internal port of each slot.
@@ -149,10 +151,13 @@ impl TestServer {
         let checked_too = checked.clone();
         let manifest = new_manifest(start.of_ctl_slot(), &files.0).await.unwrap();
         let instance_id = instance_id_of(manifest.as_ref());
+        let ctx = CancellationToken::new();
+        let of_data = ctx.clone();
         let data = Slots::new("data", 2)
             .mailbox(move |_: SlotContext| {
                 let instance_id = Arc::clone(&instance_id);
-                new_data_slot(&dir, latest.clone(), instance_id, LeaderCount::default())
+                let leaders = LeaderCount::default();
+                new_data_slot(of_data.clone(), &dir, latest.clone(), instance_id, leaders)
             })
             .bridge(&mail)
             .add_server(move |slot_ctx: SlotContext<TestData>| {
@@ -185,7 +190,7 @@ impl TestServer {
             })
             .serve();
         let ctl = CtlSlots::new(
-            CancellationToken::new(),
+            ctx.clone(),
             Config::default().into(),
             Arc::new(<[LeaderCount; 2]>::default()),
             assignments,
@@ -198,6 +203,7 @@ impl TestServer {
         ctl.ready().await.unwrap();
         let ports = *ports.lock().unwrap();
         TestServer {
+            ctx,
             data,
             ctl: Some(ctl),
             ports,

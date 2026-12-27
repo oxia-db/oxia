@@ -167,21 +167,21 @@ by shard id behind a read-write lock.
   asks for each of the others once, and remembers where it is. That stays right, as a
   shard never changes its slot. The table, and what each slot remembers of it, only grow,
   by a few bytes for each shard that was ever on the server.
-- **Placement.** A shard gets its slot on the first RPC that may have it assigned (the last
-  column of §3), not at startup: a data server doesn't scan its disk. The ctl slot picks the
-  slot with the least load, and calls that race for a new shard all get the one answer.
-  The shard keeps its slot until the process stops (D11), through every change of role,
-  and even once it is deleted: it goes to the same slot if it is made again. Until then,
-  its slot refuses the calls for it, as any slot does for a shard that it doesn't have. The
-  ctl slot spreads the initial shards of a server without a
-  coordinator evenly as it starts.
+- **Placement.** A shard gets its slot on the first RPC that may have it assigned (the
+  last column of §3), not at startup: a data server doesn't scan its disk. The ctl slot
+  picks the slot with the least load, and calls that race for a new shard all get the one
+  answer. The shard keeps its slot until the process stops (D11), through every change of
+  role, and even once it is deleted: it goes to the same slot if it is made again. Until
+  then, its slot refuses the calls for it, as any slot does for a shard that it doesn't
+  have. The ctl slot spreads the initial shards of a server without a coordinator evenly
+  as it starts.
 - **The load of a slot.** A shard counts one, and one more while it leads: a leader does
   the work of a follower, and serves the clients and the followers besides. Among equal
   loads, the slot with the fewest shards gets the new one, then the first slot. The ctl
-  slot has the number of shards from its table, without those that were deleted. Each data slot counts its leaders in an
-  atomic, which the ctl slot reads as it assigns: a shard counts for as long as it
-  publishes what it serves its clients with, so nothing is counted on the path of a call,
-  and the count is right however the shard stops leading.
+  slot has the number of shards from its table, without those that were deleted. Each data
+  slot counts its leaders in an atomic, which the ctl slot reads as it assigns: a shard
+  counts for as long as it publishes what it serves its clients with, so nothing is
+  counted on the path of a call, and the count is right however the shard stops leading.
 - **Its limit.** A shard is assigned as its `NewTerm` comes, before anyone knows whether
   it will lead here, and it never moves. When a server starts and all its shards come at
   once, none leads yet, and the number of shards decides alone: the leaders can still
@@ -197,10 +197,11 @@ by shard id behind a read-write lock.
 - **Nothing persisted.** A shard's directories are its own, not a slot's, so placement
   starts afresh at every start, and the number of slots can change between two runs. The
   shard removes the snapshots that a previous run left of it before it opens anything.
-- **Closing.** Each data slot refuses the calls from the start of the shutdown, with
-  `ErrResourceUnavailable` (§7), and closes its shards, all together, which ends their
-  calls. The ctl slot takes no change of the whole server any more; a shard that it
-  still places is refused by its data slot, as the others.
+- **Closing.** Each data slot refuses the cluster's calls for a shard once the context of
+  the server ends, with `ErrResourceUnavailable` (§7), and then closes its shards, all
+  together, which ends their calls, and refuses the clients'. The ctl slot takes no change
+  of the whole server any more; a shard that it still places is refused by its data slot,
+  as the others.
 
 **A shard must never run on two slots**, and it can't: the one slot that the table has for
 it is the only one that makes it, and the table never changes it. Two races are left, on

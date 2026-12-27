@@ -14,7 +14,7 @@
 
 //! A data slot: its state, made from its configuration, and its mailbox.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
@@ -46,10 +46,9 @@ const CTL_SLOT: SlotId = SlotId::new(0);
 
 /// A data slot: the shards that run there, and what their calls need.
 pub struct DataSlot<D: ShardDirector> {
-    /// What the slot runs beside its calls, in a child of the context of the server.
+    /// What the slot runs beside its calls, in a child of the context of the server. Once that context
+    /// ends, the server closes, and the slot refuses the calls for the shards.
     tasks: Rc<Tasks>,
-    /// Whether the slot refuses its calls, as the server closes.
-    is_closing: Cell<bool>,
     /// The instance that the server is bound to, once it is. The slots share it, and so only the calls
     /// of the internal port read it, one atomic load each (D39), and the streams to the followers, as
     /// they open. No call clones the `Arc`: a clone writes a count that all the threads share.
@@ -88,7 +87,6 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
         tasks.spawn(async move { followed.follow(ctx, latest).await });
         DataSlot {
             tasks,
-            is_closing: Cell::new(false),
             instance_id: Arc::clone(&config.instance_id),
             director,
             others: RefCell::default(),
@@ -101,11 +99,6 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
     /// What the slot runs beside its calls, whose end it waits for as it stops.
     pub(crate) fn tasks(&self) -> &Rc<Tasks> {
         &self.tasks
-    }
-
-    /// Whether the slot refuses its calls, as the server closes.
-    pub(crate) fn is_closing(&self) -> bool {
-        self.is_closing.get()
     }
 
     /// The instance that the server is bound to, if it is.
@@ -164,16 +157,10 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
             may_assign,
             reply,
         });
-        // Fails, as the answer then does, if the ctl slot has stopped
+        // Fails, as the answer then does, if the ctl slot has stopped, which it does after the data
+        // slots, or as it panics, which ends the server
         let _ = slot_ctx.bridge().mailbox(CTL_SLOT).mail(find).await;
-        match found.await {
-            Ok(slot) => slot,
-            // The ctl slot has stopped, and so the server stops
-            Err(_) => {
-                slot_ctx.local().is_closing.set(true);
-                None
-            }
-        }
+        found.await.ok().flatten()
     }
 
     /// Forgets `shard`, whose files are deleted: it is made anew if a call opens it again. The ctl slot
@@ -194,11 +181,11 @@ impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
         self.handle_message(message).await;
     }
 
-    /// Refuses the calls from now on, ends the streams of the assignments and
+    /// Refuses the calls from now on, if the context of the server hasn't ended, ends the streams of the assignments and
     /// the watches of the health, and closes the shards, which ends their
     /// calls: the ports then give the few calls left a moment to end.
     async fn on_shutdown(&self, _: &SlotContext<Self>) {
-        self.is_closing.set(true);
+        self.tasks.ctx().cancel();
         self.assignments.close();
         self.director.close().await;
     }
@@ -217,7 +204,7 @@ impl<D: ShardDirector + 'static> ServerInstance for SlotContext<DataSlot<D>> {
     }
 
     fn is_closing(&self) -> bool {
-        self.local().is_closing()
+        self.local().tasks().is_closing()
     }
 }
 
@@ -228,7 +215,7 @@ impl<D: ShardDirector + 'static> Bridged for DataSlot<D> {
 impl<D: ShardDirector + 'static> fmt::Debug for DataSlot<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DataSlot")
-            .field("closing", &self.is_closing())
+            .field("closing", &self.tasks.is_closing())
             .finish_non_exhaustive()
     }
 }

@@ -56,8 +56,8 @@ async fn test_calls_find_a_shard_again_without_the_ctl_slot() {
             let answered = server.status(accepting, 1).await;
             assert_eq!(answered.unwrap(), "slot 0 runs [1]");
         }
-        // Nothing can say where another shard is: the server closes
-        assert_eq!(server.open(1, 2).await.unwrap_err(), Code::Unavailable);
+        // Nothing can say where another shard is
+        assert_eq!(server.open(1, 2).await.unwrap(), "slot 1 runs []");
     })
     .await;
 }

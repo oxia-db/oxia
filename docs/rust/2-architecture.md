@@ -75,9 +75,9 @@ and `ShardError` give theirs, as Go's `IntoGrpcStatusError` does.
   coordinator's message in the crate, or in those of its storage.
 - **The ctl slot knows nothing of the shards** but which slot has each, and how many of
   each slot lead. Its operations are what a whole server is asked for: bind it to an
-  instance, give the assignments, find a shard, place it on a slot, count it no more once it is deleted. They run for
-  the messages that it gets and for the calls that it serves, and it tells the data slots
-  what they have to hear of ([routing](3-routing.md) §5, §9).
+  instance, give the assignments, find a shard, place it on a slot, count it no more once
+  it is deleted. They run for the messages that it gets and for the calls that it serves,
+  and it tells the data slots what they have to hear of ([routing](3-routing.md) §5, §9).
 
 ## 2. Threads
 

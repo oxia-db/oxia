@@ -79,7 +79,13 @@ impl TestServer {
         let data = Slots::new("data", 1)
             .mailbox(move |_: SlotContext| {
                 // Every call crosses to the ctl slot: none reads the instance here
-                new_data_slot(&dir, latest.clone(), Arc::default(), LeaderCount::default())
+                new_data_slot(
+                    CancellationToken::new(),
+                    &dir,
+                    latest.clone(),
+                    Arc::default(),
+                    LeaderCount::default(),
+                )
             })
             .bridge(&bridge)
             .add_server(move |slot_ctx: SlotContext<TestData>| {

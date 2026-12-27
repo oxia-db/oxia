@@ -16,6 +16,7 @@
 //! holds the ctl slot to choose what happens before a question of the data slot is answered, and
 //! leaves the task that asks alone to choose what happens before it reads the answer.
 
+use std::cell::Cell;
 use std::net::{Ipv4Addr, TcpListener};
 use std::pin::pin;
 use std::time::Duration;
@@ -130,7 +131,6 @@ async fn test_data_slot_find_slot_without_a_slot() {
     let unbound = async |slot_ctx: &SlotContext<TestData>| {
         let found = TestData::find_or_assign_slot(slot_ctx, 1, false);
         assert_eq!(found.await, None);
-        assert!(!slot_ctx.local().is_closing());
     };
     on_data_slot(Start::Unbound, unbound, stop).await;
 
@@ -138,7 +138,6 @@ async fn test_data_slot_find_slot_without_a_slot() {
         let state = slot_ctx.local();
         let found = TestData::find_or_assign_slot(slot_ctx, 1, false);
         assert_eq!(found.await, None);
-        assert!(!state.is_closing());
         assert_eq!(format!("{state:?}"), "DataSlot { closing: false, .. }");
 
         // The ctl slot stops, and loses the question
@@ -147,7 +146,6 @@ async fn test_data_slot_find_slot_without_a_slot() {
         assert!(poll_now(call.as_mut()).is_pending());
         held.fail();
         assert_eq!(call.await, None);
-        assert!(state.is_closing());
     };
     on_data_slot(Start::Bound, check, async |ctl| {
         let failed = ctl.await.unwrap_err().to_string();
@@ -208,7 +206,14 @@ async fn test_data_slot_takes_the_assignments() {
     for leader in ["server1", "server2"] {
         publish(leader);
     }
-    let slot = new_data_slot(&wal_dir.0, latest, Arc::default(), LeaderCount::default());
+    let ctx = CancellationToken::new();
+    let slot = new_data_slot(
+        ctx,
+        &wal_dir.0,
+        latest,
+        Arc::default(),
+        LeaderCount::default(),
+    );
     let assignments = slot.assignments();
     assert!(!assignments.initialized());
     assignments.changed().await;
@@ -270,7 +275,7 @@ async fn test_data_slot_shuts_down() {
         assert!(poll_now(changed.as_mut()).is_pending());
 
         state.on_shutdown(slot_ctx).await;
-        assert!(state.is_closing());
+        assert!(state.tasks().is_closing());
         // They close
         assert!(poll_now(changed).is_ready());
         assert_eq!(replicate.await.err().unwrap().code(), Code::Cancelled);
@@ -281,12 +286,10 @@ async fn test_data_slot_shuts_down() {
         assert_eq!(open(slot_ctx, 2).await, None);
         assert!(state.director().get(2, None).is_err());
         assert_eq!(ask(slot_ctx, 2, false).await, Some(SlotId::new(0)));
-        assert!(state.is_closing());
+        assert!(state.tasks().is_closing());
+        // It gives no answer: the ctl slot takes it for one that has stopped
         let error = lead(slot_ctx, 1).await.unwrap_err();
-        let SlotError::LeadershipFailed { source, .. } = &error else {
-            panic!("{error}")
-        };
-        assert_eq!(source.code(), Code::Unavailable);
+        assert!(matches!(error, SlotError::SlotStopped), "{error}");
         state.stop(slot_ctx).await;
     };
     on_data_slot(Start::Bound, check, stop).await;
@@ -379,5 +382,5 @@ async fn lead(slot_ctx: &SlotContext<TestData>, shard: i64) -> Result<(), SlotEr
         reply,
     });
     slot_ctx.local().on_message(slot_ctx, message).await;
-    led.await.unwrap()
+    led.await.unwrap_or(Err(SlotError::SlotStopped))
 }

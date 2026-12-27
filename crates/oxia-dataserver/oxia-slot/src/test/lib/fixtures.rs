@@ -54,8 +54,10 @@ pub(crate) type TestData = DataSlot<Director<FileFs, GrpcReplicationProvider>>;
 pub(crate) type TestCtl = CtlSlot<Director<FileFs, GrpcReplicationProvider>>;
 
 /// A data slot, made on its own thread, which watches the `assignments`, and counts its
-/// shards that lead in `leaders`. The server is bound to `instance_id`. Its files are in `dir`.
+/// shards that lead in `leaders`. The server, whose context is `ctx`, is bound to `instance_id`. Its
+/// files are in `dir`.
 pub(crate) fn new_data_slot(
+    ctx: CancellationToken,
     dir: &Path,
     assignments: Watch<Arc<Assignments>>,
     instance_id: Arc<OnceLock<String>>,
@@ -73,7 +75,7 @@ pub(crate) fn new_data_slot(
         assignments,
         instance_id,
     );
-    DataSlot::new(CancellationToken::new(), &slot_config, leaders)
+    DataSlot::new(ctx, &slot_config, leaders)
 }
 
 /// The initial shards of a server.
@@ -153,7 +155,13 @@ pub(crate) async fn on_data_slots(
     let data = Slots::new("data", 2)
         .mailbox(move |slot_ctx: SlotContext| {
             let leaders = counted[slot_ctx.id().index()].clone();
-            new_data_slot(&dir, latest.clone(), Arc::clone(&instance_id), leaders)
+            new_data_slot(
+                CancellationToken::new(),
+                &dir,
+                latest.clone(),
+                Arc::clone(&instance_id),
+                leaders,
+            )
         })
         .bridge(&bridge)
         .add_server(move |slot_ctx: SlotContext<TestData>| {

@@ -251,28 +251,34 @@ async fn test_a_failed_handshake_binds_no_slot() {
     .await;
 }
 
-/// A server closes once its ctl slot stops. A shard that no call opened before is refused, rather
-/// than said to have no member here: its leader would send it a snapshot.
+/// The server closes once its context ends, before its slots hear of it. A shard that no call opened
+/// before is refused as the others, rather than said to have no member here: its leader would send it
+/// a snapshot.
 #[compio::test]
 async fn test_internal_calls_that_open_a_shard_are_refused_as_the_server_closes() {
     let shard = ("shard-id", "1");
-    for (path, fields) in [
-        (NEW_TERM, &[ID][..]),
-        (TRUNCATE, &[ID]),
-        (REPLICATE, &[ID, shard]),
-        (SEND_SNAPSHOT, &[ID, shard]),
+    for (path, fields, is_open) in [
+        (NEW_TERM, &[ID][..], true),
+        (NEW_TERM, &[ID], false),
+        (TRUNCATE, &[ID], false),
+        (REPLICATE, &[ID, shard], true),
+        (REPLICATE, &[ID, shard], false),
+        (SEND_SNAPSHOT, &[ID, shard], false),
     ] {
         with_server(Start::Bound, async |server| {
-            server.stop_ctl_slot().await;
-            let client = server.client(0, Port::Internal, AUTHORITY);
-            // The slot knows that the server closes when the second one comes
-            for _ in 0..2 {
+            if is_open {
+                server.open(0, 1).await.unwrap();
+            }
+            server.ctx.cancel();
+            for accepting in [0, 1] {
+                let client = server.client(accepting, Port::Internal, AUTHORITY);
                 let refused = invoke(&client, path, fields, b"\x10\x01").await;
                 let refused = ProtocolError::from_status(&refused.unwrap_err());
                 assert_eq!(refused, Some(ProtocolError::ResourceUnavailable), "{path}");
+                // It still answers what no shard has a part in
+                let answered = server.call(accepting, "/unknown", &[ID], b"").await;
+                answered.unwrap();
             }
-            // It still answers what no shard has a part in
-            server.call(0, "/unknown", &[ID], b"").await.unwrap();
         })
         .await;
     }
