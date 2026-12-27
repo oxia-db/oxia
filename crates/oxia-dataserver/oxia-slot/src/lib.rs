@@ -15,9 +15,18 @@
 //! The slots of the data server: the data slots, which run the shards and serve the ports, and the ctl
 //! slot, which places the shards and changes the whole server.
 
+#![allow(
+    dead_code,
+    unused_imports,
+    reason = "the slots come in parts, and nothing starts them before the last"
+)]
+
 mod admission;
 mod assignments;
 mod ctl;
 mod data;
 mod initial;
 mod route;
+
+// The allocator of the tests, whose counters `allocated_bytes` reads (D39)
+oxia_rt::test_global_allocator!();

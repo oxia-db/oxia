@@ -12,4 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The shard assignments, as the coordinator sends them.
+//! The shard assignments, as the coordinator sends them: the namespaces, their shards and the
+//! leader of each: a version of them, which the ctl slot makes, and what each data slot has of the
+//! latest, with the streams of its clients.
+
+mod assignments;
+mod client_updates;
+mod slot_assignments;
+
+pub use self::assignments::Assignments;
+pub(crate) use self::client_updates::ClientUpdates;
+pub(crate) use self::slot_assignments::SlotAssignments;
+
+#[cfg(test)]
+#[path = "../test/assignments/mod.rs"]
+mod tests;
