@@ -30,7 +30,7 @@ use roble::Fs;
 use super::Leader;
 use crate::ShardReader;
 use crate::error::ShardError;
-use crate::storage::log::LogReader;
+use crate::storage::log::WatchedOffset;
 
 /// What a leader serves the reads with: those of the clients, through their shard, and of the status
 /// of the shard. It keeps the database open, as each read of it does.
@@ -38,7 +38,7 @@ use crate::storage::log::LogReader;
 pub(crate) struct LeaderReader<F: Fs> {
     shard: i64,
     db: DbReader<F>,
-    log: LogReader,
+    committed: WatchedOffset,
     /// Whether the term has notifications.
     notifications_enabled: bool,
     /// The context of the streams of the clients, which outlasts the term.
@@ -52,7 +52,7 @@ impl<F: Fs> LeaderReader<F> {
         LeaderReader {
             shard: shard_ctx.id,
             db: db.clone(),
-            log: leader.log.clone(),
+            committed: leader.committed.clone(),
             notifications_enabled: db.term().config.notifications_enabled,
             streams: Rc::clone(&shard_ctx.opened().streams.borrow()),
         }
@@ -124,7 +124,7 @@ impl<F: Fs + 'static> ShardReader for LeaderReader<F> {
                 INVALID_OFFSET => offset,
                 trimmed => offset.max(trimmed),
             },
-            None => self.log.quorum_commit_offset(),
+            None => self.committed.get(),
         };
         let shard = self.shard;
         tracing::debug!(shard, offset, "Sending first dummy notification");

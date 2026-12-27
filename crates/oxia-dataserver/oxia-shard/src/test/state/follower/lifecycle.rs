@@ -71,8 +71,8 @@ async fn test_follower_restore_commit_offset() {
 #[compio::test]
 async fn test_follower_stop_drops_its_handles_on_the_database() {
     simulate(async |env| {
-        let (shard_ctx, log, db) = env.open_files().await;
-        let (state, fenced) = ShardState::new(shard_ctx, log, db).new_term(1, None).await;
+        let (shard_ctx, files) = env.open_files().await;
+        let (state, fenced) = ShardState::new(shard_ctx, files).new_term(1, None).await;
         fenced.unwrap();
         let (leader, requests, replies) = LocalClient::open(AHEAD);
         let stream = Stream { requests, replies };
@@ -86,7 +86,7 @@ async fn test_follower_stop_drops_its_handles_on_the_database() {
         let db = format!("{:?}", state.reader());
         assert_eq!(db, "DbReader { handles: 2, .. }");
 
-        let (log, db) = state.stop().await;
+        let (log, db, _) = state.stop().await;
         assert_eq!(format!("{:?}", db.reader()), "DbReader { handles: 1, .. }");
         assert_eq!(log.reader().last_offset(), 0);
         assert!(matches!(ended.await, Ok(Err(ShardError::StreamEnded))));

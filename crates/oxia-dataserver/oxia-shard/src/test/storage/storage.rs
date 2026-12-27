@@ -34,8 +34,7 @@ use crate::{DirectorConfig, LeaderCount, LogConfig};
 /// What a state has of a shard.
 pub(crate) type Files = (
     Rc<ShardContext<SimFs, FakeReplicationProvider>>,
-    Log,
-    Db<SimFs>,
+    OpenFiles<SimFs>,
 );
 
 /// Records `term` in `db`, as a new term does.
@@ -79,9 +78,9 @@ pub(crate) async fn open_on(
     let key_sorting = Some(Encoder::Hierarchical);
     let shard_ctx = Rc::new(shard_ctx);
     let opened = open(Rc::clone(&shard_ctx), NAMESPACE, key_sorting).await;
-    let (log, mut db) = opened.unwrap();
+    let (log, mut db, commit) = opened.unwrap();
     record_term(&mut db, 1).await;
-    (shard_ctx, log, db)
+    (shard_ctx, (log, db, commit))
 }
 
 /// Those of `shard` in term 1, with the log in `dir`.
@@ -91,10 +90,10 @@ pub(crate) async fn open_in(dir: &Path, shard: i64) -> Files {
 }
 
 /// Has the log hold forty entries of 8 KiB, more than a segment, which are committed.
-async fn commit_segments(log: &mut Log) {
+async fn commit_segments(log: &Log, commit: &mut CommitOffset) {
     let entries = (0..40).map(|n| write_entry(n, puts(vec![put("k", "v".repeat(8 * 1024))])));
     append_all(log.wal(), entries).await;
-    log.commit_up_to(39);
+    commit.commit(39);
 }
 
 /// Waits until the log has trimmed a segment, a second at most: whether it has.
@@ -116,13 +115,13 @@ async fn test_storage_flushes_the_database_before_the_log_trims() {
         run("flushes", async |dir| {
             let fs = SimFs::new();
             let config = log_config_with(&dir, SEGMENT_SIZE);
-            let (shard_ctx, mut log, mut db) =
+            let (shard_ctx, (log, mut db, mut commit)) =
                 open_files(fs.clone(), config, Rc::default(), 0).await;
-            commit_segments(&mut log).await;
+            commit_segments(&log, &mut commit).await;
             if fails {
                 fs.fail_at(1);
             }
-            let mut applying = Applying::new(&shard_ctx, 1, log.reader());
+            let mut applying = Applying::new(&shard_ctx, 1, log.reader(), commit.committed());
             applying.apply_up_to(&mut db, 39).await.unwrap();
             assert_eq!(is_trimmed(&log).await, !fails);
             if !fails {
@@ -143,10 +142,10 @@ async fn test_storage_flushes_the_database_before_the_log_trims() {
 #[compio::test]
 async fn test_storage_closes_the_database_while_the_log_is_open() {
     run("closes", async |dir| {
-        let (shard_ctx, mut log, mut db) = open_in(&dir, 0).await;
-        commit_segments(&mut log).await;
+        let (shard_ctx, (log, mut db, mut commit)) = open_in(&dir, 0).await;
+        commit_segments(&log, &mut commit).await;
         let weak = db.reader().downgrade();
-        let mut applying = Applying::new(&shard_ctx, 1, log.reader());
+        let mut applying = Applying::new(&shard_ctx, 1, log.reader(), commit.committed());
         // The segments are trimmed only as this ends, or once the database has closed
         applying.apply_up_to(&mut db, 39).await.unwrap();
         drop(applying);

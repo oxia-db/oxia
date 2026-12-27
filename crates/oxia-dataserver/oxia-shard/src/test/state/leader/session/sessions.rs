@@ -192,12 +192,12 @@ async fn test_session_manager_stop_during_expiry_proposal() {
                     state
                 }
                 "close" => {
-                    let (log, db) = state.stop().await;
+                    let (log, db, _) = state.stop().await;
                     storage::close(log, db).await.unwrap();
                     None
                 }
                 _ => {
-                    let (log, db) = state.stop().await;
+                    let (log, db, _) = state.stop().await;
                     log.delete().await.unwrap();
                     db.delete().await.unwrap();
                     None
@@ -208,7 +208,7 @@ async fn test_session_manager_stop_during_expiry_proposal() {
             oxia_rt::sleep(Duration::from_secs(1)).await;
             if let Some(state) = state {
                 assert!(is_stored(&state, id).await);
-                let (log, db) = state.stop().await;
+                let (log, db, _) = state.stop().await;
                 storage::close(log, db).await.unwrap();
             }
         })
@@ -231,7 +231,7 @@ async fn test_session_manager_stopped_manager_does_not_write() {
         state.leader().unwrap().sessions.keep_alive(id).unwrap();
         let err = stopped.keep_alive(id).unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
-        let (log, db) = state.stop().await;
+        let (log, db, _) = state.stop().await;
         storage::close(log, db).await.unwrap();
     })
     .await;

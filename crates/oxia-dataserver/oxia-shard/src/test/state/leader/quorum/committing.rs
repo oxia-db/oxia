@@ -338,8 +338,9 @@ async fn what_is_in_flight_as_the_term_ends_counts() {
         term.quorum.ctx().cancel();
         term.run();
         assert_eq!(term.committed(), INVALID_OFFSET);
+        let committed = term.quorum.committed.clone();
         let log = term.close().await;
-        assert_eq!(log.quorum_commit_offset(), 1);
+        assert_eq!(committed.get(), 1);
         assert_eq!((log.durable_offset(), log.next_offset()), (2, 3));
     })
     .await;
@@ -620,12 +621,12 @@ async fn the_future_of_the_task_is_small() {
 /// The files of a shard in term 1, whose log may have entries of an earlier term, with its quorum of
 /// `replication_factor` members, whose task doesn't run yet.
 async fn parts(env: &Env, replication_factor: u32) -> Parts {
-    let (shard_ctx, log, mut db) = env.open_files().await;
+    let (shard_ctx, (log, mut db, commit)) = env.open_files().await;
     record_term(&mut db, 1).await;
     let head = log.reader().last_entry_id().await.unwrap();
     let ctx = CancellationToken::new();
     let (quorum, answers, committing) =
-        Quorum::with_loop_held_back(ctx, &shard_ctx, 1, log, head, replication_factor);
+        Quorum::with_loop_held_back(ctx, &shard_ctx, 1, (log, commit), head, replication_factor);
     (quorum, answers, committing, db)
 }
 
@@ -706,7 +707,7 @@ impl Term {
     }
 
     fn committed(&self) -> i64 {
-        self.reader.quorum_commit_offset()
+        self.quorum.committed.get()
     }
 
     /// The offsets of the entries whose answers came to the worker since the last call.
@@ -720,7 +721,7 @@ impl Term {
         // The quorum waits for the tasks that it started, and not for this one
         self.quorum.tasks.ctx().cancel();
         self.committing.await;
-        let log = self.quorum.close().await;
+        let (log, _) = self.quorum.close().await;
         // The test may have closed the log
         let _ = storage::close(log, self.db).await;
         self.reader

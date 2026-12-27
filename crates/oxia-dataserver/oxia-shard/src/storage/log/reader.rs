@@ -19,7 +19,7 @@ use fanwal::Cursor;
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{EntryId, LogEntryView};
 
-use super::{OffsetSubscription, WatchedOffset, to_offset};
+use super::{WatchedOffset, to_offset};
 use crate::error::ShardError;
 
 /// What reads the [`Log`](super::Log) of a shard. A clone is another reader. None keeps the log open:
@@ -31,22 +31,13 @@ use crate::error::ShardError;
 pub(crate) struct LogReader {
     /// fanwal's handle, which only the owner of the log writes with.
     pub(super) wal: fanwal::Log,
-    pub(super) quorum_commit: WatchedOffset,
     applied: WatchedOffset,
 }
 
 impl LogReader {
-    /// The first reader of `wal`, which watches `quorum_commit` and `applied`.
-    pub(super) fn new(
-        wal: fanwal::Log,
-        quorum_commit: WatchedOffset,
-        applied: WatchedOffset,
-    ) -> Self {
-        LogReader {
-            wal,
-            quorum_commit,
-            applied,
-        }
+    /// The first reader of `wal`, which watches `applied`.
+    pub(super) fn new(wal: fanwal::Log, applied: WatchedOffset) -> Self {
+        LogReader { wal, applied }
     }
 
     /// Where the log starts: at its first entry, or at the next one when it holds none.
@@ -87,16 +78,6 @@ impl LogReader {
     /// or not. It goes back once an append fails, which drops those after it.
     pub(crate) fn next_offset(&self) -> i64 {
         to_offset(self.wal.next_offset())
-    }
-
-    /// The offset up to which a majority holds the entries, and this member too.
-    pub(crate) fn quorum_commit_offset(&self) -> i64 {
-        self.quorum_commit.get()
-    }
-
-    /// For a task that waits for the quorum commit offset.
-    pub(crate) fn subscribe_quorum_commit(&self) -> OffsetSubscription {
-        self.quorum_commit.subscribe()
     }
 
     /// The offset of the last entry applied to the database, for what applies them, which moves it: the

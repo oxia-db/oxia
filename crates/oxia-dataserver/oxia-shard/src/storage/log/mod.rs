@@ -15,9 +15,9 @@
 //! The log of a shard. As the [database](oxia_db), it has one owner, which alone changes it, and
 //! anyone can read it:
 //!
-//! - who has the [`Log`] appends the entries to it, moves its quorum commit offset, and drops what
-//!   the leader of a new term doesn't have. It goes from one role of the shard to the next, with
-//!   the database ([storage](crate::storage)). The quorum of a leader has it, or the upstream of a
+//! - who has the [`Log`] appends the entries to it, and drops what the leader of a new term doesn't
+//!   have. It goes from one role of the shard to the next, with the database, and with what is
+//!   committed of it ([storage](crate::storage)). The quorum of a leader has it, or the upstream of a
 //!   follower. In the other roles, nobody appends to it;
 //! - everyone else has a [`LogReader`]: the [worker](crate::state::apply_committed) that applies
 //!   the entries, and the streams that send them to the other members. Each follows the log with a
@@ -28,8 +28,9 @@
 //!
 //! - `durable_offset`: the entries up to it are on the disk of this member. The log moves it, and a
 //!   cursor waits there for the next one;
-//! - `quorum_commit_offset`: a majority holds the entries up to it, and this member too. The log
-//!   never drops them;
+//! - the [commit offset](crate::state::CommitOffset): a majority holds the entries up to it, and
+//!   this member too. The state of the shard has it, and moves it. The log watches it, and never
+//!   drops them;
 //! - `applied_offset`: the entries up to it are in the database. The worker moves it, and the log
 //!   trims up to it by itself, once it had the database flushed (`hooks`).
 //!
@@ -42,7 +43,7 @@ mod offsets;
 mod reader;
 
 pub(crate) use self::log::Log;
-pub(crate) use self::offsets::{OffsetSubscription, WatchedOffset, to_offset};
+pub(crate) use self::offsets::{WatchedOffset, to_offset};
 pub(crate) use self::reader::LogReader;
 
 // The fixtures of the logs, which the tests of other modules use

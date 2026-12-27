@@ -20,9 +20,9 @@ use oxia_db::INVALID_OFFSET;
 /// An offset that others wait for, which only moves forward, or [`INVALID_OFFSET`] until the first
 /// entry. The clones are the same one.
 ///
-/// A log watches two of them, and one owner moves each: who has the [`Log`](super::Log) moves the
-/// quorum commit offset, and the [`ApplyWorker`](crate::state::apply_committed::ApplyWorker) the
-/// applied one.
+/// A log watches two of them, and one owner moves each: who has the
+/// [`CommitOffset`](crate::state::CommitOffset) moves the commit offset, and the
+/// [`ApplyWorker`](crate::state::apply_committed::ApplyWorker) the applied one.
 #[derive(Clone, Debug)]
 pub(crate) struct WatchedOffset(CommitWatch);
 
@@ -42,7 +42,7 @@ impl WatchedOffset {
         }
     }
 
-    pub(super) fn subscribe(&self) -> OffsetSubscription {
+    pub(crate) fn subscribe(&self) -> OffsetSubscription {
         OffsetSubscription(self.0.subscribe())
     }
 

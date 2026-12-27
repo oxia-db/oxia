@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise};
-use oxia_db::{Database, DatabaseReader, Db, DbReader, INVALID_TERM};
+use oxia_db::{Database, DatabaseReader, DbReader, INVALID_TERM};
 use roble::Fs;
 
 use super::snapshot;
@@ -29,7 +29,7 @@ use crate::replication::ReplicationProvider;
 use crate::state::fenced::{check_new_term, fence, truncate};
 use crate::state::leader;
 use crate::state::{Outcome, ShardRole};
-use crate::storage::log::Log;
+use crate::storage::OpenFiles;
 use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// A shard that takes the entries of the leader of its term, and applies those that the
@@ -42,21 +42,21 @@ pub(crate) struct Follower<F: Fs, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
-    /// The follower of `log` and `db`, whose role ended: it has nothing of the leader yet, and keeps
+    /// The follower of `files`, whose role ended: it has nothing of the leader yet, and keeps
     /// only what is in the range of `split`, if any, of what it applies.
     pub(crate) fn new(
         shard_ctx: Rc<ShardContext<F, R>>,
-        log: Log,
-        db: Db<F>,
+        files: OpenFiles<F>,
         split: Option<SplitRange>,
     ) -> Self {
         // Another member leads: the streams that the clients opened here end
         let next = Rc::new(shard_ctx.tasks.ctx().child_token());
         shard_ctx.opened().streams.replace(next).cancel();
         // A stream alone makes no follower, as in Go: its first entry does, or a truncation, or a snapshot
+        let (log, db, _) = &files;
         shard_ctx.become_fenced(db.reader().term().number, log.reader().clone());
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
-        let upstream = Upstream::new(shard_ctx, log, db, hash_range);
+        let upstream = Upstream::new(shard_ctx, files, hash_range);
         Follower { upstream, split }
     }
 
@@ -80,7 +80,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
         self.upstream.reader()
     }
 
-    async fn stop(self) -> (Log, Db<F>) {
+    async fn stop(self) -> OpenFiles<F> {
         self.upstream.close().await
     }
 
@@ -93,8 +93,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
             return (Some(self.into()), Err(error));
         }
         let shard_ctx = Rc::clone(self.shard_ctx());
-        let (log, db) = self.stop().await;
-        fence(shard_ctx, log, db, term, config).await
+        let files = self.stop().await;
+        fence(shard_ctx, files, term, config).await
     }
 
     async fn become_leader(
@@ -106,8 +106,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
             return (Some(self.into()), Err(error));
         }
         let shard_ctx = Rc::clone(self.shard_ctx());
-        let (log, db) = self.stop().await;
-        leader::become_leader(ctx, shard_ctx, log, db, leadership).await
+        let files = self.stop().await;
+        leader::become_leader(ctx, shard_ctx, files, leadership).await
     }
 
     async fn truncate(self, term: i64, head_offset: i64) -> Outcome<F, R, i64> {
@@ -124,9 +124,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
         }
         let split = self.split.clone();
         let shard_ctx = Rc::clone(self.shard_ctx());
-        let (mut log, db) = self.stop().await;
-        let truncated = truncate(&mut log, &shard_ctx, head_offset).await;
-        let follower = Follower::new(shard_ctx, log, db, split);
+        let mut files = self.stop().await;
+        let truncated = truncate(&mut files.0, &shard_ctx, head_offset).await;
+        let follower = Follower::new(shard_ctx, files, split);
         if truncated.is_ok() {
             follower.shard_ctx().become_follower();
         }
@@ -161,10 +161,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
         }
         if split.is_some() && split != self.split {
             let shard_ctx = Rc::clone(self.shard_ctx());
-            let (log, db) = self.stop().await;
+            let files = self.stop().await;
             // Once its stream has ended, whose first entry makes it a follower
             let role = shard_ctx.role();
-            self = Follower::new(shard_ctx, log, db, split);
+            self = Follower::new(shard_ctx, files, split);
             if role == Role::Follower {
                 self.shard_ctx().become_follower();
             }

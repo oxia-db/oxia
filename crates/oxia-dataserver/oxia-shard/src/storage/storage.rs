@@ -25,7 +25,12 @@ use roble::Fs;
 
 use crate::context::ShardContext;
 use crate::error::ShardError;
+use crate::state::CommitOffset;
 use crate::storage::log::{Log, WatchedOffset};
+
+/// What a state of a shard has, and passes on to the next: its log, its database, and what is
+/// committed.
+pub(crate) type OpenFiles<F> = (Log, Db<F>, CommitOffset);
 
 /// Opens the database of the shard, in `namespace`, with the key sorting `key_sorting`, or with
 /// its own without one, then its log, whose recovery discards only the entries
@@ -35,7 +40,7 @@ pub(crate) async fn open<F: Fs + 'static, R: 'static>(
     shard_ctx: Rc<ShardContext<F, R>>,
     namespace: &str,
     key_sorting: Option<Encoder>,
-) -> Result<(Log, Db<F>), ShardError> {
+) -> Result<OpenFiles<F>, ShardError> {
     let (databases, log_config) = (&shard_ctx.config.databases, &shard_ctx.config.log_config);
     let shard = shard_ctx.id;
     let remove_log = async || {
@@ -51,6 +56,7 @@ pub(crate) async fn open<F: Fs + 'static, R: 'static>(
     finished.await?;
     let db = databases.open(namespace, shard, key_sorting).await?;
     let applied = WatchedOffset::at(db.reader().applied_offset());
+    let commit = CommitOffset::at(applied.get());
     // Weak: the database closes once its last reader is dropped, and whoever still reads the log keeps
     // this with it
     let weak = db.reader().downgrade();
@@ -61,12 +67,20 @@ pub(crate) async fn open<F: Fs + 'static, R: 'static>(
         None => Ok(()),
     };
     let log_buffer = &shard_ctx.config.log_buffer;
-    let log = Log::open(log_config, log_buffer, namespace, shard, &applied, flush);
+    let log = Log::open(
+        log_config,
+        log_buffer,
+        namespace,
+        shard,
+        &applied,
+        commit.committed(),
+        flush,
+    );
     match log.await {
         Ok(log) => {
             #[cfg(any(test, feature = "test-util"))]
             (shard_ctx.files).replace(Some((db.reader().downgrade(), log.reader().clone())));
-            Ok((log, db))
+            Ok((log, db, commit))
         }
         Err(error) => {
             let _ = db.close().await;
@@ -81,7 +95,7 @@ pub(crate) async fn open<F: Fs + 'static, R: 'static>(
 pub(crate) async fn recover<F: Fs + 'static, R: 'static>(
     shard_ctx: Rc<ShardContext<F, R>>,
     heard: i64,
-) -> Option<(Log, Db<F>)> {
+) -> Option<OpenFiles<F>> {
     let (namespace, shard) = (shard_ctx.namespace(), shard_ctx.id);
     tracing::warn!(namespace, shard, "Recovering database after a failure");
     let opened = open(Rc::clone(&shard_ctx), namespace, None).await;
@@ -93,9 +107,9 @@ pub(crate) async fn recover<F: Fs + 'static, R: 'static>(
             "Failed to recover database, the shard is closed until its next call"
         );
     });
-    let (mut log, db) = opened.ok()?;
-    log.hear(heard);
-    Some((log, db))
+    let (log, db, mut commit) = opened.ok()?;
+    commit.hear(heard);
+    Some((log, db, commit))
 }
 
 /// The time that is written into the entries and the records, in milliseconds.

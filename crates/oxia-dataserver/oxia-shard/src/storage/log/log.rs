@@ -42,8 +42,6 @@ pub(crate) struct Log {
     reader: LogReader,
     /// Where its files are.
     dir: PathBuf,
-    /// The highest commit offset that a leader told this member, or its own if none did.
-    heard_offset: i64,
     /// The buffer that the entries are encoded in, kept from one to the next (D39).
     encoded: Vec<u8>,
 }
@@ -55,7 +53,8 @@ impl Log {
     /// starts over after them.
     ///
     /// The log caches its entries in `buffer`, the data slot's. It trims them up to `applied`, as
-    /// that moves, each time once `before_trim` has made durable what applying them did.
+    /// that moves, each time once `before_trim` has made durable what applying them did. It drops no
+    /// entry that is `committed`, which moves too.
     ///
     /// # Errors
     ///
@@ -66,11 +65,10 @@ impl Log {
         namespace: &str,
         shard: i64,
         applied: &WatchedOffset,
+        committed: &WatchedOffset,
         before_trim: impl AsyncFn() -> io::Result<()> + 'static,
     ) -> Result<Self, ShardError> {
         let applied_offset = applied.get();
-        // What is applied is committed
-        let quorum_commit = WatchedOffset::at(applied_offset);
         let next_offset = u64::try_from(applied_offset + 1).unwrap_or(0);
         let dir = shard_dir(config, namespace, shard)?;
         let hooks = ShardHooks {
@@ -83,7 +81,7 @@ impl Log {
             .segment_size(config.segment_size)
             .buffer(buffer)
             .commit_watch(applied.watch())
-            .quorum_commit_watch(quorum_commit.watch())
+            .quorum_commit_watch(committed.watch())
             .initial_offset(next_offset)
             .meter_provider(meter_provider())
             .metric_attributes(&labels_for_shard(namespace, shard))
@@ -101,9 +99,8 @@ impl Log {
             wal.reset(next_offset, 0).await?;
         }
         Ok(Log {
-            reader: LogReader::new(wal, quorum_commit, applied.clone()),
+            reader: LogReader::new(wal, applied.clone()),
             dir,
-            heard_offset: applied_offset,
             encoded: Vec::new(),
         })
     }
@@ -144,29 +141,6 @@ impl Log {
         // An entry holds its own offset: the log refuses it at any other
         let offset = u64::try_from(entry.offset).unwrap_or(u64::MAX);
         self.reader.wal.append(offset, &self.encoded)
-    }
-
-    /// Moves the quorum commit offset to `offset`, if that is forward: a majority holds the entries
-    /// up to it, and so does this member. The log never drops them from then on.
-    pub(crate) fn commit_up_to(&mut self, offset: i64) {
-        self.reader.quorum_commit.set(offset);
-    }
-
-    /// The highest commit offset that a leader told this member, which can be past what the
-    /// member holds.
-    pub(crate) fn heard_offset(&self) -> i64 {
-        self.heard_offset
-    }
-
-    /// A leader told this member that the entries up to `offset` are committed.
-    pub(crate) fn hear(&mut self, offset: i64) {
-        self.heard_offset = self.heard_offset.max(offset);
-    }
-
-    /// Forgets what the leaders told this member, which led since: it knows what its own
-    /// quorum committed.
-    pub(crate) fn forget_heard(&mut self) {
-        self.heard_offset = self.reader.quorum_commit_offset();
     }
 
     /// Empties the log, which goes on at `offset`, chained after `previous_crc`: the CRC of the

@@ -32,7 +32,6 @@ use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::tests::FakeReplicationProvider;
 use crate::storage;
-use crate::storage::log::Log;
 use crate::storage::log::tests::{
     TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
 };
@@ -106,15 +105,17 @@ impl<F: Fs + 'static> Env<F> {
     /// The log and the database of the shard, for a test of a role that no shard runs.
     pub(super) async fn open_files(
         &self,
-    ) -> (Rc<ShardContext<F, FakeReplicationProvider>>, Log, Db<F>) {
+    ) -> (
+        Rc<ShardContext<F, FakeReplicationProvider>>,
+        storage::OpenFiles<F>,
+    ) {
         let config = config(&self.databases, &self.wal, &self.log_buffer);
         let ctx = CancellationToken::new();
         let shard_ctx = ShardContext::new(ctx, SHARD, Rc::new(config), LeaderCount::default());
         shard_ctx.open_in(NAMESPACE);
         let shard_ctx = Rc::new(shard_ctx);
         let opened = storage::open(Rc::clone(&shard_ctx), NAMESPACE, None).await;
-        let (log, db) = opened.unwrap();
-        (shard_ctx, log, db)
+        (shard_ctx, opened.unwrap())
     }
 
     pub(super) async fn open_db(&self) -> Db<F> {

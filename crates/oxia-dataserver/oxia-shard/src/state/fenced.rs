@@ -25,7 +25,7 @@ use std::rc::Rc;
 use buffa::EnumValue;
 use oxia_async::{CancellationToken, Promise};
 use oxia_db::{
-    Database, DatabaseReader, Db, DbReader, INVALID_OFFSET, INVALID_TERM, Term, TermConfig, feature,
+    Database, DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM, Term, TermConfig, feature,
 };
 use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
@@ -37,8 +37,9 @@ use crate::replication::ReplicationProvider;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::follower::{Follower, snapshot};
 use crate::state::leader;
-use crate::state::{Outcome, ShardRole, ShardState};
+use crate::state::{CommitOffset, Outcome, ShardRole, ShardState};
 use crate::storage;
+use crate::storage::OpenFiles;
 use crate::storage::log::Log;
 use crate::{Leadership, NewTermConfig, SplitRange};
 
@@ -63,20 +64,23 @@ pub struct FencedHead {
 pub(crate) struct Fenced<F: Fs, R> {
     shard_ctx: Rc<ShardContext<F, R>>,
     log: Log,
+    commit: CommitOffset,
     worker: ApplyWorker<F>,
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
-    /// The shard of `log` and `db`, whose role ended, or that just opened.
-    pub(crate) fn new(shard_ctx: Rc<ShardContext<F, R>>, log: Log, db: Db<F>) -> Self {
+    /// The shard of `files`, whose role ended, or that just opened.
+    pub(crate) fn new(shard_ctx: Rc<ShardContext<F, R>>, files: OpenFiles<F>) -> Self {
+        let (log, db, commit) = files;
         let term = db.reader().term().number;
         shard_ctx.become_fenced(term, log.reader().clone());
         let ctx = shard_ctx.tasks.ctx().child_token();
-        let applying = Applying::new(&shard_ctx, term, log.reader());
+        let applying = Applying::new(&shard_ctx, term, log.reader(), commit.committed());
         let worker = ApplyWorker::new(ctx, applying, db);
         Fenced {
             shard_ctx,
             log,
+            commit,
             worker,
         }
     }
@@ -91,7 +95,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
             // entry of no term
             head_entry_id.offset = reader.applied_offset();
         }
-        let commit_offset = reader.quorum_commit_offset().max(self.log.heard_offset());
+        let commit_offset = self.commit.committed().get().max(self.commit.heard());
         tracing::info!(
             namespace = shard_ctx.namespace(),
             shard = shard_ctx.id,
@@ -120,8 +124,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Fenc
         &self.worker.reader
     }
 
-    async fn stop(self) -> (Log, Db<F>) {
-        (self.log, self.worker.stop().await)
+    async fn stop(self) -> OpenFiles<F> {
+        (self.log, self.worker.stop().await, self.commit)
     }
 
     async fn new_term(
@@ -133,8 +137,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Fenc
             return (Some(self.into()), Err(error));
         }
         let shard_ctx = Rc::clone(&self.shard_ctx);
-        let (log, db) = self.stop().await;
-        fence(shard_ctx, log, db, term, config).await
+        let files = self.stop().await;
+        fence(shard_ctx, files, term, config).await
     }
 
     async fn become_leader(
@@ -146,8 +150,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Fenc
             return (Some(self.into()), Err(error));
         }
         let shard_ctx = Rc::clone(&self.shard_ctx);
-        let (log, db) = self.stop().await;
-        leader::become_leader(ctx, shard_ctx, log, db, leadership).await
+        let files = self.stop().await;
+        leader::become_leader(ctx, shard_ctx, files, leadership).await
     }
 
     async fn truncate(mut self, term: i64, head_offset: i64) -> Outcome<F, R, i64> {
@@ -157,8 +161,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Fenc
         match truncate(&mut self.log, &self.shard_ctx, head_offset).await {
             Ok(head_offset) => {
                 let shard_ctx = Rc::clone(&self.shard_ctx);
-                let (log, db) = self.stop().await;
-                let follower = Follower::new(shard_ctx, log, db, None);
+                let files = self.stop().await;
+                let follower = Follower::new(shard_ctx, files, None);
                 follower.shard_ctx().become_follower();
                 (Some(follower.into()), Ok(head_offset))
             }
@@ -178,8 +182,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Fenc
             return (Some(self.into()), Err(error));
         }
         let shard_ctx = Rc::clone(&self.shard_ctx);
-        let (log, db) = self.stop().await;
-        let mut follower = Follower::new(shard_ctx, log, db, split);
+        let files = self.stop().await;
+        let mut follower = Follower::new(shard_ctx, files, split);
         let ended = follower.follow(stream);
         (Some(follower.into()), Ok(ended))
     }
@@ -195,7 +199,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Fenc
     }
 }
 
-/// Fences the shard of `log` and `db`, whose role ended, in `term`, with `config`, once they
+/// Fences the shard of `files`, whose role ended, in `term`, with `config`, once they
 /// are [checked](check_new_term).
 ///
 /// The database takes the key sorting of the term: one that a stream of the leader
@@ -203,15 +207,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Fenc
 /// as it was, for the next new term to convert.
 pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard_ctx: Rc<ShardContext<F, R>>,
-    mut log: Log,
-    mut db: Db<F>,
+    files: OpenFiles<F>,
     term: i64,
     config: Option<&NewTermConfig>,
 ) -> Outcome<F, R, FencedHead> {
+    let (mut log, mut db, mut commit) = files;
     let current = db.reader().key_sorting();
     let key_sorting = config.and_then(|config| config.key_sorting);
     if let Some(key_sorting) = key_sorting.filter(|wanted| *wanted != current) {
-        let heard = log.heard_offset();
+        let heard = commit.heard();
         let converted = async {
             // The open converts the database, once the two are closed. The log stays
             storage::close(log, db).await?;
@@ -222,17 +226,17 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
             )
             .await
         };
-        (log, db) = match converted.await {
+        (log, db, commit) = match converted.await {
             Ok(converted) => converted,
             Err(error) => {
                 let error = error.change_failed("database conversion failed");
                 let recovered = storage::recover(Rc::clone(&shard_ctx), heard).await;
-                let recovered = recovered.map(|(log, db)| ShardState::new(shard_ctx, log, db));
+                let recovered = recovered.map(|files| ShardState::new(shard_ctx, files));
                 return (recovered, Err(error));
             }
         };
         // The member still knows what its leaders told it
-        log.hear(heard);
+        commit.hear(heard);
     }
     let recorded = Term {
         number: term,
@@ -240,9 +244,12 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     };
     if let Err(error) = db.set_term(&recorded, storage::now_millis()).await {
         let error = ShardError::from(error).change_failed("persistent term failed");
-        return (Some(ShardState::new(shard_ctx, log, db)), Err(error));
+        return (
+            Some(ShardState::new(shard_ctx, (log, db, commit))),
+            Err(error),
+        );
     }
-    let fenced = Fenced::new(shard_ctx, log, db);
+    let fenced = Fenced::new(shard_ctx, (log, db, commit));
     let head = fenced.head().await;
     let head = head.map_err(|error| error.change_failed("get head entry failed"));
     (Some(fenced.into()), head)

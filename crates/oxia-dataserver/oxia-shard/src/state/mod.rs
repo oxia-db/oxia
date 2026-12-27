@@ -26,10 +26,12 @@
 //! has the state, and makes the changes, one at a time.
 
 pub(crate) mod apply_committed;
+mod commit_offset;
 pub(crate) mod fenced;
 pub(crate) mod follower;
 pub(crate) mod leader;
 mod notmember;
 mod state;
 
+pub(crate) use self::commit_offset::CommitOffset;
 pub(crate) use self::state::{EndedChange, Outcome, ShardRole, ShardState};

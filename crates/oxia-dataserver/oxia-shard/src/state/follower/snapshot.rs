@@ -19,7 +19,7 @@ use std::rc::Rc;
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_async::CancellationToken;
-use oxia_db::{Database, DatabaseReader, Db, DbError, INVALID_TERM, SnapshotLoader};
+use oxia_db::{Database, DatabaseReader, DbError, INVALID_TERM, SnapshotLoader};
 use oxia_proto::replication::{SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
 
@@ -31,7 +31,7 @@ use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::state::{Outcome, ShardRole, ShardState};
 use crate::storage;
-use crate::storage::log::Log;
+use crate::storage::OpenFiles;
 use oxia_stream::Requests;
 
 /// Replaces the log and the database of the shard in `role` with the snapshot of `stream`, of the
@@ -84,29 +84,29 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
         Ok(None) => return (Some(role.into()), Ok(())),
         Err(error) => return (Some(role.into()), Err(error)),
     };
-    let (log, db) = role.stop().await;
+    let files = role.stop().await;
     let loaded = match load(ctx, &shard_ctx, split.as_ref(), &first, &mut requests).await {
         Ok(loaded) => loaded,
-        Err(error) => return (Some(ShardState::new(shard_ctx, log, db)), Err(error)),
+        Err(error) => return (Some(ShardState::new(shard_ctx, files)), Err(error)),
     };
-    let heard = log.heard_offset();
-    let (log, db) = match replace(&shard_ctx, log, db, loaded).await {
+    let heard = files.2.heard();
+    let files = match replace(&shard_ctx, files, loaded).await {
         Ok(replaced) => replaced,
         Err(error) => {
             let recovered = storage::recover(Rc::clone(&shard_ctx), heard).await;
-            let recovered = recovered.map(|(log, db)| ShardState::new(shard_ctx, log, db));
+            let recovered = recovered.map(|files| ShardState::new(shard_ctx, files));
             return (recovered, Err(error));
         }
     };
     let response = SnapshotResponse {
-        ack_offset: log.reader().applied_offset(),
+        ack_offset: files.0.reader().applied_offset(),
         ..SnapshotResponse::default()
     };
     if replies.send(response.encode_to_vec()).await.is_err() {
         let error = ShardError::StreamEnded.change_failed("failed to send snapshot response");
-        return (Some(ShardState::new(shard_ctx, log, db)), Err(error));
+        return (Some(ShardState::new(shard_ctx, files)), Err(error));
     }
-    let follower = Follower::new(Rc::clone(&shard_ctx), log, db, split);
+    let follower = Follower::new(Rc::clone(&shard_ctx), files, split);
     shard_ctx.become_follower();
     (Some(follower.into()), Ok(()))
 }
@@ -186,7 +186,7 @@ async fn load<F: Fs, R>(
     }
 }
 
-/// Closes `log` and `db`, puts the snapshot that is `loaded`, whole, in the place of both, and
+/// Closes `files`, puts the snapshot that is `loaded`, whole, in the place of both, and
 /// opens it: the open then starts a new log. Until the snapshot is there, the shard has all that it
 /// had on disk, its log included. After a failure, it [recovers](storage::recover), with the one or
 /// the other.
@@ -197,11 +197,11 @@ async fn load<F: Fs, R>(
 /// failure of the former log doesn't count, as it goes.
 async fn replace<F: Fs + 'static, R: 'static>(
     shard_ctx: &Rc<ShardContext<F, R>>,
-    log: Log,
-    db: Db<F>,
+    files: OpenFiles<F>,
     loaded: Loaded<F>,
-) -> Result<(Log, Db<F>), ShardError> {
+) -> Result<OpenFiles<F>, ShardError> {
     let Loaded { mut loader, size } = loaded;
+    let (log, db, _) = files;
     let _ = log.close().await;
     let installed = async {
         let closed = db.close().await;
@@ -214,16 +214,16 @@ async fn replace<F: Fs + 'static, R: 'static>(
     installed?;
     let opened = storage::open(Rc::clone(shard_ctx), shard_ctx.namespace(), None).await;
     let opened = opened.map_err(|error| error.change_failed("failed to initialize database"));
-    let (log, db) = opened?;
+    let (log, db, commit) = opened?;
     tracing::info!(
         namespace = shard_ctx.namespace(),
         shard = shard_ctx.id,
         term = db.reader().term().number,
         snapshot_size = size,
-        commit_offset = log.reader().quorum_commit_offset(),
+        commit_offset = commit.committed().get(),
         "Successfully installed snapshot"
     );
-    Ok((log, db))
+    Ok((log, db, commit))
 }
 
 async fn load_chunk<F: Fs, R>(

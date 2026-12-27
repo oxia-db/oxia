@@ -37,7 +37,7 @@ use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
 use crate::state::leader::quorum::Voter;
-use crate::storage::log::{LogReader, to_offset};
+use crate::storage::log::{LogReader, WatchedOffset, to_offset};
 
 /// What a [`Downstream`](super::Downstream) has: who gets the entries of the leader's log, and how far
 /// they are.
@@ -46,6 +46,7 @@ pub(in crate::state::leader::quorum) struct Sending<F: Fs, R> {
     pub(in crate::state::leader::quorum) shard_ctx: Rc<ShardContext<F, R>>,
     pub(in crate::state::leader::quorum) term: i64,
     pub(in crate::state::leader::quorum) log: LogReader,
+    pub(in crate::state::leader::quorum) committed: WatchedOffset,
     /// What a snapshot is taken of.
     pub(in crate::state::leader::quorum) db: DbReader<F>,
     pub(in crate::state::leader::quorum) member: String,
@@ -164,7 +165,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         let holds_none = self.ack_offset.get() == INVALID_OFFSET;
         let seeding = self.target.is_observer() && holds_none;
         if seeding {
-            let mut commit = self.log.subscribe_quorum_commit();
+            let mut commit = self.committed.subscribe();
             let committed = self.ctx.run_until_cancelled(commit.wait(0));
             committed.await.ok_or(ShardError::StreamEnded)?;
         }
@@ -320,7 +321,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             Target::Follower { advertise_commit } => *advertise_commit,
             Target::Observer { .. } => true,
         };
-        let mut commit = self.log.subscribe_quorum_commit();
+        let mut commit = self.committed.subscribe();
         let mut sent_commit_offset = INVALID_OFFSET;
         loop {
             let advanced = sent_commit_offset + 1;
@@ -329,7 +330,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 read = cursor.next() => Some(read?.ok_or(fanwal::Error::Closed)?),
                 () = commit.wait(advanced), if advertises_commit => None,
             };
-            let commit_offset = self.log.quorum_commit_offset();
+            let commit_offset = self.committed.get();
             let append = self.append_of(read, commit_offset)?;
             stream.send(&append).await?;
             sent_commit_offset = commit_offset;

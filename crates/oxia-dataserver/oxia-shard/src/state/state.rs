@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise};
-use oxia_db::{Database, DatabaseReader, Db, DbReader, INVALID_TERM};
+use oxia_db::{Database, DatabaseReader, DbReader, INVALID_TERM};
 use roble::Fs;
 
 use crate::change::Stream;
@@ -29,7 +29,7 @@ use crate::state::fenced::Fenced;
 use crate::state::follower::Follower;
 use crate::state::leader::Leader;
 use crate::state::notmember::NotMember;
-use crate::storage::log::Log;
+use crate::storage::OpenFiles;
 use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// What a change of a shard gives back: the shard in its next role, or as it was if it
@@ -74,7 +74,7 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationProvider + 'static>:
     /// other handles on the database: what the role appended to the log is durable, or dropped,
     /// and its apply ended between two entries. The next role goes on with nothing else of this
     /// one: its apply starts from the two alone.
-    async fn stop(self) -> (Log, Db<F>);
+    async fn stop(self) -> OpenFiles<F>;
 
     /// The leader, which alone serves the clients.
     ///
@@ -146,13 +146,14 @@ macro_rules! from_role {
 from_role!(NotMember, Fenced, Follower, Leader);
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
-    /// The shard of `log` and `db`, which has no role: fenced in the term that its database
+    /// The shard of `files`, which has no role: fenced in the term that its database
     /// recorded, or no member of it without one.
-    pub(crate) fn new(shard_ctx: Rc<ShardContext<F, R>>, log: Log, db: Db<F>) -> Self {
+    pub(crate) fn new(shard_ctx: Rc<ShardContext<F, R>>, files: OpenFiles<F>) -> Self {
+        let (_, db, _) = &files;
         if db.reader().term().number == INVALID_TERM {
-            NotMember::new(shard_ctx, log, db).into()
+            NotMember::new(shard_ctx, files).into()
         } else {
-            Fenced::new(shard_ctx, log, db).into()
+            Fenced::new(shard_ctx, files).into()
         }
     }
 }
@@ -337,7 +338,7 @@ async fn delete<F: Fs + 'static, R: ReplicationProvider + 'static>(
         term = current,
         "Deleting shard"
     );
-    let (log, db) = state.stop().await;
+    let (log, db, _) = state.stop().await;
     // They can take a while to go, and are no member any more: a coordinator that asks meanwhile, as
     // it adds this member again, would take them for the new one, caught up
     shard_ctx.become_closed();
@@ -376,7 +377,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Shar
         in_role!(self, role => role.reader())
     }
 
-    async fn stop(self) -> (Log, Db<F>) {
+    async fn stop(self) -> OpenFiles<F> {
         in_role!(self, role => role.stop().await)
     }
 

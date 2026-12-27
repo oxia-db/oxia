@@ -294,6 +294,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             shard_ctx: Rc::clone(shard_ctx),
             term: self.term,
             log: self.reader.clone(),
+            committed: self.committed.clone(),
             db: db.clone(),
             member: name.to_owned(),
             target,

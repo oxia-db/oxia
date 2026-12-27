@@ -32,7 +32,7 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::state::leader::quorum::Committed;
-use crate::storage::log::{LogReader, to_offset};
+use crate::storage::log::{LogReader, WatchedOffset, to_offset};
 
 /// Who waits for the entry of a proposal to be applied. Dropped, it tells them that the entry
 /// wasn't: the term ended before that.
@@ -103,6 +103,7 @@ pub(crate) struct Applying<F: Fs, R> {
     shard_ctx: Rc<ShardContext<F, R>>,
     term: i64,
     log: LogReader,
+    committed: WatchedOffset,
     /// The hash range of the split child that this member observes the parent for:
     /// it filters the entries of the parent.
     split_hash_range: Option<HashRange>,
@@ -115,12 +116,18 @@ pub(crate) struct Applying<F: Fs, R> {
 }
 
 impl<F: Fs + 'static, R: 'static> Applying<F, R> {
-    /// Applies the entries of `log`, after the last one that was applied. It answers for `term`.
-    pub(crate) fn new(shard_ctx: &Rc<ShardContext<F, R>>, term: i64, log: &LogReader) -> Self {
+    /// Applies the entries of `log` that are `committed`, after the last one that was applied, in `term`.
+    pub(crate) fn new(
+        shard_ctx: &Rc<ShardContext<F, R>>,
+        term: i64,
+        log: &LogReader,
+        committed: &WatchedOffset,
+    ) -> Self {
         Applying {
             shard_ctx: Rc::clone(shard_ctx),
             term,
             log: log.clone(),
+            committed: committed.clone(),
             split_hash_range: None,
             answers: None,
             answer: None,
@@ -157,7 +164,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     /// is due, until `ctx` is cancelled: it then ends after the entry that it applies, or after the
     /// trim, as neither is ever cut, and gives `db` back.
     async fn apply_committed(mut self, ctx: CancellationToken, mut db: Db<F>) -> Db<F> {
-        let mut commit = self.log.subscribe_quorum_commit();
+        let mut commit = self.committed.subscribe();
         let mut cancelled = pin!(ctx.cancelled());
         // One timer from a trim to the next: the entries between the two only look at it
         let mut next_trim = pin!(oxia_rt::sleep_until(db.next_trim()));

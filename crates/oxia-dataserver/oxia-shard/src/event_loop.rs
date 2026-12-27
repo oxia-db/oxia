@@ -219,7 +219,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> EventLoop<F, R> {
         let Some(state) = self.state.take() else {
             return Ok(());
         };
-        let (log, db) = state.stop().await;
+        let (log, db, _) = state.stop().await;
         let closed = storage::close(log, db).await;
         self.put(None);
         match &closed {
@@ -347,16 +347,17 @@ async fn open<F: Fs + 'static, R: ReplicationProvider + 'static>(
         &namespace
     };
     let opened = storage::open(Rc::clone(&shard_ctx), namespace, key_sorting);
-    let (log, db) = opened.await?;
+    let files = opened.await?;
+    let (_, db, commit) = &files;
     shard_ctx.open_in(namespace);
     tracing::info!(
         namespace,
         shard = shard_ctx.id,
         term = db.reader().term().number,
-        commit_offset = log.reader().quorum_commit_offset(),
+        commit_offset = commit.committed().get(),
         "Opened the shard"
     );
-    Ok(Box::new(ShardState::new(shard_ctx, log, db)))
+    Ok(Box::new(ShardState::new(shard_ctx, files)))
 }
 
 #[cfg(test)]

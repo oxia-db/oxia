@@ -37,9 +37,10 @@ use super::{Proposal, ProposalWriter};
 use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicateStreamProvider;
+use crate::state::CommitOffset;
 use crate::state::apply_committed::{Answer, Answers};
 use crate::state::leader::quorum::Committed;
-use crate::storage::log::{Log, LogReader};
+use crate::storage::log::{Log, LogReader, WatchedOffset};
 use crate::storage::now_millis;
 
 use crate::{LogConfig, Promise, Role};
@@ -72,6 +73,8 @@ pub(crate) struct Quorum<F: Fs, R> {
     pub(super) term: i64,
     /// The log, for everyone who reads it.
     pub(super) reader: LogReader,
+    /// How far it is committed, for everyone who reads that.
+    pub(crate) committed: WatchedOffset,
     /// Where the log ended when the member became the leader, which the truncation of the
     /// followers compares theirs with.
     pub(super) leader_head: EntryId,
@@ -94,11 +97,11 @@ pub(crate) struct Quorum<F: Fs, R> {
 /// Whoever borrows it waits for nothing meanwhile. To resolve a promise, to start a task or to
 /// cancel one inside a borrow is fine: that only wakes tasks, which run later.
 pub(super) struct State {
-    /// None once the term has ended.
-    pub(super) log: Option<Log>,
-    /// The log from then on, with nothing in flight: only its task puts it here, as the last that it
+    /// The log, and what is committed of it. None once the term has ended.
+    pub(super) log: Option<(Log, CommitOffset)>,
+    /// The two from then on, with nothing in flight: only its task puts it here, as the last that it
     /// does, for [`close`](Quorum::close).
-    pub(super) settled_log: Option<Log>,
+    pub(super) settled_log: Option<(Log, CommitOffset)>,
     pub(super) votes: Votes,
     /// Whether it refuses the writes, for a split.
     is_frozen: bool,
@@ -114,15 +117,14 @@ impl State {
     /// Commits the entries of the term that a majority holds, and tells those who wait for a
     /// majority.
     pub(super) fn count(&mut self) {
-        let Some(log) = &mut self.log else {
+        let Some((_, commit)) = &mut self.log else {
             return;
         };
         if let Some(offset) = self.votes.committed() {
-            log.commit_up_to(offset);
+            commit.commit(offset);
         }
         self.head_offset_gauge.record(self.votes.durable_offset());
-        let quorum_commit_offset = log.reader().quorum_commit_offset();
-        self.commit_offset_gauge.record(quorum_commit_offset);
+        self.commit_offset_gauge.record(commit.committed().get());
         let votes = &self.votes;
         let is_held = |(offset, _): &mut (i64, _)| votes.majority_holds(*offset);
         for (_, answer) in self.waiting.extract_if(.., is_held) {
@@ -139,7 +141,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
         ctx: CancellationToken,
         shard_ctx: &Rc<ShardContext<F, R>>,
         term: i64,
-        log: Log,
+        log: (Log, CommitOffset),
         leader_head: EntryId,
         replication_factor: u32,
     ) -> (Self, Answers) {
@@ -155,7 +157,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
         ctx: CancellationToken,
         shard_ctx: &Rc<ShardContext<F, R>>,
         term: i64,
-        log: Log,
+        log: (Log, CommitOffset),
         leader_head: EntryId,
         replication_factor: u32,
     ) -> (Self, Answers, Committing<F, R>) {
@@ -165,7 +167,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
         let (in_flight, to_settle) = mpsc::unbounded_channel();
         let (to_count, acks) = mpsc::unbounded_channel();
         let (to_apply, answers) = mpsc::unbounded_channel();
-        let reader = log.reader().clone();
+        let (reader, committed) = (log.0.reader().clone(), log.1.committed().clone());
         let mut state = State {
             votes: Votes::new(replication_factor, reader.durable_offset()),
             log: Some(log),
@@ -196,6 +198,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
         let quorum = Quorum {
             term,
             reader,
+            committed,
             leader_head,
             max_entry_size: max_entry_size(&shard_ctx.config.log_config),
             state,
@@ -267,7 +270,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             // The clients route their writes again, to the split children once the split completes
             return Err(NOT_LEADER);
         }
-        let log = state.log.as_mut().ok_or(NOT_LEADER)?;
+        let (log, _) = state.log.as_mut().ok_or(NOT_LEADER)?;
         let shard_ctx = &self.shard_ctx;
         // It goes back once an append fails: the log drops the entries after that one
         let offset = log.reader().next_offset();
@@ -366,14 +369,14 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         held.await.map_err(|_| NOT_LEADER)
     }
 
-    /// Ends the term: takes no more proposals, stops sending the entries, and waits for
-    /// those in flight. Returns the log, which then ends where the member says it does. It is only
-    /// closed once.
+    /// Ends the term: takes no more proposals, stops sending the entries, and waits for those in
+    /// flight. Returns the log, with what is committed of it, which then ends where the member says
+    /// it does. It is only closed once.
     ///
     /// # Panics
     ///
     /// If its task panicked: nobody knows then what became of the entries in flight.
-    pub(crate) async fn close(&self) -> Log {
+    pub(crate) async fn close(&self) -> (Log, CommitOffset) {
         self.tasks.close().await;
         let log = self.state.borrow_mut().settled_log.take();
         log.expect("the task that settles the log panicked")
