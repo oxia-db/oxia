@@ -24,6 +24,7 @@ mod message;
 mod route_table;
 mod slots;
 
+pub(crate) use self::ctl::CTL_SLOT;
 pub use self::ctl::CtlSlot;
 pub use self::manifest::{Manifest, read_instance_id};
 pub(crate) use self::message::{FindOrAssign, Left};

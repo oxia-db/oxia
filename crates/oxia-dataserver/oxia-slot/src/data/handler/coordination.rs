@@ -41,7 +41,8 @@ use oxia_shard::{
     ShardDirector, ShardStatus, Stats,
 };
 
-use crate::DataSlot;
+use crate::ctl::{CTL_SLOT, Left};
+use crate::{DataSlot, ToCtl};
 
 /// The answer to a call: the encoding of its response, or the status that it ends with.
 type Answer = Result<Response<Bytes>, Status>;
@@ -158,7 +159,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
         Ok(Response::new(response.encode_to_bytes()))
     }
 
-    /// The shard is deleted, and leaves its slot before the answer. Both go on to their end if the
+    /// The shard is deleted, and its slot forgets it before the answer. Both go on to their end if the
     /// coordinator gives up on the call: in between, the slot would keep a shard that refuses every
     /// call.
     async fn delete_shard(&self, request: Request<RequestView<DeleteShardRequest>>) -> Answer {
@@ -175,7 +176,11 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
             deleted
                 .await
                 .inspect_err(|error| tracing::warn!(shard, term, %error, "DeleteShard failed"))?;
-            DataSlot::release_shard(&slot_ctx, shard).await;
+            // The ctl slot hears of it first, for its count: the call that makes the shard again may ask
+            // it, which counts the shard again. This fails only once it has stopped, and so the server
+            let ctl = slot_ctx.bridge().mailbox(CTL_SLOT);
+            let _ = ctl.mail(ToCtl::Left(Left { shard })).await;
+            slot_ctx.local().director.remove(shard);
             Ok(DeleteShardResponse::default().encode_to_bytes())
         });
         let panicked = || Status::internal("the shard ended the call without a status");

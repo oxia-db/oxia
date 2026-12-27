@@ -28,7 +28,7 @@ mod tests;
 /// The server manages its slots itself for now: the coordinator, Go's, knows servers, not their
 /// slots. The first call that opens a shard has the ctl slot assign it one, which it keeps until the
 /// process ends, even once it is deleted: it goes to the same slot if it is made again. So what the
-/// data slots remember of the table stays right.
+/// ports of the data slots remember of the table stays right (`route::placement`).
 // TODO: once the coordinator is in Rust, it can assign the slot of each shard, as it sees the load of
 // all servers (docs/rust/6-coordinator.md §5.1). The calculation of `assign` goes then.
 #[derive(Debug)]

@@ -44,6 +44,9 @@ pub(super) mod tests;
 /// on too.
 pub(super) type FsOf<D> = <<D as ShardDirector>::Shard as ShardReader>::Fs;
 
+/// The ctl slot, the only one of its set.
+pub(crate) const CTL_SLOT: SlotId = SlotId::new(0);
+
 /// The slot that changes the whole server: the instance that it is bound to, the assignments, and
 /// the data slot of each shard. It tells the data slots what they need to hear of its changes. It
 /// serves the calls for the whole server too (`CtlService`), and the health checks

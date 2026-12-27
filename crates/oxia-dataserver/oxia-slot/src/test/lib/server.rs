@@ -39,13 +39,13 @@ use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinatio
 use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplicationServer;
 use oxia_proto::services::v1::oxia_client_server as v1;
 use oxia_rpc::client::{Client, build_endpoint};
-use oxia_shard::tests::NAMESPACE;
 use oxia_shard::tests::TempDir;
-use oxia_shard::{LeaderCount, ShardControl, ShardDirector};
+use oxia_shard::{LeaderCount, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::fixtures::{
-    self, HeldCtl, INSTANCE, TestCtl, TestData, instance_id_of, new_data_slot, new_manifest,
+    self, HeldCtl, INSTANCE, TestCtl, TestData, delete_shard, instance_id_of, new_data_slot,
+    new_manifest,
 };
 use crate::admission::{AuthorityControl, CalledAuthority, InstanceControl};
 use crate::ctl::FindOrAssign;
@@ -408,7 +408,7 @@ async fn serve(
         let provider = Rc::new(CountingProvider(checks));
         server = server.authenticate(GrpcAuthenticationDelegator::new(provider));
     }
-    let placement = ShardPlacement(slot_ctx.clone());
+    let placement = ShardPlacement::new(slot_ctx.clone());
     let server = match port {
         Port::Public => server.route_by(placement, find_route),
         Port::Internal => server.route_by(placement, find_internal_route),
@@ -442,9 +442,7 @@ impl Service for Whereabouts {
             if call.path() == DELETE_SHARD {
                 let method = find_method(DELETE_SHARD).unwrap();
                 let shard = method.find_shard(call.headers(), &message).unwrap();
-                let deleted = director.get(shard, None).unwrap();
-                deleted.delete(NAMESPACE, -1).await.unwrap();
-                TestData::release_shard(&self.0, shard).await;
+                delete_shard(&self.0, shard, -1).await;
             }
             let shards = (0..10).filter(|&shard| director.get(shard, None).is_ok());
             let shards: Vec<_> = shards.collect();

@@ -15,35 +15,46 @@
 //! The data slots and the ctl slot of the tests, on the simulated filesystem, what holds the ctl
 //! slot in the middle of a message, and the assignments that the tests give.
 
+use std::cell::Cell;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::pin::Pin;
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Wake, Waker};
 
-use grpc_compio::BoxError;
-use grpc_compio::routing::SlotId;
+use buffa::view::OwnedView;
+use bytes::Bytes;
+use grpc_compio::client::{Endpoint, Grpc, SlotAwareChannel};
+use grpc_compio::routing::{Placement, Route, RouteKey, RouteRequest, SlotId};
 use grpc_compio::server::{
     MailboxRef, Router, Routes, Server, Slot, SlotBridge, SlotContext, SlotHandle, Slots,
 };
+use grpc_compio::{BoxError, Request, Response};
 use oxia_async::{CancellationToken, Publisher, Watch, watch};
 use oxia_config::{Config, InitialShards};
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
-use oxia_proto::replication::KeySortingType;
+use oxia_proto::replication::{DeleteShardRequest, KeySortingType};
+use oxia_proto::services::BytesCodec;
+use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
+use oxia_rpc::headers::METADATA_INSTANCE_ID;
 use oxia_shard::replication::{GrpcReplicationProvider, ReplicationProviderFactory};
-use oxia_shard::tests::TempDir;
+use oxia_shard::tests::{NAMESPACE, TempDir};
 use oxia_shard::{Director, LeaderCount};
 use roble::FileFs;
 use tokio::sync::{Barrier, oneshot};
 
+use super::server::{GET_STATUS, NEW_TERM};
 use crate::assignments::Assignments;
-use crate::ctl::FindOrAssign;
 use crate::ctl::manifest::Manifest;
+use crate::ctl::{CTL_SLOT, FindOrAssign};
+use crate::data::handler::CoordinationService;
 use crate::error::SlotError;
+use crate::route::ShardPlacement;
 use crate::{CtlSlot, DataSlot, DataSlotConfig, ToCtl};
 
 /// The instance that the servers are bound to.
@@ -302,4 +313,79 @@ pub(crate) fn run_alone(module: &str, test: &str) -> bool {
     assert!(output.status.success(), "{stdout}{stderr}");
     assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
     true
+}
+
+/// Runs `check` on the first of two data slots, where the ctl slot places the first shard, and
+/// then `after`, once they have stopped, with the ctl slot.
+pub(crate) async fn on_data_slot(
+    start: Start,
+    check: impl AsyncFn(&SlotContext<TestData>) + Send + Sync + 'static,
+    after: impl AsyncFnOnce(SlotHandle<TestCtl>),
+) {
+    let check = async move |slot_ctx: &SlotContext<TestData>, _: &Barrier| {
+        if slot_ctx.id() == SlotId::new(0) {
+            check(slot_ctx).await;
+        }
+    };
+    on_data_slots(start, check, after).await;
+}
+
+/// Holds the ctl slot of `slot_ctx`, which then answers nothing.
+pub(crate) async fn hold_ctl(slot_ctx: &SlotContext<TestData>) -> HeldCtl {
+    HeldCtl::new(slot_ctx.bridge().mailbox(CTL_SLOT)).await
+}
+
+/// The placement of the calls of a port of a data slot.
+pub(crate) type TestPlacement = ShardPlacement<SlotContext<TestData>>;
+
+/// What `placement` makes of a call for `shard`, of the server's instance, which may have it assigned or
+/// not, once this is awaited.
+pub(crate) async fn resolve(
+    placement: &TestPlacement,
+    shard: i64,
+    may_assign: bool,
+) -> Pin<Box<dyn Future<Output = Option<SlotId>>>> {
+    let resolved = Rc::new(Cell::new(None));
+    let (placement, answer) = (placement.clone(), Rc::clone(&resolved));
+    // grpc-compio alone makes the request that a placement gets, for a client's router too, on the
+    // thread that calls. The call itself goes nowhere
+    let router = move |request: &RouteRequest<'_>| {
+        let key = RouteKey::from(shard.cast_unsigned());
+        answer.set(Some(placement.resolve(key, request)));
+        Route::Here
+    };
+    let nowhere = Endpoint::from_static("http://127.0.0.1:1");
+    let client = Grpc::new(SlotAwareChannel::new(nowhere).route_by(router));
+    let mut request = Request::new(Bytes::new());
+    let metadata = request.metadata_mut();
+    metadata.insert(METADATA_INSTANCE_ID, INSTANCE.parse().unwrap());
+    let path = if may_assign { NEW_TERM } else { GET_STATUS };
+    let called: Result<Response<Bytes>, _> = client.unary(request, path, BytesCodec).await;
+    called.unwrap_err();
+    resolved.take().unwrap()
+}
+
+/// The slot of `shard`, for such a call on the slot of `slot_ctx`, whose port knows of none yet.
+pub(crate) async fn find_slot(
+    slot_ctx: &SlotContext<TestData>,
+    shard: i64,
+    may_assign: bool,
+) -> Option<SlotId> {
+    let placement = ShardPlacement::new(slot_ctx.clone());
+    resolve(&placement, shard, may_assign).await.await
+}
+
+/// Deletes `shard`, which the slot of `slot_ctx` has, as a call of the coordinator in `term` does.
+pub(crate) async fn delete_shard(slot_ctx: &SlotContext<TestData>, shard: i64, term: i64) {
+    let request = DeleteShardRequest {
+        namespace: NAMESPACE.into(),
+        shard,
+        term,
+        ..DeleteShardRequest::default()
+    };
+    let request = Request::new(OwnedView::from_owned(&request).unwrap());
+    let deleted = CoordinationService::new(slot_ctx.clone())
+        .delete_shard(request)
+        .await;
+    deleted.unwrap();
 }

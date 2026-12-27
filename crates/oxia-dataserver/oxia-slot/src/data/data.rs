@@ -14,14 +14,11 @@
 
 //! A data slot: its state, made from its configuration, and its mailbox.
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use fanwal::Buffer;
-use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_async::{CancellationToken, Tasks};
 use oxia_db::{Factory, FactoryConfig};
@@ -29,20 +26,15 @@ use oxia_metrics as metric;
 use oxia_shard::replication::ReplicationProvider;
 use oxia_shard::{Director, DirectorConfig, LeaderCount, LogConfig, ShardDirector};
 use roble::Fs;
-use tokio::sync::oneshot;
 
 use super::{DataSlotConfig, ToData};
 use crate::admission::ServerInstance;
 use crate::assignments::SlotAssignments;
-use crate::ctl::{FindOrAssign, Left};
-use crate::{CtlSlot, ToCtl};
+use crate::ctl::CtlSlot;
 
 #[cfg(test)]
 #[path = "../test/data/data.rs"]
 mod tests;
-
-/// The ctl slot, the only one of its set.
-const CTL_SLOT: SlotId = SlotId::new(0);
 
 /// A data slot: the shards that run there, and what their calls need.
 pub struct DataSlot<D: ShardDirector> {
@@ -55,10 +47,6 @@ pub struct DataSlot<D: ShardDirector> {
     instance_id: Arc<OnceLock<String>>,
     /// The shards that the slot runs.
     pub(super) director: Rc<D>,
-    /// The slots of the shards that the ctl slot said to be on others, which
-    /// saves the calls for them a question. A shard never changes its slot, so
-    /// this only grows, by a few bytes for each.
-    others: RefCell<BTreeMap<i64, SlotId>>,
     /// The latest assignments that the slot has heard of.
     pub(super) assignments: Rc<SlotAssignments>,
 }
@@ -111,20 +99,13 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
             tasks,
             instance_id: Arc::clone(&config.instance_id),
             director,
-            others: RefCell::default(),
             assignments,
         }
     }
 }
 
 impl<D: ShardDirector + 'static> DataSlot<D> {
-    /// The instance that the server is bound to, if it is.
-    pub(crate) fn instance_id(&self) -> Option<&str> {
-        self.instance_id.get().map(String::as_str)
-    }
-
-    /// The shards that the slot runs: `data` sees the field.
-    #[cfg(test)]
+    /// The shards that the slot runs, for `route`: `data` sees the field.
     pub(crate) fn director(&self) -> &Rc<D> {
         &self.director
     }
@@ -133,63 +114,6 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
     #[cfg(test)]
     pub(crate) fn assignments(&self) -> &Rc<SlotAssignments> {
         &self.assignments
-    }
-
-    /// The slot that has `shard`, as far as the slot of `slot_ctx` knows without asking: itself, or
-    /// another one that it [asked for](Self::find_or_assign_slot) already.
-    pub(crate) fn recall_slot(slot_ctx: &SlotContext<Self>, shard: i64) -> Option<SlotId> {
-        let state = slot_ctx.local();
-        if state.director.get(shard, None).is_ok() {
-            return Some(slot_ctx.id());
-        }
-        state.others.borrow().get(&shard).copied()
-    }
-
-    /// Asks the ctl slot which slot has `shard`, for a call on the slot
-    /// of `slot_ctx`. For one that `may_assign` it, the shard is assigned to a
-    /// slot if none has it, and made here if it is this one, unless it is
-    /// here: another call may have made it meanwhile.
-    ///
-    /// None if no slot has the shard, or if nothing can say, as the server
-    /// closes or isn't bound yet: the slot then refuses the call.
-    pub(crate) async fn find_or_assign_slot(
-        slot_ctx: &SlotContext<Self>,
-        shard: i64,
-        may_assign: bool,
-    ) -> Option<SlotId> {
-        let state = slot_ctx.local();
-        let owner = Self::locate(slot_ctx, shard, may_assign).await?;
-        if owner != slot_ctx.id() {
-            state.others.borrow_mut().insert(shard, owner);
-        } else if may_assign {
-            state.director.get_or_create(shard).ok()?;
-        }
-        Some(owner)
-    }
-
-    /// The slot that the ctl slot says to have `shard`, as
-    /// [`find_or_assign_slot`](Self::find_or_assign_slot) asks.
-    async fn locate(slot_ctx: &SlotContext<Self>, shard: i64, may_assign: bool) -> Option<SlotId> {
-        let (reply, found) = oneshot::channel();
-        let find = ToCtl::FindOrAssign(FindOrAssign {
-            shard,
-            may_assign,
-            reply,
-        });
-        // Fails, as the answer then does, if the ctl slot has stopped, which it does after the data
-        // slots, or as it panics, which ends the server
-        let _ = slot_ctx.bridge().mailbox(CTL_SLOT).mail(find).await;
-        found.await.ok().flatten()
-    }
-
-    /// Forgets `shard`, whose files are deleted: it is made anew if a call opens it again. The ctl slot
-    /// hears of it first, for its count: the call that makes the shard again may ask it, which counts
-    /// the shard again.
-    pub(crate) async fn release_shard(slot_ctx: &SlotContext<Self>, shard: i64) {
-        let ctl = slot_ctx.bridge().mailbox(CTL_SLOT);
-        // Fails only once the ctl slot has stopped, and so the server
-        let _ = ctl.mail(ToCtl::Left(Left { shard })).await;
-        slot_ctx.local().director.remove(shard);
     }
 }
 
@@ -200,9 +124,10 @@ impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
         self.handle_message(message).await;
     }
 
-    /// Refuses the calls from now on, if the context of the server hasn't ended, ends the streams of the assignments and
-    /// the watches of the health, and closes the shards, which ends their
-    /// calls: the ports then give the few calls left a moment to end.
+    /// Refuses the calls from now on, if the context of the server hasn't
+    /// ended, ends the streams of the assignments and the watches of the
+    /// health, and closes the shards, which ends their calls: the ports then
+    /// give the few calls left a moment to end.
     async fn on_shutdown(&self, _: &SlotContext<Self>) {
         self.tasks.ctx().cancel();
         self.assignments.close();
@@ -219,7 +144,7 @@ impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
 
 impl<D: ShardDirector + 'static> ServerInstance for SlotContext<DataSlot<D>> {
     fn instance_id(&self) -> Option<&str> {
-        self.local().instance_id()
+        self.local().instance_id.get().map(String::as_str)
     }
 
     fn is_closing(&self) -> bool {

@@ -12,9 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of a data slot, on real slots of grpc-compio, joined to a real ctl slot. A test
-//! holds the ctl slot to choose what happens before a question of the data slot is answered, and
-//! leaves the task that asks alone to choose what happens before it reads the answer.
+//! The tests of a data slot, on real slots of grpc-compio, joined to a real ctl slot.
 
 use std::cell::Cell;
 use std::net::{Ipv4Addr, TcpListener};
@@ -22,7 +20,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use buffa::Message;
-use grpc_compio::server::SlotHandle;
+use grpc_compio::routing::SlotId;
 use oxia_async::watch;
 use oxia_config::{Config, InitialShards};
 use oxia_db::tests::poll_now;
@@ -35,124 +33,16 @@ use oxia_shard::replication::{
 };
 use oxia_shard::tests::{NAMESPACE, TempDir};
 use roble::FileFs;
-use tokio::sync::Barrier;
+use tokio::sync::{Barrier, oneshot};
 
 use super::*;
 use crate::assignments::Assignments;
 use crate::data;
 use crate::error::SlotError;
 use crate::tests::fixtures::{
-    HeldCtl, INSTANCE, Start, TestCtl, TestData, leading, new_data_slot, on_data_slots, stop,
+    INSTANCE, Start, TestData, delete_shard, find_slot, hold_ctl, leading, new_data_slot,
+    on_data_slot, on_data_slots, stop,
 };
-
-/// What a slot does with an answer that is old by the time that it reads it.
-#[compio::test]
-async fn test_data_slot_find_slot_races() {
-    let check = async |slot_ctx: &SlotContext<TestData>| {
-        let director = &slot_ctx.local().director;
-        let (here, there) = (Some(SlotId::new(0)), Some(SlotId::new(1)));
-
-        // Two calls open the shard: the second finds the one that the first made
-        let held = hold_ctl(slot_ctx).await;
-        let (mut first, mut second) = (pin!(open(slot_ctx, 1)), pin!(open(slot_ctx, 1)));
-        assert!(poll_now(first.as_mut()).is_pending());
-        assert!(poll_now(second.as_mut()).is_pending());
-        drop(held);
-        assert_eq!(first.await, here);
-        let made = director.get(1, None).unwrap();
-        made.new_term(NAMESPACE, Some(1), None).await.unwrap();
-        assert_eq!(second.await, here);
-        assert!(Rc::ptr_eq(&director.get(1, None).unwrap(), &made));
-        assert_eq!(made.get_status().await.unwrap().term, 1);
-
-        // The shard was deleted since the answer: the call makes it again
-        let held = hold_ctl(slot_ctx).await;
-        let mut late = pin!(open(slot_ctx, 1));
-        assert!(poll_now(late.as_mut()).is_pending());
-        drop(held);
-        made.delete(NAMESPACE, 1).await.unwrap();
-        TestData::release_shard(slot_ctx, 1).await;
-        assert!(director.get(1, None).is_err());
-        assert_eq!(late.await, here);
-        assert!(!Rc::ptr_eq(&director.get(1, None).unwrap(), &made));
-
-        // It was, and the ctl slot, which has answered the call, doesn't know it yet
-        let held = hold_ctl(slot_ctx).await;
-        let mut late = pin!(open(slot_ctx, 1));
-        assert!(poll_now(late.as_mut()).is_pending());
-        drop(held);
-        let held = hold_ctl(slot_ctx).await;
-        let deleted = director.get(1, None).unwrap();
-        deleted.delete(NAMESPACE, -1).await.unwrap();
-        TestData::release_shard(slot_ctx, 1).await;
-        assert_eq!(late.await, here);
-        assert!(!Rc::ptr_eq(&director.get(1, None).unwrap(), &deleted));
-        drop(held);
-
-        // Another shard was, and the call opens its own all the same
-        let held = hold_ctl(slot_ctx).await;
-        let mut late = pin!(open(slot_ctx, 3));
-        assert!(poll_now(late.as_mut()).is_pending());
-        drop(held);
-        let deleted = director.get(1, None).unwrap();
-        deleted.delete(NAMESPACE, -1).await.unwrap();
-        TestData::release_shard(slot_ctx, 1).await;
-        assert_eq!(late.await, here);
-        assert!(director.get(3, None).is_ok());
-
-        // The shard is placed here, and a call that opens nothing doesn't make it
-        assert_eq!(ask(slot_ctx, 4, true).await, there);
-        assert_eq!(ask(slot_ctx, 5, true).await, here);
-        let found = TestData::find_or_assign_slot(slot_ctx, 5, false);
-        assert_eq!(found.await, here);
-        assert!(director.get(5, None).is_err());
-    };
-    on_data_slot(Start::Bound, check, stop).await;
-}
-
-/// A shard on another slot is remembered.
-#[compio::test]
-async fn test_data_slot_find_slot_remembers_the_other_slots() {
-    let check = async |slot_ctx: &SlotContext<TestData>| {
-        let state = slot_ctx.local();
-        let there = Some(SlotId::new(1));
-        open(slot_ctx, 1).await;
-
-        assert_eq!(TestData::recall_slot(slot_ctx, 2), None);
-        assert_eq!(open(slot_ctx, 2).await, there);
-        assert_eq!(TestData::recall_slot(slot_ctx, 2), there);
-        assert!(state.director.get(2, None).is_err());
-    };
-    on_data_slot(Start::Bound, check, stop).await;
-}
-
-#[compio::test]
-async fn test_data_slot_find_slot_without_a_slot() {
-    let unbound = async |slot_ctx: &SlotContext<TestData>| {
-        let found = TestData::find_or_assign_slot(slot_ctx, 1, false);
-        assert_eq!(found.await, None);
-    };
-    on_data_slot(Start::Unbound, unbound, stop).await;
-
-    let check = async |slot_ctx: &SlotContext<TestData>| {
-        let state = slot_ctx.local();
-        let found = TestData::find_or_assign_slot(slot_ctx, 1, false);
-        assert_eq!(found.await, None);
-        assert_eq!(format!("{state:?}"), "DataSlot { closing: false, .. }");
-
-        // The ctl slot stops, and loses the question
-        let held = hold_ctl(slot_ctx).await;
-        let mut call = pin!(open(slot_ctx, 1));
-        assert!(poll_now(call.as_mut()).is_pending());
-        held.fail();
-        assert_eq!(call.await, None);
-    };
-    on_data_slot(Start::Bound, check, async |ctl| {
-        let failed = ctl.await.unwrap_err().to_string();
-        assert!(failed.contains("slot ctl panicked"), "{failed}");
-    })
-    .await;
-}
 
 /// Every data slot has the instance of the server from its start, without the ctl slot, and none if
 /// no handshake has bound it.
@@ -166,7 +56,9 @@ async fn test_data_slot_instance_id() {
                 false => None,
             };
             steps.wait().await;
-            assert_eq!(slot_ctx.local().instance_id(), instance_id);
+            assert_eq!(ServerInstance::instance_id(slot_ctx), instance_id);
+            let debug = format!("{:?}", slot_ctx.local());
+            assert_eq!(debug, "DataSlot { closing: false, .. }");
             steps.wait().await;
         };
         on_data_slots(start, check, stop).await;
@@ -175,23 +67,25 @@ async fn test_data_slot_instance_id() {
 
 /// The ctl slot hears of a deleted shard, which the slot then forgets.
 #[compio::test]
-async fn test_data_slot_release_shard() {
+async fn test_data_slot_forgets_a_deleted_shard() {
     let check = async |slot_ctx: &SlotContext<TestData>| {
         let director = &slot_ctx.local().director;
-        open(slot_ctx, 1).await;
-        let deleted = director.get(1, None).unwrap();
-        deleted.delete(NAMESPACE, -1).await.unwrap();
+        find_slot(slot_ctx, 1, true).await.unwrap();
+        let shard = director.get(1, None).unwrap();
 
         let held = hold_ctl(slot_ctx).await;
         held.fill();
-        let mut release = pin!(TestData::release_shard(slot_ctx, 1));
-        assert!(poll_now(release.as_mut()).is_pending());
+        let mut deleting = pin!(delete_shard(slot_ctx, 1, -1));
+        let waited = oxia_rt::timeout(Duration::from_millis(100), deleting.as_mut()).await;
+        waited.unwrap_err();
+        // Its files are gone, and it refuses the calls
+        assert!(shard.get_status().await.is_err());
         assert!(director.get(1, None).is_ok());
 
         drop(held);
-        release.await;
+        deleting.await;
         assert!(director.get(1, None).is_err());
-        assert_eq!(ask(slot_ctx, 1, false).await, Some(SlotId::new(0)));
+        assert_eq!(find_slot(slot_ctx, 1, false).await, Some(SlotId::new(0)));
     };
     on_data_slot(Start::Bound, check, stop).await;
 }
@@ -283,9 +177,9 @@ async fn test_data_slot_shuts_down() {
         let error = closed.get_status().await.unwrap_err();
         assert!(matches!(error, ShardError::Closed), "{error}");
         // The ctl slot placed it here, and its answer doesn't have the slot serve again
-        assert_eq!(open(slot_ctx, 2).await, None);
+        assert_eq!(find_slot(slot_ctx, 2, true).await, None);
         assert!(state.director.get(2, None).is_err());
-        assert_eq!(ask(slot_ctx, 2, false).await, Some(SlotId::new(0)));
+        assert_eq!(find_slot(slot_ctx, 2, false).await, Some(SlotId::new(0)));
         assert!(state.tasks.is_closing());
         // It gives no answer: the ctl slot takes it for one that has stopped
         let error = lead(slot_ctx, 1).await.unwrap_err();
@@ -314,44 +208,6 @@ async fn test_data_slot_keeps_a_part_of_the_cache_of_the_logs() {
         assert_eq!(permits.used() > 0, keeps, "{cache_size}");
         drop(slot);
     }
-}
-
-/// Runs `check` on the first of two data slots, where the ctl slot places the first shard, and
-/// then `after`, once they have stopped, with the ctl slot.
-async fn on_data_slot(
-    start: Start,
-    check: impl AsyncFn(&SlotContext<TestData>) + Send + Sync + 'static,
-    after: impl AsyncFnOnce(SlotHandle<TestCtl>),
-) {
-    let check = async move |slot_ctx: &SlotContext<TestData>, _: &Barrier| {
-        if slot_ctx.id() == SlotId::new(0) {
-            check(slot_ctx).await;
-        }
-    };
-    on_data_slots(start, check, after).await;
-}
-
-/// Holds the ctl slot of `slot_ctx`, which then answers nothing.
-async fn hold_ctl(slot_ctx: &SlotContext<TestData>) -> HeldCtl {
-    HeldCtl::new(slot_ctx.bridge().mailbox(CTL_SLOT)).await
-}
-
-/// Opens `shard`, as a call of the server's instance does.
-async fn open(slot_ctx: &SlotContext<TestData>, shard: i64) -> Option<SlotId> {
-    TestData::find_or_assign_slot(slot_ctx, shard, true).await
-}
-
-/// The answer of the ctl slot to a question about `shard`, which the data slot learns nothing of.
-async fn ask(slot_ctx: &SlotContext<TestData>, shard: i64, may_assign: bool) -> Option<SlotId> {
-    let (reply, found) = oneshot::channel();
-    let find = ToCtl::FindOrAssign(FindOrAssign {
-        shard,
-        may_assign,
-        reply,
-    });
-    let ctl = slot_ctx.bridge().mailbox(CTL_SLOT);
-    ctl.mail(find).await.unwrap();
-    found.await.unwrap()
 }
 
 /// Has the slot lead `shard`, as the ctl slot asks for an initial one.

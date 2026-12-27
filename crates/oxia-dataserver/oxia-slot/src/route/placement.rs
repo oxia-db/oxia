@@ -13,33 +13,63 @@
 // limitations under the License.
 
 //! How grpc-compio finds the slot of a call: from the shard that the call names, which
-//! this slot runs, or else the one that the ctl slot says, which the slot remembers: a shard
-//! never changes its slot.
+//! this slot runs, or else the one that the ctl slot says, which the placement remembers: a
+//! shard never changes its slot.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::pin::Pin;
+use std::rc::Rc;
 
 use grpc_compio::routing::{Lookup, Placement, RouteKey, RouteRequest, SlotId};
 use grpc_compio::server::SlotContext;
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
 use oxia_shard::ShardDirector;
+use tokio::sync::oneshot;
 
-use crate::DataSlot;
+use crate::admission::ServerInstance;
+use crate::ctl::{CTL_SLOT, FindOrAssign};
+use crate::{DataSlot, ToCtl};
 
 #[cfg(test)]
 #[path = "../test/route/placement.rs"]
 mod tests;
 
-/// Which slot has each shard, for grpc-compio, as the data slot of the context knows it, or hears it
-/// from the ctl slot.
+/// Which slot has each shard, for grpc-compio, as the port of a data slot knows it, or hears it from
+/// the ctl slot.
 #[derive(Debug, Clone)]
-pub(crate) struct ShardPlacement<C>(pub(crate) C);
+pub(crate) struct ShardPlacement<C> {
+    slot_ctx: C,
+    /// Which slot has each shard that isn't here, as the ctl slot said, which saves the calls for it a
+    /// question. A shard never changes its slot, so this only grows, by a few bytes for each.
+    known_slots: Rc<RefCell<BTreeMap<i64, SlotId>>>,
+}
+
+impl<C> ShardPlacement<C> {
+    /// The placement of the calls of one port of the slot of `slot_ctx`.
+    pub(crate) fn new(slot_ctx: C) -> Self {
+        ShardPlacement {
+            slot_ctx,
+            known_slots: Rc::default(),
+        }
+    }
+}
 
 impl<D: ShardDirector + 'static> Placement for ShardPlacement<SlotContext<DataSlot<D>>> {
     fn lookup(&self, key: RouteKey) -> Lookup {
-        let slot = DataSlot::recall_slot(&self.0, key.get().cast_signed());
-        slot.map_or(Lookup::Miss, Lookup::Slot)
+        let shard = key.get().cast_signed();
+        if self.slot_ctx.local().director().get(shard, None).is_ok() {
+            return Lookup::Slot(self.slot_ctx.id());
+        }
+        let known = self.known_slots.borrow().get(&shard).copied();
+        known.map_or(Lookup::Miss, Lookup::Slot)
     }
 
+    /// Asks the ctl slot. For a call that may have the shard assigned, it is assigned to a slot if none
+    /// has it, and made here if it is this one, unless another call has made it meanwhile.
+    ///
+    /// None if no slot has the shard, or if nothing can say, as the ctl slot has stopped: this slot then
+    /// refuses the call.
     fn resolve(
         &self,
         key: RouteKey,
@@ -50,10 +80,27 @@ impl<D: ShardDirector + 'static> Placement for ShardPlacement<SlotContext<DataSl
         let instance_id = instance_id.and_then(|id| id.to_str().ok());
         // A server that is bound to none, as one that has initial shards, isn't that of a call that
         // names none
-        let is_own = instance_id.is_some() && instance_id == self.0.local().instance_id();
+        let is_own = instance_id.is_some() && instance_id == self.slot_ctx.instance_id();
         let may_assign = is_own && may_assign_shard(request.path());
-        let slot_ctx = self.0.clone();
-        Box::pin(async move { DataSlot::find_or_assign_slot(&slot_ctx, shard, may_assign).await })
+        let (slot_ctx, known_slots) = (self.slot_ctx.clone(), Rc::clone(&self.known_slots));
+        Box::pin(async move {
+            let (reply, found) = oneshot::channel();
+            let find = ToCtl::FindOrAssign(FindOrAssign {
+                shard,
+                may_assign,
+                reply,
+            });
+            // Fails, as the answer then does, if the ctl slot has stopped, which it does after the data
+            // slots, or as it panics, which ends the server
+            let _ = slot_ctx.bridge().mailbox(CTL_SLOT).mail(find).await;
+            let slot = found.await.ok().flatten()?;
+            if slot != slot_ctx.id() {
+                known_slots.borrow_mut().insert(shard, slot);
+            } else if may_assign {
+                slot_ctx.local().director().get_or_create(shard).ok()?;
+            }
+            Some(slot)
+        })
     }
 }
 

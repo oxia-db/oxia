@@ -247,7 +247,7 @@ where
                     }
                     Ok::<_, BoxError>(
                         server
-                            .route_by(ShardPlacement(slot_ctx.clone()), find_route)
+                            .route_by(ShardPlacement::new(slot_ctx.clone()), find_route)
                             .bridge(&calls)
                             .layer(AuthorityControl {
                                 assignments,
@@ -304,7 +304,7 @@ where
                     }
                     Ok::<_, BoxError>(
                         server
-                            .route_by(ShardPlacement(slot_ctx.clone()), find_internal_route)
+                            .route_by(ShardPlacement::new(slot_ctx.clone()), find_internal_route)
                             .bridge(&calls)
                             .layer(InstanceControl(slot_ctx.clone()))
                             .add_service(

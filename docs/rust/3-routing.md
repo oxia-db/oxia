@@ -163,10 +163,11 @@ from one value that they share (§9), and grpc-compio tells each slot of the shu
 Which slot runs which shard. The Go server's equivalent is the shards director, a map
 by shard id behind a read-write lock.
 
-- **One owner.** The ctl slot owns the table. A data slot knows the shards that it runs,
-  asks for each of the others once, and remembers where it is. That stays right, as a
-  shard never changes its slot. The table, and what each slot remembers of it, only grow,
-  by a few bytes for each shard that was ever on the server.
+- **One owner.** The ctl slot owns the table. A data slot knows the shards that it runs.
+  Each of its two ports asks for each of the others once, and remembers where it is
+  (`route/placement.rs`). That stays right, as a shard never changes its slot. The table,
+  and what each port remembers of it, only grow, by a few bytes for each shard that was
+  ever on the server.
 - **Placement.** A shard gets its slot on the first RPC that may have it assigned (the
   last column of §3), not at startup: a data server doesn't scan its disk. The ctl slot
   picks the slot with the least load, and calls that race for a new shard all get the one
@@ -219,9 +220,9 @@ that slot:
    for the shard while it was deleted is refused, and the coordinator's retry opens the
    shard again.
 
-A call that comes to the slot of its shard runs there: that slot asks at most once, and
-hears itself. The scenarios of `oxia-integration`'s `slots` race the calls of one shard on
-every slot.
+A call that comes to the slot of its shard runs there: that port asks at most once, and
+hears its own slot. The scenarios of `oxia-integration`'s `slots` race the calls of one
+shard on every slot.
 
 ## 7. Answers that don't reach a shard
 

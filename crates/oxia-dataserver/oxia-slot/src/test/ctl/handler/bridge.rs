@@ -25,12 +25,13 @@ use oxia_shard::{Leadership, Role, ShardControl, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::*;
+use crate::admission::ServerInstance;
 use crate::error::SlotError;
-use crate::tests::fixtures::{Start, TestData, on_data_slots, stop};
+use crate::tests::fixtures::{Start, TestData, delete_shard, find_slot, on_data_slots, stop};
 
 /// Opens `shard`, as a call of the server's instance does.
 async fn open(slot_ctx: &SlotContext<TestData>, shard: i64) -> Option<u32> {
-    let slot = TestData::find_or_assign_slot(slot_ctx, shard, true).await;
+    let slot = find_slot(slot_ctx, shard, true).await;
     slot.map(|slot| slot.index() as u32)
 }
 
@@ -67,7 +68,7 @@ async fn test_ctl_slot_find_creates_nothing_for_other_calls() {
     on_data_slots(
         Start::Bound,
         async |slot_ctx, steps| {
-            let find = || TestData::find_or_assign_slot(slot_ctx, 1, false);
+            let find = || find_slot(slot_ctx, 1, false);
             assert_eq!(find().await, None);
             assert!(slot_ctx.local().director().get(1, None).is_err());
             steps.wait().await;
@@ -96,9 +97,7 @@ async fn test_ctl_slot_left_keeps_the_slot_of_the_shard() {
             steps.wait().await;
             if is_first {
                 for shard in [1, 3] {
-                    let deleted = director.get(shard, None).unwrap();
-                    deleted.delete("default", -1).await.unwrap();
-                    TestData::release_shard(slot_ctx, shard).await;
+                    delete_shard(slot_ctx, shard, -1).await;
                 }
                 assert_eq!(open(slot_ctx, 4).await, Some(0));
                 assert_eq!(open(slot_ctx, 5).await, Some(0));
@@ -108,9 +107,9 @@ async fn test_ctl_slot_left_keeps_the_slot_of_the_shard() {
             steps.wait().await;
             assert_eq!(director.get(1, None).is_ok(), is_first);
             assert!(director.get(3, None).is_err());
-            // It is remembered for good
-            let known = TestData::recall_slot(slot_ctx, 3);
-            assert_eq!(known, (!is_first).then_some(SlotId::new(0)));
+            // The calls for it still come there
+            let found = find_slot(slot_ctx, 3, false).await;
+            assert_eq!(found, Some(SlotId::new(0)));
         },
         stop,
     )
@@ -212,14 +211,11 @@ async fn test_ctl_slot_lead_initial_shards() {
             for shard in 0..3 {
                 let led = state.director().get(shard, Some(Role::Leader));
                 assert_eq!(led.is_ok(), shard % 2 == id);
-                let slot = TestData::find_or_assign_slot(slot_ctx, shard, false).await;
+                let slot = find_slot(slot_ctx, shard, false).await;
                 assert_eq!(slot, Some(SlotId::new(shard as u32 % 2)));
             }
-            assert_eq!(state.instance_id(), None);
-            assert_eq!(
-                TestData::find_or_assign_slot(slot_ctx, 3, false).await,
-                None
-            );
+            assert_eq!(slot_ctx.instance_id(), None);
+            assert_eq!(find_slot(slot_ctx, 3, false).await, None);
 
             let updates = state.assignments();
             let updates = updates.register_for_updates(b"", || Ok(b"localhost:6648".to_vec()));
