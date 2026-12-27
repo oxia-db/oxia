@@ -42,36 +42,9 @@ pub struct CtlSlots<'a, D: ShardDirector + 'static> {
     leaders: Arc<[LeaderCount]>,
     assignments: Publisher<Arc<Assignments>>,
     bridge: &'a Bridge<D>,
+    health: ServerBridge,
     /// None if the server has initial shards.
     member: Option<(Manifest<FsOf<D>>, ServerBridge)>,
-    health: ServerBridge,
-}
-
-impl<'a, D: ShardDirector + 'static> CtlSlots<'a, D> {
-    /// The ctl slot of a server in the context `ctx`, which is joined to its data slots by
-    /// `bridge`, reads how many `leaders` each has, gives them the `assignments`, and follows the file
-    /// of `config`. For a `member` of a cluster, the `MANIFEST` binds the server to its instance, and
-    /// the calls for the whole server come from the internal port over the [`ServerBridge`]: a server
-    /// that has initial shards has neither. The health checks of the public port come over `health`.
-    pub fn new(
-        ctx: CancellationToken,
-        config: DataServerConfig,
-        leaders: Arc<[LeaderCount]>,
-        assignments: Publisher<Arc<Assignments>>,
-        bridge: &'a Bridge<D>,
-        member: Option<(Manifest<FsOf<D>>, ServerBridge)>,
-        health: ServerBridge,
-    ) -> Self {
-        CtlSlots {
-            ctx,
-            config,
-            leaders,
-            assignments,
-            bridge,
-            member,
-            health,
-        }
-    }
 }
 
 impl<D: ShardDirector + 'static> fmt::Debug for CtlSlots<'_, D> {
@@ -80,10 +53,36 @@ impl<D: ShardDirector + 'static> fmt::Debug for CtlSlots<'_, D> {
     }
 }
 
-impl<D: ShardDirector + 'static> CtlSlots<'_, D>
+impl<'a, D: ShardDirector + 'static> CtlSlots<'a, D>
 where
     Manifest<FsOf<D>>: Send,
 {
+    /// The ctl slot of a server in the context `ctx`, which is joined to its data slots by
+    /// `bridge`, reads how many `leaders` each has, gives them the `assignments`, and follows the file
+    /// of `config`. The health checks of the public port come over `health`. For a `member` of a
+    /// cluster, the `MANIFEST` binds the server to its instance, and the calls for the whole server
+    /// come from the internal port over the [`ServerBridge`]: a server that has initial shards has
+    /// neither.
+    pub fn new(
+        ctx: CancellationToken,
+        config: DataServerConfig,
+        leaders: Arc<[LeaderCount]>,
+        assignments: Publisher<Arc<Assignments>>,
+        bridge: &'a Bridge<D>,
+        health: ServerBridge,
+        member: Option<(Manifest<FsOf<D>>, ServerBridge)>,
+    ) -> Self {
+        CtlSlots {
+            ctx,
+            config,
+            leaders,
+            assignments,
+            bridge,
+            health,
+            member,
+        }
+    }
+
     /// Starts the thread. Its handle comes at once: it is ready once it says so.
     pub fn bootstrap(self) -> SlotHandle<CtlSlot<D>> {
         let CtlSlots {
@@ -92,8 +91,8 @@ where
             leaders,
             assignments,
             bridge,
-            member,
             health,
+            member,
         } = self;
         let (manifest, calls) = member.unzip();
         let mut slot = Slot::new("ctl")

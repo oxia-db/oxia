@@ -120,8 +120,8 @@ impl TestServer {
             Arc::new([LeaderCount::default()]),
             assignments,
             &self.bridge,
-            Some((manifest, self.calls.clone())),
             ServerBridge::new(),
+            Some((manifest, self.calls.clone())),
         );
         let ctl = ctl.bootstrap();
         ctl.ready().await.unwrap();

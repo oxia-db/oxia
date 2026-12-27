@@ -21,7 +21,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use oxia_async::Watch;
+use oxia_async::{CancellationToken, Watch};
 use oxia_error::{ProtocolError, Status};
 use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use oxia_proto::DEFAULT_NAMESPACE;
@@ -100,10 +100,10 @@ impl SlotAssignments {
         self.shared.changed.notify_waiters();
     }
 
-    /// Applies each version of the assignments that the ctl slot gives, for as long as the slot runs.
-    pub(crate) async fn follow(&self, mut latest: Watch<Arc<Assignments>>) {
-        loop {
-            self.update(latest.next().await);
+    /// Applies each version of the assignments that the ctl slot gives, until `ctx` is cancelled.
+    pub(crate) async fn follow(&self, ctx: CancellationToken, mut latest: Watch<Arc<Assignments>>) {
+        while let Some(assignments) = ctx.run_until_cancelled(latest.next()).await {
+            self.update(assignments);
         }
     }
 

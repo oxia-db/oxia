@@ -68,12 +68,11 @@ pub struct DataSlot<D: ShardDirector> {
     /// What the slot runs beside its calls, in a child of the context of the server.
     tasks: Rc<Tasks>,
     status: Cell<SlotStatus>,
-    director: Rc<D>,
-    /// The latest assignments that the slot has heard of.
-    assignments: Rc<SlotAssignments>,
     /// The instance that the ctl slot named with its answers: a slot can't
     /// have a shard before it has asked.
     instance_id: InstanceId,
+    /// The shards that the slot runs.
+    director: Rc<D>,
     /// The slots of the shards that the ctl slot said to be on others, which
     /// saves the calls for them a question.
     pub(super) others: RefCell<BTreeMap<i64, SlotId>>,
@@ -81,6 +80,8 @@ pub struct DataSlot<D: ShardDirector> {
     /// and from the ctl slot, whichever slot had it. An answer of the ctl slot that waited
     /// meanwhile may be old.
     left: Cell<u64>,
+    /// The latest assignments that the slot has heard of.
+    assignments: Rc<SlotAssignments>,
 }
 
 impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Director<F, R>> {
@@ -103,37 +104,30 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
             leaders,
         )));
         let assignments = Rc::new(SlotAssignments::new());
-        let (followed, latest) = (Rc::clone(&assignments), config.assignments.clone());
         let ctx = tasks.ctx().clone();
-        tasks.spawn(async move {
-            ctx.run_until_cancelled(followed.follow(latest)).await;
-        });
+        let (followed, latest) = (Rc::clone(&assignments), config.assignments.clone());
+        tasks.spawn(async move { followed.follow(ctx, latest).await });
         DataSlot {
             tasks,
             status: Cell::new(SlotStatus::Pending),
-            director,
-            assignments,
             instance_id,
+            director,
             others: RefCell::default(),
             left: Cell::new(0),
+            assignments,
         }
     }
 }
 
 impl<D: ShardDirector + 'static> DataSlot<D> {
-    /// The shards that the slot runs.
-    pub(crate) fn director(&self) -> &Rc<D> {
-        &self.director
-    }
-
     /// What the slot runs beside its calls, whose end it waits for as it stops.
     pub(crate) fn tasks(&self) -> &Rc<Tasks> {
         &self.tasks
     }
 
-    /// The latest assignments that the slot has heard of.
-    pub(crate) fn assignments(&self) -> &Rc<SlotAssignments> {
-        &self.assignments
+    /// What the slot does with its calls.
+    pub(crate) fn status(&self) -> SlotStatus {
+        self.status.get()
     }
 
     /// The instance that the server is bound to, if the slot knows it.
@@ -141,9 +135,14 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
         self.instance_id.get().map(String::as_str)
     }
 
-    /// What the slot does with its calls.
-    pub(crate) fn status(&self) -> SlotStatus {
-        self.status.get()
+    /// The shards that the slot runs.
+    pub(crate) fn director(&self) -> &Rc<D> {
+        &self.director
+    }
+
+    /// The latest assignments that the slot has heard of.
+    pub(crate) fn assignments(&self) -> &Rc<SlotAssignments> {
+        &self.assignments
     }
 
     /// The slot that has `shard`, as far as the slot of `slot_ctx` knows without asking: itself, or

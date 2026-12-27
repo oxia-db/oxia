@@ -384,8 +384,8 @@ impl TestServer {
             Arc::clone(&slot_config.leaders),
             assignments,
             &bridge,
-            Some((manifest, calls.clone())),
             health.clone(),
+            Some((manifest, calls.clone())),
         );
         let (public, internal) = ((port.clone(), health), Some((port, calls)));
         let data = DataSlots::new(ctx, slot_config, &bridge, public, internal);

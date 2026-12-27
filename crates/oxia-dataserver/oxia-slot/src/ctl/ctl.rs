@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The ctl slot of the server.
+//! The ctl slot: its state, made from the configuration of the server, and its mailbox.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,14 +56,15 @@ pub struct CtlSlot<D: ShardDirector> {
     /// context ends, the server closes: it is bound no more, and its assignments stay. The slot stops
     /// only after the data slots, whose calls it still answers.
     tasks: Tasks,
-    pub(crate) routes: RefCell<RouteTable>,
     /// The instance that the server is bound to. None if the server has initial shards.
     pub(super) manifest: Option<Manifest<FsOf<D>>>,
     /// Held by a handshake as it binds the server: two coordinators may call at once, as one takes
     /// over from the other, and the write of the `MANIFEST` waits for the disk.
     binding: Mutex<()>,
+    /// The data slot of each shard, and how many of those of each slot lead.
+    pub(crate) routes: RefCell<RouteTable>,
     /// Gives the latest assignments, which the data slots watch, and the health checks.
-    pub(super) assignments: Publisher<Arc<Assignments>>,
+    assignments: Publisher<Arc<Assignments>>,
 }
 
 impl<D: ShardDirector> CtlSlot<D> {
@@ -88,9 +89,9 @@ impl<D: ShardDirector> CtlSlot<D> {
         }
         CtlSlot {
             tasks,
-            routes: RefCell::new(RouteTable::new(&leaders)),
             manifest,
             binding: Mutex::new(()),
+            routes: RefCell::new(RouteTable::new(&leaders)),
             assignments,
         }
     }
@@ -100,14 +101,19 @@ impl<D: ShardDirector> CtlSlot<D> {
         &self.tasks
     }
 
+    /// The instance that the server is bound to, if it is.
+    pub(super) fn instance_id(&self) -> Option<&str> {
+        self.manifest.as_ref().and_then(Manifest::instance_id)
+    }
+
     /// The data slots of the server.
     pub(crate) fn data_slots(&self) -> impl Iterator<Item = SlotId> + use<D> {
         self.routes.borrow().slot_ids()
     }
 
-    /// The instance that the server is bound to, if it is.
-    pub(super) fn instance_id(&self) -> Option<&str> {
-        self.manifest.as_ref().and_then(Manifest::instance_id)
+    /// What gives the latest assignments.
+    pub(super) fn assignments(&self) -> &Publisher<Arc<Assignments>> {
+        &self.assignments
     }
 
     /// Binds the server to the instance `instance_id`, for good, one handshake at a time: once this
@@ -161,15 +167,6 @@ impl<D: ShardDirector> CtlSlot<D> {
     }
 }
 
-impl<D: ShardDirector> fmt::Debug for CtlSlot<D> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CtlSlot")
-            .field("closing", &self.tasks.is_closing())
-            .field("routes", &self.routes)
-            .finish_non_exhaustive()
-    }
-}
-
 impl<D: ShardDirector + 'static> Mailbox for CtlSlot<D> {
     type Message = ToCtl;
 
@@ -195,12 +192,21 @@ impl<D: ShardDirector + 'static> ServerInstance for SlotContext<CtlSlot<D>> {
     }
 
     fn is_closing(&self) -> bool {
-        self.local().tasks.is_closing()
+        self.local().tasks().is_closing()
     }
 }
 
 impl<D: ShardDirector + 'static> Bridged for CtlSlot<D> {
     type Peer = DataSlot<D>;
+}
+
+impl<D: ShardDirector> fmt::Debug for CtlSlot<D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CtlSlot")
+            .field("closing", &self.tasks.is_closing())
+            .field("routes", &self.routes)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the log of a new version is read for, in order and as text: the leader

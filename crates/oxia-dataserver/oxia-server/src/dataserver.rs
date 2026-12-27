@@ -252,8 +252,8 @@ where
             leaders,
             assignments,
             &bridge,
-            ctl_member,
             health,
+            ctl_member,
         );
         let (data, ctl) = (data.bootstrap(), ctl.bootstrap());
         let (data, ctl) = (self.data.insert(data), self.ctl.insert(ctl));

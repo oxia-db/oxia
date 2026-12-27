@@ -168,8 +168,8 @@ impl TestServer {
             Arc::new(<[LeaderCount; 2]>::default()),
             assignments,
             &mail,
-            manifest.map(|manifest| (manifest, calls)),
             health,
+            manifest.map(|manifest| (manifest, calls)),
         );
         let ctl = ctl.bootstrap();
         data.ready().await.unwrap();
