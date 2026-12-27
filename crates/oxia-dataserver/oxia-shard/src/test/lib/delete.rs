@@ -20,7 +20,8 @@ use std::pin::pin;
 use std::task::Poll;
 use std::time::Duration;
 
-use oxia_db::tests::{put, puts};
+use oxia_db::tests::{poll_now, put, puts};
+use oxia_rt::yield_now;
 
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, follow_with_entry, lead, simulate};
 use crate::error::ShardError;
@@ -131,6 +132,9 @@ async fn the_calls_that_wait_for_a_deletion_are_refused() {
         let mut deleting = pin!(sd.delete(NAMESPACE, 1));
         let mut fencing = pin!(sd.new_term(NAMESPACE, Some(2), None));
         let mut truncating = pin!(sd.truncate(NAMESPACE, 1, 0));
+        assert!(poll_now(deleting.as_mut()).is_pending());
+        // It is under way
+        yield_now().await;
         poll_fn(|cx| {
             assert!(deleting.as_mut().poll(cx).is_pending());
             assert!(fencing.as_mut().poll(cx).is_pending());
@@ -150,6 +154,26 @@ async fn the_calls_that_wait_for_a_deletion_are_refused() {
 
         let sd = env.shard(1);
         assert_eq!(sd.open(NAMESPACE, None).await.unwrap(), -1);
+        sd.close().await.unwrap();
+    })
+    .await;
+}
+
+/// A later term that comes in the same turn as a deletion goes ahead of it: the shard refuses the
+/// deletion, which is of an earlier term.
+#[compio::test]
+async fn a_later_term_goes_ahead_of_a_deletion_that_comes_with_it() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        let mut deleting = pin!(sd.delete(NAMESPACE, 1));
+        assert!(poll_now(deleting.as_mut()).is_pending());
+        sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
+        let err = deleting.await.unwrap_err();
+        assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
+        assert_eq!(
+            (sd.settled_role().await, sd.term().await),
+            (Role::Fenced, 2)
+        );
         sd.close().await.unwrap();
     })
     .await;

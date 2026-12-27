@@ -26,7 +26,7 @@ use oxia_db::{Database, DatabaseReader, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_metrics::UpDownCounter;
 use roble::Fs;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::change::{
     ControlChange, Event, ReplicationChange, ShardChange, UnderWay, Waiting, ended,
@@ -142,10 +142,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         let shard = Shard {
             inner: Rc::new(inner),
         };
-        let waiting = Waiting::new(of_control, of_replication);
-        let events = shard
-            .clone()
-            .run_event_loop(waiting, leaders_count, followers_count);
+        let events = shard.clone().run_event_loop(
+            of_control,
+            of_replication,
+            leaders_count,
+            followers_count,
+        );
         shard.inner.tasks.spawn(events);
         shard
     }
@@ -169,10 +171,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// role: the loop waits for nothing but the next changes, and the end of the one under way.
     async fn run_event_loop(
         self,
-        mut waiting: Waiting,
+        control: UnboundedReceiver<Box<ControlChange>>,
+        replication: UnboundedReceiver<Box<ReplicationChange>>,
         leaders_count: Rc<UpDownCounter>,
         followers_count: Rc<UpDownCounter>,
     ) {
+        let mut waiting = Waiting::new(control, replication);
         let ctx = self.inner.tasks.ctx();
         // None while a change has it, or while the files of the shard aren't open: no call opened it yet,
         // or they didn't open again after a failure. It is boxed for a shard at rest to be small

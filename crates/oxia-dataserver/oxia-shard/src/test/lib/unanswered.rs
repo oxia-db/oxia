@@ -170,11 +170,9 @@ async fn on_disk(name: &str, test: impl AsyncFnOnce(Sd, FaultFs)) {
     let dir = TempDir::new(name);
     let _logged = oxia_db::tests::log_to_nowhere();
     let fs = FaultFs::default();
-    let shard = || {
-        let director = new_director(fs.clone(), &dir.0, &dir.0.join("wal"));
-        director.get_or_create(1).unwrap()
-    };
-    let sd = shard();
+    let director = || new_director(fs.clone(), &dir.0, &dir.0.join("wal"));
+    let first = director();
+    let sd = first.get_or_create(1).unwrap();
     sd.new_term(NAMESPACE, Some(1), None).await.unwrap();
     lead(&sd, 1, 1).await.unwrap();
     let value = "v".repeat(1024);
@@ -183,7 +181,8 @@ async fn on_disk(name: &str, test: impl AsyncFnOnce(Sd, FaultFs)) {
         sd.write_and_wait(puts(vec![record])).await.unwrap();
     }
     sd.close().await.unwrap();
-    let sd = shard();
+    let director = director();
+    let sd = director.get_or_create(1).unwrap();
     sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
     test(sd, fs.clone()).await;
 }

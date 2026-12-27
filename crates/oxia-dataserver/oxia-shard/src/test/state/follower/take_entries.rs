@@ -392,14 +392,12 @@ async fn an_entry_that_comes_again_is_acknowledged_with_those_after_it() {
 async fn the_future_of_the_worker_is_small() {
     simulate(async |env| {
         let (_leader, taking) = env.taking(1);
-        let run = taking.take_entries(CancellationToken::new());
-        let size = size_of_val(&run);
-        assert!(size <= 1536, "{size}");
         let ctx = CancellationToken::new();
         ctx.cancel();
-        drop(run);
-        let (_leader, taking) = env.taking(1);
-        env.log.replace(Some(taking.take_entries(ctx).await));
+        let run = taking.take_entries(ctx);
+        let size = size_of_val(&run);
+        assert!(size <= 1536, "{size}");
+        env.log.replace(Some(run.await));
     })
     .await;
 }

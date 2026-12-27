@@ -35,7 +35,7 @@ use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::Quorum;
 use crate::state::leader::session::Sessions;
 use crate::{DirectorConfig, LeaderCount, Shard};
-use crate::{Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardWriter};
+use crate::{Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardReplication, ShardWriter};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
@@ -123,10 +123,19 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         self.inner.id
     }
 
-    /// Waits for the changes sent before, with one that every shard refuses, and that opens
-    /// none. Returns whether the files of the shard are open.
-    async fn settle(&self) -> bool {
-        let _ = self.remove_observer(i64::MIN, "", 0).await;
+    /// Waits for the changes sent before, of the coordinator and of the leaders, with some that every
+    /// shard refuses, and that open none. Returns whether the files of the shard are open.
+    pub(crate) async fn settle(&self) -> bool {
+        // The first can go ahead of a change of a leader, which the files then open for: the second
+        // waits until they are open
+        for _ in 0..2 {
+            let _ = self.remove_observer(i64::MIN, "", 0).await;
+        }
+        if self.status().is_err() {
+            return false;
+        }
+        let namespace = self.namespace().to_owned();
+        let _ = self.truncate(&namespace, i64::MIN, INVALID_OFFSET).await;
         self.status().is_ok()
     }
 

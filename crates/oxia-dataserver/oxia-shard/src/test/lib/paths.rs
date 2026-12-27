@@ -35,8 +35,6 @@ async fn a_stream_without_a_term_ends_with_the_term_that_it_came_in() {
         sd.new_term(NAMESPACE, Some(1), None).await.unwrap();
         let mut fencing = pin!(sd.new_term(NAMESPACE, Some(2), None));
         assert!(poll_now(fencing.as_mut()).is_pending());
-        // The change is under way
-        oxia_rt::yield_now().await;
         let (_deposed, requests, replies) = LocalClient::open(1);
         let stream = sd.append_entries(NAMESPACE, INVALID_TERM, None, requests, replies);
         let mut stream = pin!(stream);

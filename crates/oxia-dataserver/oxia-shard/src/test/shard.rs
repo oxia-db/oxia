@@ -255,31 +255,25 @@ async fn a_deletion_ends_a_change_that_waits_for_another_server() {
     .await;
 }
 
-/// The calls that wait for a change start in the order in which they came, and each finds the
-/// shard as those before it left it.
+/// The calls that wait for a change start in the order in which they came, those of the coordinator
+/// before those of a leader, and each finds the shard as those before it left it.
 #[compio::test]
 async fn the_calls_that_wait_start_in_their_order() {
     simulate(async |env| {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
         let ended = Rc::new(RefCell::new(Vec::new()));
-        let calls: Vec<_> = (0..5)
+        let calls: Vec<_> = (0..6)
             .map(|call| {
                 let (lc, ended) = (lc.clone(), Rc::clone(&ended));
                 spawn(async move {
-                    let role = match call {
-                        1 => {
-                            freeze(&lc, 2, true).await.unwrap();
-                            None
-                        }
-                        // The leader of another member, of the same term
-                        3 => {
-                            lc.truncate(NAMESPACE, 2, 1).await.unwrap();
-                            None
-                        }
-                        _ => Some(lc.settled_role().await),
+                    let is_taken = match call {
+                        // The leader of another member, of the same term, which takes this one's place
+                        1 | 3 => lc.truncate(NAMESPACE, 2, 1).await.is_ok(),
+                        // Only a leader takes them
+                        _ => freeze(&lc, 2, true).await.is_ok(),
                     };
-                    ended.borrow_mut().push((call, role));
+                    ended.borrow_mut().push((call, is_taken));
                 })
             })
             .collect();
@@ -292,13 +286,15 @@ async fn the_calls_that_wait_start_in_their_order() {
             call.await.unwrap();
         }
         let expected = [
-            (0, Some(Role::Leader)),
-            (1, None),
-            (2, Some(Role::Leader)),
-            (3, None),
-            (4, Some(Role::Follower)),
+            (0, true),
+            (2, true),
+            (4, true),
+            (5, true),
+            (1, true),
+            (3, false),
         ];
         assert_eq!(*ended.borrow(), expected);
+        assert_eq!(lc.settled_role().await, Role::Follower);
         lc.close().await.unwrap();
     })
     .await;
@@ -755,9 +751,13 @@ async fn the_future_of_the_event_loop_is_small() {
         let lc = env.shard();
         let (_control, of_control) = unbounded_channel();
         let (_replication, of_replication) = unbounded_channel();
-        let waiting = Waiting::new(of_control, of_replication);
         let count = Rc::new(new_up_down_counter("unused", "", Unit::NONE, &[]));
-        let size = size_of_val(&lc.clone().run_event_loop(waiting, Rc::clone(&count), count));
+        let size = size_of_val(&lc.clone().run_event_loop(
+            of_control,
+            of_replication,
+            Rc::clone(&count),
+            count,
+        ));
         assert!(size <= 512, "{size}");
     })
     .await;

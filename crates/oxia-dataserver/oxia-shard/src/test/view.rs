@@ -21,7 +21,8 @@ use crate::director::tests::Env;
 /// says of it as it ends.
 #[compio::test]
 async fn a_shard_whose_files_are_closed_has_no_member() {
-    let sd = Env::new().shard(1);
+    let env = Env::new();
+    let sd = env.shard(1);
     sd.become_follower();
     sd.set_frozen(true);
     assert_eq!(sd.role(), Role::NotMember);
@@ -38,6 +39,7 @@ async fn a_shard_whose_files_are_closed_has_no_member() {
 #[compio::test]
 #[should_panic(expected = "before its files opened")]
 async fn a_shard_whose_files_never_opened_has_no_namespace() {
-    let sd = Env::new().shard(1);
+    let env = Env::new();
+    let sd = env.shard(1);
     let _ = sd.namespace();
 }

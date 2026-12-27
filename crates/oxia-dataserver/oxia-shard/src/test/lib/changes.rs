@@ -148,7 +148,7 @@ impl Started {
     /// What the shard shows.
     async fn shows(&self) -> String {
         // Once the changes before have ended
-        let _ = self.sd.remove_observer(i64::MIN, "", 0).await;
+        self.sd.settle().await;
         match self.sd.get_status().await {
             Ok(status) if status.role == Role::NotMember => "No".to_owned(),
             Ok(status) => format!("{:.2}{}", format!("{:?}", status.role), status.term),
@@ -205,7 +205,7 @@ async fn ask(sd: &Sd, change: &str) -> Result<(), ShardError> {
             let (_client, requests, replies) = LocalClient::open(1);
             let mut streaming = pin!(sd.append_entries(NAMESPACE, term, None, requests, replies));
             assert!(poll_now(streaming.as_mut()).is_pending());
-            let _ = sd.remove_observer(i64::MIN, "", 0).await;
+            sd.settle().await;
             for _ in 0..3 {
                 oxia_rt::yield_now().await;
             }

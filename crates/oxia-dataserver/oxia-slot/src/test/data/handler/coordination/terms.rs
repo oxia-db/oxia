@@ -19,6 +19,7 @@ use std::time::Duration;
 use oxia_db::tests::poll_now;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
+use oxia_rt::yield_now;
 use oxia_shard::error::ShardError;
 use oxia_shard::replication::tests::FakeReplicationProvider;
 use oxia_shard::tests::{append_all, open};
@@ -174,6 +175,8 @@ async fn test_internal_new_term_while_the_shard_becomes_a_follower() {
 
         let mut earlier = pin!(shard.new_term(NAMESPACE, Some(2), None));
         assert!(poll_now(earlier.as_mut()).is_pending());
+        // It is under way: a later one that waits with it would go ahead of it
+        yield_now().await;
         let (_, status) = env.call(NEW_TERM, &new_term(1, 3)).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         earlier.await.unwrap();

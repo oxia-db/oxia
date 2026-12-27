@@ -249,6 +249,10 @@ impl ReplicationChange {
 
 /// The changes that wait for their turn, in the order in which they came: those of the coordinator, and
 /// those of the leaders on other servers, which come by a channel each.
+#[expect(
+    clippy::vec_box,
+    reason = "a channel keeps room for 32 changes, for every shard, and gives them in their boxes"
+)]
 pub(crate) struct Waiting {
     pub(crate) control: UnboundedReceiver<Box<ControlChange>>,
     pub(crate) control_waiting: Vec<Box<ControlChange>>,
@@ -271,7 +275,8 @@ impl Waiting {
 
     /// The change to make next, of a shard in `term`, if its files are open. Those of the coordinator
     /// go first, and of these the latest term that is after the shard's: the others are of earlier
-    /// terms, and hear so once they start. The election needs this member.
+    /// terms, and hear so once they start. The election needs this member. It holds for what came in the
+    /// same turn of the loop too, such as a deletion before that term.
     pub(crate) fn next(&mut self, term: Option<i64>) -> Option<ShardChange> {
         let latest = term.and_then(|term| {
             let waiting = self.control_waiting.iter().enumerate();
@@ -377,12 +382,16 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> UnderWay<F, R> {
                 ControlChange::Delete { term, .. } => *term >= self.term,
                 _ => false,
             });
-        let is_next_of_leader = |change: &Box<ReplicationChange>| {
-            let is_stream = !matches!(**change, ReplicationChange::Truncate { .. });
+        let is_next_of_leader = |change: &ReplicationChange| {
+            let is_stream = !matches!(change, ReplicationChange::Truncate { .. });
             is_stream && change.term() == self.term && self.term != INVALID_TERM
         };
         is_for_control
-            || self.is_install && waiting.replication_waiting.iter().any(is_next_of_leader)
+            || self.is_install
+                && waiting
+                    .replication_waiting
+                    .iter()
+                    .any(|change| is_next_of_leader(change))
     }
 }
 
