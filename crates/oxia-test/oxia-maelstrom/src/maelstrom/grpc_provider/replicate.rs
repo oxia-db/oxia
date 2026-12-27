@@ -71,8 +71,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
                 .borrow_mut()
                 .insert(key.clone(), Rc::clone(&stream));
             let provider = Rc::clone(self);
-            let run = provider.run_replicate_stream(key, Rc::clone(&stream), requests);
-            spawn(run).detach();
+            self.spawn(provider.run_replicate_stream(key, Rc::clone(&stream), requests));
             stream
         });
         stream.deliver(msg.body.seq, append);

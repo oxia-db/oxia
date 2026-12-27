@@ -15,6 +15,7 @@
 use std::future::Future;
 use std::time::Duration;
 
+use oxia_async::CancellationToken;
 use oxia_error::Code;
 use oxia_proto::replication as pb;
 use oxia_rpc::tests::TestServer;
@@ -463,7 +464,13 @@ fn new_dispatcher<W: io::Write + Send + 'static>(
     address: &str,
 ) -> Dispatcher<W> {
     let output = Arc::new(Output::new(node, writer));
-    let grpc_provider = GrpcProvider::new(Arc::clone(&output), address, address, "maelstrom");
+    let grpc_provider = GrpcProvider::new(
+        CancellationToken::new(),
+        Arc::clone(&output),
+        address,
+        address,
+        "maelstrom",
+    );
     let replication_provider = MaelstromReplicationProvider::new(Arc::clone(&output));
     Dispatcher::new(output, grpc_provider, replication_provider)
 }

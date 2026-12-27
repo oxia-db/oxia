@@ -27,6 +27,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::HeaderMap;
+use oxia_async::CancellationToken;
 use oxia_error::Status;
 
 use crate::maelstrom::grpc_provider::GrpcProvider;
@@ -79,7 +80,13 @@ pub(in crate::maelstrom::grpc_provider) async fn run_env<
     let server = TestServer::start(Rc::clone(&fake)).await;
     let address = format!("127.0.0.1:{}", server.port());
     let output = Arc::new(Output::new("n2", writer));
-    let provider = GrpcProvider::new(Arc::clone(&output), &address, &address, "maelstrom");
+    let provider = GrpcProvider::new(
+        CancellationToken::new(),
+        Arc::clone(&output),
+        &address,
+        &address,
+        "maelstrom",
+    );
     let env = Rc::new(Env {
         output: buffer,
         output_arc: output,

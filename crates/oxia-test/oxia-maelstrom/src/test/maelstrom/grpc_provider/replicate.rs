@@ -26,6 +26,7 @@ use crate::proto::replication::Ack;
 use crate::proto::replication::{
     BecomeLeaderRequest, GetStatusRequest, NewTermRequest, ServingStatus,
 };
+use oxia_async::CancellationToken;
 use oxia_config::Config;
 use oxia_shard::replication::ReplicationProviderFactory;
 use oxia_slot::Manifest;
@@ -127,7 +128,13 @@ async fn test_maelstrom_replicate_server_stream_closes_when_the_server_ends_it_w
 #[compio::test]
 async fn test_maelstrom_replicate_server_stream_closes_when_the_server_is_unreachable() {
     run(|env| async move {
-        let provider = GrpcProvider::new(Arc::clone(&env.output_arc), "%zz", "%zz", "maelstrom");
+        let provider = GrpcProvider::new(
+            CancellationToken::new(),
+            Arc::clone(&env.output_arc),
+            "%zz",
+            "%zz",
+            "maelstrom",
+        );
 
         provider.handle_oxia_stream_request(&append_message("n3", 5, 0), entry_append(0));
 
@@ -172,7 +179,13 @@ async fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term
     let server = server.unwrap();
     let buffer = Buffer::default();
     let output = Arc::new(Output::new("n2", buffer.clone()));
-    let provider = GrpcProvider::new(output, &server.internal, &server.public, "maelstrom");
+    let provider = GrpcProvider::new(
+        CancellationToken::new(),
+        output,
+        &server.internal,
+        &server.public,
+        "maelstrom",
+    );
     let new_term = NewTermRequest {
         namespace: "default".to_owned(),
         term: 1,

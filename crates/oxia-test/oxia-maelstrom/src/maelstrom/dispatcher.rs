@@ -23,7 +23,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::{io, mem};
 
-use oxia_rt::spawn;
 use serde::Serialize;
 
 use crate::error::DispatchError;
@@ -47,7 +46,7 @@ struct ProxiedRequest {
 
 /// The dispatcher of the messages of a data server node, as Go's
 /// `dispatcher`. It lives on the node's thread, which reads the messages,
-/// and runs the calls that it starts on the thread's runtime.
+/// and runs the calls that it starts as tasks of the [`GrpcProvider`].
 #[derive(Debug)]
 pub struct Dispatcher<W: io::Write> {
     output: Arc<Output<W>>,
@@ -99,7 +98,7 @@ impl<W: io::Write + Send + 'static> Dispatcher<W> {
             (Parsed::Oxia(msg), proto) if msg_type.is_oxia_request() => {
                 let provider = Rc::clone(&self.grpc_provider);
                 let serve = async move { provider.handle_oxia_request(&msg, proto).await };
-                spawn(serve).detach();
+                self.grpc_provider.spawn(serve);
             }
             (Parsed::Oxia(msg), Some(proto)) => {
                 let in_reply_to = msg.body.base.in_reply_to.unwrap_or_default();
@@ -218,7 +217,7 @@ impl<W: io::Write + Send + 'static> Dispatcher<W> {
             self.output.send_error_with_code(msg_id, &msg.src, 11, text);
         } else if leader == self.output.this_node() {
             let serving = serve(Rc::clone(&self.grpc_provider), msg);
-            spawn(serving).detach();
+            self.grpc_provider.spawn(serving);
         } else {
             let proxy_msg_id = self.output.next_msg_id();
             let request = ProxiedRequest {

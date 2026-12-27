@@ -20,9 +20,11 @@
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
 
+use oxia_async::CancellationToken;
 use oxia_config::Config;
 use oxia_shard::replication::ReplicationProviderFactory;
 use oxia_slot::Manifest;
@@ -103,8 +105,9 @@ pub async fn run<W: Write + Send + 'static>(
     thread::spawn(move || lines.into_iter().try_for_each(|line| sender.send(line)));
     let server = start_data_server(&dir, &replication).await?;
     let (internal, public) = (&server.internal, &server.public);
-    let grpc_provider = GrpcProvider::new(Arc::clone(&output), internal, public, INSTANCE_ID);
-    let dispatcher = Dispatcher::new(output, grpc_provider, replication);
+    let ctx = CancellationToken::new();
+    let grpc_provider = GrpcProvider::new(ctx, Arc::clone(&output), internal, public, INSTANCE_ID);
+    let dispatcher = Dispatcher::new(output, Rc::clone(&grpc_provider), replication);
     let dispatching = async {
         while let Some(line) = received.recv().await {
             let (msg_type, msg, proto) = parse_request(&line?)?;
@@ -115,7 +118,9 @@ pub async fn run<W: Write + Send + 'static>(
     // A data server that fails cancels its context, and its close says why
     let served = server.ctx.run_until_cancelled(dispatching).await;
     let served = served.unwrap_or(Ok(()));
+    // The server first: it ends the calls that it has, and the node answers them
     let closed = server.close().await;
+    grpc_provider.close().await;
     served.and(closed)
 }
 
