@@ -14,9 +14,10 @@
 
 //! The tests of the changes of a shard: what waits and what doesn't, and how they end.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::pin::pin;
-use std::task::Context;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use oxia_db::tests::{CapturedLogs, poll_now, put, puts};
@@ -26,11 +27,56 @@ use oxia_rt::{JoinHandle, spawn, yield_now};
 use crate::shard::*;
 
 use crate::state::leader::tests::{
-    Env, Lc, NAMESPACE, SHARD, become_leader, become_leader_request, become_leader_with, new_term,
-    panicking_waker, simulate, write,
+    Env, Lc, NAMESPACE, SHARD, add_follower, add_observer, become_leader, become_leader_request,
+    become_leader_with, freeze, new_term, panicking_waker, simulate, write,
 };
-use crate::{ShardControl, ShardReplication, ShardWriter};
+use crate::{ShardControl, ShardReplication, ShardStatus, ShardWriter};
 use oxia_stream::LocalClient;
+
+/// The calls that wait for a change start in the order in which they came, whoever they are of, and each
+/// finds the shard as those before it left it.
+#[compio::test]
+async fn the_calls_that_wait_start_in_their_order() {
+    simulate(async |env| {
+        let lc = uncommitted(&env).await;
+        let electing = elect(&env, &lc).await;
+        let ended = Rc::new(RefCell::new(Vec::new()));
+        let calls: Vec<_> = (0..6)
+            .map(|call| {
+                let (lc, ended) = (lc.clone(), Rc::clone(&ended));
+                spawn(async move {
+                    let is_taken = match call {
+                        // The leader of another member, of the same term, which takes this one's place
+                        1 | 3 => lc.truncate(2, 1).await.is_ok(),
+                        // Only a leader takes them
+                        _ => freeze(&lc, 2, true).await.is_ok(),
+                    };
+                    ended.borrow_mut().push((call, is_taken));
+                })
+            })
+            .collect();
+        oxia_rt::sleep(Duration::from_millis(50)).await;
+        assert!(ended.borrow().is_empty(), "{ended:?}");
+
+        commit(&env);
+        electing.await.unwrap().unwrap();
+        for call in calls {
+            call.await.unwrap();
+        }
+        let expected = [
+            (0, true),
+            (1, true),
+            (2, false),
+            (3, false),
+            (4, false),
+            (5, false),
+        ];
+        assert_eq!(*ended.borrow(), expected);
+        assert_eq!(lc.settled_role().await, Role::Follower);
+        lc.close().await;
+    })
+    .await;
+}
 
 /// The messages that wait while the files of the shard open aren't lost if those don't: each tries
 /// again.
@@ -52,6 +98,55 @@ async fn the_calls_that_wait_for_files_that_do_not_open_try_again() {
             "{err}"
         );
         lc.close().await;
+    })
+    .await;
+}
+
+/// The status of a shard never waits for a change, even one that waits for another server: it is
+/// the one from before it. That of a leader that goes on meanwhile is up to date.
+#[compio::test]
+async fn the_status_does_not_wait_for_a_change() {
+    let status = |lc: &Lc| match poll_now(lc.get_status()) {
+        Poll::Ready(status) => status.unwrap(),
+        Poll::Pending => panic!("it waits"),
+    };
+    simulate(async |env| {
+        let lc = uncommitted(&env).await;
+        let electing = elect(&env, &lc).await;
+        let before = ShardStatus {
+            term: 2,
+            role: Role::Fenced,
+            head_offset: 1,
+            commit_offset: INVALID_OFFSET,
+            stats: None,
+            term_features: None,
+        };
+        assert_eq!(status(&lc), before);
+        commit(&env);
+        electing.await.unwrap().unwrap();
+
+        // The next follower never truncates its log
+        env.replication_provider.block_truncate.set(true);
+        let adding = spawn({
+            let lc = lc.clone();
+            async move { add_observer(&lc, 2, "f2", (0, 5), None).await }
+        });
+        env.eventually(async || !env.replication_provider.truncates.borrow().is_empty())
+            .await;
+        let written = lc.write(puts(vec![put("b", "b")])).await.unwrap();
+        env.replication_provider.append("f1", 2).await;
+        env.replication_provider.ack("f1", 2);
+        written.await.unwrap();
+        let leading = lc.get_status().await.unwrap();
+        assert_eq!((leading.role, leading.term), (Role::Leader, 2));
+        assert_eq!((leading.head_offset, leading.commit_offset), (2, 2));
+        assert_eq!(leading.term_features, Some(Vec::new()));
+        assert!(leading.stats.is_some());
+
+        lc.close().await;
+        adding.await.unwrap().unwrap_err();
+        let closed = poll_now(lc.get_status());
+        assert!(matches!(closed, Poll::Ready(Err(ShardError::Closed))));
     })
     .await;
 }
@@ -80,6 +175,31 @@ async fn the_failure_of_a_change_whose_caller_is_gone_is_logged() {
     assert_eq!(logged.len(), 1, "{logged:?}");
     let failure = format!("shard={SHARD} term=2 error=context canceled");
     assert!(logged[0].contains(&failure), "{logged:?}");
+}
+
+/// A shard that no call opened refuses the calls that only its leader takes, and doesn't open for
+/// them.
+#[compio::test]
+async fn a_shard_that_no_call_opened_does_not_open_for_a_call_to_its_leader() {
+    simulate(async |env| {
+        let lc = env.shard();
+        for refused in [
+            add_follower(&lc, 1, "f1", (0, 0), None).await,
+            lc.remove_observer(1, "f1", 2).await,
+            freeze(&lc, 1, true).await.map(drop),
+        ] {
+            let err = refused.unwrap_err();
+            let role = Role::NotMember;
+            assert!(
+                matches!(err, ShardError::NotLeader { role: r } if r == role),
+                "{err}"
+            );
+        }
+        let err = lc.get_status().await.unwrap_err();
+        assert!(matches!(err, ShardError::NotMember), "{err}");
+        lc.close().await;
+    })
+    .await;
 }
 
 /// Each call that opens a shard hears why its files don't open, and the next one tries again.

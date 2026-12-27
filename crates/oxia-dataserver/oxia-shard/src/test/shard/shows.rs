@@ -24,6 +24,7 @@ async fn a_shard_whose_files_are_closed_has_no_member() {
     let env = Env::new();
     let sd = env.shard(1);
     sd.become_follower();
+    sd.set_frozen(true);
     assert_eq!(sd.role(), Role::NotMember);
     let err = sd.status().unwrap_err();
     assert!(matches!(err, ShardError::NotMember), "{err}");

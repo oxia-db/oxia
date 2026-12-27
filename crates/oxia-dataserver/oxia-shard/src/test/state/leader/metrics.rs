@@ -21,8 +21,8 @@ use oxia_db::tests::{control_entry, put, puts};
 
 use super::fixtures::simulate;
 use super::requests::{
-    become_leader, become_leader_request, become_leader_with, feature_enable_values, new_term,
-    write,
+    add_observer, become_leader, become_leader_request, become_leader_with, feature_enable_values,
+    new_term, remove_observer, write,
 };
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::Feature;
@@ -56,6 +56,30 @@ async fn test_leader_controller_reports_offset_gauges_while_leading() {
 
         lc.close().await;
         assert_eq!(gauges(), (None, None));
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_leader_controller_reports_the_observer_ack_offset_gauge() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let invalid = (INVALID_TERM, INVALID_OFFSET);
+        add_observer(&lc, 1, "ack-gauge-observer", invalid, Some(7))
+            .await
+            .unwrap();
+        let labels = ["follower=\"ack-gauge-observer:7\"", "shard=\"1\""];
+        let ack_offset = metric("oxia_server_observer_ack_offset_count", &labels);
+        assert_eq!(ack_offset, Some(INVALID_OFFSET as f64));
+
+        remove_observer(&lc, 1, "ack-gauge-observer", 7)
+            .await
+            .unwrap();
+        assert_eq!(
+            metric("oxia_server_observer_ack_offset_count", &labels),
+            None
+        );
+        lc.close().await;
     })
     .await;
 }

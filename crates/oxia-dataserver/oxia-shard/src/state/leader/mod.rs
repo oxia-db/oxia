@@ -17,7 +17,8 @@
 //!
 //! It serves the clients, who take what they need of what it [serves](Serving) them with: it proposes their
 //! writes to the [`quorum`] of the term, which has what a majority of its members holds, keeps their
-//! sessions ([`session`]), and has them read its database ([`LeaderReader`]).
+//! sessions ([`session`]), and has them read its database ([`LeaderReader`]). For the coordinator,
+//! it attaches the followers and the observers, and freezes the writes.
 
 mod become_leader;
 mod leader;

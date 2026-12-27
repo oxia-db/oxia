@@ -21,6 +21,7 @@
 //! | `truncate` | refused | `Follower` | `Follower`, but not once it has something of its leader | `Follower` |
 //! | `replicate` | refused: a snapshot first | `Follower` | the next stream | `Follower` |
 //! | `install_snapshot` | `Follower` | `Follower` | `Follower`, but not while a stream is open | `Follower` |
+//! | `add_follower`, `remove_observer`, `freeze` | refused | refused | refused | the same `Leader` |
 //! | `delete` | gone | gone | gone | gone |
 //!
 //! Each needs `t` to be the term of the shard, but for `new_term`, which takes a later one too, and for
@@ -351,6 +352,24 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
             shard.inner.tasks.ctx().cancel();
         }
         (None, deleted)
+    }
+
+    /// The leader of the shard in `term`, for a call of the coordinator. A call of an earlier term is
+    /// told so whatever the role of the shard: it isn't to be tried again.
+    pub(crate) fn leader_in(
+        &self,
+        shard: &Shard<F, R>,
+        term: i64,
+    ) -> Result<&Leader<F, R>, ShardError> {
+        if term < self.term() {
+            self.check_term(term)?;
+        }
+        let ShardState::Leader(leader) = self else {
+            let role = shard.role();
+            return Err(ShardError::NotLeader { role });
+        };
+        self.check_term(term)?;
+        Ok(leader)
     }
 }
 

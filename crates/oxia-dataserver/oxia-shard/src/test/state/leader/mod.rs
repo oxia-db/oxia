@@ -20,6 +20,7 @@ mod close;
 mod fixtures;
 mod followers;
 mod metrics;
+mod observers;
 mod recovery;
 mod requests;
 mod status;
@@ -34,6 +35,7 @@ pub(crate) use self::fixtures::{Env, Lc, NAMESPACE, SHARD, panicking_waker, simu
 pub(super) use self::requests::entries;
 #[allow(unused_imports, reason = "the tests of the next parts use the rest")]
 pub(crate) use self::requests::{
-    become_leader, become_leader_request, become_leader_with, capture_logs, capture_logs_at,
-    follower_head, get, new_term, new_term_with_features, write,
+    add_follower, add_observer, become_leader, become_leader_request, become_leader_with,
+    capture_logs, capture_logs_at, follower_head, freeze, get, new_term, new_term_with_features,
+    write,
 };

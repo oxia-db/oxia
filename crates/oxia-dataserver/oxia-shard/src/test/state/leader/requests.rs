@@ -187,6 +187,21 @@ pub(crate) async fn new_term_with_features(lc: &Lc, term: i64, features: &[Featu
     lc.new_term(Some(term), Some(config)).await.unwrap();
 }
 
+pub(crate) async fn add_follower(
+    lc: &Lc,
+    term: i64,
+    follower: &str,
+    (head_term, head_offset): (i64, i64),
+    commit_offset: Option<i64>,
+) -> Result<(), ShardError> {
+    lc.add_follower(NewFollower {
+        term,
+        head: follower_head(follower, (head_term, head_offset), commit_offset),
+        ..NewFollower::default()
+    })
+    .await
+}
+
 /// The follower `name`, whose log ends at the entry of `head_term` and
 /// `head_offset`, and that reported `commit_offset`, if any.
 pub(crate) fn follower_head(
@@ -203,4 +218,36 @@ pub(crate) fn follower_head(
         },
         commit_offset,
     }
+}
+
+pub(crate) async fn add_observer(
+    lc: &Lc,
+    term: i64,
+    follower: &str,
+    (head_term, head_offset): (i64, i64),
+    target_shard: Option<i64>,
+) -> Result<(), ShardError> {
+    lc.add_follower(NewFollower {
+        term,
+        head: follower_head(follower, (head_term, head_offset), None),
+        observer: Some(Observer {
+            target_shard,
+            ..Observer::default()
+        }),
+        ..NewFollower::default()
+    })
+    .await
+}
+
+pub(crate) async fn freeze(lc: &Lc, term: i64, frozen: bool) -> Result<i64, ShardError> {
+    lc.freeze(term, frozen).await
+}
+
+pub(super) async fn remove_observer(
+    lc: &Lc,
+    term: i64,
+    follower: &str,
+    target_shard: i64,
+) -> Result<(), ShardError> {
+    lc.remove_observer(term, follower, target_shard).await
 }
