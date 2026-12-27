@@ -42,7 +42,6 @@ mod kv;
 mod open;
 mod snapshot;
 mod snapshot_loader;
-mod snapshot_reader;
 mod write_batch;
 
 pub(crate) use roble::Comparison;
@@ -50,11 +49,10 @@ pub(crate) use roble::Comparison;
 pub(crate) use self::formats::sync_replacement;
 pub(crate) use self::iterators::{KeyIter, PrefixIter};
 pub(crate) use self::kv::{GetBuf, IteratorConfig, Kv};
-pub(crate) use self::open::{StoreEnv, database_replaced, generation_key, remove_all};
+pub(crate) use self::open::{StoreEnv, remove_all};
 pub use self::snapshot::{Snapshot, SnapshotChunk};
 pub use self::snapshot_loader::SnapshotLoader;
 pub(crate) use self::snapshot_loader::{has_install_mark, remove_install_mark};
-pub(crate) use self::snapshot_reader::{SnapshotReader, open_snapshot_reader};
 pub(crate) use self::write_batch::WriteBatch;
 
 #[cfg(any(test, feature = "test-util"))]

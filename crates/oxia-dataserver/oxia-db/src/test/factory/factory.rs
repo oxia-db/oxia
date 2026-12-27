@@ -28,8 +28,8 @@ use roble::sim::SimFs;
 use super::*;
 use crate::kvstore::Comparison::{Ceiling, Equal, Floor, Higher, Lower};
 use crate::kvstore::tests::{
-    DirFs, NAMESPACE, NO_INTERNAL_KEYS, Reader, SHOW_INTERNAL_KEYS, collected, finish_install,
-    found, get, new_kv, put_all, read_snapshot, simulate, simulate_on,
+    NAMESPACE, NO_INTERNAL_KEYS, Reader, SHOW_INTERNAL_KEYS, collected, found, get, new_kv,
+    put_all, simulate,
 };
 use crate::kvstore::{GetBuf, KeyIter};
 use crate::tests::poll_now;
@@ -295,48 +295,6 @@ async fn test_factory_mem_tables_leave_the_block_cache() {
         for kv in kvs {
             kv.close().await.unwrap();
         }
-    })
-    .await;
-}
-
-/// As Go's `TestPebbleDatabaseGenerationCountsReplacementsAndDeletions`, but that a snapshot
-/// replaces the database as it takes its place: until then, it loads beside the database, which can
-/// be open.
-#[compio::test]
-async fn test_database_generation_counts_replacements_and_deletions() {
-    simulate_on(DirFs::default(), async |factory, _| {
-        let kv = new_kv(&factory, Encoder::Natural).await;
-        assert_eq!(factory.generation(NAMESPACE, 1), 0);
-        put_all(&kv, &[b"a"]).await;
-        let mut snapshot = kv.snapshot().await.unwrap();
-        let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
-        for chunk in read_snapshot(&mut snapshot).await {
-            let (name, index, count) = (chunk.name(), chunk.index(), chunk.total_count());
-            let added = loader.add_chunk(name, index, count, chunk.content());
-            added.await.unwrap();
-        }
-        snapshot.close().await.unwrap();
-        kv.close().await.unwrap();
-        assert_eq!(factory.generation(NAMESPACE, 1), 0, "it is still there");
-
-        loader.complete().await.unwrap();
-        assert_eq!(factory.generation(NAMESPACE, 1), 1);
-        assert_eq!(
-            factory.generation(NAMESPACE, 2),
-            0,
-            "other shards are not affected"
-        );
-        loader.close().await.unwrap();
-
-        assert!(finish_install(&factory).await);
-        let kv = new_kv(&factory, Encoder::Natural).await;
-        assert_eq!(
-            factory.generation(NAMESPACE, 1),
-            1,
-            "reopening keeps the database"
-        );
-        kv.delete().await.unwrap();
-        assert_eq!(factory.generation(NAMESPACE, 1), 2);
     })
     .await;
 }

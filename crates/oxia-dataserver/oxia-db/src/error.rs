@@ -210,33 +210,6 @@ pub enum DbError {
         /// What doesn't follow.
         reason: &'static str,
     },
-    /// The key encoding of a snapshot that a reader opens can't be read.
-    #[error("failed to read the key encoding of the snapshot at {}: {source}", path.display())]
-    SnapshotKeyEncoding {
-        /// The directory of the snapshot.
-        path: PathBuf,
-        /// Why.
-        source: Box<DbError>,
-    },
-    /// The files of a snapshot that a reader opens hold no store.
-    #[error("failed to open the snapshot at {}: {source}", path.display())]
-    OpenSnapshot {
-        /// The directory of the snapshot.
-        path: PathBuf,
-        /// Why.
-        source: roble::Error,
-    },
-    /// A read of a snapshot reader with another comparison than `Equal`.
-    #[error("a snapshot reader only supports point reads, got comparison {0:?}")]
-    PointReadsOnly(Comparison),
-    /// A checkpoint couldn't be read: `step` names what failed.
-    #[error("failed to {step}: {source}")]
-    ReadCheckpoint {
-        /// What failed, such as "open the checkpoint".
-        step: &'static str,
-        /// Why.
-        source: Box<DbError>,
-    },
     /// The directory of a new snapshot holds files already, as Pebble refuses
     /// a checkpoint into a directory that exists.
     #[error("checkpoint dir {} already exists", dir.display())]

@@ -14,8 +14,7 @@
 
 //! The factory of the databases of a data slot.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -25,7 +24,7 @@ use roble::{Caches, DEFAULT_OPEN_TABLES, FileFs, Fs, Wal};
 
 use super::FactoryConfig;
 use crate::kvstore::{
-    StoreEnv, generation_key, has_install_mark, remove_all, remove_install_mark, sync_replacement,
+    StoreEnv, has_install_mark, remove_all, remove_install_mark, sync_replacement,
 };
 use crate::{Database, Db, DbError, SnapshotLoader, SplitRange};
 
@@ -42,8 +41,6 @@ pub struct Factory<F: Fs = FileFs> {
     /// Names the snapshots of the databases, across their reopens, so that a new
     /// one never takes the directory of one that a caller still holds.
     pub(crate) snapshot_counter: Rc<Cell<i64>>,
-    /// The replacements of the database of each shard, by [`generation_key`].
-    pub(crate) generations: Rc<RefCell<HashMap<String, u64>>>,
 }
 
 impl<F: Fs> Factory<F> {
@@ -63,7 +60,6 @@ impl<F: Fs> Factory<F> {
             caches,
             wal: Wal::Off,
             snapshot_counter: Rc::default(),
-            generations: Rc::default(),
         }
     }
 
@@ -145,8 +141,6 @@ impl<F: Fs> Factory<F> {
             &self.config.data_dir,
             self.dir(namespace, shard),
             self.staged_dir(shard),
-            Rc::clone(&self.generations),
-            generation_key(namespace, shard),
         )
         .await
     }
@@ -199,18 +193,6 @@ impl<F: Fs> Factory<F> {
             .data_dir
             .join(namespace)
             .join(format!("shard-{shard}"))
-    }
-
-    /// Counts the replacements of the database of `shard` of `namespace` since the factory was
-    /// made, as Go's `DatabaseGeneration`: the snapshots loaded in its place, and its deletions. A
-    /// caller that took a checkpoint compares it to tell whether the database on disk is still the
-    /// one of the checkpoint.
-    pub fn generation(&self, namespace: &str, shard: i64) -> u64 {
-        let generations = self.generations.borrow();
-        generations
-            .get(&generation_key(namespace, shard))
-            .copied()
-            .unwrap_or(0)
     }
 
     /// The directory of the snapshots of a shard: those taken of its database, and
