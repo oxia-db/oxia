@@ -124,7 +124,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     files: OpenFiles<F>,
     term: i64,
     config: Option<&NewTermConfig>,
-) -> Outcome<F, FencedHead> {
+) -> Outcome<F, R, FencedHead> {
     let (mut log, mut db, mut commit) = files;
     let current = db.reader().key_sorting();
     let key_sorting = config.and_then(|config| config.key_sorting);
@@ -170,7 +170,7 @@ pub(super) async fn truncate_to_follow<F: Fs + 'static, R: ReplicationProvider +
     shard: &Shard<F, R>,
     mut files: OpenFiles<F>,
     head_offset: i64,
-) -> Outcome<F, i64> {
+) -> Outcome<F, R, i64> {
     let truncated = truncate(&mut files.0, shard, head_offset).await;
     if truncated.is_err() {
         return (Some(ShardState::new(shard, files)), truncated);

@@ -15,15 +15,101 @@
 //! The tests of the changes of a shard: what waits and what doesn't, and how they end.
 
 use std::path::PathBuf;
+use std::pin::pin;
+use std::task::Context;
 use std::time::Duration;
 
-use oxia_db::tests::{CapturedLogs, poll_now};
-use oxia_rt::{spawn, yield_now};
+use oxia_db::tests::{CapturedLogs, poll_now, put, puts};
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_rt::{JoinHandle, spawn, yield_now};
 
 use crate::shard::*;
 
-use crate::ShardControl;
-use crate::state::leader::tests::{Env, NAMESPACE, SHARD, simulate};
+use crate::state::leader::tests::{
+    Env, Lc, NAMESPACE, SHARD, become_leader, become_leader_request, become_leader_with, new_term,
+    panicking_waker, simulate, write,
+};
+use crate::{ShardControl, ShardReplication, ShardWriter};
+use oxia_stream::LocalClient;
+
+/// The messages that wait while the files of the shard open aren't lost if those don't: each tries
+/// again.
+#[compio::test]
+async fn the_calls_that_wait_for_files_that_do_not_open_try_again() {
+    simulate(async |env| {
+        let lc = env.shard();
+        env.fs.fail_at(1);
+        let mut leading = pin!(lc.become_leader(become_leader_request(1, 1, &[])));
+        assert!(poll_now(leading.as_mut()).is_pending());
+        let mut truncating = pin!(lc.truncate(1, 0));
+        assert!(poll_now(truncating.as_mut()).is_pending());
+        let err = leading.await.unwrap_err();
+        assert!(err.to_string().contains("simulated failure"), "{err}");
+        let err = truncating.await.unwrap_err();
+        let role = Role::NotMember;
+        assert!(
+            matches!(err, ShardError::RoleInvalid { role: r } if r == role),
+            "{err}"
+        );
+        lc.close().await;
+    })
+    .await;
+}
+
+/// The caller of a change logs its failure. Once they are gone nobody hears of it, so the shard logs
+/// it, as they would.
+#[compio::test]
+async fn the_failure_of_a_change_whose_caller_is_gone_is_logged() {
+    let logs = CapturedLogs::new(tracing::Level::WARN);
+    simulate(async |env| {
+        let lc = uncommitted(&env).await;
+        env.replication_provider.manual_acks.set(true);
+        let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
+        {
+            let mut electing = pin!(become_leader_with(&lc, &leadership));
+            assert!(poll_now(electing.as_mut()).is_pending());
+            env.replication_provider.append("f1", 1).await;
+        }
+        // It ends without its caller, and before the next one
+        become_leader(&lc, 1, 1, &[]).await.unwrap_err();
+        assert_eq!(lc.settled_role().await, Role::Fenced);
+        lc.close().await;
+    })
+    .await;
+    let logged = logs.lines("BecomeLeader failed");
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let failure = format!("shard={SHARD} term=2 error=context canceled");
+    assert!(logged[0].contains(&failure), "{logged:?}");
+}
+
+/// Each call that opens a shard hears why its files don't open, and the next one tries again.
+#[compio::test]
+async fn a_call_hears_why_the_files_of_the_shard_do_not_open() {
+    simulate(async |env| {
+        let (lc, blocked) = (env.shard(), block_log(&env));
+        let stream = || LocalClient::open(1);
+        let (_first, requests, replies) = stream();
+        let replicated = lc.append_entries(1, None, requests, replies).await;
+        let (_second, requests, replies) = stream();
+        let installed = lc.install_snapshot(1, None, requests, replies).await;
+        for refused in [
+            lc.open(None).await.map(drop),
+            lc.new_term(Some(1), None).await.map(drop),
+            lc.become_leader(become_leader_request(1, 1, &[])).await,
+            lc.truncate(1, 0).await.map(drop),
+            replicated,
+            installed,
+            lc.delete(1).await,
+        ] {
+            let err = refused.unwrap_err();
+            assert!(matches!(err, ShardError::LogFailed(_)), "{err}");
+        }
+        std::fs::remove_file(blocked).unwrap();
+        new_term(&lc, 1).await.unwrap();
+        lc.close().await;
+    })
+    .await;
+}
 
 /// A shard that closes while its files open waits for them, whether they open or not, and the call
 /// that opened it doesn't start.
@@ -59,46 +145,19 @@ async fn a_shard_closes_while_its_files_open() {
     assert!(refused > 0);
 }
 
-/// Puts a file where the directory of the log goes, which then doesn't open.
-fn block_log(env: &Env) -> PathBuf {
-    let shards = env.wal_dir.0.join(NAMESPACE);
-    std::fs::create_dir_all(&shards).unwrap();
-    let file = shards.join(format!("shard-{SHARD}"));
-    std::fs::write(&file, b"").unwrap();
-    file
-}
-
-/// A change that has started goes on to its end without its caller. One that waits for its turn never
-/// starts: it waits in the call, and nothing of the shard has it.
-#[compio::test]
-async fn a_change_that_has_started_goes_on_without_its_caller() {
-    simulate(async |env| {
-        let lc = env.shard();
-        lc.new_term(Some(1), None).await.unwrap();
-        for term in [2, 3] {
-            // The caller asks, and goes away: the second one while the first has the turn
-            assert!(poll_now(lc.new_term(Some(term), None)).is_pending());
-        }
-        assert_eq!(
-            (lc.settled_role().await, lc.term().await),
-            (Role::Fenced, 2)
-        );
-        lc.close().await;
-    })
-    .await;
-}
-
-/// A change that panics, which ends the run of its slot, leaves the shard without its files, and doesn't hold
-/// up its close: the server waits for it.
+/// A change that panics, which ends the run of its slot, doesn't hold up the close of the shard:
+/// the server waits for it.
 #[compio::test]
 async fn a_change_that_panics_does_not_hold_up_the_close() {
     simulate(async |env| {
-        let lc = env.shard();
-        lc.new_term(Some(1), None).await.unwrap();
-        let turn = lc.turn().await.unwrap();
-        let panicked = lc.run(turn, "Test", 1, async |_, _| panic!("the change"));
-        let err: Result<(), _> = panicked.await;
-        assert!(matches!(err, Err(ShardError::Closed)), "{err:?}");
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        new_term(&lc, 2).await.unwrap();
+        *env.replication_provider.truncate.borrow_mut() =
+            Box::new(|_, _| panic!("the call to the follower"));
+        let leadership = become_leader_request(2, 2, &[("f1", 0, 5)]);
+        let err = become_leader_with(&lc, &leadership).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
 
         // The files went with it
         let err = lc.get_status().await.unwrap_err();
@@ -109,38 +168,114 @@ async fn a_change_that_panics_does_not_hold_up_the_close() {
     .await;
 }
 
-/// The caller of a change logs its failure. Once they are gone nobody hears of it, so the shard logs
-/// it, as they would.
+/// A task of a state that panics takes what the state lent it, here the database: the shard doesn't
+/// say that it closed its files, and nobody waits for ever.
 #[compio::test]
-async fn the_failure_of_a_change_whose_caller_is_gone_is_logged() {
-    let logs = CapturedLogs::new(tracing::Level::WARN);
+async fn a_shard_whose_worker_panicked_does_not_say_that_it_closed() {
     simulate(async |env| {
-        let lc = env.shard();
-        let turn = lc.turn().await.unwrap();
-        let failing = lc.run(turn, "Test", 2, async |_, _| {
-            Err::<(), _>(ShardError::Cancelled)
-        });
-        assert!(poll_now(failing).is_pending());
-        lc.settle().await;
+        let logs = CapturedLogs::new(tracing::Level::INFO);
+        let lc = env.leader(1).await;
+        let mut written = pin!(lc.write(puts(vec![put("a", "a")])).await.unwrap());
+        let waker = panicking_waker();
+        let answered = written.as_mut().poll(&mut Context::from_waker(&waker));
+        assert!(answered.is_pending());
+        env.eventually(async || lc.applied_offset().await == 0)
+            .await;
+
+        let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
+        closed.expect("it waits for the task");
+        assert!(logs.lines("Closed the shard").is_empty());
         lc.close().await;
     })
     .await;
-    let logged = logs.lines("Test failed");
-    assert_eq!(logged.len(), 1, "{logged:?}");
-    let failure = format!("shard={SHARD} term=2 error=context canceled");
-    assert!(logged[0].contains(&failure), "{logged:?}");
 }
 
-/// Two calls that find the files closed open them once: the second has its turn, and nothing to do.
+/// The answer of a change that panics whoever hears it leaves the shard as the change did: the next one
+/// has its turn, and the files close.
 #[compio::test]
-async fn two_calls_at_once_open_the_files_once() {
+async fn an_answer_that_panics_does_not_hold_up_the_next_change() {
     simulate(async |env| {
-        let lc = env.shard();
-        let (first, second) = tokio::join!(lc.ensure_open(None), lc.ensure_open(None));
-        first.unwrap();
-        second.unwrap();
-        assert_eq!(lc.settled_role().await, Role::NotMember);
+        let logs = CapturedLogs::new(tracing::Level::INFO);
+        let lc = env.leader(1).await;
+        {
+            let mut fencing = pin!(new_term(&lc, 2));
+            let waker = panicking_waker();
+            let answered = fencing.as_mut().poll(&mut Context::from_waker(&waker));
+            assert!(answered.is_pending());
+            env.eventually(async || lc.role() == Role::Fenced).await;
+        }
+        let fenced = oxia_rt::timeout(Duration::from_secs(10), new_term(&lc, 3)).await;
+        assert_eq!(fenced.expect("the turn never ends").unwrap().term, 3);
+        lc.close().await;
+        assert_eq!(logs.lines("Closed the shard").len(), 1);
+    })
+    .await;
+}
+
+/// A new term that is repeated, as its answer was lost, fences the shard again, also from the stream that
+/// its new leader opened since: the leader opens the next one.
+#[compio::test]
+async fn a_term_that_is_repeated_ends_the_stream_of_its_leader() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let (_leader, requests, replies) = LocalClient::open(1);
+        let mut streaming = pin!(lc.append_entries(1, None, requests, replies));
+        assert!(poll_now(streaming.as_mut()).is_pending());
+        assert_eq!(new_term(&lc, 1).await.unwrap().term, 1);
+        let err = streaming.await.unwrap_err();
+        assert!(matches!(err, ShardError::StreamEnded), "{err}");
+
+        let (_leader, requests, replies) = LocalClient::open(1);
+        let mut streaming = pin!(lc.append_entries(1, None, requests, replies));
+        assert!(poll_now(streaming.as_mut()).is_pending());
+        assert_eq!(lc.settled_role().await, Role::Fenced);
+        assert!(poll_now(streaming.as_mut()).is_pending());
         lc.close().await;
     })
     .await;
+}
+
+/// Puts a file where the directory of the log goes, which then doesn't open.
+fn block_log(env: &Env) -> PathBuf {
+    let shards = env.wal_dir.0.join(NAMESPACE);
+    std::fs::create_dir_all(&shards).unwrap();
+    let file = shards.join(format!("shard-{SHARD}"));
+    std::fs::write(&file, b"").unwrap();
+    file
+}
+
+/// A shard fenced in term 2, whose log ends with an entry of term 1 that no follower acknowledged.
+pub(super) async fn uncommitted(env: &Env) -> Lc {
+    let lc = env.open().await;
+    new_term(&lc, 1).await.unwrap();
+    become_leader(&lc, 1, 2, &[]).await.unwrap();
+    let written = lc.write(puts(vec![put("a", "a")])).await.unwrap();
+    new_term(&lc, 2).await.unwrap();
+    let err = written.await.unwrap_err();
+    assert!(
+        matches!(err, ShardError::EntryNotApplied { offset: 0 }),
+        "{err}"
+    );
+    lc
+}
+
+/// Has `lc`, which is [`uncommitted`], become the leader of term 2, which waits for the
+/// acknowledgements of `f1`.
+pub(super) async fn elect(env: &Env, lc: &Lc) -> JoinHandle<Result<(), ShardError>> {
+    env.replication_provider.manual_acks.set(true);
+    let electing = spawn({
+        let lc = lc.clone();
+        let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
+        async move { become_leader_with(&lc, &leadership).await }
+    });
+    // The entry of term 1, and the no-op of term 2, which commits it
+    env.replication_provider.append("f1", 1).await;
+    electing
+}
+
+/// The follower of the election acknowledges the entries.
+pub(super) fn commit(env: &Env) {
+    env.replication_provider.ack("f1", 0);
+    env.replication_provider.ack("f1", 1);
 }

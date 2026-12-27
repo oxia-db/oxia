@@ -13,7 +13,24 @@
 // limitations under the License.
 
 //! The shards of a data slot, as `oxiad/dataserver` has those of the server in Go. A
-//! [`ShardDirector`] holds them, by their id: a call gets its shard there, and then calls it.
+//! [`ShardDirector`] holds them, by their id: a call gets its [`Shard`] there, and then calls it,
+//! with the trait of who calls. The arguments and the results, such as [`Leadership`] and
+//! [`FencedHead`], are of the crate: the data server decodes the calls into them, and encodes the
+//! results into the responses.
+//!
+//! The state of a shard is the role that it has in its term, as Go's leader and follower controllers:
+//! `NotMember` before its first term, `Fenced` between two leaders, a `Follower` of the leader of its
+//! term, or its `Leader`, which has the `Quorum`, and sends the entries to the other members with the
+//! calls of [`replication`]. The `Log` and the [database](oxia_db) go from one state to the
+//! next, open (`log`), and one worker applies the one to the other in every state with a term
+//! (`apply_committed`).
+//!
+//! There are two paths into a shard:
+//!
+//! - the clients read and write directly, by what the leader shows (`shard`), and wait for no change.
+//!   Neither does the status;
+//! - the coordinator, and the leaders on other servers, change the shard. The changes have its state one
+//!   at a time, in the order in which they came. `state` has what each does in each state, as a table.
 //!
 //! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data server
 //! (`oxia-slot`) runs their calls on the shards.
@@ -37,14 +54,17 @@ mod shard;
 mod state;
 mod status;
 
+use futures_util::Stream;
+use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::{Director, LeaderCount};
+pub use self::handler::MAX_WRITE_STREAM_PENDING_WRITES;
 pub use self::shard::Shard;
 pub use self::state::fenced::FencedHead;
-pub use self::state::leader::{FollowerHead, NewFollower, Observer, Promise};
+pub use self::state::leader::{FollowerHead, Leadership, NewFollower, Observer, Promise};
 pub use self::status::{Role, ShardStatus};
 /// The features that the shards support, which the server announces to the coordinator.
 pub use oxia_db::feature;
@@ -54,13 +74,42 @@ pub use oxia_db::{INVALID_OFFSET, NewTermConfig, SplitRange, Stats};
 
 use self::error::ShardError;
 
+/// The writes of the clients of a shard, which its leader takes in the order in which they come.
+pub trait ShardWriter {
+    /// Takes `request`, and promises its answer. It waits for nothing but room to take it: never for
+    /// the disk. A caller who needs an order waits for a call before it makes the next.
+    ///
+    /// # Errors
+    ///
+    /// Why it doesn't take it. What fails later comes with the promise.
+    ///
+    /// - [`ShardError::NotLeader`]: it doesn't lead, or its writes are frozen, for a split.
+    /// - [`ShardError::Closed`]: the shard is closed.
+    /// - [`ShardError::EntryTooLarge`]: the write doesn't fit in a segment of the log.
+    async fn write(&self, request: WriteRequest) -> Result<Promise<WriteResponse>, ShardError>;
+
+    /// The responses to the writes of `requests`, in their order: it takes them one after the other,
+    /// and up to [`MAX_WRITE_STREAM_PENDING_WRITES`] of them before the first has its response. It
+    /// does so only while it is polled.
+    ///
+    /// It ends after the last response, or with the first error: of `requests`, or of a write, as
+    /// [`write`](Self::write) and its promise give it. The shard ends it, with
+    /// [`ShardError::NotLeader`], as it follows another leader, or closes, but not as it leads again in
+    /// a later term. Dropped, it leaves the writes that it took to the shard, which goes on with them.
+    fn write_stream<E: From<ShardError>>(
+        &self,
+        requests: impl Stream<Item = Result<WriteRequest, E>>,
+    ) -> impl Stream<Item = Result<WriteResponse, E>>;
+}
+
 /// What the clients of a shard read it with.
 pub trait ShardReader {
     /// The file system of the database.
     type Fs: Fs + 'static;
 }
 
-/// What the coordinator calls a shard with, whatever its role: it moves the shard between terms.
+/// What the coordinator calls a shard with, whatever its role: it moves the shard between terms and
+/// roles.
 pub trait ShardControl {
     /// Fences the shard in `term`, as Go's `NewTerm`: it stops leading or following the term
     /// before, records the term, with `config`, if the call has one, and returns where its log ends
@@ -82,6 +131,26 @@ pub trait ShardControl {
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError>;
 
+    /// Leads the shard in the term of `leadership`, as Go's `BecomeLeader`: it attaches each of its
+    /// followers, once it truncates the follower's log where it diverges from its own, commits the
+    /// entries of its log, applies those that its database doesn't hold, and serves the clients
+    /// from then on. The shard stays fenced on a failure. Dropped, it waits for the followers no
+    /// longer, and ends, as Go's with the context of its call.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::RoleInvalid`]: the shard has no term, or leads it already.
+    /// - [`ShardError::TermInvalid`]: the term isn't the shard's, or a follower's head entry has a
+    ///   later term than the leader's.
+    /// - [`ShardError::FollowerAhead`]: a follower committed entries that the leader doesn't have.
+    /// - [`ShardError::FollowerCallFailed`]: the truncation of a follower failed.
+    /// - [`ShardError::TooManyFollowers`]: the replication factor has no room for all of them.
+    /// - [`ShardError::EnsembleFeaturesMissing`]: the database enabled features that the ensemble doesn't
+    ///   support.
+    /// - [`ShardError::Cancelled`]: a later term or a deletion came as it waited for its followers.
+    /// - Those of the database and of the log, and of the entries that don't apply.
+    async fn become_leader(&self, leadership: Leadership) -> Result<(), ShardError>;
+
     /// The status of the shard, as Go's `GetStatus`. While a change is under way, it is the one
     /// from before it, but that a leader that ends doesn't say that it leads.
     ///
@@ -101,13 +170,14 @@ pub trait ShardControl {
 }
 
 /// What the leader of a shard, on another server, calls this member with: a fenced shard, or a
-/// follower.
+/// follower. A leader of the same term steps down for it.
 ///
 /// It is what a follower takes from its leader. What a leader calls its followers with is a
 /// [`ReplicationProvider`](replication::ReplicationProvider).
 pub trait ShardReplication {
     /// Truncates the log after `head_offset`, which the leader of `term` chose, as Go's `Truncate`,
-    /// and makes the fenced shard a follower. Returns the offset of the last entry left.
+    /// and makes the fenced shard a follower. Returns the offset of the last entry left. A leader
+    /// of the term steps down first.
     ///
     /// # Errors
     ///
@@ -168,7 +238,7 @@ pub trait ShardReplication {
 /// gets its shard here, and then calls it.
 pub trait ShardDirector {
     /// What it holds: a handle, whose clones are the same shard.
-    type Shard: ShardReader + ShardControl + ShardReplication + Clone;
+    type Shard: ShardWriter + ShardReader + ShardControl + ShardReplication + Clone;
 
     /// The shard `id`, which must have the role `role`, if one is given.
     ///

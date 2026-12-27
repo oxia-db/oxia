@@ -14,13 +14,14 @@
 
 //! The state of a shard, and what each change does to it.
 //!
-//! | Call of term `t` | `NotMember` | `Fenced` | `Follower` |
-//! |---|---|---|---|
-//! | `new_term` | `Fenced` | `Fenced` | `Fenced` |
-//! | `truncate` | refused | `Follower` | `Follower`, but not once it has something of its leader |
-//! | `replicate` | refused: a snapshot first | `Follower` | the next stream |
-//! | `install_snapshot` | `Follower` | `Follower` | `Follower`, but not while a stream is open |
-//! | `delete` | gone | gone | gone |
+//! | Call of term `t` | `NotMember` | `Fenced` | `Follower` | `Leader` |
+//! |---|---|---|---|---|
+//! | `new_term` | `Fenced` | `Fenced` | `Fenced` | `Fenced`, not for its own term |
+//! | `become_leader` | refused | `Leader` | `Leader` | refused |
+//! | `truncate` | refused | `Follower` | `Follower`, but not once it has something of its leader | `Follower` |
+//! | `replicate` | refused: a snapshot first | `Follower` | the next stream | `Follower` |
+//! | `install_snapshot` | `Follower` | `Follower` | `Follower`, but not while a stream is open | `Follower` |
+//! | `delete` | gone | gone | gone | gone |
 //!
 //! Each needs `t` to be the term of the shard, but for `new_term`, which takes a later one too, and for
 //! `delete`, which takes any that isn't earlier. A stream or a snapshot may say none. Where there is
@@ -30,7 +31,7 @@
 use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use oxia_async::Promise;
+use oxia_async::{CancellationToken, Promise};
 use oxia_db::{Database, DatabaseReader, Db, DbReader, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_stream::{Replies, Requests};
@@ -44,7 +45,8 @@ use crate::state::CommitOffset;
 use crate::state::fenced::{Fenced, check_new_term, fence, truncate_to_follow};
 use crate::state::follower::Follower;
 use crate::state::follower::snapshot::{self, SnapshotStream};
-use crate::{FencedHead, NewTermConfig, Shard, SplitRange};
+use crate::state::leader::{Leader, become_leader};
+use crate::{FencedHead, Leadership, NewTermConfig, Role, Shard, SplitRange};
 
 /// What a state of a shard has, and passes on to the next: its log, its database, and what is
 /// committed. A state that writes to the log takes them apart: the log goes to its quorum, or to the
@@ -60,10 +62,10 @@ pub(crate) struct Stream {
 
 /// What a change of a shard gives back: the shard in its next state, or as it was if it
 /// refused the change, or none if its files are closed; and the answer to the call.
-pub(crate) type Outcome<F, T> = (Option<ShardState<F>>, Result<T, ShardError>);
+pub(crate) type Outcome<F, R, T> = (Option<ShardState<F, R>>, Result<T, ShardError>);
 
 /// A shard whose files are open, in the role that it has in its term.
-pub(crate) enum ShardState<F: Fs> {
+pub(crate) enum ShardState<F: Fs, R> {
     /// It has no term yet: a leader called this member before the coordinator did, or the member lost
     /// its files. Nothing works on them.
     NotMember(OpenFiles<F>),
@@ -71,6 +73,8 @@ pub(crate) enum ShardState<F: Fs> {
     Fenced(Fenced<F>),
     /// It takes the entries of the leader of its term.
     Follower(Follower<F>),
+    /// It leads its term.
+    Leader(Leader<F, R>),
 }
 
 /// Checks that `term`, of a call, is `current`, the one of the shard.
@@ -82,13 +86,10 @@ pub(super) fn check_term(term: i64, current: i64) -> Result<(), ShardError> {
     }
 }
 
-impl<F: Fs + 'static> ShardState<F> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
     /// The shard of `files`, which are in no state yet: fenced in the term that its database
     /// recorded, or no member of it without one.
-    pub(crate) fn new<R: ReplicationProvider + 'static>(
-        shard: &Shard<F, R>,
-        files: OpenFiles<F>,
-    ) -> Self {
+    pub(crate) fn new(shard: &Shard<F, R>, files: OpenFiles<F>) -> Self {
         let (log, db, _) = &files;
         if db.reader().term().number == INVALID_TERM {
             shard.become_not_member(log.reader().clone());
@@ -100,7 +101,7 @@ impl<F: Fs + 'static> ShardState<F> {
 
     /// Opens the files of the shard, the database with `key_sorting` if it is new. The snapshots that a previous
     /// run left go first, unless the files opened in this one, which has its own.
-    pub(crate) async fn open<R: ReplicationProvider + 'static>(
+    pub(crate) async fn open(
         shard: &Shard<F, R>,
         key_sorting: Option<Encoder>,
     ) -> Result<Self, ShardError> {
@@ -131,10 +132,7 @@ impl<F: Fs + 'static> ShardState<F> {
     /// The shard on what is on disk, after a failure closed its files: it goes on with them, and still
     /// knows the commit offset that its leaders told it, `heard`. None if they don't open: the next call
     /// that opens the shard tries again.
-    pub(crate) async fn recover<R: ReplicationProvider + 'static>(
-        shard: &Shard<F, R>,
-        heard: i64,
-    ) -> Option<Self> {
+    pub(crate) async fn recover(shard: &Shard<F, R>, heard: i64) -> Option<Self> {
         let (namespace, id) = (&shard.inner.namespace, shard.inner.id);
         tracing::warn!(namespace, shard = id, "Recovering database after a failure");
         let opened = shard.open_files(None).await;
@@ -157,6 +155,7 @@ impl<F: Fs + 'static> ShardState<F> {
             ShardState::NotMember((_, db, _)) => db.reader(),
             ShardState::Fenced(fenced) => &fenced.worker.reader,
             ShardState::Follower(follower) => follower.reader(),
+            ShardState::Leader(leader) => &leader.worker.reader,
         }
     }
 
@@ -180,7 +179,7 @@ impl<F: Fs + 'static> ShardState<F> {
     }
 
     /// The state doesn't take a change, and stays as it is.
-    pub(crate) fn refuse<T>(self, error: ShardError) -> Outcome<F, T> {
+    pub(crate) fn refuse<T>(self, error: ShardError) -> Outcome<F, R, T> {
         (Some(self), Err(error))
     }
 
@@ -194,39 +193,67 @@ impl<F: Fs + 'static> ShardState<F> {
             ShardState::NotMember(files) => files,
             ShardState::Fenced(fenced) => fenced.stop().await,
             ShardState::Follower(follower) => follower.stop().await,
+            ShardState::Leader(leader) => leader.stop().await,
         }
     }
 
     /// Fences the shard in `term`, or in the next one without, with `config`, if the call has one, and
     /// returns where its log ends, for the election.
-    pub(crate) async fn new_term<R: ReplicationProvider + 'static>(
+    pub(crate) async fn new_term(
         self,
         shard: &Shard<F, R>,
         term: Option<i64>,
         config: Option<&NewTermConfig>,
-    ) -> Outcome<F, FencedHead> {
+    ) -> Outcome<F, R, FencedHead> {
         let current = self.term();
         // After the last term, it is one that the shard refuses
         let term = term.unwrap_or(current.wrapping_add(1));
         if let Err(error) = check_new_term(shard, current, term, config) {
             return self.refuse(error);
         }
-        fence(shard, self.stop().await, term, config).await
+        match self {
+            // It left the fence of its term
+            ShardState::Leader(_) if term == current => {
+                let role = Role::Leader;
+                self.refuse(ShardError::RoleInvalid { role })
+            }
+            _ => fence(shard, self.stop().await, term, config).await,
+        }
+    }
+
+    /// Leads the shard in the term of `leadership`, once its followers agree.
+    pub(crate) async fn become_leader(
+        self,
+        shard: &Shard<F, R>,
+        ctx: &CancellationToken,
+        leadership: &Leadership,
+    ) -> Outcome<F, R, ()> {
+        let (role, in_term) = (shard.role(), self.check_term(leadership.term));
+        match self {
+            ShardState::NotMember(_) | ShardState::Leader(_) => {
+                self.refuse(ShardError::RoleInvalid { role })
+            }
+            ShardState::Fenced(_) | ShardState::Follower(_) => match in_term {
+                Ok(()) => become_leader(ctx, shard, self.stop().await, leadership).await,
+                Err(error) => self.refuse(error),
+            },
+        }
     }
 
     /// Drops the entries of the log after `head_offset`, the last one in common with the
     /// leader of `term`, and returns the offset of the last one left.
-    pub(crate) async fn truncate<R: ReplicationProvider + 'static>(
+    pub(crate) async fn truncate(
         self,
         shard: &Shard<F, R>,
         term: i64,
         head_offset: i64,
-    ) -> Outcome<F, i64> {
+    ) -> Outcome<F, R, i64> {
         let (role, in_term) = (shard.role(), self.check_term(term));
         match self {
             ShardState::NotMember(_) => self.refuse(ShardError::RoleInvalid { role }),
             ShardState::Follower(follower) => follower.truncate(shard, term, head_offset).await,
-            ShardState::Fenced(_) => match in_term {
+            // A leader steps down for another one of its term
+            ShardState::Fenced(_) | ShardState::Leader(_) => match in_term {
                 Ok(()) => truncate_to_follow(shard, self.stop().await, head_offset).await,
                 Err(error) => self.refuse(error),
             },
@@ -235,20 +262,20 @@ impl<F: Fs + 'static> ShardState<F> {
 
     /// Takes the entries of `stream`, of the leader of `term`, or of one that doesn't say
     /// it. The promise is kept once the stream ends.
-    pub(crate) async fn replicate<R: ReplicationProvider + 'static>(
+    pub(crate) async fn replicate(
         self,
         shard: &Shard<F, R>,
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Outcome<F, Promise<Result<(), ShardError>>> {
+    ) -> Outcome<F, R, Promise<Result<(), ShardError>>> {
         let in_term = self.check_stream_term(term);
         match self {
             // Its leader then sends it a snapshot
             ShardState::NotMember(_) => self.refuse(ShardError::NotMember),
             ShardState::Follower(follower) => follower.replicate(shard, term, split, stream).await,
-            // The first entry of the stream makes it a follower
-            ShardState::Fenced(_) => match in_term {
+            // A leader steps down, as above. The first entry of the stream makes it a follower
+            ShardState::Fenced(_) | ShardState::Leader(_) => match in_term {
                 Ok(()) => {
                     let follower = Follower::new(shard, self.stop().await, split);
                     let (follower, ended) = follower.follow(shard, stream).await;
@@ -261,13 +288,14 @@ impl<F: Fs + 'static> ShardState<F> {
 
     /// Replaces the log and the database with the snapshot of `stream`, of the leader of
     /// `term`, or of one that doesn't say it.
-    pub(crate) async fn install_snapshot<R: ReplicationProvider + 'static>(
+    pub(crate) async fn install_snapshot(
         self,
         shard: &Shard<F, R>,
         term: i64,
         split: Option<SplitRange>,
         stream: SnapshotStream,
-    ) -> Outcome<F, ()> {
+    ) -> Outcome<F, R, ()> {
+        let in_term = self.check_stream_term(term);
         match self {
             ShardState::NotMember(_) | ShardState::Fenced(_) => {
                 snapshot::install(shard, self, term, split, stream).await
@@ -276,15 +304,19 @@ impl<F: Fs + 'static> ShardState<F> {
                 let installed = follower.install_snapshot(shard, term, split, stream);
                 installed.await
             }
+            // It is fenced while it waits for the first chunk, which may never come
+            ShardState::Leader(_) => match in_term {
+                Ok(()) => {
+                    let fenced = ShardState::new(shard, self.stop().await);
+                    snapshot::install(shard, fenced, term, split, stream).await
+                }
+                Err(error) => self.refuse(error),
+            },
         }
     }
 
     /// Deletes the files of the shard, unless `term` is before its own, and ends the shard.
-    pub(crate) async fn delete<R: ReplicationProvider + 'static>(
-        self,
-        shard: &Shard<F, R>,
-        term: i64,
-    ) -> Outcome<F, ()> {
+    pub(crate) async fn delete(self, shard: &Shard<F, R>, term: i64) -> Outcome<F, R, ()> {
         let current = self.term();
         if term < current {
             tracing::warn!(

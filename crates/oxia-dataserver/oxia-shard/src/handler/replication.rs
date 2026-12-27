@@ -97,7 +97,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     async fn leader_turn(
         &self,
         term: i64,
-    ) -> Result<(CancellationToken, OwnedMutexGuard<StatePlace<F>>), ShardError> {
+    ) -> Result<(CancellationToken, OwnedMutexGuard<StatePlace<F, R>>), ShardError> {
         self.ensure_open(None).await?;
         let (says_term, (term_before, led)) = (term != INVALID_TERM, self.shown());
         if says_term && Some(term) >= term_before {

@@ -19,7 +19,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::{FencedHead, NewTermConfig, Shard, ShardControl, ShardStatus};
+use crate::{FencedHead, Leadership, NewTermConfig, Shard, ShardControl, ShardStatus};
 
 /// They change the shard, in their turn, but for the status, which doesn't wait for the changes.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F, R> {
@@ -43,6 +43,23 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         fenced.await
     }
 
+    async fn become_leader(&self, leadership: Leadership) -> Result<(), ShardError> {
+        self.ensure_open(None).await?;
+        let ctx = self.inner.waits.borrow().child_token();
+        // As Go's, it ends with its call
+        let _ends_with_its_call = ctx.clone().drop_guard();
+        let turn = self.turn().await?;
+        // A leader that steps down for it would do so for nothing
+        if ctx.is_cancelled() {
+            return Err(self.interrupted());
+        }
+        let term = leadership.term;
+        let led = self.with_state(turn, "BecomeLeader", term, async move |state, shard| {
+            state.become_leader(shard, &ctx, &leadership).await
+        });
+        led.await
+    }
+
     /// As Go's follower, it doesn't wait for a change. A coordinator that takes over gives a member
     /// 3 s to say that it is in its place, and elects a leader otherwise, for which the shard would
     /// leave the install of a snapshot halfway.
@@ -50,7 +67,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         if self.inner.tasks.is_closing() {
             return Err(ShardError::Closed);
         }
-        self.status()
+        let mut status = self.status()?;
+        if let Ok(leader) = self.leader() {
+            status.stats = Some(leader.reader.stats().await);
+        }
+        Ok(status)
     }
 
     async fn delete(&self, term: i64) -> Result<(), ShardError> {

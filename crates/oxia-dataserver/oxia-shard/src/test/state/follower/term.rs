@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{NewTermConfig, Role};
+use crate::{FollowerHead, Leadership, NewTermConfig, Role, ShardControl};
 use oxia_rt::spawn;
 
 use buffa::EnumValue;
@@ -21,6 +21,7 @@ use oxia_proto::replication::{Append, Feature, LogEntry};
 
 use super::fixtures::*;
 use crate::error::ShardError;
+use crate::state::leader::tests::become_leader;
 use oxia_db::kvstore::tests::Op;
 use oxia_db::tests::put_raw;
 use oxia_db::{DatabaseReader, INVALID_OFFSET, INVALID_TERM};
@@ -464,6 +465,68 @@ async fn test_follower_controller_new_term_reports_the_advertised_commit_offset(
     .await;
 }
 
+/// The commit offset that a leader told a member can be past what the member holds. The member
+/// knows it from one term to the next, through a change of the key sorting, even one that fails,
+/// and through a failure to lead. Not in the Go tests.
+#[compio::test]
+async fn test_follower_knows_the_commit_offset_that_its_leader_told_it() {
+    on_disk("follower-told", async |env| {
+        let fc = follower_told(&env, 5).await;
+        for term in [2, 3] {
+            let res = new_term(&fc, term).await.unwrap();
+            assert_eq!((head(&res), res.commit_offset), ((1, 0), 5));
+        }
+
+        let dir = env.databases.dir(NAMESPACE, SHARD);
+        env.fs
+            .fail_when(move |op, path| op == Op::Lock && path.parent() != Some(&dir));
+        let err = new_term_with(&fc, 4, &natural()).await.unwrap_err();
+        assert!(
+            err.to_string().starts_with("database conversion failed: "),
+            "{err}"
+        );
+        env.fs.heal();
+        assert_eq!(
+            (fc.settled_role().await, fc.term().await),
+            (Role::Fenced, 3)
+        );
+        assert_eq!(new_term(&fc, 4).await.unwrap().commit_offset, 5);
+        let res = new_term_with(&fc, 5, &natural()).await.unwrap();
+        assert_eq!((head(&res), res.commit_offset), ((1, 0), 5));
+
+        let too_many = Leadership {
+            term: 5,
+            replication_factor: 1,
+            followers: vec![FollowerHead {
+                name: "f1".to_owned(),
+                head_entry_id: res.head_entry_id,
+                commit_offset: None,
+            }],
+            ..Leadership::default()
+        };
+        let err = fc.become_leader(too_many).await.unwrap_err();
+        assert!(matches!(err, ShardError::TooManyFollowers { .. }), "{err}");
+        assert_eq!(new_term(&fc, 6).await.unwrap().commit_offset, 5);
+        fc.close().await;
+    })
+    .await;
+}
+
+/// A member that led knows only what its own quorum committed, even if it then changes its key
+/// sorting. Not in the Go tests.
+#[compio::test]
+async fn test_follower_forgets_the_commit_offset_that_its_leader_told_it_once_it_leads() {
+    on_disk("follower-led", async |env| {
+        let fc = follower_told(&env, 5).await;
+        new_term(&fc, 2).await.unwrap();
+        become_leader(&fc, 2, 1, &[]).await.unwrap();
+        let res = new_term_with(&fc, 3, &natural()).await.unwrap();
+        assert_eq!((head(&res), res.commit_offset), ((1, 0), 0));
+        fc.close().await;
+    })
+    .await;
+}
+
 /// So does one that starts over from the snapshot of a leader. Not in the Go tests.
 #[compio::test]
 async fn test_follower_forgets_the_commit_offset_that_its_leader_told_it_with_a_snapshot() {
@@ -566,6 +629,34 @@ async fn test_follower_new_term_waits_for_pending_syncs() {
         let res = new_term(&fc, 2).await.unwrap();
         assert_eq!(head(&res), (1, 1));
         assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
+        fc.close().await;
+    })
+    .await;
+}
+
+/// A follower refuses the calls of another term, and goes on with the leader that it follows.
+/// Not in the Go tests.
+#[compio::test]
+async fn test_follower_refuses_the_calls_of_another_term() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 2).await.unwrap();
+        truncate(&fc, 2, INVALID_OFFSET).await.unwrap();
+
+        let mut refused = vec![new_term(&fc, 1).await.unwrap_err()];
+        for term in [1, 3] {
+            refused.push(become_leader(&fc, term, 1, &[]).await.unwrap_err());
+        }
+        for err in refused {
+            assert!(
+                matches!(err, ShardError::TermInvalid { current: 2, .. }),
+                "{err}"
+            );
+        }
+        assert_eq!(
+            (fc.settled_role().await, fc.term().await),
+            (Role::Follower, 2)
+        );
         fc.close().await;
     })
     .await;

@@ -34,6 +34,7 @@ use crate::error::ShardError;
 use crate::log::tests::TempDir;
 use crate::state::ShardState;
 use crate::state::follower::snapshot::SnapshotStream;
+use crate::state::leader::tests::become_leader;
 use crate::{Role, ShardControl, SplitRange};
 
 #[compio::test]
@@ -102,6 +103,44 @@ async fn test_follower_split_snapshot_filter_survives_crash() {
             ],
         )
         .await;
+        fc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_follower_split_replay_after_crash_keeps_filter() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        env.install_split_test_snapshot(&fc, split_test_range(), 1, &TermConfig::default())
+            .await;
+        let stream = env.append_entries_of(&fc, 1, split_test_range());
+        stream
+            .add_request(add_request(1, 6, &[("a", "wal-a"), ("d", "wal-d")], -1))
+            .await;
+        stream
+            .add_request(add_request(1, 7, &[("f", "wal-f"), ("c", "wal-c")], 7))
+            .await;
+        env.eventually(async || fc.applied_offset().await == 7)
+            .await;
+        let expected = [
+            ("a", "wal-a"),
+            ("b", "snapshot-b"),
+            ("c", "wal-c"),
+            ("e", "snapshot-e"),
+        ];
+        assert_split_test_keys(&fc, &expected).await;
+
+        drop(stream);
+        let crashed = env.crash(fc);
+        let lc = crashed.open().await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        lc.close().await;
+
+        let fc = crashed.open().await;
+        assert_split_test_keys(&fc, &expected).await;
         fc.close().await;
     })
     .await;

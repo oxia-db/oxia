@@ -94,7 +94,7 @@ impl<F: Fs + 'static> Follower<F> {
         shard: &Shard<F, R>,
         term: i64,
         head_offset: i64,
-    ) -> Outcome<F, i64> {
+    ) -> Outcome<F, R, i64> {
         let role = shard.role();
         let refused = if self.is_streaming() {
             Err(ShardError::StreamAlreadyOpen)
@@ -124,7 +124,7 @@ impl<F: Fs + 'static> Follower<F> {
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Outcome<F, Promise<Result<(), ShardError>>> {
+    ) -> Outcome<F, R, Promise<Result<(), ShardError>>> {
         let is_streaming = self.is_streaming();
         let refused = if term != INVALID_TERM {
             check_term(term, self.reader().term().number)
@@ -169,7 +169,7 @@ impl<F: Fs + 'static> Follower<F> {
         term: i64,
         split: Option<SplitRange>,
         stream: SnapshotStream,
-    ) -> Outcome<F, ()> {
+    ) -> Outcome<F, R, ()> {
         let split = split.or_else(|| self.split.clone());
         let is_streaming = self.is_streaming();
         let state = ShardState::Follower(self);

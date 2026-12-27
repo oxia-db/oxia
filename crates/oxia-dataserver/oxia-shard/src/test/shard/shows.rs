@@ -12,40 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of what a shard has, before its files open.
+//! The tests of what a shard shows, and of what it has, before its files open.
 
-use fanwal::{Buffer, Permits};
-use oxia_db::{Factory, FactoryConfig};
-use roble::sim::SimFs;
-
-use crate::LogConfig;
-use crate::replication::tests::FakeReplicationProvider;
+use crate::director::tests::Env;
 use crate::shard::*;
-use crate::tests::{count_leader, new_shard};
 
-/// What a part of the shard waits for ends with it, or with the caller, and the error tells which.
-#[test]
-fn a_shard_says_why_a_wait_was_interrupted() {
-    let config = DirectorConfig {
-        databases: Rc::new(Factory::new(SimFs::new(), FactoryConfig::default())),
-        log_config: LogConfig::default(),
-        log_buffer: Buffer::new(&Permits::new(16 << 20)).unwrap(),
-        replication_provider: Rc::<FakeReplicationProvider>::default(),
-        checksum_interval: None,
-    };
-    let shard = new_shard(3, "default", config);
-    assert_eq!(format!("{shard:?}"), "Shard { id: 3, .. }");
-    assert!(matches!(shard.interrupted(), ShardError::Cancelled));
-    shard.inner.tasks.ctx().cancel();
-    assert!(matches!(shard.clone().interrupted(), ShardError::Closed));
-}
-
-/// The leaders of a slot count for as long as they lead.
-#[test]
-fn a_slot_counts_the_shards_that_lead() {
-    let leaders = crate::LeaderCount::default();
-    let counted = count_leader(&leaders);
-    assert_eq!(leaders.get(), 1);
-    drop(counted);
-    assert_eq!(leaders.clone().get(), 0);
+/// A shard whose files aren't open has no member here, whatever the stream of a leader, or a freeze,
+/// says of it as it ends.
+#[compio::test]
+async fn a_shard_whose_files_are_closed_has_no_member() {
+    let env = Env::new();
+    let sd = env.shard(1);
+    sd.become_follower();
+    assert_eq!(sd.role(), Role::NotMember);
+    let err = sd.status().unwrap_err();
+    assert!(matches!(err, ShardError::NotMember), "{err}");
+    let err = sd.leader().err().unwrap();
+    let role = Role::NotMember;
+    assert!(
+        matches!(err, ShardError::NotLeader { role: r } if r == role),
+        "{err}"
+    );
 }

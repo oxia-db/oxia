@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the tests ask a shard.
+//! What the tests ask a shard, and the reads and the writes of a client.
 
 use std::rc::Rc;
 
@@ -21,15 +21,24 @@ use oxia_async::CancellationToken;
 use oxia_db::{DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM, Snapshot};
 use oxia_key::compare::Encoder;
 use oxia_metrics::{Unit, new_up_down_counter};
-use oxia_proto::io::oxia::proto::v1::{GetRequest, Status};
+use oxia_proto::io::oxia::proto::v1::{GetRequest, Status, WriteRequest, WriteResponse};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use crate::error::ShardError;
 use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
+use crate::state::leader::quorum::Quorum;
+use crate::state::leader::session::Sessions;
 use crate::{DirectorConfig, LeaderCount, Shard};
-use crate::{NewTermConfig, Role, ShardControl};
+use crate::{NewTermConfig, Role, ShardControl, ShardWriter};
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
+    /// Writes `request`, and waits for its answer.
+    pub async fn write_and_wait(&self, request: WriteRequest) -> Result<WriteResponse, ShardError> {
+        self.write(request).await?.await
+    }
+}
 
 /// What the tests ask a shard, which answers once the changes sent before have ended. One that no
 /// call opened, or that is closed, looks like one that is no member.
@@ -111,6 +120,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     pub async fn has_feature(&self, feature: Feature) -> bool {
         let db = self.db().await;
         db.is_some_and(|db| db.features().contains(feature))
+    }
+
+    /// The quorum of the term that the shard leads.
+    pub(crate) async fn quorum(&self) -> Rc<Quorum<F, R>> {
+        self.settle().await;
+        Rc::clone(&self.leader().expect("the shard leads").quorum)
+    }
+
+    /// The sessions of the term that the shard leads.
+    pub(crate) async fn leading_sessions(&self) -> Rc<Sessions> {
+        self.settle().await;
+        Rc::clone(&self.leader().expect("the shard leads").sessions)
     }
 
     pub(crate) async fn flush_db(&self) {

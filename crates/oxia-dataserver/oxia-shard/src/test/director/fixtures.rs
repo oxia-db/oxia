@@ -17,16 +17,22 @@
 use std::path::Path;
 use std::rc::Rc;
 
-use oxia_db::Factory;
+use buffa::Message;
+use oxia_db::tests::{put, puts, write_entry};
+use oxia_db::{Factory, INVALID_OFFSET};
 use oxia_key::compare::Encoder;
+use oxia_proto::replication::Append;
+use oxia_rt::spawn;
 use roble::Fs;
 use roble::sim::SimFs;
 
 use crate::log::tests::{TempDir, databases, log_buffer, log_config};
 use crate::replication::{GrpcReplicationProvider, ReplicationProvider};
 use crate::{
-    Director, DirectorConfig, LeaderCount, NewTermConfig, Shard, ShardControl, ShardDirector,
+    Director, DirectorConfig, LeaderCount, Leadership, NewTermConfig, Shard, ShardControl,
+    ShardDirector, ShardReplication,
 };
+use oxia_stream::LocalClient;
 
 pub const NAMESPACE: &str = "default";
 
@@ -35,8 +41,34 @@ pub const ASSIGNED: i64 = 100;
 
 pub const INVALID_NAMESPACE: &str = "../invalid";
 
-/// The shard `id`, a new one, which is fenced in `term`, with the store of `key_sorting`.
-pub(crate) async fn fenced(env: &Env, id: i64, term: i64, key_sorting: Option<Encoder>) -> Sd {
+/// Has `sd` follow the leader of term 1, with an entry in its log.
+pub(crate) async fn follow_with_entry(sd: &Sd) {
+    sd.new_term(Some(1), None).await.unwrap();
+    sd.truncate(1, INVALID_OFFSET).await.unwrap();
+    let (client, requests, replies) = LocalClient::open(1);
+    let replicating = {
+        let sd = sd.clone();
+        spawn(async move {
+            let ended = sd.append_entries(1, None, requests, replies);
+            ended.await
+        })
+    };
+    let mut entry = write_entry(0, puts(vec![put("k", "v")]));
+    entry.term = 1;
+    let append = Append {
+        term: 1,
+        entry: entry.into(),
+        commit_offset: INVALID_OFFSET,
+        ..Append::default()
+    };
+    client.send(append.encode_to_vec()).await;
+    assert!(client.next().await.is_some());
+    drop(client);
+    let _ = replicating.await;
+}
+
+/// The shard `id`, a new one, which leads `term` alone, with the store of `key_sorting`.
+pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Encoder>) -> Sd {
     let sd = env.shard(id);
     let config = NewTermConfig {
         key_sorting,
@@ -45,6 +77,12 @@ pub(crate) async fn fenced(env: &Env, id: i64, term: i64, key_sorting: Option<En
     };
     let fenced = sd.new_term(Some(term), Some(config)).await;
     fenced.unwrap();
+    let leadership = Leadership {
+        term,
+        replication_factor: 1,
+        ..Leadership::default()
+    };
+    sd.become_leader(leadership).await.unwrap();
     sd
 }
 

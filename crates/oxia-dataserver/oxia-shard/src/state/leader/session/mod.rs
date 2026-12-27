@@ -31,7 +31,6 @@ mod records;
 mod session;
 mod sessions;
 
-#[cfg(test)]
 pub(crate) use self::sessions::Sessions;
 
 #[cfg(test)]
