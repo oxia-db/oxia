@@ -12,15 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::rc::Rc;
 use std::task::{Context, Waker};
 
-use oxia_rt::spawn;
+use oxia_rt::{sleep, spawn, timeout};
 use ring::signature::RSA_PKCS1_SHA256;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::tests::{DISCOVERY, HOUR, HttpServer, RSA_1, SigningKey, run, unix};
+use crate::tests::{DISCOVERY, HOUR, HttpServer, RSA_1, SigningKey, run, tasks, unix};
 
 #[compio::test]
 async fn test_provider_metadata_discover() {
@@ -143,12 +142,51 @@ async fn test_remote_key_set_fetch_outlives_its_call() {
     .await;
 }
 
+/// The close of the tasks returns once the fetch has ended, although the issuer never answers, and
+/// the call that waits for the keys gets an error. So does one that comes after.
+#[compio::test]
+async fn test_remote_key_set_fetch_ends_with_its_tasks() {
+    // It takes the connection, and reads nothing
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let issuer = format!("http://{}", silent.local_addr().unwrap());
+    let metadata = ProviderMetadata {
+        issuer: issuer.clone(),
+        jwks_uri: format!("{issuer}/keys"),
+    };
+    let (tasks, audiences) = (tasks(), ["audience".to_owned()]);
+    let client = HttpClient::system();
+    let key_set = Rc::new(RemoteKeySet::new(
+        Rc::clone(&tasks),
+        client,
+        metadata,
+        &audiences,
+    ));
+    let token = sign(&SigningKey::new(RSA_1), &issuer, Some("key"));
+    let waiting = spawn({
+        let (key_set, token) = (Rc::clone(&key_set), token.clone());
+        async move { key_set.verify(&token).await }
+    });
+    sleep(Duration::from_millis(20)).await;
+    assert!(!waiting.is_finished());
+
+    let closed = timeout(Duration::from_secs(5), tasks.close()).await;
+
+    closed.expect("the close doesn't wait for the issuer");
+    // The task of the fetch has let go of it
+    assert!(key_set.last_fetch.try_lock().is_ok());
+    let closing = "oidc: fetching keys: the server is closing";
+    assert_eq!(waiting.await.unwrap().unwrap_err().to_string(), closing);
+    *key_set.last_fetch.lock().await = None;
+    let after = key_set.verify(&token).await;
+    assert_eq!(after.unwrap_err().to_string(), closing);
+}
+
 async fn key_set(server: &HttpServer) -> RemoteKeySet {
     let client = HttpClient::system();
     let metadata = ProviderMetadata::discover(&client, &server.url)
         .await
         .unwrap();
-    RemoteKeySet::new(client, metadata, &["audience".to_owned()])
+    RemoteKeySet::new(tasks(), client, metadata, &["audience".to_owned()])
 }
 
 fn sign(key: &SigningKey, issuer: &str, kid: Option<&str>) -> String {

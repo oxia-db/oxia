@@ -14,7 +14,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -22,6 +21,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use compio::BufResult;
 use compio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use compio::net::{TcpListener, TcpStream};
+use oxia_async::CancellationToken;
 use oxia_rt::{JoinHandle, spawn};
 use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaEncoding, RsaKeyPair};
@@ -64,7 +64,7 @@ async fn test_new_authentication_provider_rejects_unsupported_provider() {
                 ..AuthOptions::default()
             };
 
-            let error = new_authentication_provider(&HttpClient::system(), &options)
+            let error = new_authentication_provider(&tasks(), &HttpClient::system(), &options)
                 .await
                 .err()
                 .unwrap();
@@ -96,14 +96,14 @@ async fn test_new_authentication_provider_makes_the_oidc_provider() {
         };
         let client = HttpClient::system();
 
-        let provider = new_authentication_provider(&client, &options(params.to_string()))
+        let provider = new_authentication_provider(&tasks(), &client, &options(params.to_string()))
             .await
             .unwrap();
         let claims = json!({"iss": issuer, "aud": "oxia", "sub": "user", "exp": unix(HOUR)});
         let user_name = provider.authenticate(&key.sign(&claims)).await;
         assert_eq!(user_name.unwrap(), "user");
 
-        let error = new_authentication_provider(&client, &options("{}".to_owned()))
+        let error = new_authentication_provider(&tasks(), &client, &options("{}".to_owned()))
             .await
             .err()
             .unwrap();
@@ -113,6 +113,11 @@ async fn test_new_authentication_provider_makes_the_oidc_provider() {
         );
     })
     .await;
+}
+
+/// The tasks of the owner of a provider.
+pub(crate) fn tasks() -> Rc<Tasks> {
+    Rc::new(Tasks::new(CancellationToken::new()))
 }
 
 /// The keys of the tests, which Go's tests generate: ring makes no RSA key.

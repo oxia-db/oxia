@@ -16,11 +16,12 @@
 //! `/.well-known/openid-configuration` (OpenID Connect Discovery 1.0), names
 //! its JWK set, which is fetched when a token needs a key that isn't known.
 
+use std::rc::Rc;
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use jsonwebtoken::jwk::{Jwk, JwkSet};
-use oxia_rt::spawn;
+use oxia_async::Tasks;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::{Mutex, oneshot};
@@ -78,10 +79,13 @@ impl ProviderMetadata {
 /// key id that they don't have, at most once per [`MIN_REFRESH_INTERVAL`].
 /// One fetch runs at a time: the tokens that need one meanwhile wait for it.
 /// A fetch is a task of its own, as go-oidc's: a call that goes away, as one
-/// that its client resets, leaves it running, for the calls after it. It
-/// belongs to one core, which alone verifies with it.
+/// that its client resets, leaves it running, for the calls after it. The
+/// owner of the key set has it among its tasks, whose close ends it: the issuer
+/// may never answer. The key set belongs to one core, which alone verifies with
+/// it.
 #[derive(Debug)]
 pub(super) struct RemoteKeySet {
+    tasks: Rc<Tasks>,
     /// Runs the fetches.
     client: HttpClient,
     issuer: String,
@@ -96,8 +100,9 @@ pub(super) struct RemoteKeySet {
 
 impl RemoteKeySet {
     /// The verifier of the tokens of `metadata`'s issuer for one of
-    /// `audiences`, which fetches the keys with `client`, in tasks of the thread.
+    /// `audiences`, which fetches the keys with `client`, in `tasks`.
     pub(super) fn new(
+        tasks: Rc<Tasks>,
         client: HttpClient,
         metadata: ProviderMetadata,
         audiences: &[String],
@@ -108,6 +113,7 @@ impl RemoteKeySet {
             &JwkSet { keys: Vec::new() },
         );
         RemoteKeySet {
+            tasks,
             client,
             issuer: metadata.issuer,
             audiences: audiences.to_vec(),
@@ -123,7 +129,7 @@ impl RemoteKeySet {
     /// # Errors
     ///
     /// Those of [`IdTokenVerifier::verify`], and [`AuthError::Verify`] when
-    /// the keys can't be fetched.
+    /// the keys can't be fetched, or the tasks of the key set close first.
     pub(super) async fn verify(&self, raw: &str) -> Result<IdToken, AuthError> {
         if let Ok(header) = jsonwebtoken::decode_header(raw) {
             let key_id = header.kid.as_deref();
@@ -147,13 +153,15 @@ impl RemoteKeySet {
         }
         *last_fetch = Some(now);
         let (done, fetched) = oneshot::channel();
-        let fetch = self.fetch();
-        spawn(async move {
-            let result = fetch.await;
+        let (ctx, fetch) = (self.tasks.ctx().clone(), self.fetch());
+        self.tasks.spawn(async move {
+            let result = ctx.run_until_cancelled(fetch).await;
             drop(last_fetch);
-            let _ = done.send(result);
-        })
-        .detach();
+            let _ = done.send(result.unwrap_or_else(|| {
+                let closing = "oidc: fetching keys: the server is closing";
+                Err(AuthError::Verify(closing.to_owned()))
+            }));
+        });
         fetched.await.expect("the task of a fetch sends its result")
     }
 

@@ -13,9 +13,11 @@
 // limitations under the License.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::SystemTime;
 
 use jsonwebtoken::DecodingKey;
+use oxia_async::Tasks;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -137,7 +139,7 @@ impl OidcProvider {
     /// The provider of the parameters `json_param`, as Go's
     /// `NewOIDCProvider`. It fetches the discovery document of each issuer
     /// that has no static key file with `client`, and its keys when the first
-    /// token needs them, in a task of the thread.
+    /// token needs them, in one of `tasks`.
     ///
     /// # Errors
     ///
@@ -145,6 +147,7 @@ impl OidcProvider {
     /// refuses; a file of static keys that can't be loaded, or an issuer whose
     /// discovery document can't be fetched.
     pub(crate) async fn try_new(
+        tasks: &Rc<Tasks>,
         client: &HttpClient,
         json_param: &str,
     ) -> Result<OidcProvider, OidcError> {
@@ -166,7 +169,12 @@ impl OidcProvider {
                         reason,
                     })?;
                     let client = client.clone();
-                    IssuerKeys::Remote(RemoteKeySet::new(client, metadata, &audiences))
+                    IssuerKeys::Remote(RemoteKeySet::new(
+                        Rc::clone(tasks),
+                        client,
+                        metadata,
+                        &audiences,
+                    ))
                 }
             };
             let user_name_claim = match config.user_name_claim.is_empty() {

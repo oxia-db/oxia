@@ -12,15 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::rc::Rc;
-
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_ED25519};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::tests::{HOUR, HttpServer, RSA_1, SigningKey, b64, run, token, unix};
+use crate::tests::{HOUR, HttpServer, RSA_1, SigningKey, b64, run, tasks, token, unix};
 use oxia_tls::tests::TempDir;
 
 #[test]
@@ -146,7 +144,7 @@ async fn test_new_oidc_provider_with_static_key_file() {
 #[compio::test]
 async fn test_new_oidc_provider_rejects_invalid_json() {
     run(async move {
-        let error = OidcProvider::try_new(&HttpClient::system(), "{not json").await;
+        let error = OidcProvider::try_new(&tasks(), &HttpClient::system(), "{not json").await;
 
         assert!(matches!(error.unwrap_err(), OidcError::Json(_)));
     })
@@ -417,7 +415,7 @@ fn test_load_public_keys_from_file_verifies_with_certificate() {
 const ISSUER: &str = "https://issuer.example.com";
 
 async fn new_provider(params: &Value) -> Result<OidcProvider, OidcError> {
-    OidcProvider::try_new(&HttpClient::system(), &params.to_string()).await
+    OidcProvider::try_new(&tasks(), &HttpClient::system(), &params.to_string()).await
 }
 
 async fn authenticate(provider: &OidcProvider, token: &str) -> Result<String, AuthError> {

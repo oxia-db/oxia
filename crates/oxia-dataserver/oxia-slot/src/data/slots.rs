@@ -131,7 +131,7 @@ where
                     while has_initial_shards && !assignments.initialized() {
                         assignments.changed().await;
                     }
-                    let server = server.build().await?;
+                    let server = server.build(slot_ctx.local().tasks()).await?;
                     let check = AuthorityCheck {
                         assignments,
                         validate: validate_authority,
@@ -160,7 +160,7 @@ where
             slots = slots.add_server(move |slot_ctx: SlotContext<DataSlot<Director<F, R>>>| {
                 let (server, calls) = (internal.clone(), calls.clone());
                 async move {
-                    let server = server.build().await?;
+                    let server = server.build(slot_ctx.local().tasks()).await?;
                     let coordination = CoordinationService::new(slot_ctx.clone());
                     let coordination = OxiaCoordinationServer::new(coordination)
                         .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);

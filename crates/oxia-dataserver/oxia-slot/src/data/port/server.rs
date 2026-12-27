@@ -16,12 +16,14 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use compio_tls::rustls::ServerConfig;
 use grpc_compio::BoxError;
 use grpc_compio::server::Server;
+use oxia_async::Tasks;
 use oxia_auth::oidc::http::HttpClient;
 use oxia_auth::{AuthOptions, new_authentication_provider};
 use oxia_config::GrpcPortConfig;
@@ -66,12 +68,13 @@ impl GrpcServer {
         })
     }
 
-    /// The server on a data slot, which has no service yet.
-    pub(crate) async fn build(self) -> Result<Server, BoxError> {
+    /// The server on a data slot, which has no service yet. What it fetches as it serves is among
+    /// `tasks`, those of the slot.
+    pub(crate) async fn build(self, tasks: &Rc<Tasks>) -> Result<Server, BoxError> {
         let mut provider = None;
         if self.authentication.is_enabled() {
             let (client, options) = (HttpClient::system(), &self.authentication);
-            let made = new_authentication_provider(&client, options).await;
+            let made = new_authentication_provider(tasks, &client, options).await;
             let made = made.inspect_err(|error| {
                 tracing::error!(?options, %error, "Failed to init authentication provider");
             })?;

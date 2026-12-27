@@ -2397,6 +2397,7 @@ dependencies = [
  "grpc-compio",
  "http",
  "jsonwebtoken",
+ "oxia-async",
  "oxia-rt",
  "oxia-tls",
  "oxia-yaml",
