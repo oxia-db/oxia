@@ -16,22 +16,34 @@
 [workspace]
 members = [
     "crates/oxia-cli",
+    "crates/oxia-dataserver/oxia-config",
     "crates/oxia-dataserver/oxia-ctl",
     "crates/oxia-dataserver/oxia-db",
     "crates/oxia-dataserver/oxia-key",
+    "crates/oxia-dataserver/oxia-server",
     "crates/oxia-dataserver/oxia-server-old",
+    "crates/oxia-dataserver/oxia-shard",
     "crates/oxia-dataserver/oxia-shard-old",
+    "crates/oxia-dataserver/oxia-slot",
     "crates/oxia-share/oxia-async",
     "crates/oxia-share/oxia-auth",
     "crates/oxia-share/oxia-backoff",
+    "crates/oxia-share/oxia-banner",
     "crates/oxia-share/oxia-config-old",
     "crates/oxia-share/oxia-crc",
     "crates/oxia-share/oxia-error",
+    "crates/oxia-share/oxia-file",
+    "crates/oxia-share/oxia-lifecycle",
     "crates/oxia-share/oxia-logging",
     "crates/oxia-share/oxia-metrics",
+    "crates/oxia-share/oxia-net",
+    "crates/oxia-share/oxia-panic",
     "crates/oxia-share/oxia-proto",
     "crates/oxia-share/oxia-rpc",
     "crates/oxia-share/oxia-rt",
+    "crates/oxia-share/oxia-sharding",
+    "crates/oxia-share/oxia-signal",
+    "crates/oxia-share/oxia-stream",
     "crates/oxia-share/oxia-tls",
     "crates/oxia-share/oxia-yaml",
     "crates/oxia-test/oxia-compat",
@@ -41,6 +53,9 @@ members = [
 resolver = "3"
 
 [workspace.dependencies]
+# The latest version of a value that several threads watch, which they read
+# without a lock (`oxia_async::watch`).
+arc-swap = "1.9"
 # The exponential backoff of the retries, as Go's cenkalti/backoff: without the
 # default features, which add the sleepers of tokio, std and the browser.
 backon = { version = "1.7", default-features = false }
@@ -121,6 +136,9 @@ nanometer = { version = "0.2", features = ["sdk"] }
 # cgroup, v1 or v2, rounded up, else the CPUs that it may run on. std's
 # `available_parallelism` rounds the limit down.
 num_cpus = "1.17"
+# The events of the file system, for the configuration file that changes: inotify's
+# on Linux, as Go's fsnotify.
+notify = "9.0.1"
 # The meter provider that the stores export their metrics through (D21), at the
 # version that roble and nanometer pin, patched below
 # (docs/rust/implementation-plan.md §2). Its default features add traces and
@@ -139,19 +157,31 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
 oxia-async = { path = "crates/oxia-share/oxia-async" }
 oxia-auth = { path = "crates/oxia-share/oxia-auth" }
 oxia-backoff = { path = "crates/oxia-share/oxia-backoff" }
+oxia-banner = { path = "crates/oxia-share/oxia-banner" }
+oxia-config = { path = "crates/oxia-dataserver/oxia-config" }
 oxia-config-old = { path = "crates/oxia-share/oxia-config-old" }
 oxia-crc = { path = "crates/oxia-share/oxia-crc" }
 oxia-ctl = { path = "crates/oxia-dataserver/oxia-ctl" }
 oxia-db = { path = "crates/oxia-dataserver/oxia-db" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }
+oxia-file = { path = "crates/oxia-share/oxia-file" }
 oxia-key = { path = "crates/oxia-dataserver/oxia-key" }
+oxia-lifecycle = { path = "crates/oxia-share/oxia-lifecycle" }
 oxia-logging = { path = "crates/oxia-share/oxia-logging" }
 oxia-metrics = { path = "crates/oxia-share/oxia-metrics" }
+oxia-net = { path = "crates/oxia-share/oxia-net" }
+oxia-panic = { path = "crates/oxia-share/oxia-panic" }
 oxia-proto = { path = "crates/oxia-share/oxia-proto" }
 oxia-rpc = { path = "crates/oxia-share/oxia-rpc" }
 oxia-rt = { path = "crates/oxia-share/oxia-rt" }
+oxia-server = { path = "crates/oxia-dataserver/oxia-server" }
 oxia-server-old = { path = "crates/oxia-dataserver/oxia-server-old" }
+oxia-shard = { path = "crates/oxia-dataserver/oxia-shard" }
 oxia-shard-old = { path = "crates/oxia-dataserver/oxia-shard-old" }
+oxia-sharding = { path = "crates/oxia-share/oxia-sharding" }
+oxia-signal = { path = "crates/oxia-share/oxia-signal" }
+oxia-slot = { path = "crates/oxia-dataserver/oxia-slot" }
+oxia-stream = { path = "crates/oxia-share/oxia-stream" }
 oxia-tls = { path = "crates/oxia-share/oxia-tls" }
 oxia-yaml = { path = "crates/oxia-share/oxia-yaml" }
 # The code that the build script of oxia-proto generates, as tokens, for
@@ -179,7 +209,8 @@ serde-saphyr = { version = "3.1", default-features = false, features = ["deseria
 # syncs of the log, and the reads of its files into a reused buffer, and from
 # 0.3.4, for nanometer 0.2.
 roble = { version = "0.3.4", default-features = false, features = ["opentelemetry"] }
-# The limit on a process's files, which a test of the transport lowers.
+# The limit on the files of a process, which a test of the transport lowers, and the
+# signals of the tests.
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
 # The certificates of the tests of TLS, which Go's tests make with
 # crypto/x509, signed with ring, as rustls is here.
@@ -194,9 +225,9 @@ ring = "0.17"
 # configured, for rustls.
 rustls-native-certs = "0.8"
 # SIGINT and SIGTERM, caught as Go's signal.Notify: its handler only writes to a
-# pipe, which is safe in a signal handler, and it is installed before it
-# returns.
-signal-hook = "0.4.6"
+# socket, which is safe in a signal handler, and it is installed before it
+# returns. Its default features add iterators, which block a thread.
+signal-hook = { version = "0.4.6", default-features = false }
 # The options of a socket that std doesn't set: IPv4's clients on IPv6's, and in
 # tests, sharing a port. compio's version, with the features that compio turns on.
 socket2 = { version = "0.6", features = ["all"] }

@@ -24,6 +24,9 @@ publish.workspace = true
 
 [dependencies]
 oxia-config-old.workspace = true
+oxia-yaml.workspace = true
+serde.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 # The logger of the servers (D23)
 tracing-subscriber = { workspace = true, features = ["json"] }

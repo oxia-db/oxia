@@ -27,6 +27,7 @@ buffa.workspace = true
 buffa-types.workspace = true
 bytes.workspace = true
 grpc-compio.workspace = true
+oxia-key.workspace = true
 thiserror.workspace = true
 
 [build-dependencies]
@@ -40,6 +41,14 @@ quote.workspace = true
 futures-util.workspace = true
 # The counter of the bytes that the decode of a request allocates (D39)
 oxia-rt = { workspace = true, features = ["test-util"] }
+
+# The macro of the tests. compio, or under `--cfg compio_sim` the same release with
+# compio-sim's hooks (compio-dst, whose library is still `compio`).
+[target.'cfg(not(compio_sim))'.dev-dependencies]
+compio = { workspace = true, features = ["macros"] }
+
+[target.'cfg(compio_sim)'.dev-dependencies]
+compio-dst = { workspace = true, features = ["macros"] }
 
 [lints]
 workspace = true
