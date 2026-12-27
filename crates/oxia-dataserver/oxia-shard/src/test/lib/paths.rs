@@ -16,12 +16,13 @@
 //! leaders on other servers: which goes first, and what that ends.
 
 use std::pin::pin;
+use std::task::Poll;
 
-use oxia_db::tests::poll_now;
+use oxia_db::tests::{poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_stream::LocalClient;
 
-use crate::director::tests::simulate;
+use crate::director::tests::{lead, simulate};
 use crate::error::ShardError;
 use crate::{Role, ShardControl, ShardReplication};
 
@@ -79,6 +80,48 @@ async fn a_term_that_does_not_rise_ends_no_stream() {
         })
         .await;
     }
+}
+
+/// A leader calls the shard only once the coordinator has the answer to its term. So a stream without a term
+/// that comes before that is of an earlier leader, and ends, even while the shard reads the head of its log,
+/// from the disk here, for the answer.
+#[compio::test]
+async fn a_stream_without_a_term_that_comes_before_the_answer_ends() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        // The open of the log reads its end into the buffer, which has no room for the whole entry
+        let value = "v".repeat(20 << 20);
+        sd.write_and_wait(puts(vec![put("a", &value)]))
+            .await
+            .unwrap();
+        sd.close().await;
+        let sd = env.shard(1);
+        sd.open(None).await.unwrap();
+
+        let mut fencing = pin!(sd.new_term(Some(2), None));
+        let mut streams = Vec::new();
+        let fenced = loop {
+            if let Poll::Ready(fenced) = poll_now(fencing.as_mut()) {
+                break fenced;
+            }
+            let (leader, requests, replies) = LocalClient::open(1);
+            let sd = sd.clone();
+            let stream = async move {
+                sd.append_entries(INVALID_TERM, None, requests, replies)
+                    .await
+            };
+            streams.push((leader, oxia_rt::spawn(stream)));
+            oxia_rt::yield_now().await;
+        };
+        assert_eq!(fenced.unwrap().head_entry_id.offset, 0);
+        sd.truncate(2, 0).await.unwrap();
+        for (_leader, stream) in streams {
+            let err = stream.await.unwrap().unwrap_err();
+            assert!(matches!(err, ShardError::StreamEnded), "{err}");
+        }
+        sd.close().await;
+    })
+    .await;
 }
 
 /// What the coordinator asks for waits for what a leader asked for before, also a term that is repeated:

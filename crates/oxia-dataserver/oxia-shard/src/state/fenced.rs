@@ -51,16 +51,18 @@ pub struct FencedHead {
 /// A shard in a term that has no leader yet, as far as this member knows: it takes no
 /// entry, and tells the coordinator where its log ends. It still applies the entries that
 /// it knows are committed.
-pub(crate) struct Fenced<F: Fs, R> {
-    shard: Shard<F, R>,
+pub(crate) struct Fenced<F: Fs> {
     log: Log,
     commit: CommitOffset,
     pub(super) worker: ApplyWorker<F>,
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
+impl<F: Fs + 'static> Fenced<F> {
     /// The shard of `files`, whose state ended, or that just opened.
-    pub(crate) fn new(shard: &Shard<F, R>, files: OpenFiles<F>) -> Self {
+    pub(crate) fn new<R: ReplicationProvider + 'static>(
+        shard: &Shard<F, R>,
+        files: OpenFiles<F>,
+    ) -> Self {
         let (log, db, commit) = files;
         let term = db.reader().term().number;
         shard.become_fenced(term, log.reader().clone());
@@ -68,7 +70,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
         let applying = Applying::new(shard, term, log.reader(), commit.committed());
         let worker = ApplyWorker::new(ctx, applying, db);
         Fenced {
-            shard: shard.clone(),
             log,
             commit,
             worker,
@@ -78,39 +79,38 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
     pub(super) async fn stop(self) -> OpenFiles<F> {
         (self.log, self.worker.stop().await, self.commit)
     }
+}
 
-    /// Where the log ends, for the election, and what is known to be committed: the leader
-    /// of the term doesn't truncate the shard below it.
-    async fn head(&self) -> Result<FencedHead, ShardError> {
-        let (shard, reader, term) = (
-            &self.shard,
-            self.log.reader(),
-            self.worker.reader.term().number,
-        );
-        let mut head_entry_id = reader.last_entry_id().await?;
-        if head_entry_id.offset == INVALID_OFFSET {
-            // A log without an entry, as after a snapshot, ends where the database does, at an
-            // entry of no term
-            head_entry_id.offset = reader.applied_offset();
-        }
-        let commit_offset = self.commit.committed().get().max(self.commit.heard());
-        tracing::info!(
-            namespace = shard.inner.namespace,
-            shard = shard.inner.id,
-            term,
-            head_term = head_entry_id.term,
-            head_offset = head_entry_id.offset,
-            commit_offset,
-            "Shard successfully initialized in new term"
-        );
-        let features = self.worker.reader.features();
-        Ok(FencedHead {
-            term,
-            head_entry_id,
-            features_enabled: features.iter().map(EnumValue::from).collect(),
-            commit_offset,
-        })
+/// Where the log of `files` ends, for the election, and what is known to be committed: the leader of the term
+/// doesn't truncate `shard` below it.
+async fn head<F: Fs, R>(
+    shard: &Shard<F, R>,
+    (log, db, commit): &OpenFiles<F>,
+) -> Result<FencedHead, ShardError> {
+    let (log, term) = (log.reader(), db.reader().term().number);
+    let mut head_entry_id = log.last_entry_id().await?;
+    if head_entry_id.offset == INVALID_OFFSET {
+        // A log without an entry, as after a snapshot, ends where the database does, at an
+        // entry of no term
+        head_entry_id.offset = log.applied_offset();
     }
+    let commit_offset = commit.committed().get().max(commit.heard());
+    tracing::info!(
+        namespace = shard.inner.namespace,
+        shard = shard.inner.id,
+        term,
+        head_term = head_entry_id.term,
+        head_offset = head_entry_id.offset,
+        commit_offset,
+        "Shard successfully initialized in new term"
+    );
+    let features = db.reader().features();
+    Ok(FencedHead {
+        term,
+        head_entry_id,
+        features_enabled: features.iter().map(EnumValue::from).collect(),
+        commit_offset,
+    })
 }
 
 /// Fences the shard of `files`, whose state ended, in `term`, with `config`, once they
@@ -155,9 +155,12 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
         let error = ShardError::from(error).change_failed("persistent term failed");
         return (Some(ShardState::new(shard, (log, db, commit))), Err(error));
     }
-    let fenced = Fenced::new(shard, (log, db, commit));
-    let head = fenced.head().await;
+    let files = (log, db, commit);
+    let head = head(shard, &files).await;
     let head = head.map_err(|error| error.change_failed("get head entry failed"));
+    // Last: a stream without a term that comes once the shard shows the new one is taken for one of its
+    // leader, which only calls once the coordinator has the answer
+    let fenced = Fenced::new(shard, files);
     (Some(ShardState::Fenced(fenced)), head)
 }
 

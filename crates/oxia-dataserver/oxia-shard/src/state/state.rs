@@ -71,7 +71,7 @@ pub(crate) enum ShardState<F: Fs, R> {
     /// its files. Nothing works on them.
     NotMember(OpenFiles<F>),
     /// Its term has no leader yet, as far as this member knows.
-    Fenced(Fenced<F, R>),
+    Fenced(Fenced<F>),
     /// It takes the entries of the leader of its term.
     Follower(Follower<F>),
     /// It leads its term.
