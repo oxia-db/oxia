@@ -273,13 +273,13 @@ where
             .mailbox(move |_: SlotContext| DataSlot::new(data_ctx.clone(), &slot_config))
             .bridge(&bridge)
             // A server without a port, ahead of the others: grpc-compio gives a slot as long to close its
-            // shards as the calls of its first server get to end, which is for ever for this one, and not
-            // the 5 s of the ports
+            // shards as the calls of its first server get to end: for ever for this one, and not the 5 s of
+            // the ports. The acceptor is dropped: nothing can hand it a connection.
+            // TODO: remove it once grpc-compio has a time limit for the close of a slot apart from that of
+            // its servers.
             .add_server(|_| {
-                // Nothing is left that could hand it a connection
-                let (listener, _) = Listener::external();
                 Server::builder()
-                    .listener(listener)
+                    .listener(Listener::external().0)
                     .add_routes(Routes::default())
             })
             // They close in this order, as Go's
