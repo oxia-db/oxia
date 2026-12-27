@@ -358,6 +358,10 @@ with no error that a version upgrade wouldn't give.
      with the move between cores above.
 
   What the shares are is open ([architecture](2-architecture.md) §7).
+
+  It also bounds the entries that wait for the disk, in bytes, for all the shards of a slot
+  together. The buffer of the logs doesn't count them, and the quorum of a shard only limits
+  how many writes there are, so a disk that is slow or stuck can take a lot of memory.
 - Memory per shard, and what the write and read paths still allocate (D39).
 - If the hop's cost calls for it: connections aware of the shard's core, first between
   Rust data servers (D45, [routing](3-routing.md) §12).

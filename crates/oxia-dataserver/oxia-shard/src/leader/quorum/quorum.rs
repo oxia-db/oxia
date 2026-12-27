@@ -50,14 +50,18 @@ use crate::{LogConfig, Promise, Role};
 /// no-op and the features are the first writes of the term, which find room. The deletions of the
 /// ephemeral records without a session can be many: they go past the limit ([`Quorum::propose`]), and
 /// are bounded by the records that its database holds as the term begins, 1,000 of them to an entry.
-pub(in crate::leader) const MAX_UNAPPLIED_WRITES: usize = 1024;
+///
+/// It counts writes, not bytes: it doesn't bound those that wait for a disk that is stuck, which
+/// nothing else counts either.
+pub(in crate::leader) const MAX_UNAPPLIED_WRITES: usize = 4096;
 
 /// How many entries are appended in a row at most, before the other tasks of the slot get their turn:
 /// a client can have many writes ready, and nothing makes it wait.
 pub(super) const MAX_APPENDS_IN_A_ROW: usize = 64;
 
 /// The quorum of the term that this member leads. It has the log while the term lasts, and alone
-/// writes it: a call appends the entry of its proposal itself, without a queue. What comes later, from the disk and from the followers, is for [`Committing`].
+/// writes it: a call appends the entry of its proposal itself, without a queue. What comes later,
+/// from the disk and from the followers, is for [`Committing`].
 ///
 /// A proposal is answered by the [`Replica`] of the leader, which applies its entry once it is
 /// committed. The leader has the quorum, and ends it.

@@ -420,7 +420,7 @@ flight, or the ack of a follower:
 What waits for the disk, as the freeze of the writes does, stands behind the entries in
 flight.
 
-At most 1,024 writes are in the log without being applied: whoever makes one more waits for
+At most 4,096 writes are in the log without being applied: whoever makes one more waits for
 room, in its turn. A change of the shard never does, as no majority may be there to make
 room: the deletions that a new leader proposes, of the ephemeral records without a session,
 go past the limit. A caller gives way to the other tasks of the slot after 64 entries, so
