@@ -116,7 +116,7 @@ pub(crate) async fn try_scan_index(
         .map_err(|err| (FailedAt::Start, err))?;
     let mut records = Vec::new();
     while it.is_valid() {
-        records.push(it.record().clone());
+        records.push(it.record_mut().clone());
         if let Err(err) = it.next().await {
             assert!(!it.is_valid());
             return Err((FailedAt::Move, err));

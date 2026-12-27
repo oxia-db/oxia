@@ -177,7 +177,7 @@ async fn test_secondary_index_reads_allocations() {
                 poll_now(reader.record(key, secondary_key, true, &mut response))
             });
             assert!(matches!(read, Poll::Ready(Ok(()))), "{key}");
-            assert_eq!(scan.record(), &response, "{key}");
+            assert_eq!(*scan.record_mut(), response, "{key}");
             assert_eq!(scan_n, list_n + record_n, "{key}");
         }
         drop((scan, list, reader));

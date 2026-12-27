@@ -91,6 +91,20 @@ async fn a_read_gives_the_record_of_each_get() {
     .await;
 }
 
+/// A read without a get gives nothing, and ends like the others.
+#[compio::test]
+async fn a_read_without_a_get_gives_nothing() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        let request = ReadRequestView::default();
+        let mut gets = db.reader().read(&request);
+        assert!(gets.next().await.unwrap().is_none());
+        assert!(gets.next().await.unwrap().is_none());
+        db.close().await.unwrap();
+    })
+    .await;
+}
+
 /// A list and a range scan give what is in their range, in the order of the keys, or of the
 /// secondary keys through an index, and none after the last one.
 #[compio::test]
