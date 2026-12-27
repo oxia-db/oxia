@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The [`CtlSlot`], and what it is told ([`ToCtl`]).
+//! The [`CtlSlot`], what it is told ([`ToCtl`]), and how it follows the file of the configuration.
 
+mod config_file;
 mod ctl;
 mod message;
 mod standalone;

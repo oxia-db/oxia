@@ -12,13 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The configuration that a data server is given, which can come from a file, and follows it.
+//! The configuration that a data server is given, which can come from a file.
 
 use std::path::{Path, PathBuf};
-
-use oxia_async::CancellationToken;
-use oxia_file::watch_file;
-use oxia_logging::reconfigure_logger;
 
 use super::Config;
 use crate::error::DataServerError;
@@ -37,10 +33,10 @@ pub struct DataServerConfig {
 
 /// The file of a configuration.
 #[derive(Debug, Clone)]
-struct ConfigFile {
-    path: PathBuf,
+pub(crate) struct ConfigFile {
+    pub(crate) path: PathBuf,
     /// What fills the keys that the file leaves out.
-    flags: Config,
+    pub(crate) flags: Config,
 }
 
 impl From<Config> for DataServerConfig {
@@ -72,50 +68,8 @@ impl DataServerConfig {
         &self.config
     }
 
-    /// Follows the file of the configuration, if it comes from one, until `ctx` is cancelled, as Go's
-    /// `backgroundHandleConfChange`, and applies what a server can while it runs: the level of the
-    /// logs, which is the process's, so that two servers share it. An embedder that set a logger of
-    /// its own keeps it. The rest applies once the server starts again, as a warning says.
-    ///
-    /// A change since the file was read counts too. A version of the file that is refused is left
-    /// out, with a warning, and the server goes on with the one that it has.
-    pub(crate) async fn follow(self, ctx: CancellationToken) {
-        let Some(ConfigFile { path, flags }) = self.file else {
-            return;
-        };
-        let started_with = self.config;
-        let mut previous = started_with.clone();
-        let on_change = || {
-            let current = match Config::read(&path, flags.clone()) {
-                Ok(current) if current == previous => return,
-                Ok(current) => current,
-                Err(error) => {
-                    tracing::warn!(%error, "parse updated configuration file failed");
-                    return;
-                }
-            };
-            tracing::info!(?previous, ?current, "configuration file has changed.");
-            let log = &current.observability.log;
-            if reconfigure_logger(log) {
-                tracing::info!(options = ?log, "reconfigured log options");
-            }
-            if needs_restart(&started_with, &current) {
-                tracing::warn!(
-                    "Some changes of the configuration apply only once the data server starts again"
-                );
-            }
-            previous = current;
-        };
-        watch_file(ctx, &path, on_change).await;
+    /// The file that the configuration comes from, if it does.
+    pub(crate) fn file(&self) -> Option<&ConfigFile> {
+        self.file.as_ref()
     }
-}
-
-/// Whether `current` changes a key of `started_with` that a server can't apply while it runs.
-fn needs_restart(started_with: &Config, current: &Config) -> bool {
-    let mut applied = started_with.clone();
-    applied
-        .observability
-        .log
-        .clone_from(&current.observability.log);
-    applied != *current
 }

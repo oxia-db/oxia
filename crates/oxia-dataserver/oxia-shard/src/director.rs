@@ -33,7 +33,9 @@ use crate::{DirectorConfig, Role, Shard, ShardDirector, ShardHandle};
 #[derive(Debug)]
 pub struct Director<F: Fs + 'static, R: ReplicationProvider + 'static> {
     shards: RefCell<BTreeMap<i64, Rc<ShardHandle<F, R>>>>,
-    /// The context of the shards, cancelled as the server closes.
+    /// The context of the shards, cancelled by [`close`](ShardDirector::close). It is no child of
+    /// the server's, which would end the shards as soon as the server is cancelled: they close in
+    /// their turn, once the health says that the server doesn't serve.
     ctx: CancellationToken,
     config: Rc<DirectorConfig<F, R>>,
     metrics: Rc<DirectorMetrics>,

@@ -18,13 +18,15 @@ use std::sync::Arc;
 
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
-use oxia_async::{CancellationToken, DropGuard, Publisher};
+use oxia_async::{CancellationToken, DropGuard, Publisher, Tasks};
 use oxia_ctl::manifest::Manifest;
 use oxia_ctl::{Assignments, Ctl, ServerCtl};
 use oxia_shard::{ShardDirector, ShardReader};
 
 use super::ToCtl;
+use super::config_file::follow_config_file;
 use super::standalone::lead_standalone;
+use crate::config::DataServerConfig;
 use crate::slot::{DataSlot, ToData};
 
 #[cfg(test)]
@@ -36,25 +38,41 @@ mod tests;
 type FsOf<D> = <<D as ShardDirector>::Shard as ShardReader>::Fs;
 
 /// The slot that runs the [`Ctl`] of the server, and tells the data slots what they need to hear
-/// of its changes. They expect it to be the slot 0 of its set.
+/// of its changes. They expect it to be the slot 0 of its set. It follows the file of the
+/// configuration too, whose changes are those of the whole server.
 pub(crate) struct CtlSlot<D: ShardDirector> {
-    /// Cancels the context of the server as the slot ends, whatever ends it.
+    /// What the slot runs beside its messages, in a child of the context of the server.
+    tasks: Tasks,
+    /// Cancels the context of the server as the slot ends, whatever ends it. Not the one of the
+    /// tasks: a cancel doesn't reach the parent, and the end of a slot ends the whole server.
     _guard: DropGuard,
     ctl: Ctl<FsOf<D>>,
     data_slots: usize,
 }
 
 impl<D: ShardDirector> CtlSlot<D> {
-    /// The ctl slot of a server of `data_slots` in the context `ctx`, with its `manifest`, if it
-    /// isn't standalone. It gives them the `assignments`.
+    /// The ctl slot of a server of `data_slots` in the context `server_ctx`, with its `manifest`, if
+    /// it isn't standalone. It gives them the `assignments`, and follows the file of `config` from
+    /// now on, if it comes from one.
     pub(crate) fn new(
-        ctx: CancellationToken,
+        server_ctx: CancellationToken,
+        config: &DataServerConfig,
         data_slots: usize,
         manifest: Option<Manifest<FsOf<D>>>,
         assignments: Publisher<Arc<Assignments>>,
     ) -> Self {
+        let tasks = Tasks::new(server_ctx.child_token());
+        if let Some(file) = config.file() {
+            let ctx = tasks.ctx().clone();
+            tasks.spawn(follow_config_file(
+                ctx,
+                file.clone(),
+                config.config().clone(),
+            ));
+        }
         CtlSlot {
-            _guard: ctx.drop_guard(),
+            tasks,
+            _guard: server_ctx.drop_guard(),
             ctl: Ctl::new(data_slots, manifest, assignments),
             data_slots,
         }
@@ -110,6 +128,11 @@ impl<D: ShardDirector + 'static> Mailbox for CtlSlot<D> {
 
     async fn on_shutdown(&self, _: &SlotContext<Self>) {
         self.ctl.close();
+    }
+
+    /// Ends the tasks of the slot, and waits for them.
+    async fn stop(&self, _: &SlotContext<Self>) {
+        self.tasks.close().await;
     }
 }
 

@@ -90,8 +90,10 @@ pub(crate) async fn new_ctl_slot(
     start: Start,
     assignments: Publisher<Arc<Assignments>>,
 ) -> Result<TestCtl, BoxError> {
+    let config = Config::default().into();
     if matches!(start, Start::Standalone) {
-        return Ok(TestCtl::new(CancellationToken::new(), 2, None, assignments));
+        let ctx = CancellationToken::new();
+        return Ok(TestCtl::new(ctx, &config, 2, None, assignments));
     }
     let manifest = Manifest::open(SimFs::new(), Path::new("db")).await?;
     if matches!(start, Start::Bound) {
@@ -99,6 +101,7 @@ pub(crate) async fn new_ctl_slot(
     }
     Ok(TestCtl::new(
         CancellationToken::new(),
+        &config,
         2,
         Some(manifest),
         assignments,

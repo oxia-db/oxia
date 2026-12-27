@@ -255,7 +255,7 @@ async fn test_exec_ends_the_process_when_a_slot_panics() {
     .await;
 }
 
-/// So it does once a task of the main thread has: here the server's, which follows the
+/// So it does once a task that is no shard's has: here the one of the ctl slot, which follows the
 /// file of the configuration, as it logs a change.
 #[compio::test]
 async fn test_exec_ends_the_process_when_a_task_panics() {

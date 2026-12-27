@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::fs::File;
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::task::{Context, Wake, Waker};
+use std::time::Duration;
 
 use buffa::Message;
 use grpc_compio::routing::SlotId;
@@ -30,10 +32,11 @@ use tokio::sync::oneshot;
 
 use super::fixtures::{
     DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, are_free, assert_ready, bind,
-    config, connect, coordinate, health, new_server, new_term_request, ports, start, wait_free,
+    config, connect, coordinate, health, new_server, new_term_request, ports, run_alone, start,
+    wait_free,
 };
 use crate::slot::{ToCtl, ToData};
-use crate::{CancellationToken, DataServer, Lifecycle, StandaloneShards};
+use crate::{CancellationToken, DataServer, DataServerConfig, Lifecycle, StandaloneShards};
 
 /// The close ends the health checks, which say `NOT_SERVING` first, and the
 /// stream of the coordinator, closes the shards, and frees the ports. A server
@@ -136,6 +139,59 @@ async fn test_server_drop_closes() {
     drop(server);
     ctx.cancelled().await;
     wait_free(ports).await;
+}
+
+/// The end of a server ends the follower of the file of its configuration, in a context that the
+/// host never cancels: its close waits for it, and its drop doesn't. The ctl slot follows the file,
+/// on a thread of its own, so the test has a process to itself, whose logs it reads whole.
+#[compio::test]
+async fn test_server_end_ends_the_follower_of_its_file() {
+    let dir = DataDir::for_child("slots-follower");
+    let test = "test_server_end_ends_the_follower_of_its_file";
+    if run_alone(module_path!(), test, &dir) {
+        return;
+    }
+    let logs = dir.0.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let logs = logs.join("server.log");
+    let writer = Arc::new(File::create(&logs).unwrap());
+    let subscriber = tracing_subscriber::fmt().with_writer(writer).finish();
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+    let changes = || {
+        let logs = std::fs::read_to_string(&logs).unwrap();
+        logs.matches("configuration file has changed.").count()
+    };
+    let path = dir.0.join("dataserver.yaml");
+    let write = |level: &str| {
+        let yaml = format!("observability: {{ log: {{ level: {level} }} }}\n");
+        std::fs::write(&path, yaml).unwrap();
+    };
+    for (closes, before) in [(true, 0), (false, 1)] {
+        write("info");
+        let ctx = CancellationToken::new();
+        let from_file = DataServerConfig::read(&path, config(1, &dir)).unwrap();
+        let server = DataServer::new(ctx.clone(), from_file);
+        let server = server.bootstrap().await.unwrap();
+        write("warn");
+        while changes() == before {
+            oxia_rt::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!ctx.is_cancelled());
+
+        if closes {
+            server.close().await.unwrap();
+            assert!(ctx.is_cancelled());
+        } else {
+            let ports = [server.public_port(), server.internal_port()].map(Option::unwrap);
+            drop(server);
+            ctx.cancelled().await;
+            wait_free(ports).await;
+        }
+        write("error");
+        // Longer than a change takes to be seen
+        oxia_rt::sleep(Duration::from_millis(500)).await;
+        assert_eq!(changes(), before + 1, "{closes}");
+    }
 }
 
 /// A slot that panics in the middle of the close ends it too, and the close says

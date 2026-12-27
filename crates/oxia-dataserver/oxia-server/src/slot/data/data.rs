@@ -23,12 +23,11 @@ use std::sync::Arc;
 use fanwal::{Buffer, Permits};
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
-use oxia_async::{CancellationToken, DropGuard};
+use oxia_async::{CancellationToken, DropGuard, Tasks};
 use oxia_ctl::error::CtlError;
 use oxia_ctl::{Found, SlotAssignments};
 use oxia_db::{Factory, FactoryConfig};
 use oxia_metrics as metric;
-use oxia_rt::spawn;
 use oxia_shard::replication::ReplicationProvider;
 use oxia_shard::{Director, DirectorConfig, LogConfig, ShardDirector};
 use roble::Fs;
@@ -66,9 +65,10 @@ type InstanceId = Rc<OnceCell<String>>;
 
 /// A data slot: the shards that run there, and what their calls need.
 pub(crate) struct DataSlot<D: ShardDirector> {
-    /// The context of the server.
-    ctx: CancellationToken,
-    /// Cancels it as the slot ends, whatever ends it.
+    /// What the slot runs beside its calls, in a child of the context of the server.
+    tasks: Rc<Tasks>,
+    /// Cancels the context of the server as the slot ends, whatever ends it. Not the one of the
+    /// tasks: a cancel doesn't reach the parent, and the end of a slot ends the whole server.
     _guard: DropGuard,
     status: Cell<SlotStatus>,
     director: Rc<D>,
@@ -87,9 +87,11 @@ pub(crate) struct DataSlot<D: ShardDirector> {
 }
 
 impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Director<F, R>> {
-    /// A data slot that starts from `config`, on its own thread, in the context `ctx` of the
-    /// server: it has no shard, and follows the assignments from now on.
-    pub(crate) fn new(ctx: CancellationToken, config: &DataSlotConfig<F, R>) -> Self {
+    /// A data slot that starts from `config`, on its own thread, in the context
+    /// `server_ctx` of the server: it has no shard, and follows the assignments from now on, until
+    /// its context ends.
+    pub(crate) fn new(server_ctx: CancellationToken, config: &DataSlotConfig<F, R>) -> Self {
+        let tasks = Rc::new(Tasks::new(server_ctx.child_token()));
         let instance_id = InstanceId::default();
         let known = Rc::clone(&instance_id);
         let instance = Box::new(move || known.get().cloned().unwrap_or_default());
@@ -97,11 +99,13 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
         let director = Rc::new(Director::new(director_config(config, replication_provider)));
         let assignments = Rc::new(SlotAssignments::new());
         let (followed, latest) = (Rc::clone(&assignments), config.assignments.clone());
-        let follow = async move { followed.follow(latest).await };
-        spawn(follow).detach();
+        let ctx = tasks.ctx().clone();
+        tasks.spawn(async move {
+            ctx.run_until_cancelled(followed.follow(latest)).await;
+        });
         DataSlot {
-            _guard: ctx.clone().drop_guard(),
-            ctx,
+            tasks,
+            _guard: server_ctx.drop_guard(),
             status: Cell::new(SlotStatus::Pending),
             director,
             assignments,
@@ -116,6 +120,11 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
     /// The shards that the slot runs.
     pub(crate) fn director(&self) -> &Rc<D> {
         &self.director
+    }
+
+    /// What the slot runs beside its calls, whose end it waits for as it stops.
+    pub(crate) fn tasks(&self) -> &Rc<Tasks> {
+        &self.tasks
     }
 
     /// The latest assignments that the slot has heard of.
@@ -302,7 +311,7 @@ impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
                 let leading = lead_shards(&*self.director, shards, standalone);
                 // A start that is cancelled doesn't wait for the shards that still open: the
                 // stop of the slot closes them
-                if let Some(led) = self.ctx.run_until_cancelled(leading).await {
+                if let Some(led) = self.tasks.ctx().run_until_cancelled(leading).await {
                     // The ctl slot may have stopped
                     let _ = reply.send(led);
                 }
@@ -320,9 +329,10 @@ impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
     }
 
     /// Closes the shards that are left, as those of a standalone server that
-    /// failed to start.
+    /// failed to start, then waits for the tasks of the slot.
     async fn stop(&self, _: &SlotContext<Self>) {
         self.director.close().await;
+        self.tasks.close().await;
     }
 }
 

@@ -32,7 +32,6 @@ use oxia_ctl::manifest::Manifest;
 use oxia_lifecycle::Lifecycle;
 use oxia_metrics::PrometheusMetrics;
 use oxia_net::resolve_bind_address;
-use oxia_rt::spawn;
 use oxia_shard::replication::{
     GrpcReplicationProvider, InstanceIdSource, ReplicationProvider, ReplicationProviderFactory,
 };
@@ -57,8 +56,9 @@ mod tests;
 /// leads every shard itself.
 ///
 /// It is made in a context, from its configuration, where its files are, and how its leaders call
-/// their followers. Nothing runs until its [`bootstrap`](Lifecycle::bootstrap). Dropped once it has
-/// started, it closes too, which nothing waits for.
+/// their followers. Nothing runs until its [`bootstrap`](Lifecycle::bootstrap), and nothing once its
+/// [`close`](Lifecycle::close) returns. Dropped once it has started, it ends all that it runs too,
+/// which nothing waits for.
 #[must_use = "a server runs nothing until its bootstrap, and closes once dropped"]
 pub struct DataServer<F = FileFs, R = GrpcReplicationProvider>
 where
@@ -72,7 +72,8 @@ where
     F: Fs + Clone + 'static,
     R: ReplicationProvider + 'static,
 {
-    /// Cancelled by the host, or by the slots of the server as they end.
+    /// The parent of the contexts of what the server runs. Cancelled by the host, by the slots of
+    /// the server as they end, or by its close.
     ctx: CancellationToken,
     config: DataServerConfig,
     fs: F,
@@ -93,11 +94,11 @@ impl DataServer {
     /// [`standalone`](Self::standalone). Its files are on the disk.
     ///
     /// The `config` is a [`Config`](crate::config::Config), which never changes, or a
-    /// [`DataServerConfig`] of a file: the server watches it once it has started, and applies what
-    /// it can of each version, the level of the logs.
+    /// [`DataServerConfig`] of a file: the server watches it as it runs, and applies what it can of
+    /// each version, the level of the logs.
     ///
     /// The context goes both ways. The host cancels `ctx` to have the server close, or stop its
-    /// start. The server cancels it as it ends, as when it fails. So each has one of its own.
+    /// start. The server cancels it as it fails, and as it closes. So each has one of its own.
     pub fn new(ctx: CancellationToken, config: impl Into<DataServerConfig>) -> Self {
         DataServer {
             ctx,
@@ -274,6 +275,7 @@ where
         let (assignments, latest) = oxia_async::watch();
         let slot_config = DataSlotConfig::new(config, fs, replication_provider_factory, latest);
         let (data_ctx, ctl_ctx) = (ctx.clone(), ctx.clone());
+        let followed = self.config.clone();
         let mut data = Slots::new("data", data_slots)
             .mailbox(move |_: SlotContext| DataSlot::new(data_ctx.clone(), &slot_config))
             .bridge(&bridge)
@@ -328,7 +330,9 @@ where
         }
         let data = data.serve();
         let ctl = Slot::new("ctl")
-            .mailbox(move |_: SlotContext| CtlSlot::new(ctl_ctx, data_slots, manifest, assignments))
+            .mailbox(move |_: SlotContext| {
+                CtlSlot::new(ctl_ctx, &followed, data_slots, manifest, assignments)
+            })
             .bridge(&bridge)
             .serve();
         let (data, ctl) = (self.data.insert(data), self.ctl.insert(ctl));
@@ -364,9 +368,7 @@ where
         match started.await {
             Ok(metrics) => self.metrics = metrics,
             Err(error) => {
-                // Shards may still open: that ends too
-                ctx.cancel();
-                // Why a slot failed counts first
+                // Shards may still open: that ends too. Why a slot failed counts first
                 self.close().await?;
                 return Err(error);
             }
@@ -377,21 +379,36 @@ where
         for (name, address) in ["public", "internal"].iter().zip(&addresses) {
             tracing::info!(grpc_server = name, bind_address = %address, "Started Grpc server");
         }
-        spawn(self.config.clone().follow(ctx.clone())).detach();
         Ok(self)
     }
 
-    /// Closes the server, as Go's `Close`, and waits until it has ended. Each data slot closes its
-    /// assignments and its shards, then each port gives the calls left 5 s to end, and cuts those
-    /// that still wait for their client. The ctl slot refuses every change meanwhile. The metrics
-    /// stop last, as they tell of the close too. The context of the server is cancelled by then.
+    /// Closes the server, as Go's `Close`: cancels its context, then waits until all that it runs
+    /// has ended, all of it on its slots. Nothing of it runs once this returns, even if it failed:
+    /// but a slot whose thread is blocked as another one fails, which grpc-compio leaves behind,
+    /// and logs.
+    ///
+    /// Each data slot closes its assignments and its shards, then each port gives the calls left
+    /// 5 s to end, and cuts those that still wait for their client. The ctl slot refuses every
+    /// change meanwhile. The metrics stop last, as they tell of the close too.
     async fn close(self) -> Result<(), DataServerError> {
-        let (Some(data), Some(ctl)) = (self.data, self.ctl) else {
-            return Ok(());
+        self.ctx.cancel();
+        // The slots of grpc-compio know no context: they are told
+        if let Some(data) = &self.data {
+            data.shutdown();
+        }
+        if let Some(ctl) = &self.ctl {
+            ctl.shutdown();
+        }
+        // Both, whatever the result of each, and whether the server started or not
+        let data = match self.data {
+            Some(data) => data.await,
+            None => Ok(()),
         };
-        data.shutdown();
-        ctl.shutdown();
-        let (data, ctl) = (data.await, ctl.await);
+        let ctl = match self.ctl {
+            Some(ctl) => ctl.await,
+            None => Ok(()),
+        };
+        // Why the slots failed: the data slots first
         let closed = data.and(ctl).map_err(DataServerError::from);
         if let Err(error) = &closed {
             tracing::error!(%error, "The data server stopped");

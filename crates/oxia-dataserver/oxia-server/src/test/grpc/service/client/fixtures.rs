@@ -20,6 +20,7 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
+use oxia_async::{CancellationToken, Tasks};
 use oxia_ctl::SlotAssignments;
 use oxia_rt::spawn;
 
@@ -196,6 +197,7 @@ pub(super) async fn stream_of<F: Fs + 'static>(
 ) -> ReplyStream {
     let service = ClientService {
         handlers: Rc::clone(handlers),
+        tasks: Rc::new(Tasks::new(CancellationToken::new())),
     };
     let response = match method {
         "Read" => service.read(Request::new(view(request))).await,

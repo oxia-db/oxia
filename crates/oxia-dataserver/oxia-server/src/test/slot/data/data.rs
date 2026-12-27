@@ -261,6 +261,25 @@ async fn test_data_slot_takes_the_assignments() {
     assert!(poll_now(client.next()).is_pending());
 }
 
+/// The stop of a slot ends the task that follows the assignments, and waits for a task that outlives
+/// its call, without a cut.
+#[compio::test]
+async fn test_data_slot_stop_waits_for_its_tasks() {
+    let check = async |slot_ctx: &SlotContext<TestData>| {
+        let state = slot_ctx.local();
+        let done = Rc::new(Cell::new(false));
+        let change = Rc::clone(&done);
+        state.tasks().spawn(async move {
+            oxia_rt::sleep(Duration::from_millis(20)).await;
+            change.set(true);
+        });
+        state.stop(slot_ctx).await;
+        assert!(done.get());
+        assert!(state.tasks().ctx().is_cancelled());
+    };
+    on_data_slot(Start::Bound, check, stop).await;
+}
+
 /// A slot that shuts down makes no shard, closes those that it has, and ends what would keep
 /// the ports from closing, with its connections, here one to a follower that doesn't answer. To
 /// stop it then does nothing.

@@ -416,7 +416,7 @@ async fn test_server_start_does_nothing_in_a_cancelled_context() {
     assert!(!dir.0.exists());
 }
 
-/// A server that never started has no port, and nothing to close. One that has started starts no more.
+/// A server that never started has no port, and only its context to close. One that has started starts no more.
 #[compio::test]
 async fn test_server_before_and_after_its_start() {
     let _ports = ports();
@@ -426,7 +426,7 @@ async fn test_server_before_and_after_its_start() {
     let ports = [server.public_port(), server.internal_port()];
     assert_eq!((ports, server.metrics_port()), ([None; 2], None));
     server.close().await.unwrap();
-    assert!(!ctx.is_cancelled());
+    assert!(ctx.is_cancelled());
 
     let server = new_server(config(1, &dir)).bootstrap().await.unwrap();
     let port = server.public_port();

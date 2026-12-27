@@ -19,7 +19,8 @@ use std::error::Error;
 /// The life of a server, which is made, in a context, before it starts.
 ///
 /// Whoever runs it waits for the end of that context, which comes from outside, such as from a
-/// signal, or from the server, once it fails. They close it then, which says why.
+/// signal, or from the server, once it fails. They close it then, which says why. The close cancels
+/// the context too, for all that the server runs.
 #[allow(
     async_fn_in_trait,
     reason = "a server runs on the thread that started it: its futures are not sent"
@@ -36,8 +37,8 @@ pub trait Lifecycle: Sized {
     /// wait past. What it had started has then ended, and nothing is left behind, such as a port.
     async fn bootstrap(self) -> Result<Self, Self::Error>;
 
-    /// Closes the server in order, and returns once it has ended. One that never started has nothing
-    /// to close.
+    /// Cancels the context of the server, closes it in order, and returns once all that it runs has
+    /// ended: nothing of it is left. One that never started only has its context.
     ///
     /// # Errors
     ///

@@ -22,6 +22,7 @@ use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
 use http::HeaderMap;
+use oxia_async::Tasks;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CreateSessionRequest, GetSequenceUpdatesRequest, ListRequest,
     NotificationsRequest, RangeScanRequest, ReadRequest, SessionHeartbeat, ShardAssignmentsRequest,
@@ -43,6 +44,8 @@ const WRITES_AHEAD: usize = 64;
 #[derive(Debug)]
 pub(crate) struct ClientService<D: ShardDirector + 'static> {
     pub(super) handlers: Rc<Handlers<D>>,
+    /// Those of the slot, which the streams run on.
+    pub(super) tasks: Rc<Tasks>,
 }
 
 impl<D: ShardDirector + 'static> ClientService<D> {
@@ -51,6 +54,7 @@ impl<D: ShardDirector + 'static> ClientService<D> {
     pub(crate) fn new(slot_ctx: &SlotContext<DataSlot<D>>) -> Self {
         let slot = slot_ctx.local();
         ClientService {
+            tasks: Rc::clone(slot.tasks()),
             handlers: Rc::new(Handlers {
                 director: Rc::clone(slot.director()),
                 assignments: Rc::clone(slot.assignments()),
@@ -99,6 +103,7 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
         let shard = write_stream_shard(request.metadata().as_ref())?;
         let (handlers, writes) = (Rc::clone(&self.handlers), request.into_inner());
         Ok(Response::new(stream_apart(
+            &self.tasks,
             writes,
             WRITES_AHEAD,
             |requests, replies| async move { handlers.write_stream(shard, requests, replies).await },

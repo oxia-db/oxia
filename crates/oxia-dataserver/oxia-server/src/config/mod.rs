@@ -35,6 +35,7 @@ mod wal;
 pub use self::checksum_scheduler::ChecksumSchedulerConfig;
 pub use self::config::Config;
 pub use self::database::DatabaseConfig;
+pub(crate) use self::dataserver::ConfigFile;
 pub use self::dataserver::DataServerConfig;
 pub use self::feature_flags::FeatureFlagsConfig;
 pub use self::grpc_port::GrpcPortConfig;

@@ -24,6 +24,7 @@ use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
 use http::HeaderMap;
+use oxia_async::Tasks;
 use oxia_proto::replication::{EntryId, TruncateRequest, TruncateResponse};
 use oxia_proto::services::RequestView;
 use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplication;
@@ -46,6 +47,8 @@ const ENTRIES_AHEAD: usize = 64;
 #[derive(Debug)]
 pub(crate) struct ReplicationService<D: ShardDirector + 'static> {
     director: Rc<D>,
+    /// Those of the slot, which the streams run on.
+    tasks: Rc<Tasks>,
 }
 
 impl<D: ShardDirector + 'static> ReplicationService<D> {
@@ -55,6 +58,7 @@ impl<D: ShardDirector + 'static> ReplicationService<D> {
         let slot = slot_ctx.local();
         ReplicationService {
             director: Rc::clone(slot.director()),
+            tasks: Rc::clone(slot.tasks()),
         }
     }
 }
@@ -79,6 +83,7 @@ impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
         let headers = request.metadata().clone().into_headers();
         let entries = request.into_inner();
         Ok(Response::new(stream_apart(
+            &self.tasks,
             entries,
             ENTRIES_AHEAD,
             |requests, replies| async move { replicate(&*director, &headers, requests, replies).await },
@@ -93,7 +98,7 @@ impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
         let headers = request.metadata().clone().into_headers();
         let chunks = request.into_inner();
         // One chunk at a time: they are large
-        let installed = stream_apart(chunks, 1, |requests, replies| async move {
+        let installed = stream_apart(&self.tasks, chunks, 1, |requests, replies| async move {
             send_snapshot(&*director, &headers, requests, replies).await
         });
         installed.into_single().await.map(Response::new)

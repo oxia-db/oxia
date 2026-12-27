@@ -23,6 +23,7 @@ use std::time::Duration;
 use grpc_compio::Request;
 use grpc_compio::client::{Endpoint, GrpcService};
 use grpc_compio::server::{Call, Listener, Server, Service};
+use oxia_async::CancellationToken;
 use oxia_proto::services::BytesCodec;
 use oxia_rt::spawn;
 
@@ -137,11 +138,17 @@ async fn test_stream_replies_ends_the_handler_with_the_database() {
     assert_eq!(next(&mut stream).await, None);
 }
 
+/// The tasks of a slot.
+fn tasks() -> Tasks {
+    Tasks::new(CancellationToken::new())
+}
+
 /// A change goes on once its caller is gone.
 #[compio::test]
 async fn test_run_to_end_outlives_its_caller() {
+    let tasks = tasks();
     let done = Rc::new(Cell::new(false));
-    let change = run_to_end({
+    let change = run_to_end(&tasks, {
         let done = Rc::clone(&done);
         async move {
             oxia_rt::sleep(Duration::from_millis(20)).await;
@@ -151,13 +158,13 @@ async fn test_run_to_end_outlives_its_caller() {
     });
     let ended = oxia_rt::timeout(Duration::from_millis(1), change).await;
     assert!(ended.is_err() && !done.get());
-    while !done.get() {
-        oxia_rt::sleep(Duration::from_millis(1)).await;
-    }
+    // The slot that stops waits for it, and doesn't cut it
+    tasks.close().await;
+    assert!(done.get());
 
-    let answer = run_to_end(async { Ok(5) }).await;
+    let answer = run_to_end(&tasks, async { Ok(5) }).await;
     assert_eq!(answer.unwrap(), 5);
-    let refused = run_to_end(async { Err::<(), _>(Status::aborted("x")) });
+    let refused = run_to_end(&tasks, async { Err::<(), _>(Status::aborted("x")) });
     assert_eq!(refused.await.unwrap_err().code(), Code::Aborted);
 }
 
@@ -165,7 +172,7 @@ async fn test_run_to_end_outlives_its_caller() {
 #[compio::test]
 async fn test_run_to_end_of_a_change_that_panics() {
     let change = async { panic!("the change panics") };
-    let answer = run_to_end::<()>(change).await;
+    let answer = run_to_end::<()>(&tasks(), change).await;
     assert_eq!(answer.unwrap_err().code(), Code::Internal);
 }
 
@@ -196,9 +203,9 @@ struct Apart {
 
 impl Service for Apart {
     async fn call(&self, mut call: Call) -> Status {
-        let ends = Rc::clone(&self.ends);
+        let (ends, tasks) = (Rc::clone(&self.ends), tasks());
         let requests = call.requests.into_streaming(BytesCodec);
-        let mut replies = stream_apart(requests, 2, |mut requests, replies| async move {
+        let mut replies = stream_apart(&tasks, requests, 2, |mut requests, replies| async move {
             loop {
                 match requests.next().await {
                     Ok(Some(request)) if request == "refuse" => {

@@ -40,6 +40,7 @@ use roble::sim::SimFs;
 use tokio::sync::mpsc;
 use tracing::subscriber::{DefaultGuard, NoSubscriber};
 
+use crate::config::Config;
 use crate::grpc::service::CoordinationService;
 use crate::slot::tests::fixtures::{TestCtl, TestData, leading, new_data_slot};
 
@@ -116,6 +117,7 @@ impl TestServer {
                 }
                 Ok::<_, BoxError>(TestCtl::new(
                     CancellationToken::new(),
+                    &Config::default().into(),
                     1,
                     Some(manifest),
                     assignments,
