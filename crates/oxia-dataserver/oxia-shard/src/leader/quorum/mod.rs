@@ -41,7 +41,7 @@ mod votes;
 
 use self::majority::majority;
 pub use self::members::{FollowerHead, NewFollower, Observer};
-pub(crate) use self::proposal::Proposal;
+pub(crate) use self::proposal::{Proposal, ProposalWriter};
 pub(crate) use self::quorum::Quorum;
 use self::votes::Voter;
 

@@ -426,10 +426,7 @@ struct FakeQuorum {
     is_frozen: Cell<bool>,
 }
 
-impl ShardWriter for FakeQuorum {
-    type Request = Proposal;
-    type Response = Committed;
-
+impl ProposalWriter for FakeQuorum {
     async fn write(&self, proposal: Proposal) -> Result<Promise<Committed>, ShardError> {
         if self.is_frozen.get() {
             return Err(ShardError::NotLeader { role: Role::Leader });

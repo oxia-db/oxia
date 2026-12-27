@@ -30,7 +30,7 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::leader::quorum::quorum::{MAX_WAITING_PROPOSALS, Quorum, Started};
-use crate::leader::quorum::{FollowerHead, Observer, Proposal};
+use crate::leader::quorum::{FollowerHead, Observer, Proposal, ProposalWriter};
 use crate::leader::tests::{Env, SHARD, simulate};
 use crate::log::Log;
 use crate::log::LogReader;
@@ -40,7 +40,7 @@ use crate::replica::Answers;
 use crate::replica::Replica;
 use crate::replication::tests::FakeReplicationProvider;
 use crate::shard::storage;
-use crate::{Promise, Role, ShardWriter};
+use crate::{Promise, Role};
 
 /// The leader alone holds an entry once its disk does, and that commits it. The replica has its
 /// answer then.

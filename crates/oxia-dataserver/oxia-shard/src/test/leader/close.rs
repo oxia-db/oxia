@@ -23,10 +23,10 @@ use super::requests::{
     become_leader, become_leader_request, delete_shard, follower_head, get, new_term, write,
 };
 use crate::error::ShardError;
-use crate::leader::quorum::Proposal;
+use crate::leader::quorum::{Proposal, ProposalWriter};
 use crate::shard::storage;
 use crate::shard::{ShardRole, ShardState};
-use crate::{Leadership, NewFollower, Observer, Role, Shard, ShardWriter};
+use crate::{Leadership, NewFollower, Observer, Role, Shard};
 use oxia_async::CancellationToken;
 use oxia_db::tests::{poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};

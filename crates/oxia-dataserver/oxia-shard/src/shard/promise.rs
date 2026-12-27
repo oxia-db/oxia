@@ -22,7 +22,7 @@ use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use super::Role;
 use crate::error::ShardError;
 
-/// The answer to a write that a [`ShardWriter`](crate::ShardWriter) took, which comes later: a
+/// The answer to a write that the leader of a shard took, which comes later: a
 /// future of it.
 ///
 /// It never hangs, and fails with:

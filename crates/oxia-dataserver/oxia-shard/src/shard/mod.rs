@@ -44,7 +44,6 @@ mod status;
 pub(crate) mod storage;
 
 use oxia_async::CancellationToken;
-use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use roble::Fs;
 
 pub use self::clients::{ShardReader, ShardSession, ShardWriter};
@@ -83,11 +82,7 @@ use crate::{FencedHead, Leadership, NewTermConfig, SplitRange};
 /// Once it is [closed](Self::close), or [deleted](ShardControl::delete), or once the server closes,
 /// it refuses every call, with [`ShardError::Closed`].
 pub trait Shard:
-    ShardWriter<Request = WriteRequest, Response = WriteResponse>
-    + ShardReader
-    + ShardSession
-    + ShardControl
-    + ShardReplication
+    ShardWriter + ShardReader + ShardSession + ShardControl + ShardReplication
 {
     /// The id of the shard.
     #[must_use]

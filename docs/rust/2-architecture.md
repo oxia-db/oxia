@@ -56,12 +56,11 @@ and `ShardError` give theirs, as Go's `IntoGrpcStatusError` does.
   closes them all, together (`close`).
 - **Every request goes to the shard**, and from there to the part that serves it. A
   shard that leads passes a write on to its quorum, which puts it in the log, and a read
-  to its replica, which reads the database. Each part has the trait of what it does, and
-  the shard has both:
+  to its replica, which reads the database. Each part has the trait of what it does:
 
   ```
-  request -> Shard -> Quorum  (ShardWriter) -> log
-                   -> Replica (ShardReader) -> database
+  request -> Shard -> Quorum  (ProposalWriter) -> log
+                   -> Replica (ShardReader)    -> database
   ```
 
   A read is a cursor, which has a reader of the database, and nothing of the shard. The

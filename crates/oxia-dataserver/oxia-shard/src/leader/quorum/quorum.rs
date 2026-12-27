@@ -23,15 +23,15 @@ use oxia_proto::replication::{EntryId, LogEntry};
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use super::Proposal;
 use super::actor::{Actor, Call, Channels, Proposed};
 use super::proposal::Value;
+use super::{Proposal, ProposalWriter};
 use crate::error::ShardError;
 use crate::log::{Log, LogReader};
 use crate::replica::{Answers, Replica};
 use crate::replication::ReplicateStreamProvider;
 use crate::shard::{Committed, ShardEnv};
-use crate::{LogConfig, Promise, Role, ShardWriter};
+use crate::{LogConfig, Promise, Role};
 
 /// How many proposals wait for the loop at most. Whoever makes one more waits for room.
 pub(super) const MAX_WAITING_PROPOSALS: usize = 1024;
@@ -133,7 +133,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     ///
     /// # Errors
     ///
-    /// Those of [`write`](ShardWriter::write).
+    /// Those of [`write`](ProposalWriter::write).
     async fn propose(&self, value: Value) -> Result<Promise<Committed>, ShardError> {
         let value = self.check_size(value)?;
         let (resolver, committed) = promise();
@@ -250,10 +250,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: 'static> ShardWriter for Quorum<F, R> {
-    type Request = Proposal;
-    type Response = Committed;
-
+impl<F: Fs + 'static, R: 'static> ProposalWriter for Quorum<F, R> {
     /// Appends the entry of `proposal`, and sends it to the followers once it is durable. The
     /// promise is what its apply does. A quorum that is frozen breaks it, as one whose term ends
     /// before it takes the proposal: the entry is in no log.

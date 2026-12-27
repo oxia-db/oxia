@@ -26,19 +26,13 @@ use roble::Fs;
 use super::{Promise, ShardHandle};
 use crate::Notifications;
 use crate::error::ShardError;
-use crate::leader::quorum::Proposal;
+use crate::leader::quorum::{Proposal, ProposalWriter};
 use crate::leader::session::Sessions;
 use crate::leader::{ReplicaReader, Serving};
 use crate::replication::ReplicationProvider;
 
-/// What takes the writes of a shard, in the order in which they come: the quorum of its leader, and
-/// the shard itself, which passes those of its clients on to it.
+/// The writes of the clients of a shard, which its leader takes in the order in which they come.
 pub trait ShardWriter {
-    /// What it writes.
-    type Request;
-    /// What it answers, once the write is applied.
-    type Response;
-
     /// Takes `request`, after those of the calls before it, and promises its answer. It waits for
     /// nothing but room to take it: never for the disk, nor for another write.
     ///
@@ -49,7 +43,7 @@ pub trait ShardWriter {
     /// - [`ShardError::NotLeader`]: it doesn't lead, or its writes are frozen, for a split.
     /// - [`ShardError::Closed`]: the shard is closed.
     /// - [`ShardError::EntryTooLarge`]: the write doesn't fit in a segment of the log.
-    async fn write(&self, request: Self::Request) -> Result<Promise<Self::Response>, ShardError>;
+    async fn write(&self, request: WriteRequest) -> Result<Promise<WriteResponse>, ShardError>;
 }
 
 /// What the clients of a shard read it with: the replica of its leader, and the shard itself, which
@@ -198,9 +192,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
 
 /// The writes of the clients go to the quorum of the leader.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for ShardHandle<F, R> {
-    type Request = WriteRequest;
-    type Response = WriteResponse;
-
     async fn write(&self, request: WriteRequest) -> Result<Promise<WriteResponse>, ShardError> {
         let quorum = self.ask_writer(|leader| Rc::clone(&leader.quorum))?;
         let written = quorum.write(Proposal::Write(request)).await?;

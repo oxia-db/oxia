@@ -27,10 +27,10 @@ use tokio::sync::mpsc;
 use super::actor::{Actor, Answer, Call, Creation};
 use super::live::{LiveSessions, LiveSessionsReader};
 use super::session::validate_session_timeout;
+use crate::Role;
 use crate::error::ShardError;
-use crate::leader::quorum::Proposal;
-use crate::shard::{Committed, ShardEnv};
-use crate::{Role, ShardWriter};
+use crate::leader::quorum::ProposalWriter;
+use crate::shard::ShardEnv;
 
 /// The sessions of a term, as Go's `sessionManager` is to its leader: the handle on their
 /// [actor](super::actor), which has the live ones, and has the quorum of the term write what
@@ -56,7 +56,7 @@ impl Sessions {
         stored: BTreeMap<i64, StoredSession>,
     ) -> Self
     where
-        W: ShardWriter<Request = Proposal, Response = Committed> + 'static,
+        W: ProposalWriter + 'static,
     {
         let (sessions, actor) = Self::new(ctx, env, quorum, stored);
         sessions.tasks.spawn(actor.run());
@@ -71,7 +71,7 @@ impl Sessions {
         stored: BTreeMap<i64, StoredSession>,
     ) -> (Self, Actor<W>)
     where
-        W: ShardWriter<Request = Proposal, Response = Committed>,
+        W: ProposalWriter,
     {
         let mut live = LiveSessions::new(&labels_for_shard(&env.namespace, env.shard));
         live.initialize(stored, Instant::now());
@@ -94,7 +94,7 @@ impl Sessions {
     /// # Errors
     ///
     /// - [`ShardError::InvalidSessionTimeout`]: the timeout is out of bounds.
-    /// - Those of the [write](ShardWriter::write) of the quorum, and of the apply of the write.
+    /// - Those of the [write](ProposalWriter::write) of the quorum, and of the apply of the write.
     pub(crate) async fn create_session(
         &self,
         timeout_ms: u32,
@@ -131,7 +131,7 @@ impl Sessions {
     /// # Errors
     ///
     /// - [`ShardError::SessionNotFound`]: the session isn't live.
-    /// - Those of the [write](ShardWriter::write) of the quorum, and of the apply of the write.
+    /// - Those of the [write](ProposalWriter::write) of the quorum, and of the apply of the write.
     pub(crate) async fn close_session(&self, session_id: i64) -> Result<(), ShardError> {
         self.call(|client| Call::Close { session_id, client }).await
     }

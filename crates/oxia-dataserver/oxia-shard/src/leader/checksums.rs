@@ -23,8 +23,7 @@ use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use crate::ShardWriter;
-use crate::leader::quorum::{Proposal, Quorum};
+use crate::leader::quorum::{Proposal, ProposalWriter, Quorum};
 
 /// Records the checksum of `db` every `interval`, if it has the feature, while `quorum` leads.
 pub(super) async fn run<F: Fs + 'static, R: 'static>(

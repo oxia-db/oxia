@@ -27,10 +27,10 @@ use tokio::sync::mpsc;
 
 use super::live::LiveSessions;
 use super::session::Session;
+use crate::Promise;
 use crate::error::ShardError;
-use crate::leader::quorum::Proposal;
+use crate::leader::quorum::{Proposal, ProposalWriter};
 use crate::shard::Committed;
-use crate::{Promise, ShardWriter};
 
 /// The sessions that the expiry deletes in one write, as Go's `expiryBatchSize`.
 const EXPIRY_BATCH_SIZE: usize = 128;
@@ -99,7 +99,7 @@ enum Then {
     Expire { ids: Vec<i64> },
 }
 
-impl<W: ShardWriter<Request = Proposal, Response = Committed>> Actor<W> {
+impl<W: ProposalWriter> Actor<W> {
     /// The actor of the sessions of `shard`, which are `live` as the term begins. It writes to
     /// `quorum`, and takes the `calls` until `ctx` is cancelled.
     pub(super) fn new(

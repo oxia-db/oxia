@@ -14,7 +14,7 @@
 
 //! The tests of the apply of the committed entries, and its retries.
 
-use crate::{Leadership, Promise, Shard, ShardWriter};
+use crate::{Leadership, Promise, Shard};
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 use std::pin::Pin;
@@ -30,7 +30,7 @@ use super::requests::{
     new_term, new_term_with_features, read_value, write,
 };
 use crate::error::ShardError;
-use crate::leader::quorum::{Proposal, append_value};
+use crate::leader::quorum::{Proposal, ProposalWriter, append_value};
 use buffa::EnumValue;
 use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::proto::LogEntryValue;

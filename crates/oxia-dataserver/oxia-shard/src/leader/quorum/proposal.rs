@@ -19,6 +19,10 @@ use oxia_db::session_key;
 use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
 use oxia_proto::proto::{ControlRequest, LogEntryValue, SessionMetadata, WriteRequests};
 
+use crate::Promise;
+use crate::error::ShardError;
+use crate::shard::Committed;
+
 /// What a leader proposes, as Go's `Proposal`: the value of an entry of its log. Every member
 /// applies it once a majority holds the entry, which may never come: a proposal can fail.
 #[derive(Debug)]
@@ -34,6 +38,17 @@ pub(crate) enum Proposal {
     /// Nothing: the first entry of a leader whose log has entries of earlier terms, which
     /// commits them.
     NoOp,
+}
+
+/// What takes the proposals of a leader, in the order in which they come: the quorum of its term.
+pub(crate) trait ProposalWriter {
+    /// Takes `proposal`, after those of the calls before it, and promises what its apply does. It
+    /// waits for nothing but room to take it: never for the disk, nor for another proposal.
+    ///
+    /// # Errors
+    ///
+    /// Why it doesn't take it. What fails later comes with the promise.
+    async fn write(&self, proposal: Proposal) -> Result<Promise<Committed>, ShardError>;
 }
 
 /// The value of the entry of a [`Proposal::NoOp`]: a write request without any operation, which

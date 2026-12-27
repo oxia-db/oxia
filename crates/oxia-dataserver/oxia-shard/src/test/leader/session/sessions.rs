@@ -29,6 +29,7 @@ use oxia_rt::spawn;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::leader::quorum::Proposal;
 use crate::leader::session::MIN_SESSION_TIMEOUT;
 use crate::leader::session::tests::*;
 use crate::leader::tests::{
