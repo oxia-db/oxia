@@ -39,8 +39,9 @@ use crate::stream::{Replies, Requests, Stream};
 /// acknowledges those that are durable, and moves the quorum commit offset, up to which the local
 /// replica applies them.
 ///
-/// It has the log and the replica of the shard for as long as the shard follows. Its [loop](Actor) has the log,
-/// which it alone writes, and serves the streams that the leader opens, one after another.
+/// It has the log and the replica of the shard for as long as the shard follows. Its
+/// [loop](Following) has the log, which it alone writes, and serves the streams that the leader
+/// opens, one after another.
 pub(super) struct Upstream<F: Fs, R> {
     replica: Replica<F, R>,
     streams: mpsc::UnboundedSender<LeaderStream>,
@@ -56,8 +57,8 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
     /// Takes `log` and `replica`, whose role ended, for the entries of the leader of their term. The
     /// replica applies only what is in `hash_range` of them, if any.
     pub(super) fn new(log: Log, replica: Replica<F, R>, hash_range: Option<HashRange>) -> Self {
-        let (upstream, actor) = Self::with_loop_held_back(log, replica, hash_range);
-        upstream.tasks.spawn(actor.run_event_loop());
+        let (upstream, following) = Self::with_loop_held_back(log, replica, hash_range);
+        upstream.tasks.spawn(following.run_event_loop());
         upstream
     }
 
@@ -67,12 +68,12 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
         log: Log,
         replica: Replica<F, R>,
         hash_range: Option<HashRange>,
-    ) -> (Self, Actor<F, R>) {
+    ) -> (Self, Following<F, R>) {
         let env = Rc::clone(replica.env());
         let tasks = Tasks::new(env.ctx.child_token());
         let (streams, to_serve) = mpsc::unbounded_channel();
         let (give_back, given_back) = promise();
-        let actor = Actor {
+        let following = Following {
             ctx: tasks.ctx().clone(),
             env,
             term: replica.term().number,
@@ -92,7 +93,7 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
             tasks,
             log: given_back,
         };
-        (upstream, actor)
+        (upstream, following)
     }
 
     /// This member's copy of the shard, which applies what the leader commits.
@@ -133,7 +134,7 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
 /// The leader opens one stream after another, as its connections break: the last one counts, and the
 /// one before ends at once. The next is served once no entry of that one is in flight, as the log can
 /// still drop them: it starts from where the log then ends.
-struct Actor<F: Fs, R> {
+struct Following<F: Fs, R> {
     /// The context of the loop, which ends with the role.
     ctx: CancellationToken,
     env: Rc<ShardEnv<F, R>>,
@@ -159,7 +160,7 @@ struct InFlight {
     append: Append,
 }
 
-impl<F: Fs + 'static, R: 'static> Actor<F, R> {
+impl<F: Fs + 'static, R: 'static> Following<F, R> {
     /// The loop, until the context is cancelled. The stream then ends, and the log goes back once
     /// every entry in flight is durable, or dropped.
     async fn run_event_loop(mut self) {

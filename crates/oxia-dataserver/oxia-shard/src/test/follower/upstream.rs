@@ -492,33 +492,33 @@ async fn an_entry_that_comes_again_is_acknowledged_with_those_after_it() {
 async fn a_failed_append_does_not_end_the_next_stream() {
     simulate(async |env| {
         let (log, replica) = env.parts.take().unwrap();
-        let (mut upstream, mut actor) = Upstream::with_loop_held_back(log, replica, None);
-        let mut open = |actor: &mut Actor<_, _>| {
+        let (mut upstream, mut following) = Upstream::with_loop_held_back(log, replica, None);
+        let mut open = |following: &mut Following<_, _>| {
             let (caller, requests, replies) = LocalClient::open(AHEAD);
             let ended = upstream.follow(Stream { requests, replies });
-            let opened = actor.streams.try_recv().unwrap();
-            actor.on_stream(opened);
+            let opened = following.streams.try_recv().unwrap();
+            following.on_stream(opened);
             (caller, ended)
         };
-        let (_first, mut first_ended) = open(&mut actor);
+        let (_first, mut first_ended) = open(&mut following);
         // The log takes no more entries
         env.reader.wal().clone().close().await.unwrap();
         let message = append(0).encode_to_vec();
-        actor.on_request(Ok(Some(message.into()))).await;
-        let (_next, mut next_ended) = open(&mut actor);
+        following.on_request(Ok(Some(message.into()))).await;
+        let (_next, mut next_ended) = open(&mut following);
         assert!(matches!(
             poll_now(&mut first_ended),
             Poll::Ready(Ok(Err(ShardError::StreamEnded)))
         ));
-        assert!(actor.stream.is_none());
+        assert!(following.stream.is_none());
 
-        let appended = next_appended(&mut actor.in_flight).await;
+        let appended = next_appended(&mut following.in_flight).await;
         appended.as_ref().unwrap_err();
-        actor.on_appended(appended);
-        assert!(actor.stream.is_some());
+        following.on_appended(appended);
+        assert!(following.stream.is_some());
         assert!(poll_now(&mut next_ended).is_pending());
         drop(open);
-        let ((), parts) = tokio::join!(actor.run_event_loop(), upstream.close());
+        let ((), parts) = tokio::join!(following.run_event_loop(), upstream.close());
         env.parts.replace(Some(parts));
     })
     .await;
@@ -529,8 +529,8 @@ async fn a_failed_append_does_not_end_the_next_stream() {
 async fn the_future_of_the_loop_is_small() {
     simulate(async |env| {
         let (log, replica) = env.parts.take().unwrap();
-        let (upstream, actor) = Upstream::with_loop_held_back(log, replica, None);
-        let run = actor.run_event_loop();
+        let (upstream, following) = Upstream::with_loop_held_back(log, replica, None);
+        let run = following.run_event_loop();
         let size = size_of_val(&run);
         assert!(size <= 1536, "{size}");
         let ((), parts) = tokio::join!(run, upstream.close());
@@ -576,7 +576,7 @@ impl Serving {
 /// waits: until then, what the loop appends is in flight.
 struct Stepped {
     upstream: Upstream<SimFs, FakeReplicationProvider>,
-    actor: Pin<Box<dyn Future<Output = ()>>>,
+    following: Pin<Box<dyn Future<Output = ()>>>,
 }
 
 impl Stepped {
@@ -595,12 +595,12 @@ impl Stepped {
 
     /// Runs the loop until it waits.
     fn run(&mut self) {
-        assert!(poll_now(self.actor.as_mut()).is_pending());
+        assert!(poll_now(self.following.as_mut()).is_pending());
     }
 
     /// Closes the upstream, whose loop runs to its end.
     async fn close(self) -> Parts {
-        let ((), parts) = tokio::join!(self.actor, self.upstream.close());
+        let ((), parts) = tokio::join!(self.following, self.upstream.close());
         parts
     }
 }
@@ -654,10 +654,10 @@ impl Env {
 
     fn stepped(&self) -> Stepped {
         let (log, replica) = self.parts.take().unwrap();
-        let (upstream, actor) = Upstream::with_loop_held_back(log, replica, None);
+        let (upstream, following) = Upstream::with_loop_held_back(log, replica, None);
         Stepped {
             upstream,
-            actor: Box::pin(actor.run_event_loop()),
+            following: Box::pin(following.run_event_loop()),
         }
     }
 
