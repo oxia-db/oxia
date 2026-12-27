@@ -30,7 +30,7 @@ http.workspace = true
 oxia-async.workspace = true
 oxia-backoff.workspace = true
 oxia-crc.workspace = true
-oxia-db.workspace = true
+oxia-db = { package = "oxia-db-old", path = "../oxia-db-old" }
 oxia-error.workspace = true
 oxia-key.workspace = true
 oxia-metrics.workspace = true
@@ -49,7 +49,7 @@ oxia-config-old = { workspace = true, optional = true }
 grpc-compio.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-config-old.workspace = true
-oxia-db = { workspace = true, features = ["test-util"] }
+oxia-db = { package = "oxia-db-old", path = "../oxia-db-old", features = ["test-util"] }
 # The counter of the bytes that the tests of the data path allocate (D39)
 oxia-rt = { workspace = true, features = ["test-util"] }
 roble = { workspace = true, features = ["sim"] }

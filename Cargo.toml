@@ -19,6 +19,7 @@ members = [
     "crates/oxia-dataserver/oxia-config",
     "crates/oxia-dataserver/oxia-ctl",
     "crates/oxia-dataserver/oxia-db",
+    "crates/oxia-dataserver/oxia-db-old",
     "crates/oxia-dataserver/oxia-key",
     "crates/oxia-dataserver/oxia-server",
     "crates/oxia-dataserver/oxia-server-old",
