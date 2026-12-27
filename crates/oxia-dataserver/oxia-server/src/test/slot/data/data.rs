@@ -308,7 +308,7 @@ async fn test_data_slot_shuts_down() {
         assert_eq!(ask(slot_ctx, 2, false).await, on_slot(0));
         assert_eq!(state.status(), SlotStatus::Closing);
         let error = lead(slot_ctx, 1).await.unwrap_err();
-        let DataServerError::Lead { source, .. } = &error else {
+        let DataServerError::LeadershipFailed { source, .. } = &error else {
             panic!("{error}")
         };
         assert_eq!(source.code(), Code::Unavailable);

@@ -403,7 +403,7 @@ async fn test_ctl_slot_leads_one_initial_shard_at_least() {
             let message = ToCtl::Lead { shards, reply };
             ctl.mailbox().mail(message).await.unwrap();
             let error = led.await.unwrap().unwrap_err();
-            assert!(matches!(error, DataServerError::Stopped), "{error}");
+            assert!(matches!(error, DataServerError::SlotStopped), "{error}");
             stop(ctl).await;
         },
     )

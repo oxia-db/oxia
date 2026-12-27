@@ -65,7 +65,7 @@ impl StorageConfig {
     pub(in crate::config) fn validate(&self) -> Result<(), DataServerError> {
         let Self { wal, database, .. } = self;
         if is_same_dir(&wal.dir, &database.dir)? {
-            return Err(DataServerError::SameDir {
+            return Err(DataServerError::DirectoryConflict {
                 wal_dir: wal.dir.clone(),
                 data_dir: database.dir.clone(),
             });

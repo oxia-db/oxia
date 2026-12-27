@@ -108,7 +108,7 @@ async fn test_standalone_start_fails_when_a_shard_does_not_lead() {
     let mut config = config(2, &dir);
     let started = boot(standalone(config.clone(), SHARDS)).await;
     let error = started.unwrap_err();
-    let DataServerError::Lead { shard, source } = error else {
+    let DataServerError::LeadershipFailed { shard, source } = error else {
         panic!("{error}")
     };
     assert_eq!(shard, 1);
@@ -126,7 +126,7 @@ async fn test_standalone_start_fails_when_a_shard_does_not_lead() {
     let failing = invalid_authentication(config.clone());
     let started = boot(standalone(failing, shards)).await;
     let error = started.unwrap_err();
-    assert!(matches!(error, DataServerError::Slot(_)), "{error}");
+    assert!(matches!(error, DataServerError::SlotFailed(_)), "{error}");
     assert!(are_free([port, port]));
     let server = boot(standalone(config, shards)).await;
     server.unwrap().close().await.unwrap();
@@ -413,7 +413,7 @@ async fn write(client: &Client, shard: i64, written: Vec<PutRequest>) -> WriteRe
 /// The status of the shard that fails the start of a server with `config`.
 async fn lead_error(config: Config) -> oxia_error::Status {
     let error = boot(standalone(config, ONE_SHARD)).await;
-    let DataServerError::Lead { shard, source } = error.unwrap_err() else {
+    let DataServerError::LeadershipFailed { shard, source } = error.unwrap_err() else {
         panic!("not a shard");
     };
     assert_eq!(shard, 0);

@@ -59,7 +59,7 @@ pub(super) async fn lead_shards(
     };
     for shard in shards {
         let led = lead_shard(director, shard, &config).await;
-        led.map_err(|error| DataServerError::Lead {
+        led.map_err(|error| DataServerError::LeadershipFailed {
             shard,
             source: error.into(),
         })?;

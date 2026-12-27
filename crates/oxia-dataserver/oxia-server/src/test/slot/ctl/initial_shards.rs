@@ -42,7 +42,7 @@ async fn test_ctl_lead_initial_shards() {
                 panic!("{message:?}")
             };
             let failed = failing.filter(|shard| shards.contains(shard));
-            let error = |shard| DataServerError::Lead {
+            let error = |shard| DataServerError::LeadershipFailed {
                 shard,
                 source: Status::aborted("x"),
             };
@@ -86,7 +86,7 @@ async fn test_ctl_lead_initial_shards_as_the_server_stops() {
     let ctl = || Ctl::<SimFs>::new(2, None, watch().0);
     let stopped = lead_initial_shards(&ctl(), 2, SHARDS, async |_, _| {}).await;
     let stopped = stopped.unwrap_err();
-    assert!(matches!(stopped, DataServerError::Stopped), "{stopped}");
+    assert!(matches!(stopped, DataServerError::SlotStopped), "{stopped}");
 
     let closing = ctl();
     closing.close();
@@ -95,7 +95,7 @@ async fn test_ctl_lead_initial_shards_as_the_server_stops() {
         .await
         .unwrap_err();
     assert!(
-        matches!(refused, DataServerError::Ctl(CtlError::Closing)),
+        matches!(refused, DataServerError::ControlFailed(CtlError::Closing)),
         "{refused}"
     );
 }

@@ -24,7 +24,10 @@ fn test_storage_config_validate() {
     config.database.dir = PathBuf::from("/tmp/shared");
 
     let err = config.validate().unwrap_err();
-    assert!(matches!(err, DataServerError::SameDir { .. }), "{err}");
+    assert!(
+        matches!(err, DataServerError::DirectoryConflict { .. }),
+        "{err}"
+    );
     config.database.dir = PathBuf::from("/tmp/other");
     assert!(config.validate().is_ok());
 }

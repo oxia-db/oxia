@@ -175,8 +175,8 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataServer<F, R>
     /// coordinator is written in Rust, such a server embeds it.
     ///
     /// A shard that can't be opened or refuses to lead fails the start with
-    /// [`DataServerError::Lead`], such as one whose log is corrupted, one that has enabled a feature
-    /// that isn't of such a server, or one at the last term.
+    /// [`DataServerError::LeadershipFailed`], such as one whose log is corrupted, one that has
+    /// enabled a feature that isn't of such a server, or one at the last term.
     ///
     /// The rest of the configuration is used as that of any server, though two sections are of no
     /// use here. The TLS of the replication is loaded, and fails the start if it can't be, for
@@ -395,7 +395,7 @@ async fn ask_to_lead<D: ShardDirector + 'static>(
     let _ = ctl.mailbox().mail(ToCtl::Lead { shards, reply }).await;
     match led.await {
         // Of a slot that stopped, the wait for the slots says why
-        Ok(Err(DataServerError::Stopped)) | Err(_) => Ok(()),
+        Ok(Err(DataServerError::SlotStopped)) | Err(_) => Ok(()),
         Ok(led) => led,
     }
 }

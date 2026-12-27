@@ -36,8 +36,8 @@ mod tests;
 ///
 /// # Errors
 ///
-/// - [`DataServerError::Lead`]: a slot failed to lead one of its shards, the first that says so.
-/// - [`DataServerError::Stopped`]: a slot has stopped.
+/// - [`DataServerError::LeadershipFailed`]: a slot failed to lead one of its shards, the first that says so.
+/// - [`DataServerError::SlotStopped`]: a slot has stopped.
 /// - [`CtlError::Closing`]: the server closes.
 pub(super) async fn lead_initial_shards(
     ctl: &impl ServerCtl,
@@ -65,7 +65,7 @@ pub(super) async fn lead_initial_shards(
         answers.push(answer);
     }
     for answer in answers {
-        answer.await.unwrap_or(Err(DataServerError::Stopped))?;
+        answer.await.unwrap_or(Err(DataServerError::SlotStopped))?;
     }
     ctl.assign(generate_assignments(count, shards.key_sorting))?;
     Ok(())

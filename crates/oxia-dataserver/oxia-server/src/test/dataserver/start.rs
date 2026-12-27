@@ -217,7 +217,10 @@ async fn test_server_start_fails_on_the_port_of_another_server() {
         internal.server.internal.bind_address = address;
         for config in [public, internal] {
             let error = boot(new_server(config)).await.unwrap_err();
-            assert!(matches!(error, DataServerError::Bind { .. }), "{error}");
+            assert!(
+                matches!(error, DataServerError::BindFailed { .. }),
+                "{error}"
+            );
         }
     }
     first.close().await.unwrap();
@@ -252,7 +255,10 @@ async fn test_server_start_rejects_same_wal_and_data_dir() {
     let without_coordinator = boot(standalone(config, ONE_SHARD)).await;
     for started in [started, without_coordinator] {
         let error = started.unwrap_err();
-        assert!(matches!(error, DataServerError::SameDir { .. }), "{error}");
+        assert!(
+            matches!(error, DataServerError::DirectoryConflict { .. }),
+            "{error}"
+        );
         assert!(error.to_string().contains("are the same directory"));
     }
     assert!(!dir.0.exists());
@@ -342,7 +348,10 @@ async fn test_server_start_fails_without_its_manifest() {
     let mut config = config(1, &dir);
     config.storage.database.dir = file.join("db");
     let error = boot(new_server(config)).await.unwrap_err();
-    assert!(matches!(error, DataServerError::Ctl(_)), "{error}");
+    assert!(
+        matches!(error, DataServerError::ControlFailed(_)),
+        "{error}"
+    );
 }
 
 /// The start fails with an error wherever the process may open no more files, a
@@ -366,7 +375,7 @@ async fn test_server_start_fails_without_files_to_open() {
     let server = loop {
         match boot(new_server(config(1, &dir))).await {
             Ok(server) => break server,
-            Err(DataServerError::Slot(_)) => failed_slots += 1,
+            Err(DataServerError::SlotFailed(_)) => failed_slots += 1,
             Err(_) => {}
         }
         held.pop().expect("the server starts with 256 files");
@@ -480,7 +489,7 @@ async fn test_server_close_after_a_failed_start() {
         .replication_provider(|_, _| -> Rc<FakeReplicationProvider> { panic!("no data slot") });
     let ready = server.ready();
     let error = server.bootstrap().await.unwrap_err();
-    assert!(matches!(error, DataServerError::Slot(_)), "{error}");
+    assert!(matches!(error, DataServerError::SlotFailed(_)), "{error}");
     assert_eq!(ready.await, Err(Broken));
     server.close().await.unwrap();
 
@@ -490,7 +499,10 @@ async fn test_server_close_after_a_failed_start() {
     refused.storage.wal.dir.clone_from(&dir.0);
     let mut server = DataServer::new(ctx.clone(), refused);
     let error = server.bootstrap().await.unwrap_err();
-    assert!(matches!(error, DataServerError::SameDir { .. }), "{error}");
+    assert!(
+        matches!(error, DataServerError::DirectoryConflict { .. }),
+        "{error}"
+    );
     assert!(!ctx.is_cancelled());
     server.close().await.unwrap();
     assert!(ctx.is_cancelled());
@@ -622,7 +634,7 @@ async fn test_server_start_fails_when_a_slot_that_would_lead_fails() {
         },
     ));
     let error = started.await.unwrap_err();
-    assert!(matches!(error, DataServerError::Slot(_)), "{error}");
+    assert!(matches!(error, DataServerError::SlotFailed(_)), "{error}");
     let message = error.to_string();
     assert!(message.contains("slot data-0 panicked"), "{message}");
     let logged = logs.lines("The data server stopped error=");

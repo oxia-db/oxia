@@ -25,15 +25,17 @@ use oxia_tls::TlsError;
 use oxia_yaml::CodecError;
 
 /// Why the data server doesn't start, or fails once it does. A call fails with a [`Status`].
+///
+/// The name of a variant is the thing, then what went wrong with it.
 #[derive(Debug, thiserror::Error)]
 pub enum DataServerError {
     /// The configuration file can't be read, or isn't the YAML of a configuration.
     #[error(transparent)]
-    ReadConfig(#[from] CodecError),
+    ConfigInvalid(#[from] CodecError),
     /// A directory of the configuration can't be made absolute: the current directory can't be
     /// read.
     #[error(transparent)]
-    ResolveDir(#[from] ResolveDirError),
+    DirectoryUnresolved(#[from] ResolveDirError),
     /// The WAL and the database have the same directory.
     #[error(
         "wal dir {wal_dir:?} and data dir {data_dir:?} are the same directory, which the WAL and the \
@@ -41,7 +43,7 @@ pub enum DataServerError {
          the WAL segment files (*.txnx, *.idxx, *.txn, *.idx) of each <namespace>/shard-<id> \
          directory into the same path under it"
     )]
-    SameDir {
+    DirectoryConflict {
         /// The directory of the WAL, as the configuration gives it.
         wal_dir: PathBuf,
         /// The directory of the database, as the configuration gives it.
@@ -49,10 +51,10 @@ pub enum DataServerError {
     },
     /// The TLS of a port, or of the replication, can't be configured.
     #[error(transparent)]
-    Tls(#[from] TlsError),
+    TlsInvalid(#[from] TlsError),
     /// A port can't be bound.
     #[error("failed to start the {name} server on {bind_address}: {source}")]
-    Bind {
+    BindFailed {
         /// The name of the port.
         name: String,
         /// The address, as the configuration gives it.
@@ -62,14 +64,15 @@ pub enum DataServerError {
     },
     /// The port of the metrics can't be bound.
     #[error(transparent)]
-    Metrics(#[from] oxia_metrics::StartError),
-    /// The `MANIFEST` can't be opened.
+    MetricsFailed(#[from] oxia_metrics::StartError),
+    /// The ctl refused: the `MANIFEST` can't be opened, or the server closes as its initial shards
+    /// are placed.
     #[error(transparent)]
-    Ctl(#[from] CtlError),
+    ControlFailed(#[from] CtlError),
     /// The server failed to lead one of its initial shards, as Go's `NewStandalone` fails when
     /// a shard refuses its term or its leadership.
     #[error("failed to lead shard {shard}: {source}")]
-    Lead {
+    LeadershipFailed {
         /// The shard.
         shard: i64,
         /// Why: the status that the error of the shard is to the clients.
@@ -78,16 +81,16 @@ pub enum DataServerError {
     /// A slot failed, such as one that can't configure the authentication of a port as it
     /// starts.
     #[error(transparent)]
-    Slot(#[from] transport::Error),
+    SlotFailed(#[from] transport::Error),
     /// A slot has stopped, and no longer answers.
     #[error("the data server has stopped")]
-    Stopped,
+    SlotStopped,
 }
 
 impl DataServerError {
     /// Makes the error of the port `name`, which can't be bound to `bind_address`, from why.
     pub(crate) fn bind(name: &str, bind_address: &str) -> impl FnOnce(io::Error) -> Self {
-        move |source| DataServerError::Bind {
+        move |source| DataServerError::BindFailed {
             name: name.to_owned(),
             bind_address: bind_address.to_owned(),
             source,
