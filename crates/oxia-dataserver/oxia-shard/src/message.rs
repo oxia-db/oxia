@@ -23,8 +23,8 @@ use crate::stream::Stream;
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, SplitRange};
 
 /// What a shard is told, by the coordinator or by the leader on another server: each message is a
-/// change, which its [actor](crate::actor) makes with nothing else beside it. The queue of the actor
-/// gives them one order.
+/// change, which its [event loop](crate::shard) makes with nothing else beside it, in the order in
+/// which they come.
 pub(crate) enum ShardMessage {
     /// Be fenced in `term`, for an election.
     NewTerm {

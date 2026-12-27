@@ -35,7 +35,7 @@ use oxia_shard::error::ShardError;
 use oxia_shard::provider::GrpcReplicationProvider;
 use oxia_shard::tests::{new_director, simulate};
 use oxia_shard::{
-    Director, Leadership, NewTermConfig, Role, Shard, ShardControl, ShardDirector, ShardHandle,
+    Director, Leadership, LocalShard, NewTermConfig, Role, Shard, ShardControl, ShardDirector,
     ShardReplication,
 };
 
@@ -45,7 +45,7 @@ use crate::data::service::client::{Handlers, MAX_TOTAL_READ_VALUE_SIZE};
 use crate::stream::ReplyStream;
 
 type DiskDirector = Director<FaultFs, GrpcReplicationProvider>;
-type DiskShard = ShardHandle<FaultFs, GrpcReplicationProvider>;
+type DiskShard = LocalShard<FaultFs, GrpcReplicationProvider>;
 
 /// Why a shard closes its database.
 #[derive(Clone, Copy, Debug)]

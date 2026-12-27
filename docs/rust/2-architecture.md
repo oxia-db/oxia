@@ -50,7 +50,7 @@ and `ShardError` give theirs, as Go's `IntoGrpcStatusError` does.
   for the leader's, and is refused at once if the shard has another role. One that
   changes the shard asks for no role: it waits for the changes before it, and the shard
   checks its role as it starts (§3.2). So the director has no copy of the calls of a
-  shard, and what a shard is made of, its actor (§3.2) and its state (§3.3), stays
+  shard, and what a shard is made of, its loop (§3.2) and its state (§3.3), stays
   inside it. What the director does itself is about which shards there are: it makes the
   one that a call opens (`get_or_create`), forgets one that was deleted (`remove`), and
   closes them all, together (`close`).
@@ -110,7 +110,7 @@ things, the latest assignments, and how many shards of each slot lead
 
   The endpoint of the metrics, grpc-compio's `HttpServer`, has a slot of its own,
   `metrics`, so a scrape holds up no data slot ([compatibility](4-compatibility.md) §4).
-- **The context tells of the end of a server.** The server is no actor (D53), and no
+- **The context tells of the end of a server.** The server has no loop (D53), and no
   task watches it: a `DataServer` is made from what it starts from, and its `bootstrap`
   lasts as long as the context: it starts the two sets of slots, then the metrics, and
   waits for the end of the context. Each slot has
@@ -174,7 +174,7 @@ What the Go server shares across shards, and what becomes of it:
 | One cache of verified tokens, and one copy of each OIDC issuer's keys. | One of each per core: a core verifies the tokens of its own calls, and fetches an issuer's keys on the first token that needs them. |
 | One block cache. | One per core, each with a quota of the configured size, adjusted between the cores as they need it (§5). |
 | One snapshot counter, for the names under `snapshots`. | One per core, in its factory of databases: the path has the shard's id, and the counter outlives a database, so that one opened again never names a snapshot after one still held. |
-| One shards director, whose lock each shard's change of role takes. | One per core, for the shards it runs. Each shard is an actor, without a lock (§3.2). |
+| One shards director, whose lock each shard's change of role takes. | One per core, for the shards it runs. Each shard has a loop, and no lock (§3.2). |
 | One assignment dispatcher, whose lock each call of a client takes. | One per core, over the version that they share ([routing](3-routing.md) §9). |
 | One checksum scheduler, which walks every leader. | None: each leader has a task of its own for it, which ends with its term (§3.3). |
 | One meter provider, set when the process starts. | The same: one for the process (§6). |
@@ -235,13 +235,13 @@ guarantees, each now by construction or by a single task:
 6. A follower acknowledges an entry only after syncing it, and applies only up to the
    commit offset the leader advertised.
 
-**The last lock goes too: a shard is an actor** (D53). In Go, a change of term or role
+**The last lock goes too: a shard has an event loop** (D53). In Go, a change of term or role
 holds the controller's write lock for as long as it takes, and every request checks the
 role under the read lock, so a request that arrives during the change waits and then sees
 the result. A single thread doesn't give that for free, because the change waits on
-flushes, syncs and RPCs, and the others would run in between. So each shard has one task,
-its actor, which alone has its state (§3.3), as plain fields. Its main loop waits for one
-thing at a time, and looks for them in this order:
+flushes, syncs and RPCs, and the others would run in between. So each shard has one loop, a
+task of its own, which alone changes its state (§3.3). It waits for one thing at a time, and
+looks for them in this order:
 
 1. The end of its context, which the server cancels as it closes, and the shard once it
    is deleted. It ends the loop.
@@ -252,16 +252,18 @@ It handles each in a plain function, which waits for nothing. What takes time ru
 the loop: a change is a task of its own, which takes the state by value, and comes back
 with the next one and with the answer to its message. The loop takes the state first, so
 whoever hears the answer finds the shard in its next role. The messages that come meanwhile
-wait in the actor, and start in the order in which they came. After the loop, those that
+wait in the loop, and start in the order in which they came. After the loop, those that
 wait hear that the shard is closed, the change under way ends, then the role, and the files
 close.
 
-What the director holds is a handle on the actor, the `ShardHandle`, which implements
-`Shard`, with the trait of each caller, and has no state. A shard closes with its last handle too.
+What the director holds is the `LocalShard`, which implements `Shard`, with the trait of each
+caller. It starts the loop as it is made, and nobody else knows of it. A shard closes once its
+last holder drops it, too: the loop then still has the files to close, so what it needs for that
+is apart, in the `Fields` that the two share.
 
 **Who doesn't wait.** The clients and `GetStatus` don't go through the loop. Each role
 publishes itself as it starts: its term and a reader of its log, and a leader what its
-clients need, which is its quorum, its sessions and a reader of its replica. The handle
+clients need, which is its quorum, its sessions and a reader of its replica. The shard
 passes the call of a client on to them, and the call then goes on without the shard: so a
 change doesn't wait for a long read, nor for a write that no majority holds yet. A leader
 publishes itself last as it starts, and withdraws first as it stops: a client that comes
@@ -341,7 +343,7 @@ Who owns what, which the directories follow (D52):
 
 ```
 Director          the shards of a data slot, by their id
-└─ ShardHandle    the handle on the actor of a shard, which has its state, one of:
+└─ LocalShard     a shard, whose event loop changes its state, one of:
    ├─ NotMember   the Log and the Replica
    ├─ Fenced      the Log and the Replica
    ├─ Follower    Upstream, which has the Log and the Replica
@@ -401,8 +403,8 @@ again until it does, or until its state ends. The two are apart because they are
 stages (D52): a proposal may never be applied, and a committed entry always is, by every
 member.
 
-**The quorum is no actor.** A write appends its entry itself, on the thread of the shard: the
-log gives it the next offset at once, and only the disk takes time. The leader attaches a
+**The quorum has no queue of calls.** A write appends its entry itself, on the thread of the
+shard: the log gives it the next offset at once, and only the disk takes time. The leader attaches a
 member, or freezes the writes, in the same way: it changes the state of the quorum directly.
 Whoever attaches a follower first finds out with it where their logs match, and has it
 truncate its own.
@@ -430,7 +432,7 @@ the shard doesn't lead. The task then ends the downstreams, waits until the entr
 are durable, or dropped, counts the last acks, and gives the log back. The replica ends too:
 whoever waits for an entry that it didn't apply hears so, with its offset.
 
-**The upstream is an actor** (D53). One task alone has the log, the entries in flight,
+**The upstream has a loop** (D53). One task alone has the log, the entries in flight,
 and the stream of the leader, as plain fields. Its loop waits for the end of its context,
 the next stream, the oldest entry in flight, or the next message of the leader. The leader
 opens one stream after another, as its connections break. The next one ends the one before
@@ -439,8 +441,8 @@ and the next stream starts from where the log then ends. An ack that the leader 
 holds up nothing. What is left to acknowledge is a range of offsets, however many they are,
 and the follower goes on with the entries.
 
-**The sessions are no actor.** The calls of the clients, and the expiry, change the live
-ones directly: they are on the thread of the shard, and none has them borrowed across an
+**The sessions have a loop for their expiry alone.** The calls of the clients, and the expiry,
+change the live ones directly: they are on the thread of the shard, and none has them borrowed across an
 `await`. A keep-alive finds its session, and moves its deadline. A close takes its session
 out of the live ones first, so that whoever closes it again, or keeps it alive, hears at
 once that it is gone, then has the quorum delete its record. A creation has the quorum

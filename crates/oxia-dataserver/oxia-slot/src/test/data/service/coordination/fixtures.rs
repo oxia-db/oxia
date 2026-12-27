@@ -24,7 +24,7 @@ use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
 use oxia_shard::provider::{GrpcReplicationProvider, ReplicationProvider};
 use oxia_shard::tests::{TempDir, log_buffer, log_config};
 use oxia_shard::{
-    Director, DirectorConfig, LeaderCount, Leadership, ShardControl, ShardDirector, ShardHandle,
+    Director, DirectorConfig, LeaderCount, Leadership, LocalShard, ShardControl, ShardDirector,
 };
 use roble::sim::SimFs;
 
@@ -85,7 +85,7 @@ pub(super) async fn capture_logs(body: impl Future<Output = ()>) -> Vec<String> 
         .collect()
 }
 
-pub(super) type Sd<R = GrpcReplicationProvider> = ShardHandle<SimFs, R>;
+pub(super) type Sd<R = GrpcReplicationProvider> = LocalShard<SimFs, R>;
 
 pub(super) struct Env<R: ReplicationProvider + 'static = GrpcReplicationProvider> {
     pub(super) fs: SimFs,

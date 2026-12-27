@@ -24,7 +24,7 @@
 //! calls of a [`provider`]. The `Log` and the `Replica`, this member's copy of the shard with its
 //! [database](oxia_db), go from one role to the next, open (`storage`).
 //!
-//! One task alone changes the state (`actor`), by the messages of the coordinator and of the leaders
+//! One loop alone changes the state (`shard`), by the messages of the coordinator and of the leaders
 //! of other servers, one at a time. The clients, and the status, don't wait for it: they take what the
 //! shard publishes (`published`).
 //!
@@ -36,7 +36,6 @@
     reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
 )]
 
-mod actor;
 mod clients;
 mod config;
 mod control;
@@ -45,7 +44,6 @@ mod env;
 pub mod error;
 mod fenced;
 mod follower;
-mod handle;
 mod leader;
 mod log;
 mod message;
@@ -55,6 +53,7 @@ pub mod provider;
 mod published;
 mod replica;
 mod replication;
+mod shard;
 mod state;
 mod storage;
 mod stream;
@@ -70,12 +69,12 @@ pub use self::clients::MAX_WRITE_STREAM_PENDING_WRITES;
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::Director;
 pub use self::fenced::FencedHead;
-pub use self::handle::ShardHandle;
 pub use self::leader::{
     FollowerHead, Leadership, NewFollower, Notifications, Observer, Promise, SequenceUpdates,
 };
 pub use self::metrics::LeaderCount;
 pub use self::published::{Role, ShardStatus};
+pub use self::shard::LocalShard;
 #[cfg(any(test, feature = "test-util"))]
 pub use self::stream::LocalClient;
 pub use self::stream::{Replies, Requests};
@@ -91,8 +90,8 @@ use self::error::ShardError;
 
 /// The writes of the clients of a shard, which its leader takes in the order in which they come.
 pub trait ShardWriter {
-    /// Takes `request`, after those of the calls before it, and promises its answer. It waits for
-    /// nothing but room to take it: never for the disk, nor for another write.
+    /// Takes `request`, and promises its answer. It waits for nothing but room to take it: never for
+    /// the disk. A caller who needs an order waits for a call before it makes the next.
     ///
     /// # Errors
     ///
@@ -105,8 +104,8 @@ pub trait ShardWriter {
 
     /// Writes the requests of a stream, which `next` gives until there is none, and has `answer` take
     /// the response to each, in their order. It writes on while `answer` waits for the client, up to
-    /// [`MAX_WRITE_STREAM_PENDING_WRITES`] writes without
-    /// their answer: a client that doesn't take the responses has to stop sending.
+    /// [`MAX_WRITE_STREAM_PENDING_WRITES`] writes without their answer: a client that doesn't take
+    /// the responses has to stop sending.
     ///
     /// It ends after the last response. The shard ends it, wherever it waits, as it follows another
     /// leader, or closes, but not as it leads again in a later term. Dropping it ends it too: the

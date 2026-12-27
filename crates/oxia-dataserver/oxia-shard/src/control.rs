@@ -23,11 +23,11 @@ use crate::error::ShardError;
 use crate::message::ShardMessage;
 use crate::provider::ReplicationProvider;
 use crate::{
-    FencedHead, Leadership, NewFollower, NewTermConfig, ShardControl, ShardHandle, ShardStatus,
+    FencedHead, Leadership, LocalShard, NewFollower, NewTermConfig, ShardControl, ShardStatus,
 };
 
-/// They are messages to the actor, but for the status, which doesn't wait for the changes.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for ShardHandle<F, R> {
+/// They are messages to the event loop, but for the status, which doesn't wait for the changes.
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for LocalShard<F, R> {
     async fn new_term(
         &self,
         namespace: &str,
@@ -101,8 +101,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for ShardHa
     /// leave the install of a snapshot halfway.
     async fn get_status(&self) -> Result<ShardStatus, ShardError> {
         self.check_open()?;
-        let mut status = self.published.status()?;
+        let mut status = self.fields.published.status()?;
         if let Ok(replica) = self
+            .fields
             .published
             .ask_leader(|leader| Rc::clone(&leader.replica))
         {

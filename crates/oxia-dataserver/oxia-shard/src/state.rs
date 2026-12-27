@@ -255,7 +255,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
 pub(crate) struct Ended<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// The shard in its next role, or none if its files are closed.
     pub(crate) state: Option<Box<ShardState<F, R>>>,
-    /// Gives the answer, once the actor has the shard back: whoever hears it finds the shard in
+    /// Gives the answer, once the loop has the shard back: whoever hears it finds the shard in
     /// its next role.
     pub(crate) answer: Box<dyn FnOnce()>,
 }

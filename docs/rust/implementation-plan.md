@@ -127,8 +127,8 @@ oxia-config
 oxia-shard        ShardDirector, Shard, and a trait for each of its callers: ShardWriter,
                   ShardReader, ShardSession, ShardControl and ShardReplication; ShardError; the
                   Director with its configuration and its metrics; and the shard: the
-                  ShardHandle, which implements the traits, in a file for each kind of caller;
-                  its actor, the messages that it takes, and what each does to its state; what it
+                  LocalShard, which implements the traits, in a file for each kind of caller; its
+                  event loop, the messages that it takes, and what each does to its state; what it
                   publishes; and how its log and its replica open and close
   notmember         NotMember
   fenced            Fenced, and how a shard is fenced in a new term
@@ -476,7 +476,7 @@ to each follower, and a snapshot to one behind the log. So is the follower: its 
 its replication stream, which appends, syncs, acknowledges and applies the leader's
 entries, the install of a leader's snapshot, and the conversion of its database to a new
 term's key sorting. A shard moves from one state to the
-next in place, as its actor has it change ([architecture](2-architecture.md) §3), and the
+next in place, as its loop has it change ([architecture](2-architecture.md) §3), and the
 services of the public and internal ports get it from the director of their slot. Each
 leader has the members record the checksums of their databases. `oxia-rs server` and
 `oxia-rs standalone` run them (§4, where it stands).

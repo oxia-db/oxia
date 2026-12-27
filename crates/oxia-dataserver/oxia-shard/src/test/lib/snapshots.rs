@@ -24,7 +24,7 @@ use oxia_error::Status;
 use crate::director::tests::{NAMESPACE, new_director};
 use crate::error::ShardError;
 use crate::provider::GrpcReplicationProvider;
-use crate::{Director, Leadership, Shard, ShardControl, ShardDirector, ShardHandle};
+use crate::{Director, Leadership, LocalShard, Shard, ShardControl, ShardDirector};
 
 /// A shard removes the snapshots that a previous run left of it, and of no
 /// other shard, before it first opens, and leaves those that it makes later as it
@@ -111,7 +111,7 @@ fn files(dir: &Path) -> Vec<OsString> {
 }
 
 /// Has the shard lead `term` alone.
-async fn lead(sd: &ShardHandle<FaultFs, GrpcReplicationProvider>, term: i64) {
+async fn lead(sd: &LocalShard<FaultFs, GrpcReplicationProvider>, term: i64) {
     let leadership = Leadership {
         term,
         replication_factor: 1,

@@ -29,21 +29,21 @@ use crate::leader::session::Sessions;
 use crate::leader::{ReplicaReader, Serving};
 use crate::provider::ReplicationProvider;
 use crate::{
-    Gets, Keys, Notifications, Promise, Records, Role, SequenceUpdates, ShardHandle, ShardReader,
+    Gets, Keys, LocalShard, Notifications, Promise, Records, Role, SequenceUpdates, ShardReader,
     ShardSession, ShardWriter,
 };
 
 /// The writes of a stream that wait for the client to take their responses.
 pub const MAX_WRITE_STREAM_PENDING_WRITES: usize = 1024;
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
     /// What `take` takes of what the leader of the shard serves its clients with.
     pub(crate) fn ask_leader<T>(
         &self,
         take: impl FnOnce(&Serving<F, R>) -> T,
     ) -> Result<T, ShardError> {
         self.check_open()?;
-        self.published.ask_leader(take)
+        self.fields.published.ask_leader(take)
     }
 
     /// As [`ask_leader`](Self::ask_leader), for a call that writes: a leader whose writes are frozen
@@ -53,7 +53,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
         take: impl FnOnce(&Serving<F, R>) -> T,
     ) -> Result<T, ShardError> {
         self.check_open()?;
-        self.published.ask_writer(take)
+        self.fields.published.ask_writer(take)
     }
 
     /// The replica of the shard, which leads. A read goes on with it while the shard changes.
@@ -74,7 +74,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
 }
 
 /// The writes of the clients go to the quorum of the leader.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for ShardHandle<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for LocalShard<F, R> {
     async fn write(&self, request: WriteRequest) -> Result<Promise<WriteResponse>, ShardError> {
         let quorum = self.ask_writer(|leader| Rc::clone(&leader.quorum))?;
         let written = quorum.write(Proposal::Write(request)).await?;
@@ -95,7 +95,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for ShardHan
 }
 
 /// The reads of the clients go to the replica of the leader.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for ShardHandle<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for LocalShard<F, R> {
     type Fs = F;
 
     async fn read<'request>(
@@ -126,7 +126,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for ShardHan
 }
 
 /// The sessions of the clients are those of the term that the shard leads.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardSession for ShardHandle<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardSession for LocalShard<F, R> {
     async fn create_session(&self, timeout_ms: u32, identity: &[u8]) -> Result<i64, ShardError> {
         let sessions = self.writable_sessions()?;
         sessions.create_session(timeout_ms, identity).await

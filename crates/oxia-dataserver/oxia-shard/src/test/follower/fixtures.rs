@@ -39,8 +39,8 @@ use crate::replica::Replica;
 use crate::storage;
 use crate::stream::{LocalClient, Replies, Requests};
 use crate::{
-    Director, DirectorConfig, FencedHead, LeaderCount, LogConfig, NewTermConfig, ShardControl,
-    ShardDirector, ShardHandle, ShardReplication, ShardStatus, SplitRange,
+    Director, DirectorConfig, FencedHead, LeaderCount, LocalShard, LogConfig, NewTermConfig,
+    ShardControl, ShardDirector, ShardReplication, ShardStatus, SplitRange,
 };
 use fanwal::Buffer;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
@@ -51,7 +51,7 @@ use oxia_db::{Database, Db, Factory, INVALID_OFFSET, INVALID_TERM, TermConfig};
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 0;
 
-pub(super) type Fc<F = DirFs> = ShardHandle<F, FakeReplicationProvider>;
+pub(super) type Fc<F = DirFs> = LocalShard<F, FakeReplicationProvider>;
 
 /// The messages that wait for either end of a call: those of a test that reads the acks
 /// once it has sent every entry.

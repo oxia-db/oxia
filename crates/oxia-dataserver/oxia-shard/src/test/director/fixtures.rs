@@ -30,8 +30,8 @@ use crate::log::tests::{TempDir, databases, log_buffer, log_config};
 use crate::provider::{GrpcReplicationProvider, ReplicationProvider};
 use crate::stream::LocalClient;
 use crate::{
-    Director, DirectorConfig, LeaderCount, Leadership, NewTermConfig, ShardControl, ShardDirector,
-    ShardHandle, ShardReplication,
+    Director, DirectorConfig, LeaderCount, Leadership, LocalShard, NewTermConfig, ShardControl,
+    ShardDirector, ShardReplication,
 };
 
 pub const NAMESPACE: &str = "default";
@@ -83,7 +83,7 @@ pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Enco
     sd
 }
 
-pub type Sd = ShardHandle<SimFs, GrpcReplicationProvider>;
+pub type Sd = LocalShard<SimFs, GrpcReplicationProvider>;
 
 pub struct Env {
     pub fs: SimFs,

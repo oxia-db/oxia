@@ -24,7 +24,7 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::metrics::DirectorMetrics;
 use crate::provider::ReplicationProvider;
-use crate::{DirectorConfig, Role, Shard, ShardDirector, ShardHandle};
+use crate::{DirectorConfig, LocalShard, Role, Shard, ShardDirector};
 
 /// The [`ShardDirector`] of a data slot, which owns it.
 ///
@@ -32,7 +32,7 @@ use crate::{DirectorConfig, Role, Shard, ShardDirector, ShardHandle};
 /// wait.
 #[derive(Debug)]
 pub struct Director<F: Fs + 'static, R: ReplicationProvider + 'static> {
-    shards: RefCell<BTreeMap<i64, Rc<ShardHandle<F, R>>>>,
+    shards: RefCell<BTreeMap<i64, Rc<LocalShard<F, R>>>>,
     /// The context of the shards, cancelled by [`close`](ShardDirector::close). It is no child of
     /// the server's, which would end the shards as soon as the server is cancelled: they close in
     /// their turn, once the health says that the server doesn't serve.
@@ -55,9 +55,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Director<F, R> {
-    type Shard = ShardHandle<F, R>;
+    type Shard = LocalShard<F, R>;
 
-    fn get(&self, id: i64, role: Option<Role>) -> Result<Rc<ShardHandle<F, R>>, ShardError> {
+    fn get(&self, id: i64, role: Option<Role>) -> Result<Rc<LocalShard<F, R>>, ShardError> {
         let shard = self.shards.borrow().get(&id).cloned();
         let Some(shard) = shard else {
             return Err(match role {
@@ -74,19 +74,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
         Ok(shard)
     }
 
-    fn get_or_create(&self, id: i64) -> Result<Rc<ShardHandle<F, R>>, ShardError> {
+    fn get_or_create(&self, id: i64) -> Result<Rc<LocalShard<F, R>>, ShardError> {
         if self.ctx.is_cancelled() {
             return Err(ShardError::Closed);
         }
         let mut shards = self.shards.borrow_mut();
         let shard = shards.entry(id).or_insert_with(|| {
             let (config, metrics) = (Rc::clone(&self.config), Rc::clone(&self.metrics));
-            Rc::new(ShardHandle::new(
-                self.ctx.child_token(),
-                id,
-                config,
-                metrics,
-            ))
+            Rc::new(LocalShard::new(self.ctx.child_token(), id, config, metrics))
         });
         Ok(Rc::clone(shard))
     }

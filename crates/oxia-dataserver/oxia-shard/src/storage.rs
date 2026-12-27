@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! What a shard has on the disk of this member: its log, and the database of its replica, which the
-//! log is applied to. How the two open and close together, for the roles and for the actor.
+//! log is applied to. How the two open and close together, for the roles and for the event loop.
 //!
 //! They go from one role of the shard to the next. A role that writes to the log takes the two apart:
 //! the log goes to its quorum, or to its upstream, which gives it back as the role ends. Both stay

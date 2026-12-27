@@ -41,13 +41,13 @@ use crate::provider::tests::FakeReplicationProvider;
 use crate::replica::Replica;
 use crate::state::{ShardRole, ShardState};
 use crate::storage;
-use crate::{Director, DirectorConfig, LeaderCount, LogConfig, Shard, ShardDirector, ShardHandle};
+use crate::{Director, DirectorConfig, LeaderCount, LocalShard, LogConfig, Shard, ShardDirector};
 
 pub(crate) const NAMESPACE: &str = "default";
 
 pub(crate) const SHARD: i64 = 1;
 
-pub(crate) type Lc<F = SimFs> = ShardHandle<F, FakeReplicationProvider>;
+pub(crate) type Lc<F = SimFs> = LocalShard<F, FakeReplicationProvider>;
 
 pub(crate) struct Env {
     pub(crate) databases: Rc<Factory<SimFs>>,

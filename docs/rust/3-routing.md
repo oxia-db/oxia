@@ -202,7 +202,7 @@ by shard id behind a read-write lock.
 
 **A shard must never run on two slots.** Two races could have it do so:
 
-1. **A deletion.** The shard's files are deleted first, by its actor. If that fails,
+1. **A deletion.** The shard's files are deleted first, by its event loop. If that fails,
    the shard stays on its slot, and the coordinator's retry comes to it. Then the slot
    mails `Left`, and waits until the ctl slot's mailbox has it. Only then does the
    slot's director forget the shard. A client that goes away meanwhile doesn't stop it

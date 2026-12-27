@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the main loop of a shard: what waits and what doesn't, and how it ends.
+//! The tests of the event loop of a shard: what waits and what doesn't, and how it ends.
 
 use std::cell::{Cell, RefCell};
 use std::pin::pin;
@@ -636,9 +636,9 @@ async fn a_shard_closes_while_its_files_open() {
     assert!(refused > 0);
 }
 
-/// A shard closes its files once its last handle goes, as no one is left to close it.
+/// A shard closes its files once its last holder drops it, as no one is left to close it.
 #[compio::test]
-async fn a_shard_closes_with_its_last_handle() {
+async fn a_shard_closes_once_its_last_holder_goes() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let db = lc.db().await.unwrap().downgrade();
@@ -706,16 +706,14 @@ async fn a_shard_whose_replica_panicked_fails_to_close() {
     .await;
 }
 
-/// Every shard of a server has the future of its actor, all the time: those of the changes, that of
+/// Every shard of a server has the future of its event loop, all the time: those of the changes, that of
 /// its close, and what the shard has in its role, are apart.
 #[compio::test]
-async fn the_future_of_the_actor_is_small() {
+async fn the_future_of_the_event_loop_is_small() {
     simulate(async |env| {
-        let (config, metrics) = (Rc::new(env.config()), Rc::new(DirectorMetrics::new()));
-        let (_calls, to_take) = mpsc::unbounded_channel();
-        let (published, ctx) = (Rc::default(), CancellationToken::new());
-        let actor = Actor::new(ctx, 1, config, metrics, published, to_take);
-        let size = size_of_val(&actor.run());
+        let lc = env.shard();
+        let ((_messages, to_take), (closed, _)) = (mpsc::unbounded_channel(), promise());
+        let size = size_of_val(&run_event_loop(Rc::clone(&lc.fields), to_take, closed));
         assert!(size <= 512, "{size}");
     })
     .await;

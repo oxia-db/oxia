@@ -27,7 +27,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use crate::ShardHandle;
+use crate::LocalShard;
 use crate::error::ShardError;
 use crate::leader::quorum::Quorum;
 use crate::leader::session::Sessions;
@@ -36,7 +36,7 @@ use crate::provider::ReplicationProvider;
 use crate::{Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardWriter};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
     pub async fn read_each(
         &self,
         request: &ReadRequestView<'_>,
@@ -111,12 +111,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
 
 /// What the tests ask a shard, which answers once the changes sent before have ended. One that no
 /// call opened, or that is closed, looks like one that is no member.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> LocalShard<F, R> {
     /// Waits for the changes sent before, with a message that every shard refuses, and that opens
     /// none. Returns whether the files of the shard are open.
     async fn settle(&self) -> bool {
         let _ = self.remove_observer(i64::MIN, "", 0).await;
-        self.published.status().is_ok()
+        self.fields.published.status().is_ok()
     }
 
     /// The database and the log.
@@ -124,7 +124,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
         if !self.settle().await {
             return None;
         }
-        let (db, log) = self.published.replica.borrow().clone()?;
+        let (db, log) = self.fields.published.replica.borrow().clone()?;
         Some((db.upgrade()?, log))
     }
 
@@ -149,12 +149,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
 
     pub async fn role(&self) -> Role {
         self.settle().await;
-        self.published.role()
+        self.fields.published.role()
     }
 
     pub async fn term(&self) -> i64 {
         self.settle().await;
-        (self.published.status()).map_or(INVALID_TERM, |status| status.term)
+        (self.fields.published.status()).map_or(INVALID_TERM, |status| status.term)
     }
 
     /// A reader of the database, which the shard then waits for as it closes it.
@@ -191,6 +191,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
     pub(crate) async fn quorum(&self) -> Rc<Quorum<F, R>> {
         self.settle().await;
         let quorum = self
+            .fields
             .published
             .ask_leader(|leader| Rc::clone(&leader.quorum));
         quorum.expect("the shard leads")
@@ -199,7 +200,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
     /// The sessions of the term that the shard leads.
     pub(crate) async fn leading_sessions(&self) -> Rc<Sessions> {
         self.settle().await;
-        let sessions = (self.published).ask_leader(|leader| Rc::clone(&leader.sessions));
+        let sessions = (self.fields.published).ask_leader(|leader| Rc::clone(&leader.sessions));
         sessions.expect("the shard leads")
     }
 

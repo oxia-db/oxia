@@ -68,7 +68,7 @@ pub struct ShardStatus {
 /// changes is the one from before the change. A leader is the exception. It withdraws before
 /// anything else as it stops, for its clients, and for a coordinator that checks that the shard
 /// has one. A shard that is deleted says so before its files go. The
-/// [`ShardHandle`](crate::ShardHandle) reads it, and closes it with the last handle.
+/// [`LocalShard`](crate::LocalShard) reads it, and closes it as its last holder goes.
 pub(crate) struct Published<F: Fs, R> {
     seen: RefCell<Seen<F, R>>,
     /// The database and the log of the last role that started, for the tests, which look at them in

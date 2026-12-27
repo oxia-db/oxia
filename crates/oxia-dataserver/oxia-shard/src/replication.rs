@@ -20,10 +20,10 @@ use crate::error::ShardError;
 use crate::message::ShardMessage;
 use crate::provider::ReplicationProvider;
 use crate::stream::{Replies, Requests, Stream};
-use crate::{ShardHandle, ShardReplication, SplitRange};
+use crate::{LocalShard, ShardReplication, SplitRange};
 
-/// They are messages to the actor.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for ShardHandle<F, R> {
+/// They are messages to the event loop.
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for LocalShard<F, R> {
     async fn truncate(
         &self,
         namespace: &str,
