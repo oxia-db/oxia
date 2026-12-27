@@ -556,7 +556,7 @@ struct Env {
 
 /// The stream of the call, served.
 struct Serving {
-    upstream: Upstream<SimFs, FakeReplicationProvider>,
+    upstream: Upstream<SimFs>,
     ended: Promise<Result<(), ShardError>>,
     parts: Rc<RefCell<Option<Parts>>>,
 }
@@ -575,7 +575,7 @@ impl Serving {
 /// An upstream whose loop runs only when the test says so. The disk goes on only while the test
 /// waits: until then, what the loop appends is in flight.
 struct Stepped {
-    upstream: Upstream<SimFs, FakeReplicationProvider>,
+    upstream: Upstream<SimFs>,
     following: Pin<Box<dyn Future<Output = ()>>>,
 }
 

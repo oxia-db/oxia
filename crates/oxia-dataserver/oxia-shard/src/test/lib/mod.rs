@@ -23,6 +23,8 @@ mod close;
 mod delete;
 mod fixtures;
 #[cfg(test)]
+mod paths;
+#[cfg(test)]
 mod roles;
 #[cfg(test)]
 mod snapshots;

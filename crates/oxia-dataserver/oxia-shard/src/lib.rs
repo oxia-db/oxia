@@ -25,9 +25,15 @@
 //! next, open (`storage`), and one worker applies the one to the other in every role with a term
 //! (`apply_committed`).
 //!
-//! One loop alone changes the state (`event_loop`), by the changes that the coordinator and the leaders
-//! of other servers ask for, one at a time. The clients, and the status, don't wait for it: they take
-//! what the shard shows (`context`).
+//! There are three paths into a shard:
+//!
+//! - the clients: they are served directly, by what the leader shows (`context`), and never go through
+//!   the event loop. Neither does the status;
+//! - the coordinator, and
+//! - the leaders on other servers: they ask for changes, a channel for each of the two.
+//!
+//! One loop alone makes the changes (`event_loop`), one at a time, those of the coordinator first.
+//! `state` has what each does in each state, as a table.
 //!
 //! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data server
 //! (`oxia-slot`) runs their calls on the shards.

@@ -12,26 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The state of a shard, [`ShardState`]: the role that it has in its term. Each change consumes the
-//! one, and gives the next:
+//! The state of a shard, [`ShardState`], in the role that it has in its term: no member of it, before
+//! its first term, [`Fenced`](fenced::Fenced) between two leaders, a [`Follower`](follower::Follower)
+//! of the leader of its term, or its [`Leader`](leader::Leader). `state` has what each change does to
+//! each of them, as a table.
 //!
-//! - [`NotMember`](notmember::NotMember), before its first term. A new term fences it, and the
-//!   snapshot of a leader has it follow that one;
-//! - [`Fenced`](fenced::Fenced), between two leaders. `BecomeLeader` has it lead its term, and
-//!   `Truncate`, `Replicate` or a snapshot has it follow the leader of it;
-//! - [`Follower`](follower::Follower), which can lead its term too;
-//! - [`Leader`](leader::Leader), which steps down for another leader of its term, and follows it.
-//!
-//! A later term fences any of them, and a deletion ends any of them. The [event loop](crate::event_loop)
-//! has the state, and makes the changes, one at a time.
+//! In every state with a term, a worker [applies](apply_committed) what is committed. The
+//! [event loop](crate::event_loop) has the state, and has it make the changes, one at a time.
 
 pub(crate) mod apply_committed;
 mod commit_offset;
 pub(crate) mod fenced;
 pub(crate) mod follower;
 pub(crate) mod leader;
-mod notmember;
+mod make_change;
 mod state;
 
 pub(crate) use self::commit_offset::CommitOffset;
-pub(crate) use self::state::{EndedChange, Outcome, ShardRole, ShardState};
+pub(crate) use self::make_change::EndedChange;
+pub(crate) use self::state::{Outcome, ShardState};

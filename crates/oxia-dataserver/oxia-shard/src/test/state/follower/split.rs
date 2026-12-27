@@ -32,8 +32,8 @@ use roble::sim::SimFs;
 use super::fixtures::*;
 use crate::change::Stream;
 use crate::error::ShardError;
+use crate::state::ShardState;
 use crate::state::leader::tests::become_leader;
-use crate::state::{ShardRole, ShardState};
 use crate::storage::log::tests::TempDir;
 use crate::{Role, ShardControl, SplitRange};
 
@@ -274,11 +274,11 @@ fn crash_as_a_child_installs(config: &TermConfig, n: u64) -> (bool, bool) {
     let (fs, wal_dir) = (DirFs::default(), Rc::new(TempDir::new("split-crash")));
     let completed = run_a_life(fs.clone(), base_dir, &wal_dir, async |env| {
         let (shard_ctx, files) = env.open_files().await;
-        let state = ShardState::new(shard_ctx, files);
+        let state = ShardState::new(&shard_ctx, files);
         let ctx = CancellationToken::new();
         let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
         let (stream, range) = (Stream { requests, replies }, split_test_range());
-        let install = ShardState::install_snapshot(state, &ctx, INVALID_TERM, range, stream);
+        let install = state.install_snapshot(&shard_ctx, &ctx, INVALID_TERM, range, stream);
         let installed = env.fs.stop_at(n, install).await;
         env.fs.crash();
         let completed = installed.is_some();

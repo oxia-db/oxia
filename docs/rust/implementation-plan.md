@@ -138,7 +138,6 @@ oxia-shard        ShardDirector, and a trait for each of the callers of a shard:
                     session, control, replication
   state             the ShardState, and what each change does to it
     apply_committed ApplyWorker, which applies the committed entries, in every state with a term
-    notmember       NotMember
     fenced          Fenced, and how a shard is fenced in a new term
     follower        Follower, its Upstream, and the install of a snapshot
     leader          Leader: how a member becomes it, the reads of the clients, and what it

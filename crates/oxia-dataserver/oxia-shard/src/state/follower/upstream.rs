@@ -45,8 +45,7 @@ use oxia_stream::{Replies, Requests};
 /// It has the log and the database of the shard for as long as the shard follows. Its
 /// [loop](Following) has the log, which it alone writes, and serves the streams that the leader
 /// opens, one after another.
-pub(super) struct Upstream<F: Fs, R> {
-    shard_ctx: Rc<ShardContext<F, R>>,
+pub(super) struct Upstream<F: Fs> {
     worker: ApplyWorker<F>,
     streams: mpsc::UnboundedSender<LeaderStream>,
     /// Of the last stream, which has the other end of it as long as it is open.
@@ -57,10 +56,10 @@ pub(super) struct Upstream<F: Fs, R> {
     log: Promise<(Log, CommitOffset)>,
 }
 
-impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
+impl<F: Fs + 'static> Upstream<F> {
     /// Takes `files`, whose role ended, for the entries of the leader of their term. It applies
     /// only what is in `hash_range` of them, if any.
-    pub(super) fn new(
+    pub(super) fn new<R: 'static>(
         shard_ctx: Rc<ShardContext<F, R>>,
         files: OpenFiles<F>,
         hash_range: Option<HashRange>,
@@ -72,7 +71,7 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
 
     /// The upstream of [`new`](Self::new), and what runs its loop, which hasn't started: a test runs
     /// it step by step.
-    fn with_loop_held_back(
+    fn with_loop_held_back<R: 'static>(
         shard_ctx: Rc<ShardContext<F, R>>,
         files: OpenFiles<F>,
         hash_range: Option<HashRange>,
@@ -86,7 +85,7 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
         let (give_back, given_back) = promise();
         let following = Following {
             ctx: tasks.ctx().clone(),
-            shard_ctx: Rc::clone(&shard_ctx),
+            shard_ctx,
             term,
             log,
             commit,
@@ -98,7 +97,6 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
             takes_cumulative_acks: false,
         };
         let upstream = Upstream {
-            shard_ctx,
             worker: ApplyWorker::new(tasks.ctx().child_token(), applying, db),
             streams,
             open: Weak::new(),
@@ -106,10 +104,6 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
             log: given_back,
         };
         (upstream, following)
-    }
-
-    pub(super) fn shard_ctx(&self) -> &Rc<ShardContext<F, R>> {
-        &self.shard_ctx
     }
 
     /// The database, to which it applies what the leader commits.

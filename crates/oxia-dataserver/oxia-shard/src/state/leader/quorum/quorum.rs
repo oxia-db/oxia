@@ -72,7 +72,7 @@ pub(crate) struct Quorum<F: Fs, R> {
     pub(super) shard_ctx: Rc<ShardContext<F, R>>,
     pub(super) term: i64,
     /// The log, for everyone who reads it.
-    pub(super) reader: LogReader,
+    pub(in crate::state::leader) reader: LogReader,
     /// How far it is committed, for everyone who reads that.
     pub(crate) committed: WatchedOffset,
     /// Where the log ended when the member became the leader, which the truncation of the

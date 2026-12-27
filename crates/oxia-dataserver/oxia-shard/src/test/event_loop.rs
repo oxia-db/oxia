@@ -26,6 +26,8 @@ use oxia_metrics::{Unit, new_up_down_counter};
 use oxia_rt::{JoinHandle, spawn, yield_now};
 
 use super::*;
+use tokio::sync::mpsc;
+
 use crate::state::leader::tests::{
     Env, Lc, NAMESPACE, SHARD, add_follower, add_observer, become_leader, become_leader_request,
     become_leader_with, freeze, new_term, panicking_waker, read_all, simulate, write,
@@ -728,14 +730,16 @@ async fn a_shard_whose_event_loop_panicked_fails_to_close() {
 async fn the_future_of_the_event_loop_is_small() {
     simulate(async |env| {
         let lc = env.shard();
-        let (_messages, to_take) = mpsc::unbounded_channel();
+        let (_control, of_control) = mpsc::unbounded_channel();
+        let (_replication, of_replication) = mpsc::unbounded_channel();
         let count = Rc::new(new_up_down_counter("unused", "", Unit::NONE, &[]));
         let (leaders, followers) = (Rc::clone(&count), count);
         let size = size_of_val(&run_event_loop(
             Rc::clone(&lc.shard_ctx),
             leaders,
             followers,
-            to_take,
+            of_control,
+            of_replication,
         ));
         assert!(size <= 512, "{size}");
     })

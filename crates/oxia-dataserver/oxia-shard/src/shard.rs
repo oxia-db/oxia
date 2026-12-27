@@ -22,7 +22,7 @@ use oxia_metrics::UpDownCounter;
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use crate::change::{Answer, ShardChange};
+use crate::change::{ControlChange, ReplicationChange};
 use crate::context::{ShardContext, View};
 use crate::error::ShardError;
 use crate::event_loop::run_event_loop;
@@ -48,8 +48,9 @@ use crate::{DirectorConfig, LeaderCount, Role};
 /// It closes once its last holder drops it too.
 pub struct Shard<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(crate) shard_ctx: Rc<ShardContext<F, R>>,
-    /// To the event loop, which takes them in their order.
-    changes: mpsc::UnboundedSender<Box<ShardChange>>,
+    /// To the event loop: what the coordinator asks for, and the leaders on other servers.
+    pub(crate) control: mpsc::UnboundedSender<Box<ControlChange>>,
+    pub(crate) replication: mpsc::UnboundedSender<Box<ReplicationChange>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for Shard<F, R> {
@@ -85,14 +86,20 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         followers_count: Rc<UpDownCounter>,
     ) -> Self {
         let shard_ctx = Rc::new(ShardContext::new(ctx, id, config, leaders));
-        let (changes, to_make) = mpsc::unbounded_channel();
+        let (control, of_control) = mpsc::unbounded_channel();
+        let (replication, of_replication) = mpsc::unbounded_channel();
         shard_ctx.tasks.spawn(run_event_loop(
             Rc::clone(&shard_ctx),
             leaders_count,
             followers_count,
-            to_make,
+            of_control,
+            of_replication,
         ));
-        Shard { shard_ctx, changes }
+        Shard {
+            shard_ctx,
+            control,
+            replication,
+        }
     }
 
     /// Closes the shard, as the server shuts down. Closing it again does nothing.
@@ -104,20 +111,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     pub async fn close(&self) -> Result<(), ShardError> {
         self.shard_ctx.tasks.close().await;
         self.shard_ctx.closed.replace(Ok(()))
-    }
-
-    /// Sends the event loop the change that `change` makes with what gives its answer, which this
-    /// returns. It is for `call`, as the server names it, of `term`.
-    pub(crate) async fn tell<T>(
-        &self,
-        call: &'static str,
-        term: i64,
-        change: impl FnOnce(Answer<T>) -> ShardChange,
-    ) -> Result<T, ShardError> {
-        let (answer, answered) = Answer::new(call, self.shard_ctx.id, term);
-        // A loop that has ended, or that ends, drops the change, and its answer with it
-        let _ = self.changes.send(Box::new(change(answer)));
-        answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
     /// What the leader of the shard serves its clients with. A read goes on with it while the shard

@@ -26,13 +26,14 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::replication::tests::FakeReplicationProvider;
+use crate::state::ShardState;
 use crate::state::leader::quorum::Proposal;
 use crate::state::leader::session::MIN_SESSION_TIMEOUT;
 use crate::state::leader::session::tests::*;
+use crate::state::leader::tests::leader_of;
 use crate::state::leader::tests::{
     become_leader, become_leader_request, capture_logs, new_term, simulate,
 };
-use crate::state::{ShardRole, ShardState};
 use crate::storage;
 use crate::{Role, ShardSession};
 
@@ -177,17 +178,18 @@ async fn test_session_manager_stop_during_expiry_proposal() {
                 ..SessionMetadata::default()
             };
             let state = env.lead_files().await;
-            let quorum = state.leader().unwrap().quorum();
+            let quorum = leader_of(&state).quorum();
             let created = quorum.write(Proposal::CreateSession(metadata)).await;
             let id = created.unwrap().await.unwrap().offset;
             let state = lead_again(state, 2).await;
-            let sessions = Rc::clone(&state.leader().unwrap().sessions);
+            let sessions = Rc::clone(&leader_of(&state).sessions);
             assert_eq!(sessions.ids(), [id]);
             // It is due, and nothing else runs before the term ends
             std::thread::sleep(Duration::from_millis(2));
             let state = match stop {
                 "new term" => {
-                    let (state, fenced) = state.new_term(3, None).await;
+                    let shard_ctx = Rc::clone(&leader_of(&state).shard_ctx);
+                    let (state, fenced) = state.new_term(&shard_ctx, Some(3), None).await;
                     fenced.unwrap();
                     state
                 }
@@ -220,7 +222,7 @@ async fn test_session_manager_stop_during_expiry_proposal() {
 async fn test_session_manager_stopped_manager_does_not_write() {
     simulate(async |env| {
         let state = env.lead_files().await;
-        let stopped = Rc::clone(&state.leader().unwrap().sessions);
+        let stopped = Rc::clone(&leader_of(&state).sessions);
         let id = stopped.create_session(2_000, b"").await.unwrap();
         // It is due, and nothing else runs before the term ends
         std::thread::sleep(MIN_SESSION_TIMEOUT);
@@ -228,7 +230,7 @@ async fn test_session_manager_stopped_manager_does_not_write() {
         oxia_rt::sleep(Duration::from_secs(1)).await;
 
         assert!(is_stored(&state, id).await);
-        state.leader().unwrap().sessions.keep_alive(id).unwrap();
+        leader_of(&state).sessions.keep_alive(id).unwrap();
         let err = stopped.keep_alive(id).unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let (log, db, _) = state.stop().await;
@@ -736,13 +738,17 @@ impl Sessions {
 
 /// Has the shard that is in `state`, which leads, lead `term`, before anything else runs.
 async fn lead_again(state: State, term: i64) -> State {
-    let (state, fenced) = state.new_term(term, None).await;
+    let shard_ctx = Rc::clone(&leader_of(&state).shard_ctx);
+    let (state, fenced) = state.new_term(&shard_ctx, Some(term), None).await;
     fenced.unwrap();
     let (leadership, ctx) = (
         become_leader_request(term, 1, &[]),
         CancellationToken::new(),
     );
-    let (state, led) = state.unwrap().become_leader(&ctx, &leadership).await;
+    let (state, led) = state
+        .unwrap()
+        .become_leader(&shard_ctx, &ctx, &leadership)
+        .await;
     led.unwrap();
     state.unwrap()
 }

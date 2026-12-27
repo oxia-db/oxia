@@ -14,17 +14,17 @@
 
 //! The calls of the coordinator to a shard: its [`ShardControl`].
 
-use oxia_db::INVALID_TERM;
+use oxia_async::promise;
 use roble::Fs;
 
-use crate::change::{
-    ADD_FOLLOWER, BECOME_LEADER, DELETE_SHARD, FREEZE_SHARD, NEW_TERM, REMOVE_OBSERVER, ShardChange,
-};
+use crate::change::ControlChange;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Shard, ShardControl, ShardStatus};
 
-/// They are changes, which the event loop makes, but for the status, which doesn't wait for the changes.
+/// They are changes, which the event loop makes, but for the status, which doesn't wait for the
+/// changes. A loop that has ended, or that ends, drops them, and what they answer with: the shard is
+/// closed then.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F, R> {
     async fn new_term(
         &self,
@@ -32,15 +32,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         term: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
-        self.tell(NEW_TERM, term.unwrap_or(INVALID_TERM), |answer| {
-            ShardChange::NewTerm {
-                namespace: namespace.to_owned(),
-                term,
-                config,
-                answer,
-            }
-        })
-        .await
+        let (answer, answered) = promise();
+        let change = ControlChange::NewTerm {
+            namespace: namespace.to_owned(),
+            term,
+            config,
+            answer,
+        };
+        let _ = self.control.send(Box::new(change));
+        answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
     async fn become_leader(
@@ -48,24 +48,24 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         namespace: &str,
         leadership: Leadership,
     ) -> Result<(), ShardError> {
-        self.tell(BECOME_LEADER, leadership.term, |answer| {
-            ShardChange::BecomeLeader {
-                namespace: namespace.to_owned(),
-                leadership,
-                answer,
-            }
-        })
-        .await
+        let (answer, answered) = promise();
+        let change = ControlChange::BecomeLeader {
+            namespace: namespace.to_owned(),
+            leadership,
+            answer,
+        };
+        let _ = self.control.send(Box::new(change));
+        answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
     async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
-        self.tell(ADD_FOLLOWER, new_follower.term, |answer| {
-            ShardChange::AddFollower {
-                new_follower,
-                answer,
-            }
-        })
-        .await
+        let (answer, answered) = promise();
+        let change = ControlChange::AddFollower {
+            new_follower,
+            answer,
+        };
+        let _ = self.control.send(Box::new(change));
+        answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
     async fn remove_observer(
@@ -74,24 +74,26 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         follower: &str,
         target_shard: i64,
     ) -> Result<(), ShardError> {
-        self.tell(REMOVE_OBSERVER, term, |answer| {
-            ShardChange::RemoveObserver {
-                term,
-                follower: follower.to_owned(),
-                target_shard,
-                answer,
-            }
-        })
-        .await
+        let (answer, answered) = promise();
+        let change = ControlChange::RemoveObserver {
+            term,
+            follower: follower.to_owned(),
+            target_shard,
+            answer,
+        };
+        let _ = self.control.send(Box::new(change));
+        answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
     async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError> {
-        self.tell(FREEZE_SHARD, term, |answer| ShardChange::Freeze {
+        let (answer, answered) = promise();
+        let change = ControlChange::Freeze {
             term,
             frozen,
             answer,
-        })
-        .await
+        };
+        let _ = self.control.send(Box::new(change));
+        answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
     /// As Go's follower, it doesn't wait for a change. A coordinator that takes over gives a member
@@ -109,11 +111,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
     }
 
     async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError> {
-        self.tell(DELETE_SHARD, term, |answer| ShardChange::Delete {
+        let (answer, answered) = promise();
+        let change = ControlChange::Delete {
             namespace: namespace.to_owned(),
             term,
             answer,
-        })
-        .await
+        };
+        let _ = self.control.send(Box::new(change));
+        answered.await.unwrap_or(Err(ShardError::Closed))
     }
 }

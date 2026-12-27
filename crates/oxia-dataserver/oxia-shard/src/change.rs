@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What a shard is asked to change.
+//! What a shard is asked to change, by the coordinator, and by the leaders on other servers.
 
-use oxia_async::{Promise, Resolver, promise};
+use oxia_async::{Promise, Resolver};
 use oxia_db::{INVALID_TERM, feature};
 use oxia_key::compare::Encoder;
 use oxia_stream::{Replies, Requests};
@@ -22,21 +22,18 @@ use oxia_stream::{Replies, Requests};
 use crate::error::ShardError;
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, SplitRange};
 
-// The call of each change, in their order, as the server names it, for the logs
-pub(crate) const NEW_TERM: &str = "NewTerm";
-pub(crate) const BECOME_LEADER: &str = "BecomeLeader";
-pub(crate) const TRUNCATE: &str = "Truncate";
-pub(crate) const REPLICATE: &str = "Replicate";
-pub(crate) const SEND_SNAPSHOT: &str = "SendSnapshot";
-pub(crate) const ADD_FOLLOWER: &str = "AddFollower";
-pub(crate) const REMOVE_OBSERVER: &str = "RemoveObserver";
-pub(crate) const FREEZE_SHARD: &str = "FreezeShard";
-pub(crate) const DELETE_SHARD: &str = "DeleteShard";
+/// What the caller of a change waits for. Dropped, it tells them that the shard is closed.
+pub(crate) type Answer<T> = Resolver<Result<T, ShardError>>;
 
-/// What the coordinator, or a leader on another server, asks a shard to change. Its
-/// [event loop](crate::event_loop) makes one at a time, in the order in which they come. The reads, the
-/// writes and the status change no state, and never go through the loop.
+/// What a shard is asked to change. Its [event loop](crate::event_loop) makes one change at a time. The
+/// reads, the writes and the status change no state, and never go through the loop.
 pub(crate) enum ShardChange {
+    Control(Box<ControlChange>),
+    Replication(Box<ReplicationChange>),
+}
+
+/// What the coordinator asks a shard to change.
+pub(crate) enum ControlChange {
     /// Be fenced in `term`, for an election.
     NewTerm {
         namespace: String,
@@ -51,33 +48,6 @@ pub(crate) enum ShardChange {
         namespace: String,
         leadership: Leadership,
         /// Told once the shard serves its clients. If its caller goes away, the election ends.
-        answer: Answer<()>,
-    },
-    /// Drop the entries after `head_offset`, and follow the leader of `term`, which sends this.
-    Truncate {
-        namespace: String,
-        term: i64,
-        head_offset: i64,
-        /// Told the offset of the last entry left.
-        answer: Answer<i64>,
-    },
-    /// Take the entries of `stream`, of the leader of `term`.
-    Replicate {
-        namespace: String,
-        term: i64,
-        split: Option<SplitRange>,
-        stream: Stream,
-        /// Told as the stream starts, with the promise of how it ends.
-        answer: Answer<Promise<Result<(), ShardError>>>,
-    },
-    /// Put the snapshot of `stream`, of the leader of `term`, in the place of your log and of your
-    /// database.
-    InstallSnapshot {
-        namespace: String,
-        term: i64,
-        split: Option<SplitRange>,
-        stream: Stream,
-        /// Told once the shard follows with the snapshot, and has told the leader so.
         answer: Answer<()>,
     },
     /// Send your log to one more member. Only a leader takes it, and the two after it.
@@ -110,6 +80,37 @@ pub(crate) enum ShardChange {
     },
 }
 
+/// What a leader on another server asks a shard to change.
+pub(crate) enum ReplicationChange {
+    /// Drop the entries after `head_offset`, and follow the leader of `term`, which sends this.
+    Truncate {
+        namespace: String,
+        term: i64,
+        head_offset: i64,
+        /// Told the offset of the last entry left.
+        answer: Answer<i64>,
+    },
+    /// Take the entries of `stream`, of the leader of `term`.
+    Replicate {
+        namespace: String,
+        term: i64,
+        split: Option<SplitRange>,
+        stream: Stream,
+        /// Told as the stream starts, with the promise of how it ends.
+        answer: Answer<Promise<Result<(), ShardError>>>,
+    },
+    /// Put the snapshot of `stream`, of the leader of `term`, in the place of your log and of your
+    /// database.
+    InstallSnapshot {
+        namespace: String,
+        term: i64,
+        split: Option<SplitRange>,
+        stream: Stream,
+        /// Told once the shard follows with the snapshot, and has told the leader so.
+        answer: Answer<()>,
+    },
+}
+
 /// A stream of the leader of a shard: what it sends, and the replies to it.
 #[derive(Debug)]
 pub(crate) struct Stream {
@@ -117,67 +118,103 @@ pub(crate) struct Stream {
     pub(crate) replies: Replies,
 }
 
-/// What gives the answer to a change to its caller. Dropped without one, it tells them that the
-/// shard is closed.
-pub(crate) struct Answer<T> {
-    /// The call, as the server names it, with its shard and its term.
-    call: &'static str,
-    shard: i64,
-    term: i64,
-    resolver: Resolver<Result<T, ShardError>>,
-}
-
-impl<T> Answer<T> {
-    /// What gives the answer of `call`, for `shard` in `term`, and the promise of it.
-    pub(crate) fn new(
-        call: &'static str,
-        shard: i64,
-        term: i64,
-    ) -> (Self, Promise<Result<T, ShardError>>) {
-        let (resolver, answered) = promise();
-        let answer = Answer {
-            call,
-            shard,
-            term,
-            resolver,
-        };
-        (answer, answered)
-    }
-
-    /// Gives `result` to the caller, who logs a failure. This logs it if they are gone: the change
-    /// went on without them, and nobody else would hear of it.
-    pub(crate) fn resolve(self, result: Result<T, ShardError>) {
-        if let Err(Err(error)) = self.resolver.try_resolve(result) {
-            tracing::warn!(shard = self.shard, term = self.term, %error, "{} failed", self.call);
-        }
-    }
-
-    /// Waits until the caller is gone.
-    pub(crate) async fn abandoned(&mut self) {
-        self.resolver.abandoned().await;
+/// Gives `result` to the caller of a change, who logs a failure. The error if they are gone: the change
+/// went on without them, and nobody else hears of it.
+pub(crate) fn give<T>(answer: Answer<T>, result: Result<T, ShardError>) -> Result<(), ShardError> {
+    match answer.try_resolve(result) {
+        Err(Err(unheard)) => Err(unheard),
+        _ => Ok(()),
     }
 }
 
 impl ShardChange {
-    /// The term that the caller says, or [`INVALID_TERM`].
-    pub(crate) fn term(&self) -> i64 {
+    /// The call that asks for it, as the server names it, for the logs.
+    pub(crate) fn name(&self) -> &'static str {
         match self {
-            ShardChange::BecomeLeader { leadership, .. } => leadership.term,
-            ShardChange::AddFollower { new_follower, .. } => new_follower.term,
-            ShardChange::NewTerm { term, .. } => term.unwrap_or(INVALID_TERM),
-            ShardChange::Truncate { term, .. }
-            | ShardChange::Replicate { term, .. }
-            | ShardChange::InstallSnapshot { term, .. }
-            | ShardChange::RemoveObserver { term, .. }
-            | ShardChange::Freeze { term, .. }
-            | ShardChange::Delete { term, .. } => *term,
+            ShardChange::Control(change) => match **change {
+                ControlChange::NewTerm { .. } => "NewTerm",
+                ControlChange::BecomeLeader { .. } => "BecomeLeader",
+                ControlChange::AddFollower { .. } => "AddFollower",
+                ControlChange::RemoveObserver { .. } => "RemoveObserver",
+                ControlChange::Freeze { .. } => "FreezeShard",
+                ControlChange::Delete { .. } => "DeleteShard",
+            },
+            ShardChange::Replication(change) => match **change {
+                ReplicationChange::Truncate { .. } => "Truncate",
+                ReplicationChange::Replicate { .. } => "Replicate",
+                ReplicationChange::InstallSnapshot { .. } => "SendSnapshot",
+            },
         }
     }
 
+    /// The term that the caller says, or [`INVALID_TERM`].
+    pub(crate) fn term(&self) -> i64 {
+        match self {
+            ShardChange::Control(change) => match **change {
+                ControlChange::NewTerm { term, .. } => term.unwrap_or(INVALID_TERM),
+                ControlChange::BecomeLeader { ref leadership, .. } => leadership.term,
+                ControlChange::AddFollower {
+                    ref new_follower, ..
+                } => new_follower.term,
+                ControlChange::RemoveObserver { term, .. }
+                | ControlChange::Freeze { term, .. }
+                | ControlChange::Delete { term, .. } => term,
+            },
+            ShardChange::Replication(change) => change.term(),
+        }
+    }
+
+    /// The namespace, and the key sorting if any, that a shard whose files aren't open opens them
+    /// with first. None for a change that only a leader takes.
+    pub(crate) fn opens_with(&self) -> Option<(&str, Option<Encoder>)> {
+        let namespace = match self {
+            ShardChange::Control(change) => match &**change {
+                ControlChange::NewTerm {
+                    namespace, config, ..
+                } => {
+                    let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
+                    return Some((namespace, key_sorting));
+                }
+                ControlChange::BecomeLeader { namespace, .. }
+                | ControlChange::Delete { namespace, .. } => namespace,
+                ControlChange::AddFollower { .. }
+                | ControlChange::RemoveObserver { .. }
+                | ControlChange::Freeze { .. } => return None,
+            },
+            ShardChange::Replication(change) => match &**change {
+                ReplicationChange::Truncate { namespace, .. }
+                | ReplicationChange::Replicate { namespace, .. }
+                | ReplicationChange::InstallSnapshot { namespace, .. } => namespace,
+            },
+        };
+        Some((namespace, None))
+    }
+
+    /// Answers with `error`, without a change, as [`give`] does.
+    pub(crate) fn refuse(self, error: ShardError) -> Result<(), ShardError> {
+        match self {
+            ShardChange::Control(change) => match *change {
+                ControlChange::NewTerm { answer, .. } => give(answer, Err(error)),
+                ControlChange::Freeze { answer, .. } => give(answer, Err(error)),
+                ControlChange::BecomeLeader { answer, .. }
+                | ControlChange::AddFollower { answer, .. }
+                | ControlChange::RemoveObserver { answer, .. }
+                | ControlChange::Delete { answer, .. } => give(answer, Err(error)),
+            },
+            ShardChange::Replication(change) => match *change {
+                ReplicationChange::Truncate { answer, .. } => give(answer, Err(error)),
+                ReplicationChange::Replicate { answer, .. } => give(answer, Err(error)),
+                ReplicationChange::InstallSnapshot { answer, .. } => give(answer, Err(error)),
+            },
+        }
+    }
+}
+
+impl ControlChange {
     /// The term that it fences the shard in, if it is after `term`, and if this binary supports the
     /// features that it pins: the shard refuses it otherwise.
     pub(crate) fn new_term_after(&self, term: i64) -> Option<i64> {
-        let ShardChange::NewTerm {
+        let ControlChange::NewTerm {
             term: Some(new),
             config,
             ..
@@ -189,41 +226,15 @@ impl ShardChange {
         let is_taken = *new > term && feature::unsupported(pinned.copied()).is_empty();
         is_taken.then_some(*new)
     }
+}
 
-    /// The namespace, and the key sorting if any, that a shard whose files aren't open opens them
-    /// with first. None for a change that only a leader takes.
-    pub(crate) fn opens_with(&self) -> Option<(&str, Option<Encoder>)> {
-        match self {
-            ShardChange::NewTerm {
-                namespace, config, ..
-            } => {
-                let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
-                Some((namespace, key_sorting))
-            }
-            ShardChange::BecomeLeader { namespace, .. }
-            | ShardChange::Truncate { namespace, .. }
-            | ShardChange::Replicate { namespace, .. }
-            | ShardChange::InstallSnapshot { namespace, .. }
-            | ShardChange::Delete { namespace, .. } => Some((namespace, None)),
-            ShardChange::AddFollower { .. }
-            | ShardChange::RemoveObserver { .. }
-            | ShardChange::Freeze { .. } => None,
-        }
-    }
-
-    /// Answers with `error`, without a change.
-    pub(crate) fn refuse(self, error: ShardError) {
-        match self {
-            ShardChange::NewTerm { answer, .. } => answer.resolve(Err(error)),
-            ShardChange::Replicate { answer, .. } => answer.resolve(Err(error)),
-            ShardChange::Truncate { answer, .. } | ShardChange::Freeze { answer, .. } => {
-                answer.resolve(Err(error))
-            }
-            ShardChange::BecomeLeader { answer, .. }
-            | ShardChange::InstallSnapshot { answer, .. }
-            | ShardChange::AddFollower { answer, .. }
-            | ShardChange::RemoveObserver { answer, .. }
-            | ShardChange::Delete { answer, .. } => answer.resolve(Err(error)),
+impl ReplicationChange {
+    /// The term that the leader says, or [`INVALID_TERM`].
+    pub(crate) fn term(&self) -> i64 {
+        match *self {
+            ReplicationChange::Truncate { term, .. }
+            | ReplicationChange::Replicate { term, .. }
+            | ReplicationChange::InstallSnapshot { term, .. } => term,
         }
     }
 }

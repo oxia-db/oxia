@@ -50,8 +50,8 @@ impl<F: Fs + 'static, R: 'static> Serving<F, R> {
             quorum: Rc::clone(&leader.quorum),
             sessions: Rc::clone(&leader.sessions),
             reader: LeaderReader::new(leader),
-            log: leader.log.clone(),
-            committed: leader.committed.clone(),
+            log: leader.quorum.reader.clone(),
+            committed: leader.quorum.committed.clone(),
             term: leader.worker.reader.term(),
             is_frozen: Cell::new(false),
         }

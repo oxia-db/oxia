@@ -52,7 +52,7 @@ impl<F: Fs> LeaderReader<F> {
         LeaderReader {
             shard: shard_ctx.id,
             db: db.clone(),
-            committed: leader.committed.clone(),
+            committed: leader.quorum.committed.clone(),
             notifications_enabled: db.term().config.notifications_enabled,
             streams: Rc::clone(&shard_ctx.opened().streams.borrow()),
         }

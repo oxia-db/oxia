@@ -15,15 +15,17 @@
 //! The calls of the leaders of other servers to a shard, what comes in from them: its
 //! [`ShardReplication`]. What a leader here sends to the other members is in [`crate::replication`].
 
+use oxia_async::promise;
 use roble::Fs;
 
-use crate::change::{REPLICATE, SEND_SNAPSHOT, ShardChange, Stream, TRUNCATE};
+use crate::change::{ReplicationChange, Stream};
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::{Shard, ShardReplication, SplitRange};
 use oxia_stream::{Replies, Requests};
 
-/// They are changes, which the event loop makes.
+/// They are changes, which the event loop makes. A loop that has ended, or that ends, drops them, and
+/// what they answer with: the shard is closed then.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Shard<F, R> {
     async fn truncate(
         &self,
@@ -31,13 +33,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         term: i64,
         head_offset: i64,
     ) -> Result<i64, ShardError> {
-        self.tell(TRUNCATE, term, |answer| ShardChange::Truncate {
+        let (answer, answered) = promise();
+        let change = ReplicationChange::Truncate {
             namespace: namespace.to_owned(),
             term,
             head_offset,
             answer,
-        })
-        .await
+        };
+        let _ = self.replication.send(Box::new(change));
+        answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
     async fn append_entries(
@@ -48,15 +52,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        let replicated = self.tell(REPLICATE, term, |answer| ShardChange::Replicate {
+        let (answer, answered) = promise();
+        let change = ReplicationChange::Replicate {
             namespace: namespace.to_owned(),
             term,
             split,
             stream: Stream { requests, replies },
             answer,
-        });
+        };
+        let _ = self.replication.send(Box::new(change));
         // The follower serves it, while the shard takes other calls
-        let ended = replicated.await?;
+        let ended = answered.await.unwrap_or(Err(ShardError::Closed))?;
         ended.await.unwrap_or(Err(ShardError::StreamEnded))
     }
 
@@ -68,13 +74,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        self.tell(SEND_SNAPSHOT, term, |answer| ShardChange::InstallSnapshot {
+        let (answer, answered) = promise();
+        let change = ReplicationChange::InstallSnapshot {
             namespace: namespace.to_owned(),
             term,
             split,
             stream: Stream { requests, replies },
             answer,
-        })
-        .await
+        };
+        let _ = self.replication.send(Box::new(change));
+        answered.await.unwrap_or(Err(ShardError::Closed))
     }
 }

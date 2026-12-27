@@ -29,7 +29,7 @@ use crate::change::Stream;
 use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::state::{Outcome, ShardRole, ShardState};
+use crate::state::{Outcome, ShardState};
 use crate::storage;
 use crate::storage::OpenFiles;
 use oxia_stream::Requests;
@@ -59,7 +59,8 @@ use oxia_stream::Requests;
 ///   snapshot failed.
 pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
-    role: impl ShardRole<F, R>,
+    shard_ctx: &Rc<ShardContext<F, R>>,
+    state: ShardState<F, R>,
     term: i64,
     split: Option<SplitRange>,
     stream: Stream,
@@ -68,32 +69,31 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
         mut requests,
         replies,
     } = stream;
-    let shard_ctx = Rc::clone(role.shard_ctx());
     tracing::info!(
         namespace = shard_ctx.namespace(),
         shard = shard_ctx.id,
-        term = role.term(),
+        term = state.term(),
         "Installing snapshot..."
     );
     // Before the first chunk, which may never come: the leader of an earlier term may be gone
-    if let Err(error) = check_snapshot_term(&role, term) {
-        return (Some(role.into()), Err(error));
+    if let Err(error) = check_snapshot_term(&state, term) {
+        return (Some(state), Err(error));
     }
-    let first = match first_chunk(ctx, &role, &mut requests).await {
+    let first = match first_chunk(ctx, &state, &mut requests).await {
         Ok(Some(first)) => first,
-        Ok(None) => return (Some(role.into()), Ok(())),
-        Err(error) => return (Some(role.into()), Err(error)),
+        Ok(None) => return (Some(state), Ok(())),
+        Err(error) => return (Some(state), Err(error)),
     };
-    let files = role.stop().await;
-    let loaded = match load(ctx, &shard_ctx, split.as_ref(), &first, &mut requests).await {
+    let files = state.stop().await;
+    let loaded = match load(ctx, shard_ctx, split.as_ref(), &first, &mut requests).await {
         Ok(loaded) => loaded,
         Err(error) => return (Some(ShardState::new(shard_ctx, files)), Err(error)),
     };
     let heard = files.2.heard();
-    let files = match replace(&shard_ctx, files, loaded).await {
+    let files = match replace(shard_ctx, files, loaded).await {
         Ok(replaced) => replaced,
         Err(error) => {
-            let recovered = storage::recover(Rc::clone(&shard_ctx), heard).await;
+            let recovered = storage::recover(Rc::clone(shard_ctx), heard).await;
             let recovered = recovered.map(|files| ShardState::new(shard_ctx, files));
             return (recovered, Err(error));
         }
@@ -106,16 +106,16 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
         let error = ShardError::StreamEnded.change_failed("failed to send snapshot response");
         return (Some(ShardState::new(shard_ctx, files)), Err(error));
     }
-    let follower = Follower::new(Rc::clone(&shard_ctx), files, split);
+    let follower = Follower::new(shard_ctx, files, split);
     shard_ctx.become_follower();
-    (Some(follower.into()), Ok(()))
+    (Some(ShardState::Follower(follower)), Ok(()))
 }
 
-/// The first chunk of a snapshot, if the leader sends one: the shard, which is in `role`, stays
+/// The first chunk of a snapshot, if the leader sends one: the shard, which is in `state`, stays
 /// as it is until then.
 async fn first_chunk<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
-    role: &impl ShardRole<F, R>,
+    state: &ShardState<F, R>,
     requests: &mut Requests,
 ) -> Result<Option<Bytes>, ShardError> {
     let first = next_chunk(ctx, requests, "failed to read first snapshot chunk");
@@ -123,20 +123,20 @@ async fn first_chunk<F: Fs + 'static, R: ReplicationProvider + 'static>(
         return Ok(None);
     };
     let chunk = SnapshotChunkView::decode_view(&first).map_err(ShardError::MessageInvalid)?;
-    check_snapshot_term(role, chunk.term)?;
+    check_snapshot_term(state, chunk.term)?;
     Ok(Some(first))
 }
 
 /// Checks that a snapshot of the leader of `term`, or of one that doesn't say it, is for the shard,
-/// which is in `role`: one without a term takes any.
+/// which is in `state`: one without a term takes any.
 fn check_snapshot_term<F: Fs + 'static, R: ReplicationProvider + 'static>(
-    role: &impl ShardRole<F, R>,
+    state: &ShardState<F, R>,
     term: i64,
 ) -> Result<(), ShardError> {
-    if term == INVALID_TERM || role.term() == INVALID_TERM {
+    if term == INVALID_TERM || state.term() == INVALID_TERM {
         return Ok(());
     }
-    role.check_term(term)
+    state.check_term(term)
 }
 
 /// A snapshot that is on disk, whole, beside the log and the database of the shard.

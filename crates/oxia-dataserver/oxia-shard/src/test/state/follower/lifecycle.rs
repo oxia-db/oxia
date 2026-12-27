@@ -32,7 +32,7 @@ use roble::sim::SimFs;
 use super::fixtures::*;
 use crate::change::Stream;
 use crate::error::ShardError;
-use crate::state::{ShardRole, ShardState};
+use crate::state::ShardState;
 use crate::storage;
 use buffa::Message;
 use oxia_db::kvstore::tests::kv_metric;
@@ -72,11 +72,13 @@ async fn test_follower_restore_commit_offset() {
 async fn test_follower_stop_drops_its_handles_on_the_database() {
     simulate(async |env| {
         let (shard_ctx, files) = env.open_files().await;
-        let (state, fenced) = ShardState::new(shard_ctx, files).new_term(1, None).await;
+        let (state, fenced) = ShardState::new(&shard_ctx, files)
+            .new_term(&shard_ctx, Some(1), None)
+            .await;
         fenced.unwrap();
         let (leader, requests, replies) = LocalClient::open(AHEAD);
         let stream = Stream { requests, replies };
-        let (state, replicated) = state.unwrap().replicate(1, None, stream).await;
+        let (state, replicated) = state.unwrap().replicate(&shard_ctx, 1, None, stream).await;
         let ended = replicated.unwrap();
         let append = add_request(1, 0, &[("a", "0")], 0);
         leader.send(append.encode_to_vec()).await;

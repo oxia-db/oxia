@@ -24,8 +24,9 @@ use super::requests::{
     become_leader, become_leader_request, delete_shard, follower_head, get, new_term, write,
 };
 use crate::error::ShardError;
+use crate::state::ShardState;
 use crate::state::leader::quorum::{MAX_UNAPPLIED_WRITES, Proposal, ProposalWriter};
-use crate::state::{ShardRole, ShardState};
+use crate::state::leader::tests::fixtures::leader_of;
 use crate::storage;
 use crate::{Leadership, NewFollower, Observer, Role, ShardControl, ShardReplication, ShardWriter};
 use oxia_async::CancellationToken;
@@ -61,18 +62,21 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         *env.replication_provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
         env.replication_provider.block_snapshot.set(true);
         let (shard_ctx, files) = env.open_files().await;
-        let (state, ctx) = (ShardState::new(shard_ctx, files), CancellationToken::new());
-        let (state, fenced) = ShardState::new_term(state, 1, None).await;
+        let (state, ctx) = (ShardState::new(&shard_ctx, files), CancellationToken::new());
+        let (state, fenced) = state.new_term(&shard_ctx, Some(1), None).await;
         fenced.unwrap();
         let invalid = (INVALID_TERM, INVALID_OFFSET);
         let leadership = Leadership {
             features_supported: vec![Feature::FEATURE_DB_CHECKSUM.into()],
             ..become_leader_request(1, 2, &[("f1", invalid.0, invalid.1)])
         };
-        let (state, led) = state.unwrap().become_leader(&ctx, &leadership).await;
+        let (state, led) = state
+            .unwrap()
+            .become_leader(&shard_ctx, &ctx, &leadership)
+            .await;
         led.unwrap();
         let state = state.unwrap();
-        let leader = state.leader().unwrap();
+        let leader = leader_of(&state);
         let quorum = Rc::clone(leader.quorum());
         let write = Proposal::Write(puts(vec![put("a", "a")]));
         quorum.write(write).await.unwrap().await.unwrap();
@@ -109,14 +113,17 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
 async fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
     simulate(async |env| {
         let (shard_ctx, files) = env.open_files().await;
-        let (state, ctx) = (ShardState::new(shard_ctx, files), CancellationToken::new());
-        let (state, fenced) = ShardState::new_term(state, 1, None).await;
+        let (state, ctx) = (ShardState::new(&shard_ctx, files), CancellationToken::new());
+        let (state, fenced) = state.new_term(&shard_ctx, Some(1), None).await;
         fenced.unwrap();
         let leadership = become_leader_request(1, 2, &[]);
-        let (state, led) = state.unwrap().become_leader(&ctx, &leadership).await;
+        let (state, led) = state
+            .unwrap()
+            .become_leader(&shard_ctx, &ctx, &leadership)
+            .await;
         led.unwrap();
         let state = state.unwrap();
-        let leader = state.leader().unwrap();
+        let leader = leader_of(&state);
         leader.quorum().ctx().cancel();
         let follower = NewFollower {
             term: 1,
@@ -144,20 +151,21 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
         simulate(async move |env| {
             env.append_writes(0..1).await;
             let (shard_ctx, files) = env.open_files().await;
-            let (state, fenced) = ShardState::new(shard_ctx, files).new_term(2, None).await;
+            let (state, fenced) = ShardState::new(&shard_ctx, files)
+                .new_term(&shard_ctx, Some(2), None)
+                .await;
             fenced.unwrap();
             let state = state.unwrap();
-            let shard_ctx = state.shard_ctx().tasks.ctx().clone();
-            let ctx = shard_ctx.child_token();
+            let ctx = shard_ctx.tasks.ctx().child_token();
             // No other member holds its entries
             let leadership = become_leader_request(2, 2, &[]);
-            let mut leading = pin!(state.become_leader(&ctx, &leadership));
+            let mut leading = pin!(state.become_leader(&shard_ctx, &ctx, &leadership));
             for _ in 0..turns {
                 assert!(poll_now(leading.as_mut()).is_pending());
                 yield_now().await;
             }
             assert!(poll_now(leading.as_mut()).is_pending());
-            shard_ctx.cancel();
+            shard_ctx.tasks.ctx().cancel();
             yield_now().await;
             let (state, led) = leading.await;
             let err = led.unwrap_err();
@@ -176,14 +184,19 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
 async fn test_leader_controller_closes_with_sessions_that_wait_for_room() {
     simulate(async |env| {
         let (shard_ctx, files) = env.open_files().await;
-        let (state, fenced) = ShardState::new(shard_ctx, files).new_term(1, None).await;
+        let (state, fenced) = ShardState::new(&shard_ctx, files)
+            .new_term(&shard_ctx, Some(1), None)
+            .await;
         fenced.unwrap();
         // No other member holds its entries
         let (leadership, ctx) = (become_leader_request(1, 2, &[]), CancellationToken::new());
-        let (state, led) = state.unwrap().become_leader(&ctx, &leadership).await;
+        let (state, led) = state
+            .unwrap()
+            .become_leader(&shard_ctx, &ctx, &leadership)
+            .await;
         led.unwrap();
         let state = state.unwrap();
-        let leader = state.leader().unwrap();
+        let leader = leader_of(&state);
         let quorum = Rc::clone(leader.quorum());
         let mut in_the_log = Vec::new();
         for _ in 1..MAX_UNAPPLIED_WRITES {

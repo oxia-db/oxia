@@ -16,36 +16,31 @@
 
 use std::rc::Rc;
 
-use oxia_async::{CancellationToken, Promise};
-use oxia_db::{Database, DatabaseReader, DbReader, INVALID_TERM};
+use oxia_async::Promise;
+use oxia_db::{Database, DatabaseReader, DbReader};
 use roble::Fs;
 
-use super::snapshot;
 use super::upstream::Upstream;
+use crate::SplitRange;
 use crate::change::Stream;
 use crate::context::ShardContext;
 use crate::error::ShardError;
-use crate::replication::ReplicationProvider;
-use crate::state::fenced::{check_new_term, fence, truncate};
-use crate::state::leader;
-use crate::state::{Outcome, ShardRole};
 use crate::storage::OpenFiles;
-use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// A shard that takes the entries of the leader of its term, and applies those that the
 /// leader committed.
-pub(crate) struct Follower<F: Fs, R> {
+pub(crate) struct Follower<F: Fs> {
     /// What has the log and the database, for the entries of the streams of the leader.
-    upstream: Upstream<F, R>,
+    upstream: Upstream<F>,
     /// The range of the split child that the member observes the parent for, in this term.
-    split: Option<SplitRange>,
+    pub(in crate::state) split: Option<SplitRange>,
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
+impl<F: Fs + 'static> Follower<F> {
     /// The follower of `files`, whose role ended: it has nothing of the leader yet, and keeps
     /// only what is in the range of `split`, if any, of what it applies.
-    pub(crate) fn new(
-        shard_ctx: Rc<ShardContext<F, R>>,
+    pub(crate) fn new<R: 'static>(
+        shard_ctx: &Rc<ShardContext<F, R>>,
         files: OpenFiles<F>,
         split: Option<SplitRange>,
     ) -> Self {
@@ -56,7 +51,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
         let (log, db, _) = &files;
         shard_ctx.become_fenced(db.reader().term().number, log.reader().clone());
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
-        let upstream = Upstream::new(shard_ctx, files, hash_range);
+        let upstream = Upstream::new(Rc::clone(shard_ctx), files, hash_range);
         Follower { upstream, split }
     }
 
@@ -66,124 +61,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
         self.upstream.follow(stream)
     }
 
-    pub(super) fn is_streaming(&self) -> bool {
-        self.upstream.is_streaming()
-    }
-}
-
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Follower<F, R> {
-    fn shard_ctx(&self) -> &Rc<ShardContext<F, R>> {
-        self.upstream.shard_ctx()
-    }
-
-    fn reader(&self) -> &DbReader<F> {
+    /// The database, for everyone who reads it.
+    pub(crate) fn reader(&self) -> &DbReader<F> {
         self.upstream.reader()
     }
 
-    async fn stop(self) -> OpenFiles<F> {
+    pub(crate) async fn stop(self) -> OpenFiles<F> {
         self.upstream.close().await
     }
 
-    async fn new_term(
-        self,
-        term: i64,
-        config: Option<&NewTermConfig>,
-    ) -> Outcome<F, R, FencedHead> {
-        if let Err(error) = check_new_term(&self, term, config) {
-            return (Some(self.into()), Err(error));
-        }
-        let shard_ctx = Rc::clone(self.shard_ctx());
-        let files = self.stop().await;
-        fence(shard_ctx, files, term, config).await
-    }
-
-    async fn become_leader(
-        self,
-        ctx: &CancellationToken,
-        leadership: &Leadership,
-    ) -> Outcome<F, R, ()> {
-        if let Err(error) = self.check_term(leadership.term) {
-            return (Some(self.into()), Err(error));
-        }
-        let shard_ctx = Rc::clone(self.shard_ctx());
-        let files = self.stop().await;
-        leader::become_leader(ctx, shard_ctx, files, leadership).await
-    }
-
-    async fn truncate(self, term: i64, head_offset: i64) -> Outcome<F, R, i64> {
-        let role = self.role();
-        let refused = if self.is_streaming() {
-            Some(ShardError::StreamAlreadyOpen)
-        } else if role == Role::Follower {
-            Some(ShardError::RoleInvalid { role })
-        } else {
-            self.check_term(term).err()
-        };
-        if let Some(error) = refused {
-            return (Some(self.into()), Err(error));
-        }
-        let split = self.split.clone();
-        let shard_ctx = Rc::clone(self.shard_ctx());
-        let mut files = self.stop().await;
-        let truncated = truncate(&mut files.0, &shard_ctx, head_offset).await;
-        let follower = Follower::new(shard_ctx, files, split);
-        if truncated.is_ok() {
-            follower.shard_ctx().become_follower();
-        }
-        (Some(follower.into()), truncated)
-    }
-
-    /// A stream of the leader of the term takes the place of the one before. One that
-    /// doesn't say its term doesn't, as it may be of an earlier leader.
-    async fn replicate(
-        mut self,
-        term: i64,
-        split: Option<SplitRange>,
-        stream: Stream,
-    ) -> Outcome<F, R, Promise<Result<(), ShardError>>> {
-        let is_streaming = self.is_streaming();
-        if term == INVALID_TERM && is_streaming {
-            return (Some(self.into()), Err(ShardError::StreamAlreadyOpen));
-        }
-        if term != INVALID_TERM
-            && let Err(error) = self.check_term(term)
-        {
-            return (Some(self.into()), Err(error));
-        }
-        if is_streaming {
-            let shard_ctx = self.shard_ctx();
-            tracing::warn!(
-                namespace = shard_ctx.namespace(),
-                shard = shard_ctx.id,
-                term,
-                "Replacing the replication stream of the leader"
-            );
-        }
-        if split.is_some() && split != self.split {
-            let shard_ctx = Rc::clone(self.shard_ctx());
-            let files = self.stop().await;
-            // Once its stream has ended, whose first entry makes it a follower
-            let role = shard_ctx.role();
-            self = Follower::new(shard_ctx, files, split);
-            if role == Role::Follower {
-                self.shard_ctx().become_follower();
-            }
-        }
-        let ended = self.follow(stream);
-        (Some(self.into()), Ok(ended))
-    }
-
-    async fn install_snapshot(
-        self,
-        ctx: &CancellationToken,
-        term: i64,
-        split: Option<SplitRange>,
-        stream: Stream,
-    ) -> Outcome<F, R, ()> {
-        if self.is_streaming() {
-            return (Some(self.into()), Err(ShardError::StreamAlreadyOpen));
-        }
-        let split = split.or_else(|| self.split.clone());
-        snapshot::install(ctx, self, term, split, stream).await
+    /// Whether a stream of the leader is open.
+    pub(crate) fn is_streaming(&self) -> bool {
+        self.upstream.is_streaming()
     }
 }

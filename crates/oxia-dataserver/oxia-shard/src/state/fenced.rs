@@ -23,25 +23,19 @@
 use std::rc::Rc;
 
 use buffa::EnumValue;
-use oxia_async::{CancellationToken, Promise};
-use oxia_db::{
-    Database, DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM, Term, TermConfig, feature,
-};
+use oxia_db::{Database, DatabaseReader, INVALID_OFFSET, Term, TermConfig, feature};
 use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
-use crate::change::Stream;
+use crate::NewTermConfig;
 use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::state::apply_committed::{ApplyWorker, Applying};
-use crate::state::follower::{Follower, snapshot};
-use crate::state::leader;
-use crate::state::{CommitOffset, Outcome, ShardRole, ShardState};
+use crate::state::{CommitOffset, Outcome, ShardState};
 use crate::storage;
 use crate::storage::OpenFiles;
 use crate::storage::log::Log;
-use crate::{Leadership, NewTermConfig, SplitRange};
 
 /// Where the log of a shard ends once it is fenced in a new term, which the
 /// coordinator elects the leader from.
@@ -65,30 +59,38 @@ pub(crate) struct Fenced<F: Fs, R> {
     shard_ctx: Rc<ShardContext<F, R>>,
     log: Log,
     commit: CommitOffset,
-    worker: ApplyWorker<F>,
+    pub(super) worker: ApplyWorker<F>,
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
     /// The shard of `files`, whose role ended, or that just opened.
-    pub(crate) fn new(shard_ctx: Rc<ShardContext<F, R>>, files: OpenFiles<F>) -> Self {
+    pub(crate) fn new(shard_ctx: &Rc<ShardContext<F, R>>, files: OpenFiles<F>) -> Self {
         let (log, db, commit) = files;
         let term = db.reader().term().number;
         shard_ctx.become_fenced(term, log.reader().clone());
         let ctx = shard_ctx.tasks.ctx().child_token();
-        let applying = Applying::new(&shard_ctx, term, log.reader(), commit.committed());
+        let applying = Applying::new(shard_ctx, term, log.reader(), commit.committed());
         let worker = ApplyWorker::new(ctx, applying, db);
         Fenced {
-            shard_ctx,
+            shard_ctx: Rc::clone(shard_ctx),
             log,
             commit,
             worker,
         }
     }
 
+    pub(super) async fn stop(self) -> OpenFiles<F> {
+        (self.log, self.worker.stop().await, self.commit)
+    }
+
     /// Where the log ends, for the election, and what is known to be committed: the leader
     /// of the term doesn't truncate the shard below it.
     async fn head(&self) -> Result<FencedHead, ShardError> {
-        let (shard_ctx, reader, term) = (&self.shard_ctx, self.log.reader(), self.term());
+        let (shard_ctx, reader, term) = (
+            &self.shard_ctx,
+            self.log.reader(),
+            self.worker.reader.term().number,
+        );
         let mut head_entry_id = reader.last_entry_id().await?;
         if head_entry_id.offset == INVALID_OFFSET {
             // A log without an entry, as after a snapshot, ends where the database does, at an
@@ -115,90 +117,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Fenced<F, R> {
-    fn shard_ctx(&self) -> &Rc<ShardContext<F, R>> {
-        &self.shard_ctx
-    }
-
-    fn reader(&self) -> &DbReader<F> {
-        &self.worker.reader
-    }
-
-    async fn stop(self) -> OpenFiles<F> {
-        (self.log, self.worker.stop().await, self.commit)
-    }
-
-    async fn new_term(
-        self,
-        term: i64,
-        config: Option<&NewTermConfig>,
-    ) -> Outcome<F, R, FencedHead> {
-        if let Err(error) = check_new_term(&self, term, config) {
-            return (Some(self.into()), Err(error));
-        }
-        let shard_ctx = Rc::clone(&self.shard_ctx);
-        let files = self.stop().await;
-        fence(shard_ctx, files, term, config).await
-    }
-
-    async fn become_leader(
-        self,
-        ctx: &CancellationToken,
-        leadership: &Leadership,
-    ) -> Outcome<F, R, ()> {
-        if let Err(error) = self.check_term(leadership.term) {
-            return (Some(self.into()), Err(error));
-        }
-        let shard_ctx = Rc::clone(&self.shard_ctx);
-        let files = self.stop().await;
-        leader::become_leader(ctx, shard_ctx, files, leadership).await
-    }
-
-    async fn truncate(mut self, term: i64, head_offset: i64) -> Outcome<F, R, i64> {
-        if let Err(error) = self.check_term(term) {
-            return (Some(self.into()), Err(error));
-        }
-        match truncate(&mut self.log, &self.shard_ctx, head_offset).await {
-            Ok(head_offset) => {
-                let shard_ctx = Rc::clone(&self.shard_ctx);
-                let files = self.stop().await;
-                let follower = Follower::new(shard_ctx, files, None);
-                follower.shard_ctx().become_follower();
-                (Some(follower.into()), Ok(head_offset))
-            }
-            Err(error) => (Some(self.into()), Err(error)),
-        }
-    }
-
-    async fn replicate(
-        self,
-        term: i64,
-        split: Option<SplitRange>,
-        stream: Stream,
-    ) -> Outcome<F, R, Promise<Result<(), ShardError>>> {
-        if term != INVALID_TERM
-            && let Err(error) = self.check_term(term)
-        {
-            return (Some(self.into()), Err(error));
-        }
-        let shard_ctx = Rc::clone(&self.shard_ctx);
-        let files = self.stop().await;
-        let mut follower = Follower::new(shard_ctx, files, split);
-        let ended = follower.follow(stream);
-        (Some(follower.into()), Ok(ended))
-    }
-
-    async fn install_snapshot(
-        self,
-        ctx: &CancellationToken,
-        term: i64,
-        split: Option<SplitRange>,
-        stream: Stream,
-    ) -> Outcome<F, R, ()> {
-        snapshot::install(ctx, self, term, split, stream).await
-    }
-}
-
 /// Fences the shard of `files`, whose role ended, in `term`, with `config`, once they
 /// are [checked](check_new_term).
 ///
@@ -206,7 +124,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Fenc
 /// opened, before the first term, sorts its keys hierarchically. If it can't, it stays
 /// as it was, for the next new term to convert.
 pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
-    shard_ctx: Rc<ShardContext<F, R>>,
+    shard_ctx: &Rc<ShardContext<F, R>>,
     files: OpenFiles<F>,
     term: i64,
     config: Option<&NewTermConfig>,
@@ -220,7 +138,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
             // The open converts the database, once the two are closed. The log stays
             storage::close(log, db).await?;
             storage::open(
-                Rc::clone(&shard_ctx),
+                Rc::clone(shard_ctx),
                 shard_ctx.namespace(),
                 Some(key_sorting),
             )
@@ -230,7 +148,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
             Ok(converted) => converted,
             Err(error) => {
                 let error = error.change_failed("database conversion failed");
-                let recovered = storage::recover(Rc::clone(&shard_ctx), heard).await;
+                let recovered = storage::recover(Rc::clone(shard_ctx), heard).await;
                 let recovered = recovered.map(|files| ShardState::new(shard_ctx, files));
                 return (recovered, Err(error));
             }
@@ -252,7 +170,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     let fenced = Fenced::new(shard_ctx, (log, db, commit));
     let head = fenced.head().await;
     let head = head.map_err(|error| error.change_failed("get head entry failed"));
-    (Some(fenced.into()), head)
+    (Some(ShardState::Fenced(fenced)), head)
 }
 
 /// Drops the entries of `log`, of the shard of `shard_ctx`, after `head_offset`, the last one that it has
@@ -298,7 +216,7 @@ pub(crate) async fn truncate<F: Fs, R>(
     Ok(log.reader().last_offset())
 }
 
-/// Checks that the shard, which is in `role`, can take `term`, with `config`, before anything of it
+/// Checks that the shard, whose term is `current`, can take `term`, with `config`, before anything of it
 /// changes.
 ///
 /// # Errors
@@ -306,12 +224,12 @@ pub(crate) async fn truncate<F: Fs, R>(
 /// - [`ShardError::TermInvalid`]: the term is before the shard's.
 /// - [`ShardError::TermFeaturesUnsupported`]: it pins features that this binary doesn't
 ///   support.
-pub(crate) fn check_new_term<F: Fs + 'static, R: ReplicationProvider + 'static>(
-    role: &impl ShardRole<F, R>,
+pub(crate) fn check_new_term<F: Fs, R>(
+    shard_ctx: &ShardContext<F, R>,
+    current: i64,
     term: i64,
     config: Option<&NewTermConfig>,
 ) -> Result<(), ShardError> {
-    let (shard_ctx, current) = (role.shard_ctx(), role.term());
     if term < current {
         tracing::warn!(
             namespace = shard_ctx.namespace(),

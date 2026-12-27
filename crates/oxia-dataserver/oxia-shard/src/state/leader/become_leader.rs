@@ -71,7 +71,7 @@ pub struct Leadership {
 /// - Those of the database and of the log, and of an entry that doesn't apply.
 pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
-    shard_ctx: Rc<ShardContext<F, R>>,
+    shard_ctx: &Rc<ShardContext<F, R>>,
     files: OpenFiles<F>,
     leadership: &Leadership,
 ) -> Outcome<F, R, ()> {
@@ -88,16 +88,16 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     let tasks = Tasks::new(shard_ctx.tasks.ctx().child_token());
     let (quorum, writes) = Quorum::new(
         tasks.ctx().child_token(),
-        &shard_ctx,
+        shard_ctx,
         term,
         (log, commit),
         head,
         leadership.replication_factor,
     );
-    let mut applying = Applying::new(&shard_ctx, term, &reader, &committed).finishing(writes);
+    let mut applying = Applying::new(shard_ctx, term, &reader, &committed).finishing(writes);
     let caught_up = catch_up(
         ctx,
-        &shard_ctx,
+        shard_ctx,
         &reader,
         &mut db,
         &quorum,
@@ -118,11 +118,9 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     } = stored_sessions;
     let quorum = Rc::new(quorum);
     let ctx = tasks.ctx().child_token();
-    let sessions = Sessions::new(ctx, &shard_ctx, Rc::clone(&quorum), sessions);
+    let sessions = Sessions::new(ctx, shard_ctx, Rc::clone(&quorum), sessions);
     let leader = Leader {
-        shard_ctx: Rc::clone(&shard_ctx),
-        log: reader,
-        committed,
+        shard_ctx: Rc::clone(shard_ctx),
         worker: ApplyWorker::new(tasks.ctx().child_token(), applying, db),
         quorum,
         sessions: Rc::new(sessions),
@@ -139,7 +137,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         term,
         "Started leading the shard"
     );
-    (Some(leader.into()), Ok(()))
+    (Some(ShardState::Leader(leader)), Ok(()))
 }
 
 /// Commits `log`, once the followers of `leadership` are attached, and applies it to `db` with
@@ -232,7 +230,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         orphaned_ephemerals: Vec<Vec<u8>>,
     ) -> Result<(), ShardError> {
         let (shard_ctx, db) = (&self.shard_ctx, &self.worker.reader);
-        let applied_offset = self.log.applied_offset();
+        let applied_offset = self.quorum.reader.applied_offset();
         self.enable_features(&leadership.features_supported).await?;
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
         if let Some(interval) = shard_ctx.config.checksum_interval {

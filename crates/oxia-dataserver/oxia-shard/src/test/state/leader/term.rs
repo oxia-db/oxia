@@ -14,7 +14,7 @@
 
 //! The tests of the changes of term and of role.
 
-use crate::state::{ShardRole, ShardState};
+use crate::state::ShardState;
 use crate::storage::log::tests::entry_at;
 use crate::{Leadership, NewTermConfig, Role, ShardControl, ShardWriter};
 use oxia_async::CancellationToken;
@@ -601,8 +601,8 @@ async fn test_leader_controller_become_leader_fails_when_the_features_cant_be_en
         let (shard_ctx, (log, db, mut commit)) = env.open_files().await;
         commit.hear(5);
         let wal = log.wal().clone();
-        let (state, fenced) = ShardState::new(shard_ctx, (log, db, commit))
-            .new_term(1, None)
+        let (state, fenced) = ShardState::new(&shard_ctx, (log, db, commit))
+            .new_term(&shard_ctx, Some(1), None)
             .await;
         assert_eq!(fenced.unwrap().commit_offset, 5);
         let state = state.unwrap();
@@ -614,14 +614,14 @@ async fn test_leader_controller_become_leader_fails_when_the_features_cant_be_en
             ..become_leader_request(1, 1, &[])
         };
         let (state, led) = state
-            .become_leader(&CancellationToken::new(), &leadership)
+            .become_leader(&shard_ctx, &CancellationToken::new(), &leadership)
             .await;
         let err = led.unwrap_err();
         assert!(matches!(err, ShardError::LogFailed(_)), "{err}");
         let state = state.unwrap();
         let term = state.term();
-        assert_eq!((state.role(), term), (Role::Fenced, 1));
-        let (state, fenced) = state.new_term(2, None).await;
+        assert_eq!((shard_ctx.role(), term), (Role::Fenced, 1));
+        let (state, fenced) = state.new_term(&shard_ctx, Some(2), None).await;
         assert_eq!(fenced.unwrap().commit_offset, 5);
         let (log, db, _) = state.unwrap().stop().await;
         let _ = storage::close(log, db).await;

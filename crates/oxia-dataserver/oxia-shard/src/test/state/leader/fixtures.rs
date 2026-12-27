@@ -36,7 +36,8 @@ use super::requests::{become_leader, become_leader_request, get, new_term, write
 use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::tests::FakeReplicationProvider;
-use crate::state::{ShardRole, ShardState};
+use crate::state::ShardState;
+use crate::state::leader::Leader;
 use crate::storage;
 use crate::storage::log::tests::{
     TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
@@ -59,6 +60,16 @@ pub(crate) struct Env {
     pub(crate) wal_dir: Rc<TempDir>,
     pub(crate) replication_provider: Rc<FakeReplicationProvider>,
     pub(in crate::state::leader) checksum_interval: Option<Duration>,
+}
+
+/// The leader that `state` is.
+pub(in crate::state::leader) fn leader_of(
+    state: &ShardState<SimFs, FakeReplicationProvider>,
+) -> &Leader<SimFs, FakeReplicationProvider> {
+    match state {
+        ShardState::Leader(leader) => leader,
+        _ => panic!("the shard doesn't lead"),
+    }
 }
 
 impl Env {
@@ -96,11 +107,14 @@ impl Env {
         &self,
     ) -> ShardState<SimFs, FakeReplicationProvider> {
         let (shard_ctx, files) = self.open_files().await;
-        let state = ShardState::new(shard_ctx, files);
-        let (state, fenced) = state.new_term(1, None).await;
+        let state = ShardState::new(&shard_ctx, files);
+        let (state, fenced) = state.new_term(&shard_ctx, Some(1), None).await;
         fenced.unwrap();
         let (leadership, ctx) = (become_leader_request(1, 1, &[]), CancellationToken::new());
-        let (state, led) = state.unwrap().become_leader(&ctx, &leadership).await;
+        let (state, led) = state
+            .unwrap()
+            .become_leader(&shard_ctx, &ctx, &leadership)
+            .await;
         led.unwrap();
         state.unwrap()
     }

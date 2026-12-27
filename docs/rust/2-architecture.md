@@ -258,7 +258,8 @@ task of its own, which alone changes its state (§3.3). It waits for one thing a
 looks for them in this order:
 
 1. The end of its context, which the server cancels as it closes. It ends the loop.
-2. A change that the coordinator, or the leader on another server, asks for.
+2. What the coordinator asks for, then what the leaders on other servers ask for. Each comes by a
+   channel of its own.
 3. The end of the change that is under way. A deletion says with it that the files are gone:
    the loop then cancels the context of the shard itself, answers, and ends as in 1.
 
@@ -266,18 +267,25 @@ It handles each in a plain function, which waits for nothing. What takes time ru
 the loop: a change is a task of its own, which takes the state by value, and comes back
 with the next one and with the answer to its caller. The loop takes the state first, so
 whoever hears the answer finds the shard in its next role. The changes that come meanwhile
-wait in the loop, and start in the order in which they came. After the loop, those that
+wait in the loop. Those of the coordinator start before those of the leaders, so that an election
+waits for no stream, and those of one path in the order in which they came. After the loop, those that
 wait hear that the shard is closed, the change under way ends, then the role, and the files
 close.
 
-What the director holds is the `Shard`, which has the trait of each caller. It starts the loop as it is made, and nobody else knows of it. A shard closes once its
-last holder drops it, too: the loop then still has the files to close. So what the
-parts of a shard share is apart from it, in the `ShardContext`: its id, its configuration, its
+What the director holds is the `Shard`, which has the trait of each caller. It starts the loop
+as it is made, and nobody else knows of it. A shard closes once its last holder drops it, too:
+the loop then still has the files to close. So what the parts of a shard share is apart from it, in the `ShardContext`: its id, its configuration, its
 tasks, what it shows, and, once its files are open, its namespace and its metrics. The coroutines
 of the shard hold that one, never the `Shard`, which they would keep for ever.
 
 **What a shard shows** changes in one line of the state that begins: `become_fenced`,
 `become_follower`, `become_leader`, `become_not_member`, or `become_closed` without the files.
+
+**No order between the two paths is needed.** The terms give it: a leader calls this member only
+once the coordinator has had its answer to the new term, and a change of an earlier term is
+refused. Only a leader that doesn't say its term could be taken for another: so once a change of
+the coordinator has raised the term, or made this member its leader, the streams and the snapshots
+without a term that wait end, before the answer is given. They are of an earlier leader.
 
 **Who doesn't wait.** The clients and `GetStatus` don't go through the loop. Each role
 shows itself as it starts: its term and a reader of its log, and a leader what its
@@ -309,8 +317,8 @@ server may be gone, and its connection can seem alive for two hours
 ([routing](3-routing.md) §8). So each change has a context, which ends that wait and
 nothing else. What can't be cut, such as a flush, runs to its end. These cancel it:
 
-- **A later term**, which also goes ahead of the calls that wait: they are of earlier
-  terms, and hear so after it. The member has to take part in the election.
+- **A later term**, which also goes ahead of what else the coordinator asked for: that is of
+  earlier terms, and hears so after it. The member has to take part in the election.
 - **The deletion of the shard.** A split that starts over deletes members that may still
   be installing a snapshot.
 - **The next snapshot of the same leader, or its next stream**, for the install of a
@@ -347,12 +355,12 @@ find the ones nobody has guarded ([testing](5-testing.md) §5).
 A shard whose files are open has a state: the role that it has in its term, with all
 that belongs to it. It is one of the four values of the enum `ShardState` of
 `oxia-shard`. Each is a type with a module of its own in `state`, so that what only a
-leader has, for example, is all in one place. They implement the same trait, `ShardRole`: what
-a shard does in that state with each call that can change it.
+leader has, for example, is all in one place. What each change does in each state is in
+`state/state.rs`, a function for each change, with a table of them all at the top.
 
 | State | When | In `state` |
 |---|---|---|
-| `NotMember` | It has no term: a leader called this member before the coordinator did, or the member lost its files. | `notmember` |
+| `NotMember` | It has no term: a leader called this member before the coordinator did, or the member lost its files. Nothing works on them. | its files alone |
 | `Fenced` | Its term has no leader yet, as far as this member knows. | `fenced` |
 | `Follower` | It takes the entries of the leader of its term. | `follower` |
 | `Leader` | It leads its term. It alone serves the clients. | `leader` |

@@ -92,8 +92,8 @@ The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
   `state/`.
 - **Ownership**: a directory is inside the one of its owner, e.g. the quorum in `leader/`, as only a leader has one.
   What several own is in the nearest directory that they share.
-- **Names**: the directory of a type is its name in lower case, without a `_`, e.g. `leader/` and `notmember/`.
-- **Traits**: a trait is for what several types implement, e.g. the states of a shard, or for what another crate calls:
+- **Names**: the directory of a type is its name in lower case, without a `_`, e.g. `leader/` and `follower/`.
+- **Traits**: a trait is for what several types implement, or for what another crate calls:
   then the trait has the full name and the type a short one, e.g. `Database` and `Db`. Without a trait, the docs
   of the `mod.rs` say what its main type does. The `impl`s are in the files of the types, and a trait that is private
   to the crate is with its module.
