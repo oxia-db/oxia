@@ -20,15 +20,11 @@
 //! - it [drops](truncate) those that the leader of the term doesn't have,
 //!   when the leader asks.
 
-use std::rc::Rc;
-
 use buffa::EnumValue;
 use oxia_db::{Database, DatabaseReader, INVALID_OFFSET, Term, TermConfig, feature};
 use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
-use crate::NewTermConfig;
-use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::state::apply_committed::{ApplyWorker, Applying};
@@ -36,6 +32,7 @@ use crate::state::{CommitOffset, Outcome, ShardState};
 use crate::storage;
 use crate::storage::OpenFiles;
 use crate::storage::log::Log;
+use crate::{NewTermConfig, Shard};
 
 /// Where the log of a shard ends once it is fenced in a new term, which the
 /// coordinator elects the leader from.
@@ -56,7 +53,7 @@ pub struct FencedHead {
 /// entry, and tells the coordinator where its log ends. It still applies the entries that
 /// it knows are committed.
 pub(crate) struct Fenced<F: Fs, R> {
-    shard_ctx: Rc<ShardContext<F, R>>,
+    shard: Shard<F, R>,
     log: Log,
     commit: CommitOffset,
     pub(super) worker: ApplyWorker<F>,
@@ -64,15 +61,15 @@ pub(crate) struct Fenced<F: Fs, R> {
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
     /// The shard of `files`, whose role ended, or that just opened.
-    pub(crate) fn new(shard_ctx: &Rc<ShardContext<F, R>>, files: OpenFiles<F>) -> Self {
+    pub(crate) fn new(shard: &Shard<F, R>, files: OpenFiles<F>) -> Self {
         let (log, db, commit) = files;
         let term = db.reader().term().number;
-        shard_ctx.become_fenced(term, log.reader().clone());
-        let ctx = shard_ctx.tasks.ctx().child_token();
-        let applying = Applying::new(shard_ctx, term, log.reader(), commit.committed());
+        shard.become_fenced(term, log.reader().clone());
+        let ctx = shard.inner.tasks.ctx().child_token();
+        let applying = Applying::new(shard, term, log.reader(), commit.committed());
         let worker = ApplyWorker::new(ctx, applying, db);
         Fenced {
-            shard_ctx: Rc::clone(shard_ctx),
+            shard: shard.clone(),
             log,
             commit,
             worker,
@@ -86,8 +83,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
     /// Where the log ends, for the election, and what is known to be committed: the leader
     /// of the term doesn't truncate the shard below it.
     async fn head(&self) -> Result<FencedHead, ShardError> {
-        let (shard_ctx, reader, term) = (
-            &self.shard_ctx,
+        let (shard, reader, term) = (
+            &self.shard,
             self.log.reader(),
             self.worker.reader.term().number,
         );
@@ -99,8 +96,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
         }
         let commit_offset = self.commit.committed().get().max(self.commit.heard());
         tracing::info!(
-            namespace = shard_ctx.namespace(),
-            shard = shard_ctx.id,
+            namespace = shard.namespace(),
+            shard = shard.inner.id,
             term,
             head_term = head_entry_id.term,
             head_offset = head_entry_id.offset,
@@ -124,7 +121,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
 /// opened, before the first term, sorts its keys hierarchically. If it can't, it stays
 /// as it was, for the next new term to convert.
 pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
-    shard_ctx: &Rc<ShardContext<F, R>>,
+    shard: &Shard<F, R>,
     files: OpenFiles<F>,
     term: i64,
     config: Option<&NewTermConfig>,
@@ -137,19 +134,14 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
         let converted = async {
             // The open converts the database, once the two are closed. The log stays
             storage::close(log, db).await?;
-            storage::open(
-                Rc::clone(shard_ctx),
-                shard_ctx.namespace(),
-                Some(key_sorting),
-            )
-            .await
+            storage::open(shard, shard.namespace(), Some(key_sorting)).await
         };
         (log, db, commit) = match converted.await {
             Ok(converted) => converted,
             Err(error) => {
                 let error = error.change_failed("database conversion failed");
-                let recovered = storage::recover(Rc::clone(shard_ctx), heard).await;
-                let recovered = recovered.map(|files| ShardState::new(shard_ctx, files));
+                let recovered = storage::recover(shard, heard).await;
+                let recovered = recovered.map(|files| ShardState::new(shard, files));
                 return (recovered, Err(error));
             }
         };
@@ -162,18 +154,15 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     };
     if let Err(error) = db.set_term(&recorded, storage::now_millis()).await {
         let error = ShardError::from(error).change_failed("persistent term failed");
-        return (
-            Some(ShardState::new(shard_ctx, (log, db, commit))),
-            Err(error),
-        );
+        return (Some(ShardState::new(shard, (log, db, commit))), Err(error));
     }
-    let fenced = Fenced::new(shard_ctx, (log, db, commit));
+    let fenced = Fenced::new(shard, (log, db, commit));
     let head = fenced.head().await;
     let head = head.map_err(|error| error.change_failed("get head entry failed"));
     (Some(ShardState::Fenced(fenced)), head)
 }
 
-/// Drops the entries of `log`, of the shard of `shard_ctx`, after `head_offset`, the last one that it has
+/// Drops the entries of `log`, of `shard`, after `head_offset`, the last one that it has
 /// in common with the leader. Returns the offset of the last one left.
 ///
 /// # Errors
@@ -184,7 +173,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
 ///   majority committed.
 pub(crate) async fn truncate<F: Fs, R>(
     log: &mut Log,
-    shard_ctx: &ShardContext<F, R>,
+    shard: &Shard<F, R>,
     head_offset: i64,
 ) -> Result<i64, ShardError> {
     let commit_offset = log.reader().applied_offset();
@@ -201,8 +190,8 @@ pub(crate) async fn truncate<F: Fs, R>(
     let truncated = log.truncate(head_offset).await;
     if let Err(fanwal::Error::BelowCommit { commit }) = &truncated {
         tracing::error!(
-            namespace = shard_ctx.namespace(),
-            shard = shard_ctx.id,
+            namespace = shard.namespace(),
+            shard = shard.inner.id,
             head_offset,
             commit,
             "Bug: the leader truncates entries that a quorum committed"
@@ -225,15 +214,15 @@ pub(crate) async fn truncate<F: Fs, R>(
 /// - [`ShardError::TermFeaturesUnsupported`]: it pins features that this binary doesn't
 ///   support.
 pub(crate) fn check_new_term<F: Fs, R>(
-    shard_ctx: &ShardContext<F, R>,
+    shard: &Shard<F, R>,
     current: i64,
     term: i64,
     config: Option<&NewTermConfig>,
 ) -> Result<(), ShardError> {
     if term < current {
         tracing::warn!(
-            namespace = shard_ctx.namespace(),
-            shard = shard_ctx.id,
+            namespace = shard.namespace(),
+            shard = shard.inner.id,
             current_term = current,
             new_term = term,
             "Failed to fence with invalid term"
@@ -246,8 +235,8 @@ pub(crate) fn check_new_term<F: Fs, R>(
         return Ok(());
     }
     tracing::error!(
-        namespace = shard_ctx.namespace(),
-        shard = shard_ctx.id,
+        namespace = shard.namespace(),
+        shard = shard.inner.id,
         new_term = term,
         unsupported = ?features,
         "Rejecting new term: it pins features not supported by this binary"

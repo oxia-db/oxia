@@ -28,7 +28,7 @@ use super::Serving;
 use super::leader::Leader;
 use super::session::Sessions;
 use super::{checksums, split_filter};
-use crate::context::ShardContext;
+use crate::Shard;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::state::apply_committed::{ApplyWorker, Applying};
@@ -71,7 +71,7 @@ pub struct Leadership {
 /// - Those of the database and of the log, and of an entry that doesn't apply.
 pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
-    shard_ctx: &Rc<ShardContext<F, R>>,
+    shard: &Shard<F, R>,
     files: OpenFiles<F>,
     leadership: &Leadership,
 ) -> Outcome<F, R, ()> {
@@ -80,24 +80,24 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         Ok(head) => head,
         Err(error) => {
             let files = (log, db, commit);
-            return (Some(ShardState::new(shard_ctx, files)), Err(error));
+            return (Some(ShardState::new(shard, files)), Err(error));
         }
     };
     let (term, reader) = (db.reader().term().number, log.reader().clone());
     let committed = commit.committed().clone();
-    let tasks = Tasks::new(shard_ctx.tasks.ctx().child_token());
+    let tasks = Tasks::new(shard.inner.tasks.ctx().child_token());
     let (quorum, writes) = Quorum::new(
         tasks.ctx().child_token(),
-        shard_ctx,
+        shard,
         term,
         (log, commit),
         head,
         leadership.replication_factor,
     );
-    let mut applying = Applying::new(shard_ctx, term, &reader, &committed).finishing(writes);
+    let mut applying = Applying::new(shard, term, &reader, &committed).finishing(writes);
     let caught_up = catch_up(
         ctx,
-        shard_ctx,
+        shard,
         &reader,
         &mut db,
         &quorum,
@@ -109,7 +109,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         Err(error) => {
             let (log, commit) = quorum.close().await;
             let files = (log, db, commit);
-            return (Some(ShardState::new(shard_ctx, files)), Err(error));
+            return (Some(ShardState::new(shard, files)), Err(error));
         }
     };
     let StoredSessions {
@@ -118,9 +118,9 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     } = stored_sessions;
     let quorum = Rc::new(quorum);
     let ctx = tasks.ctx().child_token();
-    let sessions = Sessions::new(ctx, shard_ctx, Rc::clone(&quorum), sessions);
+    let sessions = Sessions::new(ctx, shard, Rc::clone(&quorum), sessions);
     let leader = Leader {
-        shard_ctx: Rc::clone(shard_ctx),
+        shard: shard.clone(),
         worker: ApplyWorker::new(tasks.ctx().child_token(), applying, db),
         quorum,
         sessions: Rc::new(sessions),
@@ -128,12 +128,12 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     };
     if let Err(error) = leader.start(leadership, orphaned_records).await {
         let files = leader.close().await;
-        return (Some(ShardState::new(shard_ctx, files)), Err(error));
+        return (Some(ShardState::new(shard, files)), Err(error));
     }
-    shard_ctx.become_leader(Serving::new(&leader));
+    shard.become_leader_with(Serving::new(&leader));
     tracing::info!(
-        namespace = shard_ctx.namespace(),
-        shard = shard_ctx.id,
+        namespace = shard.namespace(),
+        shard = shard.inner.id,
         term,
         "Started leading the shard"
     );
@@ -144,7 +144,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
 /// `applying`. Returns the sessions that the database then holds.
 async fn catch_up<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
-    shard_ctx: &ShardContext<F, R>,
+    shard: &Shard<F, R>,
     log: &LogReader,
     db: &mut Db<F>,
     quorum: &Quorum<F, R>,
@@ -154,19 +154,19 @@ async fn catch_up<F: Fs + 'static, R: ReplicationProvider + 'static>(
     for follower in &leadership.followers {
         quorum.add_follower(ctx, follower, db.reader()).await?;
     }
-    commit_log(ctx, shard_ctx, log, quorum).await?;
+    commit_log(ctx, shard, log, quorum).await?;
     applying.apply_up_to(db, quorum.committed.get()).await?;
     let sessions = db.reader().sessions().await;
     let sessions = sessions.inspect_err(|error| {
         tracing::error!(
-            namespace = shard_ctx.namespace(),
-            shard = shard_ctx.id,
+            namespace = shard.namespace(),
+            shard = shard.inner.id,
             term = quorum.term(),
             %error,
             "Failed to initialize session manager"
         );
     })?;
-    check_features(shard_ctx, db.reader(), &leadership.features_supported)?;
+    check_features(shard, db.reader(), &leadership.features_supported)?;
     Ok(sessions)
 }
 
@@ -174,7 +174,7 @@ async fn catch_up<F: Fs + 'static, R: ReplicationProvider + 'static>(
 /// are committed with an entry of this term after them.
 async fn commit_log<F: Fs + 'static, R: 'static>(
     ctx: &CancellationToken,
-    shard_ctx: &ShardContext<F, R>,
+    shard: &Shard<F, R>,
     log: &LogReader,
     quorum: &Quorum<F, R>,
 ) -> Result<(), ShardError> {
@@ -184,7 +184,7 @@ async fn commit_log<F: Fs + 'static, R: 'static>(
     }
     if ctx.is_cancelled() {
         // The quorum may have ended too: it would only say that the member doesn't lead
-        return Err(shard_ctx.interrupted());
+        return Err(shard.interrupted());
     }
     let no_op = quorum.write(Proposal::NoOp).await?;
     let mut commit = quorum.committed.subscribe();
@@ -192,7 +192,7 @@ async fn commit_log<F: Fs + 'static, R: 'static>(
         biased;
         () = commit.wait(head_offset + 1) => Ok(()),
         // Ahead of the no-op, which a shard that closes drops too
-        () = ctx.cancelled() => Err(shard_ctx.interrupted()),
+        () = ctx.cancelled() => Err(shard.interrupted()),
         // Nothing applies it yet: the log dropped it
         dropped = no_op => dropped.map(drop),
     }
@@ -202,7 +202,7 @@ async fn commit_log<F: Fs + 'static, R: 'static>(
 /// the database `db` enabled: a member without them would apply the entries
 /// differently.
 fn check_features<F: Fs + 'static, R>(
-    shard_ctx: &ShardContext<F, R>,
+    shard: &Shard<F, R>,
     db: &DbReader<F>,
     supported: &[EnumValue<Feature>],
 ) -> Result<(), ShardError> {
@@ -213,8 +213,8 @@ fn check_features<F: Fs + 'static, R>(
     }
     let term = db.term().number;
     tracing::warn!(
-        namespace = shard_ctx.namespace(),
-        shard = shard_ctx.id,
+        namespace = shard.namespace(),
+        shard = shard.inner.id,
         term,
         missing = ?features,
         "Refusing to lead: the ensemble does not support features already enabled on the shard"
@@ -229,11 +229,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         leadership: &Leadership,
         orphaned_ephemerals: Vec<Vec<u8>>,
     ) -> Result<(), ShardError> {
-        let (shard_ctx, db) = (&self.shard_ctx, &self.worker.reader);
+        let (shard, db) = (&self.shard, &self.worker.reader);
         let applied_offset = self.quorum.reader.applied_offset();
         self.enable_features(&leadership.features_supported).await?;
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
-        if let Some(interval) = shard_ctx.config.checksum_interval {
+        if let Some(interval) = shard.inner.config.checksum_interval {
             let records = checksums::run(Rc::clone(&self.quorum), db.clone(), interval);
             self.tasks.spawn(records);
         }
@@ -271,10 +271,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         if keys.is_empty() {
             return;
         }
-        let (shard_ctx, term) = (&self.shard_ctx, self.quorum.term());
+        let (shard, term) = (&self.shard, self.quorum.term());
         tracing::info!(
-            namespace = shard_ctx.namespace(),
-            shard = shard_ctx.id,
+            namespace = shard.namespace(),
+            shard = shard.inner.id,
             term,
             count = keys.len(),
             "Deleting the ephemeral records of sessions that are gone"
@@ -289,7 +289,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
                     ..DeleteRequest::default()
                 });
                 let request = WriteRequest {
-                    shard: Some(shard_ctx.id),
+                    shard: Some(shard.inner.id),
                     deletes: deletes.collect(),
                     ..WriteRequest::default()
                 };
@@ -303,8 +303,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         };
         if let Err(error) = deleted.await {
             tracing::warn!(
-                namespace = shard_ctx.namespace(),
-                shard = shard_ctx.id,
+                namespace = shard.namespace(),
+                shard = shard.inner.id,
                 term,
                 %error,
                 "Failed to delete the ephemeral records of sessions that are gone"

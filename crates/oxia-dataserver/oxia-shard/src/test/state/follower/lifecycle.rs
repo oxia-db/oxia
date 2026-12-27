@@ -20,8 +20,6 @@ use std::time::Duration;
 use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
 use oxia_proto::replication::Append;
 
-use std::rc::Rc;
-
 use crate::{NewTermConfig, Role, ShardReplication, ShardStatus};
 use oxia_crc::Checksum;
 use oxia_error::Code;
@@ -54,7 +52,7 @@ async fn test_follower_restore_commit_offset() {
         db.close().await.unwrap();
 
         let fc = env.open().await;
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 6);
         assert_eq!(fc.applied_offset().await, 9);
         assert_eq!(get_status(&fc).await.unwrap().head_offset, 9);
@@ -71,14 +69,14 @@ async fn test_follower_restore_commit_offset() {
 #[compio::test]
 async fn test_follower_stop_drops_its_handles_on_the_database() {
     simulate(async |env| {
-        let (shard_ctx, files) = env.open_files().await;
-        let (state, fenced) = ShardState::new(&shard_ctx, files)
-            .new_term(&shard_ctx, Some(1), None)
+        let (shard, files) = env.open_files().await;
+        let (state, fenced) = ShardState::new(&shard, files)
+            .new_term(&shard, Some(1), None)
             .await;
         fenced.unwrap();
         let (leader, requests, replies) = LocalClient::open(AHEAD);
         let stream = Stream { requests, replies };
-        let (state, replicated) = state.unwrap().replicate(&shard_ctx, 1, None, stream).await;
+        let (state, replicated) = state.unwrap().replicate(&shard, 1, None, stream).await;
         let ended = replicated.unwrap();
         let append = add_request(1, 0, &[("a", "0")], 0);
         leader.send(append.encode_to_vec()).await;
@@ -113,7 +111,7 @@ async fn test_follower_controller_delete_shard() {
         fc.close().await.unwrap();
 
         let fc = env.open().await;
-        assert_eq!(fc.role().await, Role::NotMember);
+        assert_eq!(fc.settled_role().await, Role::NotMember);
         assert_eq!(fc.log().await.last_offset(), INVALID_OFFSET);
         fc.close().await.unwrap();
     })
@@ -146,7 +144,7 @@ async fn test_follower_controller_closed() {
     simulate(async |env| {
         let fc = env.open().await;
         assert_eq!(fc.term().await, INVALID_TERM);
-        assert_eq!(fc.role().await, Role::NotMember);
+        assert_eq!(fc.settled_role().await, Role::NotMember);
         fc.close().await.unwrap();
 
         let err = new_term(&fc, 2).await.unwrap_err();
@@ -309,12 +307,12 @@ async fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_
             new_term(&fc, 1).await.unwrap();
             let using = fc.db().await.unwrap();
             let converting = {
-                let fc = Rc::clone(&fc);
+                let fc = fc.clone();
                 spawn(async move { new_term_with(&fc, 1, &natural()).await })
             };
             oxia_rt::sleep(Duration::from_millis(1)).await;
             let result = {
-                let fc = Rc::clone(&fc);
+                let fc = fc.clone();
                 let (_caller, requests, replies) = LocalClient::open(AHEAD);
                 spawn(async move {
                     match call {
@@ -330,7 +328,7 @@ async fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_
             };
             oxia_rt::sleep(Duration::from_millis(1)).await;
             let close = {
-                let fc = Rc::clone(&fc);
+                let fc = fc.clone();
                 spawn(async move { fc.close().await })
             };
             assert!(matches!(result.await.unwrap(), Err(ShardError::Closed)));
@@ -418,7 +416,7 @@ async fn test_follower_controller_new_follower_controller_applies_new_term_optio
         let fc = env.shard();
         new_term_with(&fc, 2, &config).await.unwrap();
         assert_eq!(fc.term().await, 2);
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         let mut reader = fc.db().await.unwrap().notifications(INVALID_OFFSET);
         let read = reader.next().await;
         assert!(

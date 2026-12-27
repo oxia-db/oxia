@@ -18,7 +18,6 @@ use std::cell::Cell;
 use std::future::poll_fn;
 use std::mem;
 use std::pin::pin;
-use std::rc::Rc;
 use std::task::Poll;
 use std::time::Instant;
 
@@ -34,7 +33,7 @@ use roble::Fs;
 
 use super::downstream::Target;
 use super::snapshot_metrics::SnapshotMetrics;
-use crate::context::ShardContext;
+use crate::Shard;
 use crate::error::ShardError;
 use crate::replication::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
 use crate::state::leader::quorum::Voter;
@@ -44,7 +43,7 @@ use crate::storage::log::{LogReader, WatchedOffset, to_offset};
 /// they are.
 pub(in crate::state::leader::quorum) struct Sending<F: Fs, R> {
     pub(in crate::state::leader::quorum) ctx: CancellationToken,
-    pub(in crate::state::leader::quorum) shard_ctx: Rc<ShardContext<F, R>>,
+    pub(in crate::state::leader::quorum) shard: Shard<F, R>,
     pub(in crate::state::leader::quorum) term: i64,
     pub(in crate::state::leader::quorum) log: LogReader,
     pub(in crate::state::leader::quorum) committed: WatchedOffset,
@@ -55,7 +54,7 @@ pub(in crate::state::leader::quorum) struct Sending<F: Fs, R> {
     /// Where the acks go, if they are votes.
     pub(in crate::state::leader::quorum) voter: Option<Voter>,
     /// The shard of the member: that of the leader, unless it observes for another.
-    pub(in crate::state::leader::quorum) shard: i64,
+    pub(in crate::state::leader::quorum) target_shard: i64,
     /// The last entry that the member holds, for all that the leader knows.
     pub(in crate::state::leader::quorum) ack_offset: Cell<i64>,
     pub(in crate::state::leader::quorum) ack_offset_gauge: SyncGauge,
@@ -67,7 +66,7 @@ pub(in crate::state::leader::quorum) struct Sending<F: Fs, R> {
 impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     /// Sends a stream after another, until it is cancelled.
     pub(super) async fn send_to_member(self) {
-        let (shard_ctx, term) = (&self.shard_ctx, self.term);
+        let (shard, term) = (&self.shard, self.term);
         let mut back_off = new_back_off();
         let mut needs_snapshot = false;
         loop {
@@ -81,8 +80,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             needs_snapshot = matches!(error, ShardError::LogFailed(fanwal::Error::Trimmed { .. }));
             if needs_snapshot {
                 tracing::info!(
-                    namespace = shard_ctx.namespace(),
-                    shard = self.shard,
+                    namespace = shard.namespace(),
+                    shard = self.target_shard,
                     term,
                     follower = self.member,
                     follower_ack_offset = self.ack_offset.get(),
@@ -95,8 +94,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 && ProtocolError::from_status(status) == Some(ProtocolError::NodeIsNotMember)
             {
                 tracing::warn!(
-                    namespace = shard_ctx.namespace(),
-                    shard = self.shard,
+                    namespace = shard.namespace(),
+                    shard = self.target_shard,
                     term,
                     follower = self.member,
                     "Follower reported not-member status, resetting ack offset to trigger snapshot"
@@ -109,8 +108,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             }
             let retry_after = back_off.next().unwrap_or_default();
             tracing::warn!(
-                namespace = shard_ctx.namespace(),
-                shard = self.shard,
+                namespace = shard.namespace(),
+                shard = self.target_shard,
                 term,
                 follower = self.member,
                 %error,
@@ -139,8 +138,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     fn ack(&self, offset: i64) {
         if offset > self.log.durable_offset() {
             tracing::warn!(
-                namespace = self.shard_ctx.namespace(),
-                shard = self.shard,
+                namespace = self.shard.namespace(),
+                shard = self.target_shard,
                 term = self.term,
                 follower = self.member,
                 offset,
@@ -190,11 +189,11 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
 
     async fn send_snapshot(&self) -> Result<(), ShardError> {
         self.metrics.started.inc();
-        let shard_ctx = &self.shard_ctx;
-        let opened = shard_ctx.config.replication_provider.send_snapshot(
+        let shard = &self.shard;
+        let opened = shard.inner.config.replication_provider.send_snapshot(
             &self.member,
-            shard_ctx.namespace(),
-            self.shard,
+            shard.namespace(),
+            self.target_shard,
             self.term,
             self.split_metadata(),
         );
@@ -214,14 +213,14 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         stream: R::Snapshot,
         snapshot: &mut Snapshot<F>,
     ) -> Result<(), ShardError> {
-        let (shard_ctx, term) = (&self.shard_ctx, self.term);
+        let (shard, term) = (&self.shard, self.term);
         let mut chunks_count = 0u64;
         let mut total_size = 0u64;
         let start = Instant::now();
         while let Some(chunk) = snapshot.next().await? {
             tracing::debug!(
-                namespace = shard_ctx.namespace(),
-                shard = self.shard,
+                namespace = shard.namespace(),
+                shard = self.target_shard,
                 follower = self.member,
                 chunk_name = chunk.name(),
                 chunk_size = chunk.content().len(),
@@ -243,16 +242,16 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             self.metrics.bytes_sent.add(size);
         }
         tracing::debug!(
-            namespace = shard_ctx.namespace(),
-            shard = self.shard,
+            namespace = shard.namespace(),
+            shard = self.target_shard,
             follower = self.member,
             "Sent the complete snapshot, waiting for response"
         );
         let response = stream.close_and_recv().await?;
         let elapsed = start.elapsed();
         tracing::info!(
-            namespace = shard_ctx.namespace(),
-            shard = self.shard,
+            namespace = shard.namespace(),
+            shard = self.target_shard,
             term,
             follower = self.member,
             chunks_count,
@@ -275,18 +274,22 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     }
 
     async fn send_entries(&self, cursor: &mut Cursor) -> Result<(), ShardError> {
-        let shard_ctx = &self.shard_ctx;
-        let stream = shard_ctx.config.replication_provider.get_replicate_stream(
-            &self.member,
-            shard_ctx.namespace(),
-            self.shard,
-            self.term,
-            self.split_metadata(),
-        );
+        let shard = &self.shard;
+        let stream = shard
+            .inner
+            .config
+            .replication_provider
+            .get_replicate_stream(
+                &self.member,
+                shard.namespace(),
+                self.target_shard,
+                self.term,
+                self.split_metadata(),
+            );
         let stream = stream.await?;
         tracing::info!(
-            namespace = shard_ctx.namespace(),
-            shard = self.shard,
+            namespace = shard.namespace(),
+            shard = self.target_shard,
             term = self.term,
             follower = self.member,
             ack_offset = self.ack_offset.get(),
@@ -350,8 +353,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 source,
             })?;
             tracing::debug!(
-                namespace = self.shard_ctx.namespace(),
-                shard = self.shard,
+                namespace = self.shard.namespace(),
+                shard = self.target_shard,
                 follower = self.member,
                 offset = entry.offset,
                 "Sending entries to follower"
@@ -363,7 +366,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     }
 
     async fn receive_acks(&self, stream: &R::Replicate) -> Result<(), ShardError> {
-        let (shard_ctx, term) = (&self.shard_ctx, self.term);
+        let (shard, term) = (&self.shard, self.term);
         let mut has_acks = false;
         loop {
             let mut next = pin!(stream.recv());
@@ -383,8 +386,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 Ok(Some(ack)) => ack,
                 Ok(None) => {
                     tracing::info!(
-                        namespace = shard_ctx.namespace(),
-                        shard = self.shard,
+                        namespace = shard.namespace(),
+                        shard = self.target_shard,
                         term,
                         follower = self.member,
                         "Ack stream finished"
@@ -394,8 +397,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 Err(status) => {
                     if !matches!(status.code(), Code::Cancelled | Code::Unavailable) {
                         tracing::warn!(
-                            namespace = shard_ctx.namespace(),
-                            shard = self.shard,
+                            namespace = shard.namespace(),
+                            shard = self.target_shard,
                             term,
                             follower = self.member,
                             error = %status,
@@ -406,8 +409,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 }
             };
             tracing::debug!(
-                namespace = shard_ctx.namespace(),
-                shard = self.shard,
+                namespace = shard.namespace(),
+                shard = self.target_shard,
                 follower = self.member,
                 offset = ack.offset,
                 "Received ack"

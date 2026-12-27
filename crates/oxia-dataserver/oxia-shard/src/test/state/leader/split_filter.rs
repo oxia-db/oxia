@@ -140,7 +140,7 @@ async fn test_leader_controller_start_deferred_split_filter_stops_when_term_chan
 
         new_term(&lc, 3).await.unwrap();
         oxia_rt::sleep(Duration::from_millis(200)).await;
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
         assert_eq!(lc.term().await, 3);
         assert!(lc.db().await.unwrap().is_split_pending());
         assert_eq!(

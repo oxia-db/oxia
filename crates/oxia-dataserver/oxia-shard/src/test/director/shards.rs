@@ -15,7 +15,6 @@
 //! The tests of the shards that a director holds.
 
 use std::pin::pin;
-use std::rc::Rc;
 use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
@@ -38,7 +37,7 @@ async fn test_shard_director_get_or_create_keeps_the_shard() {
 
         shard.new_term(NAMESPACE, Some(3), None).await.unwrap();
         for same in [director.get(1, None), director.get_or_create(1)] {
-            assert!(Rc::ptr_eq(&same.unwrap(), &shard));
+            assert!(same.unwrap().is_same(&shard));
         }
         assert_eq!(shard.get_status().await.unwrap().term, 3);
         director.close().await;
@@ -80,7 +79,7 @@ async fn test_shard_director_get_checks_the_role() {
         let shard = director.get_or_create(1).unwrap();
         let check = |role| {
             director.get(1, None).unwrap();
-            assert!(Rc::ptr_eq(&director.get(1, Some(role)).unwrap(), &shard));
+            assert!(director.get(1, Some(role)).unwrap().is_same(&shard));
             for other in [Role::NotMember, Role::Fenced, Role::Follower, Role::Leader] {
                 if other == role {
                     continue;
@@ -113,7 +112,7 @@ async fn test_shard_director_get_checks_the_role() {
             let error = director.get(1, Some(role)).unwrap_err();
             assert!(matches!(error, ShardError::Closed), "{error}");
         }
-        assert!(Rc::ptr_eq(&director.get(1, None).unwrap(), &shard));
+        assert!(director.get(1, None).unwrap().is_same(&shard));
         director.close().await;
     })
     .await;

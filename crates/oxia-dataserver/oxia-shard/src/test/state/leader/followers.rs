@@ -35,7 +35,6 @@ use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::replication::{EntryId, Feature};
-use std::rc::Rc;
 
 #[compio::test]
 async fn test_leader_controller_become_leader_rf2() {
@@ -49,7 +48,7 @@ async fn test_leader_controller_become_leader_rf2() {
         .await
         .unwrap();
         assert_eq!(lc.term().await, 1);
-        assert_eq!(lc.role().await, Role::Leader);
+        assert_eq!(lc.settled_role().await, Role::Leader);
 
         let response = write(&lc, "a").await.unwrap();
         assert_eq!(response.puts.len(), 1);
@@ -64,7 +63,7 @@ async fn test_leader_controller_become_leader_rf2() {
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 0));
         assert_eq!(lc.term().await, 2);
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
         let err = write(&lc, "a").await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
@@ -386,7 +385,7 @@ async fn test_leader_controller_refuses_a_follower_with_committed_entries_it_doe
                 let mut request = become_leader_request(3, 3, &[("f1", 2, 12)]);
                 request.followers[0].commit_offset = Some(12);
                 let err = become_leader_with(&lc, &request).await.unwrap_err();
-                assert_eq!(lc.role().await, Role::Fenced);
+                assert_eq!(lc.settled_role().await, Role::Fenced);
                 err
             };
             assert!(matches!(err, ShardError::FollowerAhead { .. }), "{err}");
@@ -433,7 +432,7 @@ async fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entr
         new_term(&lc, 2).await.unwrap();
 
         let mut leading = spawn({
-            let lc = Rc::clone(&lc);
+            let lc = lc.clone();
             async move {
                 become_leader_with(
                     &lc,
@@ -461,7 +460,7 @@ async fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entr
 
         env.replication_provider.ack("f1", 1);
         leading.await.unwrap().unwrap();
-        assert_eq!(lc.role().await, Role::Leader);
+        assert_eq!(lc.settled_role().await, Role::Leader);
         assert_eq!(
             get(&lc.db().await.unwrap(), "key-0").await.status,
             Status::OK
@@ -484,7 +483,7 @@ async fn test_leader_controller_become_leader_rejects_more_followers_than_the_re
         );
         let err = become_leader_with(&lc, &request).await.unwrap_err();
         assert!(matches!(err, ShardError::TooManyFollowers { .. }), "{err}");
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
         lc.close().await.unwrap();
     })
     .await;
@@ -604,7 +603,7 @@ fn truncate_to(replication_provider: &FakeReplicationProvider, term: i64, offset
 const FOLLOWERS: [&str; 8] = ["f5", "f2", "f8", "f1", "f7", "f3", "f6", "f4"];
 
 /// A leader of term 5 whose `BecomeLeader` names the [`FOLLOWERS`].
-async fn leader_with_followers(env: &Env) -> Rc<Lc> {
+async fn leader_with_followers(env: &Env) -> Lc {
     let lc = env.open().await;
     new_term(&lc, 5).await.unwrap();
     let heads: Vec<_> = FOLLOWERS

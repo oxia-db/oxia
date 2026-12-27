@@ -29,21 +29,18 @@
 //! more than one reason to refuse a change, the order is Go's, as each function below has it. A change
 //! that fails leaves the shard fenced, or without its files, for the next one to open.
 
-use std::rc::Rc;
-
 use oxia_async::{CancellationToken, Promise};
 use oxia_db::{Database, DatabaseReader, DbReader, INVALID_TERM};
 use roble::Fs;
 
 use crate::change::Stream;
-use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::state::fenced::{Fenced, check_new_term, fence, truncate};
 use crate::state::follower::{Follower, snapshot};
 use crate::state::leader::{Leader, become_leader};
 use crate::storage::OpenFiles;
-use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
+use crate::{FencedHead, Leadership, NewTermConfig, Role, Shard, SplitRange};
 
 /// What a change of a shard gives back: the shard in its next state, or as it was if it
 /// refused the change, or none if its files are closed; and the answer to the call.
@@ -65,13 +62,13 @@ pub(crate) enum ShardState<F: Fs + 'static, R: ReplicationProvider + 'static> {
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
     /// The shard of `files`, which has no role: fenced in the term that its database recorded, or no
     /// member of it without one.
-    pub(crate) fn new(shard_ctx: &Rc<ShardContext<F, R>>, files: OpenFiles<F>) -> Self {
+    pub(crate) fn new(shard: &Shard<F, R>, files: OpenFiles<F>) -> Self {
         let (log, db, _) = &files;
         if db.reader().term().number == INVALID_TERM {
-            shard_ctx.become_not_member(log.reader().clone());
+            shard.become_not_member(log.reader().clone());
             ShardState::NotMember(files)
         } else {
-            ShardState::Fenced(Fenced::new(shard_ctx, files))
+            ShardState::Fenced(Fenced::new(shard, files))
         }
     }
 
@@ -117,14 +114,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
     /// returns where its log ends, for the election.
     pub(crate) async fn new_term(
         self,
-        shard_ctx: &Rc<ShardContext<F, R>>,
+        shard: &Shard<F, R>,
         term: Option<i64>,
         config: Option<&NewTermConfig>,
     ) -> Outcome<F, R, FencedHead> {
         let current = self.term();
         // After the last term, it is one that the shard refuses
         let term = term.unwrap_or(current.wrapping_add(1));
-        if let Err(error) = check_new_term(shard_ctx, current, term, config) {
+        if let Err(error) = check_new_term(shard, current, term, config) {
             return (Some(self), Err(error));
         }
         match self {
@@ -133,27 +130,27 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 let role = Role::Leader;
                 (Some(self), Err(ShardError::RoleInvalid { role }))
             }
-            _ => fence(shard_ctx, self.stop().await, term, config).await,
+            _ => fence(shard, self.stop().await, term, config).await,
         }
     }
 
     /// Leads the shard in the term of `leadership`, once its followers agree.
     pub(crate) async fn become_leader(
         self,
-        shard_ctx: &Rc<ShardContext<F, R>>,
+        shard: &Shard<F, R>,
         ctx: &CancellationToken,
         leadership: &Leadership,
     ) -> Outcome<F, R, ()> {
         match self {
             ShardState::NotMember(_) | ShardState::Leader(_) => {
-                let role = shard_ctx.role();
+                let role = shard.role();
                 (Some(self), Err(ShardError::RoleInvalid { role }))
             }
             ShardState::Fenced(_) | ShardState::Follower(_) => {
                 if let Err(error) = self.check_term(leadership.term) {
                     return (Some(self), Err(error));
                 }
-                become_leader(ctx, shard_ctx, self.stop().await, leadership).await
+                become_leader(ctx, shard, self.stop().await, leadership).await
             }
         }
     }
@@ -162,11 +159,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
     /// leader of `term`, and returns the offset of the last one left.
     pub(crate) async fn truncate(
         self,
-        shard_ctx: &Rc<ShardContext<F, R>>,
+        shard: &Shard<F, R>,
         term: i64,
         head_offset: i64,
     ) -> Outcome<F, R, i64> {
-        let role = shard_ctx.role();
+        let role = shard.role();
         let split = match &self {
             ShardState::NotMember(_) => return (Some(self), Err(ShardError::RoleInvalid { role })),
             // A leader steps down for another one of its term
@@ -186,14 +183,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
             return (Some(self), Err(error));
         }
         let mut files = self.stop().await;
-        let truncated = truncate(&mut files.0, shard_ctx, head_offset).await;
+        let truncated = truncate(&mut files.0, shard, head_offset).await;
         // Refused, it is what it was, but for a leader
         if truncated.is_err() && split.is_none() {
-            return (Some(ShardState::new(shard_ctx, files)), truncated);
+            return (Some(ShardState::new(shard, files)), truncated);
         }
-        let follower = Follower::new(shard_ctx, files, split.flatten());
+        let follower = Follower::new(shard, files, split.flatten());
         if truncated.is_ok() {
-            shard_ctx.become_follower();
+            shard.become_follower();
         }
         (Some(ShardState::Follower(follower)), truncated)
     }
@@ -202,7 +199,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
     /// it. The promise is kept once the stream ends.
     pub(crate) async fn replicate(
         self,
-        shard_ctx: &Rc<ShardContext<F, R>>,
+        shard: &Shard<F, R>,
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
@@ -224,8 +221,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         }
         if is_streaming {
             tracing::warn!(
-                namespace = shard_ctx.namespace(),
-                shard = shard_ctx.id,
+                namespace = shard.namespace(),
+                shard = shard.inner.id,
                 term,
                 "Replacing the replication stream of the leader"
             );
@@ -238,15 +235,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
             _ => {
                 // Once its stream has ended, whose first entry makes it a follower
                 let files = self.stop().await;
-                let role = shard_ctx.role();
-                let follower = Follower::new(shard_ctx, files, split);
+                let role = shard.role();
+                let follower = Follower::new(shard, files, split);
                 if role == Role::Follower {
-                    shard_ctx.become_follower();
+                    shard.become_follower();
                 }
                 follower
             }
         };
-        let (follower, ended) = follower.follow(shard_ctx, stream).await;
+        let (follower, ended) = follower.follow(shard, stream).await;
         (Some(ShardState::Follower(follower)), Ok(ended))
     }
 
@@ -254,7 +251,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
     /// `term`, or of one that doesn't say it.
     pub(crate) async fn install_snapshot(
         self,
-        shard_ctx: &Rc<ShardContext<F, R>>,
+        shard: &Shard<F, R>,
         ctx: &CancellationToken,
         term: i64,
         split: Option<SplitRange>,
@@ -276,17 +273,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 {
                     return (Some(self), Err(error));
                 }
-                (ShardState::new(shard_ctx, self.stop().await), split)
+                (ShardState::new(shard, self.stop().await), split)
             }
         };
-        snapshot::install(ctx, shard_ctx, state, term, split, stream).await
+        snapshot::install(ctx, shard, state, term, split, stream).await
     }
 
     /// Deletes the files of the shard, unless `term` is before its own. The event loop then ends the
     /// shard.
     pub(super) async fn delete(
         self,
-        shard_ctx: &Rc<ShardContext<F, R>>,
+        shard: &Shard<F, R>,
         namespace: &str,
         term: i64,
     ) -> Outcome<F, R, ()> {
@@ -294,7 +291,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         if term < current {
             tracing::warn!(
                 namespace,
-                shard = shard_ctx.id,
+                shard = shard.inner.id,
                 term = current,
                 new_term = term,
                 "Invalid term when deleting shard"
@@ -303,14 +300,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         }
         tracing::info!(
             namespace,
-            shard = shard_ctx.id,
+            shard = shard.inner.id,
             term = current,
             "Deleting shard"
         );
         let (log, db, _) = self.stop().await;
         // They can take a while to go, and are no member any more: a coordinator that asks meanwhile, as
         // it adds this member again, would take them for the new one, caught up
-        shard_ctx.become_closed();
+        shard.become_closed();
         let deleted = async {
             // The log goes first, once the readers of the database have ended, and the database even if
             // the log doesn't
@@ -327,14 +324,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
     /// told so whatever the role of the shard: it isn't to be tried again.
     pub(super) fn leader_in(
         &self,
-        shard_ctx: &ShardContext<F, R>,
+        shard: &Shard<F, R>,
         term: i64,
     ) -> Result<&Leader<F, R>, ShardError> {
         if term < self.term() {
             self.check_term(term)?;
         }
         let ShardState::Leader(leader) = self else {
-            let role = shard_ctx.role();
+            let role = shard.role();
             return Err(ShardError::NotLeader { role });
         };
         self.check_term(term)?;

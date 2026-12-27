@@ -22,22 +22,21 @@ use roble::{Access, Disk, ReadBuf};
 
 use std::rc::Rc;
 
-use oxia_async::CancellationToken;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::SnapshotResponse;
 use roble::Fs;
 
-use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::tests::FakeReplicationProvider;
 use crate::storage;
 use crate::storage::log::tests::{
     TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
 };
+use crate::tests::new_shard;
 use crate::{
-    Director, DirectorConfig, FencedHead, LeaderCount, LogConfig, NewTermConfig, Shard,
-    ShardControl, ShardDirector, ShardReplication, ShardStatus, SplitRange,
+    DirectorConfig, FencedHead, LogConfig, NewTermConfig, Shard, ShardControl, ShardReplication,
+    ShardStatus, SplitRange,
 };
 use fanwal::Buffer;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
@@ -84,38 +83,30 @@ impl<F: Fs + 'static> Env<F> {
         }
     }
 
-    pub(super) async fn open(&self) -> Rc<Fc<F>> {
+    pub(super) async fn open(&self) -> Fc<F> {
         self.open_in(NAMESPACE).await
     }
 
-    pub(super) async fn open_in(&self, namespace: &str) -> Rc<Fc<F>> {
+    pub(super) async fn open_in(&self, namespace: &str) -> Fc<F> {
         let fc = self.shard();
         fc.open(namespace, None).await.unwrap();
         fc
     }
 
     /// The shard, which no call opened yet.
-    pub(super) fn shard(&self) -> Rc<Fc<F>> {
+    pub(super) fn shard(&self) -> Fc<F> {
         let config = config(&self.databases, &self.wal, &self.log_buffer);
-        Director::new(config, LeaderCount::default())
-            .get_or_create(SHARD)
-            .unwrap()
+        new_shard(SHARD, config)
     }
 
     /// The log and the database of the shard, for a test of a role that no shard runs.
     pub(super) async fn open_files(
         &self,
-    ) -> (
-        Rc<ShardContext<F, FakeReplicationProvider>>,
-        storage::OpenFiles<F>,
-    ) {
-        let config = config(&self.databases, &self.wal, &self.log_buffer);
-        let ctx = CancellationToken::new();
-        let shard_ctx = ShardContext::new(ctx, SHARD, Rc::new(config), LeaderCount::default());
-        shard_ctx.open_in(NAMESPACE);
-        let shard_ctx = Rc::new(shard_ctx);
-        let opened = storage::open(Rc::clone(&shard_ctx), NAMESPACE, None).await;
-        (shard_ctx, opened.unwrap())
+    ) -> (Shard<F, FakeReplicationProvider>, storage::OpenFiles<F>) {
+        let shard = self.shard();
+        shard.open_in(NAMESPACE);
+        let opened = storage::open(&shard, NAMESPACE, None).await;
+        (shard, opened.unwrap())
     }
 
     pub(super) async fn open_db(&self) -> Db<F> {
@@ -138,14 +129,14 @@ impl<F: Fs + 'static> Env<F> {
         db.close().await.unwrap();
     }
 
-    pub(super) async fn replicating_follower(&self) -> Rc<Fc<F>> {
+    pub(super) async fn replicating_follower(&self) -> Fc<F> {
         let fc = self.open().await;
         new_term(&fc, 1).await.unwrap();
         truncate(&fc, 1, INVALID_OFFSET).await.unwrap();
         fc
     }
 
-    pub(super) async fn append_uncommitted_entries(&self, fc: &Rc<Fc<F>>, count: i64) {
+    pub(super) async fn append_uncommitted_entries(&self, fc: &Fc<F>, count: i64) {
         let stream = self.append_entries(fc, 1);
         for offset in 0..count {
             stream
@@ -174,25 +165,25 @@ impl<F: Fs + 'static> Env<F> {
         wal.close().await.unwrap();
     }
 
-    pub(super) async fn follower_with_records(&self) -> Rc<Fc<F>> {
+    pub(super) async fn follower_with_records(&self) -> Fc<F> {
         self.write_log(1, 0..2).await;
         self.write_db(1, 0..2).await;
         self.open().await
     }
 
-    pub(super) fn append_entries(&self, fc: &Rc<Fc<F>>, term: i64) -> ReplicateStream {
+    pub(super) fn append_entries(&self, fc: &Fc<F>, term: i64) -> ReplicateStream {
         self.append_entries_of(fc, term, None)
     }
 
     /// Opens the stream of a leader of `term`, which `split` observes.
     pub(super) fn append_entries_of(
         &self,
-        fc: &Rc<Fc<F>>,
+        fc: &Fc<F>,
         term: i64,
         split: Option<SplitRange>,
     ) -> ReplicateStream {
         let (caller, requests, replies) = LocalClient::open(AHEAD);
-        let fc = Rc::clone(fc);
+        let fc = fc.clone();
         let handler = spawn(async move {
             let ended = fc.append_entries(NAMESPACE, term, split, requests, replies);
             ended.await
@@ -202,7 +193,7 @@ impl<F: Fs + 'static> Env<F> {
 
     pub(super) async fn install_snapshot(
         &self,
-        fc: &Rc<Fc<F>>,
+        fc: &Fc<F>,
         chunks: &[SnapshotChunk],
     ) -> Result<(), ShardError> {
         self.install_snapshot_of(fc, None, chunks).await
@@ -211,13 +202,13 @@ impl<F: Fs + 'static> Env<F> {
     /// Installs the snapshot of a leader, which `split` observes.
     pub(super) async fn install_snapshot_of(
         &self,
-        fc: &Rc<Fc<F>>,
+        fc: &Fc<F>,
         split: Option<SplitRange>,
         chunks: &[SnapshotChunk],
     ) -> Result<(), ShardError> {
         let (caller, (requests, replies), sender) = self.send_snapshot(chunks);
         let handler = {
-            let fc = Rc::clone(fc);
+            let fc = fc.clone();
             spawn(async move { install(&fc, split, requests, replies).await })
         };
         let result = handler.await.unwrap();
@@ -299,7 +290,7 @@ impl<F: Fs + 'static> Env<F> {
 
     pub(super) async fn install_split_test_snapshot(
         &self,
-        fc: &Rc<Fc<F>>,
+        fc: &Fc<F>,
         split: Option<SplitRange>,
         term: i64,
         config: &TermConfig,
@@ -542,9 +533,10 @@ impl Env<DirFs> {
         Env::new(DirFs::default(), Path::new(""))
     }
 
-    pub(super) fn crash(&self, fc: Rc<Fc>) -> Crashed {
+    pub(super) fn crash(&self, fc: Fc) -> Crashed {
         self.fs.crash();
-        std::mem::forget(fc);
+        // It goes on without its handle, as nothing closes it
+        drop(fc);
         Crashed {
             databases: databases(self.fs.clone(), "data"),
             wal: log_config_with(&self.wal_dir.0, 128 * 1024),
@@ -562,18 +554,16 @@ pub(super) struct Crashed {
 }
 
 impl Crashed {
-    pub(super) async fn open(&self) -> Rc<Fc> {
+    pub(super) async fn open(&self) -> Fc {
         let fc = self.shard();
         fc.open(NAMESPACE, None).await.unwrap();
         fc
     }
 
     /// The shard on what is on disk, which no call opened yet.
-    pub(super) fn shard(&self) -> Rc<Fc> {
+    pub(super) fn shard(&self) -> Fc {
         let config = config(&self.databases, &self.wal, &self.log_buffer);
-        Director::new(config, LeaderCount::default())
-            .get_or_create(SHARD)
-            .unwrap()
+        new_shard(SHARD, config)
     }
 }
 

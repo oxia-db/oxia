@@ -45,7 +45,7 @@ async fn test_leader_controller_not_initialized() {
     simulate(async |env| {
         let lc = env.open().await;
         assert_eq!(lc.term().await, INVALID_TERM);
-        assert_eq!(lc.role().await, Role::NotMember);
+        assert_eq!(lc.settled_role().await, Role::NotMember);
         let err = write(&lc, "a").await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         assert_eq!(err.to_string(), "oxia: node is not leader");
@@ -83,10 +83,10 @@ async fn test_leader_controller_become_leader_rf1() {
         let response = new_term(&lc, 1).await.unwrap();
         assert_eq!(head(&response), (INVALID_TERM, INVALID_OFFSET));
         assert_eq!(response.commit_offset, INVALID_OFFSET);
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
 
         become_leader(&lc, 1, 1, &[]).await.unwrap();
-        assert_eq!(lc.role().await, Role::Leader);
+        assert_eq!(lc.settled_role().await, Role::Leader);
         assert_eq!(lc.term().await, 1);
         assert_eq!(lc.log().await.last_offset(), INVALID_OFFSET);
         assert_eq!(lc.log().await.next_offset(), 0);
@@ -110,7 +110,7 @@ async fn test_leader_controller_become_leader_rf1() {
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 0));
         assert_eq!(lc.term().await, 2);
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
         let err = write(&lc, "a").await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
@@ -127,12 +127,12 @@ async fn test_leader_controller_term_persistent() {
         let response = new_term(&lc, 5).await.unwrap();
         assert_eq!(head(&response), (INVALID_TERM, INVALID_OFFSET));
         assert_eq!(lc.term().await, 5);
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
         lc.close().await.unwrap();
 
         let lc = env.open().await;
         assert_eq!(lc.term().await, 5);
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
         lc.close().await.unwrap();
     })
     .await;
@@ -144,7 +144,7 @@ async fn test_leader_controller_fence_term() {
         env.update_term(5).await;
         let lc = env.open().await;
         assert_eq!(lc.term().await, 5);
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
 
         let err = new_term(&lc, 4).await.unwrap_err();
         assert!(
@@ -158,7 +158,7 @@ async fn test_leader_controller_fence_term() {
             "{err}"
         );
         assert_eq!(err.to_string(), "oxia: invalid term");
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
 
         let response = new_term(&lc, 5).await.unwrap();
         assert_eq!(head(&response), (INVALID_TERM, INVALID_OFFSET));
@@ -177,7 +177,7 @@ async fn test_leader_controller_become_leader_term() {
             assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
         }
         become_leader(&lc, 5, 1, &[]).await.unwrap();
-        assert_eq!(lc.role().await, Role::Leader);
+        assert_eq!(lc.settled_role().await, Role::Leader);
         lc.close().await.unwrap();
     })
     .await;
@@ -195,7 +195,7 @@ async fn test_leader_controller_new_term_rejects_the_term_it_leads() {
             matches!(err, ShardError::RoleInvalid { role: Role::Leader }),
             "{err}"
         );
-        assert_eq!(lc.role().await, Role::Leader);
+        assert_eq!(lc.settled_role().await, Role::Leader);
         lc.close().await.unwrap();
     })
     .await;
@@ -220,7 +220,7 @@ async fn test_leader_controller_new_term_rejects_unsupported_feature() {
              features"
         );
         assert_eq!(lc.term().await, INVALID_TERM);
-        assert_eq!(lc.role().await, Role::NotMember);
+        assert_eq!(lc.settled_role().await, Role::NotMember);
 
         let config = NewTermConfig {
             notifications_enabled: true,
@@ -229,7 +229,7 @@ async fn test_leader_controller_new_term_rejects_unsupported_feature() {
         };
         let response = lc.new_term(NAMESPACE, Some(1), Some(config)).await.unwrap();
         assert!(response.features_enabled.is_empty());
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
         lc.close().await.unwrap();
     })
     .await;
@@ -278,10 +278,10 @@ async fn test_leader_controller_become_leader_rejects_missing_enabled_feature() 
             "cannot lead term 1: features [FEATURE_DB_CHECKSUM] are enabled in the database \
              but not supported by the whole ensemble: oxia: unsupported features"
         );
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
 
         become_leader(&lc, 1, 1, &[feature]).await.unwrap();
-        assert_eq!(lc.role().await, Role::Leader);
+        assert_eq!(lc.settled_role().await, Role::Leader);
         lc.close().await.unwrap();
     })
     .await;
@@ -414,7 +414,7 @@ async fn test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be
             ),
             "{err}"
         );
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
         lc.close().await.unwrap();
     })
     .await;
@@ -433,13 +433,19 @@ async fn test_leader_controller_become_leader_fails_when_the_last_entry_does_not
         let err = new_term(&lc, 1).await.unwrap_err();
         let failed = "get head entry failed: ";
         assert!(err.to_string().starts_with(failed), "{err}");
-        assert_eq!((lc.role().await, lc.term().await), (Role::Fenced, 1));
+        assert_eq!(
+            (lc.settled_role().await, lc.term().await),
+            (Role::Fenced, 1)
+        );
         let err = become_leader(&lc, 1, 1, &[]).await.unwrap_err();
         assert!(
             matches!(err, ShardError::EntryInvalid { offset: 0, .. }),
             "{err}"
         );
-        assert_eq!((lc.role().await, lc.term().await), (Role::Fenced, 1));
+        assert_eq!(
+            (lc.settled_role().await, lc.term().await),
+            (Role::Fenced, 1)
+        );
         lc.close().await.unwrap();
     })
     .await;
@@ -464,7 +470,7 @@ async fn test_leader_controller_become_leader_fails_on_a_session_that_does_not_d
             ),
             "{err}"
         );
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
         lc.close().await.unwrap();
     })
     .await;
@@ -479,7 +485,7 @@ async fn test_leader_controller_become_leader_fails_when_canceled_before_the_wal
         new_term(&lc, 2).await.unwrap();
         let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
         give_up_on(become_leader_with(&lc, &leadership)).await;
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
         assert_eq!(env.replication_provider.open.get(), 0);
         lc.close().await.unwrap();
     })
@@ -499,7 +505,7 @@ async fn test_leader_controller_become_leader_fails_when_canceled_before_a_follo
         let leadership = become_leader_request(2, 2, &[("f1", 0, 3)]);
         give_up_on(become_leader_with(&lc, &leadership)).await;
         assert_eq!(env.replication_provider.truncates.borrow().len(), 1);
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
         lc.close().await.unwrap();
     })
     .await;
@@ -545,7 +551,7 @@ async fn test_leader_controller_new_term_fails_when_the_term_cant_be_stored() {
             if fenced.is_err() && lc.term().await == 1 {
                 not_stored += 1;
                 // It doesn't lead the term before any more
-                assert_eq!(lc.role().await, Role::Fenced);
+                assert_eq!(lc.settled_role().await, Role::Fenced);
             }
             let _ = lc.close().await;
             failed
@@ -598,11 +604,11 @@ async fn test_leader_controller_logs_a_failed_delete_of_orphaned_ephemerals() {
 #[compio::test]
 async fn test_leader_controller_become_leader_fails_when_the_features_cant_be_enabled() {
     simulate(async |env| {
-        let (shard_ctx, (log, db, mut commit)) = env.open_files().await;
+        let (shard, (log, db, mut commit)) = env.open_files().await;
         commit.hear(5);
         let wal = log.wal().clone();
-        let (state, fenced) = ShardState::new(&shard_ctx, (log, db, commit))
-            .new_term(&shard_ctx, Some(1), None)
+        let (state, fenced) = ShardState::new(&shard, (log, db, commit))
+            .new_term(&shard, Some(1), None)
             .await;
         assert_eq!(fenced.unwrap().commit_offset, 5);
         let state = state.unwrap();
@@ -614,14 +620,14 @@ async fn test_leader_controller_become_leader_fails_when_the_features_cant_be_en
             ..become_leader_request(1, 1, &[])
         };
         let (state, led) = state
-            .become_leader(&shard_ctx, &CancellationToken::new(), &leadership)
+            .become_leader(&shard, &CancellationToken::new(), &leadership)
             .await;
         let err = led.unwrap_err();
         assert!(matches!(err, ShardError::LogFailed(_)), "{err}");
         let state = state.unwrap();
         let term = state.term();
-        assert_eq!((shard_ctx.role(), term), (Role::Fenced, 1));
-        let (state, fenced) = state.new_term(&shard_ctx, Some(2), None).await;
+        assert_eq!((shard.role(), term), (Role::Fenced, 1));
+        let (state, fenced) = state.new_term(&shard, Some(2), None).await;
         assert_eq!(fenced.unwrap().commit_offset, 5);
         let (log, db, _) = state.unwrap().stop().await;
         let _ = storage::close(log, db).await;

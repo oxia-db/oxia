@@ -290,7 +290,7 @@ async fn test_internal_replication_streams_that_the_leader_ends() {
 }
 
 /// The shard `id`, which leads `term` alone.
-async fn lead(env: &Env, id: i64, term: i64) -> Rc<Sd> {
+async fn lead(env: &Env, id: i64, term: i64) -> Sd {
     let led = env.shard(id);
     led.new_term(NAMESPACE, Some(term), None).await.unwrap();
     let leadership = Leadership {

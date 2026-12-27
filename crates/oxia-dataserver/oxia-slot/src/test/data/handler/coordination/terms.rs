@@ -143,7 +143,7 @@ async fn test_internal_become_leader_cancelled_while_the_followers_commit() {
 
         // As the transport drops the call
         drop(electing);
-        assert_eq!(shard.role().await, oxia_shard::Role::Fenced);
+        assert_eq!(shard.settled_role().await, oxia_shard::Role::Fenced);
         assert_eq!(fake.open.get(), 0);
         shard.close().await.unwrap();
     })

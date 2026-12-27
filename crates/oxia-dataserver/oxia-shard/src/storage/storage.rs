@@ -16,14 +16,13 @@
 //! loop.
 
 use std::io;
-use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use oxia_db::{Database, DatabaseReader, Db};
 use oxia_key::compare::Encoder;
 use roble::Fs;
 
-use crate::context::ShardContext;
+use crate::Shard;
 use crate::error::ShardError;
 use crate::state::CommitOffset;
 use crate::storage::log::{Log, WatchedOffset};
@@ -37,24 +36,27 @@ pub(crate) type OpenFiles<F> = (Log, Db<F>, CommitOffset);
 /// past those that the database applied. The log of a database that a snapshot
 /// replaced goes first.
 pub(crate) async fn open<F: Fs + 'static, R: 'static>(
-    shard_ctx: Rc<ShardContext<F, R>>,
+    shard: &Shard<F, R>,
     namespace: &str,
     key_sorting: Option<Encoder>,
 ) -> Result<OpenFiles<F>, ShardError> {
-    let (databases, log_config) = (&shard_ctx.config.databases, &shard_ctx.config.log_config);
-    let shard = shard_ctx.id;
+    let (databases, log_config) = (
+        &shard.inner.config.databases,
+        &shard.inner.config.log_config,
+    );
+    let id = shard.inner.id;
     let remove_log = async || {
         tracing::info!(
             namespace,
-            shard,
+            shard = id,
             "Removing the wal of the replaced database"
         );
-        let removed = Log::remove(log_config, namespace, shard).await;
+        let removed = Log::remove(log_config, namespace, id).await;
         removed.map_err(|error| error.change_failed("failed to delete WAL"))
     };
-    let finished = databases.finish_install(namespace, shard, remove_log);
+    let finished = databases.finish_install(namespace, id, remove_log);
     finished.await?;
-    let db = databases.open(namespace, shard, key_sorting).await?;
+    let db = databases.open(namespace, id, key_sorting).await?;
     let applied = WatchedOffset::at(db.reader().applied_offset());
     let commit = CommitOffset::at(applied.get());
     // Weak: the database closes once its last reader is dropped, and whoever still reads the log keeps
@@ -66,12 +68,12 @@ pub(crate) async fn open<F: Fs + 'static, R: 'static>(
         Some(db) => db.flush().await.map_err(io::Error::other),
         None => Ok(()),
     };
-    let log_buffer = &shard_ctx.config.log_buffer;
+    let log_buffer = &shard.inner.config.log_buffer;
     let log = Log::open(
         log_config,
         log_buffer,
         namespace,
-        shard,
+        id,
         &applied,
         commit.committed(),
         flush,
@@ -79,7 +81,7 @@ pub(crate) async fn open<F: Fs + 'static, R: 'static>(
     match log.await {
         Ok(log) => {
             #[cfg(any(test, feature = "test-util"))]
-            (shard_ctx.files).replace(Some((db.reader().downgrade(), log.reader().clone())));
+            (shard.inner.files).replace(Some((db.reader().downgrade(), log.reader().clone())));
             Ok((log, db, commit))
         }
         Err(error) => {
@@ -93,16 +95,16 @@ pub(crate) async fn open<F: Fs + 'static, R: 'static>(
 /// them, and still knows the commit offset that its leaders told it, `heard`. None if they
 /// don't open: the next call that opens the shard tries again.
 pub(crate) async fn recover<F: Fs + 'static, R: 'static>(
-    shard_ctx: Rc<ShardContext<F, R>>,
+    shard: &Shard<F, R>,
     heard: i64,
 ) -> Option<OpenFiles<F>> {
-    let (namespace, shard) = (shard_ctx.namespace(), shard_ctx.id);
-    tracing::warn!(namespace, shard, "Recovering database after a failure");
-    let opened = open(Rc::clone(&shard_ctx), namespace, None).await;
+    let (namespace, id) = (shard.namespace(), shard.inner.id);
+    tracing::warn!(namespace, shard = id, "Recovering database after a failure");
+    let opened = open(shard, namespace, None).await;
     let opened = opened.inspect_err(|error| {
         tracing::error!(
             namespace,
-            shard,
+            shard = id,
             %error,
             "Failed to recover database, the shard is closed until its next call"
         );

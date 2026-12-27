@@ -55,11 +55,11 @@ pub(super) const SHARD: i64 = 1;
 pub(super) const AHEAD: usize = 2;
 
 /// The shard [`SHARD`], which leads term 1 alone, with `features`.
-pub(super) async fn lead(env: &Env, features: &[Feature]) -> Rc<Sd> {
+pub(super) async fn lead(env: &Env, features: &[Feature]) -> Sd {
     lead_with(env, features, 1).await
 }
 
-pub(super) async fn lead_with(env: &Env, features: &[Feature], replication_factor: u32) -> Rc<Sd> {
+pub(super) async fn lead_with(env: &Env, features: &[Feature], replication_factor: u32) -> Sd {
     let led = env.shard(SHARD);
     led.new_term(DEFAULT_NAMESPACE, Some(1), None)
         .await
@@ -77,7 +77,7 @@ pub(super) async fn lead_with(env: &Env, features: &[Feature], replication_facto
 
 /// The leader of [`SHARD`] with the records `k000` to `k199` on disk, and none of them cached,
 /// on a new director.
-pub(super) async fn lead_cold(env: Env) -> (Env, Rc<Sd>) {
+pub(super) async fn lead_cold(env: Env) -> (Env, Sd) {
     let led = lead(&env, &[]).await;
     let value = "v".repeat(1024);
     for i in 0..200 {
@@ -325,14 +325,14 @@ impl Calls {
     }
 
     /// Opens a call of `method` of `OxiaClient`.
-    pub(super) fn open(&self, led: &Rc<Sd>, method: &str, request: Bytes) -> (CallerEnd, CallEnd) {
+    pub(super) fn open(&self, led: &Sd, method: &str, request: Bytes) -> (CallerEnd, CallEnd) {
         self.open_with(led, method, request, AHEAD)
     }
 
     /// As [`open`](Self::open), with room for `ahead` replies.
     pub(super) fn open_with(
         &self,
-        led: &Rc<Sd>,
+        led: &Sd,
         method: &str,
         request: Bytes,
         ahead: usize,
@@ -357,7 +357,7 @@ impl Calls {
     /// meanwhile: until the returned task ends.
     pub(super) fn stream(
         &self,
-        led: &Rc<Sd>,
+        led: &Sd,
         method: &str,
         request: Bytes,
     ) -> (CallerEnd, oxia_rt::JoinHandle<()>) {
@@ -366,7 +366,7 @@ impl Calls {
     }
 
     /// Opens a `WriteStream` to `led` on a server, and a task that ends with its handler.
-    pub(super) async fn write_stream(&self, led: &Rc<Sd>) -> (CallerEnd, oxia_rt::JoinHandle<()>) {
+    pub(super) async fn write_stream(&self, led: &Sd) -> (CallerEnd, oxia_rt::JoinHandle<()>) {
         let shard = led.id().to_string();
         let headers = [("shard-id", &*shard), ("namespace", DEFAULT_NAMESPACE)];
         self.write_stream_with(headers).await
@@ -406,7 +406,7 @@ impl Calls {
     }
 
     /// The status that a call of `method` with `request` ends with.
-    pub(super) async fn end_of(&self, led: &Rc<Sd>, method: &str, request: &Bytes) -> Status {
+    pub(super) async fn end_of(&self, led: &Sd, method: &str, request: &Bytes) -> Status {
         let (caller, served) = self.stream(led, method, request.clone());
         let (_, status) = finish(&caller).await;
         served.await.unwrap();
@@ -417,7 +417,7 @@ impl Calls {
     /// with.
     pub(super) async fn call(
         &self,
-        led: &Rc<Sd>,
+        led: &Sd,
         method: &str,
         request: &impl Message,
     ) -> (Vec<Bytes>, Status) {

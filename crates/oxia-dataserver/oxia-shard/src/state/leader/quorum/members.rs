@@ -87,7 +87,7 @@ pub(super) enum Member {
         /// Its name.
         name: String,
         /// The shard that it observes for.
-        shard: i64,
+        target_shard: i64,
     },
 }
 
@@ -112,17 +112,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         follower: &FollowerHead,
         db: &DbReader<F>,
     ) -> Result<(), ShardError> {
-        let shard_ctx = &self.shard_ctx;
+        let shard = &self.shard;
         let (name, head) = (&follower.name, &follower.head_entry_id);
         let member = Member::Follower(name.clone());
         if self.state()?.downstreams.contains_key(&member) {
             return Ok(());
         }
-        let agreed = self.agree(ctx, name, shard_ctx.id, head, follower.commit_offset);
+        let agreed = self.agree(ctx, name, shard.inner.id, head, follower.commit_offset);
         let ack_offset = agreed.await.inspect_err(|error| {
             tracing::warn!(
-                namespace = shard_ctx.namespace(),
-                shard = shard_ctx.id,
+                namespace = shard.namespace(),
+                shard = shard.inner.id,
                 follower = name,
                 follower_head_term = head.term,
                 follower_head_offset = head.offset,
@@ -140,13 +140,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         };
         let gauge = ack_offset_gauge(
             "oxia_server_follower_ack_offset_count",
-            shard_ctx.id,
+            shard.inner.id,
             name.clone(),
         );
         self.attach(member, name, target, ack_offset, gauge, db)?;
         tracing::info!(
-            namespace = shard_ctx.namespace(),
-            shard = shard_ctx.id,
+            namespace = shard.namespace(),
+            shard = shard.inner.id,
             term = self.term,
             leader_election_head_term = self.leader_head.term,
             leader_election_head_offset = self.leader_head.offset,
@@ -185,23 +185,23 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         member: &FollowerHead,
         db: &DbReader<F>,
     ) -> Result<(), ShardError> {
-        let shard_ctx = &self.shard_ctx;
+        let shard = &self.shard;
         let (name, head) = (&member.name, &member.head_entry_id);
-        let shard = observer.target_shard.unwrap_or(shard_ctx.id);
+        let target_shard = observer.target_shard.unwrap_or(shard.inner.id);
         let member = Member::Observer {
             name: name.clone(),
-            shard,
+            target_shard,
         };
         if self.state()?.downstreams.contains_key(&member) {
             return Ok(());
         }
         // The commit offset of an observer is of the shard that it observes for, not of
         // the leader's
-        let agreed = self.agree(ctx, name, shard, head, None);
+        let agreed = self.agree(ctx, name, target_shard, head, None);
         let ack_offset = agreed.await.inspect_err(|error| {
             tracing::error!(
-                namespace = shard_ctx.namespace(),
-                shard = shard_ctx.id,
+                namespace = shard.namespace(),
+                shard = shard.inner.id,
                 follower = name,
                 follower_head_term = head.term,
                 follower_head_offset = head.offset,
@@ -218,13 +218,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         };
         let gauge = ack_offset_gauge(
             "oxia_server_observer_ack_offset_count",
-            shard_ctx.id,
-            format!("{name}:{shard}"),
+            shard.inner.id,
+            format!("{name}:{target_shard}"),
         );
         self.attach(member, name, target, ack_offset, gauge, db)?;
         tracing::info!(
-            namespace = shard_ctx.namespace(),
-            shard = shard_ctx.id,
+            namespace = shard.namespace(),
+            shard = shard.inner.id,
             term = self.term,
             follower = name,
             follower_ack_offset = ack_offset,
@@ -234,15 +234,19 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         Ok(())
     }
 
-    /// Detaches the observer `name` for `shard`. One not attached is left as it is.
+    /// Detaches the observer `name` for `target_shard`. One not attached is left as it is.
     ///
     /// # Errors
     ///
     /// [`ShardError::NotLeader`]: the term ended.
-    pub(crate) async fn remove_observer(&self, name: &str, shard: i64) -> Result<(), ShardError> {
+    pub(crate) async fn remove_observer(
+        &self,
+        name: &str,
+        target_shard: i64,
+    ) -> Result<(), ShardError> {
         let member = Member::Observer {
             name: name.to_owned(),
-            shard,
+            target_shard,
         };
         let detached = self.state()?.downstreams.remove(&member);
         let Some(observer) = detached else {
@@ -250,11 +254,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         };
         observer.close().await;
         tracing::info!(
-            namespace = self.shard_ctx.namespace(),
-            shard = self.shard_ctx.id,
+            namespace = self.shard.namespace(),
+            shard = self.shard.inner.id,
             term = self.term,
             observer = name,
-            target_shard = shard,
+            target_shard,
             "Removed observer follower"
         );
         Ok(())
@@ -286,15 +290,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             }
             Member::Observer { .. } => None,
         };
-        let shard_ctx = &self.shard_ctx;
-        let (namespace, is_observer) = (shard_ctx.namespace(), target.is_observer());
-        let shard = match place.key() {
-            Member::Follower(_) => shard_ctx.id,
-            Member::Observer { shard, .. } => *shard,
+        let shard = &self.shard;
+        let (namespace, is_observer) = (shard.namespace(), target.is_observer());
+        let target_shard = match place.key() {
+            Member::Follower(_) => shard.inner.id,
+            Member::Observer { target_shard, .. } => *target_shard,
         };
         place.insert(Downstream::new(Sending {
             ctx: self.tasks.ctx().child_token(),
-            shard_ctx: Rc::clone(shard_ctx),
+            shard: shard.clone(),
             term: self.term,
             log: self.reader.clone(),
             committed: self.committed.clone(),
@@ -302,11 +306,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             member: name.to_owned(),
             target,
             voter,
-            shard,
+            target_shard,
             ack_offset: Cell::new(ack_offset),
             ack_offset_gauge: gauge,
             acknowledged: Cell::default(),
-            metrics: SnapshotMetrics::new(is_observer, namespace, shard, name),
+            metrics: SnapshotMetrics::new(is_observer, namespace, target_shard, name),
         }));
         state.count();
         Ok(())

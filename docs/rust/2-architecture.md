@@ -272,14 +272,20 @@ waits for no stream, and those of one path in the order in which they came. Afte
 wait hear that the shard is closed, the change under way ends, then the role, and the files
 close.
 
-What the director holds is the `Shard`, which has the trait of each caller. It starts the loop
-as it is made, and nobody else knows of it. A shard closes once its last holder drops it, too:
-the loop then still has the files to close. So what the parts of a shard share is apart from it, in the `ShardContext`: its id, its configuration, its
-tasks, what it shows, and, once its files are open, its namespace and its metrics. The coroutines
-of the shard hold that one, never the `Shard`, which they would keep for ever.
+What the director holds is the `Shard`, which has the trait of each caller. It is a handle, whose
+clones are the same shard: the calls, the loop and the parts of the shard hold it too, for its id,
+its configuration, its tasks, what it shows, and, once its files are open, its namespace and its
+metrics. It starts the loop as it is made, and nobody else knows of it. What only the loop needs,
+which is the state, the changes that wait and the one under way, is in its local variables.
+
+A shard ends by its close, by its deletion, or as its director closes or is dropped, which cancel
+its context. It doesn't end as its last holder goes. As the loop ends, it closes the files, and takes
+down what the shard shows: a leader shows its quorum, which holds the shard, so the two would keep
+each other for ever. No part of a shard asks it for a change, or closes it: the loop waits for the
+part, which would wait for the loop.
 
 **What a shard shows** changes in one line of the state that begins: `become_fenced`,
-`become_follower`, `become_leader`, `become_not_member`, or `become_closed` without the files.
+`become_follower`, `become_leader_with`, `become_not_member`, or `become_closed` without the files.
 
 **No order between the two paths is needed.** The terms give it: a leader calls this member only
 once the coordinator has had its answer to the new term, and a change of an earlier term is

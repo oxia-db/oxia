@@ -24,7 +24,7 @@
 //!
 //! A call through the event loop is a [`ShardChange`](crate::change::ShardChange), which waits for its
 //! turn. A direct one never
-//! reaches the loop: it takes what the shard [shows](crate::context::View), and goes on with that while
+//! reaches the loop: it takes what the shard [shows](crate::view::View), and goes on with that while
 //! the shard changes.
 
 mod control;

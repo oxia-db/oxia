@@ -109,7 +109,7 @@ async fn test_follower_controller_reject_entries_with_different_term() {
         db.close().await.unwrap();
 
         let fc = env.open().await;
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 5);
 
         let stream = env.append_entries(&fc, INVALID_TERM);
@@ -127,7 +127,7 @@ async fn test_follower_controller_reject_entries_with_different_term() {
             ),
             "{err}"
         );
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 5);
 
         let stream = env.append_entries(&fc, INVALID_TERM);
@@ -135,7 +135,7 @@ async fn test_follower_controller_reject_entries_with_different_term() {
             .add_request(add_request(5, 0, &[("a", "2"), ("b", "2")], INVALID_OFFSET))
             .await;
         assert_eq!(stream.get_response().await, 0);
-        assert_eq!(fc.role().await, Role::Follower);
+        assert_eq!(fc.settled_role().await, Role::Follower);
         fc.close().await.unwrap();
         assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
 
@@ -155,7 +155,7 @@ async fn test_follower_controller_reject_entries_with_different_term() {
             ),
             "{err}"
         );
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 5);
         fc.close().await.unwrap();
     })
@@ -377,7 +377,7 @@ async fn test_follower_controller_install_snapshot_fails_when_response_fails() {
             matches!(&err, ShardError::ChangeFailed { context: c, .. } if c == context),
             "{err}"
         );
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.applied_offset().await, 99);
         fc.close().await.unwrap();
     })

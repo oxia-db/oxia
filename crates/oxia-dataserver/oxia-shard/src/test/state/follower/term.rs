@@ -15,8 +15,6 @@
 use crate::{FollowerHead, Leadership, NewTermConfig, Role, ShardControl};
 use oxia_rt::spawn;
 
-use std::rc::Rc;
-
 use buffa::EnumValue;
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::{Append, Feature, LogEntry};
@@ -34,7 +32,7 @@ async fn test_follower_new_term() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 1);
 
         let err = new_term(&fc, 0).await.unwrap_err();
@@ -49,15 +47,15 @@ async fn test_follower_new_term() {
             "{err}"
         );
         assert_eq!(err.to_string(), "oxia: invalid term");
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 1);
 
         new_term(&fc, 1).await.unwrap();
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 1);
 
         new_term(&fc, 3).await.unwrap();
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 3);
         fc.close().await.unwrap();
     })
@@ -93,15 +91,15 @@ async fn test_follower_truncate_after_restart() {
             "{err}"
         );
         assert_eq!(err.to_string(), "oxia: invalid status");
-        assert_eq!(fc.role().await, Role::NotMember);
+        assert_eq!(fc.settled_role().await, Role::NotMember);
         new_term(&fc, 2).await.unwrap();
         fc.close().await.unwrap();
 
         let fc = env.open().await;
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         let tr = truncate(&fc, 2, -1).await.unwrap();
         assert_eq!(tr, -1);
-        assert_eq!(fc.role().await, Role::Follower);
+        assert_eq!(fc.settled_role().await, Role::Follower);
         fc.close().await.unwrap();
     })
     .await;
@@ -111,16 +109,16 @@ async fn test_follower_truncate_after_restart() {
 async fn test_follower_persistent_term() {
     simulate(async |env| {
         let fc = env.open().await;
-        assert_eq!(fc.role().await, Role::NotMember);
+        assert_eq!(fc.settled_role().await, Role::NotMember);
         assert_eq!(fc.term().await, INVALID_TERM);
         let fence_res = new_term(&fc, 4).await.unwrap();
         assert_eq!(head(&fence_res), (INVALID_TERM, INVALID_OFFSET));
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 4);
         fc.close().await.unwrap();
 
         let fc = env.open().await;
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 4);
         fc.close().await.unwrap();
     })
@@ -131,13 +129,13 @@ async fn test_follower_persistent_term() {
 async fn test_follower_reject_truncate_invalid_term() {
     simulate(async |env| {
         let fc = env.open().await;
-        assert_eq!(fc.role().await, Role::NotMember);
+        assert_eq!(fc.settled_role().await, Role::NotMember);
         let fence_res = new_term(&fc, 5).await.unwrap();
         assert_eq!(head(&fence_res), (INVALID_TERM, INVALID_OFFSET));
         for term in [4, 6] {
             let err = truncate(&fc, term, 0).await.unwrap_err();
             assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
-            assert_eq!(fc.role().await, Role::Fenced);
+            assert_eq!(fc.settled_role().await, Role::Fenced);
             assert_eq!(fc.term().await, 5);
         }
         fc.close().await.unwrap();
@@ -166,13 +164,13 @@ async fn test_follower_new_term_rejects_unsupported_feature() {
             "term 1 pins features [Unknown(999)] not supported by this binary: oxia: unsupported \
              features"
         );
-        assert_eq!(fc.role().await, Role::NotMember);
+        assert_eq!(fc.settled_role().await, Role::NotMember);
 
         let res = new_term_with(&fc, 1, &config(Feature::FEATURE_DB_CHECKSUM.into()))
             .await
             .unwrap();
         assert!(res.features_enabled.is_empty());
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 1);
         fc.close().await.unwrap();
     })
@@ -183,11 +181,11 @@ async fn test_follower_new_term_rejects_unsupported_feature() {
 async fn test_follower_controller_new_term_converts_database_to_term_key_sorting() {
     on_disk("follower-converts", async |env| {
         let fc = env.open().await;
-        assert_eq!(fc.role().await, Role::NotMember);
+        assert_eq!(fc.settled_role().await, Role::NotMember);
         assert_eq!(fc.db().await.unwrap().key_sorting(), Encoder::Hierarchical);
 
         new_term_with(&fc, 1, &natural()).await.unwrap();
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.db().await.unwrap().key_sorting(), Encoder::Natural);
 
         env.fs.fail_when(|op, _| op == Op::Lock);
@@ -215,7 +213,7 @@ async fn test_follower_controller_new_term_converts_database_with_records() {
         assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
 
         truncate(&fc, 2, 1).await.unwrap();
-        assert_eq!(fc.role().await, Role::Follower);
+        assert_eq!(fc.settled_role().await, Role::Follower);
         fc.close().await.unwrap();
     })
     .await;
@@ -247,7 +245,7 @@ async fn test_follower_controller_new_term_recovers_from_failed_conversion() {
                     && err.to_string().contains("injected"),
                 "{case}: {err}"
             );
-            assert_eq!(fc.role().await, Role::NotMember, "{case}");
+            assert_eq!(fc.settled_role().await, Role::NotMember, "{case}");
             assert_eq!(fc.db().await.unwrap().key_sorting(), Encoder::Hierarchical);
 
             env.fs.heal();
@@ -348,7 +346,7 @@ async fn test_follower_controller_new_term_rejects_term_fenced_while_waiting_for
         new_term(&fc, 1).await.unwrap();
         // The second waits for the first, whose term comes after its own
         let (first, second) = {
-            let (first, second) = (Rc::clone(&fc), Rc::clone(&fc));
+            let (first, second) = (fc.clone(), fc.clone());
             let first = spawn(async move { new_term(&first, 3).await });
             let second = spawn(async move { new_term(&second, 2).await });
             (first, second)
@@ -437,7 +435,7 @@ async fn test_follower_controller_truncate_refuses_below_the_commit_offset() {
             "truncating below the commit offset. truncate-offset: 0 - commit-offset: 1: oxia: \
              resource conflict"
         );
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.log().await.last_offset(), 2);
         assert_eq!(truncate(&fc, 2, 1).await.unwrap(), 1);
         assert_eq!(fc.log().await.last_offset(), 1);
@@ -488,7 +486,10 @@ async fn test_follower_knows_the_commit_offset_that_its_leader_told_it() {
             "{err}"
         );
         env.fs.heal();
-        assert_eq!((fc.role().await, fc.term().await), (Role::Fenced, 3));
+        assert_eq!(
+            (fc.settled_role().await, fc.term().await),
+            (Role::Fenced, 3)
+        );
         assert_eq!(new_term(&fc, 4).await.unwrap().commit_offset, 5);
         let res = new_term_with(&fc, 5, &natural()).await.unwrap();
         assert_eq!((head(&res), res.commit_offset), ((1, 0), 5));
@@ -565,7 +566,7 @@ async fn test_follower_knows_the_commit_offset_that_its_leader_told_it_after_a_f
 
 /// A follower of term 1 that holds the entry 0, whose leader told it that those up to
 /// `commit_offset` are committed.
-async fn follower_told<F: Fs + 'static>(env: &Env<F>, commit_offset: i64) -> Rc<Fc<F>> {
+async fn follower_told<F: Fs + 'static>(env: &Env<F>, commit_offset: i64) -> Fc<F> {
     let fc = env.replicating_follower().await;
     let stream = env.append_entries(&fc, 1);
     stream
@@ -652,7 +653,10 @@ async fn test_follower_refuses_the_calls_of_another_term() {
                 "{err}"
             );
         }
-        assert_eq!((fc.role().await, fc.term().await), (Role::Follower, 2));
+        assert_eq!(
+            (fc.settled_role().await, fc.term().await),
+            (Role::Follower, 2)
+        );
         fc.close().await.unwrap();
     })
     .await;
@@ -695,7 +699,7 @@ async fn test_follower_truncate_after_a_stream_without_entries() {
         let fc = env.open().await;
         new_term(&fc, 2).await.unwrap();
         env.append_entries(&fc, 2).end().await.unwrap();
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
 
         let err = truncate(&fc, 3, 1).await.unwrap_err();
         assert!(
@@ -713,10 +717,10 @@ async fn test_follower_truncate_after_a_stream_without_entries() {
             matches!(err, ShardError::TruncateBelowCommitOffset { .. }),
             "{err}"
         );
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
 
         assert_eq!(truncate(&fc, 2, 1).await.unwrap(), 1);
-        assert_eq!(fc.role().await, Role::Follower);
+        assert_eq!(fc.settled_role().await, Role::Follower);
         assert_eq!(fc.log().await.last_offset(), 1);
         fc.close().await.unwrap();
     })

@@ -22,10 +22,10 @@ use crate::director::tests::Env;
 #[compio::test]
 async fn a_shard_whose_files_are_closed_has_no_member() {
     let sd = Env::new().shard(1);
-    sd.shard_ctx.become_follower();
-    sd.shard_ctx.freeze(true);
-    assert_eq!(sd.shard_ctx.role(), Role::NotMember);
-    let err = sd.shard_ctx.status().unwrap_err();
+    sd.become_follower();
+    sd.set_frozen(true);
+    assert_eq!(sd.role(), Role::NotMember);
+    let err = sd.status().unwrap_err();
     assert!(matches!(err, ShardError::NotMember), "{err}");
     let err = sd.leader().err().unwrap();
     let role = Role::NotMember;
@@ -39,5 +39,5 @@ async fn a_shard_whose_files_are_closed_has_no_member() {
 #[should_panic(expected = "before its files opened")]
 async fn a_shard_whose_files_never_opened_has_no_namespace() {
     let sd = Env::new().shard(1);
-    let _ = sd.shard_ctx.namespace();
+    let _ = sd.namespace();
 }

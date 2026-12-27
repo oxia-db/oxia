@@ -82,7 +82,7 @@ async fn test_shard_placement_races() {
         let made = director.get(1, None).unwrap();
         made.new_term(NAMESPACE, Some(1), None).await.unwrap();
         assert_eq!(second.await, here);
-        assert!(Rc::ptr_eq(&director.get(1, None).unwrap(), &made));
+        assert!(director.get(1, None).unwrap().is_same(&made));
         assert_eq!(made.get_status().await.unwrap().term, 1);
 
         // The shard was deleted since the answer: the call makes it again
@@ -93,7 +93,7 @@ async fn test_shard_placement_races() {
         delete_shard(slot_ctx, 1, 1).await;
         assert!(director.get(1, None).is_err());
         assert_eq!(late.await, here);
-        assert!(!Rc::ptr_eq(&director.get(1, None).unwrap(), &made));
+        assert!(!director.get(1, None).unwrap().is_same(&made));
 
         // It was, and the ctl slot, which has answered the call, doesn't know it yet
         let held = hold_ctl(slot_ctx).await;
@@ -104,7 +104,7 @@ async fn test_shard_placement_races() {
         let deleted = director.get(1, None).unwrap();
         delete_shard(slot_ctx, 1, -1).await;
         assert_eq!(late.await, here);
-        assert!(!Rc::ptr_eq(&director.get(1, None).unwrap(), &deleted));
+        assert!(!director.get(1, None).unwrap().is_same(&deleted));
         drop(held);
 
         // Another shard was, and the call opens its own all the same

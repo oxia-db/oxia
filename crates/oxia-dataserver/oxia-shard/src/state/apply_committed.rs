@@ -16,7 +16,6 @@
 //! its notifications between two of them.
 
 use std::pin::pin;
-use std::rc::Rc;
 use std::time::{Instant, SystemTime};
 
 use buffa::MessageView;
@@ -30,7 +29,7 @@ use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
 
-use crate::context::ShardContext;
+use crate::Shard;
 use crate::error::ShardError;
 use crate::state::leader::quorum::Committed;
 use crate::storage::log::{LogReader, WatchedOffset, to_offset};
@@ -67,7 +66,7 @@ impl PendingWrite {
 /// order of their offsets: for a new leader up to its last entry, before it serves its clients, and
 /// then in an [`ApplyWorker`]. Each state with a term makes its own.
 pub(crate) struct Applying<F: Fs, R> {
-    shard_ctx: Rc<ShardContext<F, R>>,
+    shard: Shard<F, R>,
     term: i64,
     log: LogReader,
     committed: WatchedOffset,
@@ -85,13 +84,13 @@ pub(crate) struct Applying<F: Fs, R> {
 impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     /// Applies the entries of `log` that are `committed`, after the last one that was applied, in `term`.
     pub(crate) fn new(
-        shard_ctx: &Rc<ShardContext<F, R>>,
+        shard: &Shard<F, R>,
         term: i64,
         log: &LogReader,
         committed: &WatchedOffset,
     ) -> Self {
         Applying {
-            shard_ctx: Rc::clone(shard_ctx),
+            shard: shard.clone(),
             term,
             log: log.clone(),
             committed: committed.clone(),
@@ -166,8 +165,8 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
             let waits = back_off.get_or_insert_with(new_back_off);
             let retry_after = waits.next().unwrap_or_default();
             tracing::error!(
-                namespace = self.shard_ctx.namespace(),
-                shard = self.shard_ctx.id,
+                namespace = self.shard.namespace(),
+                shard = self.shard.inner.id,
                 term = self.term,
                 offset = next_offset(&db),
                 %error,
@@ -181,7 +180,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         let queued = std::iter::from_fn(|| self.writes.as_mut()?.try_recv().ok());
         for write in left.into_iter().chain(queued) {
             let offset = write.offset;
-            let latency = &self.shard_ctx.opened().write_latency;
+            let latency = &self.shard.opened().write_latency;
             write.finish(latency, Err(ShardError::EntryNotApplied { offset }));
         }
         db
@@ -191,8 +190,8 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     async fn trim_notifications(&self, db: &mut Db<F>) {
         if let Err(error) = db.trim_notifications(SystemTime::now()).await {
             tracing::warn!(
-                namespace = self.shard_ctx.namespace(),
-                shard = self.shard_ctx.id,
+                namespace = self.shard.namespace(),
+                shard = self.shard.inner.id,
                 %error,
                 "Failed to trim notifications"
             );
@@ -221,7 +220,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
                 Applied::Rejected(rejection) => Err(ShardError::WriteRejected(rejection)),
                 Applied::Done | Applied::Control(_) => Ok(response.unwrap_or_default()),
             };
-            write.finish(&self.shard_ctx.opened().write_latency, result);
+            write.finish(&self.shard.opened().write_latency, result);
         }
         Ok(())
     }
@@ -235,8 +234,8 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         response: Option<&mut WriteResponse>,
     ) -> Result<Applied, ShardError> {
         tracing::debug!(
-            namespace = self.shard_ctx.namespace(),
-            shard = self.shard_ctx.id,
+            namespace = self.shard.namespace(),
+            shard = self.shard.inner.id,
             offset,
             "Applying a committed entry"
         );
@@ -251,11 +250,8 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         let applied = db.apply(&entry, range, response).await?;
         if let Applied::Control(checksum) = &applied {
             let entry_crc = read.meta().checksum.unwrap_or_default();
-            self.shard_ctx
-                .opened()
-                .checksum
-                .record(i64::from(checksum.0));
-            self.shard_ctx
+            self.shard.opened().checksum.record(i64::from(checksum.0));
+            self.shard
                 .opened()
                 .wal_checksum
                 .record(i64::from(entry_crc));

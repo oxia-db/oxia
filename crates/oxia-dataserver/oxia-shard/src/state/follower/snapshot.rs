@@ -14,8 +14,6 @@
 
 //! The install of the snapshot of a leader, in place of the log and the database.
 
-use std::rc::Rc;
-
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_async::CancellationToken;
@@ -24,14 +22,13 @@ use oxia_proto::replication::{SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
 
 use super::Follower;
-use crate::SplitRange;
 use crate::change::Stream;
-use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::state::{Outcome, ShardState};
 use crate::storage;
 use crate::storage::OpenFiles;
+use crate::{Shard, SplitRange};
 use oxia_stream::Requests;
 
 /// Replaces the log and the database of the shard in `role` with the snapshot of `stream`, of the
@@ -59,7 +56,7 @@ use oxia_stream::Requests;
 ///   snapshot failed.
 pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
-    shard_ctx: &Rc<ShardContext<F, R>>,
+    shard: &Shard<F, R>,
     state: ShardState<F, R>,
     term: i64,
     split: Option<SplitRange>,
@@ -70,8 +67,8 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
         replies,
     } = stream;
     tracing::info!(
-        namespace = shard_ctx.namespace(),
-        shard = shard_ctx.id,
+        namespace = shard.namespace(),
+        shard = shard.inner.id,
         term = state.term(),
         "Installing snapshot..."
     );
@@ -85,16 +82,16 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
         Err(error) => return (Some(state), Err(error)),
     };
     let files = state.stop().await;
-    let loaded = match load(ctx, shard_ctx, split.as_ref(), &first, &mut requests).await {
+    let loaded = match load(ctx, shard, split.as_ref(), &first, &mut requests).await {
         Ok(loaded) => loaded,
-        Err(error) => return (Some(ShardState::new(shard_ctx, files)), Err(error)),
+        Err(error) => return (Some(ShardState::new(shard, files)), Err(error)),
     };
     let heard = files.2.heard();
-    let files = match replace(shard_ctx, files, loaded).await {
+    let files = match replace(shard, files, loaded).await {
         Ok(replaced) => replaced,
         Err(error) => {
-            let recovered = storage::recover(Rc::clone(shard_ctx), heard).await;
-            let recovered = recovered.map(|files| ShardState::new(shard_ctx, files));
+            let recovered = storage::recover(shard, heard).await;
+            let recovered = recovered.map(|files| ShardState::new(shard, files));
             return (recovered, Err(error));
         }
     };
@@ -104,10 +101,10 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     };
     if replies.send(response.encode_to_vec()).await.is_err() {
         let error = ShardError::StreamEnded.change_failed("failed to send snapshot response");
-        return (Some(ShardState::new(shard_ctx, files)), Err(error));
+        return (Some(ShardState::new(shard, files)), Err(error));
     }
-    let follower = Follower::new(shard_ctx, files, split);
-    shard_ctx.become_follower();
+    let follower = Follower::new(shard, files, split);
+    shard.become_follower();
     (Some(ShardState::Follower(follower)), Ok(()))
 }
 
@@ -150,27 +147,26 @@ struct Loaded<F: Fs> {
 /// keep the range of `split`, if any.
 async fn load<F: Fs, R>(
     ctx: &CancellationToken,
-    shard_ctx: &ShardContext<F, R>,
+    shard: &Shard<F, R>,
     split: Option<&SplitRange>,
     first: &Bytes,
     requests: &mut Requests,
 ) -> Result<Loaded<F>, ShardError> {
-    let databases = &shard_ctx.config.databases;
+    let databases = &shard.inner.config.databases;
     let loader = databases
-        .load_snapshot(shard_ctx.namespace(), shard_ctx.id)
+        .load_snapshot(shard.namespace(), shard.inner.id)
         .await;
     let mut loader = loader.map_err(failed("failed to create snapshot loader"))?;
     let loaded = async {
-        let mut size = load_chunk(shard_ctx, &mut loader, first).await?;
+        let mut size = load_chunk(shard, &mut loader, first).await?;
         while let Some(chunk) = next_chunk(ctx, requests, "failed to read snapshot chunk").await? {
-            size += load_chunk(shard_ctx, &mut loader, &chunk).await?;
+            size += load_chunk(shard, &mut loader, &chunk).await?;
         }
         let finished = loader.finish().await;
         finished.map_err(failed("failed to complete snapshot"))?;
         if let Some(split) = split {
             let now = storage::now_millis();
-            let filtered =
-                databases.split_snapshot(shard_ctx.namespace(), shard_ctx.id, split, now);
+            let filtered = databases.split_snapshot(shard.namespace(), shard.inner.id, split, now);
             let filtered = filtered.await;
             filtered.map_err(failed("failed to filter snapshot for split"))?;
         }
@@ -196,7 +192,7 @@ async fn load<F: Fs, R>(
 /// [`ShardError::ChangeFailed`]: the database, the files of the snapshot, or the new log failed. A
 /// failure of the former log doesn't count, as it goes.
 async fn replace<F: Fs + 'static, R: 'static>(
-    shard_ctx: &Rc<ShardContext<F, R>>,
+    shard: &Shard<F, R>,
     files: OpenFiles<F>,
     loaded: Loaded<F>,
 ) -> Result<OpenFiles<F>, ShardError> {
@@ -212,12 +208,12 @@ async fn replace<F: Fs + 'static, R: 'static>(
     let installed = installed.await;
     let _ = loader.close().await;
     installed?;
-    let opened = storage::open(Rc::clone(shard_ctx), shard_ctx.namespace(), None).await;
+    let opened = storage::open(shard, shard.namespace(), None).await;
     let opened = opened.map_err(|error| error.change_failed("failed to initialize database"));
     let (log, db, commit) = opened?;
     tracing::info!(
-        namespace = shard_ctx.namespace(),
-        shard = shard_ctx.id,
+        namespace = shard.namespace(),
+        shard = shard.inner.id,
         term = db.reader().term().number,
         snapshot_size = size,
         commit_offset = commit.committed().get(),
@@ -227,15 +223,15 @@ async fn replace<F: Fs + 'static, R: 'static>(
 }
 
 async fn load_chunk<F: Fs, R>(
-    shard_ctx: &ShardContext<F, R>,
+    shard: &Shard<F, R>,
     loader: &mut SnapshotLoader<F>,
     chunk: &Bytes,
 ) -> Result<usize, ShardError> {
     let chunk = SnapshotChunkView::decode_view(chunk).map_err(ShardError::MessageInvalid)?;
     let name = String::from_utf8_lossy(chunk.name);
     tracing::info!(
-        namespace = shard_ctx.namespace(),
-        shard = shard_ctx.id,
+        namespace = shard.namespace(),
+        shard = shard.inner.id,
         chunk_name = %name,
         chunk_size = chunk.content.len(),
         chunk_progress = format!("{}/{}", chunk.chunk_index, chunk.chunk_count),

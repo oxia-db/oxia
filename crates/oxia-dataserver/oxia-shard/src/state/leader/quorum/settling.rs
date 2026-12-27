@@ -27,7 +27,7 @@ use roble::Fs;
 use tokio::sync::{Semaphore, mpsc};
 
 use super::quorum::State;
-use crate::context::ShardContext;
+use crate::Shard;
 use crate::error::ShardError;
 use crate::state::apply_committed::PendingWrite;
 
@@ -47,7 +47,7 @@ pub(super) enum InFlight {
 pub(super) struct Settling<F: Fs, R> {
     /// Its context, which ends with the term.
     pub(super) ctx: CancellationToken,
-    pub(super) shard_ctx: Rc<ShardContext<F, R>>,
+    pub(super) shard: Shard<F, R>,
     /// The state of the quorum, which it never borrows across an await.
     pub(super) state: Rc<RefCell<State>>,
     /// The room for the writes, which it closes with the term.
@@ -121,7 +121,7 @@ impl<F: Fs + 'static, R: 'static> Settling<F, R> {
             let _ = self.to_apply.send(write);
             return;
         };
-        let latency = &self.shard_ctx.opened().write_latency;
+        let latency = &self.shard.opened().write_latency;
         // The log drops the entries appended after it too, and takes the next one at the
         // same offset
         if self.failed_offset.is_some_and(|failed| offset > failed) {
@@ -129,8 +129,8 @@ impl<F: Fs + 'static, R: 'static> Settling<F, R> {
         }
         self.failed_offset = Some(offset);
         tracing::warn!(
-            namespace = self.shard_ctx.namespace(),
-            shard = self.shard_ctx.id,
+            namespace = self.shard.namespace(),
+            shard = self.shard.inner.id,
             offset,
             %error,
             "Failed to append an entry: dropping the entries after it"

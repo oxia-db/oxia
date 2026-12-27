@@ -27,12 +27,12 @@
 //!
 //! There are three paths into a shard:
 //!
-//! - the clients: they are served directly, by what the leader shows (`context`), and never go through
+//! - the clients: they are served directly, by what the leader shows (`view`), and never go through
 //!   the event loop. Neither does the status;
 //! - the coordinator, and
 //! - the leaders on other servers: they ask for changes, a channel for each of the two.
 //!
-//! One loop alone makes the changes (`event_loop`), one at a time, those of the coordinator first.
+//! The event loop of the [`Shard`] alone makes the changes, one at a time, those of the coordinator first.
 //! `state` has what each does in each state, as a table.
 //!
 //! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data server
@@ -45,17 +45,14 @@
 
 mod change;
 mod config;
-mod context;
 mod director;
 pub mod error;
-mod event_loop;
 mod handler;
 pub mod replication;
 mod shard;
 mod state;
 mod storage;
-
-use std::rc::Rc;
+mod view;
 
 use futures_util::Stream;
 use oxia_proto::io::oxia::proto::v1::{
@@ -65,7 +62,6 @@ use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
-pub use self::context::{Role, ShardStatus};
 pub use self::director::{Director, LeaderCount};
 pub use self::handler::MAX_WRITE_STREAM_PENDING_WRITES;
 pub use self::shard::Shard;
@@ -80,6 +76,8 @@ pub use oxia_db::{Gets, Keys, Records};
 /// What the coordinator sets for a new term, beyond its number, the range of a split child, the
 /// statistics of the database of a shard, and the offset of no entry.
 pub use oxia_db::{INVALID_OFFSET, NewTermConfig, SplitRange, Stats};
+
+pub use self::view::{Role, ShardStatus};
 
 use self::error::ShardError;
 
@@ -397,8 +395,8 @@ pub trait ShardReplication {
 /// The shards of a data slot, by their id, as Go's `ShardsDirector`. It only holds them: a call
 /// gets its shard here, and then calls it.
 pub trait ShardDirector {
-    /// What it holds.
-    type Shard: ShardWriter + ShardReader + ShardSession + ShardControl + ShardReplication;
+    /// What it holds: a handle, whose clones are the same shard.
+    type Shard: ShardWriter + ShardReader + ShardSession + ShardControl + ShardReplication + Clone;
 
     /// The shard `id`, which must have the role `role`, if one is given.
     ///
@@ -413,7 +411,7 @@ pub trait ShardDirector {
     /// - [`ShardError::RoleInvalid`]: `role` is another one, which the shard doesn't have.
     /// - [`ShardError::Closed`]: the server closes, and the shard isn't here; or the shard is
     ///   closed, for a call with a role.
-    fn get(&self, id: i64, role: Option<Role>) -> Result<Rc<Self::Shard>, ShardError>;
+    fn get(&self, id: i64, role: Option<Role>) -> Result<Self::Shard, ShardError>;
 
     /// The shard `id`, which the slot runs from now on, if it didn't. The calls to it open its log
     /// and its database.
@@ -421,7 +419,7 @@ pub trait ShardDirector {
     /// # Errors
     ///
     /// [`ShardError::Closed`] once the server closes.
-    fn get_or_create(&self, id: i64) -> Result<Rc<Self::Shard>, ShardError>;
+    fn get_or_create(&self, id: i64) -> Result<Self::Shard, ShardError>;
 
     /// Forgets the shard `id`, once it is [deleted](ShardControl::delete).
     fn remove(&self, id: i64);

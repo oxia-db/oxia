@@ -30,40 +30,40 @@ use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
 async fn test_follower() {
     simulate(async |env| {
         let fc = env.open().await;
-        assert_eq!(fc.role().await, Role::NotMember);
+        assert_eq!(fc.settled_role().await, Role::NotMember);
 
         let fence_res = new_term(&fc, 1).await.unwrap();
         assert_eq!(head(&fence_res), (INVALID_TERM, INVALID_OFFSET));
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 1);
 
         assert_eq!(truncate(&fc, 1, 0).await.unwrap(), INVALID_OFFSET);
-        assert_eq!(fc.role().await, Role::Follower);
+        assert_eq!(fc.settled_role().await, Role::Follower);
 
         let stream = env.append_entries(&fc, 1);
         stream
             .add_request(add_request(1, 0, &[("a", "0"), ("b", "1")], INVALID_OFFSET))
             .await;
         assert_eq!(stream.get_response().await, 0);
-        assert_eq!(fc.role().await, Role::Follower);
+        assert_eq!(fc.settled_role().await, Role::Follower);
         stream
             .add_request(add_request(1, 1, &[("a", "4"), ("b", "5")], INVALID_OFFSET))
             .await;
         assert_eq!(stream.get_response().await, 1);
-        assert_eq!(fc.role().await, Role::Follower);
+        assert_eq!(fc.settled_role().await, Role::Follower);
         assert_eq!(fc.term().await, 1);
 
         fc.close().await.unwrap();
         stream.join().await.unwrap_err();
 
         let fc = env.open().await;
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 1);
         new_term(&fc, 2).await.unwrap();
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 2);
         assert_eq!(truncate(&fc, 2, 0).await.unwrap(), 0);
-        assert_eq!(fc.role().await, Role::Follower);
+        assert_eq!(fc.settled_role().await, Role::Follower);
 
         let stream = env.append_entries(&fc, 2);
         for offset in 0..3 {
@@ -76,7 +76,7 @@ async fn test_follower() {
                 ))
                 .await;
             assert_eq!(stream.get_response().await, offset);
-            assert_eq!(fc.role().await, Role::Follower);
+            assert_eq!(fc.settled_role().await, Role::Follower);
             assert_eq!(fc.term().await, 2);
         }
 
@@ -95,7 +95,7 @@ async fn test_reading_up_to_commit_offset() {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
         truncate(&fc, 1, INVALID_OFFSET).await.unwrap();
-        assert_eq!(fc.role().await, Role::Follower);
+        assert_eq!(fc.settled_role().await, Role::Follower);
 
         let stream = env.append_entries(&fc, 1);
         stream
@@ -146,7 +146,7 @@ async fn test_follower_commit_offset_last_entry() {
             .add_request(add_request(1, 0, &[("a", "0"), ("b", "1")], 0))
             .await;
         assert_eq!(stream.get_response().await, 0);
-        assert_eq!(fc.role().await, Role::Follower);
+        assert_eq!(fc.settled_role().await, Role::Follower);
         env.eventually(async || fc.applied_offset().await == 0)
             .await;
         assert_eq!(read_value(&fc, "a").await.as_deref(), Some("0"));

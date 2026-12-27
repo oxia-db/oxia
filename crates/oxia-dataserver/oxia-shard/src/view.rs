@@ -12,15 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the parts of a shard share, and what they show of it to those who don't wait for its changes.
+//! What a shard shows to those who don't wait for its changes, and what it has once its files are open.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use buffa::EnumValue;
-use oxia_async::{CancellationToken, Tasks};
-#[cfg(any(test, feature = "test-util"))]
-use oxia_db::WeakDbReader;
+use oxia_async::CancellationToken;
 use oxia_db::{INVALID_TERM, Stats};
 use oxia_metrics::{
     LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram, new_sync_gauge,
@@ -28,11 +26,11 @@ use oxia_metrics::{
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
+use crate::Shard;
 use crate::director::CountedLeader;
 use crate::error::ShardError;
 use crate::state::leader::Serving;
 use crate::storage::log::LogReader;
-use crate::{DirectorConfig, LeaderCount};
 
 /// The role of a shard on this server, as Go's serving status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,41 +62,6 @@ pub struct ShardStatus {
     pub stats: Option<Stats>,
     /// The features pinned by the term, which only a leader reports.
     pub term_features: Option<Vec<EnumValue<Feature>>>,
-}
-
-/// What the parts of a shard share: its event loop, its state, and all that this has.
-///
-/// It is apart from the [`Shard`](crate::Shard), as the coroutines of the shard hold it, and would
-/// keep the shard for ever if they held that one.
-pub(crate) struct ShardContext<F: Fs, R> {
-    pub(crate) id: i64,
-    /// The configuration of its director.
-    pub(crate) config: Rc<DirectorConfig<F, R>>,
-    /// The event loop. The context is the parent of those of the parts: once it is cancelled, the shard
-    /// is closed, or closes. It answers no call from then on: another member may lead it since, and what
-    /// this one has is then old.
-    ///
-    /// Only [`Shard::close`](crate::Shard::close) waits for their end: a part that did would wait for the
-    /// loop, which waits for the part.
-    pub(crate) tasks: Tasks,
-    /// What the shard shows. A change of it leaves the one from before until its next state begins. A
-    /// leader is the exception: it takes its own down before anything else as it stops, for its
-    /// clients, and for a coordinator that checks that the shard has one.
-    ///
-    /// The leader's has a handle on the quorum, which has one on this: the shard takes it down as its
-    /// last holder goes.
-    pub(crate) view: RefCell<View<F, R>>,
-    /// How the files closed, for the first who closes the shard. The loop sets it as the last that it
-    /// does: until then, and if it panics, it is [`ShardError::Closed`].
-    pub(crate) closed: Cell<Result<(), ShardError>>,
-    /// Counts the shards of the slot that lead.
-    leaders: LeaderCount,
-    /// Empty until the files open for the first time. In a box, for a shard at rest to be small.
-    opened: OnceCell<Box<Opened>>,
-    /// The database and the log since the files opened last, for the tests, which look at them in any
-    /// role.
-    #[cfg(any(test, feature = "test-util"))]
-    pub(crate) files: RefCell<Option<(WeakDbReader<F>, LogReader)>>,
 }
 
 /// What a shard has once its files are open, and as they open again after a failure.
@@ -140,35 +103,14 @@ pub(crate) enum View<F: Fs, R> {
     },
 }
 
-impl<F: Fs, R> ShardContext<F, R> {
-    /// The one of the shard `id` of the director of `config`, in the context `ctx`. Its files aren't
-    /// open.
-    pub(crate) fn new(
-        ctx: CancellationToken,
-        id: i64,
-        config: Rc<DirectorConfig<F, R>>,
-        leaders: LeaderCount,
-    ) -> Self {
-        ShardContext {
-            id,
-            config,
-            tasks: Tasks::new(ctx),
-            view: RefCell::new(View::Closed),
-            closed: Cell::new(Err(ShardError::Closed)),
-            leaders,
-            opened: OnceCell::new(),
-            #[cfg(any(test, feature = "test-util"))]
-            files: RefCell::default(),
-        }
-    }
-
+impl<F: Fs, R> Shard<F, R> {
     /// The files are open, in `namespace`. As they open again, all stays as it was.
     pub(crate) fn open_in(&self, namespace: &str) {
-        self.opened.get_or_init(|| {
-            let labels = labels_for_shard(namespace, self.id);
+        self.inner.opened.get_or_init(|| {
+            let labels = labels_for_shard(namespace, self.inner.id);
             Box::new(Opened {
                 namespace: namespace.to_owned(),
-                streams: RefCell::new(Rc::new(self.tasks.ctx().child_token())),
+                streams: RefCell::new(Rc::new(self.inner.tasks.ctx().child_token())),
                 write_latency: new_latency_histogram(
                     "oxia_server_leader_write_latency",
                     "Latency for write operations in the leader",
@@ -197,7 +139,7 @@ impl<F: Fs, R> ShardContext<F, R> {
 
     /// What the shard has once its files opened, or none if they never did.
     pub(crate) fn try_opened(&self) -> Option<&Opened> {
-        self.opened.get().map(|opened| &**opened)
+        self.inner.opened.get().map(|opened| &**opened)
     }
 
     /// What the shard has once its files opened.
@@ -222,7 +164,7 @@ impl<F: Fs, R> ShardContext<F, R> {
     /// Why a change whose context is cancelled waits for another server no longer: the shard
     /// closes, or no one wants the change any more.
     pub(crate) fn interrupted(&self) -> ShardError {
-        if self.tasks.is_closing() {
+        if self.inner.tasks.is_closing() {
             ShardError::Closed
         } else {
             ShardError::Cancelled
@@ -230,7 +172,7 @@ impl<F: Fs, R> ShardContext<F, R> {
     }
 
     pub(crate) fn role(&self) -> Role {
-        match *self.view.borrow() {
+        match *self.inner.view.borrow() {
             View::Closed => Role::NotMember,
             View::Member { role, .. } => role,
             View::Leader { .. } => Role::Leader,
@@ -239,54 +181,54 @@ impl<F: Fs, R> ShardContext<F, R> {
 
     /// The files of the shard are closed.
     pub(crate) fn become_closed(&self) {
-        self.view.replace(View::Closed);
+        self.inner.view.replace(View::Closed);
     }
 
     /// The shard has no term yet, and has `log`.
     pub(crate) fn become_not_member(&self, log: LogReader) {
         let (role, term) = (Role::NotMember, INVALID_TERM);
-        self.view.replace(View::Member { role, term, log });
+        self.inner.view.replace(View::Member { role, term, log });
     }
 
     /// The shard is fenced in `term`, with `log`.
     pub(crate) fn become_fenced(&self, term: i64, log: LogReader) {
         let role = Role::Fenced;
-        self.view.replace(View::Member { role, term, log });
+        self.inner.view.replace(View::Member { role, term, log });
     }
 
     /// The shard, which was fenced, has something of the leader of its term, which it follows from now
     /// on.
     pub(crate) fn become_follower(&self) {
-        if let View::Member { role, .. } = &mut *self.view.borrow_mut() {
+        if let View::Member { role, .. } = &mut *self.inner.view.borrow_mut() {
             *role = Role::Follower;
         }
     }
 
     /// The shard leads, and serves its clients with `serving` from now on.
-    pub(crate) fn become_leader(&self, serving: Serving<F, R>) {
-        self.view.replace(View::Leader {
+    pub(crate) fn become_leader_with(&self, serving: Serving<F, R>) {
+        self.inner.view.replace(View::Leader {
             serving: Rc::new(serving),
-            _counted: self.leaders.count_one(),
+            _counted: self.inner.leaders.count_one(),
         });
     }
 
     /// The leader refuses the writes of its clients from now on if `frozen`, for a split, or takes
     /// them again.
-    pub(crate) fn freeze(&self, frozen: bool) {
-        if let View::Leader { serving, .. } = &*self.view.borrow() {
+    pub(crate) fn set_frozen(&self, frozen: bool) {
+        if let View::Leader { serving, .. } = &*self.inner.view.borrow() {
             serving.is_frozen.set(frozen);
         }
     }
 }
 
-impl<F: Fs + 'static, R: 'static> ShardContext<F, R> {
+impl<F: Fs + 'static, R: 'static> Shard<F, R> {
     /// The status of the shard, without the statistics of its database, which take a while.
     ///
     /// # Errors
     ///
     /// [`ShardError::NotMember`]: the files of the shard aren't open.
     pub(crate) fn status(&self) -> Result<ShardStatus, ShardError> {
-        match &*self.view.borrow() {
+        match &*self.inner.view.borrow() {
             View::Closed => Err(ShardError::NotMember),
             View::Member { role, term, log } => Ok(ShardStatus {
                 term: *term,
@@ -300,8 +242,42 @@ impl<F: Fs + 'static, R: 'static> ShardContext<F, R> {
             View::Leader { serving, .. } => Ok(serving.status()),
         }
     }
+
+    /// What the leader of the shard serves its clients with. A read goes on with it while the shard
+    /// changes, and may hold it while it waits for the disk: the files close after the read. What
+    /// waits for anything else takes the part that it needs first, as the files would wait for it too.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::Closed`]: the shard is closed, or closes.
+    /// - [`ShardError::NotLeader`]: the shard doesn't lead.
+    pub(crate) fn leader(&self) -> Result<Rc<Serving<F, R>>, ShardError> {
+        if self.inner.tasks.is_closing() {
+            return Err(ShardError::Closed);
+        }
+        match &*self.inner.view.borrow() {
+            View::Leader { serving, .. } => Ok(Rc::clone(serving)),
+            // With the role of the shard, which tells the client where to go
+            _ => Err(ShardError::NotLeader { role: self.role() }),
+        }
+    }
+
+    /// The [leader](Self::leader), for a call that writes. A client whose writes are frozen hears so
+    /// at once: the answer of the quorum would come after those to its writes before it, which may
+    /// wait for a majority until the term ends.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`leader`](Self::leader), also while the writes are frozen.
+    pub(crate) fn writer(&self) -> Result<Rc<Serving<F, R>>, ShardError> {
+        let leader = self.leader()?;
+        if leader.is_frozen.get() {
+            return Err(ShardError::NotLeader { role: Role::Leader });
+        }
+        Ok(leader)
+    }
 }
 
 #[cfg(test)]
-#[path = "test/context.rs"]
+#[path = "test/view.rs"]
 mod tests;

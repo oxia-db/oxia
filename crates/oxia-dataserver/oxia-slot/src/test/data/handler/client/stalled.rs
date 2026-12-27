@@ -15,7 +15,6 @@
 //! The clients that take no more of what they read as their shard closes its database: nothing
 //! runs their calls, and the shard ends the reads. Not in the Go tests, where it waits for them.
 
-use std::rc::Rc;
 use std::time::Duration;
 
 use buffa::Message;
@@ -120,7 +119,7 @@ async fn snapshot_of(led: &DiskShard, term: i64) -> Vec<Bytes> {
 }
 
 /// Has the shard of `director` lead `term` alone, with its keys sorted hierarchically.
-async fn lead_on_disk(director: &DiskDirector, term: i64) -> Rc<DiskShard> {
+async fn lead_on_disk(director: &DiskDirector, term: i64) -> DiskShard {
     let led = director.get_or_create(SHARD).unwrap();
     let config = NewTermConfig {
         key_sorting: Some(Encoder::Hierarchical),
@@ -144,7 +143,7 @@ async fn lead_on_disk(director: &DiskDirector, term: i64) -> Rc<DiskShard> {
 /// Runs `test` on the leader of term 1 of a shard whose files are on disk, where a directory takes
 /// the place of another, with more in it than a reply of each call takes. `is_cold` has it lead
 /// term 2 on a new director: each read then waits for the disk.
-async fn on_disk(is_cold: bool, test: impl AsyncFnOnce(TestService<FaultFs>, Rc<DiskShard>, i64)) {
+async fn on_disk(is_cold: bool, test: impl AsyncFnOnce(TestService<FaultFs>, DiskShard, i64)) {
     let dir = TempDir::new("stalled");
     let _logged = oxia_db::tests::log_to_nowhere();
     let open = || {

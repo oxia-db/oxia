@@ -12,20 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What a shard is asked to change, by the coordinator, and by the leaders on other servers.
+//! What a shard is asked to change, by the coordinator, and by the leaders on other servers, what waits
+//! of it, and what is under way.
 
-use oxia_async::{Promise, Resolver};
+use std::cmp::Reverse;
+use std::future::pending;
+
+use oxia_async::{CancellationToken, Promise, Resolver, Tasks, promise};
 use oxia_db::{INVALID_TERM, feature};
 use oxia_key::compare::Encoder;
 use oxia_stream::{Replies, Requests};
+use roble::Fs;
+use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::error::ShardError;
-use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, SplitRange};
+use crate::replication::ReplicationProvider;
+use crate::state::{EndedChange, ShardState};
+use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Role, SplitRange};
 
 /// What the caller of a change waits for. Dropped, it tells them that the shard is closed.
 pub(crate) type Answer<T> = Resolver<Result<T, ShardError>>;
 
-/// What a shard is asked to change. Its [event loop](crate::event_loop) makes one change at a time. The
+/// What a shard is asked to change. The event loop of the [`Shard`](crate::Shard) makes one change at a time. The
 /// reads, the writes and the status change no state, and never go through the loop.
 pub(crate) enum ShardChange {
     Control(Box<ControlChange>),
@@ -236,5 +244,162 @@ impl ReplicationChange {
             | ReplicationChange::Replicate { term, .. }
             | ReplicationChange::InstallSnapshot { term, .. } => term,
         }
+    }
+}
+
+/// The changes that wait for their turn, in the order in which they came: those of the coordinator, and
+/// those of the leaders on other servers, which come by a channel each.
+pub(crate) struct Waiting {
+    pub(crate) control: UnboundedReceiver<Box<ControlChange>>,
+    pub(crate) control_waiting: Vec<Box<ControlChange>>,
+    pub(crate) replication: UnboundedReceiver<Box<ReplicationChange>>,
+    pub(crate) replication_waiting: Vec<Box<ReplicationChange>>,
+}
+
+impl Waiting {
+    pub(crate) fn new(
+        control: UnboundedReceiver<Box<ControlChange>>,
+        replication: UnboundedReceiver<Box<ReplicationChange>>,
+    ) -> Self {
+        Waiting {
+            control,
+            control_waiting: Vec::new(),
+            replication,
+            replication_waiting: Vec::new(),
+        }
+    }
+
+    /// The change to make next, of a shard in `term`, if its files are open. Those of the coordinator
+    /// go first, and of these the latest term that is after the shard's: the others are of earlier
+    /// terms, and hear so once they start. The election needs this member.
+    pub(crate) fn next(&mut self, term: Option<i64>) -> Option<ShardChange> {
+        let latest = term.and_then(|term| {
+            let waiting = self.control_waiting.iter().enumerate();
+            let later = waiting.filter_map(|(i, c)| Some((c.new_term_after(term)?, Reverse(i))));
+            later.max()
+        });
+        if !self.control_waiting.is_empty() {
+            let i = latest.map_or(0, |(_, Reverse(i))| i);
+            return Some(ShardChange::Control(self.control_waiting.remove(i)));
+        }
+        let has_any = !self.replication_waiting.is_empty();
+        has_any.then(|| ShardChange::Replication(self.replication_waiting.remove(0)))
+    }
+
+    /// Has `change` go first of its own.
+    pub(crate) fn put_back(&mut self, change: ShardChange) {
+        match change {
+            ShardChange::Control(change) => self.control_waiting.insert(0, change),
+            ShardChange::Replication(change) => self.replication_waiting.insert(0, change),
+        }
+    }
+
+    /// Takes out the streams and the snapshots of the leaders that don't say their term.
+    pub(crate) fn take_streams_without_term(&mut self) -> Vec<ShardChange> {
+        while let Ok(change) = self.replication.try_recv() {
+            self.replication_waiting.push(change);
+        }
+        let without_term = self.replication_waiting.extract_if(.., |change| {
+            let is_stream = !matches!(**change, ReplicationChange::Truncate { .. });
+            is_stream && change.term() == INVALID_TERM
+        });
+        without_term.map(ShardChange::Replication).collect()
+    }
+
+    /// Drops those that wait, and those that come from now on: their callers hear that the shard is
+    /// closed.
+    pub(crate) fn close(&mut self) {
+        self.control.close();
+        self.replication.close();
+        while self.control.try_recv().is_ok() {}
+        while self.replication.try_recv().is_ok() {}
+        self.control_waiting.clear();
+        self.replication_waiting.clear();
+    }
+}
+
+/// What the shard waits for: a task that has its state, or that opens its files.
+pub(crate) struct UnderWay<F: Fs + 'static, R: ReplicationProvider + 'static> {
+    /// The task, in the context of the change.
+    pub(crate) tasks: Tasks,
+    pub(crate) event: Promise<Event<F, R>>,
+    /// The call that asked for it, and the term that it said, for the logs.
+    pub(crate) name: &'static str,
+    pub(crate) said_term: i64,
+    /// That term, or the one of the shard, the later one.
+    pub(crate) term: i64,
+    /// Whether it installs the snapshot of a leader.
+    pub(crate) is_install: bool,
+    /// The term and the role of the shard before a change of the coordinator. None for any other.
+    pub(crate) control_before: Option<(i64, Role)>,
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> UnderWay<F, R> {
+    /// Has a task of its own do `work`, in the context `ctx`, for the call `name`, which said
+    /// `said_term`.
+    pub(crate) fn new(
+        ctx: CancellationToken,
+        name: &'static str,
+        said_term: i64,
+        term: i64,
+        work: impl Future<Output = Event<F, R>> + 'static,
+    ) -> Self {
+        let tasks = Tasks::new(ctx);
+        let (resolver, event) = promise();
+        tasks.spawn(async move { resolver.resolve(work.await) });
+        UnderWay {
+            tasks,
+            event,
+            name,
+            said_term,
+            term,
+            is_install: false,
+            control_before: None,
+        }
+    }
+
+    /// Whether it ends for a change that waits for it, rather than wait for another server that may be
+    /// gone. One that the shard would refuse ends nothing.
+    ///
+    /// - A later term: the member has to take part in the election.
+    /// - The deletion of the shard: a split that starts over deletes members that may still be
+    ///   installing a snapshot.
+    /// - The next snapshot, or the next stream, of the leader whose snapshot it installs, as its
+    ///   next stream takes the place of the one before: it gave up on the first, whose connection
+    ///   may be dead, which the server only notices after two hours. One that doesn't say its term
+    ///   may be of an earlier leader.
+    pub(crate) fn ends_for(&self, waiting: &Waiting) -> bool {
+        let is_for_control = waiting
+            .control_waiting
+            .iter()
+            .any(|change| match &**change {
+                ControlChange::NewTerm { .. } => change.new_term_after(self.term).is_some(),
+                ControlChange::Delete { term, .. } => *term >= self.term,
+                _ => false,
+            });
+        let is_next_of_leader = |change: &Box<ReplicationChange>| {
+            let is_stream = !matches!(**change, ReplicationChange::Truncate { .. });
+            is_stream && change.term() == self.term && self.term != INVALID_TERM
+        };
+        is_for_control
+            || self.is_install && waiting.replication_waiting.iter().any(is_next_of_leader)
+    }
+}
+
+/// What a task that is under way ends with.
+pub(crate) enum Event<F: Fs + 'static, R: ReplicationProvider + 'static> {
+    /// The files are open, for the change, or don't open.
+    FilesOpened(Result<Box<ShardState<F, R>>, ShardError>, ShardChange),
+    ChangeEnded(EndedChange<F, R>),
+}
+
+/// What the task that is `under_way` ends with, or none if it panicked. It never comes if there is
+/// no task.
+pub(crate) async fn ended<F: Fs + 'static, R: ReplicationProvider + 'static>(
+    under_way: &mut Option<UnderWay<F, R>>,
+) -> Option<Event<F, R>> {
+    match under_way {
+        Some(under_way) => (&mut under_way.event).await.ok(),
+        None => pending().await,
     }
 }

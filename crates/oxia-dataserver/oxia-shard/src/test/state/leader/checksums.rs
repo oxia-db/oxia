@@ -173,7 +173,7 @@ async fn test_leader_controller_propose_record_checksum_logs_a_failure() {
 }
 
 /// The leader of term 1 of the shard of `namespace`, whose database has `features`.
-async fn lead(env: &Env, namespace: &str, features: &[Feature]) -> Rc<Lc> {
+async fn lead(env: &Env, namespace: &str, features: &[Feature]) -> Lc {
     let lc = env.open_in(namespace).await;
     new_term_with_features(&lc, 1, features).await;
     become_leader(&lc, 1, 1, features).await.unwrap();

@@ -14,7 +14,6 @@
 
 //! The shared fixtures of the tests of the sessions, through the leader.
 
-use std::rc::Rc;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -41,7 +40,7 @@ pub(in crate::state::leader::session) async fn leader(
     env: &Env,
     key_sorting: Encoder,
     features: &[Feature],
-) -> Rc<Lc> {
+) -> Lc {
     let lc = env.open_with(key_sorting).await;
     new_term(&lc, 1).await.unwrap();
     become_leader(&lc, 1, 1, features).await.unwrap();
@@ -52,9 +51,9 @@ pub(in crate::state::leader::session) async fn leader(
 /// `reopenLeaderController`.
 pub(in crate::state::leader::session) async fn reopen(
     env: &Env,
-    lc: Rc<Lc>,
+    lc: Lc,
     key_sorting: Encoder,
-) -> Rc<Lc> {
+) -> Lc {
     lc.close().await.unwrap();
     drop(lc);
     let lc = env.open_with(key_sorting).await;

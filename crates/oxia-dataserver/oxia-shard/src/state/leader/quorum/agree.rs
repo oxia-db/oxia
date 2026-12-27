@@ -33,15 +33,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         &self,
         ctx: &CancellationToken,
         member: &str,
-        shard: i64,
+        target_shard: i64,
         head: &EntryId,
         commit_offset: Option<i64>,
     ) -> Result<i64, ShardError> {
-        let (shard_ctx, term) = (&self.shard_ctx, self.term);
+        let (shard, term) = (&self.shard, self.term);
         let (log, leader_head) = (&self.reader, &self.leader_head);
         tracing::debug!(
-            namespace = shard_ctx.namespace(),
-            shard = shard_ctx.id,
+            namespace = shard.namespace(),
+            shard = shard.inner.id,
             term,
             follower = member,
             leader_head_term = leader_head.term,
@@ -83,8 +83,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let mut last_common = highest_entry_of_term(log, head.term).await?;
         if head.term == last_common.term && head.offset <= last_common.offset {
             tracing::debug!(
-                namespace = shard_ctx.namespace(),
-                shard = shard_ctx.id,
+                namespace = shard.namespace(),
+                shard = shard.inner.id,
                 term,
                 follower = member,
                 "No need to truncate follower"
@@ -94,8 +94,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let first_offset = log.first_offset();
         let needs_snapshot = || {
             tracing::info!(
-                namespace = shard_ctx.namespace(),
-                shard = shard_ctx.id,
+                namespace = shard.namespace(),
+                shard = shard.inner.id,
                 term,
                 follower = member,
                 ?commit_offset,
@@ -126,36 +126,35 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         {
             return Ok(needs_snapshot());
         }
-        self.truncate(ctx, member, shard, last_common).await
+        self.truncate(ctx, member, target_shard, last_common).await
     }
 
     async fn truncate(
         &self,
         ctx: &CancellationToken,
         member: &str,
-        shard: i64,
+        target_shard: i64,
         head: EntryId,
     ) -> Result<i64, ShardError> {
-        let shard_ctx = &self.shard_ctx;
+        let shard = &self.shard;
         let request = TruncateRequest {
-            namespace: shard_ctx.namespace().as_bytes().to_vec(),
-            shard,
+            namespace: shard.namespace().as_bytes().to_vec(),
+            shard: target_shard,
             term: self.term,
             head_entry_id: head.into(),
             ..TruncateRequest::default()
         };
         // The member may never answer
-        let truncated = shard_ctx
+        let truncated = shard
+            .inner
             .config
             .replication_provider
             .truncate(member, &request);
         let truncated = ctx.run_until_cancelled(truncated).await;
-        let head = truncated
-            .ok_or_else(|| shard_ctx.interrupted())??
-            .head_entry_id;
+        let head = truncated.ok_or_else(|| shard.interrupted())??.head_entry_id;
         tracing::info!(
-            namespace = shard_ctx.namespace(),
-            shard = shard_ctx.id,
+            namespace = shard.namespace(),
+            shard = shard.inner.id,
             term = self.term,
             follower = member,
             follower_head_term = head.term,

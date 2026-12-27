@@ -21,14 +21,13 @@ use oxia_db::{Database, DatabaseReader, DbReader};
 use roble::Fs;
 
 use super::take_entries::{EntriesWorker, LeaderStream};
-use crate::SplitRange;
 use crate::change::Stream;
-use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::state::CommitOffset;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::storage::OpenFiles;
 use crate::storage::log::Log;
+use crate::{Shard, SplitRange};
 
 /// A shard that takes the entries of the leader of its term, and applies those that the
 /// leader committed.
@@ -56,21 +55,21 @@ impl<F: Fs + 'static> Follower<F> {
     /// The follower of `files`, whose state ended: it has nothing of the leader yet, and keeps
     /// only what is in the range of `split`, if any, of what it applies.
     pub(crate) fn new<R: 'static>(
-        shard_ctx: &Rc<ShardContext<F, R>>,
+        shard: &Shard<F, R>,
         files: OpenFiles<F>,
         split: Option<SplitRange>,
     ) -> Self {
         // Another member leads: the streams that the clients opened here end
-        let ctx = shard_ctx.tasks.ctx();
+        let ctx = shard.inner.tasks.ctx();
         let next = Rc::new(ctx.child_token());
-        shard_ctx.opened().streams.replace(next).cancel();
+        shard.opened().streams.replace(next).cancel();
         let (log, db, commit) = files;
         let term = db.reader().term().number;
         // A stream alone makes no follower, as in Go: its first entry does, or a truncation, or a
         // snapshot
-        shard_ctx.become_fenced(term, log.reader().clone());
+        shard.become_fenced(term, log.reader().clone());
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
-        let applying = Applying::new(shard_ctx, term, log.reader(), commit.committed());
+        let applying = Applying::new(shard, term, log.reader(), commit.committed());
         let worker = ApplyWorker::new(ctx.child_token(), applying.filter(hash_range), db);
         Follower {
             log: FollowerLog::Idle(log, commit),
@@ -89,15 +88,15 @@ impl<F: Fs + 'static> Follower<F> {
     /// promise is kept once `stream` ends, with how it does, for the leader.
     pub(crate) async fn follow<R: 'static>(
         self,
-        shard_ctx: &Rc<ShardContext<F, R>>,
+        shard: &Shard<F, R>,
         stream: Stream,
     ) -> (Self, Promise<Result<(), ShardError>>) {
         let term = self.reader().term().number;
         let (log, commit) = self.log.stop().await;
         let (stream, ended) = LeaderStream::new(stream);
-        let ctx = shard_ctx.tasks.ctx().child_token();
-        let shard_ctx = Rc::clone(shard_ctx);
-        let worker = EntriesWorker::new(ctx, shard_ctx, term, (log, commit), stream);
+        let ctx = shard.inner.tasks.ctx().child_token();
+        let shard = shard.clone();
+        let worker = EntriesWorker::new(ctx, shard, term, (log, commit), stream);
         let log = FollowerLog::Taken(worker);
         (Follower { log, ..self }, ended)
     }

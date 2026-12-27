@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use std::pin::pin;
-use std::rc::Rc;
 use std::time::Duration;
 
 use buffa::Message;
@@ -362,7 +361,7 @@ async fn test_write_stream_sends_no_response_after_a_failed_write() {
 async fn test_write_stream_ends_at_once_when_a_write_fails() {
     simulate(async |env| {
         let led = lead_with(&env, &[], 2).await;
-        let leader = Rc::clone(&led);
+        let leader = led.clone();
         let calls = Calls::new(&env);
         let (caller, served) = calls.write_stream(&led).await;
         write_on(&caller, &puts(vec![put("a", "v")])).await;

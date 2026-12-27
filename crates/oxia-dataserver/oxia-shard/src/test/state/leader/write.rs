@@ -64,7 +64,7 @@ async fn test_leader_controller_write() {
 
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 1));
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
         let err = write(&lc, "c").await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await.unwrap();
@@ -226,7 +226,7 @@ async fn test_leader_controller_concurrent_write() {
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         let writes: Vec<_> = (0..10)
             .map(|i| {
-                let lc = Rc::clone(&lc);
+                let lc = lc.clone();
                 spawn(async move {
                     let response = write(&lc, &format!("key-{i}")).await.unwrap();
                     response.puts[0].version.version_id
@@ -307,7 +307,7 @@ async fn test_leader_controller_concurrent_proposals_and_state_changes() {
         let acked = Rc::new(RefCell::new(Vec::new()));
         let mut tasks = Vec::new();
         for writer in 0..8 {
-            let (lc, done, acked) = (Rc::clone(&lc), Rc::clone(&done), Rc::clone(&acked));
+            let (lc, done, acked) = (lc.clone(), Rc::clone(&done), Rc::clone(&acked));
             tasks.push(spawn(async move {
                 for i in 0.. {
                     if done.get() {
@@ -326,7 +326,7 @@ async fn test_leader_controller_concurrent_proposals_and_state_changes() {
             }));
         }
         tasks.push(spawn({
-            let (lc, done) = (Rc::clone(&lc), Rc::clone(&done));
+            let (lc, done) = (lc.clone(), Rc::clone(&done));
             async move {
                 while !done.get() {
                     oxia_rt::sleep(Duration::from_millis(1)).await;
@@ -345,7 +345,7 @@ async fn test_leader_controller_concurrent_proposals_and_state_changes() {
             }
         }));
         for reader in 0..4 {
-            let (lc, done, acked) = (Rc::clone(&lc), Rc::clone(&done), Rc::clone(&acked));
+            let (lc, done, acked) = (lc.clone(), Rc::clone(&done), Rc::clone(&acked));
             tasks.push(spawn(async move {
                 for i in reader.. {
                     if done.get() {
@@ -376,7 +376,7 @@ async fn test_leader_controller_concurrent_proposals_and_state_changes() {
             }));
         }
         tasks.push(spawn({
-            let (lc, done) = (Rc::clone(&lc), Rc::clone(&done));
+            let (lc, done) = (lc.clone(), Rc::clone(&done));
             async move {
                 while !done.get() {
                     lc.get_status().await.unwrap();

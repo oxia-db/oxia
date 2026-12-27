@@ -207,7 +207,7 @@ async fn test_leader_controller_close_waits_for_inflight_read() {
         second_started.await.unwrap();
         let closed = Rc::new(Cell::new(false));
         let close = spawn({
-            let (lc, closed) = (Rc::clone(&lc), Rc::clone(&closed));
+            let (lc, closed) = (lc.clone(), Rc::clone(&closed));
             async move {
                 let result = lc.close().await;
                 closed.set(true);
@@ -267,7 +267,7 @@ async fn test_leader_controller_clients_do_not_wait_for_a_change() {
         new_term(&lc, 2).await.unwrap();
         env.replication_provider.block_truncate.set(true);
         let leading = spawn({
-            let lc = Rc::clone(&lc);
+            let lc = lc.clone();
             let leadership = become_leader_request(2, 2, &[("f1", 0, 5)]);
             async move { become_leader_with(&lc, &leadership).await }
         });
@@ -504,11 +504,11 @@ type BlockedRead = (
     JoinHandle<Result<usize, ShardError>>,
 );
 
-fn blocked_read(lc: &Rc<Lc>) -> BlockedRead {
+fn blocked_read(lc: &Lc) -> BlockedRead {
     let (started, read_started) = oneshot::channel();
     let (release, released) = oneshot::channel::<()>();
     let read = spawn({
-        let lc = Rc::clone(lc);
+        let lc = lc.clone();
         async move {
             let request = ReadRequest {
                 shard: Some(SHARD),

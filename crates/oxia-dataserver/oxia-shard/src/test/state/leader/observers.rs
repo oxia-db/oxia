@@ -115,7 +115,7 @@ async fn test_leader_controller_observer_closed_on_new_term() {
 
         new_term(&lc, 6).await.unwrap();
         assert_eq!(lc.term().await, 6);
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
 
         lc.close().await.unwrap();
     })

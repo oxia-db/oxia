@@ -16,7 +16,6 @@
 //! panics, and of an election that fails after its own entries.
 
 use std::pin::pin;
-use std::rc::Rc;
 use std::task::Context;
 use std::time::Duration;
 
@@ -167,7 +166,7 @@ type Sd = Shard<FaultFs, GrpcReplicationProvider>;
 
 /// Runs `test` on a shard that is fenced in term 2. Its database has the records `k000` to
 /// `k199`, and none of them in memory: a write to one reads it from the disk.
-async fn on_disk(name: &str, test: impl AsyncFnOnce(Rc<Sd>, FaultFs)) {
+async fn on_disk(name: &str, test: impl AsyncFnOnce(Sd, FaultFs)) {
     let dir = TempDir::new(name);
     let _logged = oxia_db::tests::log_to_nowhere();
     let fs = FaultFs::default();

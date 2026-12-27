@@ -17,8 +17,10 @@
 use std::rc::Rc;
 
 use fanwal::Log as Wal;
+use oxia_async::CancellationToken;
 use oxia_db::{DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM, Snapshot};
 use oxia_key::compare::Encoder;
+use oxia_metrics::{Unit, new_up_down_counter};
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, GetSequenceUpdatesRequestView, ListRequestView,
     NotificationsRequestView, RangeScanRequestView, ReadRequestView, Status, WriteRequest,
@@ -32,8 +34,8 @@ use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::Quorum;
 use crate::state::leader::session::Sessions;
 use crate::storage::log::LogReader;
+use crate::{DirectorConfig, LeaderCount, Shard};
 use crate::{Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardWriter};
-use crate::{LeaderCount, Shard};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
@@ -112,15 +114,20 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
 /// What the tests ask a shard, which answers once the changes sent before have ended. One that no
 /// call opened, or that is closed, looks like one that is no member.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
+    /// Whether `other` is a handle of the same shard.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner)
+    }
+
     pub fn id(&self) -> i64 {
-        self.shard_ctx.id
+        self.inner.id
     }
 
     /// Waits for the changes sent before, with one that every shard refuses, and that opens
     /// none. Returns whether the files of the shard are open.
     async fn settle(&self) -> bool {
         let _ = self.remove_observer(i64::MIN, "", 0).await;
-        self.shard_ctx.status().is_ok()
+        self.status().is_ok()
     }
 
     /// The database and the log.
@@ -128,7 +135,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         if !self.settle().await {
             return None;
         }
-        let (db, log) = self.shard_ctx.files.borrow().clone()?;
+        let (db, log) = self.inner.files.borrow().clone()?;
         Some((db.upgrade()?, log))
     }
 
@@ -151,14 +158,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         }
     }
 
-    pub async fn role(&self) -> Role {
+    pub async fn settled_role(&self) -> Role {
         self.settle().await;
-        self.shard_ctx.role()
+        self.role()
     }
 
     pub async fn term(&self) -> i64 {
         self.settle().await;
-        (self.shard_ctx.status()).map_or(INVALID_TERM, |status| status.term)
+        (self.status()).map_or(INVALID_TERM, |status| status.term)
     }
 
     /// A reader of the database, which the shard then waits for as it closes it.
@@ -223,6 +230,22 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         let response = oxia_db::tests::get(&db, &request).await.unwrap();
         (response.status == Status::OK).then(|| response.value.unwrap_or_default())
     }
+}
+
+/// The shard `id` of `config`, which no director holds: its close alone ends it.
+pub(crate) fn new_shard<F: Fs + 'static, R: ReplicationProvider + 'static>(
+    id: i64,
+    config: DirectorConfig<F, R>,
+) -> Shard<F, R> {
+    let count = Rc::new(new_up_down_counter("unused", "", Unit::NONE, &[]));
+    Shard::new(
+        CancellationToken::new(),
+        id,
+        Rc::new(config),
+        LeaderCount::default(),
+        Rc::clone(&count),
+        count,
+    )
 }
 
 /// Counts one more shard among the `leaders` of a slot, until what this returns is dropped.

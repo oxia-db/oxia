@@ -273,12 +273,12 @@ fn crash_as_a_child_installs(config: &TermConfig, n: u64) -> (bool, bool) {
     });
     let (fs, wal_dir) = (DirFs::default(), Rc::new(TempDir::new("split-crash")));
     let completed = run_a_life(fs.clone(), base_dir, &wal_dir, async |env| {
-        let (shard_ctx, files) = env.open_files().await;
-        let state = ShardState::new(&shard_ctx, files);
+        let (shard, files) = env.open_files().await;
+        let state = ShardState::new(&shard, files);
         let ctx = CancellationToken::new();
         let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
         let (stream, range) = (Stream { requests, replies }, split_test_range());
-        let install = state.install_snapshot(&shard_ctx, &ctx, INVALID_TERM, range, stream);
+        let install = state.install_snapshot(&shard, &ctx, INVALID_TERM, range, stream);
         let installed = env.fs.stop_at(n, install).await;
         env.fs.crash();
         let completed = installed.is_some();
@@ -470,7 +470,7 @@ async fn test_follower_split_hash_range_outlives_a_truncation() {
         let stream = env.append_entries_of(&fc, 1, split_test_range());
         stream.end().await.unwrap();
         // Two streams without an entry make no follower: the leader still truncates the log
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         truncate(&fc, 1, INVALID_OFFSET).await.unwrap();
 
         let stream = env.append_entries(&fc, 1);
@@ -500,7 +500,7 @@ async fn test_follower_split_hash_range_starts_with_the_stream() {
         assert_eq!(stream.get_response().await, 0);
         env.eventually(async || fc.applied_offset().await == 0)
             .await;
-        assert_eq!(fc.role().await, Role::Follower);
+        assert_eq!(fc.settled_role().await, Role::Follower);
         assert_split_test_keys(&fc, &[("a", "wal-a")]).await;
         stream.end().await.unwrap();
 
@@ -510,7 +510,7 @@ async fn test_follower_split_hash_range_starts_with_the_stream() {
         let stream = env.append_entries_of(&fc, 1, other);
         let entry = add_request(1, 1, &[("d", "wal-d")], 1);
         env.eventually(async || is_streaming(&fc).await).await;
-        assert_eq!(fc.role().await, Role::Follower);
+        assert_eq!(fc.settled_role().await, Role::Follower);
         stream.add_request(entry).await;
         env.eventually(async || fc.applied_offset().await == 1)
             .await;

@@ -33,7 +33,6 @@ use roble::Fs;
 use roble::sim::SimFs;
 
 use super::requests::{become_leader, become_leader_request, get, new_term, write};
-use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::tests::FakeReplicationProvider;
 use crate::state::ShardState;
@@ -43,7 +42,8 @@ use crate::storage::log::tests::{
     TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
 };
 use crate::storage::tests::Files;
-use crate::{Director, DirectorConfig, LeaderCount, LogConfig, Shard, ShardDirector};
+use crate::tests::new_shard;
+use crate::{DirectorConfig, LogConfig, Shard};
 
 pub(crate) const NAMESPACE: &str = "default";
 
@@ -84,21 +84,17 @@ impl Env {
     }
 
     /// The shard, of a new director, which no call opened yet.
-    pub(crate) fn shard(&self) -> Rc<Lc> {
-        Director::new(self.config(), LeaderCount::default())
-            .get_or_create(SHARD)
-            .unwrap()
+    pub(crate) fn shard(&self) -> Lc {
+        new_shard(SHARD, self.config())
     }
 
     /// The log and the database of the shard, for a test of a role that no shard runs.
     pub(in crate::state::leader) async fn open_files(&self) -> Files {
-        let (config, ctx) = (Rc::new(self.config()), CancellationToken::new());
-        let shard_ctx = ShardContext::new(ctx, SHARD, config, LeaderCount::default());
-        shard_ctx.open_in(NAMESPACE);
+        let shard = self.shard();
+        shard.open_in(NAMESPACE);
         let key_sorting = Some(Encoder::Hierarchical);
-        let shard_ctx = Rc::new(shard_ctx);
-        let opened = storage::open(Rc::clone(&shard_ctx), NAMESPACE, key_sorting).await;
-        (shard_ctx, opened.unwrap())
+        let opened = storage::open(&shard, NAMESPACE, key_sorting).await;
+        (shard, opened.unwrap())
     }
 
     /// The leader of term 1, alone, that no shard runs: a test that ends it does so before any
@@ -106,49 +102,49 @@ impl Env {
     pub(in crate::state::leader) async fn lead_files(
         &self,
     ) -> ShardState<SimFs, FakeReplicationProvider> {
-        let (shard_ctx, files) = self.open_files().await;
-        let state = ShardState::new(&shard_ctx, files);
-        let (state, fenced) = state.new_term(&shard_ctx, Some(1), None).await;
+        let (shard, files) = self.open_files().await;
+        let state = ShardState::new(&shard, files);
+        let (state, fenced) = state.new_term(&shard, Some(1), None).await;
         fenced.unwrap();
         let (leadership, ctx) = (become_leader_request(1, 1, &[]), CancellationToken::new());
         let (state, led) = state
             .unwrap()
-            .become_leader(&shard_ctx, &ctx, &leadership)
+            .become_leader(&shard, &ctx, &leadership)
             .await;
         led.unwrap();
         state.unwrap()
     }
 
-    pub(crate) async fn open(&self) -> Rc<Lc> {
+    pub(crate) async fn open(&self) -> Lc {
         self.open_with(Encoder::Hierarchical).await
     }
 
     /// The shard of `namespace`, whose metrics no other test's share.
-    pub(crate) async fn open_in(&self, namespace: &str) -> Rc<Lc> {
+    pub(crate) async fn open_in(&self, namespace: &str) -> Lc {
         let lc = self.shard();
         let opened = lc.open(namespace, Some(Encoder::Hierarchical)).await;
         opened.unwrap();
         lc
     }
 
-    pub(crate) async fn open_with(&self, key_sorting: Encoder) -> Rc<Lc> {
+    pub(crate) async fn open_with(&self, key_sorting: Encoder) -> Lc {
         let lc = self.shard();
         lc.open(NAMESPACE, Some(key_sorting)).await.unwrap();
         lc
     }
 
-    pub(crate) async fn open_cold(&self) -> Rc<Lc> {
+    pub(crate) async fn open_cold(&self) -> Lc {
         self.cold().open().await
     }
 
-    pub(super) async fn cold_leader(&self) -> Rc<Lc> {
+    pub(super) async fn cold_leader(&self) -> Lc {
         let lc = self.reopen_cold(self.leader(1).await).await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         lc
     }
 
-    pub(super) async fn reopen_cold(&self, lc: Rc<Lc>) -> Rc<Lc> {
+    pub(super) async fn reopen_cold(&self, lc: Lc) -> Lc {
         let value = "v".repeat(1024);
         for i in 0..200 {
             let request = puts(vec![put(format!("k{i:03}"), &value)]);
@@ -194,7 +190,7 @@ impl Env {
         assert_eq!(checksum, stored_checksum(follower).await);
     }
 
-    pub(crate) async fn leader(&self, term: i64) -> Rc<Lc> {
+    pub(crate) async fn leader(&self, term: i64) -> Lc {
         let lc = self.open().await;
         new_term(&lc, term).await.unwrap();
         become_leader(&lc, term, 1, &[]).await.unwrap();
@@ -203,7 +199,7 @@ impl Env {
 
     /// The leader of term 1, of replication factor 1, with the key sorting
     /// `key_sorting`, whose ensemble supports `features`.
-    pub(super) async fn leader_with(&self, key_sorting: Encoder, features: &[Feature]) -> Rc<Lc> {
+    pub(super) async fn leader_with(&self, key_sorting: Encoder, features: &[Feature]) -> Lc {
         let lc = self.open_with(key_sorting).await;
         new_term(&lc, 1).await.unwrap();
         become_leader(&lc, 1, 1, features).await.unwrap();
@@ -306,7 +302,7 @@ impl Env {
         &self,
         wal_first_offset: i64,
         wal_term_two_offset: i64,
-    ) -> Rc<Lc> {
+    ) -> Lc {
         self.seed(wal_first_offset, wal_term_two_offset, 2).await;
         let lc = self.open().await;
         new_term(&lc, 3).await.unwrap();
@@ -316,7 +312,7 @@ impl Env {
     /// The leader of term 3, of replication factor 2 and without followers,
     /// whose log holds the entries 0 and 1 of term 1 and the entry 2 of term
     /// 2, all committed.
-    pub(super) async fn leader_with_term_history(&self) -> Rc<Lc> {
+    pub(super) async fn leader_with_term_history(&self) -> Lc {
         let lc = self.open().await;
         new_term(&lc, 1).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();
@@ -380,13 +376,13 @@ impl Env {
     /// Subscribes to the notifications of `lc` after `start`.
     pub(super) fn subscribe(
         &self,
-        lc: &Rc<Lc>,
+        lc: &Lc,
         start: Option<i64>,
     ) -> (Subscription, Rc<RefCell<Vec<NotificationBatch>>>) {
         let batches = Rc::new(RefCell::new(Vec::new()));
         let ended = Rc::new(RefCell::new(None));
         let task = spawn({
-            let (lc, batches, ended) = (Rc::clone(lc), Rc::clone(&batches), Rc::clone(&ended));
+            let (lc, batches, ended) = (lc.clone(), Rc::clone(&batches), Rc::clone(&ended));
             async move {
                 let request = NotificationsRequestView {
                     shard: SHARD,
@@ -409,7 +405,7 @@ impl Env {
 }
 
 impl Env {
-    pub(super) async fn try_open(&self) -> Result<Rc<Lc>, ShardError> {
+    pub(super) async fn try_open(&self) -> Result<Lc, ShardError> {
         let lc = self.shard();
         lc.open(NAMESPACE, Some(Encoder::Hierarchical)).await?;
         Ok(lc)

@@ -39,7 +39,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
             config,
             answer,
         };
-        let _ = self.control.send(Box::new(change));
+        let _ = self.inner.control.send(Box::new(change));
         answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
@@ -54,7 +54,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
             leadership,
             answer,
         };
-        let _ = self.control.send(Box::new(change));
+        let _ = self.inner.control.send(Box::new(change));
         answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
@@ -64,7 +64,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
             new_follower,
             answer,
         };
-        let _ = self.control.send(Box::new(change));
+        let _ = self.inner.control.send(Box::new(change));
         answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
@@ -81,7 +81,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
             target_shard,
             answer,
         };
-        let _ = self.control.send(Box::new(change));
+        let _ = self.inner.control.send(Box::new(change));
         answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
@@ -92,7 +92,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
             frozen,
             answer,
         };
-        let _ = self.control.send(Box::new(change));
+        let _ = self.inner.control.send(Box::new(change));
         answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
@@ -100,10 +100,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
     /// 3 s to say that it is in its place, and elects a leader otherwise, for which the shard would
     /// leave the install of a snapshot halfway.
     async fn get_status(&self) -> Result<ShardStatus, ShardError> {
-        if self.shard_ctx.tasks.is_closing() {
+        if self.inner.tasks.is_closing() {
             return Err(ShardError::Closed);
         }
-        let mut status = self.shard_ctx.status()?;
+        let mut status = self.status()?;
         if let Ok(leader) = self.leader() {
             status.stats = Some(leader.reader.stats().await);
         }
@@ -117,7 +117,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
             term,
             answer,
         };
-        let _ = self.control.send(Box::new(change));
+        let _ = self.inner.control.send(Box::new(change));
         answered.await.unwrap_or(Err(ShardError::Closed))
     }
 }

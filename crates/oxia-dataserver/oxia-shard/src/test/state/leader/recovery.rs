@@ -164,11 +164,11 @@ async fn test_leader_controller_become_leader_fails_when_the_database_cant_be_re
                 .failing_at(n, async || become_leader(&lc, 2, 1, &[]).await)
                 .await;
             match led {
-                Ok(()) => assert_eq!(lc.role().await, Role::Leader),
+                Ok(()) => assert_eq!(lc.settled_role().await, Role::Leader),
                 Err(ShardError::DatabaseFailed(_)) => db_errors += 1,
                 Err(err) => panic!("{err}"),
             }
-            if lc.role().await != Role::Leader {
+            if lc.settled_role().await != Role::Leader {
                 assert_released(&env, &lc).await;
             }
             let _ = lc.close().await;
@@ -197,7 +197,7 @@ async fn test_leader_controller_become_leader_releases_the_term_it_fails_to_lead
 
 /// A member that fails to become the leader ends its parts, and stays fenced.
 async fn assert_released(env: &Env, lc: &Lc) {
-    assert_eq!(lc.role().await, Role::Fenced);
+    assert_eq!(lc.settled_role().await, Role::Fenced);
     assert_eq!(env.replication_provider.open.get(), 0);
 }
 

@@ -99,7 +99,7 @@ async fn test_leader_controller_get_status_has_the_head_that_the_disk_holds() {
         while log.next_offset() == 0 {
             yield_now().await;
         }
-        let head_offset = || quorum.shard_ctx().status().unwrap().head_offset;
+        let head_offset = || quorum.shard().status().unwrap().head_offset;
         assert_eq!(head_offset(), INVALID_OFFSET);
         written.await.unwrap();
         assert_eq!(head_offset(), 0);
@@ -198,7 +198,7 @@ async fn test_leader_controller_logs() {
     assert_eq!(
         logs,
         [
-            "INFO oxia_shard::event_loop: Opened the shard namespace=\"default\" shard=1 \
+            "INFO oxia_shard::shard: Opened the shard namespace=\"default\" shard=1 \
              term=-1 commit_offset=0",
             "ERROR oxia_shard::state::fenced: Rejecting new term: it pins features not supported \
              by this binary namespace=\"default\" shard=1 new_term=1 unsupported=[Unknown(999)]",
@@ -232,7 +232,7 @@ async fn test_leader_controller_freeze() {
 
         let head_offset = freeze(&lc, 1, true).await.unwrap();
         assert_eq!(head_offset, 0);
-        assert_eq!(lc.role().await, Role::Leader);
+        assert_eq!(lc.settled_role().await, Role::Leader);
         assert_eq!(lc.term().await, 1);
 
         // The writes are refused at once while frozen, and the head doesn't advance

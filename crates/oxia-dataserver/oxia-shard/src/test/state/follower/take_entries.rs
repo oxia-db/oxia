@@ -409,7 +409,7 @@ const AHEAD: usize = 16;
 
 /// The log of a follower in term 1, and a call of its leader.
 struct Env {
-    shard: Rc<ShardContext<SimFs, FakeReplicationProvider>>,
+    shard: Shard<SimFs, FakeReplicationProvider>,
     /// The log, but while a worker has it.
     log: Rc<RefCell<Option<(Log, CommitOffset)>>>,
     reader: LogReader,
@@ -481,9 +481,9 @@ impl Env {
         let log = self.log.take().unwrap();
         let stream = self.end.borrow_mut().take().unwrap();
         let (stream, ended) = LeaderStream::new(stream);
-        let (ctx, shard_ctx) = (CancellationToken::new(), Rc::clone(&self.shard));
+        let (ctx, shard) = (CancellationToken::new(), self.shard.clone());
         Serving {
-            worker: EntriesWorker::new(ctx, shard_ctx, 1, log, stream),
+            worker: EntriesWorker::new(ctx, shard, 1, log, stream),
             ended,
             log: Rc::clone(&self.log),
         }
@@ -497,7 +497,7 @@ impl Env {
         let (stream, _) = LeaderStream::new(Stream { requests, replies });
         let (log, commit) = self.log.take().unwrap();
         let taking = Taking {
-            shard_ctx: Rc::clone(&self.shard),
+            shard: self.shard.clone(),
             term: 1,
             log,
             commit,

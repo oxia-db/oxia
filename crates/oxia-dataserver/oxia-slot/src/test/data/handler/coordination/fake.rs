@@ -51,7 +51,7 @@ pub(super) async fn with_fake_shard(
         .add_server(move |slot_ctx: SlotContext<DataSlot<FakeDirector>>| {
             let test = Arc::clone(&test);
             async move {
-                let shard = Rc::clone(&slot_ctx.local().director.0);
+                let shard = slot_ctx.local().director.0.clone();
                 test(&CoordinationService::new(slot_ctx), &shard).await;
                 no_routes()
             }
@@ -64,17 +64,17 @@ pub(super) async fn with_fake_shard(
 
 /// The director of the one shard.
 #[derive(Default)]
-pub(super) struct FakeDirector(Rc<FakeShard>);
+pub(super) struct FakeDirector(FakeShard);
 
 impl ShardDirector for FakeDirector {
     type Shard = FakeShard;
 
-    fn get(&self, _: i64, _: Option<Role>) -> Result<Rc<FakeShard>, ShardError> {
-        Ok(Rc::clone(&self.0))
+    fn get(&self, _: i64, _: Option<Role>) -> Result<FakeShard, ShardError> {
+        Ok(self.0.clone())
     }
 
-    fn get_or_create(&self, _: i64) -> Result<Rc<FakeShard>, ShardError> {
-        Ok(Rc::clone(&self.0))
+    fn get_or_create(&self, _: i64) -> Result<FakeShard, ShardError> {
+        Ok(self.0.clone())
     }
 
     fn remove(&self, _: i64) {}
@@ -83,13 +83,13 @@ impl ShardDirector for FakeDirector {
 }
 
 /// What the last call of each kind gave the shard, and what it answers.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct FakeShard {
-    pub(super) config: RefCell<Option<NewTermConfig>>,
-    pub(super) head: RefCell<Option<FencedHead>>,
-    pub(super) leadership: RefCell<Option<Leadership>>,
-    pub(super) follower: RefCell<Option<NewFollower>>,
-    pub(super) status: RefCell<Option<ShardStatus>>,
+    pub(super) config: Rc<RefCell<Option<NewTermConfig>>>,
+    pub(super) head: Rc<RefCell<Option<FencedHead>>>,
+    pub(super) leadership: Rc<RefCell<Option<Leadership>>>,
+    pub(super) follower: Rc<RefCell<Option<NewFollower>>>,
+    pub(super) status: Rc<RefCell<Option<ShardStatus>>>,
 }
 
 impl ShardControl for FakeShard {

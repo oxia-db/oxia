@@ -105,12 +105,12 @@ pub(super) struct Env<R: ReplicationProvider + 'static = GrpcReplicationProvider
 
 impl<R: ReplicationProvider + 'static> Env<R> {
     /// The shard `id`, which the slot runs.
-    pub(super) fn shard(&self, id: i64) -> Rc<Sd<R>> {
+    pub(super) fn shard(&self, id: i64) -> Sd<R> {
         self.director.get_or_create(id).unwrap()
     }
 
     /// The shard `id`, which leads `term` alone.
-    pub(super) async fn leader(&self, id: i64, term: i64) -> Rc<Sd<R>> {
+    pub(super) async fn leader(&self, id: i64, term: i64) -> Sd<R> {
         let shard = self.shard(id);
         shard.new_term(NAMESPACE, Some(term), None).await.unwrap();
         let leadership = Leadership {

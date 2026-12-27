@@ -17,7 +17,6 @@
 
 use std::fmt::Write;
 use std::pin::pin;
-use std::rc::Rc;
 use std::task::Poll;
 
 use buffa::{EnumValue, Message};
@@ -90,7 +89,7 @@ Delete 3               |ok gone    |ok gone    |ok gone    |ok gone    |ok gone 
 /// A shard in one of the [`STATES`], with the end of the leader's stream, which is open as long as it
 /// is there.
 struct Started {
-    sd: Rc<Sd>,
+    sd: Sd,
     _leader: Option<LocalClient>,
 }
 
@@ -110,7 +109,7 @@ impl Started {
         if state.starts_with("follower") {
             let (client, requests, replies) = LocalClient::open(4);
             let streaming = oxia_rt::spawn({
-                let sd = Rc::clone(&sd);
+                let sd = sd.clone();
                 async move {
                     let ended = sd.append_entries(NAMESPACE, 2, None, requests, replies);
                     let _ = ended.await;

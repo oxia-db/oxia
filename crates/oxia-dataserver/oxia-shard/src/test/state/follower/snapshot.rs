@@ -47,7 +47,7 @@ async fn test_follower_handle_snapshot() {
             .add_request(add_request(1, 0, &[("a", "0"), ("b", "1")], 0))
             .await;
         assert_eq!(stream.get_response().await, 0);
-        assert_eq!(fc.role().await, Role::Follower);
+        assert_eq!(fc.settled_role().await, Role::Follower);
         stream.end().await.unwrap();
 
         let chunks = env.snapshot_chunks(1).await;
@@ -114,12 +114,12 @@ async fn test_follower_recreates_its_log_in_the_go_format_after_a_snapshot() {
 async fn test_follower_snapshot_recovery_from_not_member() {
     simulate(async |env| {
         let fc = env.open().await;
-        assert_eq!(fc.role().await, Role::NotMember);
+        assert_eq!(fc.settled_role().await, Role::NotMember);
         assert_eq!(fc.term().await, INVALID_TERM);
 
         let chunks = env.snapshot_chunks(5).await;
         env.install_snapshot(&fc, &chunks).await.unwrap();
-        assert_eq!(fc.role().await, Role::Follower);
+        assert_eq!(fc.settled_role().await, Role::Follower);
         assert_eq!(fc.term().await, 5);
         assert_eq!(fc.applied_offset().await, 99);
         for i in 0..100 {
@@ -159,7 +159,7 @@ async fn test_follower_failed_snapshot_install() {
 
         let (caller, requests, replies) = LocalClient::open(AHEAD);
         let install = {
-            let fc = Rc::clone(&fc);
+            let fc = fc.clone();
             spawn(async move { install(&fc, None, requests, replies).await })
         };
         caller.send(chunks[0].encode_to_vec()).await;
@@ -210,7 +210,7 @@ async fn test_follower_failed_snapshot_install_leaves_what_the_member_acknowledg
             let chunks = env.snapshot_chunks(1).await;
             let (leader, requests, replies) = LocalClient::open(AHEAD);
             let installing = {
-                let fc = Rc::clone(&fc);
+                let fc = fc.clone();
                 spawn(async move { install(&fc, None, requests, replies).await })
             };
             leader.send(chunks[0].encode_to_vec()).await;
@@ -236,7 +236,10 @@ async fn test_follower_failed_snapshot_install_leaves_what_the_member_acknowledg
                 "{err}"
             );
             assert_eq!(err.status().code(), Code::Unavailable);
-            assert_eq!((fc.role().await, fc.term().await), (Role::Fenced, 2));
+            assert_eq!(
+                (fc.settled_role().await, fc.term().await),
+                (Role::Fenced, 2)
+            );
             let last = applied.to_string();
             assert_eq!(read_value(&fc, "a").await.as_deref(), Some(&*last));
             // It is the same database, and the files of the snapshot are gone
@@ -278,7 +281,7 @@ async fn test_follower_next_snapshot_of_its_leader_replaces_the_one_under_way() 
         env.append_uncommitted_entries(&fc, 1).await;
         let chunks = env.snapshot_chunks(1).await;
         let install_of = |term, requests, replies| {
-            let fc = Rc::clone(&fc);
+            let fc = fc.clone();
             spawn(async move {
                 let installed = fc.install_snapshot(NAMESPACE, term, None, requests, replies);
                 installed.await
@@ -301,7 +304,7 @@ async fn test_follower_next_snapshot_of_its_leader_replaces_the_one_under_way() 
             assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
         }
         assert_eq!(
-            (fc.role().await, fc.applied_offset().await),
+            (fc.settled_role().await, fc.applied_offset().await),
             (Role::Follower, 99)
         );
         assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
@@ -324,7 +327,7 @@ async fn test_follower_next_stream_of_its_leader_ends_the_install_under_way() {
             let chunks = env.snapshot_chunks(1).await;
             let (dead, requests, replies) = LocalClient::open(AHEAD);
             let installing = spawn({
-                let fc = Rc::clone(&fc);
+                let fc = fc.clone();
                 async move {
                     let installed = fc.install_snapshot(NAMESPACE, 1, None, requests, replies);
                     installed.await
@@ -361,7 +364,7 @@ async fn test_follower_delete_ends_the_install_of_a_snapshot() {
         new_term(&fc, 1).await.unwrap();
         let (_leader, requests, replies) = LocalClient::open(AHEAD);
         let installing = {
-            let fc = Rc::clone(&fc);
+            let fc = fc.clone();
             spawn(async move { install(&fc, None, requests, replies).await })
         };
         oxia_rt::sleep(Duration::from_millis(10)).await;
@@ -394,7 +397,7 @@ async fn test_follower_install_snapshot_of_an_earlier_term_does_not_wait_for_a_c
             ),
             "{err}"
         );
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         fc.close().await.unwrap();
     })
     .await;
@@ -427,7 +430,7 @@ async fn test_follower_new_term_of_an_earlier_term_waits_for_the_install() {
             "{err}"
         );
         assert_eq!(
-            (fc.role().await, fc.applied_offset().await),
+            (fc.settled_role().await, fc.applied_offset().await),
             (Role::Follower, 99)
         );
         fc.close().await.unwrap();
@@ -445,7 +448,7 @@ async fn test_follower_handle_snapshot_with_wrong_term() {
             .add_request(add_request(1, 0, &[("a", "0"), ("b", "1")], 0))
             .await;
         assert_eq!(stream.get_response().await, 0);
-        assert_eq!(fc.role().await, Role::Follower);
+        assert_eq!(fc.settled_role().await, Role::Follower);
         stream.end().await.unwrap();
 
         let chunks = env.snapshot_chunks(2).await;
@@ -469,7 +472,7 @@ async fn test_follower_handle_snapshot_with_wrong_term() {
             ..NewTermConfig::default()
         };
         new_term_with(&fc, 5, &config).await.unwrap();
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 5);
         fc.close().await.unwrap();
     })
@@ -483,7 +486,7 @@ async fn test_follower_controller_install_snapshot_ends_on_empty_stream() {
         new_term(&fc, 1).await.unwrap();
         let result = env.install_snapshot(&fc, &[]).await;
         result.unwrap();
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 1);
         fc.close().await.unwrap();
     })
@@ -497,7 +500,7 @@ async fn test_follower_controller_install_snapshot_rejects_an_invalid_chunk() {
         new_term(&fc, 1).await.unwrap();
         let (caller, requests, replies) = LocalClient::open(AHEAD);
         let install = {
-            let fc = Rc::clone(&fc);
+            let fc = fc.clone();
             spawn(async move { install(&fc, None, requests, replies).await })
         };
         caller.send(Bytes::from_static(&[0xff])).await;
@@ -505,7 +508,7 @@ async fn test_follower_controller_install_snapshot_rejects_an_invalid_chunk() {
         assert!(matches!(err, ShardError::MessageInvalid(_)), "{err}");
         assert_eq!(err.status().code(), Code::Internal);
         assert!(caller.next().await.is_none());
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         fc.close().await.unwrap();
     })
     .await;
@@ -553,7 +556,7 @@ async fn test_follower_controller_install_snapshot_recovers_from_failures() {
                     assert!(offset >= 1 || !with_records, "{n}: {offset}");
 
                     env.install_snapshot(&fc, &chunks).await.unwrap();
-                    assert_eq!(fc.role().await, Role::Follower);
+                    assert_eq!(fc.settled_role().await, Role::Follower);
                     assert_eq!(fc.applied_offset().await, 99);
                     assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
                     assert_eq!(read_value(&fc, "a").await, None);
@@ -638,12 +641,12 @@ fn crash_as_it_installs(last: i64) {
             // disk without its log
             env.write_log(1, 0..6).await;
             env.write_db(1, 0..2).await;
-            let (shard_ctx, files) = env.open_files().await;
+            let (shard, files) = env.open_files().await;
             let reader = files.0.reader().clone();
-            let state = ShardState::new(&shard_ctx, files);
+            let state = ShardState::new(&shard, files);
             let (leader, requests, replies) = LocalClient::open(AHEAD);
             let stream = Stream { requests, replies };
-            let (state, streaming) = state.replicate(&shard_ctx, 1, None, stream).await;
+            let (state, streaming) = state.replicate(&shard, 1, None, stream).await;
             let state = state.unwrap();
             leader.send(advertisement(3).encode_to_vec()).await;
             env.eventually(async || reader.applied_offset() == 3).await;
@@ -653,7 +656,7 @@ fn crash_as_it_installs(last: i64) {
             let ctx = CancellationToken::new();
             let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
             let stream = Stream { requests, replies };
-            let install = state.install_snapshot(&shard_ctx, &ctx, INVALID_TERM, None, stream);
+            let install = state.install_snapshot(&shard, &ctx, INVALID_TERM, None, stream);
             let installed = env.fs.stop_at(n, install).await;
             acknowledged = installed.is_some();
             env.fs.crash();
@@ -665,7 +668,11 @@ fn crash_as_it_installs(last: i64) {
 
         let new = run_a_life(fs, base_dir, &wal_dir, async |env| {
             let fc = env.open().await;
-            assert_eq!((fc.role().await, fc.term().await), (Role::Fenced, 1), "{n}");
+            assert_eq!(
+                (fc.settled_role().await, fc.term().await),
+                (Role::Fenced, 1),
+                "{n}"
+            );
             let status = get_status(&fc).await.unwrap();
             let new = read_value(&fc, "key-3").await.is_some();
             let (a, commits) = (read_value(&fc, "a").await, status.commit_offset.to_string());
@@ -786,7 +793,7 @@ async fn test_follower_controller_install_snapshot_fails_when_first_chunk_fails(
             ),
             "{err}"
         );
-        assert_eq!(fc.role().await, Role::Fenced);
+        assert_eq!(fc.settled_role().await, Role::Fenced);
         fc.close().await.unwrap();
     })
     .await;

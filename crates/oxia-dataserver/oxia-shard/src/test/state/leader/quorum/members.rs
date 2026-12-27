@@ -21,7 +21,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let state = self.state().unwrap();
         let names = state.downstreams.keys().map(|member| match member {
             Member::Follower(name) => name.clone(),
-            Member::Observer { name, shard } => format!("{name}:{shard}"),
+            Member::Observer { name, target_shard } => format!("{name}:{target_shard}"),
         });
         names.collect()
     }
@@ -29,9 +29,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
 
 #[test]
 fn the_followers_close_before_the_observers() {
-    let observer = |name: &str, shard| Member::Observer {
+    let observer = |name: &str, target_shard| Member::Observer {
         name: name.to_owned(),
-        shard,
+        target_shard,
     };
     let mut members = vec![
         observer("a", 2),

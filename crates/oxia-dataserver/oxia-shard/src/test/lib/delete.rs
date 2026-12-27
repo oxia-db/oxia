@@ -89,7 +89,7 @@ async fn test_shards_director_delete_shard_leader_error() {
         assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
 
         // The shard still leads
-        assert_eq!(sd.role().await, Role::Leader);
+        assert_eq!(sd.settled_role().await, Role::Leader);
         sd.write_and_wait(puts(vec![put("k1", "hello")]))
             .await
             .unwrap();
@@ -109,7 +109,10 @@ async fn test_shards_director_delete_shard_that_no_call_opened() {
         let sd = env.shard(1);
         let err = sd.delete(NAMESPACE, 1).await.unwrap_err();
         assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
-        assert_eq!((sd.role().await, sd.term().await), (Role::Fenced, 2));
+        assert_eq!(
+            (sd.settled_role().await, sd.term().await),
+            (Role::Fenced, 2)
+        );
 
         sd.delete(NAMESPACE, 2).await.unwrap();
         let sd = env.shard(1);
@@ -225,7 +228,10 @@ async fn test_shards_director_delete_shard_follower_error() {
         assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
 
         // The shard stays in place
-        assert_eq!((sd.role().await, sd.term().await), (Role::Fenced, 2));
+        assert_eq!(
+            (sd.settled_role().await, sd.term().await),
+            (Role::Fenced, 2)
+        );
 
         // Of the right term
         sd.delete(NAMESPACE, 2).await.unwrap();

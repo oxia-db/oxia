@@ -105,7 +105,7 @@ impl<D: ShardDirector + 'static> ClientService<D> {
     }
 
     /// The shard `id`, which leads.
-    fn leader(&self, id: i64) -> Result<Rc<D::Shard>, ShardError> {
+    fn leader(&self, id: i64) -> Result<D::Shard, ShardError> {
         self.director.get(id, Some(Role::Leader))
     }
 

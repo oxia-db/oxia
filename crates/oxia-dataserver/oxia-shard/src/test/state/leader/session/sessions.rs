@@ -188,8 +188,8 @@ async fn test_session_manager_stop_during_expiry_proposal() {
             std::thread::sleep(Duration::from_millis(2));
             let state = match stop {
                 "new term" => {
-                    let shard_ctx = Rc::clone(&leader_of(&state).shard_ctx);
-                    let (state, fenced) = state.new_term(&shard_ctx, Some(3), None).await;
+                    let shard = leader_of(&state).shard.clone();
+                    let (state, fenced) = state.new_term(&shard, Some(3), None).await;
                     fenced.unwrap();
                     state
                 }
@@ -252,7 +252,7 @@ async fn test_session_manager_session_calls_during_new_terms() {
         let created = Rc::new(Cell::new(0));
         let churning = Rc::new(Cell::new(true));
         let client = spawn({
-            let lc = Rc::clone(&lc);
+            let lc = lc.clone();
             let (created, churning) = (Rc::clone(&created), Rc::clone(&churning));
             async move {
                 while churning.get() {
@@ -277,7 +277,7 @@ async fn test_session_manager_session_calls_during_new_terms() {
             }
         });
         let keeper = spawn({
-            let lc = Rc::clone(&lc);
+            let lc = lc.clone();
             let churning = Rc::clone(&churning);
             async move {
                 while churning.get() {
@@ -467,7 +467,7 @@ async fn test_session_manager_initialize_fails_when_reads_fail() {
                     Ok(()) => lc.keep_alive(id).await.unwrap(),
                     Err(err) => {
                         assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
-                        assert_eq!(lc.role().await, Role::Fenced, "{n}");
+                        assert_eq!(lc.settled_role().await, Role::Fenced, "{n}");
                         failures += 1;
                     }
                 }
@@ -550,7 +550,7 @@ async fn a_term_ends_with_a_creation_in_flight() {
         // The other member of the ensemble never comes
         become_leader(&lc, 1, 2, &[]).await.unwrap();
         let creating = spawn({
-            let lc = Rc::clone(&lc);
+            let lc = lc.clone();
             async move { create_session(&lc, 60_000).await }
         });
         env.eventually(async || lc.log().await.last_offset() == 0)
@@ -738,8 +738,8 @@ impl Sessions {
 
 /// Has the shard that is in `state`, which leads, lead `term`, before anything else runs.
 async fn lead_again(state: State, term: i64) -> State {
-    let shard_ctx = Rc::clone(&leader_of(&state).shard_ctx);
-    let (state, fenced) = state.new_term(&shard_ctx, Some(term), None).await;
+    let shard = leader_of(&state).shard.clone();
+    let (state, fenced) = state.new_term(&shard, Some(term), None).await;
     fenced.unwrap();
     let (leadership, ctx) = (
         become_leader_request(term, 1, &[]),
@@ -747,7 +747,7 @@ async fn lead_again(state: State, term: i64) -> State {
     );
     let (state, led) = state
         .unwrap()
-        .become_leader(&shard_ctx, &ctx, &leadership)
+        .become_leader(&shard, &ctx, &leadership)
         .await;
     led.unwrap();
     state.unwrap()

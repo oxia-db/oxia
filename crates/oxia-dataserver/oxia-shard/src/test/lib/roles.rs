@@ -52,7 +52,10 @@ async fn a_new_term_without_a_number_is_the_next_one() {
             matches!(err, ShardError::TermInvalid { current, .. } if current == i64::MAX),
             "{err}"
         );
-        assert_eq!((sd.role().await, sd.term().await), (Role::Fenced, i64::MAX));
+        assert_eq!(
+            (sd.settled_role().await, sd.term().await),
+            (Role::Fenced, i64::MAX)
+        );
         sd.close().await.unwrap();
     })
     .await;
@@ -64,17 +67,23 @@ async fn a_new_term_without_a_number_is_the_next_one() {
 async fn test_shards_director_get_or_create_follower() {
     simulate(async |env| {
         let sd = lead(&env, 1, 2, None).await;
-        assert_eq!((sd.role().await, sd.term().await), (Role::Leader, 2));
+        assert_eq!(
+            (sd.settled_role().await, sd.term().await),
+            (Role::Leader, 2)
+        );
         sd.write_and_wait(puts(vec![put("a", "v")])).await.unwrap();
 
         // Should fail if the term is wrong
         let err = sd.truncate(NAMESPACE, 1, 0).await.unwrap_err();
         assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
-        assert_eq!(sd.role().await, Role::Leader);
+        assert_eq!(sd.settled_role().await, Role::Leader);
 
         // Will step down if the term is correct
         assert_eq!(sd.truncate(NAMESPACE, 2, 0).await.unwrap(), 0);
-        assert_eq!((sd.role().await, sd.term().await), (Role::Follower, 2));
+        assert_eq!(
+            (sd.settled_role().await, sd.term().await),
+            (Role::Follower, 2)
+        );
         let err = sd
             .write_and_wait(puts(vec![put("b", "v")]))
             .await
@@ -87,7 +96,7 @@ async fn test_shards_director_get_or_create_follower() {
 
         // And leads again
         lead_again(&sd, 2).await.unwrap();
-        assert_eq!(sd.role().await, Role::Leader);
+        assert_eq!(sd.settled_role().await, Role::Leader);
         sd.write_and_wait(puts(vec![put("b", "v")])).await.unwrap();
         assert_eq!(sd.value_of(b"a").await.as_deref(), Some(&b"v"[..]));
         sd.close().await.unwrap();
@@ -126,14 +135,20 @@ async fn test_shards_director_get_or_create_follower_for_a_stream() {
             matches!(err, ShardError::RoleInvalid { role: r } if r == role),
             "{err}"
         );
-        assert_eq!(sd.role().await, Role::Leader);
+        assert_eq!(sd.settled_role().await, Role::Leader);
 
         for term in [2, INVALID_TERM] {
             replicate(term).await.unwrap();
-            assert_eq!((sd.role().await, sd.term().await), (Role::Fenced, 2));
+            assert_eq!(
+                (sd.settled_role().await, sd.term().await),
+                (Role::Fenced, 2)
+            );
             lead_again(&sd, 2).await.unwrap();
             install(term).await.unwrap();
-            assert_eq!((sd.role().await, sd.term().await), (Role::Fenced, 2));
+            assert_eq!(
+                (sd.settled_role().await, sd.term().await),
+                (Role::Fenced, 2)
+            );
             lead_again(&sd, 2).await.unwrap();
         }
         assert_eq!(sd.value_of(b"a").await.as_deref(), Some(&b"v"[..]));
@@ -143,7 +158,7 @@ async fn test_shards_director_get_or_create_follower_for_a_stream() {
 }
 
 /// The slot counts a shard while it leads, once, whatever ends it: a new term, another leader, a
-/// deletion, a close, or the drop of a shard that nothing closes, as when its slot fails.
+/// deletion, or a close.
 #[compio::test]
 async fn it_counts_the_shards_that_lead() {
     simulate(async |env| {
@@ -164,24 +179,19 @@ async fn it_counts_the_shards_that_lead() {
         }
         lead_again(&sd, 4).await.unwrap();
         let deleted = lead(&env, 2, 1, None).await;
-        let dropped = lead(&env, 3, 1, None).await;
-        assert_eq!(director.leaders(), 3);
+        assert_eq!(director.leaders(), 2);
 
         sd.truncate(NAMESPACE, 4, INVALID_OFFSET).await.unwrap();
-        assert_eq!(director.leaders(), 2);
+        assert_eq!(director.leaders(), 1);
         lead_again(&sd, 4).await.unwrap();
-        assert_eq!(director.leaders(), 3);
+        assert_eq!(director.leaders(), 2);
 
         deleted.delete(NAMESPACE, 0).await.unwrap_err();
-        assert_eq!(director.leaders(), 3);
-        deleted.delete(NAMESPACE, 1).await.unwrap();
         assert_eq!(director.leaders(), 2);
+        deleted.delete(NAMESPACE, 1).await.unwrap();
+        assert_eq!(director.leaders(), 1);
         director.remove(2);
         drop(deleted);
-        assert_eq!(director.leaders(), 2);
-
-        director.remove(3);
-        drop(dropped);
         assert_eq!(director.leaders(), 1);
 
         // One that steps down before it closes, and one that closes as it leads

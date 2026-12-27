@@ -94,7 +94,10 @@ async fn the_coordinator_goes_ahead_of_a_leader() {
         assert!(poll_now(fencing.as_mut()).is_pending());
         fencing.await.unwrap();
         truncating.await.unwrap();
-        assert_eq!((sd.role().await, sd.term().await), (Role::Follower, 2));
+        assert_eq!(
+            (sd.settled_role().await, sd.term().await),
+            (Role::Follower, 2)
+        );
         sd.close().await.unwrap();
     })
     .await;

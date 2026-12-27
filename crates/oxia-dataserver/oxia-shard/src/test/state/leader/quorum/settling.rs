@@ -638,12 +638,12 @@ async fn the_future_of_the_worker_is_small() {
 /// The files of a shard in term 1, whose log may have entries of an earlier term, with its quorum of
 /// `replication_factor` members, whose task doesn't run yet.
 async fn parts(env: &Env, replication_factor: u32) -> Parts {
-    let (shard_ctx, (log, mut db, commit)) = env.open_files().await;
+    let (shard, (log, mut db, commit)) = env.open_files().await;
     record_term(&mut db, 1).await;
     let head = log.reader().last_entry_id().await.unwrap();
     let ctx = CancellationToken::new();
     let (quorum, durable, settling) =
-        Quorum::with_worker_held_back(ctx, &shard_ctx, 1, (log, commit), head, replication_factor);
+        Quorum::with_worker_held_back(ctx, &shard, 1, (log, commit), head, replication_factor);
     (quorum, durable, settling, db)
 }
 

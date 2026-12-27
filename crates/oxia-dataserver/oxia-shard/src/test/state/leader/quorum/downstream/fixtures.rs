@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::context::ShardContext;
+use crate::Shard;
 use crate::state::leader::quorum::downstream::{
     Downstream, Sending, SnapshotMetrics, Target, split_metadata,
 };
@@ -55,7 +55,7 @@ pub(super) struct Env {
     pub(super) fs: SimFs,
     /// The database of a leader of term 1.
     pub(super) db: Rc<Db<SimFs>>,
-    shard_ctx: Rc<ShardContext<SimFs, FakeReplicationProvider>>,
+    shard: Shard<SimFs, FakeReplicationProvider>,
     reader: LogReader,
     committed: WatchedOffset,
     /// The one of a quorum without a worker: the test moves the log, and votes for the leader.
@@ -183,7 +183,7 @@ impl Env {
         let labels = [KeyValue::new("id", id.clone())];
         let downstream = Downstream::new(Sending {
             ctx: CancellationToken::new(),
-            shard_ctx: Rc::clone(&self.shard_ctx),
+            shard: self.shard.clone(),
             term: 1,
             log: self.reader.clone(),
             committed: self.committed.clone(),
@@ -192,7 +192,7 @@ impl Env {
             metrics: SnapshotMetrics::new(target.is_observer(), NAMESPACE, SHARD, name),
             target,
             voter,
-            shard: SHARD,
+            target_shard: SHARD,
             ack_offset: Cell::new(ack_offset),
             ack_offset_gauge: new_sync_gauge(ACK_OFFSET, "", Unit::NONE, &labels),
             acknowledged: Cell::default(),
@@ -308,7 +308,7 @@ pub(super) async fn simulate_after(writes: &[WriteRequest], test: impl AsyncFnOn
     *provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
     let replication_provider = Rc::clone(&provider);
     let opened = open_files(fs.clone(), log_config, replication_provider, SHARD).await;
-    let (shard_ctx, (log, db, commit)) = opened;
+    let (shard, (log, db, commit)) = opened;
     let (reader, committed) = (log.reader().clone(), commit.committed().clone());
     // Its gauges are apart from those of the quorums
     let labels = labels_for_shard("downstreams", SHARD);
@@ -317,7 +317,7 @@ pub(super) async fn simulate_after(writes: &[WriteRequest], test: impl AsyncFnOn
     test(Env {
         fs,
         wal: reader.wal().clone(),
-        shard_ctx,
+        shard,
         reader,
         committed,
         state: Rc::clone(&state),

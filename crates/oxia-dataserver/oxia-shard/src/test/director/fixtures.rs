@@ -39,12 +39,12 @@ pub const NAMESPACE: &str = "default";
 pub const INVALID_NAMESPACE: &str = "../invalid";
 
 /// Has `sd` follow the leader of term 1, with an entry in its log.
-pub(crate) async fn follow_with_entry(sd: &Rc<Sd>) {
+pub(crate) async fn follow_with_entry(sd: &Sd) {
     sd.new_term(NAMESPACE, Some(1), None).await.unwrap();
     sd.truncate(NAMESPACE, 1, INVALID_OFFSET).await.unwrap();
     let (client, requests, replies) = LocalClient::open(1);
     let replicating = {
-        let sd = Rc::clone(sd);
+        let sd = sd.clone();
         spawn(async move {
             let ended = sd.append_entries(NAMESPACE, 1, None, requests, replies);
             ended.await
@@ -65,7 +65,7 @@ pub(crate) async fn follow_with_entry(sd: &Rc<Sd>) {
 }
 
 /// The shard `id`, a new one, which leads `term` alone, with the store of `key_sorting`.
-pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Encoder>) -> Rc<Sd> {
+pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Encoder>) -> Sd {
     let sd = env.shard(id);
     let config = NewTermConfig {
         key_sorting,
@@ -94,7 +94,7 @@ pub struct Env {
 
 impl Env {
     /// The shard `id` of the slot: a new one each time, as after the last one was deleted.
-    pub fn shard(&self, id: i64) -> Rc<Sd> {
+    pub fn shard(&self, id: i64) -> Sd {
         self.director.remove(id);
         self.director.get_or_create(id).unwrap()
     }

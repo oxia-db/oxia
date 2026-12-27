@@ -40,7 +40,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
             head_offset,
             answer,
         };
-        let _ = self.replication.send(Box::new(change));
+        let _ = self.inner.replication.send(Box::new(change));
         answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
@@ -60,7 +60,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
             stream: Stream { requests, replies },
             answer,
         };
-        let _ = self.replication.send(Box::new(change));
+        let _ = self.inner.replication.send(Box::new(change));
         // The follower serves it, while the shard takes other calls
         let ended = answered.await.unwrap_or(Err(ShardError::Closed))?;
         ended.await.unwrap_or(Err(ShardError::StreamEnded))
@@ -82,7 +82,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
             stream: Stream { requests, replies },
             answer,
         };
-        let _ = self.replication.send(Box::new(change));
+        let _ = self.inner.replication.send(Box::new(change));
         answered.await.unwrap_or(Err(ShardError::Closed))
     }
 }

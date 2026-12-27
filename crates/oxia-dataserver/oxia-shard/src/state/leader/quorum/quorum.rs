@@ -34,7 +34,6 @@ use super::proposal::Value;
 use super::settling::{InFlight, Settling};
 use super::votes::Votes;
 use super::{Proposal, ProposalWriter};
-use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicateStreamProvider;
 use crate::state::CommitOffset;
@@ -43,7 +42,7 @@ use crate::state::leader::quorum::Committed;
 use crate::storage::log::{Log, LogReader, WatchedOffset};
 use crate::storage::now_millis;
 
-use crate::{LogConfig, Promise, Role};
+use crate::{LogConfig, Promise, Role, Shard};
 
 /// How many writes the quorum takes at most that aren't applied yet. Whoever makes one more waits:
 /// the clients, and the leader's own tasks as well, whose wait ends with the term at the latest.
@@ -69,7 +68,7 @@ pub(super) const MAX_APPENDS_IN_A_ROW: usize = 64;
 /// A proposal is answered by the [`ApplyWorker`](crate::state::apply_committed::ApplyWorker) of the
 /// leader, which applies its entry once it is committed. The leader has the quorum, and ends it.
 pub(crate) struct Quorum<F: Fs, R> {
-    pub(super) shard_ctx: Rc<ShardContext<F, R>>,
+    pub(super) shard: Shard<F, R>,
     pub(super) term: i64,
     /// The log, for everyone who reads it.
     pub(in crate::state::leader) reader: LogReader,
@@ -161,14 +160,14 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
     /// with its writes that are durable, for the worker that applies them to finish.
     pub(crate) fn new(
         ctx: CancellationToken,
-        shard_ctx: &Rc<ShardContext<F, R>>,
+        shard: &Shard<F, R>,
         term: i64,
         log: (Log, CommitOffset),
         leader_head: EntryId,
         replication_factor: u32,
     ) -> (Self, mpsc::UnboundedReceiver<PendingWrite>) {
         let (quorum, writes, settling) =
-            Self::with_worker_held_back(ctx, shard_ctx, term, log, leader_head, replication_factor);
+            Self::with_worker_held_back(ctx, shard, term, log, leader_head, replication_factor);
         quorum.tasks.spawn(settling.settle_appends());
         (quorum, writes)
     }
@@ -177,13 +176,13 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
     /// step.
     pub(super) fn with_worker_held_back(
         ctx: CancellationToken,
-        shard_ctx: &Rc<ShardContext<F, R>>,
+        shard: &Shard<F, R>,
         term: i64,
         log: (Log, CommitOffset),
         leader_head: EntryId,
         replication_factor: u32,
     ) -> (Self, mpsc::UnboundedReceiver<PendingWrite>, Settling<F, R>) {
-        let labels = labels_for_shard(shard_ctx.namespace(), shard_ctx.id);
+        let labels = labels_for_shard(shard.namespace(), shard.inner.id);
         let tasks = Tasks::new(ctx);
         let (in_flight, to_settle) = mpsc::unbounded_channel();
         let (to_apply, writes) = mpsc::unbounded_channel();
@@ -194,7 +193,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
         let room = Arc::new(Semaphore::new(MAX_UNAPPLIED_WRITES));
         let settling = Settling {
             ctx: tasks.ctx().clone(),
-            shard_ctx: Rc::clone(shard_ctx),
+            shard: shard.clone(),
             state: Rc::clone(&state),
             room: Arc::clone(&room),
             in_flight: to_settle,
@@ -207,13 +206,13 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
             reader,
             committed,
             leader_head,
-            max_entry_size: max_entry_size(&shard_ctx.config.log_config),
+            max_entry_size: max_entry_size(&shard.inner.config.log_config),
             state,
             in_flight,
             room,
             appends_in_a_row: Cell::new(0),
             tasks,
-            shard_ctx: Rc::clone(shard_ctx),
+            shard: shard.clone(),
         };
         (quorum, writes, settling)
     }
@@ -221,8 +220,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
 
 impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     /// The environment of the shard.
-    pub(crate) fn shard_ctx(&self) -> &ShardContext<F, R> {
-        &self.shard_ctx
+    pub(crate) fn shard(&self) -> &Shard<F, R> {
+        &self.shard
     }
 
     /// The term that this member leads.
@@ -277,13 +276,13 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             return Err(NOT_LEADER);
         }
         let (log, _) = state.log.as_mut().ok_or(NOT_LEADER)?;
-        let shard_ctx = &self.shard_ctx;
+        let shard = &self.shard;
         // It goes back once an append fails: the log drops the entries after that one
         let offset = log.reader().next_offset();
         let entry = LogEntry {
             term: self.term,
             offset,
-            value: value.at(shard_ctx.id, offset),
+            value: value.at(shard.inner.id, offset),
             timestamp: now_millis(),
             ..LogEntry::default()
         };
@@ -292,8 +291,8 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             return Err(ShardError::EntryTooLarge { size, max });
         }
         tracing::debug!(
-            namespace = shard_ctx.namespace(),
-            shard = shard_ctx.id,
+            namespace = shard.namespace(),
+            shard = shard.inner.id,
             term = entry.term,
             offset = entry.offset,
             timestamp = entry.timestamp,

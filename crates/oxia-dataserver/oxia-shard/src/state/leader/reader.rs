@@ -48,13 +48,13 @@ pub(crate) struct LeaderReader<F: Fs> {
 impl<F: Fs> LeaderReader<F> {
     /// Reads what `leader` applied, in its term.
     pub(super) fn new<R>(leader: &Leader<F, R>) -> Self {
-        let (shard_ctx, db) = (&leader.shard_ctx, &leader.worker.reader);
+        let (shard, db) = (&leader.shard, &leader.worker.reader);
         LeaderReader {
-            shard: shard_ctx.id,
+            shard: shard.inner.id,
             db: db.clone(),
             committed: leader.quorum.committed.clone(),
             notifications_enabled: db.term().config.notifications_enabled,
-            streams: Rc::clone(&shard_ctx.opened().streams.borrow()),
+            streams: Rc::clone(&shard.opened().streams.borrow()),
         }
     }
 

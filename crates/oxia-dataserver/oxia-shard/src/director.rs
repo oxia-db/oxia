@@ -34,10 +34,11 @@ use crate::{DirectorConfig, Role, Shard, ShardDirector};
 /// wait.
 #[derive(Debug)]
 pub struct Director<F: Fs + 'static, R: ReplicationProvider + 'static> {
-    shards: RefCell<BTreeMap<i64, Rc<Shard<F, R>>>>,
-    /// The context of the shards, cancelled by [`close`](ShardDirector::close). It is no child of
-    /// the server's, which would end the shards as soon as the server is cancelled: they close in
-    /// their turn, once the health says that the server doesn't serve.
+    shards: RefCell<BTreeMap<i64, Shard<F, R>>>,
+    /// The context of the shards, cancelled by [`close`](ShardDirector::close), and as the director is
+    /// dropped without it. It is no child of the server's, which would end the shards as soon as the
+    /// server is cancelled: they close in their turn, once the health says that the server doesn't
+    /// serve.
     ctx: CancellationToken,
     config: Rc<DirectorConfig<F, R>>,
     /// Counts the shards that lead, for whoever has a clone of it.
@@ -73,10 +74,24 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
     }
 }
 
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for Director<F, R> {
+    /// The shards end, and close their files, if the director didn't close, as when its server fails to
+    /// start.
+    ///
+    /// Their event loops may never run again. What a leader serves its clients with would then keep
+    /// itself, and the database, for ever: it has a handle on the quorum, which has one on the shard.
+    fn drop(&mut self) {
+        self.ctx.cancel();
+        for shard in self.shards.get_mut().values() {
+            shard.become_closed();
+        }
+    }
+}
+
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Director<F, R> {
     type Shard = Shard<F, R>;
 
-    fn get(&self, id: i64, role: Option<Role>) -> Result<Rc<Shard<F, R>>, ShardError> {
+    fn get(&self, id: i64, role: Option<Role>) -> Result<Shard<F, R>, ShardError> {
         let shard = self.shards.borrow().get(&id).cloned();
         let Some(shard) = shard else {
             return Err(match role {
@@ -87,11 +102,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
                 _ => ShardError::NotMember,
             });
         };
-        let current = shard.shard_ctx.role();
+        let current = shard.role();
         if role.is_none_or(|role| role == current) {
             return Ok(shard);
         }
-        if shard.shard_ctx.tasks.is_closing() {
+        if shard.inner.tasks.is_closing() {
             return Err(ShardError::Closed);
         }
         Err(match role {
@@ -100,22 +115,22 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
         })
     }
 
-    fn get_or_create(&self, id: i64) -> Result<Rc<Shard<F, R>>, ShardError> {
+    fn get_or_create(&self, id: i64) -> Result<Shard<F, R>, ShardError> {
         if self.ctx.is_cancelled() {
             return Err(ShardError::Closed);
         }
         let mut shards = self.shards.borrow_mut();
         let shard = shards.entry(id).or_insert_with(|| {
-            Rc::new(Shard::new(
+            Shard::new(
                 self.ctx.child_token(),
                 id,
                 Rc::clone(&self.config),
                 self.leaders.clone(),
                 Rc::clone(&self.leaders_count),
                 Rc::clone(&self.followers_count),
-            ))
+            )
         });
-        Ok(Rc::clone(shard))
+        Ok(shard.clone())
     }
 
     fn remove(&self, id: i64) {

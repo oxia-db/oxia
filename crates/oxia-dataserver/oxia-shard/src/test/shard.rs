@@ -26,14 +26,14 @@ use oxia_metrics::{Unit, new_up_down_counter};
 use oxia_rt::{JoinHandle, spawn, yield_now};
 
 use super::*;
-use tokio::sync::mpsc;
 
 use crate::state::leader::tests::{
     Env, Lc, NAMESPACE, SHARD, add_follower, add_observer, become_leader, become_leader_request,
     become_leader_with, freeze, new_term, panicking_waker, read_all, simulate, write,
 };
 use crate::{
-    NewTermConfig, ShardControl, ShardReplication, ShardSession, ShardStatus, ShardWriter,
+    Director, NewTermConfig, ShardControl, ShardDirector, ShardReplication, ShardSession,
+    ShardStatus, ShardWriter,
 };
 use oxia_stream::LocalClient;
 
@@ -50,7 +50,10 @@ async fn a_later_term_ends_an_election_that_waits_for_its_followers() {
         let err = electing.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::Cancelled), "{err}");
         assert_eq!(err.to_string(), "context canceled");
-        assert_eq!((lc.role().await, lc.term().await), (Role::Fenced, 3));
+        assert_eq!(
+            (lc.settled_role().await, lc.term().await),
+            (Role::Fenced, 3)
+        );
         assert_eq!(env.replication_provider.open.get(), 0);
         lc.close().await.unwrap();
     })
@@ -69,7 +72,7 @@ async fn a_later_term_ends_the_wait_for_a_new_follower() {
         become_leader_with(&lc, &leadership).await.unwrap();
         env.replication_provider.block_truncate.set(true);
         let adding = spawn({
-            let lc = Rc::clone(&lc);
+            let lc = lc.clone();
             async move { add_follower(&lc, 2, "f2", (0, 5), None).await }
         });
         env.eventually(async || !env.replication_provider.truncates.borrow().is_empty())
@@ -96,7 +99,7 @@ async fn a_term_that_is_not_later_waits_for_the_change() {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
         let [same, earlier] = [2, 1].map(|term| {
-            let lc = Rc::clone(&lc);
+            let lc = lc.clone();
             spawn(async move { new_term(&lc, term).await.unwrap_err() })
         });
         oxia_rt::sleep(Duration::from_millis(50)).await;
@@ -119,7 +122,7 @@ async fn a_term_that_is_not_later_waits_for_the_change() {
             ),
             "{earlier}"
         );
-        assert_eq!(lc.role().await, Role::Leader);
+        assert_eq!(lc.settled_role().await, Role::Leader);
         lc.close().await.unwrap();
     })
     .await;
@@ -159,7 +162,7 @@ async fn a_later_term_goes_ahead_of_the_calls_that_wait() {
                 "{err}"
             );
         }
-        assert_eq!((lc.role().await, lc.term().await), (Role::Fenced, 4));
+        assert_eq!((lc.settled_role().await, lc.term().await), (Role::Fenced, 4));
         lc.close().await.unwrap();
     })
     .await;
@@ -228,7 +231,10 @@ async fn a_call_that_would_be_refused_ends_nothing() {
             ),
             "{err}"
         );
-        assert_eq!((lc.role().await, lc.term().await), (Role::Leader, 2));
+        assert_eq!(
+            (lc.settled_role().await, lc.term().await),
+            (Role::Leader, 2)
+        );
         lc.close().await.unwrap();
     })
     .await;
@@ -259,7 +265,7 @@ async fn the_calls_that_wait_start_in_their_order() {
         let ended = Rc::new(RefCell::new(Vec::new()));
         let calls: Vec<_> = (0..5)
             .map(|call| {
-                let (lc, ended) = (Rc::clone(&lc), Rc::clone(&ended));
+                let (lc, ended) = (lc.clone(), Rc::clone(&ended));
                 spawn(async move {
                     let role = match call {
                         1 => {
@@ -271,7 +277,7 @@ async fn the_calls_that_wait_start_in_their_order() {
                             lc.truncate(NAMESPACE, 2, 1).await.unwrap();
                             None
                         }
-                        _ => Some(lc.role().await),
+                        _ => Some(lc.settled_role().await),
                     };
                     ended.borrow_mut().push((call, role));
                 })
@@ -356,7 +362,10 @@ async fn a_change_goes_on_without_its_caller() {
             // The caller asks, and goes away
             assert!(poll_now(new_term(&lc, term)).is_pending());
         }
-        assert_eq!((lc.role().await, lc.term().await), (Role::Fenced, 3));
+        assert_eq!(
+            (lc.settled_role().await, lc.term().await),
+            (Role::Fenced, 3)
+        );
 
         // This one has started, and waits for a client that reads
         become_leader(&lc, 3, 1, &[]).await.unwrap();
@@ -440,7 +449,7 @@ async fn the_status_does_not_wait_for_a_change() {
         // The next follower never truncates its log
         env.replication_provider.block_truncate.set(true);
         let adding = spawn({
-            let lc = Rc::clone(&lc);
+            let lc = lc.clone();
             async move { add_observer(&lc, 2, "f2", (0, 5), None).await }
         });
         env.eventually(async || !env.replication_provider.truncates.borrow().is_empty())
@@ -477,7 +486,7 @@ async fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
             ..NewTermConfig::default()
         };
         let fencing = spawn({
-            let lc = Rc::clone(&lc);
+            let lc = lc.clone();
             async move { lc.new_term(NAMESPACE, Some(2), Some(config)).await }
         });
         env.eventually(async || lc.reading().await.is_err()).await;
@@ -537,7 +546,7 @@ async fn the_failure_of_a_change_whose_caller_is_gone_is_logged() {
         }
         // It ends without its caller, and before the next one
         become_leader(&lc, 1, 1, &[]).await.unwrap_err();
-        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
         lc.close().await.unwrap();
     })
     .await;
@@ -621,7 +630,7 @@ async fn a_shard_closes_while_its_files_open() {
             }
             let lc = env.shard();
             let opening = spawn({
-                let lc = Rc::clone(&lc);
+                let lc = lc.clone();
                 async move { lc.open(NAMESPACE, None).await }
             });
             for _ in 0..turns {
@@ -638,18 +647,32 @@ async fn a_shard_closes_while_its_files_open() {
     assert!(refused > 0);
 }
 
-/// A shard closes its files once its last holder drops it, as no one is left to close it.
+/// A director that is dropped without a close, as when its server fails to start, ends its shards: they
+/// refuse their calls at once, count no more as leaders, and close their files. A handle that is dropped
+/// ends nothing, and one that is still held keeps nothing open.
 #[compio::test]
-async fn a_shard_closes_once_its_last_holder_goes() {
+async fn a_shard_closes_as_its_director_is_dropped() {
     simulate(async |env| {
-        let lc = env.leader(1).await;
+        let leaders = LeaderCount::default();
+        let director = Director::new(env.config(), leaders.clone());
+        let lc = director.get_or_create(SHARD).unwrap();
+        lc.open(NAMESPACE, Some(Encoder::Hierarchical))
+            .await
+            .unwrap();
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
         let db = lc.db().await.unwrap().downgrade();
-        let last = Rc::clone(&lc);
         drop(lc);
-        write(&last, "a").await.unwrap();
-        assert!(db.upgrade().is_some());
-        drop(last);
+        let lc = director.get(SHARD, Some(Role::Leader)).unwrap();
+        write(&lc, "a").await.unwrap();
+        assert_eq!(leaders.get(), 1);
+
+        drop(director);
+        assert_eq!(leaders.get(), 0);
+        let err = write(&lc, "b").await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
         env.eventually(async || db.upgrade().is_none()).await;
+        lc.close().await.unwrap();
 
         let lc = env.open().await;
         assert_eq!((lc.term().await, lc.applied_offset().await), (1, 0));
@@ -713,7 +736,7 @@ async fn a_shard_whose_event_loop_panicked_fails_to_close() {
         let answered = fencing.as_mut().poll(&mut Context::from_waker(&waker));
         assert!(answered.is_pending());
         // The loop gives the answer, which wakes the one who waits for it, and it lets go of the shard
-        env.eventually(async || Rc::strong_count(&lc.shard_ctx) == 1)
+        env.eventually(async || Rc::strong_count(&lc.inner) == 1)
             .await;
 
         let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
@@ -730,24 +753,18 @@ async fn a_shard_whose_event_loop_panicked_fails_to_close() {
 async fn the_future_of_the_event_loop_is_small() {
     simulate(async |env| {
         let lc = env.shard();
-        let (_control, of_control) = mpsc::unbounded_channel();
-        let (_replication, of_replication) = mpsc::unbounded_channel();
+        let (_control, of_control) = unbounded_channel();
+        let (_replication, of_replication) = unbounded_channel();
+        let waiting = Waiting::new(of_control, of_replication);
         let count = Rc::new(new_up_down_counter("unused", "", Unit::NONE, &[]));
-        let (leaders, followers) = (Rc::clone(&count), count);
-        let size = size_of_val(&run_event_loop(
-            Rc::clone(&lc.shard_ctx),
-            leaders,
-            followers,
-            of_control,
-            of_replication,
-        ));
+        let size = size_of_val(&lc.clone().run_event_loop(waiting, Rc::clone(&count), count));
         assert!(size <= 512, "{size}");
     })
     .await;
 }
 
 /// A shard fenced in term 2, whose log ends with an entry of term 1 that no follower acknowledged.
-async fn uncommitted(env: &Env) -> Rc<Lc> {
+async fn uncommitted(env: &Env) -> Lc {
     let lc = env.open().await;
     new_term(&lc, 1).await.unwrap();
     become_leader(&lc, 1, 2, &[]).await.unwrap();
@@ -763,10 +780,10 @@ async fn uncommitted(env: &Env) -> Rc<Lc> {
 
 /// Has `lc`, which is [`uncommitted`], become the leader of term 2, which waits for the
 /// acknowledgements of `f1`.
-async fn elect(env: &Env, lc: &Rc<Lc>) -> JoinHandle<Result<(), ShardError>> {
+async fn elect(env: &Env, lc: &Lc) -> JoinHandle<Result<(), ShardError>> {
     env.replication_provider.manual_acks.set(true);
     let electing = spawn({
-        let lc = Rc::clone(lc);
+        let lc = lc.clone();
         let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
         async move { become_leader_with(&lc, &leadership).await }
     });

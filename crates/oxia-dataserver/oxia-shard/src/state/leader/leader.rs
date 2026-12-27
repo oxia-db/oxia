@@ -23,19 +23,18 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::session::Sessions;
-use crate::NewFollower;
-use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::state::apply_committed::ApplyWorker;
 use crate::state::leader::quorum::Quorum;
 use crate::storage::OpenFiles;
+use crate::{NewFollower, Shard};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their
 /// writes to its quorum, which its worker answers once it applied them, and reads from the
 /// database.
 pub(crate) struct Leader<F: Fs, R> {
-    pub(super) shard_ctx: Rc<ShardContext<F, R>>,
+    pub(super) shard: Shard<F, R>,
     pub(in crate::state) worker: ApplyWorker<F>,
     pub(super) quorum: Rc<Quorum<F, R>>,
     pub(super) sessions: Rc<Sessions>,
@@ -90,7 +89,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         follower: &str,
         supported: &[EnumValue<Feature>],
     ) -> Result<(), ShardError> {
-        let (shard_ctx, term) = (&self.shard_ctx, self.worker.reader.term());
+        let (shard, term) = (&self.shard, self.worker.reader.term());
         let mut required = term.config.features;
         let enabled = self.worker.reader.features();
         required.extend(enabled.iter().map(EnumValue::from));
@@ -101,8 +100,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
             return Ok(());
         }
         tracing::warn!(
-            namespace = shard_ctx.namespace(),
-            shard = shard_ctx.id,
+            namespace = shard.namespace(),
+            shard = shard.inner.id,
             follower,
             term = term.number,
             ?missing,
@@ -121,17 +120,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
     ///
     /// [`ShardError::NotLeader`]: the term ended.
     pub(crate) async fn freeze(&self, frozen: bool) -> Result<i64, ShardError> {
-        let shard_ctx = &self.shard_ctx;
+        let shard = &self.shard;
         if frozen {
-            shard_ctx.freeze(true);
+            shard.set_frozen(true);
         }
         let head_offset = self.quorum.freeze(frozen).await?;
         if !frozen {
-            shard_ctx.freeze(false);
+            shard.set_frozen(false);
         }
         tracing::info!(
-            namespace = shard_ctx.namespace(),
-            shard = shard_ctx.id,
+            namespace = shard.namespace(),
+            shard = shard.inner.id,
             frozen,
             term = self.quorum.term(),
             head_offset,
@@ -152,13 +151,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
     /// left to the next leader.
     pub(super) async fn close(self) -> OpenFiles<F> {
         let Leader {
-            shard_ctx,
+            shard,
             worker,
             quorum,
             sessions,
             tasks,
         } = self;
-        shard_ctx.become_fenced(quorum.term(), quorum.reader.clone());
+        shard.become_fenced(quorum.term(), quorum.reader.clone());
         tasks.ctx().cancel();
         let (log, commit) = quorum.close().await;
         let db = worker.stop().await;

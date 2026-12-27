@@ -16,7 +16,6 @@
 //! in the Go tests.
 
 use std::hint::black_box;
-use std::rc::Rc;
 use std::task::Poll;
 
 use buffa::MessageView;
@@ -42,7 +41,7 @@ use crate::data::handler::client::{
 async fn test_public_rpc_server_read_allocations() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let leader = Rc::clone(&led);
+        let leader = led.clone();
         let calls = Calls::new(&env);
         // Three fill a message
         let value = vec![b'v'; 700 * 1024];
@@ -90,7 +89,7 @@ async fn test_public_rpc_server_read_allocations() {
 async fn test_public_rpc_server_list_allocations() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let leader = Rc::clone(&led);
+        let leader = led.clone();
         let calls = Calls::new(&env);
         // Each key counts for 1.5 KiB, with the 2 bytes of its length. With
         // 1 KiB, the doubling of the first buffer would end at the length of a
@@ -139,7 +138,7 @@ async fn test_public_rpc_server_list_allocations() {
 async fn test_public_rpc_server_range_scan_allocations() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let leader = Rc::clone(&led);
+        let leader = led.clone();
         let calls = Calls::new(&env);
         let key = |i: usize| format!("a-{i:04}");
         let records = (0..3 * MAX_TOTAL_SCAN_BATCH_COUNT).map(|i| put(key(i), "v"));
@@ -181,7 +180,7 @@ async fn test_public_rpc_server_range_scan_allocations() {
 
 /// Serves a call of `method` with `request`, whose client takes its messages
 /// once it has ended: what that allocates, and the messages.
-fn serve_now(calls: &Calls, led: &Rc<Sd>, method: &str, request: Bytes) -> (u64, Vec<Bytes>) {
+fn serve_now(calls: &Calls, led: &Sd, method: &str, request: Bytes) -> (u64, Vec<Bytes>) {
     // Room for all of them
     let (caller, end) = calls.open_with(led, method, request, 16);
     let (n, served) = allocated_bytes(|| poll_now(serve(end)));

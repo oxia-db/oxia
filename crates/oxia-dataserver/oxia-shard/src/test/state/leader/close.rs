@@ -61,9 +61,9 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         let env = env.with_checksum_interval(Duration::from_millis(10));
         *env.replication_provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
         env.replication_provider.block_snapshot.set(true);
-        let (shard_ctx, files) = env.open_files().await;
-        let (state, ctx) = (ShardState::new(&shard_ctx, files), CancellationToken::new());
-        let (state, fenced) = state.new_term(&shard_ctx, Some(1), None).await;
+        let (shard, files) = env.open_files().await;
+        let (state, ctx) = (ShardState::new(&shard, files), CancellationToken::new());
+        let (state, fenced) = state.new_term(&shard, Some(1), None).await;
         fenced.unwrap();
         let invalid = (INVALID_TERM, INVALID_OFFSET);
         let leadership = Leadership {
@@ -72,7 +72,7 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         };
         let (state, led) = state
             .unwrap()
-            .become_leader(&shard_ctx, &ctx, &leadership)
+            .become_leader(&shard, &ctx, &leadership)
             .await;
         led.unwrap();
         let state = state.unwrap();
@@ -112,14 +112,14 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
 #[compio::test]
 async fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
     simulate(async |env| {
-        let (shard_ctx, files) = env.open_files().await;
-        let (state, ctx) = (ShardState::new(&shard_ctx, files), CancellationToken::new());
-        let (state, fenced) = state.new_term(&shard_ctx, Some(1), None).await;
+        let (shard, files) = env.open_files().await;
+        let (state, ctx) = (ShardState::new(&shard, files), CancellationToken::new());
+        let (state, fenced) = state.new_term(&shard, Some(1), None).await;
         fenced.unwrap();
         let leadership = become_leader_request(1, 2, &[]);
         let (state, led) = state
             .unwrap()
-            .become_leader(&shard_ctx, &ctx, &leadership)
+            .become_leader(&shard, &ctx, &leadership)
             .await;
         led.unwrap();
         let state = state.unwrap();
@@ -150,22 +150,22 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
     for turns in 0..10 {
         simulate(async move |env| {
             env.append_writes(0..1).await;
-            let (shard_ctx, files) = env.open_files().await;
-            let (state, fenced) = ShardState::new(&shard_ctx, files)
-                .new_term(&shard_ctx, Some(2), None)
+            let (shard, files) = env.open_files().await;
+            let (state, fenced) = ShardState::new(&shard, files)
+                .new_term(&shard, Some(2), None)
                 .await;
             fenced.unwrap();
             let state = state.unwrap();
-            let ctx = shard_ctx.tasks.ctx().child_token();
+            let ctx = shard.inner.tasks.ctx().child_token();
             // No other member holds its entries
             let leadership = become_leader_request(2, 2, &[]);
-            let mut leading = pin!(state.become_leader(&shard_ctx, &ctx, &leadership));
+            let mut leading = pin!(state.become_leader(&shard, &ctx, &leadership));
             for _ in 0..turns {
                 assert!(poll_now(leading.as_mut()).is_pending());
                 yield_now().await;
             }
             assert!(poll_now(leading.as_mut()).is_pending());
-            shard_ctx.tasks.ctx().cancel();
+            shard.inner.tasks.ctx().cancel();
             yield_now().await;
             let (state, led) = leading.await;
             let err = led.unwrap_err();
@@ -183,16 +183,16 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
 #[compio::test]
 async fn test_leader_controller_closes_with_sessions_that_wait_for_room() {
     simulate(async |env| {
-        let (shard_ctx, files) = env.open_files().await;
-        let (state, fenced) = ShardState::new(&shard_ctx, files)
-            .new_term(&shard_ctx, Some(1), None)
+        let (shard, files) = env.open_files().await;
+        let (state, fenced) = ShardState::new(&shard, files)
+            .new_term(&shard, Some(1), None)
             .await;
         fenced.unwrap();
         // No other member holds its entries
         let (leadership, ctx) = (become_leader_request(1, 2, &[]), CancellationToken::new());
         let (state, led) = state
             .unwrap()
-            .become_leader(&shard_ctx, &ctx, &leadership)
+            .become_leader(&shard, &ctx, &leadership)
             .await;
         led.unwrap();
         let state = state.unwrap();
@@ -237,7 +237,7 @@ async fn test_leader_controller_ends_for_its_clients_first() {
         let lc = env.leader(1).await;
         let reading = lc.reading().await.unwrap();
         let deleting = spawn({
-            let lc = Rc::clone(&lc);
+            let lc = lc.clone();
             async move { delete_shard(&lc, 1).await }
         });
         env.eventually(async || lc.reading().await.is_err()).await;
@@ -264,7 +264,7 @@ async fn test_leader_controller_new_term_and_become_leader_fail_when_closed() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         lc.close().await.unwrap();
-        assert_eq!(lc.role().await, Role::NotMember);
+        assert_eq!(lc.settled_role().await, Role::NotMember);
         let err = new_term(&lc, 2).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         assert_eq!(err.to_string(), "oxia: resource unavailable");
@@ -284,7 +284,7 @@ async fn test_leader_controller_delete_shard() {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
         delete_shard(&lc, 1).await.unwrap();
-        assert_eq!(lc.role().await, Role::NotMember);
+        assert_eq!(lc.settled_role().await, Role::NotMember);
         let err = delete_shard(&lc, 1).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
 
@@ -317,7 +317,7 @@ async fn test_leader_controller_delete_shard_of_an_earlier_term() {
             ),
             "{err}"
         );
-        assert_eq!(lc.role().await, Role::Leader);
+        assert_eq!(lc.settled_role().await, Role::Leader);
         assert_eq!(lc.term().await, 2);
         assert_eq!(get(&lc.db().await.unwrap(), "a").await.status, Status::OK);
         write(&lc, "b").await.unwrap();
@@ -351,7 +351,7 @@ async fn test_leader_controller_closed() {
     simulate(async |env| {
         let lc = env.open().await;
         assert_eq!(lc.term().await, INVALID_TERM);
-        assert_eq!(lc.role().await, Role::NotMember);
+        assert_eq!(lc.settled_role().await, Role::NotMember);
         lc.close().await.unwrap();
 
         let err = new_term(&lc, 2).await.unwrap_err();
@@ -436,7 +436,7 @@ async fn the_log_of_a_term_that_ends_has_the_writes_in_flight() {
                     installed.await.unwrap();
                 }
             }
-            assert_ne!(lc.role().await, Role::Leader, "{change}");
+            assert_ne!(lc.settled_role().await, Role::Leader, "{change}");
             for (answer, offset) in written.into_iter().zip(0..) {
                 match answer.await {
                     Ok(_) => {}

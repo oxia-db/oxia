@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::rc::Rc;
-
 use buffa::{Message, MessageView};
 use oxia_db::tests::{get_value, put, puts};
 use oxia_error::{Code, ProtocolError};
@@ -284,7 +282,7 @@ async fn test_public_rpc_server_list_and_range_scan_end_inclusive() {
 async fn test_public_rpc_server_read_and_range_scan_messages() {
     simulate(async |env| {
         let led = lead(&env, &[Feature::FEATURE_RANGE_END_INCLUSIVE]).await;
-        let leader = Rc::clone(&led);
+        let leader = led.clone();
         let calls = Calls::new(&env);
         let half = vec![b'v'; MAX_TOTAL_READ_VALUE_SIZE / 2];
         // A Read counts the 3 bytes of the length of a value too
@@ -393,7 +391,7 @@ async fn test_public_rpc_server_read_and_range_scan_messages() {
 async fn test_public_rpc_server_list_messages() {
     simulate(async |env| {
         let led = lead(&env, &[Feature::FEATURE_RANGE_END_INCLUSIVE]).await;
-        let leader = Rc::clone(&led);
+        let leader = led.clone();
         let calls = Calls::new(&env);
         // Each key counts for 1 KiB, with the 2 bytes of its length, and the
         // first one for a byte less

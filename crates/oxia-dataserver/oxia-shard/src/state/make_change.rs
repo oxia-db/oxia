@@ -14,13 +14,11 @@
 
 //! How a state makes each change that the event loop gives it.
 
-use std::rc::Rc;
-
 use oxia_async::CancellationToken;
 use roble::Fs;
 
+use crate::Shard;
 use crate::change::{Answer, ControlChange, ReplicationChange, ShardChange, give};
-use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::state::{Outcome, ShardState};
@@ -33,21 +31,19 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
     /// about would take most of a stack.
     pub(crate) async fn make_change(
         self,
-        shard_ctx: &Rc<ShardContext<F, R>>,
+        shard: &Shard<F, R>,
         ctx: &CancellationToken,
         change: ShardChange,
     ) -> EndedChange<F, R> {
         match change {
-            ShardChange::Control(change) => self.make_control(shard_ctx, ctx, *change).await,
-            ShardChange::Replication(change) => {
-                self.make_replication(shard_ctx, ctx, *change).await
-            }
+            ShardChange::Control(change) => self.make_control(shard, ctx, *change).await,
+            ShardChange::Replication(change) => self.make_replication(shard, ctx, *change).await,
         }
     }
 
     async fn make_control(
         self,
-        shard_ctx: &Rc<ShardContext<F, R>>,
+        shard: &Shard<F, R>,
         ctx: &CancellationToken,
         change: ControlChange,
     ) -> EndedChange<F, R> {
@@ -58,7 +54,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 answer,
                 ..
             } => {
-                let fenced = Box::pin(self.new_term(shard_ctx, term, config.as_ref())).await;
+                let fenced = Box::pin(self.new_term(shard, term, config.as_ref())).await;
                 EndedChange::new(fenced, answer)
             }
             ControlChange::BecomeLeader {
@@ -66,7 +62,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 mut answer,
                 ..
             } => {
-                let mut led = Box::pin(self.become_leader(shard_ctx, ctx, &leadership));
+                let mut led = Box::pin(self.become_leader(shard, ctx, &leadership));
                 let outcome = tokio::select! {
                     biased;
                     outcome = &mut led => outcome,
@@ -82,7 +78,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 new_follower,
                 answer,
             } => {
-                let added = match self.leader_in(shard_ctx, new_follower.term) {
+                let added = match self.leader_in(shard, new_follower.term) {
                     Ok(leader) => leader.add_follower(ctx, &new_follower).await,
                     Err(error) => Err(error),
                 };
@@ -94,7 +90,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 target_shard,
                 answer,
             } => {
-                let removed = match self.leader_in(shard_ctx, term) {
+                let removed = match self.leader_in(shard, term) {
                     Ok(leader) => {
                         let quorum = leader.quorum();
                         quorum.remove_observer(&follower, target_shard).await
@@ -108,7 +104,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 frozen,
                 answer,
             } => {
-                let head_offset = match self.leader_in(shard_ctx, term) {
+                let head_offset = match self.leader_in(shard, term) {
                     Ok(leader) => leader.freeze(frozen).await,
                     Err(error) => Err(error),
                 };
@@ -119,7 +115,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 term,
                 answer,
             } => {
-                let deleted = Box::pin(self.delete(shard_ctx, &namespace, term)).await;
+                let deleted = Box::pin(self.delete(shard, &namespace, term)).await;
                 let is_deleted = deleted.1.is_ok();
                 EndedChange {
                     is_deleted,
@@ -131,7 +127,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
 
     async fn make_replication(
         self,
-        shard_ctx: &Rc<ShardContext<F, R>>,
+        shard: &Shard<F, R>,
         ctx: &CancellationToken,
         change: ReplicationChange,
     ) -> EndedChange<F, R> {
@@ -142,7 +138,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 answer,
                 ..
             } => {
-                let truncated = Box::pin(self.truncate(shard_ctx, term, head_offset)).await;
+                let truncated = Box::pin(self.truncate(shard, term, head_offset)).await;
                 EndedChange::new(truncated, answer)
             }
             ReplicationChange::Replicate {
@@ -152,7 +148,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 answer,
                 ..
             } => {
-                let started = Box::pin(self.replicate(shard_ctx, term, split, stream)).await;
+                let started = Box::pin(self.replicate(shard, term, split, stream)).await;
                 EndedChange::new(started, answer)
             }
             ReplicationChange::InstallSnapshot {
@@ -162,7 +158,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 answer,
                 ..
             } => {
-                let installed = self.install_snapshot(shard_ctx, ctx, term, split, stream);
+                let installed = self.install_snapshot(shard, ctx, term, split, stream);
                 EndedChange::new(Box::pin(installed).await, answer)
             }
         }

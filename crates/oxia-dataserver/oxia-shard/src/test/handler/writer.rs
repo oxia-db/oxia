@@ -30,7 +30,7 @@ fn writes(n: usize) -> impl Stream<Item = Result<WriteRequest, ShardError>> {
 }
 
 /// A shard that leads, and has no follower: no write is committed.
-async fn lead_without_a_majority(env: &Env) -> Rc<Sd> {
+async fn lead_without_a_majority(env: &Env) -> Sd {
     let sd = env.director.get_or_create(1).unwrap();
     sd.new_term(NAMESPACE, Some(1), None).await.unwrap();
     let leadership = Leadership {

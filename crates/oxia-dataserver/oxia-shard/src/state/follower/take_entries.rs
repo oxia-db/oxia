@@ -29,8 +29,8 @@ use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
+use crate::Shard;
 use crate::change::Stream;
-use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::state::CommitOffset;
 use crate::storage::log::Log;
@@ -50,7 +50,7 @@ impl EntriesWorker {
     /// Has a task take the entries of `stream`, of the leader of `term`, in the context `ctx`.
     pub(super) fn new<F: Fs + 'static, R: 'static>(
         ctx: CancellationToken,
-        shard_ctx: Rc<ShardContext<F, R>>,
+        shard: Shard<F, R>,
         term: i64,
         (log, commit): (Log, CommitOffset),
         stream: LeaderStream,
@@ -58,7 +58,7 @@ impl EntriesWorker {
         let tasks = Tasks::new(ctx);
         let is_open = Rc::new(Cell::new(true));
         let taking = Taking {
-            shard_ctx,
+            shard,
             term,
             log,
             commit,
@@ -94,7 +94,7 @@ impl EntriesWorker {
 
 /// What the worker has.
 struct Taking<F: Fs, R> {
-    shard_ctx: Rc<ShardContext<F, R>>,
+    shard: Shard<F, R>,
     /// The term of the shard, which is that of the leader.
     term: i64,
     log: Log,
@@ -177,8 +177,8 @@ impl<F: Fs + 'static, R: 'static> Taking<F, R> {
     /// holds already gets its ack again.
     async fn take(&mut self, message: &[u8]) -> Result<(), ShardError> {
         let request = AppendView::decode_view(message).map_err(ShardError::MessageInvalid)?;
-        let shard_ctx = Rc::clone(&self.shard_ctx);
-        let _timer = shard_ctx.opened().append_latency.timer();
+        let shard = self.shard.clone();
+        let _timer = shard.opened().append_latency.timer();
         if request.term != INVALID_TERM && request.term != self.term {
             let (term, current) = (request.term, self.term);
             return Err(ShardError::TermInvalid { term, current });
@@ -187,27 +187,27 @@ impl<F: Fs + 'static, R: 'static> Taking<F, R> {
         self.commit.hear(request.commit_offset);
         let Some(entry) = request.entry.as_option() else {
             tracing::debug!(
-                namespace = shard_ctx.namespace(),
-                shard = shard_ctx.id,
+                namespace = shard.namespace(),
+                shard = shard.inner.id,
                 commit_offset = request.commit_offset,
                 "Received commit-offset advertisement"
             );
             return Ok(());
         };
         tracing::debug!(
-            namespace = shard_ctx.namespace(),
-            shard = shard_ctx.id,
+            namespace = shard.namespace(),
+            shard = shard.inner.id,
             commit_offset = request.commit_offset,
             offset = entry.offset,
             "Add entry"
         );
-        shard_ctx.become_follower();
+        shard.become_follower();
 
         let next = self.log.reader().next_offset();
         if entry.offset < next {
             tracing::debug!(
-                namespace = shard_ctx.namespace(),
-                shard = shard_ctx.id,
+                namespace = shard.namespace(),
+                shard = shard.inner.id,
                 commit_offset = request.commit_offset,
                 offset = entry.offset,
                 "Ignoring duplicated entry"

@@ -18,7 +18,7 @@
 //! each of them, as a table.
 //!
 //! In every state with a term, a worker [applies](apply_committed) what is committed. The
-//! [event loop](crate::event_loop) has the state, and has it make the changes, one at a time.
+//! event loop of the [`Shard`](crate::Shard) has the state, and has it make the changes, one at a time.
 
 pub(crate) mod apply_committed;
 mod commit_offset;

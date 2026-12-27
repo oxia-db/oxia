@@ -16,9 +16,9 @@
 //! becomes of them.
 
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Duration;
 
-use oxia_async::CancellationToken;
 use oxia_db::tests::{CLOSE_GRACE, put, puts, write_entry};
 use oxia_db::{Factory, Term, TermConfig};
 use roble::sim::SimFs;
@@ -29,13 +29,11 @@ use crate::state::apply_committed::Applying;
 use crate::storage::log::tests::{
     NAMESPACE, SEGMENT_SIZE, append_all, databases, log_buffer, log_config_with, run,
 };
-use crate::{DirectorConfig, LeaderCount, LogConfig};
+use crate::tests::new_shard;
+use crate::{DirectorConfig, LogConfig};
 
 /// What a state has of a shard.
-pub(crate) type Files = (
-    Rc<ShardContext<SimFs, FakeReplicationProvider>>,
-    OpenFiles<SimFs>,
-);
+pub(crate) type Files = (Shard<SimFs, FakeReplicationProvider>, OpenFiles<SimFs>);
 
 /// Records `term` in `db`, as a new term does.
 pub(crate) async fn record_term<F: Fs>(db: &mut Db<F>, term: i64) {
@@ -52,10 +50,10 @@ pub(crate) async fn open_files(
     fs: SimFs,
     log_config: LogConfig,
     replication_provider: Rc<FakeReplicationProvider>,
-    shard: i64,
+    id: i64,
 ) -> Files {
     let databases = databases(fs, "data");
-    open_on(databases, log_config, replication_provider, shard).await
+    open_on(databases, log_config, replication_provider, id).await
 }
 
 /// As [`open_files`], with a database of `databases`.
@@ -63,7 +61,7 @@ pub(crate) async fn open_on(
     databases: Rc<Factory<SimFs>>,
     log_config: LogConfig,
     replication_provider: Rc<FakeReplicationProvider>,
-    shard: i64,
+    id: i64,
 ) -> Files {
     let config = DirectorConfig {
         databases,
@@ -72,15 +70,13 @@ pub(crate) async fn open_on(
         replication_provider,
         checksum_interval: None,
     };
-    let ctx = CancellationToken::new();
-    let shard_ctx = ShardContext::new(ctx, shard, Rc::new(config), LeaderCount::default());
-    shard_ctx.open_in(NAMESPACE);
+    let shard = new_shard(id, config);
+    shard.open_in(NAMESPACE);
     let key_sorting = Some(Encoder::Hierarchical);
-    let shard_ctx = Rc::new(shard_ctx);
-    let opened = open(Rc::clone(&shard_ctx), NAMESPACE, key_sorting).await;
+    let opened = open(&shard, NAMESPACE, key_sorting).await;
     let (log, mut db, commit) = opened.unwrap();
     record_term(&mut db, 1).await;
-    (shard_ctx, (log, db, commit))
+    (shard, (log, db, commit))
 }
 
 /// Those of `shard` in term 1, with the log in `dir`.
@@ -115,13 +111,13 @@ async fn test_storage_flushes_the_database_before_the_log_trims() {
         run("flushes", async |dir| {
             let fs = SimFs::new();
             let config = log_config_with(&dir, SEGMENT_SIZE);
-            let (shard_ctx, (log, mut db, mut commit)) =
+            let (shard, (log, mut db, mut commit)) =
                 open_files(fs.clone(), config, Rc::default(), 0).await;
             commit_segments(&log, &mut commit).await;
             if fails {
                 fs.fail_at(1);
             }
-            let mut applying = Applying::new(&shard_ctx, 1, log.reader(), commit.committed());
+            let mut applying = Applying::new(&shard, 1, log.reader(), commit.committed());
             applying.apply_up_to(&mut db, 39).await.unwrap();
             assert_eq!(is_trimmed(&log).await, !fails);
             if !fails {
@@ -142,10 +138,10 @@ async fn test_storage_flushes_the_database_before_the_log_trims() {
 #[compio::test]
 async fn test_storage_closes_the_database_while_the_log_is_open() {
     run("closes", async |dir| {
-        let (shard_ctx, (log, mut db, mut commit)) = open_in(&dir, 0).await;
+        let (shard, (log, mut db, mut commit)) = open_in(&dir, 0).await;
         commit_segments(&log, &mut commit).await;
         let weak = db.reader().downgrade();
-        let mut applying = Applying::new(&shard_ctx, 1, log.reader(), commit.committed());
+        let mut applying = Applying::new(&shard, 1, log.reader(), commit.committed());
         // The segments are trimmed only as this ends, or once the database has closed
         applying.apply_up_to(&mut db, 39).await.unwrap();
         drop(applying);
