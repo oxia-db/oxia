@@ -21,12 +21,21 @@ On top of the guide, the module files and the names of the API follow the conven
 (its `style/api.md`), the gRPC library that the Rust servers use.
 
 Read the clock with std (`Instant::now()`, `SystemTime::now()`) and wait with `oxia_rt::{sleep, sleep_until, timeout}`:
-the simulation replaces both. Start a task with `oxia_rt::spawn`, which is compio's: it
-runs on the thread that calls it, and no function takes a runtime. A panic ends the process of a binary, whose `main`
-starts with `oxia_panic::exit_on_panic()`; a library never sets a hook. A binary has an async main (`#[compio::main]`),
-and a library never starts a runtime but for the slots. A test that needs one is `#[compio::test] async fn`, and its
-helpers are async: only a run that isn't the test's own, such as that of a thread, starts a `compio::runtime::Runtime`.
-The panic of a task goes to its handle only, so a test awaits the handle of a task whose panic is to fail it.
+the simulation replaces both. Start a task with the `oxia_async::Tasks` of its owner, as below, over `oxia_rt::spawn`,
+which is compio's: it runs on the thread that calls it, and no function takes a runtime. A panic ends the process of a
+binary, whose `main` starts with `oxia_panic::exit_on_panic()`; a library never sets a hook. A binary has an async main
+(`#[compio::main]`), and a library never starts a runtime but for the slots. A test that needs one is
+`#[compio::test] async fn`, and its helpers are async: only a run that isn't the test's own, such as that of a thread,
+starts a `compio::runtime::Runtime`. The panic of a task goes to its handle only, so a test awaits the handle of a task
+whose panic is to fail it.
+
+Every task has a context, an owner that tracks it, and a graceful end:
+- **Context**: a child of its owner's `CancellationToken`. The task looks at it wherever it waits for something that
+  may never come, and nowhere else: it is never cut in the middle of a write.
+- **Tracker**: the `Tasks` of its owner starts it. No bare `spawn(..).detach()`: an owner that needs the
+  output of its task keeps the handle, and awaits it.
+- **Shutdown**: the owner cancels the context and waits for the tracker (`Tasks::close` does both), closes the
+  resources that the tasks used, then returns.
 
 ## Crates
 
