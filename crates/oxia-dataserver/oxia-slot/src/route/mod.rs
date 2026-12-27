@@ -16,6 +16,8 @@
 //! start of the data slots.
 
 mod nasty_method;
+mod placement;
 mod route;
 
 pub(super) use self::nasty_method::find_method;
+pub(super) use self::placement::ShardPlacement;

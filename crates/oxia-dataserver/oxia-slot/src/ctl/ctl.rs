@@ -1,0 +1,224 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The ctl slot: its state, made from the configuration of the server, and its mailbox.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::Arc;
+
+use grpc_compio::routing::SlotId;
+use grpc_compio::server::{Bridged, Mailbox, SlotContext};
+use oxia_async::{CancellationToken, Publisher, Tasks};
+use oxia_config::DataServerConfig;
+use oxia_proto::io::oxia::proto::v1::{NamespaceShardsAssignment, ShardAssignments};
+use oxia_shard::{LeaderCount, ShardDirector, ShardReader};
+use tokio::sync::Mutex;
+
+use super::ToCtl;
+use super::config::watch_config;
+use super::manifest::{Binding, Manifest};
+use super::route_table::RouteTable;
+use crate::DataSlot;
+use crate::admission::ServerInstance;
+use crate::assignments::Assignments;
+use crate::error::SlotError;
+
+#[cfg(test)]
+#[path = "../test/ctl/ctl.rs"]
+pub(super) mod tests;
+
+/// The file system of the shards of `D`, the directors of the data slots, which the `MANIFEST` is
+/// on too.
+pub(super) type FsOf<D> = <<D as ShardDirector>::Shard as ShardReader>::Fs;
+
+/// The ctl slot, the only one of its set.
+pub(crate) const CTL_SLOT: SlotId = SlotId::new(0);
+
+/// The slot that changes the whole server: the instance that it is bound to, the assignments, and
+/// the data slot of each shard. It tells the data slots what they need to hear of its changes. It
+/// serves the calls for the whole server too (`CtlService`), and the health checks
+/// (`HealthService`). The data slots expect it to be the slot 0 of its set. It follows the file of
+/// the configuration too, whose changes are those of the whole server.
+///
+/// It knows nothing of the shards but their slot, and how many of each slot lead.
+pub struct CtlSlot<D: ShardDirector> {
+    /// What the slot runs beside its messages, in a child of the context of the server. Once that
+    /// context ends, the server closes: it is bound no more, and its assignments stay. The slot stops
+    /// only after the data slots, whose calls it still answers.
+    pub(crate) tasks: Tasks,
+    /// The instance that the server is bound to. None if the server has initial shards.
+    pub(super) manifest: Option<Manifest<FsOf<D>>>,
+    /// Held by a handshake as it binds the server: two coordinators may call at once, as one takes
+    /// over from the other, and the write of the `MANIFEST` waits for the disk.
+    binding: Mutex<()>,
+    /// The data slot of each shard, and how many of those of each slot lead.
+    pub(crate) routes: RefCell<RouteTable>,
+    /// Gives the latest assignments, which the data slots watch, and the health checks.
+    pub(super) assignments: Publisher<Arc<Assignments>>,
+}
+
+impl<D: ShardDirector> CtlSlot<D> {
+    /// The ctl slot of a server in the context `server_ctx`, with its `manifest`, if it has no initial
+    /// shards. The instance that the `MANIFEST` has counts as the handshake: a server that starts
+    /// again serves at once.
+    ///
+    /// The server has a data slot for each count of `leaders`, that of its shards that lead. The ctl
+    /// slot gives them the `assignments`, and follows the file of `config` from now on, if it comes
+    /// from one.
+    pub(crate) fn new(
+        server_ctx: CancellationToken,
+        config: &DataServerConfig,
+        leaders: Arc<[LeaderCount]>,
+        manifest: Option<Manifest<FsOf<D>>>,
+        assignments: Publisher<Arc<Assignments>>,
+    ) -> Self {
+        let tasks = Tasks::new(server_ctx.child_token());
+        if let Some(file) = config.file() {
+            let ctx = tasks.ctx().clone();
+            tasks.spawn(watch_config(ctx, file.clone(), config.config().clone()));
+        }
+        CtlSlot {
+            tasks,
+            manifest,
+            binding: Mutex::new(()),
+            routes: RefCell::new(RouteTable::new(&leaders)),
+            assignments,
+        }
+    }
+
+    /// The instance that the server is bound to, if it is.
+    pub(super) fn instance_id(&self) -> Option<&str> {
+        self.manifest.as_ref().and_then(Manifest::instance_id)
+    }
+
+    /// The data slots of the server.
+    pub(crate) fn data_slots(&self) -> impl Iterator<Item = SlotId> + use<D> {
+        self.routes.borrow().slot_ids()
+    }
+
+    /// Binds the server to the instance `instance_id`, for good, one handshake at a time: once this
+    /// returns, the `MANIFEST` has it.
+    ///
+    /// # Errors
+    ///
+    /// The server stays as it was:
+    /// - [`SlotError::ServerClosing`]: it closes.
+    /// - [`SlotError::InstanceIdEmpty`]: the id is empty.
+    /// - [`SlotError::InstanceIdMismatch`]: it is bound to another instance.
+    /// - [`SlotError::ManifestWriteFailed`]: the `MANIFEST` can't be written.
+    ///
+    /// # Panics
+    ///
+    /// On a server that has initial shards, which no coordinator calls.
+    pub(super) async fn bind(&self, instance_id: &str) -> Result<Binding, SlotError> {
+        let _binding = self.binding.lock().await;
+        if self.tasks.is_closing() {
+            return Err(SlotError::ServerClosing);
+        }
+        let manifest = self.manifest.as_ref();
+        let manifest = manifest.expect("a standalone server has no internal port");
+        manifest.set_instance_id(instance_id).await
+    }
+
+    /// Gives the data slots, which watch them, a new version of the `assignments`, with what the
+    /// calls look up in it, as Go's `updateShardAssignment`. Those of a server that has initial shards
+    /// aren't logged, as Go's, which has them from the start.
+    ///
+    /// # Errors
+    ///
+    /// [`SlotError::ServerClosing`]: the server closes, and the data slots keep the version before.
+    pub(crate) fn assign(&self, assignments: ShardAssignments) -> Result<(), SlotError> {
+        if self.tasks.is_closing() {
+            return Err(SlotError::ServerClosing);
+        }
+        let assignments = if self.manifest.is_none() {
+            Assignments::standalone(assignments)
+        } else {
+            if tracing::enabled!(tracing::Level::DEBUG) {
+                let assignments = Logged(&assignments);
+                tracing::debug!(?assignments, "Update shard assignments.");
+            } else {
+                tracing::info!("Update shard assignments.");
+            }
+            Assignments::from(assignments)
+        };
+        self.assignments.publish(Arc::new(assignments));
+        Ok(())
+    }
+}
+
+impl<D: ShardDirector + 'static> Mailbox for CtlSlot<D> {
+    type Message = ToCtl;
+
+    async fn on_message(&self, _: &SlotContext<Self>, message: ToCtl) {
+        self.handle_message(message);
+    }
+
+    /// Ends the streams of the coordinator and the watches of the health, which the calls that are
+    /// left would wait for, if the context of the server hasn't.
+    async fn on_shutdown(&self, _: &SlotContext<Self>) {
+        self.tasks.ctx().cancel();
+    }
+
+    /// Ends the tasks of the slot, and waits for them.
+    async fn stop(&self, _: &SlotContext<Self>) {
+        self.tasks.close().await;
+    }
+}
+
+impl<D: ShardDirector + 'static> ServerInstance for SlotContext<CtlSlot<D>> {
+    fn instance_id(&self) -> Option<&str> {
+        self.local().instance_id()
+    }
+
+    fn is_closing(&self) -> bool {
+        self.local().tasks.is_closing()
+    }
+}
+
+impl<D: ShardDirector + 'static> Bridged for CtlSlot<D> {
+    type Peer = DataSlot<D>;
+}
+
+impl<D: ShardDirector> fmt::Debug for CtlSlot<D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CtlSlot")
+            .field("closing", &self.tasks.is_closing())
+            .field("routes", &self.routes)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the log of a new version is read for, in order and as text: the leader
+/// of each shard of each namespace, and the authorities.
+struct Logged<'a>(&'a ShardAssignments);
+
+impl fmt::Debug for Logged<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = |bytes: &Vec<u8>| bytes.escape_ascii().to_string();
+        let leaders = |namespace: &NamespaceShardsAssignment| -> BTreeMap<_, _> {
+            let shards = namespace.assignments.iter();
+            shards.map(|s| (s.shard, text(&s.leader))).collect()
+        };
+        let namespaces = self.0.namespaces.iter();
+        let namespaces: BTreeMap<_, _> = namespaces.map(|(name, n)| (name, leaders(n))).collect();
+        let authorities: BTreeSet<_> = self.0.allowed_authorities.iter().map(text).collect();
+        f.debug_struct("Assignments")
+            .field("leaders", &namespaces)
+            .field("allowed_authorities", &authorities)
+            .finish_non_exhaustive()
+    }
+}

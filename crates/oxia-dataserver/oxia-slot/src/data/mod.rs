@@ -12,6 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The data slots.
+//! The [`DataSlot`]: what it starts from ([`DataSlotConfig`]), and what it shares with the others
+//! ([`SharedState`]).
 
+mod config;
+mod data;
 mod handler;
+mod shared;
+
+pub use self::config::DataSlotConfig;
+pub use self::data::DataSlot;
+pub use self::shared::SharedState;
