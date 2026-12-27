@@ -41,7 +41,6 @@ mod log;
 mod offsets;
 mod reader;
 
-pub(crate) use self::hooks::ShardHooks;
 pub(crate) use self::log::Log;
 pub(crate) use self::offsets::{OffsetSubscription, WatchedOffset, to_offset};
 pub(crate) use self::reader::LogReader;

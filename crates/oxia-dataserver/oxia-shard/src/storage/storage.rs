@@ -15,6 +15,7 @@
 //! How the log and the replica of a shard open and close together, for the roles and for the event
 //! loop.
 
+use std::io;
 use std::rc::Rc;
 
 use oxia_db::{Database, DatabaseReader};
@@ -23,7 +24,7 @@ use roble::Fs;
 
 use crate::env::ShardEnv;
 use crate::error::ShardError;
-use crate::storage::log::{Log, ShardHooks, WatchedOffset};
+use crate::storage::log::{Log, WatchedOffset};
 use crate::storage::replica::Replica;
 
 /// Opens the database of the shard, with the key sorting `key_sorting`, or with
@@ -49,12 +50,17 @@ pub(crate) async fn open<F: Fs + 'static, R: 'static>(
     finished.await?;
     let db = databases.open(namespace, shard, key_sorting).await?;
     let applied = WatchedOffset::at(db.reader().applied_offset());
-    let log = Log::open(
-        log_config,
-        &env.config.log_buffer,
-        ShardHooks::new(namespace, shard, db.reader().downgrade()),
-        &applied,
-    );
+    // Weak: the database closes once its last reader is dropped, and whoever still reads the log keeps
+    // this with it
+    let weak = db.reader().downgrade();
+    // The database keeps no log of its own: a crash loses what its memtables hold, which it applies
+    // again from this one. Once it has closed, it has nothing left to flush
+    let flush = async move || match weak.upgrade() {
+        Some(db) => db.flush().await.map_err(io::Error::other),
+        None => Ok(()),
+    };
+    let log_buffer = &env.config.log_buffer;
+    let log = Log::open(log_config, log_buffer, namespace, shard, &applied, flush);
     match log.await {
         Ok(log) => {
             let replica = Replica::new(env, log.reader().clone(), db, applied);

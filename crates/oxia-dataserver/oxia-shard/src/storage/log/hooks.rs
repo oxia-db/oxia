@@ -18,40 +18,20 @@ use std::io;
 use std::sync::Arc;
 
 use fanwal::{Hooks, Recovery};
-use oxia_db::{DatabaseReader, WeakDbReader};
-use roble::Fs;
 
-/// The hooks of the log of a shard: they flush the database before a trim,
-/// and log what happens to the log.
-pub(crate) struct ShardHooks<F: Fs> {
+/// The hooks of the log of a shard: they run what comes before a trim, and log what happens to the
+/// log.
+pub(super) struct ShardHooks<T> {
     pub(super) namespace: String,
     pub(super) shard: i64,
-    /// The log holds no handle that keeps it open: it closes before the database.
-    db: WeakDbReader<F>,
+    pub(super) before_trim: T,
 }
 
-impl<F: Fs> ShardHooks<F> {
-    /// The hooks of the log of `shard` of `namespace`, whose entries `db` applies.
-    pub(crate) fn new(namespace: &str, shard: i64, db: WeakDbReader<F>) -> Self {
-        ShardHooks {
-            namespace: namespace.to_owned(),
-            shard,
-            db,
-        }
-    }
-}
-
-impl<F: Fs> Hooks for ShardHooks<F> {
-    /// Makes durable what the database applied, before the log trims the entries: the database
-    /// keeps no log of its own, and a crash loses what its memtables hold, which it applies again
-    /// from this one. A trim waits for the flush, and a failed flush skips it: fanwal tries again
-    /// on the next seal or move of the applied offset.
+impl<T: AsyncFn() -> io::Result<()>> Hooks for ShardHooks<T> {
+    /// A trim waits for it, and a failure skips the trim: fanwal tries again on the next seal or move
+    /// of the applied offset.
     async fn before_trim(&self, offset: u64) -> io::Result<()> {
-        let Some(db) = self.db.upgrade() else {
-            return Ok(());
-        };
-        let flushed = db.flush().await.map_err(io::Error::other);
-        flushed.inspect_err(|error| {
+        (self.before_trim)().await.inspect_err(|error| {
             tracing::warn!(
                 namespace = self.namespace,
                 shard = self.shard,

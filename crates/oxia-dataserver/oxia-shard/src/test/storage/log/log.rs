@@ -15,6 +15,7 @@
 //! The tests of the log of a shard, on the format of the Go WAL, and the
 //! fixtures of the logs of the other tests.
 
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -23,13 +24,12 @@ use std::time::Duration;
 
 use buffa::Message;
 use fanwal::{Log as Wal, Permits};
-use oxia_db::tests::{CLOSE_GRACE, follow, put, puts, write_entry};
-use oxia_db::{Database, DatabaseReader, Db, Factory, FactoryConfig, INVALID_OFFSET, WeakDbReader};
+use oxia_db::tests::CLOSE_GRACE;
+use oxia_db::{Factory, FactoryConfig, INVALID_OFFSET};
 use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
 use oxia_proto::proto::__buffa::oneof::log_entry_value;
 use oxia_proto::proto::{LogEntryValue, WriteRequests};
 use oxia_proto::replication::EntryId;
-use roble::sim::SimFs;
 
 use super::*;
 use crate::DEFAULT_SEGMENT_SIZE;
@@ -98,20 +98,6 @@ pub fn databases<F: Fs>(fs: F, data_dir: impl Into<PathBuf>) -> Rc<Factory<F>> {
         ..FactoryConfig::default()
     };
     Rc::new(Factory::new(fs, config))
-}
-
-/// The database of the shard 0 in `fs`, which the hooks of a log flush.
-pub async fn open_db(fs: &SimFs) -> Db<SimFs> {
-    let databases = databases(fs.clone(), "data");
-    databases.open(NAMESPACE, 0, None).await.unwrap()
-}
-
-/// A handle on a database that is closed: there is nothing to flush.
-async fn closed_db() -> WeakDbReader<SimFs> {
-    let db = open_db(&SimFs::new()).await;
-    let closed = db.reader().downgrade();
-    db.close().await.unwrap();
-    closed
 }
 
 /// A cache of the entries of the logs of a test.
@@ -193,9 +179,10 @@ pub(crate) async fn open_log(
     shard: i64,
     applied_offset: i64,
 ) -> Result<Log, ShardError> {
-    let hooks = ShardHooks::new(namespace, shard, closed_db().await);
     let applied = WatchedOffset::at(applied_offset);
-    Log::open(config, &log_buffer(), hooks, &applied).await
+    let buffer = log_buffer();
+    let nothing = async || Ok(());
+    Log::open(config, &buffer, namespace, shard, &applied, nothing).await
 }
 
 /// Opens the log of `shard` in `dir`, whose database applied the entries up
@@ -402,28 +389,28 @@ async fn test_shard_log_truncate_keeps_the_committed_entries() {
     .await;
 }
 
-/// The log removes the segments that the database applied, once it flushed
-/// the database, which has their entries after a crash, and none while the flush fails.
+/// The log removes the segments that the database applied, once what comes before a trim is done, and
+/// none while that fails.
 #[compio::test]
-async fn test_shard_log_trims_the_applied_segments_after_a_flush() {
+async fn test_shard_log_trims_the_applied_segments_after_before_trim() {
     for fails in [false, true] {
         run("trim", async |dir| {
             let config = log_config_with(&dir, SEGMENT_SIZE);
-            let fs = SimFs::new();
-            let mut db = open_db(&fs).await;
-            let hooks = ShardHooks::new(NAMESPACE, 0, db.reader().downgrade());
             let applied = WatchedOffset::at(INVALID_OFFSET);
-            let opened = Log::open(&config, &log_buffer(), hooks, &applied).await;
-            let mut log = opened.unwrap();
-            for offset in 0..40 {
-                let entry = write_entry(offset, puts(vec![put("k", "v".repeat(8 * 1024))]));
-                append_all(log.wal(), [entry.clone()]).await;
-                follow(&mut db, &entry).await.unwrap();
-            }
-            assert_eq!(log.reader().start_offset(), 0);
-            if fails {
-                fs.fail_at(1);
-            }
+            let calls = Rc::new(Cell::new(0));
+            let called = Rc::clone(&calls);
+            let before_trim = async move || {
+                called.set(called.get() + 1);
+                match fails {
+                    true => Err(io::Error::other("a failure")),
+                    false => Ok(()),
+                }
+            };
+            let buffer = log_buffer();
+            let opened = Log::open(&config, &buffer, NAMESPACE, 0, &applied, before_trim);
+            let mut log = opened.await.unwrap();
+            append_all(log.wal(), (0..40).map(|offset| entry(1, offset, 8 * 1024))).await;
+            assert_eq!((log.reader().start_offset(), calls.get()), (0, 0));
             log.commit_up_to(39);
             applied.set(39);
             for _ in 0..100 {
@@ -432,15 +419,8 @@ async fn test_shard_log_trims_the_applied_segments_after_a_flush() {
                 }
                 oxia_rt::sleep(Duration::from_millis(10)).await;
             }
-            if fails {
-                assert_eq!(log.reader().start_offset(), 0);
-            } else {
-                assert!(log.reader().start_offset() > 0, "{:?}", log.wal());
-                fs.crash();
-                drop(db);
-                let db = open_db(&fs).await;
-                assert_eq!(db.reader().applied_offset(), 39);
-            }
+            assert!(calls.get() > 0);
+            assert_eq!(log.reader().start_offset() > 0, !fails, "{:?}", log.wal());
             log.close().await.unwrap();
         })
         .await;

@@ -25,7 +25,8 @@ use oxia_metrics::{labels_for_shard, meter_provider};
 use oxia_proto::replication::LogEntry;
 use roble::{FileFs, Fs};
 
-use super::{LogReader, ShardHooks, WatchedOffset};
+use super::hooks::ShardHooks;
+use super::{LogReader, WatchedOffset};
 use crate::LogConfig;
 use crate::error::ShardError;
 
@@ -48,29 +49,35 @@ pub(crate) struct Log {
 }
 
 impl Log {
-    /// Opens the log of the shard of `hooks`, or creates it, and recovers it. The database applied
+    /// Opens the log of `shard` of `namespace`, or creates it, and recovers it. The database applied
     /// the entries up to `applied`: a damaged tail after them, which a crash cut short, is
     /// discarded, and a log that ends before them, as one whose entries a snapshot replaced,
     /// starts over after them.
     ///
     /// The log caches its entries in `buffer`, the data slot's. It trims them up to `applied`, as
-    /// that moves.
+    /// that moves, each time once `before_trim` has made durable what applying them did.
     ///
     /// # Errors
     ///
     /// [`ShardError::NamespaceInvalid`], and the failures of the log.
-    pub(crate) async fn open<F: Fs>(
+    pub(crate) async fn open(
         config: &LogConfig,
         buffer: &Buffer,
-        hooks: ShardHooks<F>,
+        namespace: &str,
+        shard: i64,
         applied: &WatchedOffset,
+        before_trim: impl AsyncFn() -> io::Result<()> + 'static,
     ) -> Result<Self, ShardError> {
         let applied_offset = applied.get();
         // What is applied is committed
         let quorum_commit = WatchedOffset::at(applied_offset);
-        let (namespace, shard) = (hooks.namespace.clone(), hooks.shard);
         let next_offset = u64::try_from(applied_offset + 1).unwrap_or(0);
-        let dir = shard_dir(config, &namespace, shard)?;
+        let dir = shard_dir(config, namespace, shard)?;
+        let hooks = ShardHooks {
+            namespace: namespace.to_owned(),
+            shard,
+            before_trim,
+        };
         let wal = fanwal::Log::builder(&dir)
             .format(LOG_FORMAT)
             .segment_size(config.segment_size)
@@ -79,7 +86,7 @@ impl Log {
             .quorum_commit_watch(quorum_commit.watch())
             .initial_offset(next_offset)
             .meter_provider(meter_provider())
-            .metric_attributes(&labels_for_shard(&namespace, shard))
+            .metric_attributes(&labels_for_shard(namespace, shard))
             .hooks(hooks)
             .open()
             .await?;

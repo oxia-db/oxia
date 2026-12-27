@@ -16,14 +16,19 @@
 //! becomes of them.
 
 use std::path::Path;
+use std::time::Duration;
 
 use oxia_async::CancellationToken;
 use oxia_db::Factory;
+use oxia_db::tests::{CLOSE_GRACE, put, puts, write_entry};
 use roble::sim::SimFs;
 
 use super::*;
 use crate::replication::tests::FakeReplicationProvider;
-use crate::storage::log::tests::{NAMESPACE, SEGMENT_SIZE, databases, log_buffer, log_config_with};
+use crate::storage::log::tests::{
+    NAMESPACE, SEGMENT_SIZE, append_all, databases, log_buffer, log_config_with, run,
+};
+use crate::storage::replica::Applying;
 use crate::{DirectorConfig, LeaderCount, LogConfig};
 
 /// Those of `shard` in term 1, which no role has yet: a log in `log_config`, and a new database
@@ -68,4 +73,73 @@ pub(crate) async fn open_in(
 ) -> (Log, Replica<SimFs, FakeReplicationProvider>) {
     let log_config = log_config_with(dir, SEGMENT_SIZE);
     open_files(SimFs::new(), log_config, Rc::default(), shard).await
+}
+
+/// Has the log hold forty entries of 8 KiB, more than a segment, which are committed.
+async fn commit_segments(log: &mut Log) {
+    let entries = (0..40).map(|n| write_entry(n, puts(vec![put("k", "v".repeat(8 * 1024))])));
+    append_all(log.wal(), entries).await;
+    log.commit_up_to(39);
+}
+
+/// Waits until the log has trimmed a segment, a second at most: whether it has.
+async fn is_trimmed(log: &Log) -> bool {
+    let trimmed = async {
+        while log.reader().start_offset() == 0 {
+            oxia_rt::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let trimmed = oxia_rt::timeout(Duration::from_secs(1), trimmed).await;
+    trimmed.is_ok()
+}
+
+/// The log removes the segments that the database applied, once the database is flushed, which has
+/// their entries after a crash, and none while the flush fails.
+#[compio::test]
+async fn test_storage_flushes_the_database_before_the_log_trims() {
+    for fails in [false, true] {
+        run("flushes", async |dir| {
+            let fs = SimFs::new();
+            let config = log_config_with(&dir, SEGMENT_SIZE);
+            let (mut log, mut replica) = open_files(fs.clone(), config, Rc::default(), 0).await;
+            commit_segments(&mut log).await;
+            if fails {
+                fs.fail_at(1);
+            }
+            let mut applying = Applying::new(&replica);
+            replica.apply_up_to(&mut applying, 39).await.unwrap();
+            assert_eq!(is_trimmed(&log).await, !fails);
+            if !fails {
+                fs.crash();
+                drop((applying, replica));
+                let databases = databases(fs, "data");
+                let db = databases.open(NAMESPACE, 0, None).await.unwrap();
+                assert_eq!(db.reader().applied_offset(), 39);
+            }
+            log.close().await.unwrap();
+        })
+        .await;
+    }
+}
+
+/// The log doesn't keep the database open, and still trims once that has closed, with nothing left to
+/// flush.
+#[compio::test]
+async fn test_storage_closes_the_database_while_the_log_is_open() {
+    run("closes", async |dir| {
+        let (mut log, mut replica) = open_in(&dir, 0).await;
+        commit_segments(&mut log).await;
+        let weak = replica.reader().downgrade();
+        let mut applying = Applying::new(&replica);
+        // The segments are trimmed only as this ends, or once the database has closed
+        replica.apply_up_to(&mut applying, 39).await.unwrap();
+        drop(applying);
+        let closed = async { replica.into_db().await.close().await };
+        let closed = oxia_rt::timeout(CLOSE_GRACE / 2, closed).await;
+        closed.expect("nothing holds the database open").unwrap();
+        assert!(weak.upgrade().is_none());
+        assert!(is_trimmed(&log).await);
+        log.close().await.unwrap();
+    })
+    .await;
 }

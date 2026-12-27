@@ -54,8 +54,8 @@ pub enum ShardError {
         /// The role of the shard.
         role: Role,
     },
-    /// The log, the database or a stream failed while the shard changed role, as
-    /// Go's wrapped `ErrResourceUnavailable`.
+    /// The log, the database or a stream failed while the shard changed role, or
+    /// was deleted, as Go's wrapped `ErrResourceUnavailable`.
     #[error("{context}: {}; {source}", ProtocolError::ResourceUnavailable)]
     ChangeFailed {
         /// What failed.
