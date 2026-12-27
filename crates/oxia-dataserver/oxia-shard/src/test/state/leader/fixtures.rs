@@ -33,6 +33,7 @@ use roble::Fs;
 use roble::sim::SimFs;
 
 use super::requests::{become_leader, become_leader_request, get, new_term, write};
+use crate::director::tests::closing_well;
 use crate::error::ShardError;
 use crate::log::tests::{
     TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
@@ -261,8 +262,7 @@ impl Env {
 }
 
 pub(crate) async fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
-    let _logged = oxia_db::tests::log_to_nowhere();
-    test(Env::new()).await
+    closing_well(async { test(Env::new()).await }).await
 }
 
 impl Env {

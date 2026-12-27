@@ -30,7 +30,7 @@ use crate::state::leader::tests::fixtures::leader_of;
 use crate::tests::files::close_files;
 use crate::{Leadership, NewFollower, Observer, Role, ShardControl, ShardReplication, ShardWriter};
 use oxia_async::CancellationToken;
-use oxia_db::tests::{poll_now, put, puts};
+use oxia_db::tests::{CapturedLogs, poll_now, put, puts};
 use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
@@ -364,6 +364,8 @@ async fn test_leader_controller_closed() {
 
 #[compio::test]
 async fn test_new_leader_controller_fails_when_the_database_or_the_log_fail() {
+    // Its shards may fail to close
+    let _logs = CapturedLogs::new(tracing::Level::ERROR);
     let mut db_errors = 0;
     for_each_failing_op(async |n| {
         simulate(async |env| {

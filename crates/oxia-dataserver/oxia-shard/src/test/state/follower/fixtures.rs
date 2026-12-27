@@ -27,6 +27,7 @@ use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::SnapshotResponse;
 use roble::Fs;
 
+use crate::director::tests::closing_well;
 use crate::error::ShardError;
 use crate::log::tests::{
     TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
@@ -360,8 +361,7 @@ impl ReplicateStream {
 
 /// Runs `test` with an environment on [`DirFs`].
 pub(super) async fn simulate(test: impl AsyncFnOnce(Env)) {
-    let _logged = log_to_nowhere();
-    test(Env::sim()).await;
+    closing_well(async { test(Env::sim()).await }).await;
 }
 
 pub(super) async fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Env<FaultFs>) -> T) -> T {
@@ -376,8 +376,7 @@ pub(super) async fn run_on<F: Fs + 'static, T>(
     test: impl AsyncFnOnce(Env<F>) -> T,
 ) -> T {
     let wal_dir = Rc::new(WalDir::new("follower"));
-    let _logged = log_to_nowhere();
-    test(Env::with_log(fs, base_dir, wal_dir)).await
+    closing_well(async { test(Env::with_log(fs, base_dir, wal_dir)).await }).await
 }
 
 /// As [`run_on`], as one life of the process, on a runtime of its own: none of its tasks outlives

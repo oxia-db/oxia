@@ -23,7 +23,7 @@ use oxia_rt::spawn;
 use std::time::Duration;
 
 use crate::state::leader::session::tests::{close_session, create_session};
-use oxia_db::tests::{commit_offset, get_value, put, puts, write_entry};
+use oxia_db::tests::{CapturedLogs, commit_offset, get_value, put, puts, write_entry};
 use oxia_db::{DatabaseReader, Rejection};
 
 use super::fixtures::simulate;
@@ -439,6 +439,8 @@ fn assert_proposal_error(err: &ShardError) {
 /// what has their clients write again. Not in the Go tests.
 #[compio::test]
 async fn test_leader_controller_writes_fail_when_the_wal_append_fails() {
+    // Its shards may fail to close
+    let _logs = CapturedLogs::new(tracing::Level::ERROR);
     simulate(async |env| {
         let lc = env.leader(1).await;
         lc.close_log().await;

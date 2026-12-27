@@ -20,13 +20,13 @@ use std::task::Context;
 use std::time::Duration;
 
 use oxia_db::kvstore::tests::{FaultFs, Op, TempDir};
-use oxia_db::tests::{poll_now, put, puts};
+use oxia_db::tests::{CapturedLogs, poll_now, put, puts};
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use crate::director::tests::{NAMESPACE, new_director};
+use crate::director::tests::{NAMESPACE, closing_well, new_director};
 use crate::error::ShardError;
 use crate::replication::{GrpcReplicationProvider, ReplicationProvider};
 use crate::state::leader::tests::{become_leader_request, panicking_waker, simulate};
@@ -98,6 +98,8 @@ async fn the_writes_fail_as_the_task_that_settles_them_panics() {
 /// entry of the term before, or the one that enables the features. The shard is fenced again.
 #[compio::test]
 async fn an_election_fails_with_the_error_of_its_own_entry() {
+    // Its shards may fail to close
+    let _logs = CapturedLogs::new(tracing::Level::ERROR);
     for is_committed in [false, true] {
         simulate(async |env| {
             let sd = env.shard();
@@ -167,7 +169,6 @@ type Sd = Shard<FaultFs, GrpcReplicationProvider>;
 /// `k199`, and none of them in memory: a write to one reads it from the disk.
 async fn on_disk(name: &str, test: impl AsyncFnOnce(Sd, FaultFs)) {
     let dir = TempDir::new(name);
-    let _logged = oxia_db::tests::log_to_nowhere();
     let fs = FaultFs::default();
     let director = || new_director(fs.clone(), &dir.0, &dir.0.join("wal"));
     let first = director();
@@ -183,7 +184,7 @@ async fn on_disk(name: &str, test: impl AsyncFnOnce(Sd, FaultFs)) {
     let director = director();
     let sd = director.get_or_create(1).unwrap();
     sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
-    test(sd, fs.clone()).await;
+    closing_well(test(sd, fs.clone())).await;
 }
 
 /// Has `sd`, which is fenced in `term`, lead it in an ensemble of `replication_factor`, without a

@@ -102,8 +102,17 @@ impl Env {
 
 /// Runs `test` on the director of a slot.
 pub async fn simulate(test: impl AsyncFnOnce(Env)) {
-    let _logged = oxia_db::tests::log_to_nowhere();
-    test(Env::new()).await;
+    closing_well(async { test(Env::new()).await }).await;
+}
+
+/// Runs `test`, and checks that its shards closed their files without an error, which only the log
+/// says. A test that has a close fail captures the logs itself, and nothing is checked.
+pub(crate) async fn closing_well<T>(test: impl Future<Output = T>) -> T {
+    let logs = oxia_db::tests::log_to_nowhere();
+    let result = test.await;
+    let failed = logs.map(|logs| logs.lines("Closed the shard with error"));
+    assert!(failed.iter().flatten().next().is_none(), "{failed:#?}");
+    result
 }
 
 impl Env {

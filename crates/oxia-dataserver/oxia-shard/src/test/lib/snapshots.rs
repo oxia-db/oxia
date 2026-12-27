@@ -21,7 +21,7 @@ use std::rc::Rc;
 use oxia_db::kvstore::tests::{FaultFs, Op, TempDir};
 use oxia_error::Status;
 
-use crate::director::tests::{NAMESPACE, new_director};
+use crate::director::tests::{NAMESPACE, closing_well, new_director};
 use crate::error::ShardError;
 use crate::replication::GrpcReplicationProvider;
 use crate::{Director, Leadership, Shard, ShardControl, ShardDirector};
@@ -85,10 +85,9 @@ async fn test_shards_director_open_fails_when_its_old_snapshots_cannot_be_remove
 /// directories, so it keeps the snapshots.
 async fn on_disk(name: &str, test: impl AsyncFnOnce(Rc<DiskDirector>, FaultFs, &Path)) {
     let dir = TempDir::new(name);
-    let _logged = oxia_db::tests::log_to_nowhere();
     let fs = FaultFs::default();
     let director = new_director(fs.clone(), &dir.0, &dir.0.join("wal"));
-    test(director, fs, &dir.0).await;
+    closing_well(test(director, fs, &dir.0)).await;
 }
 
 type DiskDirector = Director<FaultFs, GrpcReplicationProvider>;

@@ -21,7 +21,8 @@ use oxia_async::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::Status;
 
 use oxia_db::tests::{
-    commit_offset, control_entry, feature_enable, get_value, put, put_raw, puts, write_entry,
+    CapturedLogs, commit_offset, control_entry, feature_enable, get_value, put, put_raw, puts,
+    write_entry,
 };
 
 use crate::state::leader::session::tests::{close_session, create_session};
@@ -543,6 +544,8 @@ async fn test_leader_controller_new_term_waits_for_pending_syncs() {
 
 #[compio::test]
 async fn test_leader_controller_new_term_fails_when_the_term_cant_be_stored() {
+    // Its shards may fail to close
+    let _logs = CapturedLogs::new(tracing::Level::ERROR);
     let mut not_stored = 0;
     for_each_failing_op(async |n| {
         simulate(async |env| {
