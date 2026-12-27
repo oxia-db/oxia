@@ -34,27 +34,25 @@ use tokio::sync::mpsc;
 
 use crate::Role;
 use crate::change::ShardChange;
-use crate::env::ShardEnv;
+use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::shard::Fields;
 use crate::state::{EndedChange, ShardRole, ShardState};
 use crate::storage;
 
-/// Makes the `changes` of `shard`, until its context is cancelled, by its holder or as it is
+/// Makes the `changes` of the shard of `shard_ctx`, until its context is cancelled, by its holder or as it is
 /// deleted, then closes it. It counts it in `leaders_count` or in `followers_count`.
 pub(crate) async fn run_event_loop<F: Fs + 'static, R: ReplicationProvider + 'static>(
-    shard: Rc<Fields<F, R>>,
+    shard_ctx: Rc<ShardContext<F, R>>,
     leaders_count: Rc<UpDownCounter>,
     followers_count: Rc<UpDownCounter>,
     mut changes: mpsc::UnboundedReceiver<Box<ShardChange>>,
 ) {
     let mut event_loop = EventLoop {
-        shard,
+        shard_ctx,
         state: None,
         under_way: None,
         waiting: VecDeque::new(),
-        has_opened: false,
         leaders_count,
         followers_count,
         counted: None,
@@ -63,12 +61,12 @@ pub(crate) async fn run_event_loop<F: Fs + 'static, R: ReplicationProvider + 'st
         tokio::select! {
             biased;
             // The last holder of the shard cancels it as it goes
-            () = event_loop.shard.ctx.cancelled() => break,
+            () = event_loop.shard_ctx.tasks.ctx().cancelled() => break,
             Some(change) = changes.recv() => event_loop.waiting.push_back(change),
             event = ended(&mut event_loop.under_way) => event_loop.on_event(event),
         }
         // A shard that was just deleted opens for none of those that wait
-        while !event_loop.shard.ctx.is_cancelled()
+        while !event_loop.shard_ctx.tasks.is_closing()
             && event_loop.under_way.is_none()
             && let Some(change) = event_loop.next()
         {
@@ -88,20 +86,18 @@ pub(crate) async fn run_event_loop<F: Fs + 'static, R: ReplicationProvider + 'st
     event_loop.waiting.clear();
     // Apart, as every shard has this future, and few of them close
     let closed = Box::pin(event_loop.close()).await;
-    event_loop.shard.closed.set(closed);
+    event_loop.shard_ctx.closed.set(closed);
 }
 
 /// What only the event loop of a shard has: the state of the shard, which it alone changes.
 struct EventLoop<F: Fs + 'static, R: ReplicationProvider + 'static> {
-    shard: Rc<Fields<F, R>>,
+    shard_ctx: Rc<ShardContext<F, R>>,
     /// None while a change has it, or while the files of the shard aren't open: no call opened it yet,
     /// or they didn't open again after a failure. It is boxed for a shard at rest to be small.
     state: Option<Box<ShardState<F, R>>>,
     under_way: Option<UnderWay<F, R>>,
     /// The changes that wait for what is under way, in the order in which they came.
     waiting: VecDeque<Box<ShardChange>>,
-    /// Whether the files opened once: the snapshots that a previous run left are gone.
-    has_opened: bool,
     /// Where the shard counts itself, in the role `counted`: one that is open and doesn't lead is a
     /// follower, as Go's controllers count.
     leaders_count: Rc<UpDownCounter>,
@@ -115,7 +111,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> EventLoop<F, R> {
         self.under_way = None;
         match event {
             Some(Event::FilesOpened(Ok(state))) => {
-                self.has_opened = true;
                 self.put(Some(state));
             }
             Some(Event::FilesOpened(Err(error))) => {
@@ -131,7 +126,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> EventLoop<F, R> {
                 self.put(state);
                 // Whoever hears the answer finds the shard closed
                 if is_deleted {
-                    self.shard.ctx.cancel();
+                    self.shard_ctx.tasks.ctx().cancel();
                 }
                 answer();
             }
@@ -161,8 +156,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> EventLoop<F, R> {
     /// Starts the change that `change` asks for, or the open of the files for it, which then
     /// waits ahead of the others. Nothing is under way then if it is refused: only a leader takes it.
     fn start(&mut self, change: Box<ShardChange>) {
-        let ctx = self.shard.ctx.child_token();
+        let ctx = self.shard_ctx.tasks.ctx().child_token();
         if let Some(state) = self.state.take() {
+            if let Some((called, _)) = change.opens_with()
+                && called != self.shard_ctx.namespace()
+            {
+                tracing::warn!(
+                    namespace = self.shard_ctx.namespace(),
+                    shard = self.shard_ctx.id,
+                    called,
+                    "The call names another namespace than the one of the shard, which it keeps"
+                );
+            }
             let term = change.term().max(state.replica().term().number);
             let is_install = matches!(*change, ShardChange::InstallSnapshot { .. });
             let work = {
@@ -177,11 +182,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> EventLoop<F, R> {
             change.refuse(ShardError::NotLeader { role });
             return;
         };
-        let shard = &self.shard;
-        let (config, published) = (Rc::clone(&shard.config), Rc::clone(&shard.published));
-        let env = ShardEnv::new(shard.ctx.clone(), namespace, shard.id, config, published);
+        let shard_ctx = Rc::clone(&self.shard_ctx);
+        let opened = Box::pin(open(shard_ctx, namespace.to_owned(), key_sorting));
         self.waiting.push_front(change);
-        let opened = Box::pin(open(env, key_sorting, self.has_opened));
         // No change ends it early: the term of the shard isn't known until then
         let work = async move { Event::FilesOpened(opened.await) };
         self.under_way = Some(UnderWay::new(ctx, i64::MAX, false, work));
@@ -191,7 +194,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> EventLoop<F, R> {
     fn put(&mut self, state: Option<Box<ShardState<F, R>>>) {
         let role = state.as_deref().map(ShardRole::role);
         if role.is_none() {
-            self.shard.published.close();
+            self.shard_ctx.become_closed();
         }
         let count_of = |role| match role {
             Role::Leader => &self.leaders_count,
@@ -220,9 +223,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> EventLoop<F, R> {
         let closed = storage::close(log, replica).await;
         self.put(None);
         match &closed {
-            Ok(()) => tracing::info!(shard = self.shard.id, "Closed the shard"),
+            Ok(()) => tracing::info!(shard = self.shard_ctx.id, "Closed the shard"),
             Err(error) => {
-                tracing::error!(shard = self.shard.id, %error, "Closed the shard with error");
+                tracing::error!(shard = self.shard_ctx.id, %error, "Closed the shard with error");
             }
         }
         closed
@@ -328,22 +331,27 @@ async fn ended<F: Fs + 'static, R: ReplicationProvider + 'static>(
     }
 }
 
-/// Opens the files of the shard of `env`, with `key_sorting` if the database is new. The snapshots
-/// that a previous run left go first, unless the files opened in this one, which has its own.
+/// Opens the files of the shard, in `namespace`, or where they opened before, with `key_sorting` if the
+/// database is new. The snapshots that a previous run left go first, unless the files opened in this
+/// one, which has its own.
 async fn open<F: Fs + 'static, R: ReplicationProvider + 'static>(
-    env: ShardEnv<F, R>,
+    shard_ctx: Rc<ShardContext<F, R>>,
+    namespace: String,
     key_sorting: Option<Encoder>,
-    has_opened: bool,
 ) -> Result<Box<ShardState<F, R>>, ShardError> {
-    if !has_opened {
-        let removed = env.config.databases.remove_snapshots(env.shard).await;
-        removed.map_err(ShardError::SnapshotRemovalFailed)?;
-    }
-    let env = Rc::new(env);
-    let (log, replica) = storage::open(Rc::clone(&env), key_sorting).await?;
+    let namespace = if let Some(opened) = shard_ctx.try_opened() {
+        &opened.namespace
+    } else {
+        let removed = shard_ctx.config.databases.remove_snapshots(shard_ctx.id);
+        removed.await.map_err(ShardError::SnapshotRemovalFailed)?;
+        &namespace
+    };
+    let opened = storage::open(Rc::clone(&shard_ctx), namespace, key_sorting);
+    let (log, replica) = opened.await?;
+    shard_ctx.open_in(namespace);
     tracing::info!(
-        namespace = env.namespace,
-        shard = env.shard,
+        namespace,
+        shard = shard_ctx.id,
         term = replica.term().number,
         commit_offset = log.reader().quorum_commit_offset(),
         "Opened the shard"

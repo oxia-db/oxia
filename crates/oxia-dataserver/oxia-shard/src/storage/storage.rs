@@ -17,26 +17,28 @@
 
 use std::io;
 use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use oxia_db::{Database, DatabaseReader};
 use oxia_key::compare::Encoder;
 use roble::Fs;
 
-use crate::env::ShardEnv;
+use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::storage::log::{Log, WatchedOffset};
 use crate::storage::replica::Replica;
 
-/// Opens the database of the shard, with the key sorting `key_sorting`, or with
+/// Opens the database of the shard, in `namespace`, with the key sorting `key_sorting`, or with
 /// its own without one, then its log, whose recovery discards only the entries
 /// past those that the database applied. The log of a database that a snapshot
 /// replaced goes first.
 pub(crate) async fn open<F: Fs + 'static, R: 'static>(
-    env: Rc<ShardEnv<F, R>>,
+    shard_ctx: Rc<ShardContext<F, R>>,
+    namespace: &str,
     key_sorting: Option<Encoder>,
 ) -> Result<(Log, Replica<F, R>), ShardError> {
-    let (databases, log_config) = (&env.config.databases, &env.config.log_config);
-    let (namespace, shard) = (&*env.namespace, env.shard);
+    let (databases, log_config) = (&shard_ctx.config.databases, &shard_ctx.config.log_config);
+    let shard = shard_ctx.id;
     let remove_log = async || {
         tracing::info!(
             namespace,
@@ -59,11 +61,13 @@ pub(crate) async fn open<F: Fs + 'static, R: 'static>(
         Some(db) => db.flush().await.map_err(io::Error::other),
         None => Ok(()),
     };
-    let log_buffer = &env.config.log_buffer;
+    let log_buffer = &shard_ctx.config.log_buffer;
     let log = Log::open(log_config, log_buffer, namespace, shard, &applied, flush);
     match log.await {
         Ok(log) => {
-            let replica = Replica::new(env, log.reader().clone(), db, applied);
+            #[cfg(any(test, feature = "test-util"))]
+            (shard_ctx.files).replace(Some((db.reader().downgrade(), log.reader().clone())));
+            let replica = Replica::new(shard_ctx, log.reader().clone(), db, applied);
             Ok((log, replica))
         }
         Err(error) => {
@@ -77,12 +81,12 @@ pub(crate) async fn open<F: Fs + 'static, R: 'static>(
 /// them, and still knows the commit offset that its leaders told it, `heard`. None if they
 /// don't open: the next call that opens the shard tries again.
 pub(crate) async fn recover<F: Fs + 'static, R: 'static>(
-    env: Rc<ShardEnv<F, R>>,
+    shard_ctx: Rc<ShardContext<F, R>>,
     heard: i64,
 ) -> Option<(Log, Replica<F, R>)> {
-    let (namespace, shard) = (env.namespace.clone(), env.shard);
+    let (namespace, shard) = (shard_ctx.namespace(), shard_ctx.id);
     tracing::warn!(namespace, shard, "Recovering database after a failure");
-    let opened = open(env, None).await;
+    let opened = open(Rc::clone(&shard_ctx), namespace, None).await;
     let opened = opened.inspect_err(|error| {
         tracing::error!(
             namespace,
@@ -94,6 +98,12 @@ pub(crate) async fn recover<F: Fs + 'static, R: 'static>(
     let (mut log, replica) = opened.ok()?;
     log.hear(heard);
     Some((log, replica))
+}
+
+/// The time that is written into the entries and the records, in milliseconds.
+pub(crate) fn now_millis() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |now| now.as_millis() as u64)
 }
 
 /// Closes the log, then the database, once every reader of it is dropped, such as those of the

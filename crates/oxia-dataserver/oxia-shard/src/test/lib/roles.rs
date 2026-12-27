@@ -16,15 +16,15 @@
 //! those that it serves in each.
 
 use std::future::pending;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
-use oxia_db::tests::{poll_now, put, puts};
+use oxia_db::tests::{CapturedLogs, poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::{ListRequestView, PutRequest};
+use oxia_proto::io::oxia::proto::v1::{ListRequestView, PutRequest, WriteRequest};
 use oxia_stream::LocalClient;
 
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, Sd, lead, simulate};
@@ -438,4 +438,56 @@ async fn lead_again(sd: &Sd, term: i64) -> Result<(), ShardError> {
         ..Leadership::default()
     };
     sd.become_leader(NAMESPACE, leadership).await
+}
+
+/// A stream of a client that is older than the files, which opened again after a failure, ends as well
+/// once another member leads.
+#[compio::test]
+async fn it_ends_a_stream_that_is_older_than_the_files() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        let requests = async || pending::<Result<Option<WriteRequest>, ShardError>>().await;
+        let mut stream = pin!(sd.write_stream(requests, async |_| Ok(())));
+        assert!(poll_now(stream.as_mut()).is_pending());
+
+        env.fs.fail_at(1);
+        sd.delete(NAMESPACE, 1).await.unwrap_err();
+        env.fs.stop_failing();
+        sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
+        assert!(poll_now(stream.as_mut()).is_pending());
+        sd.truncate(NAMESPACE, 2, INVALID_OFFSET).await.unwrap();
+        let ended = poll_now(stream.as_mut());
+        assert!(
+            matches!(ended, Poll::Ready(Err(ShardError::NotLeader { .. }))),
+            "{ended:?}"
+        );
+        sd.close().await.unwrap();
+    })
+    .await;
+}
+
+/// A shard stays in the namespace where its files opened first. A call that names another one is
+/// logged, and goes on in the first, even if it has the files open again after a failure.
+#[compio::test]
+async fn it_keeps_its_first_namespace() {
+    let logs = CapturedLogs::new(tracing::Level::WARN);
+    simulate(async |env| {
+        let sd = env.shard(1);
+        sd.new_term(NAMESPACE, Some(1), None).await.unwrap();
+        sd.new_term("other", Some(2), None).await.unwrap();
+        env.fs.fail_at(1);
+        sd.delete(NAMESPACE, 2).await.unwrap_err();
+        env.fs.stop_failing();
+        sd.new_term("other", Some(3), None).await.unwrap();
+        assert!(!env.wal_dir.0.join("other").exists());
+        sd.close().await.unwrap();
+    })
+    .await;
+    let logged = logs.lines("names another namespace");
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    let named = format!("namespace=\"{NAMESPACE}\" shard=1 called=\"other\"");
+    assert!(
+        logged.iter().all(|line| line.contains(&named)),
+        "{logged:?}"
+    );
 }

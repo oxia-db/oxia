@@ -98,10 +98,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
     /// 3 s to say that it is in its place, and elects a leader otherwise, for which the shard would
     /// leave the install of a snapshot halfway.
     async fn get_status(&self) -> Result<ShardStatus, ShardError> {
-        if self.tasks.is_closing() {
+        if self.shard_ctx.tasks.is_closing() {
             return Err(ShardError::Closed);
         }
-        let mut status = self.fields.published.status()?;
+        let mut status = self.shard_ctx.status()?;
         if let Ok(leader) = self.leader() {
             status.stats = Some(leader.replica.stats().await);
         }

@@ -136,7 +136,7 @@ async fn test_upstream_commit_offset_advertisement() {
                 .await;
         }
         // An advertisement alone makes no follower
-        assert_ne!(env.shard.published.role(), Role::Follower);
+        assert_ne!(env.shard.role(), Role::Follower);
         upstream.close().await;
         assert_eq!(env.reader.quorum_commit_offset(), 1);
         let heard_offset = env.parts.borrow().as_ref().unwrap().0.heard_offset();
@@ -161,7 +161,7 @@ async fn test_upstream_chains_the_first_entry_after_the_crc_of_the_leader() {
             env.add_request(request).await;
             assert_eq!(env.get_response().await, offset);
         }
-        assert_eq!(env.shard.published.role(), Role::Follower);
+        assert_eq!(env.shard.role(), Role::Follower);
         let first = entry_at(env.reader.wal(), 10).await;
         assert_eq!(first.meta().previous_checksum, Some(1234));
         let second = entry_at(env.reader.wal(), 11).await;
@@ -546,7 +546,7 @@ type Parts = (Log, Replica<SimFs, FakeReplicationProvider>);
 
 /// A follower in term 1, and a call of its leader.
 struct Env {
-    shard: Rc<ShardEnv<SimFs, FakeReplicationProvider>>,
+    shard: Rc<ShardContext<SimFs, FakeReplicationProvider>>,
     /// The log and the replica, but while an upstream has them.
     parts: Rc<RefCell<Option<Parts>>>,
     reader: LogReader,
@@ -744,8 +744,11 @@ async fn simulate(test: impl AsyncFnOnce(Env)) {
     let _logged = log_to_nowhere();
     let wal_dir = TempDir::new("upstream");
     let (log, replica) = open_in(&wal_dir.0, 0).await;
-    replica.publish(Role::Fenced);
-    let (shard, reader) = (Rc::clone(replica.env()), log.reader().clone());
+    let term = replica.term().number;
+    replica
+        .shard_ctx()
+        .become_fenced(term, replica.log().clone());
+    let (shard, reader) = (Rc::clone(replica.shard_ctx()), log.reader().clone());
     let parts = Rc::new(RefCell::new(Some((log, replica))));
     let (caller, requests, replies) = LocalClient::open(AHEAD);
     test(Env {

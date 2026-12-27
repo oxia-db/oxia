@@ -43,9 +43,9 @@ pub(crate) type Outcome<F, R, T> = (Option<ShardState<F, R>>, Result<T, ShardErr
 pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationProvider + 'static>:
     Sized + Into<ShardState<F, R>>
 {
-    /// The role, as the shard reports it: each [publishes](crate::published::Published) its own as it starts.
+    /// The role, as the shard reports it: each [shows](crate::context::View) its own as it starts.
     fn role(&self) -> Role {
-        self.replica().env().published.role()
+        self.replica().shard_ctx().role()
     }
 
     /// This member's copy of the shard.
@@ -304,12 +304,12 @@ async fn delete<F: Fs + 'static, R: ReplicationProvider + 'static>(
     namespace: &str,
     term: i64,
 ) -> Outcome<F, R, ()> {
-    let env = Rc::clone(state.replica().env());
+    let shard_ctx = Rc::clone(state.replica().shard_ctx());
     let current = state.replica().term().number;
     if term < current {
         tracing::warn!(
             namespace,
-            shard = env.shard,
+            shard = shard_ctx.id,
             term = current,
             new_term = term,
             "Invalid term when deleting shard"
@@ -318,14 +318,14 @@ async fn delete<F: Fs + 'static, R: ReplicationProvider + 'static>(
     }
     tracing::info!(
         namespace,
-        shard = env.shard,
+        shard = shard_ctx.id,
         term = current,
         "Deleting shard"
     );
     let (log, replica) = state.stop().await;
     // They can take a while to go, and are no member any more: a coordinator that asks meanwhile, as
     // it adds this member again, would take them for the new one, caught up
-    env.published.close();
+    shard_ctx.become_closed();
     let deleted = async {
         // The log goes first, once the readers of the database have ended, and the database even if
         // the log doesn't

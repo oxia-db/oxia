@@ -30,7 +30,7 @@ pub(crate) mod log;
 pub(crate) mod replica;
 mod storage;
 
-pub(crate) use self::storage::{close, open, recover};
+pub(crate) use self::storage::{close, now_millis, open, recover};
 
 #[cfg(test)]
 pub(crate) use self::storage::tests;

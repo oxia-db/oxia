@@ -28,7 +28,7 @@ use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::SnapshotResponse;
 use roble::Fs;
 
-use crate::env::ShardEnv;
+use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::tests::FakeReplicationProvider;
 use crate::storage;
@@ -99,15 +99,19 @@ impl<F: Fs + 'static> Env<F> {
     /// The shard, which no call opened yet.
     pub(super) fn shard(&self) -> Rc<Fc<F>> {
         let config = config(&self.databases, &self.wal, &self.log_buffer);
-        Director::new(config).get_or_create(SHARD).unwrap()
+        Director::new(config, LeaderCount::default())
+            .get_or_create(SHARD)
+            .unwrap()
     }
 
     /// The log and the replica of the shard, for a test of a role that no shard runs.
     pub(super) async fn open_files(&self) -> (Log, Replica<F, FakeReplicationProvider>) {
         let config = config(&self.databases, &self.wal, &self.log_buffer);
         let ctx = CancellationToken::new();
-        let env = ShardEnv::new(ctx, NAMESPACE, SHARD, Rc::new(config), Rc::default());
-        storage::open(Rc::new(env), None).await.unwrap()
+        let shard_ctx = ShardContext::new(ctx, SHARD, Rc::new(config), LeaderCount::default());
+        shard_ctx.open_in(NAMESPACE);
+        let opened = storage::open(Rc::new(shard_ctx), NAMESPACE, None).await;
+        opened.unwrap()
     }
 
     pub(super) async fn open_db(&self) -> Db<F> {
@@ -563,7 +567,9 @@ impl Crashed {
     /// The shard on what is on disk, which no call opened yet.
     pub(super) fn shard(&self) -> Rc<Fc> {
         let config = config(&self.databases, &self.wal, &self.log_buffer);
-        Director::new(config).get_or_create(SHARD).unwrap()
+        Director::new(config, LeaderCount::default())
+            .get_or_create(SHARD)
+            .unwrap()
     }
 }
 
@@ -579,7 +585,6 @@ fn config<F: Fs + 'static>(
         log_buffer: log_buffer.clone(),
         replication_provider: Rc::default(),
         checksum_interval: None,
-        leaders: LeaderCount::default(),
     }
 }
 

@@ -49,11 +49,11 @@ impl<F: Fs> ReplicaReader<F> {
     /// Reads `replica`, in its term.
     pub(super) fn new<R>(replica: &Replica<F, R>) -> Self {
         ReplicaReader {
-            shard: replica.env().shard,
+            shard: replica.shard_ctx().id,
             db: replica.reader().clone(),
             log: replica.log().clone(),
             notifications_enabled: replica.term().config.notifications_enabled,
-            streams: replica.env().streams(),
+            streams: Rc::clone(&replica.shard_ctx().opened().streams.borrow()),
         }
     }
 

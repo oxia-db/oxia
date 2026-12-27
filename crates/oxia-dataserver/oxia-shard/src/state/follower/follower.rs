@@ -46,19 +46,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
     /// only what is in the range of `split`, if any, of what it applies.
     pub(crate) fn new(log: Log, replica: Replica<F, R>, split: Option<SplitRange>) -> Self {
         // Another member leads: the streams that the clients opened here end
-        let env = replica.env();
-        let next = Rc::new(env.ctx.child_token());
-        env.streams.replace(next).cancel();
-        // A stream alone makes no follower, as in Go, but its first entry does
-        replica.publish(Role::Fenced);
+        let shard_ctx = replica.shard_ctx();
+        let next = Rc::new(shard_ctx.tasks.ctx().child_token());
+        shard_ctx.opened().streams.replace(next).cancel();
+        // A stream alone makes no follower, as in Go: its first entry does, or a truncation, or a snapshot
+        shard_ctx.become_fenced(replica.term().number, log.reader().clone());
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
         let upstream = Upstream::new(log, replica, hash_range);
         Follower { upstream, split }
-    }
-
-    /// The leader truncated the log, or sent a snapshot: the shard reports that it follows.
-    pub(crate) fn join(&self) {
-        self.replica().env().published.follow();
     }
 
     /// Takes the entries of `stream`, in place of the one before. The promise is kept once `stream`
@@ -119,10 +114,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
         }
         let split = self.split.clone();
         let (mut log, replica) = self.stop().await;
-        let truncated = truncate(&mut log, replica.env(), head_offset).await;
+        let truncated = truncate(&mut log, replica.shard_ctx(), head_offset).await;
         let follower = Follower::new(log, replica, split);
         if truncated.is_ok() {
-            follower.join();
+            follower.replica().shard_ctx().become_follower();
         }
         (Some(follower.into()), truncated)
     }
@@ -145,10 +140,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
             return (Some(self.into()), Err(error));
         }
         if is_streaming {
-            let env = self.replica().env();
+            let shard_ctx = self.replica().shard_ctx();
             tracing::warn!(
-                namespace = env.namespace,
-                shard = env.shard,
+                namespace = shard_ctx.namespace(),
+                shard = shard_ctx.id,
                 term,
                 "Replacing the replication stream of the leader"
             );
@@ -156,10 +151,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
         if split.is_some() && split != self.split {
             let (log, replica) = self.stop().await;
             // Once its stream has ended, whose first entry makes it a follower
-            let role = replica.env().published.role();
+            let role = replica.shard_ctx().role();
             self = Follower::new(log, replica, split);
             if role == Role::Follower {
-                self.join();
+                self.replica().shard_ctx().become_follower();
             }
         }
         let ended = self.follow(stream);

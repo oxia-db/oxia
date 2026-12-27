@@ -30,7 +30,7 @@ use super::live::LiveSessions;
 use super::records::Records;
 use super::session::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT};
 use crate::Role;
-use crate::env::ShardEnv;
+use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::state::leader::quorum::ProposalWriter;
 
@@ -55,21 +55,21 @@ pub(super) struct State {
 
 impl Sessions {
     /// The sessions of the term that `quorum` leads, in the context `ctx`: those that are
-    /// `stored` in the database of the shard of `env` are live again, from now on.
+    /// `stored` in the database of the shard of `shard_ctx` are live again, from now on.
     pub(crate) fn new<F: Fs, R, W>(
         ctx: CancellationToken,
-        env: &ShardEnv<F, R>,
+        shard_ctx: &ShardContext<F, R>,
         quorum: Rc<W>,
         stored: BTreeMap<i64, StoredSession>,
     ) -> Self
     where
         W: ProposalWriter + 'static,
     {
-        let mut live = LiveSessions::new(&labels_for_shard(&env.namespace, env.shard));
+        let mut live = LiveSessions::new(&labels_for_shard(shard_ctx.namespace(), shard_ctx.id));
         live.initialize(stored, Instant::now());
         let state = Rc::new(State {
             live: RefCell::new(live),
-            records: Records::new(env.shard, quorum),
+            records: Records::new(shard_ctx.id, quorum),
             started: Notify::new(),
         });
         let tasks = Tasks::new(ctx);

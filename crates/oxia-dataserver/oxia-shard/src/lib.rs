@@ -26,7 +26,7 @@
 //!
 //! One loop alone changes the state (`event_loop`), by the changes that the coordinator and the leaders
 //! of other servers ask for, one at a time. The clients, and the status, don't wait for it: they take
-//! what the shard publishes (`published`).
+//! what the shard shows (`context`).
 //!
 //! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data server
 //! (`oxia-slot`) runs their calls on the shards.
@@ -38,12 +38,11 @@
 
 mod change;
 mod config;
+mod context;
 mod director;
-mod env;
 pub mod error;
 mod event_loop;
 mod handler;
-mod published;
 pub mod replication;
 mod shard;
 mod state;
@@ -58,9 +57,9 @@ use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
+pub use self::context::{Role, ShardStatus};
 pub use self::director::{Director, LeaderCount};
 pub use self::handler::MAX_WRITE_STREAM_PENDING_WRITES;
-pub use self::published::{Role, ShardStatus};
 pub use self::shard::Shard;
 pub use self::state::fenced::FencedHead;
 pub use self::state::leader::{

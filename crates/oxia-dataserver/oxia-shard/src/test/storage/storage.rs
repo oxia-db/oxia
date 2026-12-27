@@ -56,11 +56,12 @@ pub(crate) async fn open_on(
         log_buffer: log_buffer(),
         replication_provider,
         checksum_interval: None,
-        leaders: LeaderCount::default(),
     };
     let ctx = CancellationToken::new();
-    let env = ShardEnv::new(ctx, NAMESPACE, shard, Rc::new(config), Rc::default());
-    let opened = open(Rc::new(env), Some(Encoder::Hierarchical)).await;
+    let shard_ctx = ShardContext::new(ctx, shard, Rc::new(config), LeaderCount::default());
+    shard_ctx.open_in(NAMESPACE);
+    let key_sorting = Some(Encoder::Hierarchical);
+    let opened = open(Rc::new(shard_ctx), NAMESPACE, key_sorting).await;
     let (log, mut replica) = opened.unwrap();
     replica.set_term(1, None).await.unwrap();
     (log, replica)

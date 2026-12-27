@@ -29,7 +29,7 @@ use tokio::sync::{Semaphore, mpsc};
 
 use super::quorum::State;
 use super::votes::Ack;
-use crate::env::ShardEnv;
+use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::storage::replica::Answer;
 
@@ -47,7 +47,7 @@ pub(super) enum InFlight {
 pub(super) struct Committing<F: Fs, R> {
     /// Its context, which ends with the term.
     pub(super) ctx: CancellationToken,
-    pub(super) env: Rc<ShardEnv<F, R>>,
+    pub(super) shard_ctx: Rc<ShardContext<F, R>>,
     /// The state of the quorum, which it never borrows across an await.
     pub(super) state: Rc<RefCell<State>>,
     /// The room for the writes, which it closes with the term.
@@ -132,17 +132,17 @@ impl<F: Fs + 'static, R: 'static> Committing<F, R> {
         // The log drops the entries appended after it too, and takes the next one at the
         // same offset
         if self.failed_offset.is_some_and(|failed| offset > failed) {
-            return answer.give(&self.env, Err(ShardError::LogRewound));
+            return answer.give(&self.shard_ctx, Err(ShardError::LogRewound));
         }
         self.failed_offset = Some(offset);
         tracing::warn!(
-            namespace = self.env.namespace,
-            shard = self.env.shard,
+            namespace = self.shard_ctx.namespace(),
+            shard = self.shard_ctx.id,
             offset,
             %error,
             "Failed to append an entry: dropping the entries after it"
         );
-        answer.give(&self.env, Err(error.into()));
+        answer.give(&self.shard_ctx, Err(error.into()));
     }
 }
 

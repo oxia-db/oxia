@@ -38,7 +38,7 @@ pub(crate) struct NotMember<F: Fs, R> {
 
 impl<F: Fs, R> NotMember<F, R> {
     pub(crate) fn new(log: Log, replica: Replica<F, R>) -> Self {
-        replica.publish(Role::NotMember);
+        replica.shard_ctx().become_not_member(log.reader().clone());
         NotMember { log, replica }
     }
 }

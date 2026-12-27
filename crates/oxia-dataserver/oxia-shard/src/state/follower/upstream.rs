@@ -30,7 +30,7 @@ use roble::Fs;
 use tokio::sync::mpsc;
 
 use crate::change::Stream;
-use crate::env::ShardEnv;
+use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::storage::log::Log;
 use crate::storage::replica::{Applying, Replica};
@@ -70,13 +70,13 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
         replica: Replica<F, R>,
         hash_range: Option<HashRange>,
     ) -> (Self, Following<F, R>) {
-        let env = Rc::clone(replica.env());
-        let tasks = Tasks::new(env.ctx.child_token());
+        let shard_ctx = Rc::clone(replica.shard_ctx());
+        let tasks = Tasks::new(shard_ctx.tasks.ctx().child_token());
         let (streams, to_serve) = mpsc::unbounded_channel();
         let (give_back, given_back) = promise();
         let following = Following {
             ctx: tasks.ctx().clone(),
-            env,
+            shard_ctx,
             term: replica.term().number,
             log,
             give_back,
@@ -138,7 +138,7 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
 struct Following<F: Fs, R> {
     /// The context of the loop, which ends with the role.
     ctx: CancellationToken,
-    env: Rc<ShardEnv<F, R>>,
+    shard_ctx: Rc<ShardContext<F, R>>,
     /// The term of the shard, which is that of the leader.
     term: i64,
     log: Log,
@@ -249,8 +249,8 @@ impl<F: Fs + 'static, R: 'static> Following<F, R> {
     /// holds already gets its ack again.
     async fn take(&mut self, message: &[u8]) -> Result<(), ShardError> {
         let request = AppendView::decode_view(message).map_err(ShardError::MessageInvalid)?;
-        let env = Rc::clone(&self.env);
-        let _timer = env.append_latency.timer();
+        let shard_ctx = Rc::clone(&self.shard_ctx);
+        let _timer = shard_ctx.opened().append_latency.timer();
         if request.term != INVALID_TERM && request.term != self.term {
             let (term, current) = (request.term, self.term);
             return Err(ShardError::TermInvalid { term, current });
@@ -259,27 +259,27 @@ impl<F: Fs + 'static, R: 'static> Following<F, R> {
         self.log.hear(request.commit_offset);
         let Some(entry) = request.entry.as_option() else {
             tracing::debug!(
-                namespace = env.namespace,
-                shard = env.shard,
+                namespace = shard_ctx.namespace(),
+                shard = shard_ctx.id,
                 commit_offset = request.commit_offset,
                 "Received commit-offset advertisement"
             );
             return Ok(());
         };
         tracing::debug!(
-            namespace = env.namespace,
-            shard = env.shard,
+            namespace = shard_ctx.namespace(),
+            shard = shard_ctx.id,
             commit_offset = request.commit_offset,
             offset = entry.offset,
             "Add entry"
         );
-        env.published.follow();
+        shard_ctx.become_follower();
 
         let next = self.log.reader().next_offset();
         if entry.offset < next {
             tracing::debug!(
-                namespace = env.namespace,
-                shard = env.shard,
+                namespace = shard_ctx.namespace(),
+                shard = shard_ctx.id,
                 commit_offset = request.commit_offset,
                 offset = entry.offset,
                 "Ignoring duplicated entry"

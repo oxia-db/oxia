@@ -26,7 +26,8 @@ use oxia_db::StoredSession;
 use oxia_db::tests::{poll_now, session_of};
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 
-use crate::env::ShardEnv;
+use crate::LeaderCount;
+use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::state::leader::quorum::Committed;
 use crate::state::leader::quorum::{Proposal, ProposalWriter};
@@ -118,7 +119,13 @@ impl Term {
         stored: &[(i64, u32)],
     ) -> Self {
         let (config, ctx) = (Rc::new(env.config()), CancellationToken::new());
-        let env = ShardEnv::new(ctx.clone(), namespace, SHARD, config, Rc::default());
+        let shard_ctx = ShardContext::new(
+            CancellationToken::new(),
+            SHARD,
+            config,
+            LeaderCount::default(),
+        );
+        shard_ctx.open_in(namespace);
         let stored = stored.iter().map(|&(id, timeout_ms)| {
             let client_identity = b"client"[..].into();
             let session = StoredSession {
@@ -128,7 +135,7 @@ impl Term {
             (id, session)
         });
         let quorum = Rc::<FakeQuorum>::default();
-        let sessions = Sessions::new(ctx, &env, Rc::clone(&quorum), stored.collect());
+        let sessions = Sessions::new(ctx, &shard_ctx, Rc::clone(&quorum), stored.collect());
         Term { sessions, quorum }
     }
 

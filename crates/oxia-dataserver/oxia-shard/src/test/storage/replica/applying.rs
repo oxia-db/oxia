@@ -91,7 +91,7 @@ async fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
             // From the first reader on, the database caches the batches
             let _reader = cached.then(|| replica.reader().notifications(INVALID_OFFSET));
             // The first fifty are of an hour ago, the others of an hour later
-            let now = replica.env().now_millis();
+            let now = storage::now_millis();
             let entries = (0..100).map(|offset| {
                 let hour = 3_600_000;
                 entry(offset, if offset < 50 { now - hour } else { now + hour })

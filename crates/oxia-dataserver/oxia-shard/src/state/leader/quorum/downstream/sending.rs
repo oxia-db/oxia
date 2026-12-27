@@ -33,7 +33,7 @@ use roble::Fs;
 
 use super::downstream::Target;
 use super::snapshot_metrics::SnapshotMetrics;
-use crate::env::ShardEnv;
+use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
 use crate::state::leader::quorum::Voter;
@@ -43,7 +43,7 @@ use crate::storage::replica::Replica;
 /// The state of a [`Downstream`](super::Downstream).
 pub(super) struct Sending<F: Fs, R> {
     ctx: CancellationToken,
-    env: Rc<ShardEnv<F, R>>,
+    shard_ctx: Rc<ShardContext<F, R>>,
     term: i64,
     log: LogReader,
     /// What a snapshot is taken of.
@@ -72,16 +72,16 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         ack_offset_gauge: SyncGauge,
         voter: Option<Voter>,
     ) -> Self {
-        let env = replica.env();
+        let shard_ctx = replica.shard_ctx();
         let shard = match &target {
-            Target::Follower { .. } => env.shard,
+            Target::Follower { .. } => shard_ctx.id,
             Target::Observer { shard, .. } => *shard,
         };
         let observer = target.is_observer();
-        let metrics = SnapshotMetrics::new(observer, &env.namespace, shard, &member);
+        let metrics = SnapshotMetrics::new(observer, shard_ctx.namespace(), shard, &member);
         Sending {
             ctx,
-            env: Rc::clone(env),
+            shard_ctx: Rc::clone(shard_ctx),
             term: replica.term().number,
             log: replica.log().clone(),
             db: replica.reader().clone(),
@@ -98,7 +98,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
 
     /// Sends a stream after another, until it is cancelled.
     pub(super) async fn run_event_loop(self) {
-        let (env, term) = (&self.env, self.term);
+        let (shard_ctx, term) = (&self.shard_ctx, self.term);
         let mut back_off = new_back_off();
         let mut needs_snapshot = false;
         loop {
@@ -112,7 +112,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             needs_snapshot = matches!(error, ShardError::LogFailed(fanwal::Error::Trimmed { .. }));
             if needs_snapshot {
                 tracing::info!(
-                    namespace = env.namespace,
+                    namespace = shard_ctx.namespace(),
                     shard = self.shard,
                     term,
                     follower = self.member,
@@ -126,7 +126,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 && ProtocolError::from_status(status) == Some(ProtocolError::NodeIsNotMember)
             {
                 tracing::warn!(
-                    namespace = env.namespace,
+                    namespace = shard_ctx.namespace(),
                     shard = self.shard,
                     term,
                     follower = self.member,
@@ -140,7 +140,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             }
             let retry_after = back_off.next().unwrap_or_default();
             tracing::warn!(
-                namespace = env.namespace,
+                namespace = shard_ctx.namespace(),
                 shard = self.shard,
                 term,
                 follower = self.member,
@@ -170,7 +170,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     fn ack(&self, offset: i64) {
         if offset > self.log.durable_offset() {
             tracing::warn!(
-                namespace = self.env.namespace,
+                namespace = self.shard_ctx.namespace(),
                 shard = self.shard,
                 term = self.term,
                 follower = self.member,
@@ -224,10 +224,10 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
 
     async fn send_snapshot(&self) -> Result<(), ShardError> {
         self.metrics.started.inc();
-        let env = &self.env;
-        let opened = env.config.replication_provider.send_snapshot(
+        let shard_ctx = &self.shard_ctx;
+        let opened = shard_ctx.config.replication_provider.send_snapshot(
             &self.member,
-            &env.namespace,
+            shard_ctx.namespace(),
             self.shard,
             self.term,
             self.split_metadata(),
@@ -248,13 +248,13 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         stream: R::Snapshot,
         snapshot: &mut Snapshot<F>,
     ) -> Result<(), ShardError> {
-        let (env, term) = (&self.env, self.term);
+        let (shard_ctx, term) = (&self.shard_ctx, self.term);
         let mut chunks_count = 0u64;
         let mut total_size = 0u64;
         let start = Instant::now();
         while let Some(chunk) = snapshot.next().await? {
             tracing::debug!(
-                namespace = env.namespace,
+                namespace = shard_ctx.namespace(),
                 shard = self.shard,
                 follower = self.member,
                 chunk_name = chunk.name(),
@@ -277,7 +277,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             self.metrics.bytes_sent.add(size);
         }
         tracing::debug!(
-            namespace = env.namespace,
+            namespace = shard_ctx.namespace(),
             shard = self.shard,
             follower = self.member,
             "Sent the complete snapshot, waiting for response"
@@ -285,7 +285,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         let response = stream.close_and_recv().await?;
         let elapsed = start.elapsed();
         tracing::info!(
-            namespace = env.namespace,
+            namespace = shard_ctx.namespace(),
             shard = self.shard,
             term,
             follower = self.member,
@@ -309,17 +309,17 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     }
 
     async fn send_entries(&self, cursor: &mut Cursor) -> Result<(), ShardError> {
-        let env = &self.env;
-        let stream = env.config.replication_provider.get_replicate_stream(
+        let shard_ctx = &self.shard_ctx;
+        let stream = shard_ctx.config.replication_provider.get_replicate_stream(
             &self.member,
-            &env.namespace,
+            shard_ctx.namespace(),
             self.shard,
             self.term,
             self.split_metadata(),
         );
         let stream = stream.await?;
         tracing::info!(
-            namespace = env.namespace,
+            namespace = shard_ctx.namespace(),
             shard = self.shard,
             term = self.term,
             follower = self.member,
@@ -384,7 +384,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 source,
             })?;
             tracing::debug!(
-                namespace = self.env.namespace,
+                namespace = self.shard_ctx.namespace(),
                 shard = self.shard,
                 follower = self.member,
                 offset = entry.offset,
@@ -397,13 +397,13 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     }
 
     async fn receive_acks(&self, stream: &R::Replicate) -> Result<(), ShardError> {
-        let (env, term) = (&self.env, self.term);
+        let (shard_ctx, term) = (&self.shard_ctx, self.term);
         loop {
             let ack = match stream.recv().await {
                 Ok(Some(ack)) => ack,
                 Ok(None) => {
                     tracing::info!(
-                        namespace = env.namespace,
+                        namespace = shard_ctx.namespace(),
                         shard = self.shard,
                         term,
                         follower = self.member,
@@ -414,7 +414,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 Err(status) => {
                     if !matches!(status.code(), Code::Cancelled | Code::Unavailable) {
                         tracing::warn!(
-                            namespace = env.namespace,
+                            namespace = shard_ctx.namespace(),
                             shard = self.shard,
                             term,
                             follower = self.member,
@@ -426,7 +426,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 }
             };
             tracing::debug!(
-                namespace = env.namespace,
+                namespace = shard_ctx.namespace(),
                 shard = self.shard,
                 follower = self.member,
                 offset = ack.offset,

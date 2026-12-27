@@ -30,7 +30,7 @@ use roble::Fs;
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
 
 use super::Replica;
-use crate::env::ShardEnv;
+use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::state::leader::quorum::Committed;
 use crate::storage::log::{LogReader, WatchedOffset, to_offset};
@@ -69,10 +69,13 @@ impl Answer {
 
     pub(crate) fn give<F: Fs, R>(
         mut self,
-        env: &ShardEnv<F, R>,
+        shard_ctx: &ShardContext<F, R>,
         result: Result<WriteResponse, ShardError>,
     ) {
-        env.write_latency.record(self.proposed_at.elapsed());
+        shard_ctx
+            .opened()
+            .write_latency
+            .record(self.proposed_at.elapsed());
         let offset = self.offset;
         self.resolve(result.map(|response| Committed { offset, response }));
     }
@@ -99,7 +102,7 @@ pub(crate) type Answers = mpsc::UnboundedReceiver<Answer>;
 /// clients, and then the task of the replica. Each role makes its own, and whoever has the database
 /// lends it.
 pub(crate) struct Applying<F: Fs, R> {
-    env: Rc<ShardEnv<F, R>>,
+    shard_ctx: Rc<ShardContext<F, R>>,
     term: i64,
     log: LogReader,
     applied: WatchedOffset,
@@ -118,7 +121,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     /// Applies the log of `replica` to its database, after the last entry that it applied.
     pub(crate) fn new(replica: &Replica<F, R>) -> Self {
         Applying {
-            env: Rc::clone(replica.env()),
+            shard_ctx: Rc::clone(replica.shard_ctx()),
             term: replica.term().number,
             log: replica.log().clone(),
             applied: replica.applied().clone(),
@@ -193,8 +196,8 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
             let waits = back_off.get_or_insert_with(new_back_off);
             let retry_after = waits.next().unwrap_or_default();
             tracing::error!(
-                namespace = self.env.namespace,
-                shard = self.env.shard,
+                namespace = self.shard_ctx.namespace(),
+                shard = self.shard_ctx.id,
                 term = self.term,
                 offset = next_offset(&db),
                 %error,
@@ -209,7 +212,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         let queued = std::iter::from_fn(|| answers.as_mut()?.try_recv().ok());
         for answer in left.into_iter().chain(queued) {
             let offset = answer.offset;
-            answer.give(&self.env, Err(ShardError::EntryNotApplied { offset }));
+            answer.give(&self.shard_ctx, Err(ShardError::EntryNotApplied { offset }));
         }
         db
     }
@@ -218,8 +221,8 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     async fn trim_notifications(&self, db: &mut Db<F>) {
         if let Err(error) = db.trim_notifications(SystemTime::now()).await {
             tracing::warn!(
-                namespace = self.env.namespace,
-                shard = self.env.shard,
+                namespace = self.shard_ctx.namespace(),
+                shard = self.shard_ctx.id,
                 %error,
                 "Failed to trim notifications"
             );
@@ -248,7 +251,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
                 Applied::Rejected(rejection) => Err(ShardError::WriteRejected(rejection)),
                 Applied::Done | Applied::Control(_) => Ok(response.unwrap_or_default()),
             };
-            answer.give(&self.env, result);
+            answer.give(&self.shard_ctx, result);
         }
         Ok(())
     }
@@ -262,8 +265,8 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         response: Option<&mut WriteResponse>,
     ) -> Result<Applied, ShardError> {
         tracing::debug!(
-            namespace = self.env.namespace,
-            shard = self.env.shard,
+            namespace = self.shard_ctx.namespace(),
+            shard = self.shard_ctx.id,
             offset,
             "Applying a committed entry"
         );
@@ -278,8 +281,14 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         let applied = db.apply(&entry, range, response).await?;
         if let Applied::Control(checksum) = &applied {
             let entry_crc = read.meta().checksum.unwrap_or_default();
-            self.env.checksum.record(i64::from(checksum.0));
-            self.env.wal_checksum.record(i64::from(entry_crc));
+            self.shard_ctx
+                .opened()
+                .checksum
+                .record(i64::from(checksum.0));
+            self.shard_ctx
+                .opened()
+                .wal_checksum
+                .record(i64::from(entry_crc));
         }
         Ok(applied)
     }

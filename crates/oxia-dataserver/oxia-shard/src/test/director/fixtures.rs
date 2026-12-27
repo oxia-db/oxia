@@ -127,20 +127,20 @@ pub fn new_director<F: Fs>(
     dir: &Path,
     wal_dir: &Path,
 ) -> Rc<Director<F, GrpcReplicationProvider>> {
-    Rc::new(Director::new(DirectorConfig {
+    let config = DirectorConfig {
         databases: databases(fs, dir.join("data")),
         log_config: log_config(wal_dir),
         log_buffer: log_buffer(),
         replication_provider: GrpcReplicationProvider::new(None, String::new),
         checksum_interval: None,
-        leaders: LeaderCount::default(),
-    }))
+    };
+    Rc::new(Director::new(config, LeaderCount::default()))
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
     /// How many shards the slot says to lead.
     pub(crate) fn leaders(&self) -> usize {
-        self.config.leaders.get()
+        self.leaders.get()
     }
 
     pub fn databases(&self) -> &Factory<F> {

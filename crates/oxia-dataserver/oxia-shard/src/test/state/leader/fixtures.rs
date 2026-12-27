@@ -33,7 +33,7 @@ use roble::Fs;
 use roble::sim::SimFs;
 
 use super::requests::{become_leader, become_leader_request, get, new_term, write};
-use crate::env::ShardEnv;
+use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::tests::FakeReplicationProvider;
 use crate::state::{ShardRole, ShardState};
@@ -70,13 +70,14 @@ impl Env {
             log_buffer: self.log_buffer.clone(),
             replication_provider: Rc::clone(&self.replication_provider),
             checksum_interval: self.checksum_interval,
-            leaders: LeaderCount::default(),
         }
     }
 
     /// The shard, of a new director, which no call opened yet.
     pub(crate) fn shard(&self) -> Rc<Lc> {
-        Director::new(self.config()).get_or_create(SHARD).unwrap()
+        Director::new(self.config(), LeaderCount::default())
+            .get_or_create(SHARD)
+            .unwrap()
     }
 
     /// The log and the replica of the shard, for a test of a role that no shard runs.
@@ -84,8 +85,10 @@ impl Env {
         &self,
     ) -> (Log, Replica<SimFs, FakeReplicationProvider>) {
         let (config, ctx) = (Rc::new(self.config()), CancellationToken::new());
-        let env = ShardEnv::new(ctx, NAMESPACE, SHARD, config, Rc::default());
-        let opened = storage::open(Rc::new(env), Some(Encoder::Hierarchical)).await;
+        let shard_ctx = ShardContext::new(ctx, SHARD, config, LeaderCount::default());
+        shard_ctx.open_in(NAMESPACE);
+        let key_sorting = Some(Encoder::Hierarchical);
+        let opened = storage::open(Rc::new(shard_ctx), NAMESPACE, key_sorting).await;
         opened.unwrap()
     }
 

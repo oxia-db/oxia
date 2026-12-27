@@ -113,14 +113,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
 /// call opened, or that is closed, looks like one that is no member.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     pub fn id(&self) -> i64 {
-        self.fields.id
+        self.shard_ctx.id
     }
 
     /// Waits for the changes sent before, with one that every shard refuses, and that opens
     /// none. Returns whether the files of the shard are open.
     async fn settle(&self) -> bool {
         let _ = self.remove_observer(i64::MIN, "", 0).await;
-        self.fields.published.status().is_ok()
+        self.shard_ctx.status().is_ok()
     }
 
     /// The database and the log.
@@ -128,7 +128,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         if !self.settle().await {
             return None;
         }
-        let (db, log) = self.fields.published.replica.borrow().clone()?;
+        let (db, log) = self.shard_ctx.files.borrow().clone()?;
         Some((db.upgrade()?, log))
     }
 
@@ -153,12 +153,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
 
     pub async fn role(&self) -> Role {
         self.settle().await;
-        self.fields.published.role()
+        self.shard_ctx.role()
     }
 
     pub async fn term(&self) -> i64 {
         self.settle().await;
-        (self.fields.published.status()).map_or(INVALID_TERM, |status| status.term)
+        (self.shard_ctx.status()).map_or(INVALID_TERM, |status| status.term)
     }
 
     /// A reader of the database, which the shard then waits for as it closes it.

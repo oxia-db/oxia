@@ -110,17 +110,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         follower: &FollowerHead,
         replica: &Replica<F, R>,
     ) -> Result<(), ShardError> {
-        let env = &self.env;
+        let shard_ctx = &self.shard_ctx;
         let (name, head) = (&follower.name, &follower.head_entry_id);
         let member = Member::Follower(name.clone());
         if self.state()?.downstreams.contains_key(&member) {
             return Ok(());
         }
-        let agreed = self.agree(ctx, name, env.shard, head, follower.commit_offset);
+        let agreed = self.agree(ctx, name, shard_ctx.id, head, follower.commit_offset);
         let ack_offset = agreed.await.inspect_err(|error| {
             tracing::warn!(
-                namespace = env.namespace,
-                shard = env.shard,
+                namespace = shard_ctx.namespace(),
+                shard = shard_ctx.id,
                 follower = name,
                 follower_head_term = head.term,
                 follower_head_offset = head.offset,
@@ -138,13 +138,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         };
         let gauge = ack_offset_gauge(
             "oxia_server_follower_ack_offset_count",
-            env.shard,
+            shard_ctx.id,
             name.clone(),
         );
         self.attach(member, name, target, ack_offset, gauge, replica)?;
         tracing::info!(
-            namespace = env.namespace,
-            shard = env.shard,
+            namespace = shard_ctx.namespace(),
+            shard = shard_ctx.id,
             term = self.term,
             leader_election_head_term = self.leader_head.term,
             leader_election_head_offset = self.leader_head.offset,
@@ -183,9 +183,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         member: &FollowerHead,
         replica: &Replica<F, R>,
     ) -> Result<(), ShardError> {
-        let env = &self.env;
+        let shard_ctx = &self.shard_ctx;
         let (name, head) = (&member.name, &member.head_entry_id);
-        let shard = observer.target_shard.unwrap_or(env.shard);
+        let shard = observer.target_shard.unwrap_or(shard_ctx.id);
         let member = Member::Observer {
             name: name.clone(),
             shard,
@@ -198,8 +198,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let agreed = self.agree(ctx, name, shard, head, None);
         let ack_offset = agreed.await.inspect_err(|error| {
             tracing::error!(
-                namespace = env.namespace,
-                shard = env.shard,
+                namespace = shard_ctx.namespace(),
+                shard = shard_ctx.id,
                 follower = name,
                 follower_head_term = head.term,
                 follower_head_offset = head.offset,
@@ -217,13 +217,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         };
         let gauge = ack_offset_gauge(
             "oxia_server_observer_ack_offset_count",
-            env.shard,
+            shard_ctx.id,
             format!("{name}:{shard}"),
         );
         self.attach(member, name, target, ack_offset, gauge, replica)?;
         tracing::info!(
-            namespace = env.namespace,
-            shard = env.shard,
+            namespace = shard_ctx.namespace(),
+            shard = shard_ctx.id,
             term = self.term,
             follower = name,
             follower_ack_offset = ack_offset,
@@ -249,8 +249,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         };
         observer.close().await;
         tracing::info!(
-            namespace = self.env.namespace,
-            shard = self.env.shard,
+            namespace = self.shard_ctx.namespace(),
+            shard = self.shard_ctx.id,
             term = self.term,
             observer = name,
             target_shard = shard,

@@ -711,7 +711,7 @@ async fn a_shard_whose_event_loop_panicked_fails_to_close() {
         let answered = fencing.as_mut().poll(&mut Context::from_waker(&waker));
         assert!(answered.is_pending());
         // The loop gives the answer, which wakes the one who waits for it, and it lets go of the shard
-        env.eventually(async || Rc::strong_count(&lc.fields) == 1)
+        env.eventually(async || Rc::strong_count(&lc.shard_ctx) == 1)
             .await;
 
         let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
@@ -732,7 +732,7 @@ async fn the_future_of_the_event_loop_is_small() {
         let count = Rc::new(new_up_down_counter("unused", "", Unit::NONE, &[]));
         let (leaders, followers) = (Rc::clone(&count), count);
         let size = size_of_val(&run_event_loop(
-            Rc::clone(&lc.fields),
+            Rc::clone(&lc.shard_ctx),
             leaders,
             followers,
             to_take,

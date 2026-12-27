@@ -37,11 +37,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         head: &EntryId,
         commit_offset: Option<i64>,
     ) -> Result<i64, ShardError> {
-        let (env, term) = (&self.env, self.term);
+        let (shard_ctx, term) = (&self.shard_ctx, self.term);
         let (log, leader_head) = (&self.reader, &self.leader_head);
         tracing::debug!(
-            namespace = env.namespace,
-            shard = env.shard,
+            namespace = shard_ctx.namespace(),
+            shard = shard_ctx.id,
             term,
             follower = member,
             leader_head_term = leader_head.term,
@@ -83,8 +83,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let mut last_common = highest_entry_of_term(log, head.term).await?;
         if head.term == last_common.term && head.offset <= last_common.offset {
             tracing::debug!(
-                namespace = env.namespace,
-                shard = env.shard,
+                namespace = shard_ctx.namespace(),
+                shard = shard_ctx.id,
                 term,
                 follower = member,
                 "No need to truncate follower"
@@ -94,8 +94,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let first_offset = log.first_offset();
         let needs_snapshot = || {
             tracing::info!(
-                namespace = env.namespace,
-                shard = env.shard,
+                namespace = shard_ctx.namespace(),
+                shard = shard_ctx.id,
                 term,
                 follower = member,
                 ?commit_offset,
@@ -136,21 +136,26 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         shard: i64,
         head: EntryId,
     ) -> Result<i64, ShardError> {
-        let env = &self.env;
+        let shard_ctx = &self.shard_ctx;
         let request = TruncateRequest {
-            namespace: env.namespace.as_bytes().to_vec(),
+            namespace: shard_ctx.namespace().as_bytes().to_vec(),
             shard,
             term: self.term,
             head_entry_id: head.into(),
             ..TruncateRequest::default()
         };
         // The member may never answer
-        let truncated = env.config.replication_provider.truncate(member, &request);
+        let truncated = shard_ctx
+            .config
+            .replication_provider
+            .truncate(member, &request);
         let truncated = ctx.run_until_cancelled(truncated).await;
-        let head = truncated.ok_or_else(|| env.interrupted())??.head_entry_id;
+        let head = truncated
+            .ok_or_else(|| shard_ctx.interrupted())??
+            .head_entry_id;
         tracing::info!(
-            namespace = env.namespace,
-            shard = env.shard,
+            namespace = shard_ctx.namespace(),
+            shard = shard_ctx.id,
             term = self.term,
             follower = member,
             follower_head_term = head.term,

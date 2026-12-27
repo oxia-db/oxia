@@ -181,7 +181,7 @@ by shard id behind a read-write lock.
   loads, the slot with the fewest shards gets the new one, then the first slot. The ctl
   slot has the number of shards from its table, without those that were deleted. Each data
   slot counts its leaders in an atomic, which the ctl slot reads as it assigns: a shard
-  counts for as long as it publishes what it serves its clients with, so nothing is
+  counts for as long as it shows what it serves its clients with, so nothing is
   counted on the path of a call, and the count is right however the shard stops leading.
 - **Its limit.** A shard is assigned as its `NewTerm` comes, before anyone knows whether
   it will lead here, and it never moves. When a server starts and all its shards come at

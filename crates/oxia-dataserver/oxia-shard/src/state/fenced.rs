@@ -29,7 +29,7 @@ use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
 use crate::change::Stream;
-use crate::env::ShardEnv;
+use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::state::follower::{Follower, snapshot};
@@ -38,7 +38,7 @@ use crate::state::{Outcome, ShardRole, ShardState};
 use crate::storage;
 use crate::storage::log::Log;
 use crate::storage::replica::{Applying, Replica};
-use crate::{Leadership, NewTermConfig, Role, SplitRange};
+use crate::{Leadership, NewTermConfig, SplitRange};
 
 /// Where the log of a shard ends once it is fenced in a new term, which the
 /// coordinator elects the leader from.
@@ -66,8 +66,9 @@ pub(crate) struct Fenced<F: Fs, R> {
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
     /// The shard of `log` and `replica`, whose role ended, or that just opened.
     pub(crate) fn new(log: Log, replica: Replica<F, R>) -> Self {
-        replica.publish(Role::Fenced);
-        let ctx = replica.env().ctx.child_token();
+        let shard_ctx = replica.shard_ctx();
+        shard_ctx.become_fenced(replica.term().number, log.reader().clone());
+        let ctx = shard_ctx.tasks.ctx().child_token();
         let applying = Applying::new(&replica);
         let replica = replica.start(ctx, applying);
         Fenced { log, replica }
@@ -77,7 +78,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
     /// of the term doesn't truncate the shard below it.
     async fn head(&self) -> Result<FencedHead, ShardError> {
         let Fenced { log, replica } = self;
-        let (env, reader) = (replica.env(), log.reader());
+        let (shard_ctx, reader) = (replica.shard_ctx(), log.reader());
         let mut head_entry_id = reader.last_entry_id().await?;
         if head_entry_id.offset == INVALID_OFFSET {
             // A log without an entry, as after a snapshot, ends where the database does, at an
@@ -86,8 +87,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
         }
         let commit_offset = reader.quorum_commit_offset().max(log.heard_offset());
         tracing::info!(
-            namespace = env.namespace,
-            shard = env.shard,
+            namespace = shard_ctx.namespace(),
+            shard = shard_ctx.id,
             term = replica.term().number,
             head_term = head_entry_id.term,
             head_offset = head_entry_id.offset,
@@ -142,11 +143,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Fenc
         if let Err(error) = self.replica.check_term(term) {
             return (Some(self.into()), Err(error));
         }
-        match truncate(&mut self.log, self.replica.env(), head_offset).await {
+        match truncate(&mut self.log, self.replica.shard_ctx(), head_offset).await {
             Ok(head_offset) => {
                 let (log, replica) = self.stop().await;
                 let follower = Follower::new(log, replica, None);
-                follower.join();
+                follower.replica().shard_ctx().become_follower();
                 (Some(follower.into()), Ok(head_offset))
             }
             Err(error) => (Some(self.into()), Err(error)),
@@ -196,17 +197,22 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     let current = replica.reader().key_sorting();
     let key_sorting = config.and_then(|config| config.key_sorting);
     if let Some(key_sorting) = key_sorting.filter(|wanted| *wanted != current) {
-        let (env, heard) = (Rc::clone(replica.env()), log.heard_offset());
+        let (shard_ctx, heard) = (Rc::clone(replica.shard_ctx()), log.heard_offset());
         let converted = async {
             // The open converts the database, once the two are closed. The log stays
             storage::close(log, replica).await?;
-            storage::open(Rc::clone(&env), Some(key_sorting)).await
+            storage::open(
+                Rc::clone(&shard_ctx),
+                shard_ctx.namespace(),
+                Some(key_sorting),
+            )
+            .await
         };
         (log, replica) = match converted.await {
             Ok(converted) => converted,
             Err(error) => {
                 let error = error.change_failed("database conversion failed");
-                let recovered = storage::recover(env, heard).await;
+                let recovered = storage::recover(shard_ctx, heard).await;
                 let recovered = recovered.map(|(log, replica)| ShardState::new(log, replica));
                 return (recovered, Err(error));
             }
@@ -224,7 +230,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     (Some(fenced.into()), head)
 }
 
-/// Drops the entries of `log`, of the shard of `env`, after `head_offset`, the last one that it has
+/// Drops the entries of `log`, of the shard of `shard_ctx`, after `head_offset`, the last one that it has
 /// in common with the leader. Returns the offset of the last one left.
 ///
 /// # Errors
@@ -235,7 +241,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
 ///   majority committed.
 pub(crate) async fn truncate<F: Fs, R>(
     log: &mut Log,
-    env: &ShardEnv<F, R>,
+    shard_ctx: &ShardContext<F, R>,
     head_offset: i64,
 ) -> Result<i64, ShardError> {
     let commit_offset = log.reader().applied_offset();
@@ -252,8 +258,8 @@ pub(crate) async fn truncate<F: Fs, R>(
     let truncated = log.truncate(head_offset).await;
     if let Err(fanwal::Error::BelowCommit { commit }) = &truncated {
         tracing::error!(
-            namespace = env.namespace,
-            shard = env.shard,
+            namespace = shard_ctx.namespace(),
+            shard = shard_ctx.id,
             head_offset,
             commit,
             "Bug: the leader truncates entries that a quorum committed"
@@ -280,11 +286,11 @@ pub(crate) fn check_new_term<F: Fs, R>(
     term: i64,
     config: Option<&NewTermConfig>,
 ) -> Result<(), ShardError> {
-    let (env, current) = (replica.env(), replica.term().number);
+    let (shard_ctx, current) = (replica.shard_ctx(), replica.term().number);
     if term < current {
         tracing::warn!(
-            namespace = env.namespace,
-            shard = env.shard,
+            namespace = shard_ctx.namespace(),
+            shard = shard_ctx.id,
             current_term = current,
             new_term = term,
             "Failed to fence with invalid term"
@@ -297,8 +303,8 @@ pub(crate) fn check_new_term<F: Fs, R>(
         return Ok(());
     }
     tracing::error!(
-        namespace = env.namespace,
-        shard = env.shard,
+        namespace = shard_ctx.namespace(),
+        shard = shard_ctx.id,
         new_term = term,
         unsupported = ?features,
         "Rejecting new term: it pins features not supported by this binary"

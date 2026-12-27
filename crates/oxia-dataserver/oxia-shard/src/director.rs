@@ -40,6 +40,8 @@ pub struct Director<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// their turn, once the health says that the server doesn't serve.
     ctx: CancellationToken,
     config: Rc<DirectorConfig<F, R>>,
+    /// Counts the shards that lead, for whoever has a clone of it.
+    leaders: LeaderCount,
     /// How many shards lead, and how many follow, which the slots add up, as Go's director counts those
     /// of the server. Each shard counts itself there.
     leaders_count: Rc<UpDownCounter>,
@@ -47,9 +49,9 @@ pub struct Director<F: Fs + 'static, R: ReplicationProvider + 'static> {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
-    /// The director of a data slot, without any shard yet.
+    /// The director of a data slot, without any shard yet. Those that lead count in `leaders`.
     #[must_use]
-    pub fn new(config: DirectorConfig<F, R>) -> Self {
+    pub fn new(config: DirectorConfig<F, R>, leaders: LeaderCount) -> Self {
         let counter = |name, description| {
             let counter = new_up_down_counter(name, description, Unit::NONE, &[]);
             Rc::new(counter)
@@ -58,6 +60,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
             shards: RefCell::default(),
             ctx: CancellationToken::new(),
             config: Rc::new(config),
+            leaders,
             leaders_count: counter(
                 "oxia_server_leaders_count",
                 "The number of leader controller in a dataserver",
@@ -84,11 +87,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
                 _ => ShardError::NotMember,
             });
         };
-        let current = shard.fields.published.role();
+        let current = shard.shard_ctx.role();
         if role.is_none_or(|role| role == current) {
             return Ok(shard);
         }
-        if shard.tasks.is_closing() {
+        if shard.shard_ctx.tasks.is_closing() {
             return Err(ShardError::Closed);
         }
         Err(match role {
@@ -107,6 +110,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
                 self.ctx.child_token(),
                 id,
                 Rc::clone(&self.config),
+                self.leaders.clone(),
                 Rc::clone(&self.leaders_count),
                 Rc::clone(&self.followers_count),
             ))

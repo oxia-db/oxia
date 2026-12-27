@@ -21,10 +21,11 @@ use oxia_db::{Database, DatabaseReader, Db, DbReader, Term, TermConfig};
 use roble::Fs;
 
 use super::Applying;
-use crate::env::ShardEnv;
+use crate::NewTermConfig;
+use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::storage::log::{LogReader, WatchedOffset};
-use crate::{NewTermConfig, Role};
+use crate::storage::now_millis;
 
 /// This member's copy of a shard, in its term: its database, and the task that applies the
 /// committed entries of the log to it.
@@ -35,7 +36,7 @@ use crate::{NewTermConfig, Role};
 /// The shard has one replica, which goes from one role to the next, with the log
 /// ([storage](crate::storage)).
 pub(crate) struct Replica<F: Fs, R> {
-    env: Rc<ShardEnv<F, R>>,
+    shard_ctx: Rc<ShardContext<F, R>>,
     /// The term that the database recorded.
     term: Term,
     /// What it applies.
@@ -95,8 +96,8 @@ impl<F: Fs> Task<F> {
 }
 
 impl<F: Fs, R> Replica<F, R> {
-    pub(crate) fn env(&self) -> &Rc<ShardEnv<F, R>> {
-        &self.env
+    pub(crate) fn shard_ctx(&self) -> &Rc<ShardContext<F, R>> {
+        &self.shard_ctx
     }
 
     /// The term of the shard, whose number is [`INVALID_TERM`](oxia_db::INVALID_TERM) if it has
@@ -127,28 +128,19 @@ impl<F: Fs, R> Replica<F, R> {
             Err(ShardError::TermInvalid { term, current })
         }
     }
-
-    /// Publishes that the shard has `role`, which isn't the leader's, with this copy of it.
-    pub(crate) fn publish(&self, role: Role) {
-        let (term, log) = (self.term.number, self.log.clone());
-        #[cfg(any(test, feature = "test-util"))]
-        let _ =
-            (self.env.published.replica).replace(Some((self.reader().downgrade(), log.clone())));
-        self.env.published.join(role, term, log);
-    }
 }
 
 impl<F: Fs + 'static, R: 'static> Replica<F, R> {
-    /// The copy of the shard of `env` that `db` holds, which `log` is applied to. It moves
+    /// The copy of the shard of `shard_ctx` that `db` holds, which `log` is applied to. It moves
     /// `applied`, which the log watches.
     pub(crate) fn new(
-        env: Rc<ShardEnv<F, R>>,
+        shard_ctx: Rc<ShardContext<F, R>>,
         log: LogReader,
         db: Db<F>,
         applied: WatchedOffset,
     ) -> Self {
         Replica {
-            env,
+            shard_ctx,
             term: db.reader().term(),
             log,
             applied,
@@ -181,7 +173,7 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
     pub(crate) fn start(self, ctx: CancellationToken, applying: Applying<F, R>) -> Self {
         let reader = self.reader().clone();
         let Replica {
-            env,
+            shard_ctx,
             term,
             log,
             applied,
@@ -200,7 +192,7 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
             db: given_back,
         };
         Replica {
-            env,
+            shard_ctx,
             term,
             log,
             applied,
@@ -226,7 +218,7 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
             config: TermConfig::of_new_term(config),
         };
         let db = self.owner.db().await;
-        db.set_term(&term, self.env.now_millis()).await?;
+        db.set_term(&term, now_millis()).await?;
         self.term = term;
         Ok(())
     }

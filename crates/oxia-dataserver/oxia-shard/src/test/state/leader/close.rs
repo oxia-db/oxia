@@ -150,7 +150,7 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
             let (state, fenced) = ShardState::new(log, replica).new_term(2, None).await;
             fenced.unwrap();
             let state = state.unwrap();
-            let shard_ctx = state.replica().env().ctx.clone();
+            let shard_ctx = state.replica().shard_ctx().tasks.ctx().clone();
             let ctx = shard_ctx.child_token();
             // No other member holds its entries
             let leadership = become_leader_request(2, 2, &[]);

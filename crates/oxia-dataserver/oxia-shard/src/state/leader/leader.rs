@@ -91,7 +91,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         follower: &str,
         supported: &[EnumValue<Feature>],
     ) -> Result<(), ShardError> {
-        let (env, term) = (self.replica.env(), self.replica.term());
+        let (shard_ctx, term) = (self.replica.shard_ctx(), self.replica.term());
         let mut required = term.config.features.clone();
         let enabled = self.replica.reader().features();
         required.extend(enabled.iter().map(EnumValue::from));
@@ -102,8 +102,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
             return Ok(());
         }
         tracing::warn!(
-            namespace = env.namespace,
-            shard = env.shard,
+            namespace = shard_ctx.namespace(),
+            shard = shard_ctx.id,
             follower,
             term = term.number,
             ?missing,
@@ -122,17 +122,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
     ///
     /// [`ShardError::NotLeader`]: the term ended.
     pub(crate) async fn freeze(&self, frozen: bool) -> Result<i64, ShardError> {
-        let env = self.replica.env();
+        let shard_ctx = self.replica.shard_ctx();
         if frozen {
-            env.published.freeze(true);
+            shard_ctx.freeze(true);
         }
         let head_offset = self.quorum.freeze(frozen).await?;
         if !frozen {
-            env.published.freeze(false);
+            shard_ctx.freeze(false);
         }
         tracing::info!(
-            namespace = env.namespace,
-            shard = env.shard,
+            namespace = shard_ctx.namespace(),
+            shard = shard_ctx.id,
             frozen,
             term = self.replica.term().number,
             head_offset,
@@ -151,7 +151,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
             sessions,
             tasks,
         } = self;
-        replica.publish(Role::Fenced);
+        let shard_ctx = replica.shard_ctx();
+        shard_ctx.become_fenced(replica.term().number, replica.log().clone());
         tasks.ctx().cancel();
         let log = quorum.close().await;
         replica.stop().await;

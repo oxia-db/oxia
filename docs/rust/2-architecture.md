@@ -271,18 +271,23 @@ wait hear that the shard is closed, the change under way ends, then the role, an
 close.
 
 What the director holds is the `Shard`, which has the trait of each caller. It starts the loop as it is made, and nobody else knows of it. A shard closes once its
-last holder drops it, too: the loop then still has the files to close, so what it needs for that
-is apart, in the `Fields` that the two share.
+last holder drops it, too: the loop then still has the files to close. So what the
+parts of a shard share is apart from it, in the `ShardContext`: its id, its configuration, its
+tasks, what it shows, and, once its files are open, its namespace and its metrics. The coroutines
+of the shard hold that one, never the `Shard`, which they would keep for ever.
+
+**What a shard shows** changes in one line of the state that begins: `become_fenced`,
+`become_follower`, `become_leader`, `become_not_member`, or `become_closed` without the files.
 
 **Who doesn't wait.** The clients and `GetStatus` don't go through the loop. Each role
-publishes itself as it starts: its term and a reader of its log, and a leader what its
+shows itself as it starts: its term and a reader of its log, and a leader what its
 clients need, which is its quorum, its sessions and a reader of its replica. The shard
 passes the call of a client on to them, and the call then goes on without the shard: so a
 change doesn't wait for a long read, nor for a write that no majority holds yet. A leader
-publishes itself last as it starts, and withdraws first as it stops: a client that comes
+shows itself last as it starts, and is fenced first as it stops: a client that comes
 while the shard changes hears at once that it doesn't lead, where Go's waits, and tries
 again. While the leader attaches a follower, its clients go on, and a change that is
-refused never interrupts them. A leader that freezes its writes, for a split, publishes
+refused never interrupts them. A leader that freezes its writes, for a split, shows
 that too: it refuses them at once, and the reads go on.
 
 The status of a shard that changes is the one from before the change, as Go's follower
@@ -293,7 +298,7 @@ snapshot would cost an election.
 
 **A state is set directly, and a loop is for the order.** A shard is on one thread, so a read
 and a write don't conflict. What one part has to know of another is a state that is set
-directly, as what a shard publishes. A loop is there for the order of the changes of the
+directly, as what a shard shows. A loop is there for the order of the changes of the
 state, so that no transition is unexpected, and for nothing else. The limit is the `await`:
 the state can change at each of them. So what is looked at before one is looked at again after
 it, or it belongs to a change in the loop, and no `RefCell` is borrowed across one.

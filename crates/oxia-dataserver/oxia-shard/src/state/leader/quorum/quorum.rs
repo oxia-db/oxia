@@ -34,11 +34,12 @@ use super::members::Member;
 use super::proposal::Value;
 use super::votes::{Ack, Votes};
 use super::{Proposal, ProposalWriter};
-use crate::env::ShardEnv;
+use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicateStreamProvider;
 use crate::state::leader::quorum::Committed;
 use crate::storage::log::{Log, LogReader};
+use crate::storage::now_millis;
 use crate::storage::replica::{Answer, Answers, Replica};
 use crate::{LogConfig, Promise, Role};
 
@@ -66,7 +67,7 @@ pub(super) const MAX_APPENDS_IN_A_ROW: usize = 64;
 /// A proposal is answered by the [`Replica`] of the leader, which applies its entry once it is
 /// committed. The leader has the quorum, and ends it.
 pub(crate) struct Quorum<F: Fs, R> {
-    pub(super) env: Rc<ShardEnv<F, R>>,
+    pub(super) shard_ctx: Rc<ShardContext<F, R>>,
     pub(super) term: i64,
     /// The log, for everyone who reads it.
     pub(super) reader: LogReader,
@@ -155,8 +156,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
         leader_head: EntryId,
         replication_factor: u32,
     ) -> (Self, Answers, Committing<F, R>) {
-        let env = Rc::clone(replica.env());
-        let labels = labels_for_shard(&env.namespace, env.shard);
+        let shard_ctx = Rc::clone(replica.shard_ctx());
+        let labels = labels_for_shard(shard_ctx.namespace(), shard_ctx.id);
         let gauge = |name, description| new_sync_gauge(name, description, Unit::NONE, &labels);
         let tasks = Tasks::new(ctx);
         let (in_flight, to_settle) = mpsc::unbounded_channel();
@@ -181,7 +182,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
         let room = Arc::new(Semaphore::new(MAX_UNAPPLIED_WRITES));
         let committing = Committing {
             ctx: tasks.ctx().clone(),
-            env: Rc::clone(&env),
+            shard_ctx: Rc::clone(&shard_ctx),
             state: Rc::clone(&state),
             room: Arc::clone(&room),
             in_flight: to_settle,
@@ -194,14 +195,14 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
             term: replica.term().number,
             reader,
             leader_head,
-            max_entry_size: max_entry_size(&env.config.log_config),
+            max_entry_size: max_entry_size(&shard_ctx.config.log_config),
             state,
             in_flight,
             to_count,
             room,
             appends_in_a_row: Cell::new(0),
             tasks,
-            env,
+            shard_ctx,
         };
         (quorum, answers, committing)
     }
@@ -209,8 +210,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
 
 impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     /// The environment of the shard.
-    pub(crate) fn env(&self) -> &ShardEnv<F, R> {
-        &self.env
+    pub(crate) fn shard_ctx(&self) -> &ShardContext<F, R> {
+        &self.shard_ctx
     }
 
     /// The term that this member leads.
@@ -265,14 +266,14 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             return Err(NOT_LEADER);
         }
         let log = state.log.as_mut().ok_or(NOT_LEADER)?;
-        let env = &self.env;
+        let shard_ctx = &self.shard_ctx;
         // It goes back once an append fails: the log drops the entries after that one
         let offset = log.reader().next_offset();
         let entry = LogEntry {
             term: self.term,
             offset,
-            value: value.at(env.shard, offset),
-            timestamp: env.now_millis(),
+            value: value.at(shard_ctx.id, offset),
+            timestamp: now_millis(),
             ..LogEntry::default()
         };
         let (size, max) = (entry.encoded_len() as usize, self.max_entry_size);
@@ -280,8 +281,8 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             return Err(ShardError::EntryTooLarge { size, max });
         }
         tracing::debug!(
-            namespace = env.namespace,
-            shard = env.shard,
+            namespace = shard_ctx.namespace(),
+            shard = shard_ctx.id,
             term = entry.term,
             offset = entry.offset,
             timestamp = entry.timestamp,

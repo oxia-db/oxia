@@ -26,7 +26,7 @@ use crate::state::leader::quorum::Quorum;
 use crate::storage::log::LogReader;
 use crate::{Role, ShardStatus};
 
-/// What a leader serves its clients with, which it [publishes](crate::published::Published) while it
+/// What a leader serves its clients with, which it [shows](crate::context::View) while it
 /// leads. A call goes on with it, or with a part of it, while the shard changes: the quorum and the
 /// sessions refuse it once the term ends, and the database stays open until the call drops the
 /// replica.

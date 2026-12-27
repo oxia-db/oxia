@@ -131,7 +131,7 @@ oxia-config
 oxia-shard        ShardDirector, and a trait for each of the callers of a shard: ShardWriter,
                   ShardReader, ShardSession, ShardControl and ShardReplication; ShardError; the
                   Director; and the shard: the Shard, its event loop, the changes that it
-                  makes, and what it publishes
+                  makes, and the ShardContext, which its parts share
   config            the configuration of the Director, and that of the logs
   handler           what the Shard does with each call, in a file for each trait of its
                     callers, where the slots have one for each gRPC service: writer, reader,
