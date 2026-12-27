@@ -111,6 +111,16 @@ impl Env {
         }
     }
 
+    pub(crate) async fn eventually(&self, condition: impl AsyncFn() -> bool) {
+        for _ in 0..1000 {
+            if condition().await {
+                return;
+            }
+            oxia_rt::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the condition never held");
+    }
+
     fn new() -> Self {
         let fs = SimFs::new();
         let wal_dir = Rc::new(TempDir::new("leader"));

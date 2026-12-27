@@ -17,7 +17,7 @@
 pub(crate) mod quorum;
 pub(crate) mod session;
 
-pub use self::quorum::Promise;
+pub use self::quorum::{FollowerHead, NewFollower, Observer, Promise};
 
 #[cfg(test)]
 #[path = "../../test/state/leader/mod.rs"]
