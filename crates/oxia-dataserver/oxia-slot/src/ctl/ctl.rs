@@ -15,6 +15,7 @@
 //! The ctl slot of the server.
 
 use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -23,7 +24,7 @@ use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_async::{CancellationToken, DropGuard, Publisher, Tasks};
 use oxia_config::DataServerConfig;
-use oxia_proto::io::oxia::proto::v1::ShardAssignments;
+use oxia_proto::io::oxia::proto::v1::{NamespaceShardsAssignment, ShardAssignments};
 use oxia_shard::{LeaderCount, ShardDirector, ShardReader};
 use tokio::sync::Mutex;
 
@@ -32,7 +33,7 @@ use super::initial_shards::lead_initial_shards;
 use super::manifest::{Binding, Manifest};
 use super::route_table::RouteTable;
 use super::{Found, ToCtl};
-use crate::assignments::{Assignments, Logged, SlotAssignments};
+use crate::assignments::{Assignments, SlotAssignments};
 use crate::error::SlotError;
 use crate::instance::ServerInstance;
 use crate::{DataSlot, ToData};
@@ -304,4 +305,25 @@ impl<D: ShardDirector + 'static> ServerInstance for SlotContext<CtlSlot<D>> {
 
 impl<D: ShardDirector + 'static> Bridged for CtlSlot<D> {
     type Peer = DataSlot<D>;
+}
+
+/// What the log of a new version is read for, in order and as text: the leader
+/// of each shard of each namespace, and the authorities.
+struct Logged<'a>(&'a ShardAssignments);
+
+impl fmt::Debug for Logged<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = |bytes: &Vec<u8>| bytes.escape_ascii().to_string();
+        let leaders = |namespace: &NamespaceShardsAssignment| -> BTreeMap<_, _> {
+            let shards = namespace.assignments.iter();
+            shards.map(|s| (s.shard, text(&s.leader))).collect()
+        };
+        let namespaces = self.0.namespaces.iter();
+        let namespaces: BTreeMap<_, _> = namespaces.map(|(name, n)| (name, leaders(n))).collect();
+        let authorities: BTreeSet<_> = self.0.allowed_authorities.iter().map(text).collect();
+        f.debug_struct("Assignments")
+            .field("leaders", &namespaces)
+            .field("allowed_authorities", &authorities)
+            .finish_non_exhaustive()
+    }
 }

@@ -18,7 +18,7 @@
 
 mod config;
 mod ctl;
-mod initial_shards;
+pub(crate) mod initial_shards;
 pub(crate) mod manifest;
 mod message;
 mod route_table;

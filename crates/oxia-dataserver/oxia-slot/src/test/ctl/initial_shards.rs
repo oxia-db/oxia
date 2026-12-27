@@ -105,3 +105,50 @@ async fn test_ctl_lead_initial_shards_as_the_server_stops() {
     let refused = lead_initial_shards(&ctl, SHARDS, asks).await.unwrap_err();
     assert!(matches!(refused, SlotError::ServerClosing), "{refused}");
 }
+
+const fn shard(id: i64, min: u32, max: u32) -> Shard {
+    Shard { id, min, max }
+}
+
+#[test]
+fn test_generate_shards() {
+    let cases: [(&str, i64, u32, &[Shard]); 5] = [
+        ("1-shard", 0, 1, &[shard(0, 0, u32::MAX)]),
+        (
+            "2-shards",
+            0,
+            2,
+            &[shard(0, 0, 2147483647), shard(1, 2147483648, u32::MAX)],
+        ),
+        (
+            "3-shards",
+            0,
+            3,
+            &[
+                shard(0, 0, 1431655765),
+                shard(1, 1431655766, 2863311531),
+                shard(2, 2863311532, u32::MAX),
+            ],
+        ),
+        (
+            "4-shards",
+            0,
+            4,
+            &[
+                shard(0, 0, 1073741823),
+                shard(1, 1073741824, 2147483647),
+                shard(2, 2147483648, 3221225471),
+                shard(3, 3221225472, u32::MAX),
+            ],
+        ),
+        (
+            "2-shards-different-base-id",
+            5,
+            2,
+            &[shard(5, 0, 2147483647), shard(6, 2147483648, u32::MAX)],
+        ),
+    ];
+    for (name, base_id, num_shards, expected) in cases {
+        assert_eq!(generate_shards(base_id, num_shards), expected, "{name}");
+    }
+}

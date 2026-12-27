@@ -25,6 +25,7 @@ use grpc_compio::server::Slot;
 use oxia_async::{Watch, watch};
 use oxia_config::InitialShards;
 use oxia_db::tests::{Logs, poll_now};
+use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
     KeySorting, NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
@@ -35,7 +36,7 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::SlotStatus;
-use crate::assignments::generate_assignments;
+use crate::ctl::initial_shards::generate_assignments;
 use crate::error::SlotError;
 use crate::tests::fixtures::{
     INSTANCE, Start, TestCtl, TestData, leading, new_ctl_slot, no_routes, on_data_slots, stop,
@@ -572,4 +573,35 @@ async fn test_ctl_assign_logs() {
         env.ctl.assign(assignments("server1")).unwrap();
         assert_eq!(logs.text(), expected);
     }
+}
+
+/// The log of a new version shows the leaders of the shards, and the
+/// authorities, in order and as text.
+#[test]
+fn test_logged_debug() {
+    let shard = |shard, leader: &str| ShardAssignment {
+        shard,
+        leader: leader.into(),
+        ..ShardAssignment::default()
+    };
+    let namespace = |assignments| NamespaceShardsAssignment {
+        assignments,
+        ..NamespaceShardsAssignment::default()
+    };
+    let namespaces = [
+        (
+            "ns".to_owned(),
+            namespace(vec![shard(3, "s3:1"), shard(2, "")]),
+        ),
+        (DEFAULT_NAMESPACE.to_owned(), namespace(vec![])),
+    ];
+    let message = ShardAssignments {
+        namespaces: namespaces.into_iter().collect(),
+        allowed_authorities: vec![b"b:1".to_vec(), b"a\xff:1".to_vec()],
+        ..ShardAssignments::default()
+    };
+    assert_eq!(
+        format!("{:?}", Logged(&message)),
+        r#"Assignments { leaders: {"default": {}, "ns": {2: "", 3: "s3:1"}}, allowed_authorities: {"a\\xff:1", "b:1"}, .. }"#
+    );
 }

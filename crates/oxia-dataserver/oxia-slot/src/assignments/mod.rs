@@ -21,8 +21,6 @@ mod client_updates;
 mod slot_assignments;
 
 pub use self::assignments::Assignments;
-pub(crate) use self::assignments::Logged;
-pub(crate) use self::assignments::generate_assignments;
 pub(crate) use self::client_updates::ClientUpdates;
 pub(crate) use self::slot_assignments::SlotAssignments;
 
