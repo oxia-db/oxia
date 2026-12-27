@@ -70,7 +70,7 @@ const LATE: Duration = Duration::from_millis(300);
 fn test_split_child_holds_the_records_of_its_range() {
     scenario(
         "test_split_child_holds_the_records_of_its_range",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, CORES);
             let parent = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -162,7 +162,7 @@ fn test_split_child_holds_the_records_of_its_range() {
 fn test_split_child_whose_leader_died_as_it_installed_holds_its_range() {
     scenario(
         "test_split_child_whose_leader_died_as_it_installed_holds_its_range",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, CORES);
             let parent = Coordinator::new(&cluster);
             let mut history = History::new();
@@ -235,7 +235,7 @@ fn test_split_child_whose_leader_died_as_it_installed_holds_its_range() {
 fn test_election_while_both_followers_install_a_snapshot_keeps_the_writes() {
     scenario(
         "test_election_while_both_followers_install_a_snapshot_keeps_the_writes",
-        |_| async move {
+        || async move {
             elect_while_both_followers_install(|cluster, leader| {
                 net::partition(Group::outside(), cluster.machine(leader));
             })
@@ -251,7 +251,7 @@ fn test_election_while_both_followers_install_a_snapshot_keeps_the_writes() {
 fn test_election_while_a_slow_leader_sends_both_snapshots_keeps_the_writes() {
     scenario(
         "test_election_while_a_slow_leader_sends_both_snapshots_keeps_the_writes",
-        |_| async move {
+        || async move {
             elect_while_both_followers_install(|cluster, leader| {
                 let slow = DiskFaults::new().slow(1.0, 5 * HELD_INSTALL);
                 cluster.disk(leader).set_faults(slow);
@@ -270,7 +270,7 @@ fn test_election_while_a_slow_leader_sends_both_snapshots_keeps_the_writes() {
 fn test_kill_while_a_snapshot_takes_its_place_keeps_the_writes() {
     scenario(
         "test_kill_while_a_snapshot_takes_its_place_keeps_the_writes",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, CORES);
             let parent = Coordinator::new(&cluster);
             let mut history = History::new();
@@ -312,7 +312,7 @@ fn test_kill_while_a_snapshot_takes_its_place_keeps_the_writes() {
 fn test_power_loss_after_a_kill_while_a_snapshot_takes_its_place_keeps_the_writes() {
     scenario(
         "test_power_loss_after_a_kill_while_a_snapshot_takes_its_place_keeps_the_writes",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, CORES);
             let parent = Coordinator::new(&cluster);
             let mut history = History::new();
@@ -361,7 +361,7 @@ fn test_power_loss_after_a_kill_while_a_snapshot_takes_its_place_keeps_the_write
 fn test_stops_at_any_operation_of_an_install_keep_the_writes() {
     scenario(
         "test_stops_at_any_operation_of_an_install_keep_the_writes",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, CORES);
             let parent = Coordinator::new(&cluster);
             let mut history = History::new();

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime};
 /// move: the servers read them as they do in production.
 #[test]
 fn test_the_clocks_of_std_follow_the_simulation() {
-    oxia_integration::test("test_the_clocks_of_std_follow_the_simulation", |_| async {
+    oxia_integration::test("test_the_clocks_of_std_follow_the_simulation", || async {
         let hour = Duration::from_secs(3600);
         let (instant, wall) = (Instant::now(), SystemTime::now());
         oxia_rt::sleep(hour).await;

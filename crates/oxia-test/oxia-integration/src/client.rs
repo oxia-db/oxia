@@ -20,11 +20,12 @@ use http::HeaderMap;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CreateSessionRequest, CreateSessionResponse, GetRequest, GetResponse,
-    ListRequest, ListResponse, PutRequest, PutResponse, RangeScanRequest, RangeScanResponse,
-    ReadRequest, ReadResponse, SessionHeartbeat, Status as KvStatus, WriteRequest, WriteResponse,
+    ListRequest, ListResponse, NotificationsRequest, PutRequest, PutResponse, RangeScanRequest,
+    RangeScanResponse, ReadRequest, ReadResponse, SessionHeartbeat, Status as KvStatus,
+    WriteRequest, WriteResponse,
 };
 use oxia_rpc::client::{ClientPool, ClientStream};
-use oxia_shard_old::DEFAULT_SEGMENT_SIZE;
+use oxia_shard::DEFAULT_SEGMENT_SIZE;
 
 use super::checks::wait_until;
 use super::cluster::Cluster;
@@ -191,6 +192,55 @@ impl<'c> Client<'c> {
         })
     }
 
+    /// Opens a call of each method that reads the shard, on server `i`, which the client doesn't
+    /// read, as [`stall_scan`](Self::stall_scan) does: `Read`, of the records of `keys`, `List`,
+    /// `RangeScan` and `GetNotifications`.
+    ///
+    /// # Errors
+    ///
+    /// The status that opening a call failed with.
+    pub async fn stall_reads(&self, i: usize, keys: &[String]) -> Result<Vec<StalledRead>, Status> {
+        let gets = keys.iter().map(|key| GetRequest {
+            key: key.as_str().into(),
+            include_value: true,
+            ..GetRequest::default()
+        });
+        let read = ReadRequest {
+            shard: Some(self.shard),
+            gets: gets.collect(),
+            ..ReadRequest::default()
+        };
+        let list = ListRequest {
+            shard: Some(self.shard),
+            ..ListRequest::default()
+        };
+        let scan = RangeScanRequest {
+            shard: Some(self.shard),
+            ..RangeScanRequest::default()
+        };
+        let notifications = NotificationsRequest {
+            shard: self.shard,
+            start_offset_exclusive: Some(-1),
+            ..NotificationsRequest::default()
+        };
+        let mut stalled = Vec::new();
+        for (method, request) in [
+            ("Read", read.encode_to_bytes()),
+            ("List", list.encode_to_bytes()),
+            ("RangeScan", scan.encode_to_bytes()),
+            ("GetNotifications", notifications.encode_to_bytes()),
+        ] {
+            let pool = ClientPool::new(None, None);
+            let stream = self.open_encoded(&pool, i, method, request, None).await?;
+            stalled.push(StalledRead {
+                method,
+                stream,
+                _pool: pool,
+            });
+        }
+        Ok(stalled)
+    }
+
     /// Creates a session on server `i`, which ends once `timeout` passes
     /// without a keep-alive, and returns its id.
     ///
@@ -308,10 +358,22 @@ impl<'c> Client<'c> {
         request: &impl Message,
         timeout: Option<Duration>,
     ) -> Result<ClientStream, Status> {
+        let request = request.encode_to_bytes();
+        self.open_encoded(pool, i, method, request, timeout).await
+    }
+
+    async fn open_encoded(
+        &self,
+        pool: &ClientPool,
+        i: usize,
+        method: &str,
+        request: Bytes,
+        timeout: Option<Duration>,
+    ) -> Result<ClientStream, Status> {
         let client = pool.connect(&self.cluster.public_address(i))?;
         let method = format!("/io.oxia.proto.v1.OxiaClient/{method}");
         let stream = client.open(&method, HeaderMap::new(), timeout).await?;
-        stream.send_last_message(request.encode_to_bytes()).await?;
+        stream.send_last_message(request).await?;
         Ok(stream)
     }
 }
@@ -339,6 +401,37 @@ impl StalledScan {
     /// The status that the call ended with.
     pub async fn read_on(self) -> Result<Vec<GetResponse>, Status> {
         read_scan(&self.stream).await
+    }
+}
+
+/// A read that its client doesn't take, from [`Client::stall_reads`]. Dropped, it cancels the call.
+#[derive(Debug)]
+pub struct StalledRead {
+    /// The method of the call.
+    pub method: &'static str,
+    stream: ClientStream,
+    /// Its connection, which closes with it.
+    _pool: ClientPool,
+}
+
+impl StalledRead {
+    /// Takes the read to its end, and returns how many results it gave: records, keys, or batches of
+    /// notifications.
+    ///
+    /// # Errors
+    ///
+    /// The status that the call ended with.
+    pub async fn read_on(self) -> Result<usize, Status> {
+        let mut results = 0;
+        while let Some(message) = self.stream.message().await? {
+            results += match self.method {
+                "Read" => decode::<ReadResponse>(&message)?.gets.len(),
+                "List" => decode::<ListResponse>(&message)?.keys.len(),
+                "RangeScan" => decode::<RangeScanResponse>(&message)?.records.len(),
+                _ => 1,
+            };
+        }
+        Ok(results)
     }
 }
 

@@ -50,7 +50,7 @@ const PADS: usize = 5;
 fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
     costly_scenario(
         "test_leader_retries_the_apply_whose_wal_read_fails_past_retention",
-        |_| async move {
+        || async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
             let cluster = Cluster::new(3, cores);
             let coordinator = Coordinator::new(&cluster);
@@ -143,7 +143,7 @@ const IN_FLIGHT: usize = 20;
 fn test_wal_survives_a_leader_crash_mid_append() {
     scenario(
         "test_wal_survives_a_leader_crash_mid_append",
-        |_| async move { crash_mid_append(|leader| leader).await },
+        || async move { crash_mid_append(|leader| leader).await },
     );
 }
 
@@ -154,7 +154,7 @@ fn test_wal_survives_a_leader_crash_mid_append() {
 fn test_wal_survives_a_follower_crash_mid_append() {
     scenario(
         "test_wal_survives_a_follower_crash_mid_append",
-        |_| async move { crash_mid_append(|leader| (leader + 1) % 3).await },
+        || async move { crash_mid_append(|leader| (leader + 1) % 3).await },
     );
 }
 
@@ -212,7 +212,7 @@ async fn crash_mid_append(crashed: impl Fn(usize) -> usize) -> Vec<String> {
 fn test_wal_restarts_after_a_snapshot_install() {
     costly_scenario(
         "test_wal_restarts_after_a_snapshot_install",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -257,7 +257,7 @@ fn test_wal_restarts_after_a_snapshot_install() {
 /// goes on once the disk has room again. Every acknowledged write survives.
 #[test]
 fn test_wal_goes_on_after_a_full_disk() {
-    costly_scenario("test_wal_goes_on_after_a_full_disk", |_| async move {
+    costly_scenario("test_wal_goes_on_after_a_full_disk", || async move {
         let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
         let coordinator = Coordinator::new(&cluster);
         let client = Client::new(&cluster);
@@ -313,7 +313,7 @@ fn test_wal_goes_on_after_a_full_disk() {
 /// acknowledged write survives.
 #[test]
 fn test_wal_goes_on_after_a_write_error() {
-    scenario("test_wal_goes_on_after_a_write_error", |_| async move {
+    scenario("test_wal_goes_on_after_a_write_error", || async move {
         let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
         let coordinator = Coordinator::new(&cluster);
         let client = Client::new(&cluster);
@@ -369,7 +369,7 @@ const MARKED: usize = 20;
 fn test_write_refused_by_a_server_that_does_not_lead_is_in_no_log() {
     scenario(
         "test_write_refused_by_a_server_that_does_not_lead_is_in_no_log",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
