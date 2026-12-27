@@ -21,17 +21,20 @@ use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
 };
 use roble::Fs;
+use tokio::sync::mpsc;
 
 use crate::error::ShardError;
 use crate::leader::quorum::{Proposal, ProposalWriter};
 use crate::leader::session::Sessions;
 use crate::leader::{ReplicaReader, Serving};
 use crate::provider::ReplicationProvider;
-use crate::write_stream;
 use crate::{
     Gets, Keys, Notifications, Promise, Records, Role, SequenceUpdates, ShardHandle, ShardReader,
     ShardSession, ShardWriter,
 };
+
+/// The writes of a stream that wait for the client to take their responses.
+pub const MAX_WRITE_STREAM_PENDING_WRITES: usize = 1024;
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
     /// What `take` takes of what the leader of the shard serves its clients with.
@@ -84,7 +87,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for ShardHan
         answer: impl AsyncFnMut(WriteResponse) -> Result<(), E>,
     ) -> Result<(), E> {
         let streams = self.ask_leader(|leader| Rc::clone(leader.replica.streams()))?;
-        let writing = write_stream::run(self, next, answer);
+        let writing = write_stream(self, next, answer);
         let ended = streams.run_until_cancelled(writing).await;
         let role = Role::Leader;
         ended.unwrap_or_else(|| Err(ShardError::NotLeader { role }.into()))
@@ -138,3 +141,44 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardSession for ShardHa
         sessions.close_session(session_id).await
     }
 }
+
+/// Has `shard` take the requests that `next` gives, and `answer` its responses, in their order: see
+/// [`ShardWriter::write_stream`].
+async fn write_stream<E: From<ShardError>>(
+    shard: &impl ShardWriter,
+    mut next: impl AsyncFnMut() -> Result<Option<WriteRequest>, E>,
+    mut answer: impl AsyncFnMut(WriteResponse) -> Result<(), E>,
+) -> Result<(), E> {
+    // The writes that the shard took, in their order
+    let (slots, mut written) =
+        mpsc::channel::<Promise<WriteResponse>>(MAX_WRITE_STREAM_PENDING_WRITES);
+    let receiving = async move {
+        loop {
+            // As Go's, which takes a slot for a response before it writes
+            let slot = slots.reserve().await;
+            let slot = slot.expect("the responses are sent while the requests are received");
+            let Some(request) = next().await? else {
+                break;
+            };
+            slot.send(shard.write(request).await?);
+        }
+        // The stream ends with the last response
+        drop(slots);
+        Ok::<(), E>(())
+    };
+    let sending = async {
+        while let Some(response) = written.recv().await {
+            answer(response.await?).await?;
+        }
+        Ok(())
+    };
+    tokio::select! {
+        biased;
+        Err(error) = receiving => Err(error),
+        sent = sending => sent,
+    }
+}
+
+#[cfg(test)]
+#[path = "test/clients.rs"]
+mod tests;

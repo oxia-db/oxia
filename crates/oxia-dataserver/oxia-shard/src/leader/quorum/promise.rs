@@ -83,5 +83,5 @@ impl<T> Future for Promise<T> {
 }
 
 #[cfg(test)]
-#[path = "test/promise.rs"]
+#[path = "../../test/leader/quorum/promise.rs"]
 mod tests;

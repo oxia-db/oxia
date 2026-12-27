@@ -90,8 +90,9 @@ what one owner has, as the quorum in `leader`, since only a leader has one. What
 own is in the nearest directory that they share, as the log of a shard and its replica,
 which every state has in its turn. So the path of a file says what it is a part of, and a
 change of one state of a shard stays in one directory. At the root of a crate are its docs
-and its trait, in `lib.rs`, and its one error, in `error.rs`. The `mod.rs` of a directory
-says what it holds. A configuration is a `Config`, in a file apart from what is made of it,
+and the traits that others use, in `lib.rs`, its one error, in `error.rs`, and what the crate
+is about, with a file for each thing: no directory has the name of its crate. The `mod.rs` of
+a directory says what it holds. A configuration is a `Config`, in a file apart from what is made of it,
 and where a trait has the full name, its type has the short one, as `Database` and
 `Db`. What is at the root of each crate, and in each directory:
 
@@ -123,12 +124,12 @@ oxia-config
   storage           the logs, the databases and the notifications
   scheduler         the periodic tasks
 
-oxia-shard        ShardDirector, ShardError, and the Director with its configuration
-  shard             Shard, and a trait for each of its callers: ShardWriter, ShardReader,
-                    ShardSession, ShardControl and ShardReplication; the ShardHandle, which
-                    implements them; its actor, with the messages that it takes and the state
-                    that it has; what it publishes; and how its log and its replica open and
-                    close
+oxia-shard        ShardDirector, Shard, and a trait for each of its callers: ShardWriter,
+                  ShardReader, ShardSession, ShardControl and ShardReplication; ShardError; the
+                  Director with its configuration and its metrics; and the shard: the
+                  ShardHandle, which implements the traits, in a file for each kind of caller;
+                  its actor, the messages that it takes, and what each does to its state; what it
+                  publishes; and how its log and its replica open and close
   notmember         NotMember
   fenced            Fenced, and how a shard is fenced in a new term
   follower          Follower, its Upstream, and the install of a snapshot
@@ -140,7 +141,7 @@ oxia-shard        ShardDirector, ShardError, and the Director with its configura
     session         the Sessions of the clients: the live ones, their records, and their expiry
   log               the Log, for the one who writes it, its LogReaders, and its offsets
   replica           Replica: the database, and what applies the log to it
-  replication       the calls to the followers, and the streams that a shard serves
+  provider          what a leader calls the other members with
 
 oxia-db           Database, DatabaseReader, DbError
   db                the Db, which makes the changes, its DbReaders, and what it keeps

@@ -30,6 +30,7 @@ use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::leader::quorum::Committed;
 use crate::leader::quorum::quorum::{MAX_APPENDS_IN_A_ROW, MAX_UNAPPLIED_WRITES, Quorum, Started};
 use crate::leader::quorum::{FollowerHead, Observer, Proposal, ProposalWriter, Voter};
 use crate::leader::tests::{Env, SHARD, simulate};
@@ -37,7 +38,6 @@ use crate::log::Log;
 use crate::log::LogReader;
 #[cfg(not(target_env = "msvc"))]
 use crate::log::tests::open_log;
-use crate::promise::Committed;
 use crate::provider::tests::FakeReplicationProvider;
 use crate::replica::Answers;
 use crate::replica::Replica;

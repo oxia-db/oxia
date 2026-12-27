@@ -32,8 +32,8 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use super::Replica;
 use crate::env::ShardEnv;
 use crate::error::ShardError;
+use crate::leader::quorum::Committed;
 use crate::log::{LogReader, WatchedOffset, to_offset};
-use crate::promise::Committed;
 
 /// Who waits for the entry of a proposal to be applied. Dropped, it tells them that the entry
 /// wasn't: the term ended before that.

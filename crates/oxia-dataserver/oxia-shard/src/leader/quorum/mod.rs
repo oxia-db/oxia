@@ -35,12 +35,15 @@ mod committing;
 mod downstream;
 mod majority;
 mod members;
+mod promise;
 mod proposal;
 mod quorum;
 mod votes;
 
 use self::majority::majority;
 pub use self::members::{FollowerHead, NewFollower, Observer};
+pub(crate) use self::promise::Committed;
+pub use self::promise::Promise;
 pub(crate) use self::proposal::{Proposal, ProposalWriter};
 pub(crate) use self::quorum::Quorum;
 use self::votes::Voter;

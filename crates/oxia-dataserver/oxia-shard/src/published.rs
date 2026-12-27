@@ -12,18 +12,53 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What a shard publishes, for the calls that don't wait for its changes.
+//! What a shard publishes, for the calls that don't wait for its changes: its role, its status, and
+//! what its leader serves the clients with.
 
 use std::cell::RefCell;
 
+use buffa::EnumValue;
+use oxia_db::Stats;
 #[cfg(any(test, feature = "test-util"))]
 use oxia_db::WeakDbReader;
+use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use crate::error::ShardError;
 use crate::leader::Serving;
 use crate::log::LogReader;
-use crate::{Role, ShardStatus};
+
+/// The role of a shard on this server, as Go's serving status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// The shard has no term: its database recorded none, or it closed.
+    NotMember,
+    /// The shard is fenced in its term: it neither leads nor follows yet.
+    Fenced,
+    /// The shard follows the leader of its term.
+    Follower,
+    /// The shard leads its term.
+    Leader,
+}
+
+/// The status of a shard.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShardStatus {
+    /// The term of the shard.
+    pub term: i64,
+    /// The role of the shard in its term.
+    pub role: Role,
+    /// The offset of the last entry of the log: appended by a follower, synced
+    /// by a leader.
+    pub head_offset: i64,
+    /// The offset of the last entry committed.
+    pub commit_offset: i64,
+    /// The statistics of the database, which only a leader with a database
+    /// reports.
+    pub stats: Option<Stats>,
+    /// The features pinned by the term, which only a leader reports.
+    pub term_features: Option<Vec<EnumValue<Feature>>>,
+}
 
 /// What a shard publishes, for the calls that don't wait for its changes: its status, for the
 /// coordinator, and what its leader serves the clients with.

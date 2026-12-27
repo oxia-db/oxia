@@ -77,15 +77,18 @@ a module file sees its API at a glance, and a change of the implementation never
 API. `just rust-module-files` checks it, and `just rust-lint` and CI run it.
 
 The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
-- **Root**: `lib.rs`, with the trait of the crate if it has one, and `error.rs`, with its only error type. The type that
-  the crate is about can be there too, if it takes a few files, e.g. `director.rs` of `oxia-shard`, with its `config.rs`
-  and its `metrics.rs`. Everything else is in a directory.
+- **Root**: `lib.rs`, with the traits of the crate that others use, one after the other, so that it shows the whole API;
+  `error.rs`, with its only error type; and what the crate is about, with a file for each thing that is worth a name,
+  e.g. `actor.rs`, `state.rs` and `storage.rs` of `oxia-shard`. A directory never repeats the name of its crate, and
+  what is a line or two, or has one user, is with that user. A part that has files of its own is a directory, e.g.
+  `leader/`.
 - **Ownership**: a directory is inside the one of its owner, e.g. the quorum in `leader/`, as only a leader has one.
   What several own is in the nearest directory that they share.
 - **Names**: the directory of a type is its name in lower case, without a `_`, e.g. `leader/` and `notmember/`.
 - **Traits**: a trait is for what several types implement, e.g. the states of a shard, or for what another crate calls:
   then the trait has the full name and the type a short one, e.g. `Database` and `Db`. Without a trait, the docs
-  of the `mod.rs` say what its main type does.
+  of the `mod.rs` say what its main type does. The `impl`s are in the files of the types, and a trait that is private
+  to the crate is with its module.
 - **Configuration**: it is in a file of its own, e.g. `config.rs`, apart from what is made of it. Its type is a
   `Config`, e.g. `DataSlotConfig`, never `Options`.
 

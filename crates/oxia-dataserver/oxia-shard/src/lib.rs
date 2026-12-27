@@ -51,16 +51,13 @@ mod log;
 mod message;
 mod metrics;
 mod notmember;
-mod promise;
 pub mod provider;
 mod published;
 mod replica;
 mod replication;
 mod state;
-mod status;
 mod storage;
 mod stream;
-mod write_stream;
 
 use std::rc::Rc;
 
@@ -69,20 +66,19 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use roble::Fs;
 
+pub use self::clients::MAX_WRITE_STREAM_PENDING_WRITES;
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::Director;
 pub use self::fenced::FencedHead;
 pub use self::handle::ShardHandle;
 pub use self::leader::{
-    FollowerHead, Leadership, NewFollower, Notifications, Observer, SequenceUpdates,
+    FollowerHead, Leadership, NewFollower, Notifications, Observer, Promise, SequenceUpdates,
 };
 pub use self::metrics::LeaderCount;
-pub use self::promise::Promise;
-pub use self::status::{Role, ShardStatus};
+pub use self::published::{Role, ShardStatus};
 #[cfg(any(test, feature = "test-util"))]
 pub use self::stream::LocalClient;
 pub use self::stream::{Replies, Requests};
-pub use self::write_stream::MAX_WRITE_STREAM_PENDING_WRITES;
 /// The features that the shards support, which the server announces to the coordinator.
 pub use oxia_db::feature;
 /// What the reads of a shard give.
