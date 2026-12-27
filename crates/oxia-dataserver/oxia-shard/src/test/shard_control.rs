@@ -32,10 +32,11 @@ use crate::state::leader::tests::{
     become_leader_with, freeze, new_term, panicking_waker, read_all, simulate, write,
 };
 use crate::{
-    Director, NewTermConfig, ShardControl, ShardDirector, ShardReplication, ShardSession,
-    ShardStatus, ShardWriter,
+    Director, LeaderCount, NewTermConfig, ShardControl, ShardDirector, ShardReplication,
+    ShardSession, ShardStatus, ShardWriter,
 };
 use oxia_stream::LocalClient;
+use tokio::sync::mpsc::unbounded_channel;
 
 /// A new term after the one of an election ends it, as it waits for its followers, who may never
 /// commit its entries. Go's waits for the election.

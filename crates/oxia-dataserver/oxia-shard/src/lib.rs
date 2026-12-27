@@ -51,6 +51,7 @@ mod log;
 mod messages;
 pub mod replication;
 mod shard;
+mod shard_control;
 mod state;
 mod view;
 
