@@ -12,15 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::pin::pin;
+
+use buffa::MessageView;
+use oxia_db::tests::{poll_now, put, puts};
+use oxia_db::{Database, INVALID_OFFSET};
+use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
+use oxia_proto::replication::LogEntryView;
+
 use super::*;
-use crate::log::tests::log_config_with;
+use crate::log::tests::{entry_at, log_config_with};
 use crate::state::leader::quorum::FollowerHead;
 use crate::state::leader::tests::{SHARD, simulate};
 use crate::tests::files::{close_files, record_term};
-use oxia_db::tests::CapturedLogs;
-use oxia_db::tests::poll_now;
-use oxia_db::{Database, INVALID_OFFSET};
-use std::pin::pin;
 
 /// Appends the entry of `value`, even one that no leader proposes, which fails to apply.
 pub(crate) async fn append_value<F: Fs + 'static, R: 'static>(
@@ -48,41 +52,49 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     }
 }
 
+/// Checks that the entry of the proposal of `request` has the next offset of the log, the term
+/// of the leader and a timestamp.
+async fn check_new_proposal(request: impl Fn() -> Proposal + Sync) {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let quorum = lc.quorum().await;
+        for _ in 0..2 {
+            let offset = quorum.reader.next_offset();
+            let written = quorum.write(request()).await.unwrap();
+            assert_eq!(written.await.unwrap().offset, offset);
+
+            let read = entry_at(quorum.reader.wal(), offset).await;
+            let entry = LogEntryView::decode_view(&read).unwrap();
+            assert_eq!((entry.term, entry.offset), (1, offset));
+            assert_ne!(entry.timestamp, 0);
+            assert_eq!(entry.value, request().into_value().at(SHARD, offset));
+        }
+        lc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_new_write_proposal() {
+    check_new_proposal(|| Proposal::Write(puts(vec![put("a", "v")]))).await;
+}
+
+#[compio::test]
+async fn test_new_control_proposal() {
+    check_new_proposal(|| {
+        Proposal::Control(ControlRequest {
+            value: RecordChecksumRequest::default().into(),
+            ..ControlRequest::default()
+        })
+    })
+    .await;
+}
+
 /// An entry fits in a segment with the header of its record.
 #[test]
 fn test_max_entry_size() {
     let config = log_config_with("wal".as_ref(), 64 * 1024);
     assert_eq!(max_entry_size(&config), 64 * 1024 - 12);
-}
-
-/// The worker of a term runs by itself. A leader alone commits what its disk holds, and hands the write to
-/// what applies it. A freeze refuses the writes that come after it.
-#[compio::test]
-async fn a_leader_alone_settles_and_commits_its_writes() {
-    let _logged = CapturedLogs::new(tracing::Level::DEBUG);
-    simulate(async |env| {
-        let (shard, (log, mut db, commit)) = env.open_files().await;
-        record_term(&mut db, 1).await;
-        let head = log.reader().last_entry_id().await.unwrap();
-        let ctx = CancellationToken::new();
-        let (quorum, mut writes) = Quorum::new(ctx, &shard, 1, (log, commit), head, 1);
-        assert_eq!((quorum.term(), quorum.shard().inner.id), (1, SHARD));
-        let _written = quorum.write(Proposal::NoOp).await.unwrap();
-        assert_eq!(quorum.settle().await.unwrap(), 0);
-        // Whether it waits or not
-        for _ in 0..2 {
-            quorum.held(0).await.unwrap();
-        }
-        assert_eq!(quorum.committed.get(), 0);
-        assert_eq!(writes.recv().await.unwrap().offset, 0);
-
-        assert_eq!(quorum.freeze(true).await.unwrap(), 0);
-        quorum.write(Proposal::NoOp).await.unwrap_err();
-        assert_eq!(quorum.freeze(false).await.unwrap(), 0);
-        let (log, _) = quorum.close().await;
-        close_files(log, db).await.unwrap();
-    })
-    .await;
 }
 
 /// A follower can acknowledge an entry before the quorum knows that the disk has it, as the entries are

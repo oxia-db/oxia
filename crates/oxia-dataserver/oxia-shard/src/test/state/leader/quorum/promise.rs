@@ -15,29 +15,19 @@
 use oxia_async::promise;
 
 use super::*;
+use crate::state::leader::tests::simulate;
 
 /// A promise that nobody keeps is the one of a write that was dropped before it was applied.
 #[compio::test]
 async fn test_promise_fails_once_nobody_has_the_write() {
-    let (resolver, committed) = promise();
-    drop(resolver);
-    let error = Promise::new(7, committed).response().await.unwrap_err();
-    assert!(
-        matches!(error, ShardError::EntryNotApplied { offset: 7 }),
-        "{error}"
-    );
-}
-
-/// A client gets the response alone of what the write did.
-#[compio::test]
-async fn a_promise_gives_a_client_the_response() {
-    let (resolver, committed) = promise();
-    let response = WriteResponse::default();
-    let applied = Committed {
-        offset: 7,
-        response: response.clone(),
-    };
-    resolver.resolve(Ok(applied));
-    let answered = Promise::new(7, committed).response().await;
-    assert_eq!(answered.unwrap(), response);
+    simulate(async |_| {
+        let (resolver, committed) = promise();
+        drop(resolver);
+        let error = Promise::new(7, committed).response().await.unwrap_err();
+        assert!(
+            matches!(error, ShardError::EntryNotApplied { offset: 7 }),
+            "{error}"
+        );
+    })
+    .await;
 }

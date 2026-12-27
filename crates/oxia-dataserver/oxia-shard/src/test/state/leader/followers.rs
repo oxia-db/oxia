@@ -22,12 +22,12 @@ use std::time::Duration;
 
 use crate::replication::tests::FakeReplicationProvider;
 use crate::{NewFollower, Role, ShardControl};
-use oxia_db::tests::{put, puts, write_entry};
+use oxia_db::tests::{get_value, put, puts, write_entry};
 
 use super::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
 use super::requests::{
     add_follower, add_observer, become_leader_request, become_leader_with, follower_head, get,
-    new_term, new_term_with_features, write,
+    head, new_term, new_term_with_features, read_all, write,
 };
 use crate::error::ShardError;
 use crate::state::leader::quorum::NO_OP_VALUE;
@@ -35,6 +35,43 @@ use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::replication::{EntryId, Feature};
+
+#[compio::test]
+async fn test_leader_controller_become_leader_rf2() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader_with(
+            &lc,
+            &become_leader_request(1, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(lc.term().await, 1);
+        assert_eq!(lc.settled_role().await, Role::Leader);
+
+        let response = write(&lc, "a").await.unwrap();
+        assert_eq!(response.puts.len(), 1);
+        assert_eq!(response.puts[0].status, Status::OK);
+        assert_eq!(response.puts[0].version.version_id, 0);
+        assert_eq!(env.replication_provider.sent("f1"), vec![0]);
+        let results = read_all(&lc, vec![get_value("a")]).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].status, Status::OK);
+        assert_eq!(results[0].value.as_deref(), Some(&b"a"[..]));
+
+        let response = new_term(&lc, 2).await.unwrap();
+        assert_eq!(head(&response), (1, 0));
+        assert_eq!(lc.term().await, 2);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
+        let err = write(&lc, "a").await.unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        lc.close().await;
+    })
+    .await;
+}
 
 #[compio::test]
 async fn test_leader_controller_add_follower() {

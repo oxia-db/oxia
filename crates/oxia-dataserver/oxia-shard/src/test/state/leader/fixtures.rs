@@ -357,7 +357,55 @@ impl Env {
     }
 }
 
-impl Env {}
+/// A subscription to the notifications of a leader: its task, which dropping
+/// cancels, and how it ended, once it did.
+pub(super) struct Subscription {
+    _task: JoinHandle<()>,
+    ended: Rc<RefCell<Option<Result<(), ShardError>>>>,
+}
+
+impl Subscription {
+    pub(super) fn is_finished(&self) -> bool {
+        self.ended.borrow().is_some()
+    }
+
+    pub(super) async fn join(self, env: &Env) -> Result<(), ShardError> {
+        env.eventually(async || self.is_finished()).await;
+        self.ended.borrow_mut().take().unwrap()
+    }
+}
+
+impl Env {
+    /// Subscribes to the notifications of `lc` after `start`.
+    pub(super) fn subscribe(
+        &self,
+        lc: &Lc,
+        start: Option<i64>,
+    ) -> (Subscription, Rc<RefCell<Vec<NotificationBatch>>>) {
+        let batches = Rc::new(RefCell::new(Vec::new()));
+        let ended = Rc::new(RefCell::new(None));
+        let task = spawn({
+            let (lc, batches, ended) = (lc.clone(), Rc::clone(&batches), Rc::clone(&ended));
+            async move {
+                let request = NotificationsRequestView {
+                    shard: SHARD,
+                    start_offset_exclusive: start,
+                    ..NotificationsRequestView::default()
+                };
+                let result = lc
+                    .get_notifications(&request, async |offset, bytes: &[u8]| {
+                        let batch = NotificationBatch::decode(&mut &bytes[..]).unwrap();
+                        assert_eq!(batch.offset, offset);
+                        batches.borrow_mut().push(batch);
+                        Ok(())
+                    })
+                    .await;
+                *ended.borrow_mut() = Some(result);
+            }
+        });
+        (Subscription { _task: task, ended }, batches)
+    }
+}
 
 impl Env {
     pub(super) async fn try_open(&self) -> Result<Lc, ShardError> {
@@ -440,54 +488,4 @@ pub(crate) fn panicking_waker() -> Waker {
         }
     }
     Waker::from(Arc::new(Panics))
-}
-
-/// A subscription to the notifications of a leader: its task, which dropping
-/// cancels, and how it ended, once it did.
-pub(super) struct Subscription {
-    _task: JoinHandle<()>,
-    ended: Rc<RefCell<Option<Result<(), ShardError>>>>,
-}
-
-impl Subscription {
-    pub(super) fn is_finished(&self) -> bool {
-        self.ended.borrow().is_some()
-    }
-
-    pub(super) async fn join(self, env: &Env) -> Result<(), ShardError> {
-        env.eventually(async || self.is_finished()).await;
-        self.ended.borrow_mut().take().unwrap()
-    }
-}
-
-impl Env {
-    /// Subscribes to the notifications of `lc` after `start`.
-    pub(super) fn subscribe(
-        &self,
-        lc: &Lc,
-        start: Option<i64>,
-    ) -> (Subscription, Rc<RefCell<Vec<NotificationBatch>>>) {
-        let batches = Rc::new(RefCell::new(Vec::new()));
-        let ended = Rc::new(RefCell::new(None));
-        let task = spawn({
-            let (lc, batches, ended) = (lc.clone(), Rc::clone(&batches), Rc::clone(&ended));
-            async move {
-                let request = NotificationsRequestView {
-                    shard: SHARD,
-                    start_offset_exclusive: start,
-                    ..NotificationsRequestView::default()
-                };
-                let result = lc
-                    .get_notifications(&request, async |offset, bytes: &[u8]| {
-                        let batch = NotificationBatch::decode(&mut &bytes[..]).unwrap();
-                        assert_eq!(batch.offset, offset);
-                        batches.borrow_mut().push(batch);
-                        Ok(())
-                    })
-                    .await;
-                *ended.borrow_mut() = Some(result);
-            }
-        });
-        (Subscription { _task: task, ended }, batches)
-    }
 }

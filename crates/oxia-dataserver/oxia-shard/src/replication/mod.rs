@@ -16,7 +16,7 @@
 //! `oxiad/dataserver/rpc/rpc_provider.go`. It calls them with a [`ReplicationProvider`], which opens
 //! the streams of `Replicate` and `SendSnapshot`, and calls `Truncate`. It is the
 //! [`GrpcReplicationProvider`], outside of the tests. What comes in from a leader, on the other
-//! side, is in `handler::replication`, which serves `ShardReplication`.
+//! side, is in `handler::replication`, which serves [`ShardReplication`](crate::ShardReplication).
 //!
 //! Go turns the errors of the calls into Oxia's with `FromGrpcError`. Here
 //! they stay statuses, which a caller reads with
@@ -82,7 +82,7 @@ pub trait ReplicateStreamProvider {
 
 /// The calls of a leader to its followers, as Go's `ReplicationRpcProvider`
 /// interface, which [`GrpcReplicationProvider`] implements: the leader is generic
-/// over it. The followers take them with `ShardReplication`.
+/// over it. The followers take them with [`ShardReplication`](crate::ShardReplication).
 pub trait ReplicationProvider: ReplicateStreamProvider {
     /// Calls `Truncate` on `follower` with `request`, as Go's `Truncate`.
     ///

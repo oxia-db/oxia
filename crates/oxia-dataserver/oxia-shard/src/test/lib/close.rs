@@ -22,7 +22,7 @@ use oxia_stream::LocalClient;
 
 use crate::director::tests::{follow_with_entry, lead, simulate};
 use crate::error::ShardError;
-use crate::{ShardControl, ShardReplication};
+use crate::{Role, ShardControl, ShardDirector, ShardReplication};
 
 #[compio::test]
 async fn test_shards_director_get_or_create_follower_after_close() {
@@ -138,6 +138,34 @@ async fn a_close_goes_on_without_its_caller_behind_a_change() {
         };
         let closed = oxia_rt::timeout(Duration::from_secs(10), closed).await;
         closed.expect("nobody closes the files");
+    })
+    .await;
+}
+
+/// A director that is dropped without a close, as when its server panics, ends its shards: they refuse
+/// their calls at once, and count no more as leaders. A handle that is dropped ends nothing. Nobody closes
+/// their files: the process ends then.
+#[compio::test]
+async fn a_shard_refuses_its_calls_as_its_director_is_dropped() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        let leaders = sd.inner.leaders.clone();
+        drop(sd);
+        let sd = env.director.get(1, Some(Role::Leader)).unwrap();
+        let written = sd.write_and_wait(puts(vec![put("k", "v")]));
+        written.await.unwrap();
+        assert_eq!(leaders.get(), 1);
+
+        drop(env);
+        assert_eq!(leaders.get(), 0);
+        for err in [
+            sd.reading().await.unwrap_err(),
+            sd.new_term(Some(2), None).await.unwrap_err(),
+            sd.get_status().await.unwrap_err(),
+        ] {
+            assert!(matches!(err, ShardError::Closed), "{err}");
+        }
+        sd.close().await;
     })
     .await;
 }

@@ -15,8 +15,6 @@
 //! The shared fixtures of the leader's tests: the calls that the tests make to the leader, and the
 //! requests they send.
 
-#![allow(unused_imports, reason = "the calls of the next parts use the rest")]
-
 use crate::log::tests::entry_at;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{
@@ -215,30 +213,6 @@ pub(super) fn scanned_keys(records: Vec<GetResponse>) -> Vec<String> {
         .collect()
 }
 
-/// The value of the record at `key` that a read of the leader returns.
-pub(super) async fn read_value(lc: &Lc, key: &str) -> Option<Vec<u8>> {
-    let request = ReadRequest {
-        gets: vec![GetRequest {
-            key: key.as_bytes().to_vec(),
-            include_value: true,
-            ..GetRequest::default()
-        }],
-        ..ReadRequest::default()
-    };
-    let bytes = request.encode_to_vec();
-    let value = RefCell::new(None);
-    lc.read_each(
-        &ReadRequestView::decode_view(&bytes).unwrap(),
-        async |response| {
-            *value.borrow_mut() = response.value.clone();
-            Ok(())
-        },
-    )
-    .await
-    .unwrap();
-    value.into_inner()
-}
-
 pub(super) fn indexed_puts() -> WriteRequest {
     let indexed = ["/a", "/b", "/c", "/d", "/e"]
         .into_iter()
@@ -358,4 +332,28 @@ pub(super) async fn remove_observer(
     target_shard: i64,
 ) -> Result<(), ShardError> {
     lc.remove_observer(term, follower, target_shard).await
+}
+
+/// The value of the record at `key` that a read of the leader returns.
+pub(super) async fn read_value(lc: &Lc, key: &str) -> Option<Vec<u8>> {
+    let request = ReadRequest {
+        gets: vec![GetRequest {
+            key: key.as_bytes().to_vec(),
+            include_value: true,
+            ..GetRequest::default()
+        }],
+        ..ReadRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let value = RefCell::new(None);
+    lc.read_each(
+        &ReadRequestView::decode_view(&bytes).unwrap(),
+        async |response| {
+            *value.borrow_mut() = response.value.clone();
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    value.into_inner()
 }

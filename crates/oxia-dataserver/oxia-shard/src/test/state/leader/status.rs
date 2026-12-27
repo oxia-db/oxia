@@ -15,14 +15,17 @@
 //! The tests of the status of the shard, its features, its logs and its freeze.
 
 use std::pin::pin;
+use std::task::Poll;
 
-use crate::{NewTermConfig, Role, ShardControl, ShardWriter};
+use crate::{NewTermConfig, Role, ShardControl, ShardSession, ShardWriter};
+use oxia_proto::io::oxia::proto::v1::Status;
 
 use oxia_db::tests::{control_entry, feature_enable, poll_now, put, puts};
 
 use super::fixtures::simulate;
 use super::requests::{
-    become_leader, capture_logs, delete_shard, freeze, new_term, new_term_with_features, write,
+    become_leader, capture_logs, delete_shard, freeze, new_term, new_term_with_features,
+    read_value, write,
 };
 use crate::error::ShardError;
 use buffa::EnumValue;
@@ -217,6 +220,52 @@ async fn test_leader_controller_logs() {
              term=2",
         ]
     );
+}
+
+#[compio::test]
+async fn test_leader_controller_freeze() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+
+        let head_offset = freeze(&lc, 1, true).await.unwrap();
+        assert_eq!(head_offset, 0);
+        assert_eq!(lc.settled_role().await, Role::Leader);
+        assert_eq!(lc.term().await, 1);
+
+        // The writes are refused at once while frozen, and the head doesn't advance
+        for refused in [
+            poll_now(lc.write(puts(vec![put("b", "b")]))).map_ok(drop),
+            poll_now(lc.create_session(5_000, b"client")).map_ok(drop),
+            poll_now(lc.close_session(0)),
+        ] {
+            let refused = matches!(refused, Poll::Ready(Err(ShardError::NotLeader { .. })));
+            assert!(refused);
+        }
+        assert_eq!(lc.get_status().await.unwrap().head_offset, 0);
+
+        // The reads go on
+        assert_eq!(read_value(&lc, "a").await, Some(b"a".to_vec()));
+
+        let err = freeze(&lc, 99, false).await.unwrap_err();
+        assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
+
+        freeze(&lc, 1, false).await.unwrap();
+        let response = write(&lc, "b").await.unwrap();
+        assert_eq!(response.puts[0].status, Status::OK);
+        assert_eq!(lc.get_status().await.unwrap().head_offset, 1);
+
+        // A new term clears the freeze, and the fenced shard can't freeze
+        new_term(&lc, 2).await.unwrap();
+        let err = freeze(&lc, 2, true).await.unwrap_err();
+        assert!(
+            matches!(err, ShardError::NotLeader { role: Role::Fenced }),
+            "{err}"
+        );
+
+        lc.close().await;
+    })
+    .await;
 }
 
 /// As Go's `TestLeaderController_FreezeCoversAcceptedWrites`: the write is

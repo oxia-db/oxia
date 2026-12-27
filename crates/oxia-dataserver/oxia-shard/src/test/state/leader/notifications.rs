@@ -443,16 +443,3 @@ fn sequential(delta: u64) -> PutRequest {
         ..put("a", [0])
     }
 }
-
-/// The updates of a sequence end with the reads of the leader, also those that nobody waited for.
-#[compio::test]
-async fn the_updates_of_a_sequence_end_with_the_leader() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        let mut updates = lc.sequence_updates(b"a").await.unwrap();
-        lc.write_and_wait(puts(vec![sequential(1)])).await.unwrap();
-        lc.close().await;
-        assert!(updates.next().await.is_none());
-    })
-    .await;
-}

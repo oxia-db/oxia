@@ -141,10 +141,3 @@ fn a_closed_database_is_a_closed_shard() {
     let error = ShardError::from(DbError::UnsupportedControlRequest);
     assert!(matches!(error, ShardError::DatabaseFailed(_)), "{error}");
 }
-
-#[test]
-fn a_term_without_notifications_has_the_status_that_go_gives_it() {
-    let status = ShardError::NotificationsNotEnabled.status();
-    let protocol = ProtocolError::from_status(&status);
-    assert_eq!(protocol, Some(ProtocolError::NotificationsNotEnabled));
-}

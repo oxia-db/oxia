@@ -15,18 +15,24 @@
 //! The tests of the calls that open a shard and move it from one role to the next, and of
 //! those that it serves in each.
 
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::task::Poll;
+use std::time::Duration;
 
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use oxia_db::tests::{CapturedLogs, poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_key::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::{ListRequestView, PutRequest};
 use oxia_stream::LocalClient;
 
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, Sd, lead, simulate};
 use crate::error::ShardError;
-use crate::{Leadership, Role, ShardControl, ShardDirector, ShardReplication, ShardWriter};
+use crate::{
+    Leadership, NewTermConfig, Role, ShardControl, ShardDirector, ShardReader, ShardReplication,
+    ShardWriter,
+};
 
 /// A new term without a number is the one after the shard's, for a server without a coordinator: also
 /// the first one, which opens it, those of calls that wait for each other, and none after the last.
@@ -200,6 +206,177 @@ async fn it_counts_the_shards_that_lead() {
     .await;
 }
 
+type Stream<'a> = Pin<Box<dyn Future<Output = Result<(), ShardError>> + 'a>>;
+
+/// The streams of the clients of `sd`: the notifications, the updates of a sequence, and the writes
+/// of a client that sends none.
+fn streams(sd: &Sd) -> [Stream<'_>; 3] {
+    let notifications = async {
+        let mut notifications = sd.notifications(None).await?;
+        loop {
+            notifications.next().await?;
+        }
+    };
+    let updates = async {
+        let mut updates = sd.sequence_updates(b"s").await?;
+        while updates.next().await.is_some() {}
+        Ok(())
+    };
+    let writes = async {
+        let responses = sd.write_stream(stream::pending::<Result<_, ShardError>>());
+        responses.try_for_each(async |_| Ok(())).await
+    };
+    [Box::pin(notifications), Box::pin(updates), Box::pin(writes)]
+}
+
+fn assert_wait(streams: &mut [Stream<'_>; 3]) {
+    for stream in streams {
+        assert!(poll_now(stream.as_mut()).is_pending());
+    }
+}
+
+/// Checks that `streams` have ended, each as its client hears it.
+fn assert_ended(streams: [Stream<'_>; 3]) {
+    let [notifications, updates, writes] = streams.map(poll_now);
+    let closed = matches!(notifications, Poll::Ready(Err(ShardError::Closed)));
+    assert!(closed, "{notifications:?}");
+    assert!(matches!(updates, Poll::Ready(Ok(()))), "{updates:?}");
+    let role = Role::Leader;
+    assert!(
+        matches!(&writes, Poll::Ready(Err(ShardError::NotLeader { role: r })) if *r == role),
+        "{writes:?}"
+    );
+}
+
+/// The streams of the clients go on across the terms that the shard leads, and end as it follows
+/// another leader, which refuses those that come, as it closes, and as it is deleted. Those that ended
+/// don't go on as it leads again.
+#[compio::test]
+async fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_closes() {
+    simulate(async |env| {
+        for (id, is_deleted) in [(1, false), (2, true)] {
+            let sd = lead(&env, id, 1, None).await;
+            let mut before = streams(&sd);
+            let mut unheard = streams(&sd);
+            assert_wait(&mut before);
+            assert_wait(&mut unheard);
+            let config = NewTermConfig {
+                notifications_enabled: true,
+                ..NewTermConfig::default()
+            };
+            let fenced = sd.new_term(Some(2), Some(config)).await;
+            fenced.unwrap();
+            assert_wait(&mut before);
+            lead_again(&sd, 2).await.unwrap();
+            assert_wait(&mut before);
+
+            sd.truncate(2, INVALID_OFFSET).await.unwrap();
+            assert_ended(before);
+            for refused in streams(&sd) {
+                let err = refused.await.unwrap_err();
+                let role = Role::Follower;
+                assert!(
+                    matches!(err, ShardError::NotLeader { role: r } if r == role),
+                    "{err}"
+                );
+            }
+
+            // Those that come now go on until the shard closes, which doesn't wait for the streams
+            // of a client that stops reading, as nothing runs them
+            lead_again(&sd, 2).await.unwrap();
+            assert_ended(unheard);
+            let mut after = streams(&sd);
+            assert_wait(&mut after);
+            let closing = async {
+                if is_deleted {
+                    sd.delete(2).await
+                } else {
+                    sd.close().await;
+                    Ok(())
+                }
+            };
+            let closed = oxia_rt::timeout(Duration::from_secs(10), closing).await;
+            closed.expect("a stream holds the shard").unwrap();
+            assert_ended(after);
+            for refused in streams(&sd) {
+                let err = refused.await.unwrap_err();
+                assert!(matches!(err, ShardError::Closed), "{err}");
+            }
+        }
+    })
+    .await;
+}
+
+/// A stream that ended gives nothing more, though a write committed something for it before.
+#[compio::test]
+async fn an_ended_stream_gives_nothing_that_was_left() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        let mut notifications = sd.notifications(None).await.unwrap();
+        notifications.next().await.unwrap();
+        let mut updates = sd.sequence_updates(b"s").await.unwrap();
+        let sequential = PutRequest {
+            sequence_key_delta: vec![1],
+            partition_key: Some("p".into()),
+            ..put("s", "v")
+        };
+        for _ in 0..3 {
+            let request = puts(vec![sequential.clone()]);
+            sd.write_and_wait(request).await.unwrap();
+        }
+        let (first, _) = notifications.next().await.unwrap();
+        assert_eq!(first, 0);
+        assert!(updates.next().await.is_some());
+        sd.write_and_wait(puts(vec![sequential])).await.unwrap();
+
+        sd.new_term(Some(2), None).await.unwrap();
+        sd.truncate(2, 3).await.unwrap();
+        for _ in 0..2 {
+            let ended = notifications.next().await;
+            assert!(matches!(ended, Err(ShardError::Closed)), "{ended:?}");
+            assert_eq!(updates.next().await, None);
+        }
+        sd.close().await;
+    })
+    .await;
+}
+
+/// A shard that closes, or that is deleted, ends the reads of the clients that take no more. They
+/// go on while it only changes its role, though it takes no others.
+#[compio::test]
+async fn it_ends_the_reads_of_the_clients_before_it_closes_its_database() {
+    simulate(async |env| {
+        for (id, is_deleted) in [(1, false), (2, true)] {
+            let sd = lead(&env, id, 1, None).await;
+            // Nothing runs it
+            let mut read = sd.list(&ListRequestView::default()).await.unwrap();
+            sd.new_term(Some(2), None).await.unwrap();
+            sd.truncate(2, INVALID_OFFSET).await.unwrap();
+            let err = sd.reading().await.unwrap_err();
+            let role = Role::Follower;
+            assert!(
+                matches!(err, ShardError::NotLeader { role: r } if r == role),
+                "{err}"
+            );
+            let closing = async {
+                if is_deleted {
+                    sd.delete(2).await
+                } else {
+                    sd.close().await;
+                    Ok(())
+                }
+            };
+            let closed = oxia_rt::timeout(Duration::from_secs(10), closing).await;
+            closed.expect("the read holds the shard").unwrap();
+            let err = ShardError::from(read.next().await.unwrap_err());
+            assert!(matches!(err, ShardError::Closed), "{err}");
+            let err = sd.reading().await.unwrap_err();
+            assert!(matches!(err, ShardError::Closed), "{err}");
+        }
+    })
+    .await;
+}
+
 /// A namespace that can't name a directory makes no shard: it would keep it, and never open its files.
 /// The next call makes the shard, in its own.
 #[compio::test]
@@ -217,6 +394,37 @@ async fn test_shards_director_open_with_an_invalid_namespace() {
         sd.close().await;
     })
     .await;
+}
+
+/// The key sorting of a new term opens the store of a new shard with it.
+#[compio::test]
+async fn test_shards_director_open_with_the_key_sorting_of_the_term() {
+    for (key_sorting, expected) in [
+        (Encoder::Natural, ["a/b", "aa"]),
+        (Encoder::Hierarchical, ["aa", "a/b"]),
+    ] {
+        simulate(async |env| {
+            let sd = lead(&env, 1, 1, Some(key_sorting)).await;
+            sd.write_and_wait(puts(vec![put("aa", "v"), put("a/b", "v")]))
+                .await
+                .unwrap();
+            let request = ListRequestView {
+                start_inclusive: b"a",
+                end_exclusive: b"z/z/z",
+                ..ListRequestView::default()
+            };
+            let mut keys = Vec::new();
+            sd.list_each(&request, async |key: &[u8]| {
+                keys.push(String::from_utf8(key.to_vec()).unwrap());
+                Ok(())
+            })
+            .await
+            .unwrap();
+            assert_eq!(keys, expected, "{key_sorting:?}");
+            sd.close().await;
+        })
+        .await;
+    }
 }
 
 #[compio::test]

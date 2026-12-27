@@ -21,14 +21,10 @@ use std::task::Poll;
 use std::time::Duration;
 
 use buffa::{DecodeError, Message};
-use oxia_async::promise;
-use oxia_db::tests::{
-    CapturedLogs, Stores, batch_key, control_entry, poll_now, put, put_raw, puts, write_entry,
-};
+use oxia_db::tests::{CapturedLogs, Stores, batch_key, poll_now, put, put_raw, puts, write_entry};
 use oxia_db::{DbError, Factory, FactoryConfig, INVALID_OFFSET};
 use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::{NotificationBatch, NotificationEntry, PutRequest};
-use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
+use oxia_proto::io::oxia::proto::v1::{NotificationBatch, NotificationEntry};
 use oxia_proto::replication::LogEntry;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
@@ -343,60 +339,4 @@ fn batch(offset: i64) -> Vec<u8> {
         ..NotificationBatch::default()
     }
     .encode_to_vec()
-}
-
-/// The writes of a leader are answered as their entries are applied, or once the worker stops: that of the
-/// last entry here, which never decodes. An entry of the leader itself records the checksum.
-#[compio::test]
-async fn a_worker_finishes_the_writes_of_a_leader() {
-    let _logged = CapturedLogs::new(tracing::Level::ERROR);
-    run("writes", async |dir| {
-        let (shard, (log, db, mut commit)) = open_in(&dir, 0).await;
-        let rejected = PutRequest {
-            sequence_key_delta: vec![1],
-            ..put("sequence", "v")
-        };
-        let checksum = ControlRequest {
-            value: RecordChecksumRequest::default().into(),
-            ..ControlRequest::default()
-        };
-        let broken = LogEntry {
-            value: vec![0xff],
-            ..entry(3, 0)
-        };
-        let entries = [
-            entry(0, 0),
-            write_entry(1, puts(vec![rejected])),
-            control_entry(2, checksum),
-            broken,
-        ];
-        let (pending, writes) = mpsc::unbounded_channel();
-        let answers = [0, 1, 3].map(|offset| {
-            let (resolver, answer) = promise();
-            let write = PendingWrite {
-                offset,
-                proposed_at: Instant::now(),
-                resolver,
-                _room: None,
-            };
-            pending.send(write).unwrap();
-            answer
-        });
-        let applying = Applying::new(&shard, 1, log.reader(), commit.committed());
-        let applying = applying.filter(None).finishing(writes);
-        let worker = ApplyWorker::new(CancellationToken::new(), applying, db);
-        commit_all(&log, &mut commit, entries.into()).await;
-
-        let [applied, rejected, broken] = answers;
-        assert_eq!(applied.await.unwrap().unwrap().offset, 0);
-        let err = rejected.await.unwrap().unwrap_err();
-        assert!(matches!(err, ShardError::WriteRejected(_)), "{err}");
-        eventually(|| worker.reader.applied_offset() == 2).await;
-        oxia_rt::sleep(Duration::from_millis(20)).await;
-        close_files(log, worker.stop().await).await.unwrap();
-        let err = broken.await.unwrap().unwrap_err();
-        let expected = matches!(err, ShardError::EntryNotApplied { offset: 3 });
-        assert!(expected, "{err}");
-    })
-    .await;
 }

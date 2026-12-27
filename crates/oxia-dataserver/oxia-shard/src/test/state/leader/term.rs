@@ -14,27 +14,48 @@
 
 //! The tests of the changes of term and of role.
 
+use crate::log::tests::entry_at;
 use crate::state::ShardState;
-use crate::{Leadership, NewTermConfig, Role, ShardControl};
+use crate::{Leadership, NewTermConfig, Role, ShardControl, ShardWriter};
 use oxia_async::CancellationToken;
+use oxia_proto::io::oxia::proto::v1::Status;
 
 use oxia_db::tests::{
-    CapturedLogs, commit_offset, control_entry, feature_enable, put, put_raw, puts, write_entry,
+    CapturedLogs, commit_offset, control_entry, feature_enable, get_value, put, put_raw, puts,
+    write_entry,
 };
 
+use crate::state::leader::session::tests::{close_session, create_session};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 
 use super::fixtures::{NAMESPACE, for_each_failing_op, simulate};
 use super::requests::{
     become_leader, become_leader_request, become_leader_with, capture_logs, get, give_up_on, head,
-    new_term,
+    new_term, read_all, read_value, write,
 };
 use crate::error::ShardError;
+use crate::state::leader::quorum::NO_OP_VALUE;
 use crate::tests::files::close_files;
-use buffa::EnumValue;
+use buffa::{EnumValue, MessageView};
 use oxia_db::{Database, DatabaseReader, DbError, INVALID_OFFSET, INVALID_TERM};
-use oxia_proto::replication::Feature;
+use oxia_proto::replication::{Feature, LogEntryView};
+
+#[compio::test]
+async fn test_leader_controller_not_initialized() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        assert_eq!(lc.term().await, INVALID_TERM);
+        assert_eq!(lc.settled_role().await, Role::NotMember);
+        let err = write(&lc, "a").await.unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        assert_eq!(err.to_string(), "oxia: node is not leader");
+        let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        lc.close().await;
+    })
+    .await;
+}
 
 #[compio::test]
 async fn test_leader_controller_become_leader_no_fencing() {
@@ -51,6 +72,50 @@ async fn test_leader_controller_become_leader_no_fencing() {
             "{err}"
         );
         assert_eq!(err.to_string(), "oxia: invalid status");
+        lc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_leader_controller_become_leader_rf1() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let response = new_term(&lc, 1).await.unwrap();
+        assert_eq!(head(&response), (INVALID_TERM, INVALID_OFFSET));
+        assert_eq!(response.commit_offset, INVALID_OFFSET);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
+
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        assert_eq!(lc.settled_role().await, Role::Leader);
+        assert_eq!(lc.term().await, 1);
+        assert_eq!(lc.log().await.last_offset(), INVALID_OFFSET);
+        assert_eq!(lc.log().await.next_offset(), 0);
+
+        let response = lc
+            .write_and_wait(puts(vec![put("a", "value-a")]))
+            .await
+            .unwrap();
+        assert_eq!(response.puts.len(), 1);
+        assert_eq!(response.puts[0].status, Status::OK);
+        let version = response.puts[0].version.as_option().unwrap();
+        assert_eq!(version.version_id, 0);
+        assert_ne!(version.created_timestamp, 0);
+        assert_eq!(version.created_timestamp, version.modified_timestamp);
+        let results = read_all(&lc, vec![get_value("a")]).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].status, Status::OK);
+        assert_eq!(results[0].value.as_deref(), Some(&b"value-a"[..]));
+        assert_eq!(lc.applied_offset().await, 0);
+
+        let response = new_term(&lc, 2).await.unwrap();
+        assert_eq!(head(&response), (1, 0));
+        assert_eq!(lc.term().await, 2);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
+        let err = write(&lc, "a").await.unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await;
     })
     .await;
@@ -223,6 +288,43 @@ async fn test_leader_controller_become_leader_rejects_missing_enabled_feature() 
     .await;
 }
 
+/// The entries that the log holds past the database's commit offset are
+/// committed by an entry of the new term, then applied, before the leader
+/// serves.
+#[compio::test]
+async fn test_leader_controller_become_leader_commits_earlier_terms_without_followers() {
+    simulate(async |env| {
+        env.append_writes(0..3).await;
+        let lc = env.open().await;
+        let response = new_term(&lc, 2).await.unwrap();
+        assert_eq!(head(&response), (1, 2));
+        assert_eq!(response.commit_offset, INVALID_OFFSET);
+
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        assert_eq!(lc.log().await.last_offset(), 3);
+        let wal = lc.wal().await;
+        let read = entry_at(&wal, 3).await;
+        let entry = LogEntryView::decode_view(&read).unwrap();
+        assert_eq!((entry.term, entry.offset, entry.value), (2, 3, NO_OP_VALUE));
+
+        assert_eq!(commit_offset(&lc.db().await.unwrap()).await, 3);
+        assert_eq!(lc.applied_offset().await, 3);
+        assert_eq!(lc.log().await.next_offset(), 4);
+        for key in ["key-0", "key-1", "key-2"] {
+            let results = read_all(&lc, vec![get_value(key)]).await.unwrap();
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].status, Status::OK, "{key}");
+            assert_eq!(results[0].value.as_deref(), Some(&b"v"[..]));
+        }
+
+        let response = new_term(&lc, 3).await.unwrap();
+        assert_eq!(head(&response), (2, 3));
+        assert_eq!(response.commit_offset, 3);
+        lc.close().await;
+    })
+    .await;
+}
+
 /// A database that holds a prefix of the log gets only the entries after its
 /// commit offset: those it holds aren't applied again.
 #[compio::test]
@@ -266,6 +368,31 @@ async fn test_leader_controller_become_leader_with_a_committed_wal() {
         become_leader(&lc, 3, 1, &[]).await.unwrap();
         assert_eq!(lc.log().await.last_offset(), 3);
         assert_eq!(lc.log().await.next_offset(), 4);
+        lc.close().await;
+    })
+    .await;
+}
+
+/// A leader seeded from a snapshot has an empty log, and a database at the
+/// offset of the snapshot: its entries continue after it.
+#[compio::test]
+async fn test_leader_controller_become_leader_with_empty_wal_after_snapshot() {
+    simulate(async |env| {
+        env.apply(&write_entry(9, puts(vec![put("a", "0")]))).await;
+        let lc = env.open().await;
+        let response = new_term(&lc, 1).await.unwrap();
+        assert_eq!(head(&response), (INVALID_TERM, 9));
+        assert_eq!(response.commit_offset, 9);
+
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        assert_eq!(lc.log().await.last_offset(), INVALID_OFFSET);
+        assert_eq!(lc.log().await.next_offset(), 10);
+        assert_eq!(create_session(&lc, 5_000).await.unwrap(), 10);
+        assert_eq!(commit_offset(&lc.db().await.unwrap()).await, 10);
+
+        let response = new_term(&lc, 2).await.unwrap();
+        assert_eq!(head(&response), (1, 10));
+        assert_eq!(response.commit_offset, 10, "the entry of the term it led");
         lc.close().await;
     })
     .await;
@@ -386,6 +513,36 @@ async fn test_leader_controller_become_leader_fails_when_canceled_before_a_follo
 }
 
 #[compio::test]
+async fn test_leader_controller_new_term_waits_for_pending_syncs() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        new_term(&lc, 2).await.unwrap();
+        // No other member holds the next entry: it isn't committed
+        become_leader(&lc, 2, 2, &[]).await.unwrap();
+        let log = lc.log().await;
+        let proposed = lc.write(puts(vec![put("b", "b")])).await.unwrap();
+        assert_eq!(log.last_offset(), 0);
+
+        let response = new_term(&lc, 3).await.unwrap();
+        assert_eq!(head(&response), (2, 1));
+        let err = proposed.await.unwrap_err();
+        assert!(
+            matches!(err, ShardError::EntryNotApplied { offset: 1 }),
+            "{err}"
+        );
+
+        become_leader(&lc, 3, 1, &[]).await.unwrap();
+        write(&lc, "c").await.unwrap();
+        for key in ["a", "b", "c"] {
+            assert_eq!(read_value(&lc, key).await, Some(key.as_bytes().to_vec()));
+        }
+        lc.close().await;
+    })
+    .await;
+}
+
+#[compio::test]
 async fn test_leader_controller_new_term_fails_when_the_term_cant_be_stored() {
     // Its shards may fail to close
     let _logs = CapturedLogs::new(tracing::Level::ERROR);
@@ -406,6 +563,42 @@ async fn test_leader_controller_new_term_fails_when_the_term_cant_be_stored() {
     })
     .await;
     assert!(not_stored > 0);
+}
+
+/// A batch of deletes of the ephemeral records whose session is gone that
+/// doesn't fit in an entry fails: the leader logs it, and leads all the same.
+/// With the natural key sorting, the end of a session leaves its records.
+#[compio::test]
+async fn test_leader_controller_logs_a_failed_delete_of_orphaned_ephemerals() {
+    let logs = capture_logs(async {
+        simulate(async |env| {
+            let env = env.with_segment_size(64 * 1024);
+            let lc = env.leader_with(Encoder::Natural, &[]).await;
+            let session = create_session(&lc, 60_000).await.unwrap();
+            for batch in 0..11 {
+                let records = (0..100)
+                    .map(|i| PutRequest {
+                        session_id: Some(session),
+                        ..put(format!("{:0100}", batch * 100 + i), "")
+                    })
+                    .collect();
+                lc.write_and_wait(puts(records)).await.unwrap();
+            }
+            close_session(&lc, session).await.unwrap();
+            lc.close().await;
+            let lc = env.open_with(Encoder::Natural).await;
+            new_term(&lc, 2).await.unwrap();
+            become_leader(&lc, 2, 1, &[]).await.unwrap();
+            lc.close().await;
+        })
+        .await;
+    })
+    .await;
+    assert!(
+        logs.iter().any(|line| line
+            .contains("Failed to delete the ephemeral records of sessions that are gone")),
+        "{logs:#?}"
+    );
 }
 
 /// A member that fails to become the leader once its log is committed ends all that it
@@ -443,76 +636,4 @@ async fn test_leader_controller_become_leader_fails_when_the_features_cant_be_en
         let _ = close_files(log, db).await;
     })
     .await;
-}
-
-/// A new leader deletes the records of the sessions that are gone, which a leader before it left.
-#[compio::test]
-async fn a_leader_deletes_the_records_of_sessions_that_are_gone() {
-    let logs = capture_logs(simulate(async |env| {
-        let lc = env.leader_with(Encoder::Natural, &[]).await;
-        let sessions = lc.leading_sessions().await;
-        let session = sessions.create_session(60_000, b"").await.unwrap();
-        let record = PutRequest {
-            session_id: Some(session),
-            ..put("orphan", "")
-        };
-        lc.write_and_wait(puts(vec![record])).await.unwrap();
-        // It leaves the record, with this sorting of the keys
-        sessions.close_session(session).await.unwrap();
-        assert!(lc.value_of(b"orphan").await.is_some());
-
-        new_term(&lc, 2).await.unwrap();
-        become_leader(&lc, 2, 1, &[]).await.unwrap();
-        env.eventually(async || lc.value_of(b"orphan").await.is_none())
-            .await;
-        lc.close().await;
-    }))
-    .await;
-    let deleted = "Deleting the ephemeral records of sessions that are gone";
-    assert!(logs.iter().any(|line| line.contains(deleted)), "{logs:#?}");
-}
-
-/// A batch of deletes of the ephemeral records whose session is gone that
-/// doesn't fit in an entry fails: the leader logs it, and leads all the same.
-/// With the natural key sorting, the end of a session leaves its records.
-#[compio::test]
-async fn test_leader_controller_logs_a_failed_delete_of_orphaned_ephemerals() {
-    let logs = capture_logs(async {
-        simulate(async |env| {
-            let env = env.with_segment_size(64 * 1024);
-            let lc = env.leader_with(Encoder::Natural, &[]).await;
-            let session = lc
-                .leading_sessions()
-                .await
-                .create_session(60_000, b"")
-                .await
-                .unwrap();
-            for batch in 0..11 {
-                let records = (0..100)
-                    .map(|i| PutRequest {
-                        session_id: Some(session),
-                        ..put(format!("{:0100}", batch * 100 + i), "")
-                    })
-                    .collect();
-                lc.write_and_wait(puts(records)).await.unwrap();
-            }
-            lc.leading_sessions()
-                .await
-                .close_session(session)
-                .await
-                .unwrap();
-            lc.close().await;
-            let lc = env.open_with(Encoder::Natural).await;
-            new_term(&lc, 2).await.unwrap();
-            become_leader(&lc, 2, 1, &[]).await.unwrap();
-            lc.close().await;
-        })
-        .await;
-    })
-    .await;
-    assert!(
-        logs.iter().any(|line| line
-            .contains("Failed to delete the ephemeral records of sessions that are gone")),
-        "{logs:#?}"
-    );
 }

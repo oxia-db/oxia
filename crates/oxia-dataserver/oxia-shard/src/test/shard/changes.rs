@@ -14,7 +14,7 @@
 
 //! The tests of the changes of a shard: what waits and what doesn't, and how they end.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::pin::pin;
 use std::task::{Context, Poll};
@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use oxia_db::tests::{CapturedLogs, poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_key::compare::Encoder;
 use oxia_rt::{JoinHandle, spawn, yield_now};
 
 use crate::shard::*;
@@ -30,7 +31,9 @@ use crate::state::leader::tests::{
     Env, Lc, NAMESPACE, SHARD, add_follower, add_observer, become_leader, become_leader_request,
     become_leader_with, freeze, new_term, panicking_waker, simulate, write,
 };
-use crate::{ShardControl, ShardReplication, ShardStatus, ShardWriter};
+use crate::{
+    NewTermConfig, ShardControl, ShardReplication, ShardSession, ShardStatus, ShardWriter,
+};
 use oxia_stream::LocalClient;
 
 /// The calls that wait for a change start in the order in which they came, whoever they are of, and each
@@ -102,6 +105,77 @@ async fn the_calls_that_wait_for_files_that_do_not_open_try_again() {
     .await;
 }
 
+/// A change that has started goes on to its end without its caller. One that waits for its turn never
+/// starts: it waits in the call, and nothing of the shard has it.
+#[compio::test]
+async fn a_change_that_has_started_goes_on_without_its_caller() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        for term in [2, 3] {
+            // The caller asks, and goes away: the second one while the first has the turn
+            assert!(poll_now(new_term(&lc, term)).is_pending());
+        }
+        assert_eq!(
+            (lc.settled_role().await, lc.term().await),
+            (Role::Fenced, 2)
+        );
+
+        // This one waits for a client that reads
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        let reading = lc.reading().await.unwrap();
+        let mut deleting = Box::pin(lc.delete(2));
+        while lc.reading().await.is_ok() {
+            assert!(poll_now(deleting.as_mut()).is_pending());
+            yield_now().await;
+        }
+        drop(deleting);
+        drop(reading);
+        let err = lc.truncate(2, 0).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        assert_eq!(env.open().await.term().await, INVALID_TERM);
+    })
+    .await;
+}
+
+/// The clients of a leader never notice a change that it refuses.
+#[compio::test]
+async fn a_change_that_is_refused_does_not_interrupt_the_clients() {
+    simulate(async |env| {
+        let lc = env.leader(2).await;
+        let session = lc.create_session(60_000, b"").await.unwrap();
+        let is_done = Cell::new(false);
+        let changes = async {
+            for refused in [
+                new_term(&lc, 1).await.map(drop),
+                new_term(&lc, 2).await.map(drop),
+                become_leader(&lc, 2, 1, &[]).await,
+                lc.truncate(1, 0).await.map(drop),
+                freeze(&lc, 1, true).await.map(drop),
+                lc.remove_observer(3, "observer", 1).await,
+                lc.delete(1).await,
+            ] {
+                refused.unwrap_err();
+            }
+            is_done.set(true);
+        };
+        let clients = async {
+            let mut calls = 0;
+            while !is_done.get() {
+                lc.reading().await.unwrap();
+                lc.keep_alive(session).await.unwrap();
+                drop(lc.write(puts(vec![put("a", "v")])).await.unwrap());
+                calls += 1;
+                yield_now().await;
+            }
+            assert!(calls > 7, "{calls}");
+        };
+        tokio::join!(changes, clients);
+        write(&lc, "b").await.unwrap();
+        lc.close().await;
+    })
+    .await;
+}
+
 /// The status of a shard never waits for a change, even one that waits for another server: it is
 /// the one from before it. That of a leader that goes on meanwhile is up to date.
 #[compio::test]
@@ -147,6 +221,64 @@ async fn the_status_does_not_wait_for_a_change() {
         adding.await.unwrap().unwrap_err();
         let closed = poll_now(lc.get_status());
         assert!(matches!(closed, Poll::Ready(Err(ShardError::Closed))));
+    })
+    .await;
+}
+
+/// A leader that ends doesn't say that it leads: a coordinator that checks the shard would take it
+/// for a healthy one.
+#[compio::test]
+async fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        let reading = lc.reading().await.unwrap();
+        // It converts the database, which waits for the reader
+        let config = NewTermConfig {
+            key_sorting: Some(Encoder::Natural),
+            ..NewTermConfig::default()
+        };
+        let fencing = spawn({
+            let lc = lc.clone();
+            async move { lc.new_term(Some(2), Some(config)).await }
+        });
+        env.eventually(async || lc.reading().await.is_err()).await;
+        let status = lc.get_status().await.unwrap();
+        assert_eq!((status.role, status.term), (Role::Fenced, 1));
+        assert_eq!((status.head_offset, status.commit_offset), (0, 0));
+        assert!(status.stats.is_none(), "it holds up the database");
+
+        drop(reading);
+        // The disk of these tests renames no directory
+        let err = fencing.await.unwrap().unwrap_err();
+        assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
+        lc.close().await;
+    })
+    .await;
+}
+
+/// Whoever hears the answer of a change finds the shard in its next state, before any other task
+/// runs.
+#[compio::test]
+async fn a_client_that_comes_right_after_the_answer_finds_the_next_role() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        assert!(matches!(poll_now(lc.reading()), Poll::Ready(Ok(_))));
+        let written = poll_now(lc.write(puts(vec![put("a", "a")])));
+        let Poll::Ready(Ok(answer)) = written else {
+            panic!("{written:?}");
+        };
+        answer.await.unwrap();
+
+        new_term(&lc, 2).await.unwrap();
+        let refused = poll_now(lc.reading());
+        let role = Role::Fenced;
+        assert!(
+            matches!(refused, Poll::Ready(Err(ShardError::NotLeader { role: r })) if r == role)
+        );
+        lc.close().await;
     })
     .await;
 }
