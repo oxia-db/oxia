@@ -94,7 +94,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
         }
         let commit_offset = self.commit.committed().get().max(self.commit.heard());
         tracing::info!(
-            namespace = shard.namespace(),
+            namespace = shard.inner.namespace,
             shard = shard.inner.id,
             term,
             head_term = head_entry_id.term,
@@ -134,8 +134,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
             let log = log.close().await;
             db.close().await?;
             log?;
-            let namespace = shard.namespace();
-            shard.open_files(namespace, Some(key_sorting)).await
+            shard.open_files(Some(key_sorting)).await
         };
         (log, db, commit) = match converted.await {
             Ok(converted) => converted,
@@ -189,7 +188,7 @@ pub(crate) async fn truncate<F: Fs, R>(
     let truncated = log.truncate(head_offset).await;
     if let Err(fanwal::Error::BelowCommit { commit }) = &truncated {
         tracing::error!(
-            namespace = shard.namespace(),
+            namespace = shard.inner.namespace,
             shard = shard.inner.id,
             head_offset,
             commit,
@@ -220,7 +219,7 @@ pub(crate) fn check_new_term<F: Fs, R>(
 ) -> Result<(), ShardError> {
     if term < current {
         tracing::warn!(
-            namespace = shard.namespace(),
+            namespace = shard.inner.namespace,
             shard = shard.inner.id,
             current_term = current,
             new_term = term,
@@ -234,7 +233,7 @@ pub(crate) fn check_new_term<F: Fs, R>(
         return Ok(());
     }
     tracing::error!(
-        namespace = shard.namespace(),
+        namespace = shard.inner.namespace,
         shard = shard.inner.id,
         new_term = term,
         unsupported = ?features,

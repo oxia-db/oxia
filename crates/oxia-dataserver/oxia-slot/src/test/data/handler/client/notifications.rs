@@ -18,7 +18,6 @@ use std::time::Duration;
 use buffa::Message;
 use oxia_db::tests::{poll_now, put, puts};
 use oxia_error::{Code, ProtocolError};
-use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
     GetSequenceUpdatesRequest, GetSequenceUpdatesResponse, NotificationBatch, NotificationsRequest,
     PutRequest,
@@ -92,14 +91,14 @@ async fn test_public_rpc_server_get_notifications_not_enabled() {
     simulate(async |env| {
         let led = env.shard(SHARD);
         let config = NewTermConfig::default();
-        let fenced = led.new_term(DEFAULT_NAMESPACE, Some(1), Some(config)).await;
+        let fenced = led.new_term(Some(1), Some(config)).await;
         fenced.unwrap();
         let leadership = Leadership {
             term: 1,
             replication_factor: 1,
             ..Leadership::default()
         };
-        let leading = led.become_leader(DEFAULT_NAMESPACE, leadership);
+        let leading = led.become_leader(leadership);
         leading.await.unwrap();
 
         let request = NotificationsRequest {

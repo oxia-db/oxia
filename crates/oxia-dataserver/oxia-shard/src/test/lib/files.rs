@@ -74,10 +74,9 @@ pub(crate) async fn open_on(
         replication_provider,
         checksum_interval: None,
     };
-    let shard = new_shard(id, config);
-    shard.open_in(NAMESPACE);
+    let shard = new_shard(id, NAMESPACE, config);
     let key_sorting = Some(Encoder::Hierarchical);
-    let opened = shard.open_files(NAMESPACE, key_sorting).await;
+    let opened = shard.open_files(key_sorting).await;
     let (log, mut db, commit) = opened.unwrap();
     record_term(&mut db, 1).await;
     (shard, (log, db, commit))

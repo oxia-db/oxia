@@ -15,7 +15,7 @@
 //! How a data slot leads its part of the initial shards.
 
 use oxia_error::ProtocolError;
-use oxia_shard::tests::{NAMESPACE, simulate};
+use oxia_shard::tests::simulate;
 
 use super::*;
 use crate::tests::fixtures::SHARDS;
@@ -35,10 +35,7 @@ async fn test_data_slot_leads_its_initial_shards() {
         assert_eq!(term_of(1).await, term + 1);
 
         let second = shard(2);
-        second
-            .new_term(NAMESPACE, Some(i64::MAX), None)
-            .await
-            .unwrap();
+        second.new_term(Some(i64::MAX), None).await.unwrap();
         let error = lead(vec![1, 2, 3]).await.unwrap_err();
         let SlotError::LeadershipFailed { shard, source } = &error else {
             panic!("{error}")

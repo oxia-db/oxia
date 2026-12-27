@@ -34,16 +34,16 @@ async fn test_shards_director_removes_its_old_snapshots_once() {
     on_disk("old-snapshots", async |director, _, dir| {
         let own = old_snapshot(dir, 1);
         let other = old_snapshot(dir, 2);
-        let sd = director.get_or_create(1).unwrap();
+        let sd = director.get_or_create(1, NAMESPACE).unwrap();
         assert_eq!(files(&own), ["a"]);
-        sd.open(NAMESPACE, None).await.unwrap();
+        sd.open(None).await.unwrap();
         assert!(files(&own).is_empty());
 
         let snapshot = sd.snapshot().await;
         let taken = files(snapshot.base_path());
         assert!(!taken.is_empty());
         for term in 1..=2 {
-            sd.new_term(NAMESPACE, Some(term), None).await.unwrap();
+            sd.new_term(Some(term), None).await.unwrap();
             lead(&sd, term).await;
             assert_eq!(files(snapshot.base_path()), taken);
         }
@@ -60,9 +60,9 @@ async fn test_shards_director_removes_its_old_snapshots_once() {
 async fn test_shards_director_open_fails_when_its_old_snapshots_cannot_be_removed() {
     on_disk("snapshots-kept", async |director, fs, dir| {
         let own = old_snapshot(dir, 1);
-        let sd = director.get_or_create(1).unwrap();
+        let sd = director.get_or_create(1, NAMESPACE).unwrap();
         fs.fail_when(|op, _| op == Op::Remove);
-        let err = sd.open(NAMESPACE, None).await.unwrap_err();
+        let err = sd.open(None).await.unwrap_err();
         fs.heal();
         assert!(matches!(err, ShardError::SnapshotRemovalFailed(_)), "{err}");
         let status = Status::from(err);
@@ -73,7 +73,7 @@ async fn test_shards_director_open_fails_when_its_old_snapshots_cannot_be_remove
         assert!(matches!(err, ShardError::NotMember), "{err}");
         assert_eq!(files(&own), ["a"]);
 
-        sd.open(NAMESPACE, None).await.unwrap();
+        sd.open(None).await.unwrap();
         assert!(files(&own).is_empty());
         sd.close().await;
     })
@@ -116,5 +116,5 @@ async fn lead(sd: &Shard<FaultFs, GrpcReplicationProvider>, term: i64) {
         replication_factor: 1,
         ..Leadership::default()
     };
-    sd.become_leader(NAMESPACE, leadership).await.unwrap();
+    sd.become_leader(leadership).await.unwrap();
 }

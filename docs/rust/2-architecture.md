@@ -52,7 +52,7 @@ and `ShardError` give theirs, as Go's `IntoGrpcStatusError` does.
   checks its role as it starts (§3.2). So the director has no copy of the calls of a
   shard, and what a shard is made of, its loop (§3.2) and its state (§3.3), stays
   inside it. What the director does itself is about which shards there are: it makes the
-  one that a call opens (`get_or_create`), forgets one that was deleted (`remove`), and
+  one that a call opens, in the namespace that this names (`get_or_create`), forgets one that was deleted (`remove`), and
   closes them all, together (`close`).
 - **Every request goes to the shard**, and from there to the part that serves it. A
   shard that leads passes a write on to its quorum, which puts it in the log, and a read
@@ -272,11 +272,11 @@ waits for no stream, and those of one path in the order in which they came. Afte
 wait hear that the shard is closed, the change under way ends, then the state, and the files
 close.
 
-What the director holds is the `Shard`, which has the trait of each caller. It is a handle, whose
-clones are the same shard: the calls, the loop and the parts of the shard hold it too, for its id,
-its configuration, its tasks, what it shows, and, once its files are open, its namespace and its
-metrics. It starts the loop as it is made, and nobody else knows of it. What only the loop needs,
-which is the state, the changes that wait and the one under way, is in its local variables.
+What the director holds is the `Shard`, which has the trait of each caller. It is a handle,
+whose clones are the same shard: the calls, the loop and the parts of the shard hold it too,
+for its id, its namespace, its configuration, its tasks, what it shows, and its metrics. It
+starts the loop as it is made, and nobody else knows of it. What only the loop needs, which is
+the state, the changes that wait and the one under way, is in its local variables.
 
 A shard ends by its close, by its deletion, or as its director closes or is dropped, which cancel
 its context. It doesn't end as its last holder goes. As the loop ends, it closes the files, and takes

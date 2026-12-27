@@ -182,7 +182,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
         leader_head: EntryId,
         replication_factor: u32,
     ) -> (Self, mpsc::UnboundedReceiver<PendingWrite>, Settling<F, R>) {
-        let labels = labels_for_shard(shard.namespace(), shard.inner.id);
+        let labels = labels_for_shard(&shard.inner.namespace, shard.inner.id);
         let tasks = Tasks::new(ctx);
         let (in_flight, to_settle) = mpsc::unbounded_channel();
         let (to_apply, writes) = mpsc::unbounded_channel();
@@ -291,7 +291,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             return Err(ShardError::EntryTooLarge { size, max });
         }
         tracing::debug!(
-            namespace = shard.namespace(),
+            namespace = shard.inner.namespace,
             shard = shard.inner.id,
             term = entry.term,
             offset = entry.offset,

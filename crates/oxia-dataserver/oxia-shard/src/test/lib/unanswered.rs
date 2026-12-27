@@ -86,7 +86,7 @@ async fn the_writes_fail_as_the_task_that_settles_them_panics() {
         assert_not_applied(write(&sd, "d").await, last + 2).await;
 
         assert!(poll_now(pin!(&mut durable)).is_pending());
-        let err = sd.new_term(NAMESPACE, Some(3), None).await.unwrap_err();
+        let err = sd.new_term(Some(3), None).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         assert_not_applied(durable, last + 1).await;
         sd.close().await;
@@ -103,14 +103,14 @@ async fn an_election_fails_with_the_error_of_its_own_entry() {
     for is_committed in [false, true] {
         simulate(async |env| {
             let sd = env.shard();
-            sd.new_term(NAMESPACE, Some(1), None).await.unwrap();
+            sd.new_term(Some(1), None).await.unwrap();
             let replication_factor = if is_committed { 1 } else { 2 };
             lead(&sd, 1, replication_factor).await.unwrap();
             let written = write(&sd, "a").await;
             if is_committed {
                 written.await.unwrap();
             }
-            sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
+            sd.new_term(Some(2), None).await.unwrap();
 
             let wal = sd.wal().await;
             // It has read its last entry by the time that it has the follower truncate its log
@@ -119,7 +119,7 @@ async fn an_election_fails_with_the_error_of_its_own_entry() {
                 features_supported: vec![Feature::FEATURE_DB_CHECKSUM.into()],
                 ..become_leader_request(2, 2, &[("f1", 1, 9)])
             };
-            let mut electing = pin!(sd.become_leader(NAMESPACE, leadership));
+            let mut electing = pin!(sd.become_leader(leadership));
             let truncates = &env.replication_provider.truncates;
             while truncates.borrow().is_empty() {
                 assert!(poll_now(electing.as_mut()).is_pending());
@@ -147,7 +147,7 @@ async fn an_election_that_fails_to_apply_can_be_made_again() {
     on_disk("election-applies", async |sd, fs| {
         leave_uncommitted(&sd, "k100").await;
         let applied = sd.applied_offset().await;
-        sd.new_term(NAMESPACE, Some(3), None).await.unwrap();
+        sd.new_term(Some(3), None).await.unwrap();
         fs.fail_when(|op, _| op == Op::Read);
         let err = lead(&sd, 3, 1).await.unwrap_err();
         assert!(matches!(err, ShardError::DatabaseFailed(_)), "{err}");
@@ -172,8 +172,8 @@ async fn on_disk(name: &str, test: impl AsyncFnOnce(Sd, FaultFs)) {
     let fs = FaultFs::default();
     let director = || new_director(fs.clone(), &dir.0, &dir.0.join("wal"));
     let first = director();
-    let sd = first.get_or_create(1).unwrap();
-    sd.new_term(NAMESPACE, Some(1), None).await.unwrap();
+    let sd = first.get_or_create(1, NAMESPACE).unwrap();
+    sd.new_term(Some(1), None).await.unwrap();
     lead(&sd, 1, 1).await.unwrap();
     let value = "v".repeat(1024);
     for i in 0..200 {
@@ -182,8 +182,8 @@ async fn on_disk(name: &str, test: impl AsyncFnOnce(Sd, FaultFs)) {
     }
     sd.close().await;
     let director = director();
-    let sd = director.get_or_create(1).unwrap();
-    sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
+    let sd = director.get_or_create(1, NAMESPACE).unwrap();
+    sd.new_term(Some(2), None).await.unwrap();
     closing_well(test(sd, fs.clone())).await;
 }
 
@@ -199,7 +199,7 @@ async fn lead<F: Fs + 'static, R: ReplicationProvider + 'static>(
         replication_factor,
         ..Leadership::default()
     };
-    sd.become_leader(NAMESPACE, leadership).await
+    sd.become_leader(leadership).await
 }
 
 /// Leaves a write of `key` in the log of `sd`, of term 2, whose leader has no majority.

@@ -35,11 +35,3 @@ async fn a_shard_whose_files_are_closed_has_no_member() {
         "{err}"
     );
 }
-
-#[compio::test]
-#[should_panic(expected = "before its files opened")]
-async fn a_shard_whose_files_never_opened_has_no_namespace() {
-    let env = Env::new();
-    let sd = env.shard(1);
-    let _ = sd.namespace();
-}

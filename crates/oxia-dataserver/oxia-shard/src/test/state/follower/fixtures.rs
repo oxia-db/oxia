@@ -89,22 +89,25 @@ impl<F: Fs + 'static> Env<F> {
     }
 
     pub(super) async fn open_in(&self, namespace: &str) -> Fc<F> {
-        let fc = self.shard();
-        fc.open(namespace, None).await.unwrap();
+        let fc = self.shard_in(namespace);
+        fc.open(None).await.unwrap();
         fc
     }
 
     /// The shard, which no call opened yet.
     pub(super) fn shard(&self) -> Fc<F> {
+        self.shard_in(NAMESPACE)
+    }
+
+    pub(super) fn shard_in(&self, namespace: &str) -> Fc<F> {
         let config = config(&self.databases, &self.wal, &self.log_buffer);
-        new_shard(SHARD, config)
+        new_shard(SHARD, namespace, config)
     }
 
     /// The log and the database of the shard, for a test of a state that no shard has.
     pub(super) async fn open_files(&self) -> (Shard<F, FakeReplicationProvider>, OpenFiles<F>) {
         let shard = self.shard();
-        shard.open_in(NAMESPACE);
-        let opened = shard.open_files(NAMESPACE, None).await;
+        let opened = shard.open_files(None).await;
         (shard, opened.unwrap())
     }
 
@@ -184,7 +187,7 @@ impl<F: Fs + 'static> Env<F> {
         let (caller, requests, replies) = LocalClient::open(AHEAD);
         let fc = fc.clone();
         let handler = spawn(async move {
-            let ended = fc.append_entries(NAMESPACE, term, split, requests, replies);
+            let ended = fc.append_entries(term, split, requests, replies);
             ended.await
         });
         ReplicateStream { caller, handler }
@@ -442,7 +445,7 @@ pub(super) async fn new_term<F: Fs + 'static>(
     fc: &Fc<F>,
     term: i64,
 ) -> Result<FencedHead, ShardError> {
-    fc.new_term(NAMESPACE, Some(term), None).await
+    fc.new_term(Some(term), None).await
 }
 
 pub(super) async fn new_term_with<F: Fs + 'static>(
@@ -450,8 +453,7 @@ pub(super) async fn new_term_with<F: Fs + 'static>(
     term: i64,
     config: &NewTermConfig,
 ) -> Result<FencedHead, ShardError> {
-    fc.new_term(NAMESPACE, Some(term), Some(config.clone()))
-        .await
+    fc.new_term(Some(term), Some(config.clone())).await
 }
 
 pub(super) async fn truncate<F: Fs + 'static>(
@@ -459,7 +461,7 @@ pub(super) async fn truncate<F: Fs + 'static>(
     term: i64,
     head_offset: i64,
 ) -> Result<i64, ShardError> {
-    fc.truncate(NAMESPACE, term, head_offset).await
+    fc.truncate(term, head_offset).await
 }
 
 pub(super) async fn get_status<F: Fs + 'static>(fc: &Fc<F>) -> Result<ShardStatus, ShardError> {
@@ -469,7 +471,7 @@ pub(super) async fn get_status<F: Fs + 'static>(fc: &Fc<F>) -> Result<ShardStatu
 /// Whether a stream of the leader is open.
 pub(super) async fn is_streaming<F: Fs + 'static>(fc: &Fc<F>) -> bool {
     // It refuses this for the stream first
-    let refused = fc.truncate(NAMESPACE, i64::MIN, 0).await;
+    let refused = fc.truncate(i64::MIN, 0).await;
     matches!(refused, Err(ShardError::StreamAlreadyOpen))
 }
 
@@ -480,12 +482,12 @@ pub(super) async fn install<F: Fs + 'static>(
     requests: Requests,
     replies: Replies,
 ) -> Result<(), ShardError> {
-    let installed = fc.install_snapshot(NAMESPACE, INVALID_TERM, split, requests, replies);
+    let installed = fc.install_snapshot(INVALID_TERM, split, requests, replies);
     installed.await
 }
 
 pub(super) async fn delete<F: Fs + 'static>(fc: &Fc<F>, term: i64) -> Result<(), ShardError> {
-    fc.delete(NAMESPACE, term).await
+    fc.delete(term).await
 }
 
 pub(super) fn head(response: &FencedHead) -> (i64, i64) {
@@ -553,14 +555,14 @@ pub(super) struct Crashed {
 impl Crashed {
     pub(super) async fn open(&self) -> Fc {
         let fc = self.shard();
-        fc.open(NAMESPACE, None).await.unwrap();
+        fc.open(None).await.unwrap();
         fc
     }
 
     /// The shard on what is on disk, which no call opened yet.
     pub(super) fn shard(&self) -> Fc {
         let config = config(&self.databases, &self.wal, &self.log_buffer);
-        new_shard(SHARD, config)
+        new_shard(SHARD, NAMESPACE, config)
     }
 }
 

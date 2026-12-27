@@ -77,8 +77,9 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
             features: options.features.iter().copied().collect(),
         });
         let fenced = async {
-            let shard = self.slot_ctx.local().director.get(shard, None)?;
-            shard.new_term(&namespace, Some(term), config).await
+            let director = &self.slot_ctx.local().director;
+            let shard = director.get_or_create(shard, &namespace)?;
+            shard.new_term(Some(term), config).await
         };
         let head = fenced
             .await
@@ -115,8 +116,9 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
             features_supported: request.features_supported.to_vec(),
         };
         let led = async {
-            let shard = self.slot_ctx.local().director.get(shard, None)?;
-            shard.become_leader(&namespace, leadership).await
+            let director = &self.slot_ctx.local().director;
+            let shard = director.get_or_create(shard, &namespace)?;
+            shard.become_leader(leadership).await
         };
         led.await
             .inspect_err(|error| tracing::warn!(shard, term, %error, "BecomeLeader failed"))?;
@@ -244,8 +246,9 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
             let namespace = String::from_utf8_lossy(request.namespace);
             let (shard, term) = (request.shard, request.term);
             let deleted = async {
-                let shard = slot_ctx.local().director.get(shard, None)?;
-                shard.delete(&namespace, term).await
+                let director = &slot_ctx.local().director;
+                let shard = director.get_or_create(shard, &namespace)?;
+                shard.delete(term).await
             };
             deleted
                 .await

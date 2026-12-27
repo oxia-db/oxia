@@ -73,9 +73,9 @@ impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
         let namespace = String::from_utf8_lossy(request.namespace);
         tracing::info!(%namespace, shard, term, "Received Truncate request");
         let truncated = async {
-            let follower = self.director.get(shard, None)?;
+            let follower = self.director.get_or_create(shard, &namespace)?;
             let head_offset = request.head_entry_id.offset;
-            follower.truncate(&namespace, term, head_offset).await
+            follower.truncate(term, head_offset).await
         };
         let offset = truncated.await.inspect_err(|error| {
             tracing::warn!(shard, term, %error, "Truncate failed");
@@ -117,8 +117,8 @@ impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
                 } = Head::read(&headers)?;
                 tracing::info!(%namespace, shard, "Received Replicate request");
                 let replicated = async {
-                    let follower = director.get(shard, None)?;
-                    let ended = follower.append_entries(&namespace, term, split, requests, replies);
+                    let follower = director.get_or_create(shard, &namespace)?;
+                    let ended = follower.append_entries(term, split, requests, replies);
                     ended.await
                 };
                 replicated.await.map_err(|error| {
@@ -150,9 +150,8 @@ impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
             } = Head::read(&headers)?;
             tracing::info!(%namespace, shard, term, "Received SendSnapshot request");
             let installed = async {
-                let follower = director.get(shard, None)?;
-                let installed =
-                    follower.install_snapshot(&namespace, term, split, requests, replies);
+                let follower = director.get_or_create(shard, &namespace)?;
+                let installed = follower.install_snapshot(term, split, requests, replies);
                 installed.await
             };
             installed.await.map_err(|error| {

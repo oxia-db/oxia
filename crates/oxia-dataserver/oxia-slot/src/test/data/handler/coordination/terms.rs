@@ -25,15 +25,13 @@ use oxia_shard::replication::tests::FakeReplicationProvider;
 use oxia_shard::tests::{append_all, open};
 use oxia_shard::{INVALID_OFFSET, ShardControl};
 
-use super::fixtures::{
-    BECOME_LEADER, NAMESPACE, NEW_TERM, become_leader, new_term, simulate, simulate_with,
-};
+use super::fixtures::{BECOME_LEADER, NEW_TERM, become_leader, new_term, simulate, simulate_with};
 
 #[compio::test]
 async fn test_internal_new_term_follower_error() {
     simulate(async |env| {
         let shard = env.shard(1);
-        shard.open(NAMESPACE, None).await.unwrap();
+        shard.open(None).await.unwrap();
         let (response, status) = env.call(NEW_TERM, &new_term(1, 2)).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
@@ -173,7 +171,7 @@ async fn test_internal_new_term_while_the_shard_becomes_a_follower() {
         let shard = env.shard(1);
         env.call(NEW_TERM, &new_term(1, 1)).await;
 
-        let mut earlier = pin!(shard.new_term(NAMESPACE, Some(2), None));
+        let mut earlier = pin!(shard.new_term(Some(2), None));
         assert!(poll_now(earlier.as_mut()).is_pending());
         // It is under way: a later one that waits with it would go ahead of it
         yield_now().await;

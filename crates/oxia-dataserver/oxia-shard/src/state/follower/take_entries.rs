@@ -178,7 +178,7 @@ impl<F: Fs + 'static, R: 'static> Taking<F, R> {
     async fn take(&mut self, message: &[u8]) -> Result<(), ShardError> {
         let request = AppendView::decode_view(message).map_err(ShardError::MessageInvalid)?;
         let shard = self.shard.clone();
-        let _timer = shard.opened().append_latency.timer();
+        let _timer = shard.inner.append_latency.timer();
         if request.term != INVALID_TERM && request.term != self.term {
             let (term, current) = (request.term, self.term);
             return Err(ShardError::TermInvalid { term, current });
@@ -187,7 +187,7 @@ impl<F: Fs + 'static, R: 'static> Taking<F, R> {
         self.commit.hear(request.commit_offset);
         let Some(entry) = request.entry.as_option() else {
             tracing::debug!(
-                namespace = shard.namespace(),
+                namespace = shard.inner.namespace,
                 shard = shard.inner.id,
                 commit_offset = request.commit_offset,
                 "Received commit-offset advertisement"
@@ -195,7 +195,7 @@ impl<F: Fs + 'static, R: 'static> Taking<F, R> {
             return Ok(());
         };
         tracing::debug!(
-            namespace = shard.namespace(),
+            namespace = shard.inner.namespace,
             shard = shard.inner.id,
             commit_offset = request.commit_offset,
             offset = entry.offset,
@@ -206,7 +206,7 @@ impl<F: Fs + 'static, R: 'static> Taking<F, R> {
         let next = self.log.reader().next_offset();
         if entry.offset < next {
             tracing::debug!(
-                namespace = shard.namespace(),
+                namespace = shard.inner.namespace,
                 shard = shard.inner.id,
                 commit_offset = request.commit_offset,
                 offset = entry.offset,

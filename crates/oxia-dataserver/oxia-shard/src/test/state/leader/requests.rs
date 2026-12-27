@@ -24,7 +24,7 @@ use roble::Fs;
 
 use oxia_db::tests::{CapturedLogs, get_value, put, puts};
 
-use super::fixtures::{Lc, NAMESPACE, SHARD};
+use super::fixtures::{Lc, SHARD};
 use crate::error::ShardError;
 use crate::{
     FencedHead, FollowerHead, Leadership, NewFollower, NewTermConfig, Observer, ShardControl,
@@ -43,7 +43,7 @@ pub(crate) async fn new_term<F: Fs + 'static>(
     lc: &Lc<F>,
     term: i64,
 ) -> Result<FencedHead, ShardError> {
-    lc.new_term(NAMESPACE, Some(term), None).await
+    lc.new_term(Some(term), None).await
 }
 
 pub(crate) fn become_leader_request(
@@ -87,7 +87,7 @@ pub(crate) async fn become_leader_with<F: Fs + 'static>(
     lc: &Lc<F>,
     leadership: &Leadership,
 ) -> Result<(), ShardError> {
-    lc.become_leader(NAMESPACE, leadership.clone()).await
+    lc.become_leader(leadership.clone()).await
 }
 
 /// Makes `call`, and gives up on it while it waits for a follower: its caller goes away.
@@ -97,7 +97,7 @@ pub(super) async fn give_up_on(call: impl Future<Output = Result<(), ShardError>
 }
 
 pub(super) async fn delete_shard(lc: &Lc, term: i64) -> Result<(), ShardError> {
-    lc.delete(NAMESPACE, term).await
+    lc.delete(term).await
 }
 
 pub(super) fn head(response: &FencedHead) -> (i64, i64) {
@@ -266,9 +266,7 @@ pub(crate) async fn new_term_with_features(lc: &Lc, term: i64, features: &[Featu
         features: features.iter().map(|f| (*f).into()).collect(),
         ..NewTermConfig::default()
     };
-    lc.new_term(NAMESPACE, Some(term), Some(config))
-        .await
-        .unwrap();
+    lc.new_term(Some(term), Some(config)).await.unwrap();
 }
 
 pub(crate) async fn add_follower(

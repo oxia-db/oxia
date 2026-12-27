@@ -198,7 +198,7 @@ async fn test_follower_get_status() {
 #[compio::test]
 async fn test_follower_invalid_namespace_does_not_escape_data_dir() {
     simulate(async |env| {
-        let err = env.shard().open("../escaped-ns", None).await.unwrap_err();
+        let err = env.shard_in("../escaped-ns").open(None).await.unwrap_err();
         assert!(
             err.to_string().contains("invalid path traversal sequence"),
             "{err}"
@@ -224,7 +224,7 @@ async fn test_follower_closes_database_on_wal_failure() {
                 }
                 env.fs.fail_at(n);
                 let fc = env.shard();
-                let opened = fc.open(NAMESPACE, None).await;
+                let opened = fc.open(None).await;
                 env.fs.stop_failing();
                 match opened {
                     Ok(_) => fc.close().await,
@@ -267,7 +267,7 @@ async fn test_follower_controller_new_follower_controller_fails_on_corrupt_state
 
             // Again too: a store that the first left open would be locked
             for _ in 0..2 {
-                let err = env.shard().open(NAMESPACE, None).await.unwrap_err();
+                let err = env.shard().open(None).await.unwrap_err();
                 assert!(
                     matches!(&err, ShardError::DatabaseFailed(DbError::CorruptedRecord { key: k, .. }) if k == key),
                     "{err}"
@@ -316,10 +316,7 @@ async fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_
                 let (_caller, requests, replies) = LocalClient::open(AHEAD);
                 spawn(async move {
                     match call {
-                        0 => {
-                            fc.append_entries(NAMESPACE, 1, None, requests, replies)
-                                .await
-                        }
+                        0 => fc.append_entries(1, None, requests, replies).await,
                         1 => new_term(&fc, 2).await.map(drop),
                         2 => truncate(&fc, 1, 0).await.map(drop),
                         _ => install(&fc, None, requests, replies).await,
@@ -433,7 +430,7 @@ async fn test_follower_controller_new_follower_controller_fails_when_database_op
     simulate(async |env| {
         // The first operation removes the snapshots of a previous run
         env.fs.fail_at(2);
-        let opened = env.shard().open(NAMESPACE, None).await;
+        let opened = env.shard().open(None).await;
         env.fs.stop_failing();
         let err = opened.unwrap_err();
         assert!(matches!(err, ShardError::DatabaseFailed(_)), "{err}");
@@ -450,7 +447,7 @@ async fn test_follower_controller_new_fails_when_the_log_cant_open() {
         std::fs::create_dir_all(&shards).unwrap();
         // A file where the directory of the shard's log goes
         std::fs::write(shards.join(format!("shard-{SHARD}")), b"").unwrap();
-        let opened = env.shard().open(NAMESPACE, None).await;
+        let opened = env.shard().open(None).await;
         let err = opened.unwrap_err();
         assert!(matches!(err, ShardError::LogFailed(_)), "{err}");
         // The database is closed: it opens again

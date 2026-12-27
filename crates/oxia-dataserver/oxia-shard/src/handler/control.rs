@@ -28,13 +28,11 @@ use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Shard, ShardCont
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F, R> {
     async fn new_term(
         &self,
-        namespace: &str,
         term: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
         let (answer, answered) = promise();
         let change = ControlChange::NewTerm {
-            namespace: namespace.to_owned(),
             term,
             config,
             answer,
@@ -43,17 +41,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
-    async fn become_leader(
-        &self,
-        namespace: &str,
-        leadership: Leadership,
-    ) -> Result<(), ShardError> {
+    async fn become_leader(&self, leadership: Leadership) -> Result<(), ShardError> {
         let (answer, answered) = promise();
-        let change = ControlChange::BecomeLeader {
-            namespace: namespace.to_owned(),
-            leadership,
-            answer,
-        };
+        let change = ControlChange::BecomeLeader { leadership, answer };
         let _ = self.inner.control.send(Box::new(change));
         answered.await.unwrap_or(Err(ShardError::Closed))
     }
@@ -110,13 +100,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         Ok(status)
     }
 
-    async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError> {
+    async fn delete(&self, term: i64) -> Result<(), ShardError> {
         let (answer, answered) = promise();
-        let change = ControlChange::Delete {
-            namespace: namespace.to_owned(),
-            term,
-            answer,
-        };
+        let change = ControlChange::Delete { term, answer };
         let _ = self.inner.control.send(Box::new(change));
         answered.await.unwrap_or(Err(ShardError::Closed))
     }

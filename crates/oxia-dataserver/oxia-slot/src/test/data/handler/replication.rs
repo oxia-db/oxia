@@ -110,8 +110,8 @@ async fn test_internal_replication_invalid_split_metadata() {
 async fn test_internal_truncate() {
     simulate(async |env| {
         let shard = env.shard(1);
-        shard.open(NAMESPACE, None).await.unwrap();
-        shard.new_term(NAMESPACE, Some(2), None).await.unwrap();
+        shard.open(None).await.unwrap();
+        shard.new_term(Some(2), None).await.unwrap();
         let request = TruncateRequest {
             namespace: NAMESPACE.into(),
             shard: 1,
@@ -170,35 +170,39 @@ async fn test_internal_replicate_follower_error() {
     }
 }
 
-/// A leader whose call finds that another one deleted the shard, which it was to open, hears that
-/// this server isn't a member of it any more: it sends a snapshot next.
+/// Each call of a leader makes the shard that isn't here, in the namespace that it names, which it
+/// needn't be a member of yet. One that names none that can be makes no shard.
 #[compio::test]
-async fn test_internal_replication_calls_for_a_shard_that_is_not_here() {
+async fn test_internal_replication_calls_make_the_shard() {
     simulate(async |env| {
-        let request = TruncateRequest {
-            namespace: NAMESPACE.into(),
-            shard: 1,
-            term: 1,
-            ..TruncateRequest::default()
-        };
-        let truncated = truncate(&env, &request).await;
-        let head = headers(&[
-            (METADATA_NAMESPACE, NAMESPACE),
-            (METADATA_SHARD_ID, "1"),
-            (METADATA_TERM, "1"),
-        ]);
-        for status in [
-            truncated.unwrap_err(),
-            stream_with(&env, REPLICATE, &head).await,
-            stream_with(&env, SEND_SNAPSHOT, &head).await,
-        ] {
-            assert_eq!(
-                ProtocolError::from_status(&status),
-                Some(ProtocolError::NodeIsNotMember),
-                "{status}"
-            );
+        for method in ["Truncate", REPLICATE, SEND_SNAPSHOT] {
+            for (namespace, makes_it) in [("../invalid", false), (NAMESPACE, true)] {
+                let refused = match method {
+                    "Truncate" => {
+                        let request = TruncateRequest {
+                            namespace: namespace.into(),
+                            shard: 1,
+                            term: 1,
+                            ..TruncateRequest::default()
+                        };
+                        truncate(&env, &request).await.unwrap_err()
+                    }
+                    _ => {
+                        let head = [
+                            (METADATA_NAMESPACE, namespace),
+                            (METADATA_SHARD_ID, "1"),
+                            (METADATA_TERM, "1"),
+                        ];
+                        stream_with(&env, method, &headers(&head)).await
+                    }
+                };
+                let is_invalid = refused.message().contains("invalid path");
+                assert_eq!(is_invalid, !makes_it, "{method}: {refused}");
+                assert_eq!(env.director.get(1, None).is_ok(), makes_it, "{method}");
+            }
+            env.director.get(1, None).unwrap().close().await;
+            env.director.remove(1);
         }
-        env.director.get(1, None).unwrap_err();
     })
     .await;
 }
@@ -209,8 +213,8 @@ async fn test_internal_replication_calls_for_a_shard_that_is_not_here() {
 async fn test_internal_replicate_fails_in_the_follower() {
     simulate(async |env| {
         let shard = env.shard(1);
-        shard.open(NAMESPACE, None).await.unwrap();
-        shard.new_term(NAMESPACE, Some(2), None).await.unwrap();
+        shard.open(None).await.unwrap();
+        shard.new_term(Some(2), None).await.unwrap();
         let status = stream(&env, &shard, REPLICATE, &[]).await;
         assert_eq!(
             ProtocolError::from_status(&status),
@@ -227,7 +231,7 @@ async fn test_internal_replicate_fails_in_the_follower() {
 async fn test_internal_send_snapshot_fails_in_the_follower() {
     simulate(async |env| {
         let shard = env.shard(1);
-        shard.open(NAMESPACE, None).await.unwrap();
+        shard.open(None).await.unwrap();
         shard.close().await;
         let status = stream(&env, &shard, SEND_SNAPSHOT, &[]).await;
         assert_ne!(status.code(), Code::Ok, "{status:?}");
@@ -275,8 +279,8 @@ async fn test_internal_replication_streams_that_the_leader_ends() {
     ] {
         simulate(async |env| {
             let shard = env.shard(1);
-            shard.open(NAMESPACE, None).await.unwrap();
-            shard.new_term(NAMESPACE, Some(1), None).await.unwrap();
+            shard.open(None).await.unwrap();
+            shard.new_term(Some(1), None).await.unwrap();
             let status = stream(&env, &shard, method, &[]).await;
             assert_eq!(
                 (status.code(), status.message()),
@@ -292,13 +296,13 @@ async fn test_internal_replication_streams_that_the_leader_ends() {
 /// The shard `id`, which leads `term` alone.
 async fn lead(env: &Env, id: i64, term: i64) -> Sd {
     let led = env.shard(id);
-    led.new_term(NAMESPACE, Some(term), None).await.unwrap();
+    led.new_term(Some(term), None).await.unwrap();
     let leadership = Leadership {
         term,
         replication_factor: 1,
         ..Leadership::default()
     };
-    led.become_leader(NAMESPACE, leadership).await.unwrap();
+    led.become_leader(leadership).await.unwrap();
     led
 }
 

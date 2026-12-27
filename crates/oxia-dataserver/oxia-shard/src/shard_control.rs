@@ -51,6 +51,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         // or they didn't open again after a failure. It is boxed for a shard at rest to be small
         let mut state: Option<Box<ShardState<F, R>>> = None;
         let mut under_way: Option<UnderWay<F, R>> = None;
+        let mut has_opened = false;
         // Where the shard counts itself. One that is open and doesn't lead is a follower, as Go's
         // controllers count
         let mut counted: Option<&UpDownCounter> = None;
@@ -66,6 +67,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
                     if let Some(under_way) = under_way.take() {
                         state = self.end(under_way, event, &mut waiting);
                     }
+                    has_opened |= state.is_some();
                     let count = state.is_some().then(|| match self.role() {
                         Role::Leader => &*leaders_count,
                         Role::NotMember | Role::Fenced | Role::Follower => &*followers_count,
@@ -83,7 +85,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
                 && under_way.is_none()
                 && let Some(change) = waiting.next(state.as_ref().map(|state| state.term()))
             {
-                under_way = self.start(state.take(), change);
+                under_way = self.start(state.take(), change, has_opened);
             }
             if let Some(under_way) = &under_way
                 && under_way.ends_for(&waiting)
@@ -100,38 +102,30 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         self.become_closed();
     }
 
-    /// Starts `change` on `state`, or the open of the files for it, without one. Nothing is under way
+    /// Starts `change` on `state`, or the open of the files for it, without one: the first one, or
+    /// another if they `has_opened`. Nothing is under way
     /// then if it is refused: only a leader takes it.
     fn start(
         &self,
         state: Option<Box<ShardState<F, R>>>,
         change: ShardChange,
+        has_opened: bool,
     ) -> Option<UnderWay<F, R>> {
         let (shard, ctx) = (self.clone(), self.inner.tasks.ctx().child_token());
         let (name, said_term) = (change.name(), change.term());
         let Some(state) = state else {
-            let Some((namespace, key_sorting)) = change.opens_with() else {
+            if !change.opens_files() {
                 let role = Role::NotMember;
                 let heard = change.refuse(ShardError::NotLeader { role });
                 self.log_unheard(name, said_term, heard);
                 return None;
-            };
-            let opened = Box::pin(shard.open_state(namespace.to_owned(), key_sorting));
+            }
+            let opened = Box::pin(shard.open_state(change.key_sorting(), has_opened));
             let work = async move { Event::FilesOpened(opened.await, change) };
             // No change ends it early: the term of the shard isn't known until then
             let term = i64::MAX;
             return Some(UnderWay::new(ctx, name, said_term, term, work));
         };
-        if let Some((called, _)) = change.opens_with()
-            && called != self.namespace()
-        {
-            tracing::warn!(
-                namespace = self.namespace(),
-                shard = self.inner.id,
-                called,
-                "The call names another namespace than the one of the shard, which it keeps"
-            );
-        }
         let before = (state.term(), self.role());
         let is_install = matches!(&change, ShardChange::Replication(change)
             if matches!(**change, ReplicationChange::InstallSnapshot { .. }));
@@ -205,25 +199,26 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         }
     }
 
-    /// The state of the shard, whose files a change opens in `namespace`, or where they opened
-    /// before, with `key_sorting` if the database is new. The snapshots that a previous run left go
-    /// first, unless the files opened in this one, which has its own.
+    /// The state of the shard, whose files a change opens, with `key_sorting` if the database is new.
+    /// The snapshots that a previous run left go first, unless the files `has_opened` in this one, which
+    /// has its own.
     async fn open_state(
         self,
-        namespace: String,
         key_sorting: Option<Encoder>,
+        has_opened: bool,
     ) -> Result<Box<ShardState<F, R>>, ShardError> {
-        let ShardInner { id, config, .. } = &*self.inner;
-        let namespace = if let Some(opened) = self.try_opened() {
-            &opened.namespace
-        } else {
+        let ShardInner {
+            id,
+            namespace,
+            config,
+            ..
+        } = &*self.inner;
+        if !has_opened {
             let removed = config.databases.remove_snapshots(*id).await;
             removed.map_err(ShardError::SnapshotRemovalFailed)?;
-            &namespace
-        };
-        let files = self.open_files(namespace, key_sorting).await?;
+        }
+        let files = self.open_files(key_sorting).await?;
         let (_, db, commit) = &files;
-        self.open_in(namespace);
         tracing::info!(
             namespace,
             shard = id,

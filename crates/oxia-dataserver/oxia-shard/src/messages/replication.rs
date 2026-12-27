@@ -25,7 +25,6 @@ use crate::error::ShardError;
 pub(crate) enum ReplicationChange {
     /// Drop the entries after `head_offset`, and follow the leader of `term`, which sends this.
     Truncate {
-        namespace: String,
         term: i64,
         head_offset: i64,
         /// Told the offset of the last entry left.
@@ -33,7 +32,6 @@ pub(crate) enum ReplicationChange {
     },
     /// Take the entries of `stream`, of the leader of `term`.
     Replicate {
-        namespace: String,
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
@@ -43,7 +41,6 @@ pub(crate) enum ReplicationChange {
     /// Put the snapshot of `stream`, of the leader of `term`, in the place of your log and of your
     /// database.
     InstallSnapshot {
-        namespace: String,
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
@@ -75,15 +72,6 @@ impl ReplicationChange {
             ReplicationChange::Truncate { term, .. }
             | ReplicationChange::Replicate { term, .. }
             | ReplicationChange::InstallSnapshot { term, .. } => term,
-        }
-    }
-
-    /// The namespace that a shard whose files aren't open opens them in first.
-    pub(crate) fn namespace(&self) -> &str {
-        match self {
-            ReplicationChange::Truncate { namespace, .. }
-            | ReplicationChange::Replicate { namespace, .. }
-            | ReplicationChange::InstallSnapshot { namespace, .. } => namespace,
         }
     }
 

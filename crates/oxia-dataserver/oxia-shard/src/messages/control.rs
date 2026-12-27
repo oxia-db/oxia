@@ -25,7 +25,6 @@ use crate::{FencedHead, Leadership, NewFollower, NewTermConfig};
 pub(crate) enum ControlChange {
     /// Be fenced in `term`, for an election.
     NewTerm {
-        namespace: String,
         /// The one after the shard's, without one.
         term: Option<i64>,
         config: Option<NewTermConfig>,
@@ -34,7 +33,6 @@ pub(crate) enum ControlChange {
     },
     /// Lead your term.
     BecomeLeader {
-        namespace: String,
         leadership: Leadership,
         /// Told once the shard serves its clients. If its caller goes away, the election ends.
         answer: Answer<()>,
@@ -62,7 +60,6 @@ pub(crate) enum ControlChange {
     },
     /// Go, with your files, unless `term` is before yours.
     Delete {
-        namespace: String,
         term: i64,
         /// Told once the files are gone.
         answer: Answer<()>,
@@ -94,21 +91,24 @@ impl ControlChange {
         }
     }
 
-    /// The namespace, and the key sorting if any, that a shard whose files aren't open opens them
-    /// with first. None for a change that only a leader takes.
-    pub(crate) fn opens_with(&self) -> Option<(&str, Option<Encoder>)> {
+    /// Whether a shard whose files aren't open opens them for it. Not for a change that only a leader
+    /// takes.
+    pub(crate) fn opens_files(&self) -> bool {
         match self {
-            ControlChange::NewTerm {
-                namespace, config, ..
-            } => {
-                let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
-                Some((namespace, key_sorting))
-            }
-            ControlChange::BecomeLeader { namespace, .. }
-            | ControlChange::Delete { namespace, .. } => Some((namespace, None)),
+            ControlChange::NewTerm { .. }
+            | ControlChange::BecomeLeader { .. }
+            | ControlChange::Delete { .. } => true,
             ControlChange::AddFollower { .. }
             | ControlChange::RemoveObserver { .. }
-            | ControlChange::Freeze { .. } => None,
+            | ControlChange::Freeze { .. } => false,
+        }
+    }
+
+    /// The key sorting that it has the files open with, if it has one.
+    pub(crate) fn key_sorting(&self) -> Option<Encoder> {
+        match self {
+            ControlChange::NewTerm { config, .. } => config.as_ref()?.key_sorting,
+            _ => None,
         }
     }
 

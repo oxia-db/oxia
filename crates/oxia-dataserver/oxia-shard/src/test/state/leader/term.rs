@@ -210,7 +210,7 @@ async fn test_leader_controller_new_term_rejects_unsupported_feature() {
             features: vec![EnumValue::from(999)],
             ..NewTermConfig::default()
         };
-        let err = lc.new_term(NAMESPACE, Some(1), Some(config)).await.unwrap_err();
+        let err = lc.new_term(Some(1), Some(config)).await.unwrap_err();
         assert!(
             matches!(&err, ShardError::TermFeaturesUnsupported { term: 1, features } if *features == [EnumValue::from(999)]),
             "{err}"
@@ -228,7 +228,7 @@ async fn test_leader_controller_new_term_rejects_unsupported_feature() {
             features: vec![Feature::FEATURE_DB_CHECKSUM.into()],
             ..NewTermConfig::default()
         };
-        let response = lc.new_term(NAMESPACE, Some(1), Some(config)).await.unwrap();
+        let response = lc.new_term(Some(1), Some(config)).await.unwrap();
         assert!(response.features_enabled.is_empty());
         assert_eq!(lc.settled_role().await, Role::Fenced);
         lc.close().await;
@@ -245,7 +245,7 @@ async fn test_leader_controller_new_term_records_its_config() {
             features: vec![EnumValue::from(Feature::FEATURE_DB_CHECKSUM)],
             ..NewTermConfig::default()
         };
-        lc.new_term(NAMESPACE, Some(1), Some(config)).await.unwrap();
+        lc.new_term(Some(1), Some(config)).await.unwrap();
         let term = lc.db().await.unwrap().term();
         assert_eq!(term.number, 1);
         assert!(!term.config.notifications_enabled);

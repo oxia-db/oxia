@@ -23,7 +23,7 @@ use std::time::Duration;
 use oxia_db::tests::{poll_now, put, puts};
 use oxia_rt::yield_now;
 
-use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, follow_with_entry, lead, simulate};
+use crate::director::tests::{INVALID_NAMESPACE, follow_with_entry, lead, simulate};
 use crate::error::ShardError;
 use crate::{Role, ShardControl, ShardDirector, ShardReplication};
 
@@ -35,13 +35,13 @@ async fn test_shards_director_delete_shard_leader() {
             .await
             .unwrap();
 
-        sd.delete(NAMESPACE, 1).await.unwrap();
+        sd.delete(1).await.unwrap();
         let err = sd.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
 
         // Reopen
         let sd = env.shard(1);
-        assert_eq!(sd.open(NAMESPACE, None).await.unwrap(), -1);
+        assert_eq!(sd.open(None).await.unwrap(), -1);
         sd.close().await;
     })
     .await;
@@ -61,7 +61,7 @@ async fn test_shards_director_the_status_of_a_shard_while_it_is_deleted() {
                 sd
             };
             let reading = sd.db().await.unwrap();
-            let mut deleting = pin!(sd.delete(NAMESPACE, 1));
+            let mut deleting = pin!(sd.delete(1));
             let told = async {
                 loop {
                     match sd.get_status().await {
@@ -86,7 +86,7 @@ async fn test_shards_director_the_status_of_a_shard_while_it_is_deleted() {
 async fn test_shards_director_delete_shard_leader_error() {
     simulate(async |env| {
         let sd = lead(&env, 1, 2, None).await;
-        let err = sd.delete(NAMESPACE, 1).await.unwrap_err();
+        let err = sd.delete(1).await.unwrap_err();
         assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
 
         // The shard still leads
@@ -108,16 +108,16 @@ async fn test_shards_director_delete_shard_that_no_call_opened() {
         sd.close().await;
 
         let sd = env.shard(1);
-        let err = sd.delete(NAMESPACE, 1).await.unwrap_err();
+        let err = sd.delete(1).await.unwrap_err();
         assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
         assert_eq!(
             (sd.settled_role().await, sd.term().await),
             (Role::Fenced, 2)
         );
 
-        sd.delete(NAMESPACE, 2).await.unwrap();
+        sd.delete(2).await.unwrap();
         let sd = env.shard(1);
-        sd.delete(NAMESPACE, 2).await.unwrap();
+        sd.delete(2).await.unwrap();
     })
     .await;
 }
@@ -129,9 +129,9 @@ async fn the_calls_that_wait_for_a_deletion_are_refused() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
         let reading = sd.db().await.unwrap();
-        let mut deleting = pin!(sd.delete(NAMESPACE, 1));
-        let mut fencing = pin!(sd.new_term(NAMESPACE, Some(2), None));
-        let mut truncating = pin!(sd.truncate(NAMESPACE, 1, 0));
+        let mut deleting = pin!(sd.delete(1));
+        let mut fencing = pin!(sd.new_term(Some(2), None));
+        let mut truncating = pin!(sd.truncate(1, 0));
         assert!(poll_now(deleting.as_mut()).is_pending());
         // It is under way
         yield_now().await;
@@ -153,7 +153,7 @@ async fn the_calls_that_wait_for_a_deletion_are_refused() {
         sd.close().await;
 
         let sd = env.shard(1);
-        assert_eq!(sd.open(NAMESPACE, None).await.unwrap(), -1);
+        assert_eq!(sd.open(None).await.unwrap(), -1);
         sd.close().await;
     })
     .await;
@@ -165,9 +165,9 @@ async fn the_calls_that_wait_for_a_deletion_are_refused() {
 async fn a_later_term_goes_ahead_of_a_deletion_that_comes_with_it() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
-        let mut deleting = pin!(sd.delete(NAMESPACE, 1));
+        let mut deleting = pin!(sd.delete(1));
         assert!(poll_now(deleting.as_mut()).is_pending());
-        sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
+        sd.new_term(Some(2), None).await.unwrap();
         let err = deleting.await.unwrap_err();
         assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
         assert_eq!(
@@ -185,7 +185,7 @@ async fn a_close_waits_for_the_deletion_that_is_under_way() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
         let reading = sd.db().await.unwrap();
-        let mut deleting = pin!(sd.delete(NAMESPACE, 1));
+        let mut deleting = pin!(sd.delete(1));
         let mut closing = pin!(sd.close());
         tokio::select! {
             biased;
@@ -202,7 +202,7 @@ async fn a_close_waits_for_the_deletion_that_is_under_way() {
         deleting.await.unwrap();
 
         let sd = env.shard(1);
-        assert_eq!(sd.open(NAMESPACE, None).await.unwrap(), -1);
+        assert_eq!(sd.open(None).await.unwrap(), -1);
         sd.close().await;
     })
     .await;
@@ -214,8 +214,8 @@ async fn a_close_waits_for_the_deletion_that_is_under_way() {
 async fn test_shards_director_delete_shard_twice_at_once() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
-        let mut first = pin!(sd.delete(NAMESPACE, 1));
-        let mut second = pin!(sd.delete(NAMESPACE, 1));
+        let mut first = pin!(sd.delete(1));
+        let mut second = pin!(sd.delete(1));
         // The first is under way, and the second waits for it
         poll_fn(|cx| {
             assert!(first.as_mut().poll(cx).is_pending());
@@ -236,7 +236,7 @@ async fn test_shards_director_delete_shard_twice_at_once() {
         assert!(matches!(err, ShardError::Closed), "{err}");
 
         let reopened = env.shard(1);
-        let response = reopened.new_term(NAMESPACE, Some(2), None).await.unwrap();
+        let response = reopened.new_term(Some(2), None).await.unwrap();
         assert_eq!(response.head_entry_id.offset, 0);
         reopened.close().await;
     })
@@ -247,8 +247,8 @@ async fn test_shards_director_delete_shard_twice_at_once() {
 async fn test_shards_director_delete_shard_follower_error() {
     simulate(async |env| {
         let sd = env.shard(1);
-        sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
-        let err = sd.delete(NAMESPACE, 1).await.unwrap_err();
+        sd.new_term(Some(2), None).await.unwrap();
+        let err = sd.delete(1).await.unwrap_err();
         assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
 
         // The shard stays in place
@@ -258,7 +258,7 @@ async fn test_shards_director_delete_shard_follower_error() {
         );
 
         // Of the right term
-        sd.delete(NAMESPACE, 2).await.unwrap();
+        sd.delete(2).await.unwrap();
         let err = sd.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
     })
@@ -278,11 +278,11 @@ async fn test_shards_director_delete_shard_not_hosted() {
         sd.close().await;
 
         let sd = env.shard(1);
-        sd.delete(NAMESPACE, 1).await.unwrap();
+        sd.delete(1).await.unwrap();
 
         // The shard starts over empty
         let sd = env.shard(1);
-        let response = sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
+        let response = sd.new_term(Some(2), None).await.unwrap();
         assert_eq!(response.head_entry_id.offset, INVALID_OFFSET);
         sd.close().await;
     })
@@ -292,11 +292,11 @@ async fn test_shards_director_delete_shard_not_hosted() {
 #[compio::test]
 async fn test_shards_director_delete_shard_not_hosted_invalid_namespace() {
     simulate(async |env| {
-        let sd = env.shard(1);
-        sd.delete(INVALID_NAMESPACE, 1).await.unwrap_err();
-        let err = sd.get_status().await.unwrap_err();
+        env.director
+            .get_or_create(1, INVALID_NAMESPACE)
+            .unwrap_err();
+        let err = env.director.get(1, None).unwrap_err();
         assert!(matches!(err, ShardError::NotMember), "{err}");
-        sd.close().await;
     })
     .await;
 }

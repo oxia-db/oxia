@@ -80,7 +80,7 @@ async fn test_data_slot_forgets_a_deleted_shard() {
     let check = async |slot_ctx: &SlotContext<TestData>| {
         let director = &slot_ctx.local().director;
         find_slot(slot_ctx, 1, true).await.unwrap();
-        let shard = director.get(1, None).unwrap();
+        let shard = director.get_or_create(1, NAMESPACE).unwrap();
 
         let held = hold_ctl(slot_ctx).await;
         held.fill();
@@ -185,8 +185,10 @@ async fn test_data_slot_shuts_down() {
         let closed = state.director.get(1, None).unwrap();
         let error = closed.get_status().await.unwrap_err();
         assert!(matches!(error, ShardError::Closed), "{error}");
-        // The ctl slot placed it here, and its answer doesn't have the slot serve again
-        assert_eq!(find_slot(slot_ctx, 2, true).await, None);
+        // The ctl slot places it here, and the call for it doesn't have the slot serve again
+        assert_eq!(find_slot(slot_ctx, 2, true).await, Some(SlotId::new(0)));
+        let error = state.director.get_or_create(2, NAMESPACE).unwrap_err();
+        assert!(matches!(error, ShardError::Closed), "{error}");
         assert!(state.director.get(2, None).is_err());
         assert_eq!(find_slot(slot_ctx, 2, false).await, Some(SlotId::new(0)));
         assert!(state.tasks.is_closing());

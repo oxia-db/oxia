@@ -65,7 +65,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
         replies,
     } = stream;
     tracing::info!(
-        namespace = shard.namespace(),
+        namespace = shard.inner.namespace,
         shard = shard.inner.id,
         term = state.term(),
         "Installing snapshot..."
@@ -150,7 +150,7 @@ async fn load<F: Fs, R>(
 ) -> Result<Loaded<F>, ShardError> {
     let databases = &shard.inner.config.databases;
     let loader = databases
-        .load_snapshot(shard.namespace(), shard.inner.id)
+        .load_snapshot(&shard.inner.namespace, shard.inner.id)
         .await;
     let mut loader = loader.map_err(failed("failed to create snapshot loader"))?;
     let loaded = async {
@@ -162,7 +162,8 @@ async fn load<F: Fs, R>(
         finished.map_err(failed("failed to complete snapshot"))?;
         if let Some(split) = split {
             let now = now_millis();
-            let filtered = databases.split_snapshot(shard.namespace(), shard.inner.id, split, now);
+            let filtered =
+                databases.split_snapshot(&shard.inner.namespace, shard.inner.id, split, now);
             let filtered = filtered.await;
             filtered.map_err(failed("failed to filter snapshot for split"))?;
         }
@@ -204,11 +205,11 @@ async fn replace<F: Fs + 'static, R: ReplicationProvider + 'static>(
     let installed = installed.await;
     let _ = loader.close().await;
     installed?;
-    let opened = shard.open_files(shard.namespace(), None).await;
+    let opened = shard.open_files(None).await;
     let opened = opened.map_err(|error| error.change_failed("failed to initialize database"));
     let (log, db, commit) = opened?;
     tracing::info!(
-        namespace = shard.namespace(),
+        namespace = shard.inner.namespace,
         shard = shard.inner.id,
         term = db.reader().term().number,
         snapshot_size = size,
@@ -226,7 +227,7 @@ async fn load_chunk<F: Fs, R>(
     let chunk = SnapshotChunkView::decode_view(chunk).map_err(ShardError::MessageInvalid)?;
     let name = String::from_utf8_lossy(chunk.name);
     tracing::info!(
-        namespace = shard.namespace(),
+        namespace = shard.inner.namespace,
         shard = shard.inner.id,
         chunk_name = %name,
         chunk_size = chunk.content.len(),

@@ -61,16 +61,14 @@ pub(super) async fn lead(env: &Env, features: &[Feature]) -> Sd {
 
 pub(super) async fn lead_with(env: &Env, features: &[Feature], replication_factor: u32) -> Sd {
     let led = env.shard(SHARD);
-    led.new_term(DEFAULT_NAMESPACE, Some(1), None)
-        .await
-        .unwrap();
+    led.new_term(Some(1), None).await.unwrap();
     let leadership = Leadership {
         term: 1,
         replication_factor,
         features_supported: features.iter().map(|f| (*f).into()).collect(),
         ..Leadership::default()
     };
-    let leading = led.become_leader(DEFAULT_NAMESPACE, leadership);
+    let leading = led.become_leader(leadership);
     leading.await.unwrap();
     led
 }
@@ -94,9 +92,7 @@ pub(super) async fn lead_cold(env: Env) -> (Env, Sd) {
 
 /// Takes the lead from `led`, whose clients then look for another leader.
 pub(super) async fn fence(led: &Sd) {
-    led.new_term(DEFAULT_NAMESPACE, Some(2), None)
-        .await
-        .unwrap();
+    led.new_term(Some(2), None).await.unwrap();
 }
 
 pub(super) async fn settle() {

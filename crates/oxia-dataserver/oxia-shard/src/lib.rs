@@ -235,7 +235,6 @@ pub trait ShardControl {
     /// - Those of the database and of the log, which the first call to a shard opens.
     async fn new_term(
         &self,
-        namespace: &str,
         term: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError>;
@@ -258,11 +257,7 @@ pub trait ShardControl {
     ///   support.
     /// - [`ShardError::Cancelled`]: a later term or a deletion came as it waited for its followers.
     /// - Those of the database and of the log, and of the entries that don't apply.
-    async fn become_leader(
-        &self,
-        namespace: &str,
-        leadership: Leadership,
-    ) -> Result<(), ShardError>;
+    async fn become_leader(&self, leadership: Leadership) -> Result<(), ShardError>;
 
     /// Attaches `new_follower` to the shard, which leads its term, as Go's `AddFollower`: once the
     /// leader truncates the follower's log where it diverges from its own, it sends the follower
@@ -318,7 +313,7 @@ pub trait ShardControl {
     ///
     /// - [`ShardError::TermInvalid`]: the term is before the shard's.
     /// - Those of the log and of the database. What is left opens again for the next call.
-    async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError>;
+    async fn delete(&self, term: i64) -> Result<(), ShardError>;
 }
 
 /// What the leader of a shard, on another server, calls this member with: a fenced shard, or a
@@ -339,12 +334,7 @@ pub trait ShardReplication {
     /// - [`ShardError::TruncateBelowCommitOffset`]: the head is before the entries applied to the
     ///   database.
     /// - [`ShardError::ChangeFailed`]: the log failed.
-    async fn truncate(
-        &self,
-        namespace: &str,
-        term: i64,
-        head_offset: i64,
-    ) -> Result<i64, ShardError>;
+    async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError>;
 
     /// Serves the replication stream of the leader of the shard in `term`, or of a leader that
     /// doesn't send its term when it is -1, as Go's `AppendEntries`: the shard appends the entries
@@ -364,7 +354,6 @@ pub trait ShardReplication {
     /// - Those of the log.
     async fn append_entries(
         &self,
-        namespace: &str,
         term: i64,
         split: Option<SplitRange>,
         requests: Requests,
@@ -385,7 +374,6 @@ pub trait ShardReplication {
     ///   failed, or a later term, a deletion or the next snapshot came as it waited for a chunk.
     async fn install_snapshot(
         &self,
-        namespace: &str,
         term: i64,
         split: Option<SplitRange>,
         requests: Requests,
@@ -414,13 +402,21 @@ pub trait ShardDirector {
     ///   closed, for a call with a role.
     fn get(&self, id: i64, role: Option<Role>) -> Result<Self::Shard, ShardError>;
 
-    /// The shard `id`, which the slot runs from now on, if it didn't. The calls to it open its log
-    /// and its database.
+    /// The slot has the shard `id`, which nobody has made yet, or which was deleted: from now on, a
+    /// call may make it here. The table of the server says so, once for each shard, as a shard
+    /// never runs on two slots.
+    fn assign(&self, id: i64);
+
+    /// The shard `id` of `namespace`, which the slot runs from now on, if it didn't. The calls to it open
+    /// its log and its database. One that is here already stays in its namespace, whatever the call says,
+    /// which is logged.
     ///
     /// # Errors
     ///
-    /// [`ShardError::Closed`] once the server closes.
-    fn get_or_create(&self, id: i64) -> Result<Self::Shard, ShardError>;
+    /// - [`ShardError::NotMember`]: the slot isn't [assigned](Self::assign) the shard.
+    /// - [`ShardError::NamespaceInvalid`]: `namespace` can't name a directory. No shard is made.
+    /// - [`ShardError::Closed`] once the server closes.
+    fn get_or_create(&self, id: i64, namespace: &str) -> Result<Self::Shard, ShardError>;
 
     /// Forgets the shard `id`, once it is [deleted](ShardControl::delete).
     fn remove(&self, id: i64);

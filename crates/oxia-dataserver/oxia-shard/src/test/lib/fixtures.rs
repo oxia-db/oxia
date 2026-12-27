@@ -134,8 +134,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         if self.status().is_err() {
             return false;
         }
-        let namespace = self.namespace().to_owned();
-        let _ = self.truncate(&namespace, i64::MIN, INVALID_OFFSET).await;
+        let _ = self.truncate(i64::MIN, INVALID_OFFSET).await;
         self.status().is_ok()
     }
 
@@ -151,16 +150,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// Opens the shard, if no call did yet, with `key_sorting` if its database is new, and returns
     /// its term, or -1 without one. It asks for a term before all others, which an open shard
     /// refuses, unchanged.
-    pub async fn open(
-        &self,
-        namespace: &str,
-        key_sorting: Option<Encoder>,
-    ) -> Result<i64, ShardError> {
+    pub async fn open(&self, key_sorting: Option<Encoder>) -> Result<i64, ShardError> {
         let config = NewTermConfig {
             key_sorting,
             ..NewTermConfig::default()
         };
-        let refused = self.new_term(namespace, Some(i64::MIN), Some(config)).await;
+        let refused = self.new_term(Some(i64::MIN), Some(config)).await;
         match refused.expect_err("no shard takes this term") {
             ShardError::TermInvalid { current, .. } => Ok(current),
             error => Err(error),
@@ -241,15 +236,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     }
 }
 
-/// The shard `id` of `config`, which no director holds: its close alone ends it.
+/// The shard `id` of `namespace`, with `config`, which no director holds: its close alone ends it.
 pub(crate) fn new_shard<F: Fs + 'static, R: ReplicationProvider + 'static>(
     id: i64,
+    namespace: &str,
     config: DirectorConfig<F, R>,
 ) -> Shard<F, R> {
     let count = Rc::new(new_up_down_counter("unused", "", Unit::NONE, &[]));
     Shard::new(
         CancellationToken::new(),
         id,
+        namespace,
         Rc::new(config),
         LeaderCount::default(),
         Rc::clone(&count),

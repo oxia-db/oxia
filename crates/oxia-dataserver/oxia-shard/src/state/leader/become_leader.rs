@@ -131,7 +131,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     }
     shard.become_leader_with(Serving::new(&leader));
     tracing::info!(
-        namespace = shard.namespace(),
+        namespace = shard.inner.namespace,
         shard = shard.inner.id,
         term,
         "Started leading the shard"
@@ -158,7 +158,7 @@ async fn catch_up<F: Fs + 'static, R: ReplicationProvider + 'static>(
     let sessions = db.reader().sessions().await;
     let sessions = sessions.inspect_err(|error| {
         tracing::error!(
-            namespace = shard.namespace(),
+            namespace = shard.inner.namespace,
             shard = shard.inner.id,
             term = quorum.term(),
             %error,
@@ -212,7 +212,7 @@ fn check_features<F: Fs + 'static, R>(
     }
     let term = db.term().number;
     tracing::warn!(
-        namespace = shard.namespace(),
+        namespace = shard.inner.namespace,
         shard = shard.inner.id,
         term,
         missing = ?features,
@@ -274,7 +274,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         }
         let (shard, term) = (&self.shard, self.quorum.term());
         tracing::info!(
-            namespace = shard.namespace(),
+            namespace = shard.inner.namespace,
             shard = shard.inner.id,
             term,
             count = keys.len(),
@@ -304,7 +304,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         };
         if let Err(error) = deleted.await {
             tracing::warn!(
-                namespace = shard.namespace(),
+                namespace = shard.inner.namespace,
                 shard = shard.inner.id,
                 term,
                 %error,

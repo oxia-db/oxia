@@ -64,7 +64,7 @@ impl Sessions {
     where
         W: ProposalWriter + 'static,
     {
-        let mut live = LiveSessions::new(&labels_for_shard(shard.namespace(), shard.inner.id));
+        let mut live = LiveSessions::new(&labels_for_shard(&shard.inner.namespace, shard.inner.id));
         live.initialize(stored, Instant::now());
         let state = Rc::new(State {
             live: RefCell::new(live),

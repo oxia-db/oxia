@@ -21,7 +21,7 @@ use oxia_db::tests::poll_now;
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_stream::LocalClient;
 
-use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, simulate};
+use crate::director::tests::simulate;
 use crate::error::ShardError;
 use crate::{Role, ShardControl, ShardReplication};
 
@@ -32,11 +32,11 @@ use crate::{Role, ShardControl, ShardReplication};
 async fn a_stream_without_a_term_ends_with_the_term_that_it_came_in() {
     simulate(async |env| {
         let sd = env.shard(1);
-        sd.new_term(NAMESPACE, Some(1), None).await.unwrap();
-        let mut fencing = pin!(sd.new_term(NAMESPACE, Some(2), None));
+        sd.new_term(Some(1), None).await.unwrap();
+        let mut fencing = pin!(sd.new_term(Some(2), None));
         assert!(poll_now(fencing.as_mut()).is_pending());
         let (_deposed, requests, replies) = LocalClient::open(1);
-        let stream = sd.append_entries(NAMESPACE, INVALID_TERM, None, requests, replies);
+        let stream = sd.append_entries(INVALID_TERM, None, requests, replies);
         let mut stream = pin!(stream);
         assert!(poll_now(stream.as_mut()).is_pending());
         fencing.await.unwrap();
@@ -44,10 +44,10 @@ async fn a_stream_without_a_term_ends_with_the_term_that_it_came_in() {
         assert!(matches!(err, ShardError::StreamEnded), "{err}");
 
         let (_leader, requests, replies) = LocalClient::open(1);
-        let stream = sd.append_entries(NAMESPACE, INVALID_TERM, None, requests, replies);
+        let stream = sd.append_entries(INVALID_TERM, None, requests, replies);
         let mut stream = pin!(stream);
         assert!(poll_now(stream.as_mut()).is_pending());
-        let err = sd.truncate(NAMESPACE, 2, INVALID_OFFSET).await.unwrap_err();
+        let err = sd.truncate(2, INVALID_OFFSET).await.unwrap_err();
         assert!(matches!(err, ShardError::StreamAlreadyOpen), "{err}");
         assert!(poll_now(stream.as_mut()).is_pending());
         sd.close().await;
@@ -62,15 +62,15 @@ async fn a_term_that_does_not_rise_ends_no_stream() {
     for term in [1, 2] {
         simulate(async |env| {
             let sd = env.shard(1);
-            sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
-            let mut fencing = pin!(sd.new_term(NAMESPACE, Some(term), None));
+            sd.new_term(Some(2), None).await.unwrap();
+            let mut fencing = pin!(sd.new_term(Some(term), None));
             assert!(poll_now(fencing.as_mut()).is_pending());
             let (_leader, requests, replies) = LocalClient::open(1);
-            let stream = sd.append_entries(NAMESPACE, INVALID_TERM, None, requests, replies);
+            let stream = sd.append_entries(INVALID_TERM, None, requests, replies);
             let mut stream = pin!(stream);
             assert!(poll_now(stream.as_mut()).is_pending());
             assert_eq!(fencing.await.is_ok(), term == 2);
-            let err = sd.truncate(NAMESPACE, 2, INVALID_OFFSET).await.unwrap_err();
+            let err = sd.truncate(2, INVALID_OFFSET).await.unwrap_err();
             assert!(matches!(err, ShardError::StreamAlreadyOpen), "{err}");
             assert!(poll_now(stream.as_mut()).is_pending());
             sd.close().await;
@@ -85,10 +85,10 @@ async fn a_term_that_does_not_rise_ends_no_stream() {
 async fn the_coordinator_goes_ahead_of_a_leader() {
     simulate(async |env| {
         let sd = env.shard(1);
-        sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
-        let mut truncating = pin!(sd.truncate(NAMESPACE, 2, INVALID_OFFSET));
+        sd.new_term(Some(2), None).await.unwrap();
+        let mut truncating = pin!(sd.truncate(2, INVALID_OFFSET));
         assert!(poll_now(truncating.as_mut()).is_pending());
-        let mut fencing = pin!(sd.new_term(NAMESPACE, Some(2), None));
+        let mut fencing = pin!(sd.new_term(Some(2), None));
         assert!(poll_now(fencing.as_mut()).is_pending());
         fencing.await.unwrap();
         truncating.await.unwrap();
@@ -107,14 +107,15 @@ async fn the_coordinator_goes_ahead_of_a_leader() {
 async fn the_change_that_opens_the_files_hears_why_they_do_not_open() {
     simulate(async |env| {
         let sd = env.shard(1);
-        let mut truncating = pin!(sd.truncate(INVALID_NAMESPACE, 1, INVALID_OFFSET));
+        env.fs.fail_at(1);
+        let mut truncating = pin!(sd.truncate(1, INVALID_OFFSET));
         assert!(poll_now(truncating.as_mut()).is_pending());
         // The open is under way
         oxia_rt::yield_now().await;
-        let mut fencing = pin!(sd.new_term(NAMESPACE, Some(1), None));
+        let mut fencing = pin!(sd.new_term(Some(1), None));
         assert!(poll_now(fencing.as_mut()).is_pending());
         let err = truncating.await.unwrap_err();
-        assert!(err.to_string().contains("invalid path"), "{err}");
+        assert!(err.to_string().contains("simulated failure"), "{err}");
         fencing.await.unwrap();
         sd.close().await;
     })

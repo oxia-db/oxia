@@ -121,7 +121,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let agreed = self.agree(ctx, name, shard.inner.id, head, follower.commit_offset);
         let ack_offset = agreed.await.inspect_err(|error| {
             tracing::warn!(
-                namespace = shard.namespace(),
+                namespace = shard.inner.namespace,
                 shard = shard.inner.id,
                 follower = name,
                 follower_head_term = head.term,
@@ -145,7 +145,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         );
         self.attach(member, name, target, ack_offset, gauge, db)?;
         tracing::info!(
-            namespace = shard.namespace(),
+            namespace = shard.inner.namespace,
             shard = shard.inner.id,
             term = self.term,
             leader_election_head_term = self.leader_head.term,
@@ -200,7 +200,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let agreed = self.agree(ctx, name, target_shard, head, None);
         let ack_offset = agreed.await.inspect_err(|error| {
             tracing::error!(
-                namespace = shard.namespace(),
+                namespace = shard.inner.namespace,
                 shard = shard.inner.id,
                 follower = name,
                 follower_head_term = head.term,
@@ -223,7 +223,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         );
         self.attach(member, name, target, ack_offset, gauge, db)?;
         tracing::info!(
-            namespace = shard.namespace(),
+            namespace = shard.inner.namespace,
             shard = shard.inner.id,
             term = self.term,
             follower = name,
@@ -254,7 +254,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         };
         observer.close().await;
         tracing::info!(
-            namespace = self.shard.namespace(),
+            namespace = self.shard.inner.namespace,
             shard = self.shard.inner.id,
             term = self.term,
             observer = name,
@@ -291,7 +291,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             Member::Observer { .. } => None,
         };
         let shard = &self.shard;
-        let (namespace, is_observer) = (shard.namespace(), target.is_observer());
+        let (namespace, is_observer) = (&shard.inner.namespace, target.is_observer());
         let target_shard = match place.key() {
             Member::Follower(_) => shard.inner.id,
             Member::Observer { target_shard, .. } => *target_shard,

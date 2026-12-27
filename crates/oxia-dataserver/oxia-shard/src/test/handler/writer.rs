@@ -31,14 +31,14 @@ fn writes(n: usize) -> impl Stream<Item = Result<WriteRequest, ShardError>> {
 
 /// A shard that leads, and has no follower: no write is committed.
 async fn lead_without_a_majority(env: &Env) -> Sd {
-    let sd = env.director.get_or_create(1).unwrap();
-    sd.new_term(NAMESPACE, Some(1), None).await.unwrap();
+    let sd = env.director.get_or_create(1, NAMESPACE).unwrap();
+    sd.new_term(Some(1), None).await.unwrap();
     let leadership = Leadership {
         term: 1,
         replication_factor: 2,
         ..Leadership::default()
     };
-    sd.become_leader(NAMESPACE, leadership).await.unwrap();
+    sd.become_leader(leadership).await.unwrap();
     sd
 }
 
@@ -126,7 +126,7 @@ async fn it_ends_with_the_first_error() {
         );
         assert!(stream.next().await.is_none());
 
-        sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
+        sd.new_term(Some(2), None).await.unwrap();
         let mut stream = pin!(sd.write_stream(writes(1)));
         let ended = stream.next().await;
         assert!(
@@ -194,8 +194,8 @@ async fn it_takes_the_writes_up_to_the_limit() {
         }
         assert_eq!(head().await, last);
 
-        sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
-        sd.truncate(NAMESPACE, 2, last).await.unwrap();
+        sd.new_term(Some(2), None).await.unwrap();
+        sd.truncate(2, last).await.unwrap();
         let ended = stream.next().await;
         let role = Role::Leader;
         assert!(

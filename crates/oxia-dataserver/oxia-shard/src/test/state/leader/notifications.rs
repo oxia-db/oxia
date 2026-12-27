@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use oxia_db::tests::{put, puts};
 
-use super::fixtures::{Env, NAMESPACE, SHARD, simulate};
+use super::fixtures::{Env, SHARD, simulate};
 use super::requests::{become_leader, new_term, read_all, write};
 use crate::error::ShardError;
 use oxia_db::{DatabaseReader, DbError, Factory, FactoryConfig, INVALID_OFFSET};
@@ -253,7 +253,7 @@ async fn test_leader_controller_notifications_end_as_a_term_disables_them() {
         let mut notifications = lc.notifications(None).await.unwrap();
         notifications.next().await.unwrap();
         let config = NewTermConfig::default();
-        lc.new_term(NAMESPACE, Some(2), Some(config)).await.unwrap();
+        lc.new_term(Some(2), Some(config)).await.unwrap();
         let err = notifications.next().await.unwrap_err();
         let disabled = matches!(
             err,
@@ -306,7 +306,7 @@ async fn test_leader_controller_notifications_disabled() {
     simulate(async |env| {
         let lc = env.open().await;
         let config = NewTermConfig::default();
-        lc.new_term(NAMESPACE, Some(1), Some(config)).await.unwrap();
+        lc.new_term(Some(1), Some(config)).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         let (subscription, _) = env.subscribe(&lc, Some(INVALID_OFFSET));
         let err = subscription.join(&env).await.unwrap_err();

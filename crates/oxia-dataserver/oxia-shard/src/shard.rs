@@ -15,7 +15,7 @@
 //! A shard on this server: what everyone holds of it, and how it starts and closes. `shard_control` has
 //! how it changes.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::{fmt, io};
 
@@ -24,7 +24,10 @@ use oxia_async::{CancellationToken, Tasks};
 use oxia_db::WeakDbReader;
 use oxia_db::{Database, DatabaseReader};
 use oxia_key::compare::Encoder;
-use oxia_metrics::UpDownCounter;
+use oxia_metrics::{
+    LatencyHistogram, SyncGauge, Unit, UpDownCounter, labels_for_shard, new_latency_histogram,
+    new_sync_gauge,
+};
 use roble::Fs;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
@@ -35,7 +38,7 @@ use crate::log::{Log, WatchedOffset};
 use crate::messages::{ControlChange, ReplicationChange};
 use crate::replication::ReplicationProvider;
 use crate::state::{CommitOffset, OpenFiles};
-use crate::view::{Opened, View};
+use crate::view::View;
 use crate::{DirectorConfig, LeaderCount};
 
 /// A shard of a [`Director`](crate::Director), on this server, beside its other members on theirs. It
@@ -63,6 +66,8 @@ pub struct Shard<F: Fs, R> {
 /// What a shard has, but for its [state](ShardState), which its control loop alone has.
 pub(crate) struct ShardInner<F: Fs, R> {
     pub(crate) id: i64,
+    /// The one of the call that made it, where its files are.
+    pub(crate) namespace: String,
     /// The configuration of its director.
     pub(crate) config: Rc<DirectorConfig<F, R>>,
     /// The control loop. The context is a child of the director's, and the parent of those of the parts:
@@ -78,13 +83,28 @@ pub(crate) struct ShardInner<F: Fs, R> {
     /// The leader's has a handle on the quorum, which has one on the shard: the control loop takes it down
     /// as it ends.
     pub(crate) view: RefCell<View<F, R>>,
-    /// Empty until the files open for the first time. In a box, for a shard at rest to be small.
-    pub(crate) opened: OnceCell<Box<Opened>>,
+    /// The context of the streams of the clients, as the one of Go's leader controller, in that of the
+    /// shard: the streams go on across the terms that this member leads. Once the shard follows another
+    /// leader, another takes its place, for the streams of the next time that it leads.
+    pub(crate) streams: RefCell<Rc<CancellationToken>>,
+    /// The latency of the writes of a leader, from the proposal to the answer.
+    pub(crate) write_latency: LatencyHistogram,
+    /// The latency of the appends of a follower.
+    pub(crate) append_latency: LatencyHistogram,
+    /// The checksum of the database, once it applied a control request. In every state, as Go's
+    /// controllers: a member that diverges shows in it.
+    pub(crate) checksum: SyncGauge,
+    /// The CRC of the record of that request in the log.
+    pub(crate) wal_checksum: SyncGauge,
     /// Counts the shards of the slot that lead.
     pub(crate) leaders: LeaderCount,
-    /// To the control loop: what the coordinator asks for, and the leaders on other servers. No part of
-    /// the shard sends a change and waits for its answer: the loop, or the change under way, waits for
-    /// the part.
+    /// The control path, to the control loop: what the coordinator asks for, and what the leaders
+    /// on other servers do. The data of the shard has no channel here: the clients' reads and
+    /// writes call the leader, and the entries of a stream go to its worker, so that only the start
+    /// of a stream comes as a change.
+    ///
+    /// No part of the shard sends a change and waits for its answer: the loop, or the change under way,
+    /// waits for the part.
     pub(crate) control: UnboundedSender<Box<ControlChange>>,
     pub(crate) replication: UnboundedSender<Box<ReplicationChange>>,
     /// The database and the log since the files opened last, for the tests, which look at them in any
@@ -109,12 +129,13 @@ impl<F: Fs, R> fmt::Debug for Shard<F, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
-    /// The shard `id` of the director of `config`, which no call opened yet, and its control loop. `ctx`
-    /// is its context, whose parent ends it. It counts itself in `leaders_count` or in
-    /// `followers_count`, and in `leaders` while it serves its clients.
+    /// The shard `id` of `namespace`, of the director of `config`, which no call opened yet, and
+    /// its control loop. `ctx` is its context, whose parent ends it. It counts itself in
+    /// `leaders_count` or in `followers_count`, and in `leaders` while it serves its clients.
     pub(crate) fn new(
         ctx: CancellationToken,
         id: i64,
+        namespace: &str,
         config: Rc<DirectorConfig<F, R>>,
         leaders: LeaderCount,
         leaders_count: Rc<UpDownCounter>,
@@ -122,12 +143,33 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     ) -> Self {
         let (control, of_control) = unbounded_channel();
         let (replication, of_replication) = unbounded_channel();
+        let labels = labels_for_shard(namespace, id);
+        let latency = |name, description| new_latency_histogram(name, description, &labels);
+        let gauge = |name, description| new_sync_gauge(name, description, Unit::NONE, &labels);
+        let tasks = Tasks::new(ctx);
         let inner = ShardInner {
             id,
+            namespace: namespace.to_owned(),
             config,
-            tasks: Tasks::new(ctx),
             view: RefCell::new(View::Closed),
-            opened: OnceCell::new(),
+            streams: RefCell::new(Rc::new(tasks.ctx().child_token())),
+            write_latency: latency(
+                "oxia_server_leader_write_latency",
+                "Latency for write operations in the leader",
+            ),
+            append_latency: latency(
+                "oxia_server_follower_write_latency",
+                "Latency for write operations in the follower",
+            ),
+            checksum: gauge(
+                "oxia_dataserver_db_checksum_count",
+                "The current DB checksum value",
+            ),
+            wal_checksum: gauge(
+                "oxia_dataserver_wal_checksum_count",
+                "The current WAL checksum value",
+            ),
+            tasks,
             leaders,
             control,
             replication,
@@ -153,7 +195,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         self.inner.tasks.close().await;
     }
 
-    /// Opens the database of the shard, in `namespace`, with the key sorting `key_sorting`, or with its
+    /// Opens the database of the shard, in its namespace, with the key sorting `key_sorting`, or with its
     /// own without one, then its log. They stay open from one state to the next: only a snapshot, or
     /// another key sorting, replaces them, and only a failure has them open again.
     ///
@@ -165,10 +207,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// database makes the log void as it does, and the next open removes that one first.
     pub(crate) async fn open_files(
         &self,
-        namespace: &str,
         key_sorting: Option<Encoder>,
     ) -> Result<OpenFiles<F>, ShardError> {
-        let ShardInner { id, config, .. } = &*self.inner;
+        let ShardInner {
+            id,
+            namespace,
+            config,
+            ..
+        } = &*self.inner;
         let (databases, log_config) = (&config.databases, &config.log_config);
         let remove_log = async || {
             tracing::info!(

@@ -44,12 +44,20 @@ impl ShardChange {
         }
     }
 
-    /// The namespace, and the key sorting if any, that a shard whose files aren't open opens them
-    /// with first. None for a change that only a leader takes.
-    pub(crate) fn opens_with(&self) -> Option<(&str, Option<Encoder>)> {
+    /// Whether a shard whose files aren't open opens them for it. Not for a change that only a leader
+    /// takes.
+    pub(crate) fn opens_files(&self) -> bool {
         match self {
-            ShardChange::Control(change) => change.opens_with(),
-            ShardChange::Replication(change) => Some((change.namespace(), None)),
+            ShardChange::Control(change) => change.opens_files(),
+            ShardChange::Replication(_) => true,
+        }
+    }
+
+    /// The key sorting that it has the files open with, if it has one.
+    pub(crate) fn key_sorting(&self) -> Option<Encoder> {
+        match self {
+            ShardChange::Control(change) => change.key_sorting(),
+            ShardChange::Replication(_) => None,
         }
     }
 

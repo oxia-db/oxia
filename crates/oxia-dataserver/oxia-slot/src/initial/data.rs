@@ -99,16 +99,14 @@ async fn lead_shard(
     shard: i64,
     config: &NewTermConfig,
 ) -> Result<(), ShardError> {
-    let shard = director.get_or_create(shard)?;
-    let namespace = DEFAULT_NAMESPACE;
-    let fenced = shard
-        .new_term(namespace, None, Some(config.clone()))
-        .await?;
+    director.assign(shard);
+    let shard = director.get_or_create(shard, DEFAULT_NAMESPACE)?;
+    let fenced = shard.new_term(None, Some(config.clone())).await?;
     let leadership = Leadership {
         term: fenced.term,
         replication_factor: 1,
         followers: Vec::new(),
         features_supported: FEATURES.iter().map(|&feature| feature.into()).collect(),
     };
-    shard.become_leader(namespace, leadership).await
+    shard.become_leader(leadership).await
 }

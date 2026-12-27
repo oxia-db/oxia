@@ -110,12 +110,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 };
                 EndedChange::new((Some(self), head_offset), answer)
             }
-            ControlChange::Delete {
-                namespace,
-                term,
-                answer,
-            } => {
-                let deleted = Box::pin(self.delete(shard, &namespace, term)).await;
+            ControlChange::Delete { term, answer } => {
+                let deleted = Box::pin(self.delete(shard, term)).await;
                 let is_deleted = deleted.1.is_ok();
                 EndedChange {
                     is_deleted,

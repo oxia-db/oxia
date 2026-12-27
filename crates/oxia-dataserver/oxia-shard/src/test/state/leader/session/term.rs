@@ -117,8 +117,7 @@ impl Term {
         namespace: &str,
         stored: &[(i64, u32)],
     ) -> Self {
-        let (shard, ctx) = (env.shard(), CancellationToken::new());
-        shard.open_in(namespace);
+        let (shard, ctx) = (env.shard_in(namespace), CancellationToken::new());
         let stored = stored.iter().map(|&(id, timeout_ms)| {
             let client_identity = b"client"[..].into();
             let session = StoredSession {

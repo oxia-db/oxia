@@ -193,8 +193,11 @@ by shard id behind a read-write lock.
 - **Only a call of the server's own instance has a shard assigned, or made**: the slot that
   asks checks it first, and the token of the call is checked before that.
 - **Making.** The ctl slot tells no slot that a shard is its own. The slot that the call
-  reaches doesn't have the shard, asks too, hears its own number, and has its director
-  create the shard.
+  reaches doesn't have the shard, asks too, and hears its own number. The handler of the
+  call then has the director of the slot make the shard, as only the call names its
+  namespace, which the shard keeps. One that can't name a directory makes none. The
+  director makes only the shards that its slot was assigned: a call that found no slot, as
+  the server wasn't bound to its instance yet, can be let in by the time that it runs.
 - **Nothing persisted.** A shard's directories are its own, not a slot's, so placement
   starts afresh at every start, and the number of slots can change between two runs. The
   shard removes the snapshots that a previous run left of it before it opens anything.
@@ -208,8 +211,8 @@ by shard id behind a read-write lock.
 it is the only one that makes it, and the table never changes it. Two races are left, on
 that slot:
 
-1. **Two calls that open the shard.** Both ask, hear "here", and have the director make it,
-   which gives the second the shard that the first made: nothing waits in between.
+1. **Two calls that open the shard.** Both ask, hear "here", and their handlers have the
+   director make it, which gives the second the shard that the first made.
 2. **A deletion.** The shard's files are deleted first, by its control loop. If that fails,
    the coordinator's retry comes to the shard. Then the slot mails `Left`, and its director
    forgets the shard. A client that goes away meanwhile doesn't stop it (§8). The order of
@@ -220,8 +223,8 @@ that slot:
    for the shard while it was deleted is refused, and the coordinator's retry opens the
    shard again.
 
-A call that comes to the slot of its shard runs there: that port asks at most once, and
-hears its own slot. The scenarios of `oxia-integration`'s `slots` race the calls of one
+A call that comes to the slot of its shard runs there: that port asks, and hears its own
+slot, until a call has made the shard. The scenarios of `oxia-integration`'s `slots` race the calls of one
 shard on every slot.
 
 ## 7. Answers that don't reach a shard

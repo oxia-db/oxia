@@ -504,7 +504,7 @@ async fn test_follower_knows_the_commit_offset_that_its_leader_told_it() {
             }],
             ..Leadership::default()
         };
-        let err = fc.become_leader(NAMESPACE, too_many).await.unwrap_err();
+        let err = fc.become_leader(too_many).await.unwrap_err();
         assert!(matches!(err, ShardError::TooManyFollowers { .. }), "{err}");
         assert_eq!(new_term(&fc, 6).await.unwrap().commit_offset, 5);
         fc.close().await;

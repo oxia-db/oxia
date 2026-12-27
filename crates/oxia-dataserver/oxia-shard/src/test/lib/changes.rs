@@ -25,7 +25,7 @@ use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{Append, LogEntry};
 use oxia_stream::LocalClient;
 
-use crate::director::tests::{Env, NAMESPACE, Sd, simulate};
+use crate::director::tests::{Env, Sd, simulate};
 use crate::error::ShardError;
 use crate::{
     FollowerHead, Leadership, NewFollower, NewTermConfig, Role, ShardControl, ShardReplication,
@@ -97,10 +97,10 @@ impl Started {
     async fn new(env: &Env, state: &str) -> Self {
         let sd = env.shard(1);
         if state != "no files" {
-            sd.open(NAMESPACE, None).await.unwrap();
+            sd.open(None).await.unwrap();
         }
         if !matches!(state, "no files" | "not a member") {
-            sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
+            sd.new_term(Some(2), None).await.unwrap();
         }
         if state == "leader" {
             lead(&sd, 2).await.unwrap();
@@ -111,7 +111,7 @@ impl Started {
             let streaming = oxia_rt::spawn({
                 let sd = sd.clone();
                 async move {
-                    let ended = sd.append_entries(NAMESPACE, 2, None, requests, replies);
+                    let ended = sd.append_entries(2, None, requests, replies);
                     let _ = ended.await;
                 }
             });
@@ -165,7 +165,7 @@ async fn lead(sd: &Sd, term: i64) -> Result<(), ShardError> {
         replication_factor: 1,
         ..Leadership::default()
     };
-    sd.become_leader(NAMESPACE, leadership).await
+    sd.become_leader(leadership).await
 }
 
 /// The reason of `error`, of a shard that has `role`, which it says too.
@@ -187,23 +187,23 @@ async fn ask(sd: &Sd, change: &str) -> Result<(), ShardError> {
     let (change, term) = change.rsplit_once(' ').unwrap();
     let term = term.parse().unwrap_or(INVALID_TERM);
     match change {
-        "NewTerm" => sd.new_term(NAMESPACE, Some(term), None).await.map(drop),
+        "NewTerm" => sd.new_term(Some(term), None).await.map(drop),
         "NewTerm, bad feature" => {
             let config = NewTermConfig {
                 features: vec![EnumValue::from(999)],
                 ..NewTermConfig::default()
             };
-            let fenced = sd.new_term(NAMESPACE, Some(term), Some(config));
+            let fenced = sd.new_term(Some(term), Some(config));
             fenced.await.map(drop)
         }
         "BecomeLeader" => lead(sd, term).await,
         "Truncate" => {
-            let truncated = sd.truncate(NAMESPACE, term, INVALID_OFFSET);
+            let truncated = sd.truncate(term, INVALID_OFFSET);
             truncated.await.map(drop)
         }
         "Replicate" => {
             let (_client, requests, replies) = LocalClient::open(1);
-            let mut streaming = pin!(sd.append_entries(NAMESPACE, term, None, requests, replies));
+            let mut streaming = pin!(sd.append_entries(term, None, requests, replies));
             assert!(poll_now(streaming.as_mut()).is_pending());
             sd.settle().await;
             for _ in 0..3 {
@@ -219,7 +219,7 @@ async fn ask(sd: &Sd, change: &str) -> Result<(), ShardError> {
         "InstallSnapshot" => {
             let (client, requests, replies) = LocalClient::open(1);
             client.finish().await;
-            let installed = sd.install_snapshot(NAMESPACE, term, None, requests, replies);
+            let installed = sd.install_snapshot(term, None, requests, replies);
             installed.await
         }
         "AddFollower" => {
@@ -236,7 +236,7 @@ async fn ask(sd: &Sd, change: &str) -> Result<(), ShardError> {
         }
         "RemoveObserver" => sd.remove_observer(term, "f1", 1).await,
         "Freeze" => sd.freeze(term, true).await.map(drop),
-        "Delete" => sd.delete(NAMESPACE, term).await,
+        "Delete" => sd.delete(term).await,
         change => panic!("{change}"),
     }
 }
@@ -267,7 +267,7 @@ async fn each_change_does_in_each_state_what_the_table_says() {
                 }
                 write!(table, "|{cell:<11}").unwrap();
                 shard.sd.close().await;
-                env.shard(1).delete(NAMESPACE, i64::MAX).await.unwrap();
+                env.shard(1).delete(i64::MAX).await.unwrap();
             }
             table.truncate(table.trim_end().len());
             table.push('\n');
@@ -285,7 +285,7 @@ async fn a_leader_whose_truncation_is_refused_has_stepped_down() {
         let shard = Started::new(&env, "leader").await;
         let write = puts(vec![put("a", "v")]);
         shard.sd.write_and_wait(write).await.unwrap();
-        let truncated = shard.sd.truncate(NAMESPACE, 2, INVALID_OFFSET).await;
+        let truncated = shard.sd.truncate(2, INVALID_OFFSET).await;
         let err = truncated.unwrap_err();
         assert!(
             matches!(err, ShardError::TruncateBelowCommitOffset { .. }),

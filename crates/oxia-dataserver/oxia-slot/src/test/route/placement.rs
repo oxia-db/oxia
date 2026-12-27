@@ -14,13 +14,11 @@
 
 //! Which calls may have a shard assigned, and how a port finds the slot of a shard, on real slots of
 //! grpc-compio, joined to a real ctl slot. A test holds the ctl slot to choose what happens before a
-//! question of the data slot is answered, and leaves the task that asks alone to choose what happens
-//! before it reads the answer.
+//! question of the data slot is answered.
 
 use std::pin::pin;
 
 use oxia_db::tests::poll_now;
-use oxia_shard::ShardControl;
 use oxia_shard::tests::NAMESPACE;
 
 use super::*;
@@ -63,65 +61,40 @@ fn test_may_assign_shard() {
     }
 }
 
-/// What a slot does with an answer that is old by the time that it reads it.
+/// Two calls for a new shard at once find the same slot. The shard is there once one of them has made it:
+/// until then, each call asks the ctl slot, as it does again once the shard is deleted, and for a call
+/// that makes none.
 #[compio::test]
-async fn test_shard_placement_races() {
+async fn test_shard_placement_asks_until_the_shard_is_made() {
     let check = async |slot_ctx: &SlotContext<TestData>| {
         let director = &slot_ctx.local().director;
         let placement = ShardPlacement::new(slot_ctx.clone());
         let open = |shard| resolve(&placement, shard, true);
-        let (here, there) = (Some(SlotId::new(0)), Some(SlotId::new(1)));
+        let recall = |shard: i64| placement.lookup(RouteKey::from(shard.cast_unsigned()));
+        let here = Some(SlotId::new(0));
 
-        // Two calls open the shard: the second finds the one that the first made
         let held = hold_ctl(slot_ctx).await;
         let (mut first, mut second) = (pin!(open(1).await), pin!(open(1).await));
         assert!(poll_now(first.as_mut()).is_pending());
         assert!(poll_now(second.as_mut()).is_pending());
         drop(held);
-        assert_eq!(first.await, here);
-        let made = director.get(1, None).unwrap();
-        made.new_term(NAMESPACE, Some(1), None).await.unwrap();
-        assert_eq!(second.await, here);
-        assert!(director.get(1, None).unwrap().is_same(&made));
-        assert_eq!(made.get_status().await.unwrap().term, 1);
-
-        // The shard was deleted since the answer: the call makes it again
-        let held = hold_ctl(slot_ctx).await;
-        let mut late = pin!(open(1).await);
-        assert!(poll_now(late.as_mut()).is_pending());
-        drop(held);
-        delete_shard(slot_ctx, 1, 1).await;
+        assert_eq!((first.await, second.await), (here, here));
         assert!(director.get(1, None).is_err());
-        assert_eq!(late.await, here);
-        assert!(!director.get(1, None).unwrap().is_same(&made));
+        assert_eq!(recall(1), Lookup::Miss);
 
-        // It was, and the ctl slot, which has answered the call, doesn't know it yet
-        let held = hold_ctl(slot_ctx).await;
-        let mut late = pin!(open(1).await);
-        assert!(poll_now(late.as_mut()).is_pending());
-        drop(held);
-        let held = hold_ctl(slot_ctx).await;
-        let deleted = director.get(1, None).unwrap();
+        let made = director.get_or_create(1, NAMESPACE).unwrap();
+        assert!(director.get_or_create(1, NAMESPACE).unwrap().is_same(&made));
+        assert_eq!(recall(1), Lookup::Slot(SlotId::new(0)));
+
         delete_shard(slot_ctx, 1, -1).await;
-        assert_eq!(late.await, here);
-        assert!(!director.get(1, None).unwrap().is_same(&deleted));
-        drop(held);
-
-        // Another shard was, and the call opens its own all the same
-        let held = hold_ctl(slot_ctx).await;
-        let mut late = pin!(open(3).await);
-        assert!(poll_now(late.as_mut()).is_pending());
-        drop(held);
-        delete_shard(slot_ctx, 1, -1).await;
-        assert_eq!(late.await, here);
-        assert!(director.get(3, None).is_ok());
-
-        // The shard is placed here, and a call that opens nothing doesn't make it
-        assert_eq!(ask(slot_ctx, 4, true).await, there);
-        assert_eq!(ask(slot_ctx, 5, true).await, here);
-        let found = find_slot(slot_ctx, 5, false);
-        assert_eq!(found.await, here);
-        assert!(director.get(5, None).is_err());
+        assert_eq!(recall(1), Lookup::Miss);
+        for may_assign in [false, true] {
+            assert_eq!(resolve(&placement, 1, may_assign).await.await, here);
+            assert!(director.get(1, None).is_err());
+        }
+        // Another shard goes to the other slot, and leaves nothing here
+        assert_eq!(open(2).await.await, Some(SlotId::new(1)));
+        assert!(director.get(2, None).is_err());
     };
     on_data_slot(Start::Bound, check, stop).await;
 }
@@ -135,7 +108,8 @@ async fn test_shard_placement_remembers_the_other_slots() {
         let recall = |shard: i64| placement.lookup(RouteKey::from(shard.cast_unsigned()));
         open(1).await.await;
 
-        assert_eq!(recall(1), Lookup::Slot(SlotId::new(0)));
+        // It is here, and no call has made it yet
+        assert_eq!(recall(1), Lookup::Miss);
         assert_eq!(recall(2), Lookup::Miss);
         assert_eq!(open(2).await.await, Some(SlotId::new(1)));
         assert_eq!(recall(2), Lookup::Slot(SlotId::new(1)));
@@ -172,17 +146,4 @@ async fn test_shard_placement_without_a_slot() {
         assert!(failed.contains("slot ctl panicked"), "{failed}");
     })
     .await;
-}
-
-/// The answer of the ctl slot to a question about `shard`, which the data slot learns nothing of.
-async fn ask(slot_ctx: &SlotContext<TestData>, shard: i64, may_assign: bool) -> Option<SlotId> {
-    let (reply, found) = oneshot::channel();
-    let find = ToCtl::FindOrAssign(FindOrAssign {
-        shard,
-        may_assign,
-        reply,
-    });
-    let ctl = slot_ctx.bridge().mailbox(CTL_SLOT);
-    ctl.mail(find).await.unwrap();
-    found.await.unwrap()
 }

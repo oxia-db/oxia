@@ -40,12 +40,12 @@ use crate::{
 async fn a_new_term_without_a_number_is_the_next_one() {
     simulate(async |env| {
         let sd = env.shard(1);
-        let next = async || sd.new_term(NAMESPACE, None, None).await;
+        let next = async || sd.new_term(None, None).await;
         assert_eq!(next().await.unwrap().term, 0);
         let (first, second) = tokio::join!(next(), next());
         assert_eq!((first.unwrap().term, second.unwrap().term), (1, 2));
 
-        let last = sd.new_term(NAMESPACE, Some(i64::MAX), None).await;
+        let last = sd.new_term(Some(i64::MAX), None).await;
         assert_eq!(last.unwrap().term, i64::MAX);
         let err = next().await.unwrap_err();
         assert!(
@@ -74,12 +74,12 @@ async fn test_shards_director_get_or_create_follower() {
         sd.write_and_wait(puts(vec![put("a", "v")])).await.unwrap();
 
         // Should fail if the term is wrong
-        let err = sd.truncate(NAMESPACE, 1, 0).await.unwrap_err();
+        let err = sd.truncate(1, 0).await.unwrap_err();
         assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
         assert_eq!(sd.settled_role().await, Role::Leader);
 
         // Will step down if the term is correct
-        assert_eq!(sd.truncate(NAMESPACE, 2, 0).await.unwrap(), 0);
+        assert_eq!(sd.truncate(2, 0).await.unwrap(), 0);
         assert_eq!(
             (sd.settled_role().await, sd.term().await),
             (Role::Follower, 2)
@@ -115,13 +115,13 @@ async fn test_shards_director_get_or_create_follower_for_a_stream() {
         let replicate = async |term| {
             let (client, requests, replies) = LocalClient::open(1);
             client.finish().await;
-            let ended = sd.append_entries(NAMESPACE, term, None, requests, replies);
+            let ended = sd.append_entries(term, None, requests, replies);
             ended.await
         };
         let install = async |term| {
             let (client, requests, replies) = LocalClient::open(1);
             client.finish().await;
-            let ended = sd.install_snapshot(NAMESPACE, term, None, requests, replies);
+            let ended = sd.install_snapshot(term, None, requests, replies);
             ended.await
         };
 
@@ -164,7 +164,7 @@ async fn it_counts_the_shards_that_lead() {
     simulate(async |env| {
         let director = Rc::clone(&env.director);
         let sd = env.shard(1);
-        sd.new_term(NAMESPACE, Some(1), None).await.unwrap();
+        sd.new_term(Some(1), None).await.unwrap();
         assert_eq!(director.leaders(), 0);
         for term in 1..=3 {
             lead_again(&sd, term).await.unwrap();
@@ -173,7 +173,7 @@ async fn it_counts_the_shards_that_lead() {
             assert_eq!(director.leaders(), 1);
             // As a call that goes on after the term
             let held = sd.leader().unwrap();
-            sd.new_term(NAMESPACE, Some(term + 1), None).await.unwrap();
+            sd.new_term(Some(term + 1), None).await.unwrap();
             assert_eq!(director.leaders(), 0);
             drop(held);
         }
@@ -181,14 +181,14 @@ async fn it_counts_the_shards_that_lead() {
         let deleted = lead(&env, 2, 1, None).await;
         assert_eq!(director.leaders(), 2);
 
-        sd.truncate(NAMESPACE, 4, INVALID_OFFSET).await.unwrap();
+        sd.truncate(4, INVALID_OFFSET).await.unwrap();
         assert_eq!(director.leaders(), 1);
         lead_again(&sd, 4).await.unwrap();
         assert_eq!(director.leaders(), 2);
 
-        deleted.delete(NAMESPACE, 0).await.unwrap_err();
+        deleted.delete(0).await.unwrap_err();
         assert_eq!(director.leaders(), 2);
-        deleted.delete(NAMESPACE, 1).await.unwrap();
+        deleted.delete(1).await.unwrap();
         assert_eq!(director.leaders(), 1);
         director.remove(2);
         drop(deleted);
@@ -196,10 +196,7 @@ async fn it_counts_the_shards_that_lead() {
 
         // One that steps down before it closes, and one that closes as it leads
         let stepped_down = lead(&env, 4, 1, None).await;
-        stepped_down
-            .new_term(NAMESPACE, Some(2), None)
-            .await
-            .unwrap();
+        stepped_down.new_term(Some(2), None).await.unwrap();
         for shard in [stepped_down, sd] {
             shard.close().await;
             shard.close().await;
@@ -267,13 +264,13 @@ async fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_cl
                 notifications_enabled: true,
                 ..NewTermConfig::default()
             };
-            let fenced = sd.new_term(NAMESPACE, Some(2), Some(config)).await;
+            let fenced = sd.new_term(Some(2), Some(config)).await;
             fenced.unwrap();
             assert_wait(&mut before);
             lead_again(&sd, 2).await.unwrap();
             assert_wait(&mut before);
 
-            sd.truncate(NAMESPACE, 2, INVALID_OFFSET).await.unwrap();
+            sd.truncate(2, INVALID_OFFSET).await.unwrap();
             assert_ended(before);
             for refused in streams(&sd) {
                 let err = refused.await.unwrap_err();
@@ -292,7 +289,7 @@ async fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_cl
             assert_wait(&mut after);
             let closing = async {
                 if is_deleted {
-                    sd.delete(NAMESPACE, 2).await
+                    sd.delete(2).await
                 } else {
                     sd.close().await;
                     Ok(())
@@ -332,8 +329,8 @@ async fn an_ended_stream_gives_nothing_that_was_left() {
         assert!(updates.next().await.is_some());
         sd.write_and_wait(puts(vec![sequential])).await.unwrap();
 
-        sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
-        sd.truncate(NAMESPACE, 2, 3).await.unwrap();
+        sd.new_term(Some(2), None).await.unwrap();
+        sd.truncate(2, 3).await.unwrap();
         for _ in 0..2 {
             let ended = notifications.next().await;
             assert!(matches!(ended, Err(ShardError::Closed)), "{ended:?}");
@@ -353,8 +350,8 @@ async fn it_ends_the_reads_of_the_clients_before_it_closes_its_database() {
             let sd = lead(&env, id, 1, None).await;
             // Nothing runs it
             let mut read = sd.list(&ListRequestView::default()).await.unwrap();
-            sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
-            sd.truncate(NAMESPACE, 2, INVALID_OFFSET).await.unwrap();
+            sd.new_term(Some(2), None).await.unwrap();
+            sd.truncate(2, INVALID_OFFSET).await.unwrap();
             let err = sd.reading().await.unwrap_err();
             let role = Role::Follower;
             assert!(
@@ -363,7 +360,7 @@ async fn it_ends_the_reads_of_the_clients_before_it_closes_its_database() {
             );
             let closing = async {
                 if is_deleted {
-                    sd.delete(NAMESPACE, 2).await
+                    sd.delete(2).await
                 } else {
                     sd.close().await;
                     Ok(())
@@ -380,24 +377,20 @@ async fn it_ends_the_reads_of_the_clients_before_it_closes_its_database() {
     .await;
 }
 
+/// A namespace that can't name a directory makes no shard: it would keep it, and never open its files.
+/// The next call makes the shard, in its own.
 #[compio::test]
 async fn test_shards_director_open_with_an_invalid_namespace() {
     simulate(async |env| {
-        let sd = env.shard(1);
-        sd.new_term(INVALID_NAMESPACE, Some(1), None)
-            .await
-            .unwrap_err();
-        let err = sd.get_status().await.unwrap_err();
+        let director = &env.director;
+        let err = director.get_or_create(1, INVALID_NAMESPACE).unwrap_err();
+        assert!(matches!(err, ShardError::NamespaceInvalid(_)), "{err}");
+        assert!(err.to_string().contains("invalid path"), "{err}");
+        let err = director.get(1, None).unwrap_err();
         assert!(matches!(err, ShardError::NotMember), "{err}");
-        let err = sd
-            .write_and_wait(puts(vec![put("a", "v")]))
-            .await
-            .unwrap_err();
-        let role = Role::NotMember;
-        assert!(
-            matches!(err, ShardError::NotLeader { role: r } if r == role),
-            "{err}"
-        );
+
+        let sd = director.get_or_create(1, NAMESPACE).unwrap();
+        sd.new_term(Some(1), None).await.unwrap();
         sd.close().await;
     })
     .await;
@@ -452,7 +445,7 @@ async fn lead_again(sd: &Sd, term: i64) -> Result<(), ShardError> {
         replication_factor: 1,
         ..Leadership::default()
     };
-    sd.become_leader(NAMESPACE, leadership).await
+    sd.become_leader(leadership).await
 }
 
 /// A stream of a client that is older than the files, which opened again after a failure, ends as well
@@ -465,11 +458,11 @@ async fn it_ends_a_stream_that_is_older_than_the_files() {
         assert!(poll_now(pin!(stream.next())).is_pending());
 
         env.fs.fail_at(1);
-        sd.delete(NAMESPACE, 1).await.unwrap_err();
+        sd.delete(1).await.unwrap_err();
         env.fs.stop_failing();
-        sd.new_term(NAMESPACE, Some(2), None).await.unwrap();
+        sd.new_term(Some(2), None).await.unwrap();
         assert!(poll_now(pin!(stream.next())).is_pending());
-        sd.truncate(NAMESPACE, 2, INVALID_OFFSET).await.unwrap();
+        sd.truncate(2, INVALID_OFFSET).await.unwrap();
         let ended = poll_now(pin!(stream.next()));
         assert!(
             matches!(ended, Poll::Ready(Some(Err(ShardError::NotLeader { .. })))),
@@ -480,26 +473,30 @@ async fn it_ends_a_stream_that_is_older_than_the_files() {
     .await;
 }
 
-/// A shard stays in the namespace where its files opened first. A call that names another one is
-/// logged, and goes on in the first, even if it has the files open again after a failure.
+/// A shard stays in the namespace of the call that made it. A call that names another one is logged,
+/// and gets the shard, even if that has its files open again after a failure.
 #[compio::test]
 async fn it_keeps_its_first_namespace() {
     let logs = CapturedLogs::new(tracing::Level::WARN);
     simulate(async |env| {
-        let sd = env.shard(1);
-        sd.new_term(NAMESPACE, Some(1), None).await.unwrap();
-        sd.new_term("other", Some(2), None).await.unwrap();
+        let director = &env.director;
+        let sd = director.get_or_create(1, NAMESPACE).unwrap();
+        sd.new_term(Some(1), None).await.unwrap();
         env.fs.fail_at(1);
-        sd.delete(NAMESPACE, 2).await.unwrap_err();
+        sd.delete(1).await.unwrap_err();
         env.fs.stop_failing();
-        sd.new_term("other", Some(3), None).await.unwrap();
+        for (called, term) in [("other", 2), (INVALID_NAMESPACE, 3)] {
+            let same = director.get_or_create(1, called).unwrap();
+            assert!(same.is_same(&sd));
+            same.new_term(Some(term), None).await.unwrap();
+        }
         assert!(!env.wal_dir.0.join("other").exists());
         sd.close().await;
     })
     .await;
     let logged = logs.lines("names another namespace");
+    let named = format!("namespace=\"{NAMESPACE}\" shard=1 called=\"");
     assert_eq!(logged.len(), 2, "{logged:?}");
-    let named = format!("namespace=\"{NAMESPACE}\" shard=1 called=\"other\"");
     assert!(
         logged.iter().all(|line| line.contains(&named)),
         "{logged:?}"

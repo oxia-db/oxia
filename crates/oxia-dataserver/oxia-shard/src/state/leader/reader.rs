@@ -54,7 +54,7 @@ impl<F: Fs> LeaderReader<F> {
             db: db.clone(),
             committed: leader.quorum.committed.clone(),
             notifications_enabled: db.term().config.notifications_enabled,
-            streams: Rc::clone(&shard.opened().streams.borrow()),
+            streams: Rc::clone(&shard.inner.streams.borrow()),
         }
     }
 

@@ -80,8 +80,7 @@ impl Close {
                     client.send(chunk).await;
                 }
                 client.finish().await;
-                let installed =
-                    led.install_snapshot(DEFAULT_NAMESPACE, term, None, requests, replies);
+                let installed = led.install_snapshot(term, None, requests, replies);
                 installed.await
             }
             Close::Conversion => {
@@ -90,10 +89,10 @@ impl Close {
                     notifications_enabled: true,
                     ..NewTermConfig::default()
                 };
-                let fenced = led.new_term(DEFAULT_NAMESPACE, Some(term + 1), Some(config));
+                let fenced = led.new_term(Some(term + 1), Some(config));
                 fenced.await.map(drop)
             }
-            Close::Deletion => led.delete(DEFAULT_NAMESPACE, term).await,
+            Close::Deletion => led.delete(term).await,
             Close::Shutdown => {
                 led.close().await;
                 Ok(())
@@ -123,22 +122,20 @@ async fn snapshot_of(led: &DiskShard, term: i64) -> Vec<Bytes> {
 
 /// Has the shard of `director` lead `term` alone, with its keys sorted hierarchically.
 async fn lead_on_disk(director: &DiskDirector, term: i64) -> DiskShard {
-    let led = director.get_or_create(SHARD).unwrap();
+    let led = director.get_or_create(SHARD, DEFAULT_NAMESPACE).unwrap();
     let config = NewTermConfig {
         key_sorting: Some(Encoder::Hierarchical),
         notifications_enabled: true,
         ..NewTermConfig::default()
     };
-    let fenced = led
-        .new_term(DEFAULT_NAMESPACE, Some(term), Some(config))
-        .await;
+    let fenced = led.new_term(Some(term), Some(config)).await;
     fenced.unwrap();
     let leadership = Leadership {
         term,
         replication_factor: 1,
         ..Leadership::default()
     };
-    let leading = led.become_leader(DEFAULT_NAMESPACE, leadership);
+    let leading = led.become_leader(leadership);
     leading.await.unwrap();
     led
 }
@@ -293,10 +290,8 @@ async fn test_public_rpc_server_a_read_goes_on_across_a_change_of_role() {
         let mut stream = stream_of(&service, "List", list.clone()).await;
         let mut replies = vec![next_reply(&mut stream).await.unwrap().unwrap()];
 
-        led.new_term(DEFAULT_NAMESPACE, Some(2), None)
-            .await
-            .unwrap();
-        led.truncate(DEFAULT_NAMESPACE, 2, 0).await.unwrap();
+        led.new_term(Some(2), None).await.unwrap();
+        led.truncate(2, 0).await.unwrap();
         assert!(env.director.get(SHARD, Some(Role::Follower)).is_ok());
         while let Some(reply) = next_reply(&mut stream).await {
             replies.push(reply.unwrap());

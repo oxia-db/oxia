@@ -21,7 +21,7 @@ use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{GetStatusRequest, GetStatusResponse, ServingStatus};
 use oxia_shard::{ShardControl, ShardDirector};
 
-use super::fixtures::{GET_STATUS, NAMESPACE, NEW_TERM, new_term, simulate};
+use super::fixtures::{GET_STATUS, NEW_TERM, new_term, simulate};
 
 #[compio::test]
 async fn test_internal_get_status_follower_error() {
@@ -53,7 +53,7 @@ async fn test_internal_get_status_while_the_shard_becomes_a_follower() {
             shard: 1,
             ..GetStatusRequest::default()
         };
-        let mut fencing = pin!(shard.new_term(NAMESPACE, Some(2), None));
+        let mut fencing = pin!(shard.new_term(Some(2), None));
         assert!(poll_now(fencing.as_mut()).is_pending());
         let Poll::Ready((response, status)) = poll_now(env.call(GET_STATUS, &request)) else {
             panic!("it waits for the change");
@@ -112,7 +112,7 @@ async fn test_internal_get_status_of_the_leader() {
 async fn test_internal_get_status_of_a_closed_follower() {
     simulate(async |env| {
         let shard = env.shard(1);
-        shard.open(NAMESPACE, None).await.unwrap();
+        shard.open(None).await.unwrap();
         shard.close().await;
         let request = GetStatusRequest {
             shard: 1,

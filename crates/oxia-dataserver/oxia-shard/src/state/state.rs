@@ -84,9 +84,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
     /// knows the commit offset that its leaders told it, `heard`. None if they don't open: the next call
     /// that opens the shard tries again.
     pub(crate) async fn recover(shard: &Shard<F, R>, heard: i64) -> Option<Self> {
-        let (namespace, id) = (shard.namespace(), shard.inner.id);
+        let (namespace, id) = (&shard.inner.namespace, shard.inner.id);
         tracing::warn!(namespace, shard = id, "Recovering database after a failure");
-        let opened = shard.open_files(namespace, None).await;
+        let opened = shard.open_files(None).await;
         let opened = opened.inspect_err(|error| {
             tracing::error!(
                 namespace,
@@ -249,7 +249,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         }
         if is_streaming {
             tracing::warn!(
-                namespace = shard.namespace(),
+                namespace = shard.inner.namespace,
                 shard = shard.inner.id,
                 term,
                 "Replacing the replication stream of the leader"
@@ -309,16 +309,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
 
     /// Deletes the files of the shard, unless `term` is before its own. The control loop then ends the
     /// shard.
-    pub(super) async fn delete(
-        self,
-        shard: &Shard<F, R>,
-        namespace: &str,
-        term: i64,
-    ) -> Outcome<F, R, ()> {
+    pub(super) async fn delete(self, shard: &Shard<F, R>, term: i64) -> Outcome<F, R, ()> {
         let current = self.term();
         if term < current {
             tracing::warn!(
-                namespace,
+                namespace = shard.inner.namespace,
                 shard = shard.inner.id,
                 term = current,
                 new_term = term,
@@ -327,7 +322,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
             return (Some(self), Err(ShardError::TermInvalid { term, current }));
         }
         tracing::info!(
-            namespace,
+            namespace = shard.inner.namespace,
             shard = shard.inner.id,
             term = current,
             "Deleting shard"

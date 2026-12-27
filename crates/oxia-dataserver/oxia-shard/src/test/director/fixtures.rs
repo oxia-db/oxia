@@ -36,17 +36,20 @@ use oxia_stream::LocalClient;
 
 pub const NAMESPACE: &str = "default";
 
+/// How many shards, from 0 on, the slot of [`new_director`] is assigned.
+pub const ASSIGNED: i64 = 100;
+
 pub const INVALID_NAMESPACE: &str = "../invalid";
 
 /// Has `sd` follow the leader of term 1, with an entry in its log.
 pub(crate) async fn follow_with_entry(sd: &Sd) {
-    sd.new_term(NAMESPACE, Some(1), None).await.unwrap();
-    sd.truncate(NAMESPACE, 1, INVALID_OFFSET).await.unwrap();
+    sd.new_term(Some(1), None).await.unwrap();
+    sd.truncate(1, INVALID_OFFSET).await.unwrap();
     let (client, requests, replies) = LocalClient::open(1);
     let replicating = {
         let sd = sd.clone();
         spawn(async move {
-            let ended = sd.append_entries(NAMESPACE, 1, None, requests, replies);
+            let ended = sd.append_entries(1, None, requests, replies);
             ended.await
         })
     };
@@ -72,14 +75,14 @@ pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Enco
         notifications_enabled: true,
         ..NewTermConfig::default()
     };
-    let fenced = sd.new_term(NAMESPACE, Some(term), Some(config)).await;
+    let fenced = sd.new_term(Some(term), Some(config)).await;
     fenced.unwrap();
     let leadership = Leadership {
         term,
         replication_factor: 1,
         ..Leadership::default()
     };
-    sd.become_leader(NAMESPACE, leadership).await.unwrap();
+    sd.become_leader(leadership).await.unwrap();
     sd
 }
 
@@ -96,7 +99,7 @@ impl Env {
     /// The shard `id` of the slot: a new one each time, as after the last one was deleted.
     pub fn shard(&self, id: i64) -> Sd {
         self.director.remove(id);
-        self.director.get_or_create(id).unwrap()
+        self.director.get_or_create(id, NAMESPACE).unwrap()
     }
 }
 
@@ -143,7 +146,11 @@ pub fn new_director<F: Fs>(
         replication_provider: GrpcReplicationProvider::new(None, String::new),
         checksum_interval: None,
     };
-    Rc::new(Director::new(config, LeaderCount::default()))
+    let director = Director::new(config, LeaderCount::default());
+    for id in 0..ASSIGNED {
+        director.assign(id);
+    }
+    Rc::new(director)
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {

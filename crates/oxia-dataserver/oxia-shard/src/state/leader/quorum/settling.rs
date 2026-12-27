@@ -122,7 +122,7 @@ impl<F: Fs + 'static, R: 'static> Settling<F, R> {
             let _ = self.to_apply.send(write);
             return;
         };
-        let latency = &self.shard.opened().write_latency;
+        let latency = &self.shard.inner.write_latency;
         // The log drops the entries appended after it too, and takes the next one at the
         // same offset
         if self.failed_offset.is_some_and(|failed| offset > failed) {
@@ -130,7 +130,7 @@ impl<F: Fs + 'static, R: 'static> Settling<F, R> {
         }
         self.failed_offset = Some(offset);
         tracing::warn!(
-            namespace = self.shard.namespace(),
+            namespace = self.shard.inner.namespace,
             shard = self.shard.inner.id,
             offset,
             %error,

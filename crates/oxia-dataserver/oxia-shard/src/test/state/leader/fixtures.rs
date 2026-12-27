@@ -85,15 +85,19 @@ impl Env {
 
     /// The shard, of a new director, which no call opened yet.
     pub(crate) fn shard(&self) -> Lc {
-        new_shard(SHARD, self.config())
+        self.shard_in(NAMESPACE)
+    }
+
+    /// As [`shard`](Self::shard), in `namespace`.
+    pub(crate) fn shard_in(&self, namespace: &str) -> Lc {
+        new_shard(SHARD, namespace, self.config())
     }
 
     /// The log and the database of the shard, for a test of a state that no shard has.
     pub(in crate::state::leader) async fn open_files(&self) -> Files {
         let shard = self.shard();
-        shard.open_in(NAMESPACE);
         let key_sorting = Some(Encoder::Hierarchical);
-        let opened = shard.open_files(NAMESPACE, key_sorting).await;
+        let opened = shard.open_files(key_sorting).await;
         (shard, opened.unwrap())
     }
 
@@ -121,15 +125,15 @@ impl Env {
 
     /// The shard of `namespace`, whose metrics no other test's share.
     pub(crate) async fn open_in(&self, namespace: &str) -> Lc {
-        let lc = self.shard();
-        let opened = lc.open(namespace, Some(Encoder::Hierarchical)).await;
+        let lc = self.shard_in(namespace);
+        let opened = lc.open(Some(Encoder::Hierarchical)).await;
         opened.unwrap();
         lc
     }
 
     pub(crate) async fn open_with(&self, key_sorting: Encoder) -> Lc {
         let lc = self.shard();
-        lc.open(NAMESPACE, Some(key_sorting)).await.unwrap();
+        lc.open(Some(key_sorting)).await.unwrap();
         lc
     }
 
@@ -406,7 +410,7 @@ impl Env {
 impl Env {
     pub(super) async fn try_open(&self) -> Result<Lc, ShardError> {
         let lc = self.shard();
-        lc.open(NAMESPACE, Some(Encoder::Hierarchical)).await?;
+        lc.open(Some(Encoder::Hierarchical)).await?;
         Ok(lc)
     }
 

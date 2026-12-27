@@ -15,6 +15,7 @@
 //! The tests of the control loop of a shard: what waits and what doesn't, and how it ends.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::pin::pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -32,8 +33,7 @@ use crate::state::leader::tests::{
     become_leader_with, freeze, new_term, panicking_waker, read_all, simulate, write,
 };
 use crate::{
-    Director, LeaderCount, NewTermConfig, ShardControl, ShardDirector, ShardReplication,
-    ShardSession, ShardStatus, ShardWriter,
+    NewTermConfig, ShardControl, ShardReplication, ShardSession, ShardStatus, ShardWriter,
 };
 use oxia_stream::LocalClient;
 use tokio::sync::mpsc::unbounded_channel;
@@ -138,11 +138,11 @@ async fn a_later_term_goes_ahead_of_the_calls_that_wait() {
         let electing = elect(&env, &lc).await;
         // The leader of term 2 sends no chunk
         let (_leader, requests, replies) = LocalClient::open(1);
-        let mut installing = Box::pin(lc.install_snapshot(NAMESPACE, 2, None, requests, replies));
+        let mut installing = Box::pin(lc.install_snapshot(2, None, requests, replies));
         assert!(poll_now(installing.as_mut()).is_pending());
         let mut leading = Box::pin(become_leader(&lc, 2, 1, &[]));
         assert!(poll_now(leading.as_mut()).is_pending());
-        let mut truncating = Box::pin(lc.truncate(NAMESPACE, 2, 0));
+        let mut truncating = Box::pin(lc.truncate(2, 0));
         assert!(poll_now(truncating.as_mut()).is_pending());
         let mut third = Box::pin(new_term(&lc, 3));
         assert!(poll_now(third.as_mut()).is_pending());
@@ -178,12 +178,10 @@ async fn a_later_term_ends_the_calls_without_a_term_that_it_overtakes() {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
         let (_deposed, requests, replies) = LocalClient::open(1);
-        let mut streaming =
-            pin!(lc.append_entries(NAMESPACE, INVALID_TERM, None, requests, replies));
+        let mut streaming = pin!(lc.append_entries(INVALID_TERM, None, requests, replies));
         assert!(poll_now(streaming.as_mut()).is_pending());
         let (_deposed, requests, replies) = LocalClient::open(1);
-        let mut installing =
-            pin!(lc.install_snapshot(NAMESPACE, INVALID_TERM, None, requests, replies));
+        let mut installing = pin!(lc.install_snapshot(INVALID_TERM, None, requests, replies));
         assert!(poll_now(installing.as_mut()).is_pending());
         new_term(&lc, 3).await.unwrap();
         electing.await.unwrap().unwrap_err();
@@ -191,7 +189,7 @@ async fn a_later_term_ends_the_calls_without_a_term_that_it_overtakes() {
             let err = ended.unwrap_err();
             assert!(matches!(err, ShardError::StreamEnded), "{err}");
         }
-        lc.truncate(NAMESPACE, 3, 1).await.unwrap();
+        lc.truncate(3, 1).await.unwrap();
         lc.close().await;
     })
     .await;
@@ -208,9 +206,9 @@ async fn a_call_that_would_be_refused_ends_nothing() {
             features: vec![EnumValue::from(999)],
             ..NewTermConfig::default()
         };
-        let mut fencing = Box::pin(lc.new_term(NAMESPACE, Some(3), Some(config)));
+        let mut fencing = Box::pin(lc.new_term(Some(3), Some(config)));
         assert!(poll_now(fencing.as_mut()).is_pending());
-        let mut deleting = Box::pin(lc.delete(NAMESPACE, 1));
+        let mut deleting = Box::pin(lc.delete(1));
         assert!(poll_now(deleting.as_mut()).is_pending());
         oxia_rt::sleep(Duration::from_millis(50)).await;
 
@@ -247,7 +245,7 @@ async fn a_deletion_ends_a_change_that_waits_for_another_server() {
     simulate(async |env| {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
-        lc.delete(NAMESPACE, 2).await.unwrap();
+        lc.delete(2).await.unwrap();
         let err = electing.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::Cancelled), "{err}");
         let err = lc.get_status().await.unwrap_err();
@@ -270,7 +268,7 @@ async fn the_calls_that_wait_start_in_their_order() {
                 spawn(async move {
                     let is_taken = match call {
                         // The leader of another member, of the same term, which takes this one's place
-                        1 | 3 => lc.truncate(NAMESPACE, 2, 1).await.is_ok(),
+                        1 | 3 => lc.truncate(2, 1).await.is_ok(),
                         // Only a leader takes them
                         _ => freeze(&lc, 2, true).await.is_ok(),
                     };
@@ -309,10 +307,10 @@ async fn an_install_ends_for_the_next_one_that_waits_already() {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
         let (_dead, requests, replies) = LocalClient::open(1);
-        let mut first = pin!(lc.install_snapshot(NAMESPACE, 2, None, requests, replies));
+        let mut first = pin!(lc.install_snapshot(2, None, requests, replies));
         assert!(poll_now(first.as_mut()).is_pending());
         let (last, requests, replies) = LocalClient::open(1);
-        let mut second = pin!(lc.install_snapshot(NAMESPACE, 2, None, requests, replies));
+        let mut second = pin!(lc.install_snapshot(2, None, requests, replies));
         assert!(poll_now(second.as_mut()).is_pending());
         commit(&env);
         electing.await.unwrap().unwrap();
@@ -333,12 +331,13 @@ async fn an_install_ends_for_the_next_one_that_waits_already() {
 async fn the_calls_that_wait_for_files_that_do_not_open_try_again() {
     simulate(async |env| {
         let lc = env.shard();
-        let mut leading = pin!(lc.become_leader("../escaped", become_leader_request(1, 1, &[])));
+        env.fs.fail_at(1);
+        let mut leading = pin!(lc.become_leader(become_leader_request(1, 1, &[])));
         assert!(poll_now(leading.as_mut()).is_pending());
-        let mut truncating = pin!(lc.truncate(NAMESPACE, 1, 0));
+        let mut truncating = pin!(lc.truncate(1, 0));
         assert!(poll_now(truncating.as_mut()).is_pending());
         let err = leading.await.unwrap_err();
-        assert!(err.to_string().contains("invalid path"), "{err}");
+        assert!(err.to_string().contains("simulated failure"), "{err}");
         let err = truncating.await.unwrap_err();
         let role = Role::NotMember;
         assert!(
@@ -367,14 +366,14 @@ async fn a_change_goes_on_without_its_caller() {
         // This one has started, and waits for a client that reads
         become_leader(&lc, 3, 1, &[]).await.unwrap();
         let reading = lc.reading().await.unwrap();
-        let mut deleting = Box::pin(lc.delete(NAMESPACE, 3));
+        let mut deleting = Box::pin(lc.delete(3));
         while lc.reading().await.is_ok() {
             assert!(poll_now(deleting.as_mut()).is_pending());
             yield_now().await;
         }
         drop(deleting);
         drop(reading);
-        let err = lc.truncate(NAMESPACE, 3, 0).await.unwrap_err();
+        let err = lc.truncate(3, 0).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         assert_eq!(env.open().await.term().await, INVALID_TERM);
     })
@@ -393,10 +392,10 @@ async fn a_change_that_is_refused_does_not_interrupt_the_clients() {
                 new_term(&lc, 1).await.map(drop),
                 new_term(&lc, 2).await.map(drop),
                 become_leader(&lc, 2, 1, &[]).await,
-                lc.truncate(NAMESPACE, 1, 0).await.map(drop),
+                lc.truncate(1, 0).await.map(drop),
                 freeze(&lc, 1, true).await.map(drop),
                 lc.remove_observer(3, "observer", 1).await,
-                lc.delete(NAMESPACE, 1).await,
+                lc.delete(1).await,
             ] {
                 refused.unwrap_err();
             }
@@ -484,7 +483,7 @@ async fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
         };
         let fencing = spawn({
             let lc = lc.clone();
-            async move { lc.new_term(NAMESPACE, Some(2), Some(config)).await }
+            async move { lc.new_term(Some(2), Some(config)).await }
         });
         env.eventually(async || lc.reading().await.is_err()).await;
         let status = lc.get_status().await.unwrap();
@@ -582,27 +581,25 @@ async fn a_shard_that_no_call_opened_does_not_open_for_a_call_to_its_leader() {
 #[compio::test]
 async fn a_call_hears_why_the_files_of_the_shard_do_not_open() {
     simulate(async |env| {
-        let (lc, namespace) = (env.shard(), "../escaped");
+        let (lc, blocked) = (env.shard(), block_log(&env));
         let stream = || LocalClient::open(1);
         let (_first, requests, replies) = stream();
-        let replicated = lc.append_entries(namespace, 1, None, requests, replies);
-        let replicated = replicated.await;
+        let replicated = lc.append_entries(1, None, requests, replies).await;
         let (_second, requests, replies) = stream();
-        let installed = lc.install_snapshot(namespace, 1, None, requests, replies);
-        let installed = installed.await;
+        let installed = lc.install_snapshot(1, None, requests, replies).await;
         for refused in [
-            lc.open(namespace, None).await.map(drop),
-            lc.new_term(namespace, Some(1), None).await.map(drop),
-            lc.become_leader(namespace, become_leader_request(1, 1, &[]))
-                .await,
-            lc.truncate(namespace, 1, 0).await.map(drop),
+            lc.open(None).await.map(drop),
+            lc.new_term(Some(1), None).await.map(drop),
+            lc.become_leader(become_leader_request(1, 1, &[])).await,
+            lc.truncate(1, 0).await.map(drop),
             replicated,
             installed,
-            lc.delete(namespace, 1).await,
+            lc.delete(1).await,
         ] {
             let err = refused.unwrap_err();
-            assert!(err.to_string().contains("invalid path"), "{err}");
+            assert!(matches!(err, ShardError::LogFailed(_)), "{err}");
         }
+        std::fs::remove_file(blocked).unwrap();
         new_term(&lc, 1).await.unwrap();
         lc.close().await;
     })
@@ -620,15 +617,12 @@ async fn a_shard_closes_while_its_files_open() {
     {
         simulate(async |env| {
             if fails {
-                // A file where the directory of the log goes
-                let shards = env.wal_dir.0.join(NAMESPACE);
-                std::fs::create_dir_all(&shards).unwrap();
-                std::fs::write(shards.join(format!("shard-{SHARD}")), b"").unwrap();
+                block_log(&env);
             }
             let lc = env.shard();
             let opening = spawn({
                 let lc = lc.clone();
-                async move { lc.open(NAMESPACE, None).await }
+                async move { lc.open(None).await }
             });
             for _ in 0..turns {
                 yield_now().await;
@@ -642,40 +636,6 @@ async fn a_shard_closes_while_its_files_open() {
         .await;
     }
     assert!(refused > 0);
-}
-
-/// A director that is dropped without a close, as when its server fails to start, ends its shards: they
-/// refuse their calls at once, count no more as leaders, and close their files. A handle that is dropped
-/// ends nothing, and one that is still held keeps nothing open.
-#[compio::test]
-async fn a_shard_closes_as_its_director_is_dropped() {
-    simulate(async |env| {
-        let leaders = LeaderCount::default();
-        let director = Director::new(env.config(), leaders.clone());
-        let lc = director.get_or_create(SHARD).unwrap();
-        lc.open(NAMESPACE, Some(Encoder::Hierarchical))
-            .await
-            .unwrap();
-        new_term(&lc, 1).await.unwrap();
-        become_leader(&lc, 1, 1, &[]).await.unwrap();
-        let db = lc.db().await.unwrap().downgrade();
-        drop(lc);
-        let lc = director.get(SHARD, Some(Role::Leader)).unwrap();
-        write(&lc, "a").await.unwrap();
-        assert_eq!(leaders.get(), 1);
-
-        drop(director);
-        assert_eq!(leaders.get(), 0);
-        let err = write(&lc, "b").await.unwrap_err();
-        assert!(matches!(err, ShardError::Closed), "{err}");
-        env.eventually(async || db.upgrade().is_none()).await;
-        lc.close().await;
-
-        let lc = env.open().await;
-        assert_eq!((lc.term().await, lc.applied_offset().await), (1, 0));
-        lc.close().await;
-    })
-    .await;
 }
 
 /// A change that panics, which ends the run of its slot, doesn't hold up the close of the shard:
@@ -763,6 +723,15 @@ async fn the_future_of_the_control_loop_is_small() {
         assert!(size <= 512, "{size}");
     })
     .await;
+}
+
+/// Puts a file where the directory of the log goes, which then doesn't open.
+fn block_log(env: &Env) -> PathBuf {
+    let shards = env.wal_dir.0.join(NAMESPACE);
+    std::fs::create_dir_all(&shards).unwrap();
+    let file = shards.join(format!("shard-{SHARD}"));
+    std::fs::write(&file, b"").unwrap();
+    file
 }
 
 /// A shard fenced in term 2, whose log ends with an entry of term 1 that no follower acknowledged.

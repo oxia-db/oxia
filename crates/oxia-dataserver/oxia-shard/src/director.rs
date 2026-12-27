@@ -15,12 +15,13 @@
 //! The director of the shards of a data slot, from `shards_director.go`.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oxia_async::CancellationToken;
+use oxia_key::validation::validate_namespace;
 use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use roble::Fs;
 
@@ -35,6 +36,8 @@ use crate::{DirectorConfig, Role, Shard, ShardDirector};
 #[derive(Debug)]
 pub struct Director<F: Fs + 'static, R: ReplicationProvider + 'static> {
     shards: RefCell<BTreeMap<i64, Shard<F, R>>>,
+    /// The shards that may be made here. It only grows, by a few bytes for each.
+    assigned: RefCell<BTreeSet<i64>>,
     /// The context of the shards, cancelled by [`close`](ShardDirector::close), and as the director is
     /// dropped without it. It is no child of the server's, which would end the shards as soon as the
     /// server is cancelled: they close in their turn, once the health says that the server doesn't
@@ -59,6 +62,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
         };
         Director {
             shards: RefCell::default(),
+            assigned: RefCell::default(),
             ctx: CancellationToken::new(),
             config: Rc::new(config),
             leaders,
@@ -115,22 +119,42 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
         })
     }
 
-    fn get_or_create(&self, id: i64) -> Result<Shard<F, R>, ShardError> {
+    fn assign(&self, id: i64) {
+        self.assigned.borrow_mut().insert(id);
+    }
+
+    fn get_or_create(&self, id: i64, namespace: &str) -> Result<Shard<F, R>, ShardError> {
         if self.ctx.is_cancelled() {
             return Err(ShardError::Closed);
         }
         let mut shards = self.shards.borrow_mut();
-        let shard = shards.entry(id).or_insert_with(|| {
-            Shard::new(
-                self.ctx.child_token(),
-                id,
-                Rc::clone(&self.config),
-                self.leaders.clone(),
-                Rc::clone(&self.leaders_count),
-                Rc::clone(&self.followers_count),
-            )
-        });
-        Ok(shard.clone())
+        if let Some(shard) = shards.get(&id) {
+            if namespace != shard.inner.namespace {
+                tracing::warn!(
+                    namespace = shard.inner.namespace,
+                    shard = id,
+                    called = namespace,
+                    "The call names another namespace than the one of the shard, which it keeps"
+                );
+            }
+            return Ok(shard.clone());
+        }
+        if !self.assigned.borrow().contains(&id) {
+            return Err(ShardError::NotMember);
+        }
+        // A shard keeps its namespace: one that can't have files would never open them
+        validate_namespace(namespace)?;
+        let shard = Shard::new(
+            self.ctx.child_token(),
+            id,
+            namespace,
+            Rc::clone(&self.config),
+            self.leaders.clone(),
+            Rc::clone(&self.leaders_count),
+            Rc::clone(&self.followers_count),
+        );
+        shards.insert(id, shard.clone());
+        Ok(shard)
     }
 
     fn remove(&self, id: i64) {

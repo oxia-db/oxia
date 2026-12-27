@@ -12,17 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What a shard shows to those who don't wait for its changes, and what it has once its files are open.
+//! What a shard shows to those who don't wait for its changes.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use buffa::EnumValue;
-use oxia_async::CancellationToken;
 use oxia_db::{INVALID_TERM, Stats};
-use oxia_metrics::{
-    LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram, new_sync_gauge,
-};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
@@ -64,25 +59,6 @@ pub struct ShardStatus {
     pub term_features: Option<Vec<EnumValue<Feature>>>,
 }
 
-/// What a shard has once its files are open, and as they open again after a failure.
-pub(crate) struct Opened {
-    /// The one of the call that opened them first, where they are.
-    pub(crate) namespace: String,
-    /// The context of the streams of the clients, as the one of Go's leader controller, in that
-    /// of the shard: the streams go on across the terms that this member leads. Once the shard
-    /// follows another leader, another takes its place, for the streams of the next time that it leads.
-    pub(crate) streams: RefCell<Rc<CancellationToken>>,
-    /// The latency of the writes of a leader, from the proposal to the answer.
-    pub(crate) write_latency: LatencyHistogram,
-    /// The latency of the appends of a follower.
-    pub(crate) append_latency: LatencyHistogram,
-    /// The checksum of the database, once it applied a control request. In every state, as Go's
-    /// controllers: a member that diverges shows in it.
-    pub(crate) checksum: SyncGauge,
-    /// The CRC of the record of that request in the log.
-    pub(crate) wal_checksum: SyncGauge,
-}
-
 /// What a shard shows to those who don't wait for its changes: the clients, and who asks for its
 /// status.
 pub(crate) enum View<F: Fs, R> {
@@ -104,63 +80,6 @@ pub(crate) enum View<F: Fs, R> {
 }
 
 impl<F: Fs, R> Shard<F, R> {
-    /// The files are open, in `namespace`. As they open again, all stays as it was.
-    pub(crate) fn open_in(&self, namespace: &str) {
-        self.inner.opened.get_or_init(|| {
-            let labels = labels_for_shard(namespace, self.inner.id);
-            Box::new(Opened {
-                namespace: namespace.to_owned(),
-                streams: RefCell::new(Rc::new(self.inner.tasks.ctx().child_token())),
-                write_latency: new_latency_histogram(
-                    "oxia_server_leader_write_latency",
-                    "Latency for write operations in the leader",
-                    &labels,
-                ),
-                append_latency: new_latency_histogram(
-                    "oxia_server_follower_write_latency",
-                    "Latency for write operations in the follower",
-                    &labels,
-                ),
-                checksum: new_sync_gauge(
-                    "oxia_dataserver_db_checksum_count",
-                    "The current DB checksum value",
-                    Unit::NONE,
-                    &labels,
-                ),
-                wal_checksum: new_sync_gauge(
-                    "oxia_dataserver_wal_checksum_count",
-                    "The current WAL checksum value",
-                    Unit::NONE,
-                    &labels,
-                ),
-            })
-        });
-    }
-
-    /// What the shard has once its files opened, or none if they never did.
-    pub(crate) fn try_opened(&self) -> Option<&Opened> {
-        self.inner.opened.get().map(|opened| &**opened)
-    }
-
-    /// What the shard has once its files opened.
-    ///
-    /// # Panics
-    ///
-    /// If they never did: only what works on the files asks for it.
-    pub(crate) fn opened(&self) -> &Opened {
-        let opened = self.try_opened();
-        opened.expect("a shard is asked for its namespace, or its metrics, before its files opened")
-    }
-
-    /// The namespace of the shard.
-    ///
-    /// # Panics
-    ///
-    /// As [`opened`](Self::opened).
-    pub(crate) fn namespace(&self) -> &str {
-        &self.opened().namespace
-    }
-
     /// Why a change whose context is cancelled waits for another server no longer: the shard
     /// closes, or no one wants the change any more.
     pub(crate) fn interrupted(&self) -> ShardError {

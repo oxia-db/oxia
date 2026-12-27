@@ -66,7 +66,9 @@ impl<D: ShardDirector + 'static> Placement for ShardPlacement<SlotContext<DataSl
     }
 
     /// Asks the ctl slot. For a call that may have the shard assigned, it is assigned to a slot if none
-    /// has it, and made here if it is this one, unless another call has made it meanwhile.
+    /// has it. The call then makes it there, with the namespace that it names: until it has, the next
+    /// calls ask again. No other call makes a shard, though the server lets it in: one that found no slot
+    /// before the server was bound to its instance runs on any.
     ///
     /// None if no slot has the shard, or if nothing can say, as the ctl slot has stopped: this slot then
     /// refuses the call.
@@ -97,7 +99,7 @@ impl<D: ShardDirector + 'static> Placement for ShardPlacement<SlotContext<DataSl
             if slot != slot_ctx.id() {
                 known_slots.borrow_mut().insert(shard, slot);
             } else if may_assign {
-                slot_ctx.local().director.get_or_create(shard).ok()?;
+                slot_ctx.local().director.assign(shard);
             }
             Some(slot)
         })
@@ -105,7 +107,7 @@ impl<D: ShardDirector + 'static> Placement for ShardPlacement<SlotContext<DataSl
 }
 
 /// Whether a call to the method of `path`, of the server's own instance, may have the ctl slot assign
-/// the shard that it names to a slot, if none has it yet, and that slot make it.
+/// the shard that it names to a slot, if none has it yet. The call then makes it there.
 ///
 /// Only some of a cluster's own: a client with a wrong shard, or an old one, must not make the server
 /// create it. `DeleteShard` may, as the files of the shard may still be on the disk after a restart, and

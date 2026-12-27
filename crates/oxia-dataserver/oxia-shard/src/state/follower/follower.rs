@@ -61,7 +61,7 @@ impl<F: Fs + 'static> Follower<F> {
         // Another member leads: the streams that the clients opened here end
         let ctx = shard.inner.tasks.ctx();
         let next = Rc::new(ctx.child_token());
-        shard.opened().streams.replace(next).cancel();
+        shard.inner.streams.replace(next).cancel();
         let (log, db, commit) = files;
         let term = db.reader().term().number;
         // A stream alone makes no follower, as in Go: its first entry does, or a truncation, or a

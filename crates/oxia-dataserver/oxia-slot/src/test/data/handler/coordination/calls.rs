@@ -50,8 +50,8 @@ async fn test_internal_change_goes_on_without_its_call() {
     .await;
 }
 
-/// A call is told that no member of the shard is here, even one that opens the shard, if another
-/// call deleted it since, or no leader. Once the server closes, each is to be tried again.
+/// A call that doesn't make a shard is told that no member of it is here, or no leader. Once the server
+/// closes, no call makes one, and each is to be tried again.
 #[compio::test]
 async fn test_internal_calls_for_a_shard_that_is_not_here() {
     simulate(async |env| {
@@ -89,15 +89,12 @@ async fn test_internal_calls_for_a_shard_that_is_not_here() {
             (GET_STATUS, get_status.encode_to_vec()),
         ];
         let missing = [
-            ProtocolError::NodeIsNotMember,
-            ProtocolError::NodeIsNotMember,
-            ProtocolError::NodeIsNotMember,
             ProtocolError::NodeIsNotLeader,
             ProtocolError::NodeIsNotLeader,
             ProtocolError::NodeIsNotLeader,
             ProtocolError::NodeIsNotMember,
         ];
-        for ((path, message), expected) in calls.iter().zip(missing) {
+        for ((path, message), expected) in calls[3..].iter().zip(missing) {
             let status = env.answer(path, message).await.expect_err(path);
             assert_eq!(
                 ProtocolError::from_status(&status),
@@ -105,6 +102,7 @@ async fn test_internal_calls_for_a_shard_that_is_not_here() {
                 "{path}"
             );
         }
+        assert!(env.director.get(1, None).is_err());
         env.director.close().await;
         for (path, message) in calls {
             let status = env.answer(path, &message).await.expect_err(path);

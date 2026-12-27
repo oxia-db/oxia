@@ -27,15 +27,9 @@ use oxia_stream::{Replies, Requests};
 /// They are changes, which the control loop makes. A loop that has ended, or that ends, drops them, and
 /// what they answer with: the shard is closed then.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Shard<F, R> {
-    async fn truncate(
-        &self,
-        namespace: &str,
-        term: i64,
-        head_offset: i64,
-    ) -> Result<i64, ShardError> {
+    async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
         let (answer, answered) = promise();
         let change = ReplicationChange::Truncate {
-            namespace: namespace.to_owned(),
             term,
             head_offset,
             answer,
@@ -46,7 +40,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
 
     async fn append_entries(
         &self,
-        namespace: &str,
         term: i64,
         split: Option<SplitRange>,
         requests: Requests,
@@ -54,7 +47,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
     ) -> Result<(), ShardError> {
         let (answer, answered) = promise();
         let change = ReplicationChange::Replicate {
-            namespace: namespace.to_owned(),
             term,
             split,
             stream: Stream { requests, replies },
@@ -68,7 +60,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
 
     async fn install_snapshot(
         &self,
-        namespace: &str,
         term: i64,
         split: Option<SplitRange>,
         requests: Requests,
@@ -76,7 +67,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
     ) -> Result<(), ShardError> {
         let (answer, answered) = promise();
         let change = ReplicationChange::InstallSnapshot {
-            namespace: namespace.to_owned(),
             term,
             split,
             stream: Stream { requests, replies },

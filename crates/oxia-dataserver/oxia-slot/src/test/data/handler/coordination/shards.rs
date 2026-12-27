@@ -54,7 +54,7 @@ async fn test_internal_freeze_shard_error() {
 async fn test_internal_freeze_shard_not_leader() {
     simulate(async |env| {
         let shard = env.shard(1);
-        shard.open(NAMESPACE, None).await.unwrap();
+        shard.open(None).await.unwrap();
         let request = FreezeShardRequest {
             shard: 1,
             term: 1,

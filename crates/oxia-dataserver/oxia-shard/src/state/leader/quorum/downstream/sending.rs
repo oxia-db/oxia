@@ -80,7 +80,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             needs_snapshot = matches!(error, ShardError::LogFailed(fanwal::Error::Trimmed { .. }));
             if needs_snapshot {
                 tracing::info!(
-                    namespace = shard.namespace(),
+                    namespace = shard.inner.namespace,
                     shard = self.target_shard,
                     term,
                     follower = self.member,
@@ -94,7 +94,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 && ProtocolError::from_status(status) == Some(ProtocolError::NodeIsNotMember)
             {
                 tracing::warn!(
-                    namespace = shard.namespace(),
+                    namespace = shard.inner.namespace,
                     shard = self.target_shard,
                     term,
                     follower = self.member,
@@ -108,7 +108,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             }
             let retry_after = back_off.next().unwrap_or_default();
             tracing::warn!(
-                namespace = shard.namespace(),
+                namespace = shard.inner.namespace,
                 shard = self.target_shard,
                 term,
                 follower = self.member,
@@ -138,7 +138,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     fn ack(&self, offset: i64) {
         if offset > self.log.durable_offset() {
             tracing::warn!(
-                namespace = self.shard.namespace(),
+                namespace = self.shard.inner.namespace,
                 shard = self.target_shard,
                 term = self.term,
                 follower = self.member,
@@ -192,7 +192,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         let shard = &self.shard;
         let opened = shard.inner.config.replication_provider.send_snapshot(
             &self.member,
-            shard.namespace(),
+            &shard.inner.namespace,
             self.target_shard,
             self.term,
             self.split_metadata(),
@@ -219,7 +219,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         let start = Instant::now();
         while let Some(chunk) = snapshot.next().await? {
             tracing::debug!(
-                namespace = shard.namespace(),
+                namespace = shard.inner.namespace,
                 shard = self.target_shard,
                 follower = self.member,
                 chunk_name = chunk.name(),
@@ -242,7 +242,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             self.metrics.bytes_sent.add(size);
         }
         tracing::debug!(
-            namespace = shard.namespace(),
+            namespace = shard.inner.namespace,
             shard = self.target_shard,
             follower = self.member,
             "Sent the complete snapshot, waiting for response"
@@ -250,7 +250,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         let response = stream.close_and_recv().await?;
         let elapsed = start.elapsed();
         tracing::info!(
-            namespace = shard.namespace(),
+            namespace = shard.inner.namespace,
             shard = self.target_shard,
             term,
             follower = self.member,
@@ -281,14 +281,14 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             .replication_provider
             .get_replicate_stream(
                 &self.member,
-                shard.namespace(),
+                &shard.inner.namespace,
                 self.target_shard,
                 self.term,
                 self.split_metadata(),
             );
         let stream = stream.await?;
         tracing::info!(
-            namespace = shard.namespace(),
+            namespace = shard.inner.namespace,
             shard = self.target_shard,
             term = self.term,
             follower = self.member,
@@ -353,7 +353,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 source,
             })?;
             tracing::debug!(
-                namespace = self.shard.namespace(),
+                namespace = self.shard.inner.namespace,
                 shard = self.target_shard,
                 follower = self.member,
                 offset = entry.offset,
@@ -386,7 +386,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 Ok(Some(ack)) => ack,
                 Ok(None) => {
                     tracing::info!(
-                        namespace = shard.namespace(),
+                        namespace = shard.inner.namespace,
                         shard = self.target_shard,
                         term,
                         follower = self.member,
@@ -397,7 +397,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 Err(status) => {
                     if !matches!(status.code(), Code::Cancelled | Code::Unavailable) {
                         tracing::warn!(
-                            namespace = shard.namespace(),
+                            namespace = shard.inner.namespace,
                             shard = self.target_shard,
                             term,
                             follower = self.member,
@@ -409,7 +409,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 }
             };
             tracing::debug!(
-                namespace = shard.namespace(),
+                namespace = shard.inner.namespace,
                 shard = self.target_shard,
                 follower = self.member,
                 offset = ack.offset,

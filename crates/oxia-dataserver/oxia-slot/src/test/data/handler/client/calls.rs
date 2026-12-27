@@ -57,7 +57,7 @@ async fn test_leader_hint_without_client() {
         let assignments = SlotAssignments::new();
         assignments.update(Arc::new(version.into()));
         let followed = env.shard(2);
-        followed.open(DEFAULT_NAMESPACE, None).await.unwrap();
+        followed.open(None).await.unwrap();
 
         let request = Bytes::from_static(b"\x08\x02");
         let calls = Calls::with_assignments(&env, assignments);

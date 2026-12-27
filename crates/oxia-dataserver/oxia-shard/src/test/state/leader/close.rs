@@ -19,7 +19,7 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::task::Context;
 
-use super::fixtures::{NAMESPACE, for_each_failing_op, panicking_waker, simulate};
+use super::fixtures::{for_each_failing_op, panicking_waker, simulate};
 use super::requests::{
     become_leader, become_leader_request, delete_shard, follower_head, get, new_term, write,
 };
@@ -428,13 +428,13 @@ async fn the_log_of_a_term_that_ends_has_the_writes_in_flight() {
                     assert_eq!((head.term, head.offset), (1, 2));
                 }
                 "truncate" => {
-                    assert_eq!(lc.truncate(NAMESPACE, 1, 2).await.unwrap(), 2);
+                    assert_eq!(lc.truncate(1, 2).await.unwrap(), 2);
                 }
                 _ => {
                     let (leader, requests, replies) = LocalClient::open(1);
                     // It sends no chunk: the leader steps down all the same
                     leader.finish().await;
-                    let installed = lc.install_snapshot(NAMESPACE, 1, None, requests, replies);
+                    let installed = lc.install_snapshot(1, None, requests, replies);
                     installed.await.unwrap();
                 }
             }

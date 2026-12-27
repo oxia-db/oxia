@@ -22,7 +22,7 @@ use oxia_proto::io::oxia::proto::v1::Status;
 
 use oxia_db::tests::{control_entry, feature_enable, poll_now, put, puts};
 
-use super::fixtures::{NAMESPACE, simulate};
+use super::fixtures::simulate;
 use super::requests::{
     become_leader, capture_logs, delete_shard, freeze, new_term, new_term_with_features,
     read_value, write,
@@ -172,9 +172,7 @@ async fn test_leader_controller_logs() {
                 features: vec![EnumValue::from(999)],
                 ..NewTermConfig::default()
             };
-            lc.new_term(NAMESPACE, Some(1), Some(config))
-                .await
-                .unwrap_err();
+            lc.new_term(Some(1), Some(config)).await.unwrap_err();
             new_term(&lc, 1).await.unwrap();
             become_leader(&lc, 1, 1, &[]).await.unwrap_err();
             become_leader(&lc, 1, 1, &[Feature::FEATURE_DB_CHECKSUM])

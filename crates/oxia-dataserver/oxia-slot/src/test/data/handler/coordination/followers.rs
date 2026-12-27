@@ -22,8 +22,8 @@ use oxia_shard::replication::tests::FakeReplicationProvider;
 use oxia_shard::{FollowerHead, NewFollower, Observer, ShardControl};
 
 use super::fixtures::{
-    ADD_FOLLOWER, BECOME_LEADER, FREEZE_SHARD, NAMESPACE, NEW_TERM, REMOVE_OBSERVER, become_leader,
-    new_term, simulate, simulate_with,
+    ADD_FOLLOWER, BECOME_LEADER, FREEZE_SHARD, NEW_TERM, REMOVE_OBSERVER, become_leader, new_term,
+    simulate, simulate_with,
 };
 
 #[compio::test]
@@ -90,7 +90,7 @@ async fn test_internal_remove_observer() {
 async fn test_internal_add_follower() {
     simulate(async |env| {
         let follower = env.shard(2);
-        follower.open(NAMESPACE, None).await.unwrap();
+        follower.open(None).await.unwrap();
         let request = AddFollowerRequest {
             shard: 2,
             term: 1,

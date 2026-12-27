@@ -73,7 +73,9 @@ impl ShardDirector for FakeDirector {
         Ok(self.0.clone())
     }
 
-    fn get_or_create(&self, _: i64) -> Result<FakeShard, ShardError> {
+    fn assign(&self, _: i64) {}
+
+    fn get_or_create(&self, _: i64, _: &str) -> Result<FakeShard, ShardError> {
         Ok(self.0.clone())
     }
 
@@ -95,7 +97,6 @@ pub(super) struct FakeShard {
 impl ShardControl for FakeShard {
     async fn new_term(
         &self,
-        _: &str,
         _: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
@@ -103,7 +104,7 @@ impl ShardControl for FakeShard {
         self.head.borrow().clone().ok_or(ShardError::NotMember)
     }
 
-    async fn become_leader(&self, _: &str, leadership: Leadership) -> Result<(), ShardError> {
+    async fn become_leader(&self, leadership: Leadership) -> Result<(), ShardError> {
         self.leadership.replace(Some(leadership));
         Ok(())
     }
@@ -125,7 +126,7 @@ impl ShardControl for FakeShard {
         self.status.borrow().clone().ok_or(ShardError::NotMember)
     }
 
-    async fn delete(&self, _: &str, _: i64) -> Result<(), ShardError> {
+    async fn delete(&self, _: i64) -> Result<(), ShardError> {
         unimplemented!()
     }
 }
@@ -185,13 +186,12 @@ impl ShardSession for FakeShard {
 }
 
 impl ShardReplication for FakeShard {
-    async fn truncate(&self, _: &str, _: i64, _: i64) -> Result<i64, ShardError> {
+    async fn truncate(&self, _: i64, _: i64) -> Result<i64, ShardError> {
         unimplemented!()
     }
 
     async fn append_entries(
         &self,
-        _: &str,
         _: i64,
         _: Option<SplitRange>,
         _: Requests,
@@ -202,7 +202,6 @@ impl ShardReplication for FakeShard {
 
     async fn install_snapshot(
         &self,
-        _: &str,
         _: i64,
         _: Option<SplitRange>,
         _: Requests,

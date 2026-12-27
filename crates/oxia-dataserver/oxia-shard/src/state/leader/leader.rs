@@ -100,7 +100,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
             return Ok(());
         }
         tracing::warn!(
-            namespace = shard.namespace(),
+            namespace = shard.inner.namespace,
             shard = shard.inner.id,
             follower,
             term = term.number,
@@ -129,7 +129,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
             shard.set_frozen(false);
         }
         tracing::info!(
-            namespace = shard.namespace(),
+            namespace = shard.inner.namespace,
             shard = shard.inner.id,
             frozen,
             term = self.quorum.term(),

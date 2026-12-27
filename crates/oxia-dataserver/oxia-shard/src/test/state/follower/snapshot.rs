@@ -283,7 +283,7 @@ async fn test_follower_next_snapshot_of_its_leader_replaces_the_one_under_way() 
         let install_of = |term, requests, replies| {
             let fc = fc.clone();
             spawn(async move {
-                let installed = fc.install_snapshot(NAMESPACE, term, None, requests, replies);
+                let installed = fc.install_snapshot(term, None, requests, replies);
                 installed.await
             })
         };
@@ -329,7 +329,7 @@ async fn test_follower_next_stream_of_its_leader_ends_the_install_under_way() {
             let installing = spawn({
                 let fc = fc.clone();
                 async move {
-                    let installed = fc.install_snapshot(NAMESPACE, 1, None, requests, replies);
+                    let installed = fc.install_snapshot(1, None, requests, replies);
                     installed.await
                 }
             });
@@ -384,7 +384,7 @@ async fn test_follower_install_snapshot_of_an_earlier_term_does_not_wait_for_a_c
         let fc = env.open().await;
         new_term(&fc, 2).await.unwrap();
         let (_leader, requests, replies) = LocalClient::open(AHEAD);
-        let installed = fc.install_snapshot(NAMESPACE, 1, None, requests, replies);
+        let installed = fc.install_snapshot(1, None, requests, replies);
         let installed = oxia_rt::timeout(Duration::from_secs(10), installed).await;
         let err = installed.expect("it waits for a chunk").unwrap_err();
         assert!(
