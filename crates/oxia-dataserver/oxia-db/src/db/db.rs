@@ -33,13 +33,17 @@ use super::metrics::Metrics;
 use super::records::{read_features, read_number};
 use super::term::{Term, read_term};
 use super::{Applied, DbReader};
+use crate::feature::Features;
 use crate::kvstore::{GetBuf, Kv};
 use crate::notifications::{
     self, Notifications, TRIMMED_NOTIFICATIONS_KEY, Tracker, trimming_interval,
 };
 use crate::sequences::waiters::{GeneratedKeys, SequenceWaiters};
-use crate::split::deferred_filter::{read_deferred_split_filter, read_inherited_notifications};
+use crate::split::deferred_filter::{
+    DeferredSplitFilter, read_deferred_split_filter, read_inherited_notifications,
+};
 use crate::split::filter::{SplitFilter, read_split_filter};
+use crate::split::notifications::InheritedNotifications;
 use crate::{Database, DbError, Factory};
 
 /// The [`Database`] of a shard, on roble. A [`Factory`] opens it.
@@ -108,30 +112,26 @@ impl<F: Fs> Db<F> {
         namespace: &str,
         shard: i64,
     ) -> Result<Self, DbError> {
-        // On a failure, dropping the store releases its lock, as the Go
-        // database closes it: nothing is flushed or merged in it yet
-        let mut buf = GetBuf::new();
-        let applied_offset = read_number(&kv, COMMIT_OFFSET_KEY, &mut buf)
-            .await?
-            .unwrap_or(INVALID_OFFSET);
-        let version_id = read_number(&kv, LAST_VERSION_ID_KEY, &mut buf)
-            .await?
-            .unwrap_or(INVALID_OFFSET);
-        let checksum = read_number(&kv, CHECKSUM_KEY, &mut buf)
-            .await?
-            .map_or(Checksum(0), |checksum| Checksum(checksum as u32));
-        let mut features = read_features(&kv).await?;
-        if !checksum.is_zero() {
-            features.insert(Feature::FEATURE_DB_CHECKSUM);
-        }
-        let split_filter = read_split_filter(&kv, &mut buf).await?;
-        let deferred_split_filter = read_deferred_split_filter(&kv, &mut buf).await?;
-        let inherited_notifications = read_inherited_notifications(&kv, &mut buf).await?;
-        let last_notification_offset = notifications::read_last_offset(&kv, &mut buf).await?;
-        let trimmed_notifications_offset = read_number(&kv, TRIMMED_NOTIFICATIONS_KEY, &mut buf)
-            .await?
-            .unwrap_or(INVALID_OFFSET);
-        let term = read_term(&kv, &mut buf).await?;
+        let recorded = match Recorded::read(&kv).await {
+            Ok(recorded) => recorded,
+            Err(error) => {
+                // Not only dropped: a merge that the store has started would go on, with its lock
+                let _ = kv.close().await;
+                return Err(error);
+            }
+        };
+        let Recorded {
+            applied_offset,
+            version_id,
+            checksum,
+            features,
+            split_filter,
+            deferred_split_filter,
+            inherited_notifications,
+            last_notification_offset,
+            trimmed_notifications_offset,
+            term,
+        } = recorded;
         let labels = labels_for_shard(namespace, shard);
         let notifications_tracker = Tracker::new(
             last_notification_offset,
@@ -171,6 +171,59 @@ impl<F: Fs> Db<F> {
     /// Its store, once every other reader is dropped.
     async fn into_kv(self) -> Kv<F> {
         self.reader.into_inner().await.into_kv()
+    }
+}
+
+/// What a database recorded in its store, which its open reads back.
+struct Recorded {
+    applied_offset: i64,
+    version_id: i64,
+    checksum: Checksum,
+    features: Features,
+    split_filter: Option<SplitFilter>,
+    deferred_split_filter: Option<DeferredSplitFilter>,
+    inherited_notifications: InheritedNotifications,
+    last_notification_offset: i64,
+    trimmed_notifications_offset: i64,
+    term: Term,
+}
+
+impl Recorded {
+    async fn read<F: Fs>(kv: &Kv<F>) -> Result<Self, DbError> {
+        let mut buf = GetBuf::new();
+        let applied_offset = read_number(kv, COMMIT_OFFSET_KEY, &mut buf)
+            .await?
+            .unwrap_or(INVALID_OFFSET);
+        let version_id = read_number(kv, LAST_VERSION_ID_KEY, &mut buf)
+            .await?
+            .unwrap_or(INVALID_OFFSET);
+        let checksum = read_number(kv, CHECKSUM_KEY, &mut buf)
+            .await?
+            .map_or(Checksum(0), |checksum| Checksum(checksum as u32));
+        let mut features = read_features(kv).await?;
+        if !checksum.is_zero() {
+            features.insert(Feature::FEATURE_DB_CHECKSUM);
+        }
+        let split_filter = read_split_filter(kv, &mut buf).await?;
+        let deferred_split_filter = read_deferred_split_filter(kv, &mut buf).await?;
+        let inherited_notifications = read_inherited_notifications(kv, &mut buf).await?;
+        let last_notification_offset = notifications::read_last_offset(kv, &mut buf).await?;
+        let trimmed_notifications_offset = read_number(kv, TRIMMED_NOTIFICATIONS_KEY, &mut buf)
+            .await?
+            .unwrap_or(INVALID_OFFSET);
+        let term = read_term(kv, &mut buf).await?;
+        Ok(Recorded {
+            applied_offset,
+            version_id,
+            checksum,
+            features,
+            split_filter,
+            deferred_split_filter,
+            inherited_notifications,
+            last_notification_offset,
+            trimmed_notifications_offset,
+            term,
+        })
     }
 }
 
