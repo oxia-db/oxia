@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-rt"
-description = "What Oxia adds to compio: the tasks of a thread, whose panics end it, and a timeout that a simulation replays"
+description = "What Oxia adds to compio: the tasks give way to one another, and a timeout that a simulation replays"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -38,8 +38,8 @@ compio-dst = { workspace = true, features = ["polling", "time"] }
 
 [features]
 # The counter of the bytes that a thread allocates, and the allocator that keeps
-# it, for the tests of the crates on the data path (D39). Nothing that ships
-# turns it on.
+# it, for the tests of the crates on the data path (D39). Nothing that ships turns
+# it on.
 test-util = ["dep:tikv-jemalloc-ctl", "dep:tikv-jemallocator"]
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
