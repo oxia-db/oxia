@@ -15,7 +15,7 @@
 //! The tests of what the data slots start from.
 
 use oxia_async::watch;
-use oxia_shard::replication::ReplicationProviderFactory;
+use oxia_shard::provider::ReplicationProviderFactory;
 use roble::FileFs;
 
 use super::*;

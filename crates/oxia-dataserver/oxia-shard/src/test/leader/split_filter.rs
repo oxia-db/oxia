@@ -37,7 +37,7 @@ use crate::leader::tests::{
     get as get_record, new_term, new_term_with_features, read_all, simulate,
 };
 use crate::log::tests::databases;
-use crate::replication::tests::SnapshotEvent;
+use crate::provider::tests::SnapshotEvent;
 use crate::{NewFollower, Observer, Role, Shard, ShardControl, SplitRange};
 
 #[compio::test]

@@ -33,8 +33,8 @@ use super::fixtures::*;
 use crate::error::ShardError;
 use crate::leader::tests::become_leader;
 use crate::log::tests::TempDir;
-use crate::replication::Stream;
-use crate::shard::{ShardRole, ShardState};
+use crate::state::{ShardRole, ShardState};
+use crate::stream::Stream;
 use crate::{Role, Shard, ShardControl, SplitRange};
 
 #[compio::test]

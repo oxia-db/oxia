@@ -22,8 +22,8 @@ use oxia_db::tests::{put, puts, write_entry};
 use super::*;
 use crate::log::tests::{append_all, run};
 use crate::replica::Replica;
-use crate::shard::storage;
-use crate::shard::storage::tests::open_in;
+use crate::storage;
+use crate::storage::tests::open_in;
 
 /// The files stay open from one role to the next. The next task goes on after the last entry
 /// applied, and between the two nothing applies what is committed.

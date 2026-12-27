@@ -22,13 +22,16 @@ use oxia_db::{DatabaseReader, INVALID_OFFSET, INVALID_TERM, feature};
 use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
+use crate::env::ShardEnv;
 use crate::error::ShardError;
 use crate::follower::{Follower, snapshot};
 use crate::leader;
 use crate::log::Log;
+use crate::provider::ReplicationProvider;
 use crate::replica::{Applying, Replica};
-use crate::replication::{ReplicationProvider, Stream};
-use crate::shard::{Changed, ShardEnv, ShardRole, ShardState, storage};
+use crate::state::{Changed, ShardRole, ShardState};
+use crate::storage;
+use crate::stream::Stream;
 use crate::{Leadership, NewTermConfig, Role, SplitRange};
 
 /// Where the log of a shard ends once it is fenced in a new term, which the

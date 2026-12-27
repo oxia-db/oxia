@@ -29,11 +29,11 @@ use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use roble::Fs;
 use tokio::sync::mpsc;
 
+use crate::env::ShardEnv;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replica::{Applying, Replica};
-use crate::replication::{Replies, Requests, Stream};
-use crate::shard::ShardEnv;
+use crate::stream::{Replies, Requests, Stream};
 
 /// Follower ← leader: appends the entries that the leader sends at the offsets that it gave them,
 /// acknowledges those that are durable, and moves the quorum commit offset, up to which the local

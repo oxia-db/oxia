@@ -33,12 +33,12 @@ use roble::Fs;
 
 use super::downstream::Target;
 use super::snapshot_metrics::SnapshotMetrics;
+use crate::env::ShardEnv;
 use crate::error::ShardError;
 use crate::leader::quorum::Voter;
 use crate::log::{LogReader, to_offset};
+use crate::provider::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
 use crate::replica::Replica;
-use crate::replication::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
-use crate::shard::ShardEnv;
 
 /// The state of a [`Downstream`](super::Downstream).
 pub(super) struct Sending<F: Fs, R> {

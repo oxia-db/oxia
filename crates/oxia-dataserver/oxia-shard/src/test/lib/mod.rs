@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of a shard, one file per behavior, and what the tests of the other modules ask a shard.
+//! The tests of a shard, one file per behavior, what the tests of the other modules ask a shard, and the
+//! director that they run on.
 
 #[cfg(test)]
 mod close;
@@ -23,3 +24,8 @@ mod fixtures;
 mod roles;
 #[cfg(test)]
 mod snapshots;
+
+pub use crate::director::tests::{
+    Env, INVALID_NAMESPACE, NAMESPACE, Sd, TempDir, append_all, log_buffer, log_config,
+    new_director, open, simulate,
+};

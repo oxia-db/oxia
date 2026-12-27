@@ -135,5 +135,5 @@ impl LocalClient {
 }
 
 #[cfg(test)]
-#[path = "../test/replication/stream.rs"]
+#[path = "test/stream.rs"]
 mod tests;

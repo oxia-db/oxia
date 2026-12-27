@@ -16,11 +16,12 @@
 
 use roble::Fs;
 
-use super::ShardHandle;
-use super::message::ShardMessage;
+use crate::ShardHandle;
 use crate::SplitRange;
 use crate::error::ShardError;
-use crate::replication::{ReplicationProvider, Replies, Requests, Stream};
+use crate::message::ShardMessage;
+use crate::provider::ReplicationProvider;
+use crate::stream::{Replies, Requests, Stream};
 
 /// What the leader of a shard, on another server, calls this member with: a fenced shard, or a
 /// follower. A leader of the same term steps down for it.

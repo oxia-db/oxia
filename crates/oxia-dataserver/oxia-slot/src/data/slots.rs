@@ -32,7 +32,7 @@ use oxia_proto::services::replication::oxia_log_replication_server::{
 use oxia_proto::services::v1::oxia_client_server as v1;
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_shard::Director;
-use oxia_shard::replication::ReplicationProvider;
+use oxia_shard::provider::ReplicationProvider;
 use roble::Fs;
 
 use super::port::{AuthorityCheck, GrpcServer};

@@ -22,7 +22,7 @@ use oxia_proto::replication::{EntryId, SnapshotChunk, SnapshotResponse, Truncate
 use oxia_rpc::headers::METADATA_SPLIT_HASH_RANGE_MIN;
 
 use super::fixtures::*;
-use crate::replication::*;
+use crate::provider::*;
 
 #[compio::test]
 async fn test_fake_replication_provider_get_replicate_stream_acks_each_entry() {

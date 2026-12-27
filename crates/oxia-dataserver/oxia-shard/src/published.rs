@@ -28,12 +28,12 @@ use crate::{Role, ShardStatus};
 /// What a shard publishes, for the calls that don't wait for its changes: its status, for the
 /// coordinator, and what its leader serves the clients with.
 ///
-/// The roles own it, one at a time, through their [`ShardEnv`](super::ShardEnv). Each publishes
+/// The roles own it, one at a time, through their [`ShardEnv`](crate::env::ShardEnv). Each publishes
 /// itself as it starts, and stays there until the next one does: the status of a shard that
 /// changes is the one from before the change. A leader is the exception. It withdraws before
 /// anything else as it stops, for its clients, and for a coordinator that checks that the shard
 /// has one. A shard that is deleted says so before its files go. The
-/// [`ShardHandle`](super::ShardHandle) reads it, and closes it with the last handle.
+/// [`ShardHandle`](crate::ShardHandle) reads it, and closes it with the last handle.
 pub(crate) struct Published<F: Fs, R> {
     seen: RefCell<Seen<F, R>>,
     /// The database and the log of the last role that started, for the tests, which look at them in
@@ -162,5 +162,5 @@ impl<F: Fs + 'static, R: 'static> Published<F, R> {
 }
 
 #[cfg(test)]
-#[path = "../test/shard/published.rs"]
+#[path = "test/published.rs"]
 mod tests;

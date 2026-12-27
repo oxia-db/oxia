@@ -33,10 +33,10 @@ use super::super::replica::tests::started;
 use super::*;
 use crate::log::Log;
 use crate::log::tests::{NAMESPACE, SEGMENT_SIZE, append_all, log_config_with, run};
+use crate::provider::tests::FakeReplicationProvider;
 use crate::replica::Replica;
-use crate::replication::tests::FakeReplicationProvider;
-use crate::shard::storage;
-use crate::shard::storage::tests::open_on;
+use crate::storage;
+use crate::storage::tests::open_on;
 
 /// How long the databases keep their notifications: they are trimmed as often as they can be, every
 /// 500 ms.

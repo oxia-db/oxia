@@ -20,17 +20,90 @@ use oxia_async::{CancellationToken, Promise};
 use oxia_db::{Database, INVALID_TERM};
 use roble::Fs;
 
-use super::message::{Answer, ShardMessage};
-use super::{Changed, ShardRole};
 use crate::error::ShardError;
 use crate::fenced::Fenced;
 use crate::follower::Follower;
 use crate::leader::Leader;
 use crate::log::Log;
+use crate::message::{Answer, ShardMessage};
 use crate::notmember::NotMember;
+use crate::provider::ReplicationProvider;
 use crate::replica::Replica;
-use crate::replication::{ReplicationProvider, Stream};
-use crate::{FencedHead, Leadership, NewTermConfig, SplitRange};
+use crate::stream::Stream;
+use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
+
+/// What a change of a shard gives back: the shard in its next role, or as it was if it
+/// refused the change, or none if its files are closed; and the answer to the call.
+pub(crate) type Changed<F, R, T> = (Option<ShardState<F, R>>, Result<T, ShardError>);
+
+/// What a shard does in a role. A change consumes the role, and gives the next one.
+///
+/// One that waits for another server does so in its own context, `ctx`: cancelled, it waits no
+/// longer. The role that it starts lives in the context of the shard, and outlasts it.
+pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationProvider + 'static>:
+    Sized + Into<ShardState<F, R>>
+{
+    /// The role, as the shard reports it: each [publishes](crate::published::Published) its own as it starts.
+    fn role(&self) -> Role {
+        self.replica().env().published.role()
+    }
+
+    /// This member's copy of the shard.
+    fn replica(&self) -> &Replica<F, R>;
+
+    /// Ends the parts of the role, and gives back the log and the replica, which the next role goes on
+    /// with.
+    ///
+    /// Nothing works on them then, but the reads in progress of the clients, which have the only
+    /// other handles on the database: what the role appended to the log is durable, or dropped,
+    /// and its apply ended between two entries. The next role goes on with nothing else of this
+    /// one: its apply starts from the replica alone.
+    async fn stop(self) -> (Log, Replica<F, R>);
+
+    /// The leader, which alone serves the clients.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`] in every other role.
+    fn leader(&self) -> Result<&Leader<F, R>, ShardError> {
+        Err(ShardError::NotLeader { role: self.role() })
+    }
+
+    /// Fences the shard in `term`, with `config`, if the call has one, and returns where its
+    /// log ends, for the election.
+    async fn new_term(self, term: i64, config: Option<&NewTermConfig>)
+    -> Changed<F, R, FencedHead>;
+
+    /// Leads the shard in the term of `leadership`, once its followers agree.
+    async fn become_leader(
+        self,
+        ctx: &CancellationToken,
+        leadership: &Leadership,
+    ) -> Changed<F, R, ()>;
+
+    /// Drops the entries of the log after `head_offset`, the last one in common with the
+    /// leader of `term`, and returns the offset of the last one left.
+    async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64>;
+
+    /// Takes the entries of `stream`, of the leader of `term`, or of one that doesn't say
+    /// it. The promise is kept once the stream ends.
+    async fn replicate(
+        self,
+        term: i64,
+        split: Option<SplitRange>,
+        stream: Stream,
+    ) -> Changed<F, R, oxia_async::Promise<Result<(), ShardError>>>;
+
+    /// Replaces the log and the database with the snapshot of `stream`, of the leader of
+    /// `term`, or of one that doesn't say it.
+    async fn install_snapshot(
+        self,
+        ctx: &CancellationToken,
+        term: i64,
+        split: Option<SplitRange>,
+        stream: Stream,
+    ) -> Changed<F, R, ()>;
+}
 
 /// A shard whose files are open, in the role that it has in its term.
 pub(crate) enum ShardState<F: Fs + 'static, R: ReplicationProvider + 'static> {
@@ -74,7 +147,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
     ///
     /// The large changes are in boxes of their own: a task has room for the largest, and moving it
     /// about would take most of a stack.
-    pub(super) async fn change(
+    pub(crate) async fn change(
         self,
         ctx: &CancellationToken,
         message: ShardMessage,
@@ -179,12 +252,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
 }
 
 /// A change that ended.
-pub(super) struct Ended<F: Fs + 'static, R: ReplicationProvider + 'static> {
+pub(crate) struct Ended<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// The shard in its next role, or none if its files are closed.
-    pub(super) state: Option<Box<ShardState<F, R>>>,
+    pub(crate) state: Option<Box<ShardState<F, R>>>,
     /// Gives the answer, once the actor has the shard back: whoever hears it finds the shard in
     /// its next role.
-    pub(super) answer: Box<dyn FnOnce()>,
+    pub(crate) answer: Box<dyn FnOnce()>,
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Ended<F, R> {

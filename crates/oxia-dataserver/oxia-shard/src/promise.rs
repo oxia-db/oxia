@@ -19,7 +19,7 @@ use std::task::{Context, Poll};
 
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 
-use super::Role;
+use crate::Role;
 use crate::error::ShardError;
 
 /// The answer to a write that the leader of a shard took, which comes later: a
@@ -83,5 +83,5 @@ impl<T> Future for Promise<T> {
 }
 
 #[cfg(test)]
-#[path = "../test/shard/promise.rs"]
+#[path = "test/promise.rs"]
 mod tests;

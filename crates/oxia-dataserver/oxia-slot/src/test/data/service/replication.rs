@@ -24,7 +24,7 @@ use oxia_rpc::headers::{
     METADATA_SPLIT_HASH_RANGE_MIN, METADATA_SPLIT_PARENT_HASH_RANGE_MAX,
     METADATA_SPLIT_PARENT_HASH_RANGE_MIN, METADATA_TERM,
 };
-use oxia_shard::replication::LocalClient;
+use oxia_shard::LocalClient;
 use oxia_shard::tests::{Env, NAMESPACE, Sd, simulate};
 use oxia_shard::{Leadership, Shard, ShardControl, ShardDirector};
 

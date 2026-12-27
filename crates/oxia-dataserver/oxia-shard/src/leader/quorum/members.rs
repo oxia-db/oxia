@@ -28,8 +28,8 @@ use super::downstream::{Downstream, Target, split_metadata};
 use super::quorum::State;
 use super::votes::Voter;
 use crate::error::ShardError;
+use crate::provider::ReplicationProvider;
 use crate::replica::Replica;
-use crate::replication::ReplicationProvider;
 
 /// A follower of a new leader, with the head of its log when it was fenced.
 #[derive(Clone, Debug, Default, PartialEq)]

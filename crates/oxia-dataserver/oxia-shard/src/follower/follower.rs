@@ -24,9 +24,10 @@ use crate::error::ShardError;
 use crate::fenced::{check_new_term, fence, truncate};
 use crate::leader;
 use crate::log::Log;
+use crate::provider::ReplicationProvider;
 use crate::replica::Replica;
-use crate::replication::{ReplicationProvider, Stream};
-use crate::shard::{Changed, ShardRole};
+use crate::state::{Changed, ShardRole};
+use crate::stream::Stream;
 use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// A shard that takes the entries of the leader of its term, and applies those that the

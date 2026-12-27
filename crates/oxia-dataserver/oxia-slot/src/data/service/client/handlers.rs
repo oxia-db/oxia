@@ -32,7 +32,7 @@ use oxia_proto::services::RequestView;
 use oxia_rpc::authority;
 use oxia_rpc::error::AuthorityError;
 use oxia_shard::error::ShardError;
-use oxia_shard::replication::{Replies, Requests};
+use oxia_shard::{Replies, Requests};
 use oxia_shard::{Role, ShardDirector, ShardReader, ShardSession, ShardWriter};
 
 use crate::assignments::SlotAssignments;

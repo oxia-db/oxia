@@ -34,11 +34,12 @@ use super::members::Member;
 use super::proposal::Value;
 use super::votes::{Ack, Votes};
 use super::{Proposal, ProposalWriter};
+use crate::env::ShardEnv;
 use crate::error::ShardError;
 use crate::log::{Log, LogReader};
+use crate::promise::Committed;
+use crate::provider::ReplicateStreamProvider;
 use crate::replica::{Answer, Answers, Replica};
-use crate::replication::ReplicateStreamProvider;
-use crate::shard::{Committed, ShardEnv};
 use crate::{LogConfig, Promise, Role};
 
 /// How many writes the quorum takes at most that aren't applied yet. Whoever makes one more waits:

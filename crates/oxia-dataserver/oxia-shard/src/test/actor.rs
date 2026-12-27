@@ -30,7 +30,7 @@ use crate::leader::tests::{
     Env, Lc, NAMESPACE, SHARD, add_follower, add_observer, become_leader, become_leader_request,
     become_leader_with, freeze, new_term, read_all, simulate, write,
 };
-use crate::replication::LocalClient;
+use crate::stream::LocalClient;
 use crate::{
     NewTermConfig, Shard, ShardControl, ShardReplication, ShardSession, ShardStatus, ShardWriter,
 };

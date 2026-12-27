@@ -37,10 +37,11 @@ use crate::log::Log;
 use crate::log::LogReader;
 #[cfg(not(target_env = "msvc"))]
 use crate::log::tests::open_log;
+use crate::promise::Committed;
+use crate::provider::tests::FakeReplicationProvider;
 use crate::replica::Answers;
 use crate::replica::Replica;
-use crate::replication::tests::FakeReplicationProvider;
-use crate::shard::{Committed, storage};
+use crate::storage;
 use crate::{Promise, Role};
 
 /// The leader alone holds an entry once its disk does, and that commits it. The replica has its

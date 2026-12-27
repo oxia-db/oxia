@@ -24,8 +24,8 @@ use super::requests::{
 };
 use crate::error::ShardError;
 use crate::leader::quorum::{MAX_UNAPPLIED_WRITES, Proposal, ProposalWriter};
-use crate::shard::storage;
-use crate::shard::{ShardRole, ShardState};
+use crate::state::{ShardRole, ShardState};
+use crate::storage;
 use crate::{Leadership, NewFollower, Observer, Role, Shard};
 use oxia_async::CancellationToken;
 use oxia_db::tests::{poll_now, put, puts};

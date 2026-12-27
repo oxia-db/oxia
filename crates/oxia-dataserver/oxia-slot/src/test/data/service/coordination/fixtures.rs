@@ -21,7 +21,7 @@ use oxia_db::tests::Logs;
 use oxia_db::{Factory, FactoryConfig};
 use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
-use oxia_shard::replication::{GrpcReplicationProvider, ReplicationProvider};
+use oxia_shard::provider::{GrpcReplicationProvider, ReplicationProvider};
 use oxia_shard::tests::{TempDir, log_buffer, log_config};
 use oxia_shard::{
     Director, DirectorConfig, LeaderCount, Leadership, ShardControl, ShardDirector, ShardHandle,

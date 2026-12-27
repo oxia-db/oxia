@@ -26,7 +26,7 @@ use crate::log::LogReader;
 use crate::metrics::CountedLeader;
 use crate::{Role, ShardStatus};
 
-/// What a leader serves its clients with, which it [publishes](crate::shard::Published) while it
+/// What a leader serves its clients with, which it [publishes](crate::published::Published) while it
 /// leads. A call takes the handles that it needs, and goes on with them while the shard changes:
 /// the quorum and the sessions refuse it once the term ends, and the database stays open until the
 /// call drops it.

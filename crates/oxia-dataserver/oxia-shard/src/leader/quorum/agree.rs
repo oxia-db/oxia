@@ -23,7 +23,7 @@ use roble::Fs;
 use super::Quorum;
 use crate::error::ShardError;
 use crate::log::LogReader;
-use crate::replication::ReplicationProvider;
+use crate::provider::ReplicationProvider;
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// The last entry that `member` has in common with the leader: its log, which ended

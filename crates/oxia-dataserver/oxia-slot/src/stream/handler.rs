@@ -26,7 +26,7 @@ use futures_core::Stream;
 use grpc_compio::codec::Streaming;
 use oxia_async::Tasks;
 use oxia_error::Status;
-use oxia_shard::replication::{Replies, Requests};
+use oxia_shard::{Replies, Requests};
 use tokio::sync::mpsc;
 
 use crate::run::{answer_of, run_apart};

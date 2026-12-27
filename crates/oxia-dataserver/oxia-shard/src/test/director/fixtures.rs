@@ -27,7 +27,8 @@ use roble::Fs;
 use roble::sim::SimFs;
 
 use crate::log::tests::{TempDir, databases, log_buffer, log_config};
-use crate::replication::{GrpcReplicationProvider, LocalClient, ReplicationProvider};
+use crate::provider::{GrpcReplicationProvider, ReplicationProvider};
+use crate::stream::LocalClient;
 use crate::{
     Director, DirectorConfig, LeaderCount, Leadership, NewTermConfig, ShardControl, ShardDirector,
     ShardHandle, ShardReplication,

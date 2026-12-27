@@ -21,9 +21,10 @@ use crate::error::ShardError;
 use crate::fenced::{check_new_term, fence};
 use crate::follower::snapshot;
 use crate::log::Log;
+use crate::provider::ReplicationProvider;
 use crate::replica::Replica;
-use crate::replication::{ReplicationProvider, Stream};
-use crate::shard::{Changed, ShardRole};
+use crate::state::{Changed, ShardRole};
+use crate::stream::Stream;
 use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// A shard that has no term yet: a leader called this member before the coordinator did,

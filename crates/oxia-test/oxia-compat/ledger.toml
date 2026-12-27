@@ -311,7 +311,7 @@ TestLoggingClientRpcGetSequenceUpdates = { not_applicable = "As TestLoggingClien
 TestLoggingClientRpcForwardsEachCall = { not_applicable = "As TestLoggingClientRpcWrite: the pool's OxiaClient client has no caller in this repository." }
 TestWithOutgoingMetadataMergesValues = { ported = "oxia_rpc::client::tests::test_client_pool_adds_its_headers" }
 TestWithOutgoingMetadataKeepsContextWithoutValues = { ported = "oxia_rpc::client::tests::test_client_invoke" }
-TestMockServerReplicateStreamSendAfterCancel = { not_applicable = "Tests Go's test doubles of the gRPC streams (mock.go). The Rust tests have their own fakes, one per interface (FakeReplicationProvider, FakeReplicateClient and FakeSendSnapshotClient in oxia_shard::replication::tests::fixtures), which only tests compile." }
+TestMockServerReplicateStreamSendAfterCancel = { not_applicable = "Tests Go's test doubles of the gRPC streams (mock.go). The Rust tests have their own fakes, one per interface (FakeReplicationProvider, FakeReplicateClient and FakeSendSnapshotClient in oxia_shard::provider::tests::fixtures), which only tests compile." }
 TestMockRpcClientCloseCancelsStreams = { not_applicable = "As TestMockServerReplicateStreamSendAfterCancel: a test of Go's test doubles." }
 TestMockReplicateStreamSendAfterCloseSend = { not_applicable = "As TestMockServerReplicateStreamSendAfterCancel: a test of Go's test doubles." }
 TestMockReplicateStreamRecvClosedChannel = { not_applicable = "As TestMockServerReplicateStreamSendAfterCancel: a test of Go's test doubles." }
@@ -682,20 +682,20 @@ TestProcessStreamReturnsSendError = { not_applicable = "Go's ProcessStream can s
 
 ["oxiad/dataserver/controller"]
 TestShardsDirectorGetOrCreateLeaderFailsWhenClosed = { ported = "oxia_slot::data::data::tests::test_data_slot_shuts_down" }
-TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_shard::shard::tests::close::test_shards_director_get_or_create_follower_after_close" }
-TestShardsDirectorCommitOffsetFailsWhenClosed = { not_applicable = "The Rust shard has no counterpart of Go's Checkpoint, WithDatabase and CommitOffset, as nothing but the tests calls them (docs/rust/4-compatibility.md §2.3). oxia_shard::shard::tests::close checks the calls to a closed shard." }
-TestShardsDirector_DeleteShardLeader = { ported = "oxia_shard::shard::tests::delete::test_shards_director_delete_shard_leader" }
-TestShardsDirector_GetOrCreateFollower = { ported = "oxia_shard::shard::tests::roles::test_shards_director_get_or_create_follower" }
-TestShardsDirectorGetOrCreateFollowerInvalidNamespace = { ported = "oxia_shard::shard::tests::roles::test_shards_director_open_with_an_invalid_namespace" }
-TestShardsDirectorDeleteShardLeaderError = { ported = "oxia_shard::shard::tests::delete::test_shards_director_delete_shard_leader_error" }
-TestShardsDirectorDeleteShardFollowerError = { ported = "oxia_shard::shard::tests::delete::test_shards_director_delete_shard_follower_error" }
-TestShardsDirectorDeleteShardNotHosted = { ported = "oxia_shard::shard::tests::delete::test_shards_director_delete_shard_not_hosted" }
-TestShardsDirectorDeleteShardNotHostedInvalidNamespace = { ported = "oxia_shard::shard::tests::delete::test_shards_director_delete_shard_not_hosted_invalid_namespace" }
-TestShardsDirectorCheckpointFailsWhenClosed = { not_applicable = "The Rust shard has no counterpart of Go's Checkpoint, WithDatabase and CommitOffset, as nothing but the tests calls them (docs/rust/4-compatibility.md §2.3). oxia_shard::shard::tests::close checks the calls to a closed shard." }
-TestShardsDirectorWithDatabaseFailsWhenClosed = { not_applicable = "The Rust shard has no counterpart of Go's Checkpoint, WithDatabase and CommitOffset, as nothing but the tests calls them (docs/rust/4-compatibility.md §2.3). oxia_shard::shard::tests::close checks the calls to a closed shard." }
+TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_shard::tests::close::test_shards_director_get_or_create_follower_after_close" }
+TestShardsDirectorCommitOffsetFailsWhenClosed = { not_applicable = "The Rust shard has no counterpart of Go's Checkpoint, WithDatabase and CommitOffset, as nothing but the tests calls them (docs/rust/4-compatibility.md §2.3). oxia_shard::tests::close checks the calls to a closed shard." }
+TestShardsDirector_DeleteShardLeader = { ported = "oxia_shard::tests::delete::test_shards_director_delete_shard_leader" }
+TestShardsDirector_GetOrCreateFollower = { ported = "oxia_shard::tests::roles::test_shards_director_get_or_create_follower" }
+TestShardsDirectorGetOrCreateFollowerInvalidNamespace = { ported = "oxia_shard::tests::roles::test_shards_director_open_with_an_invalid_namespace" }
+TestShardsDirectorDeleteShardLeaderError = { ported = "oxia_shard::tests::delete::test_shards_director_delete_shard_leader_error" }
+TestShardsDirectorDeleteShardFollowerError = { ported = "oxia_shard::tests::delete::test_shards_director_delete_shard_follower_error" }
+TestShardsDirectorDeleteShardNotHosted = { ported = "oxia_shard::tests::delete::test_shards_director_delete_shard_not_hosted" }
+TestShardsDirectorDeleteShardNotHostedInvalidNamespace = { ported = "oxia_shard::tests::delete::test_shards_director_delete_shard_not_hosted_invalid_namespace" }
+TestShardsDirectorCheckpointFailsWhenClosed = { not_applicable = "The Rust shard has no counterpart of Go's Checkpoint, WithDatabase and CommitOffset, as nothing but the tests calls them (docs/rust/4-compatibility.md §2.3). oxia_shard::tests::close checks the calls to a closed shard." }
+TestShardsDirectorWithDatabaseFailsWhenClosed = { not_applicable = "The Rust shard has no counterpart of Go's Checkpoint, WithDatabase and CommitOffset, as nothing but the tests calls them (docs/rust/4-compatibility.md §2.3). oxia_shard::tests::close checks the calls to a closed shard." }
 TestShardsDirectorRoutesCheckpointAndCommitOffsetToTheHostingController = { not_applicable = "The Rust shard has no counterpart of Go's Checkpoint, WithDatabase and CommitOffset, as nothing but the tests calls them (docs/rust/4-compatibility.md §2.3)." }
-TestShardsDirectorGetOrCreateLeaderFollowerCloseError = { not_applicable = "The log and the database of a Rust shard stay open from one role to the next, so none closes, and can fail to, as a leader takes the place of a follower, or a follower that of a leader. oxia_shard::shard::tests::roles::test_shards_director_get_or_create_follower checks the change." }
-TestShardsDirectorGetOrCreateFollowerLeaderCloseError = { not_applicable = "The log and the database of a Rust shard stay open from one role to the next, so none closes, and can fail to, as a leader takes the place of a follower, or a follower that of a leader. oxia_shard::shard::tests::roles::test_shards_director_get_or_create_follower checks the change." }
+TestShardsDirectorGetOrCreateLeaderFollowerCloseError = { not_applicable = "The log and the database of a Rust shard stay open from one role to the next, so none closes, and can fail to, as a leader takes the place of a follower, or a follower that of a leader. oxia_shard::tests::roles::test_shards_director_get_or_create_follower checks the change." }
+TestShardsDirectorGetOrCreateFollowerLeaderCloseError = { not_applicable = "The log and the database of a Rust shard stay open from one role to the next, so none closes, and can fail to, as a leader takes the place of a follower, or a follower that of a leader. oxia_shard::tests::roles::test_shards_director_get_or_create_follower checks the change." }
 
 ["oxiad/dataserver/controller/follow"]
 TestAppendedEntries_Take = { not_applicable = "A Rust follower keeps no copy of the entries that it appended: its Local reads the committed ones from the log, which caches the last ones in the buffer of the data slot." }
@@ -1420,11 +1420,11 @@ TestStorageOptionsValidateUnresolvableDir = { ported = "oxia_file::dirs::tests::
 
 ["oxiad/dataserver/rpc"]
 TestNewReplicationRpcProviderInvalidTLS = { ported = "oxia_server::dataserver::tests::start::test_server_start_releases_what_it_started_on_error" }
-TestReplicationRpcProviderGetReplicateStreamInvalidTarget = { ported = "oxia_shard::replication::provider::tests::test_replication_rpc_provider_get_replicate_stream_invalid_target" }
-TestReplicationRpcProviderSendSnapshotInvalidTarget = { ported = "oxia_shard::replication::provider::tests::test_replication_rpc_provider_send_snapshot_invalid_target" }
-TestReplicationRpcProviderTruncate = { ported = "oxia_shard::replication::provider::tests::test_replication_rpc_provider_truncate" }
-TestReplicationRpcProviderTruncateError = { ported = "oxia_shard::replication::provider::tests::test_replication_rpc_provider_truncate_error" }
-TestReplicationRpcProviderTruncateInvalidTarget = { ported = "oxia_shard::replication::provider::tests::test_replication_rpc_provider_truncate_invalid_target" }
+TestReplicationRpcProviderGetReplicateStreamInvalidTarget = { ported = "oxia_shard::provider::provider::tests::test_replication_rpc_provider_get_replicate_stream_invalid_target" }
+TestReplicationRpcProviderSendSnapshotInvalidTarget = { ported = "oxia_shard::provider::provider::tests::test_replication_rpc_provider_send_snapshot_invalid_target" }
+TestReplicationRpcProviderTruncate = { ported = "oxia_shard::provider::provider::tests::test_replication_rpc_provider_truncate" }
+TestReplicationRpcProviderTruncateError = { ported = "oxia_shard::provider::provider::tests::test_replication_rpc_provider_truncate_error" }
+TestReplicationRpcProviderTruncateInvalidTarget = { ported = "oxia_shard::provider::provider::tests::test_replication_rpc_provider_truncate_invalid_target" }
 
 ["oxiad/dataserver/wal"]
 TestReadWriteSegmentOpenTimestampIsCurrentTime = { not_applicable = "The oxia-wal crate was removed: the shard's log is fanwal 0.7 in the Go log's format (Format::V1), whose own tests cover this behaviour of the log. oxia_shard::log::log::tests checks the Go format and the shard's use of the log." }

@@ -27,9 +27,10 @@ use crate::error::ShardError;
 use crate::fenced::{Fenced, check_new_term, fence};
 use crate::leader::quorum::Quorum;
 use crate::log::Log;
+use crate::provider::ReplicationProvider;
 use crate::replica::Replica;
-use crate::replication::{ReplicationProvider, Stream};
-use crate::shard::{Changed, ShardRole};
+use crate::state::{Changed, ShardRole};
+use crate::stream::Stream;
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Role, SplitRange};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their

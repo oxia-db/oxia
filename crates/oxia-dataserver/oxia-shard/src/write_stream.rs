@@ -17,15 +17,15 @@
 use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use tokio::sync::mpsc;
 
-use super::{Promise, ShardWriter};
 use crate::error::ShardError;
+use crate::{Promise, ShardWriter};
 
 /// The writes of a stream that wait for the client to take their responses.
 pub const MAX_WRITE_STREAM_PENDING_WRITES: usize = 1024;
 
 /// Has `shard` take the requests that `next` gives, and `answer` its responses, in their order: see
 /// [`ShardWriter::write_stream`].
-pub(super) async fn run<E: From<ShardError>>(
+pub(crate) async fn run<E: From<ShardError>>(
     shard: &impl ShardWriter,
     mut next: impl AsyncFnMut() -> Result<Option<WriteRequest>, E>,
     mut answer: impl AsyncFnMut(WriteResponse) -> Result<(), E>,
@@ -61,5 +61,5 @@ pub(super) async fn run<E: From<ShardError>>(
 }
 
 #[cfg(test)]
-#[path = "../test/shard/write_stream.rs"]
+#[path = "test/write_stream.rs"]
 mod tests;

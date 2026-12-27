@@ -13,6 +13,14 @@
 // limitations under the License.
 
 //! The actor of a shard: its main loop, which alone has its state.
+//!
+//! What moves the shard from one role to the next comes as messages (`message`), which the loop takes
+//! one at a time, in the order in which they come, but for a later term, which goes ahead. A change
+//! runs in a task of its own, with the state of the shard (`state`), and gives it back in its next
+//! role: the loop never waits for anything but the next message.
+//!
+//! The shard closes with its context, which the loop waits for too: the change that is under way
+//! ends, then the role, and then the files close.
 
 use std::cmp::Reverse;
 use std::collections::VecDeque;
@@ -26,12 +34,15 @@ use oxia_key::compare::Encoder;
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use super::message::ShardMessage;
-use super::state::Ended;
-use super::{Published, ShardEnv, ShardRole, ShardState, storage};
+use crate::env::ShardEnv;
 use crate::error::ShardError;
+use crate::message::ShardMessage;
 use crate::metrics::DirectorMetrics;
-use crate::replication::ReplicationProvider;
+use crate::provider::ReplicationProvider;
+use crate::published::Published;
+use crate::state::Ended;
+use crate::state::{ShardRole, ShardState};
+use crate::storage;
 use crate::{DirectorConfig, Role};
 
 /// A shard, which one task runs: it waits for one message at a time, and handles it in a plain
@@ -41,7 +52,7 @@ use crate::{DirectorConfig, Role};
 /// task of its own, and comes back with the next one, and the messages that come meanwhile wait
 /// here, in their order. A new term [goes ahead](Self::next) of them, and what waits can
 /// [end](UnderWay::ends_for) the change that it waits for.
-pub(super) struct Actor<F: Fs + 'static, R: ReplicationProvider + 'static> {
+pub(crate) struct Actor<F: Fs + 'static, R: ReplicationProvider + 'static> {
     id: i64,
     config: Rc<DirectorConfig<F, R>>,
     /// Where the shard counts itself, in the role `counted`.
@@ -106,7 +117,7 @@ enum Event<F: Fs + 'static, R: ReplicationProvider + 'static> {
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Actor<F, R> {
     /// The shard `id` of the director of `config` and `metrics`, which no call opened yet. It
     /// takes the `messages` until `ctx` is cancelled, and its clients see `published`.
-    pub(super) fn new(
+    pub(crate) fn new(
         ctx: CancellationToken,
         id: i64,
         config: Rc<DirectorConfig<F, R>>,
@@ -130,7 +141,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Actor<F, R> {
     }
 
     /// The main loop, until the context of the shard is cancelled. Returns how its files closed.
-    pub(super) async fn run(mut self) -> Result<(), ShardError> {
+    pub(crate) async fn run(mut self) -> Result<(), ShardError> {
         loop {
             tokio::select! {
                 biased;
@@ -361,5 +372,5 @@ async fn open<F: Fs + 'static, R: ReplicationProvider + 'static>(
 }
 
 #[cfg(test)]
-#[path = "../test/shard/actor.rs"]
+#[path = "test/actor.rs"]
 mod tests;

@@ -26,11 +26,12 @@ use oxia_db::StoredSession;
 use oxia_db::tests::{poll_now, session_of};
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 
+use crate::env::ShardEnv;
 use crate::error::ShardError;
 use crate::leader::quorum::{Proposal, ProposalWriter};
 use crate::leader::session::Sessions;
 use crate::leader::tests::{Env, NAMESPACE, SHARD};
-use crate::shard::{Committed, ShardEnv};
+use crate::promise::Committed;
 use crate::{Promise, Role};
 
 /// What is live, once no session is.

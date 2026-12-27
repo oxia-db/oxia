@@ -19,10 +19,10 @@ use std::rc::Rc;
 use oxia_db::INVALID_TERM;
 use roble::Fs;
 
-use super::ShardHandle;
-use super::message::ShardMessage;
+use crate::ShardHandle;
 use crate::error::ShardError;
-use crate::replication::ReplicationProvider;
+use crate::message::ShardMessage;
+use crate::provider::ReplicationProvider;
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, ShardStatus};
 
 /// What the coordinator calls a shard with, whatever its role: it moves the shard between terms and

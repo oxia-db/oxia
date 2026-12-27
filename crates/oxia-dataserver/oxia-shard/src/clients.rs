@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The calls of the clients to a shard, which only its leader serves. They take what they need of
-//! what it [publishes](super::Published).
+//! what it [publishes](crate::published::Published).
 
 use std::rc::Rc;
 
@@ -23,13 +23,13 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use roble::Fs;
 
-use super::{Promise, ShardHandle, write_stream};
 use crate::error::ShardError;
 use crate::leader::quorum::{Proposal, ProposalWriter};
 use crate::leader::session::Sessions;
 use crate::leader::{ReplicaReader, Serving};
-use crate::replication::ReplicationProvider;
+use crate::provider::ReplicationProvider;
 use crate::{Notifications, Role, SequenceUpdates};
+use crate::{Promise, ShardHandle, write_stream};
 
 /// The writes of the clients of a shard, which its leader takes in the order in which they come.
 pub trait ShardWriter {
@@ -169,7 +169,7 @@ pub trait ShardSession {
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
     /// What `take` takes of what the leader of the shard serves its clients with.
-    pub(super) fn ask_leader<T>(
+    pub(crate) fn ask_leader<T>(
         &self,
         take: impl FnOnce(&Serving<F, R>) -> T,
     ) -> Result<T, ShardError> {
@@ -179,7 +179,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
 
     /// As [`ask_leader`](Self::ask_leader), for a call that writes: a leader whose writes are frozen
     /// refuses it.
-    pub(super) fn ask_writer<T>(
+    pub(crate) fn ask_writer<T>(
         &self,
         take: impl FnOnce(&Serving<F, R>) -> T,
     ) -> Result<T, ShardError> {

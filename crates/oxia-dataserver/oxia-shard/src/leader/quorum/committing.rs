@@ -29,10 +29,10 @@ use tokio::sync::{Semaphore, mpsc};
 
 use super::quorum::State;
 use super::votes::Ack;
+use crate::env::ShardEnv;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replica::Answer;
-use crate::shard::ShardEnv;
 
 /// What is on its way to the disk, in the order of the log.
 pub(super) enum InFlight {

@@ -28,16 +28,16 @@ use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::SnapshotResponse;
 use roble::Fs;
 
+use crate::env::ShardEnv;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::log::tests::{
     TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
 };
+use crate::provider::tests::FakeReplicationProvider;
 use crate::replica::Replica;
-use crate::replication::tests::FakeReplicationProvider;
-use crate::replication::{LocalClient, Replies, Requests};
-use crate::shard::ShardEnv;
-use crate::shard::storage;
+use crate::storage;
+use crate::stream::{LocalClient, Replies, Requests};
 use crate::{
     Director, DirectorConfig, FencedHead, LeaderCount, LogConfig, NewTermConfig, ShardControl,
     ShardDirector, ShardHandle, ShardReplication, ShardStatus, SplitRange,

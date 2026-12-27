@@ -31,7 +31,7 @@
 //! The state is the role that the shard has in its term, as Go's leader and follower controllers:
 //! `NotMember` before its first term, `Fenced` between two leaders, a `Follower` of the leader of its
 //! term (`follower`), or its `Leader` (`leader`), which has the `Quorum`, and sends the entries to
-//! the other members with the calls of [`replication`]. The `Log` and the `Replica`, this member's
+//! the other members with the calls of a [`provider`]. The `Log` and the `Replica`, this member's
 //! copy of the shard with its [database](oxia_db), go from one role to the next, open.
 //!
 //! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data server
@@ -42,32 +42,51 @@
     reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
 )]
 
+mod actor;
+mod clients;
 mod config;
+mod control;
 mod director;
+mod env;
 pub mod error;
 mod fenced;
 mod follower;
+mod handle;
 mod leader;
 mod log;
+mod message;
 mod metrics;
 mod notmember;
+mod promise;
+pub mod provider;
+mod published;
 mod replica;
-pub mod replication;
-mod shard;
+mod replication;
+mod state;
+mod status;
+mod storage;
+mod stream;
+mod write_stream;
 
 use std::rc::Rc;
 
+pub use self::clients::{ShardReader, ShardSession, ShardWriter};
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
+pub use self::control::ShardControl;
 pub use self::director::Director;
 pub use self::fenced::FencedHead;
+pub use self::handle::ShardHandle;
 pub use self::leader::{
     FollowerHead, Leadership, NewFollower, Notifications, Observer, SequenceUpdates,
 };
 pub use self::metrics::LeaderCount;
-pub use self::shard::{
-    MAX_WRITE_STREAM_PENDING_WRITES, Promise, Role, Shard, ShardControl, ShardHandle, ShardReader,
-    ShardReplication, ShardSession, ShardStatus, ShardWriter,
-};
+pub use self::promise::Promise;
+pub use self::replication::ShardReplication;
+pub use self::status::{Role, ShardStatus};
+#[cfg(any(test, feature = "test-util"))]
+pub use self::stream::LocalClient;
+pub use self::stream::{Replies, Requests};
+pub use self::write_stream::MAX_WRITE_STREAM_PENDING_WRITES;
 /// The features that the shards support, which the server announces to the coordinator.
 pub use oxia_db::feature;
 /// What the reads of a shard give.
@@ -77,6 +96,40 @@ pub use oxia_db::{Gets, Keys, Records};
 pub use oxia_db::{INVALID_OFFSET, NewTermConfig, SplitRange, Stats};
 
 use self::error::ShardError;
+
+/// A shard of a data slot on this member, as Go's leader and follower controllers, with all the calls
+/// that it takes. Each of its callers has a trait of its own: the clients [`ShardWriter`],
+/// [`ShardReader`] and [`ShardSession`], the coordinator [`ShardControl`], and the leaders of other
+/// servers [`ShardReplication`]. The methods here are for its slot.
+///
+/// The calls of the coordinator and of the leaders of other servers open it, and move it from one
+/// role to the next, one at a time, in the order in which they come. A call goes on to its end even
+/// if its caller goes away, but for [`become_leader`](ShardControl::become_leader). A later
+/// [term](ShardControl::new_term) goes ahead of the calls that wait. The one under way ends early
+/// for it, if it waits for another server, and so it does for the
+/// [deletion](ShardControl::delete) of the shard, and for the next
+/// [snapshot](ShardReplication::install_snapshot) of the same leader.
+///
+/// The calls of the clients don't wait for those: they go to the leader, or hear at once that
+/// there is none. Nor does [`get_status`](ShardControl::get_status).
+///
+/// Once it is [closed](Self::close), or [deleted](ShardControl::delete), or once the server closes,
+/// it refuses every call, with [`ShardError::Closed`].
+pub trait Shard:
+    ShardWriter + ShardReader + ShardSession + ShardControl + ShardReplication
+{
+    /// The id of the shard.
+    #[must_use]
+    fn id(&self) -> i64;
+
+    /// Closes the shard, as the server shuts down. Closing it again does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Those of the log and of the database, which are logged too: both close even if one of them
+    /// fails to. [`ShardError::Closed`] if a task that had them panicked. It closes all the same.
+    async fn close(&self) -> Result<(), ShardError>;
+}
 
 /// The shards of a data slot, by their id, as Go's `ShardsDirector`. It only holds them: a call
 /// gets its shard here, and then calls it.
@@ -117,9 +170,24 @@ pub trait ShardDirector {
     async fn close(&self);
 }
 
-// The tests of the director, whose slot the tests of the server run on too
+// The tests of a shard through its API, and what the tests of the other modules, and of the crates that
+// build on this one, run on
 #[cfg(any(test, feature = "test-util"))]
-pub use self::director::tests;
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use,
+    clippy::new_without_default
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
+)]
+#[path = "test/lib/mod.rs"]
+pub mod tests;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();

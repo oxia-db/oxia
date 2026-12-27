@@ -31,9 +31,9 @@ use crate::leader::session::tests::*;
 use crate::leader::tests::{
     become_leader, become_leader_request, capture_logs, new_term, simulate,
 };
-use crate::replication::tests::FakeReplicationProvider;
-use crate::shard::storage;
-use crate::shard::{ShardRole, ShardState};
+use crate::provider::tests::FakeReplicationProvider;
+use crate::state::{ShardRole, ShardState};
+use crate::storage;
 use crate::{Role, Shard, ShardSession};
 
 type State = ShardState<SimFs, FakeReplicationProvider>;

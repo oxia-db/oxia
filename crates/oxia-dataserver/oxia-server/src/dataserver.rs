@@ -29,7 +29,7 @@ use oxia_lifecycle::Lifecycle;
 use oxia_metrics::PrometheusMetrics;
 use oxia_net::resolve_bind_address;
 use oxia_shard::Director;
-use oxia_shard::replication::{
+use oxia_shard::provider::{
     GrpcReplicationProvider, ReplicationProvider, ReplicationProviderFactory,
 };
 use oxia_slot::{

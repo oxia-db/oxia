@@ -23,12 +23,12 @@ use oxia_async::{CancellationToken, Promise, Tasks, promise};
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use super::Published;
-use super::actor::Actor;
-use super::message::{Answer, ShardMessage};
+use crate::actor::Actor;
 use crate::error::ShardError;
+use crate::message::{Answer, ShardMessage};
 use crate::metrics::DirectorMetrics;
-use crate::replication::ReplicationProvider;
+use crate::provider::ReplicationProvider;
+use crate::published::Published;
 use crate::{DirectorConfig, Role, Shard};
 
 /// The [`Shard`] of a [`Director`](crate::Director): a handle on its actor, the task that alone
@@ -38,7 +38,7 @@ pub struct ShardHandle<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// The channel to the actor, which takes the messages in their order.
     messages: mpsc::UnboundedSender<Box<ShardMessage>>,
     /// What the calls that don't wait for the actor take.
-    pub(super) published: Rc<Published<F, R>>,
+    pub(crate) published: Rc<Published<F, R>>,
     /// The task of the actor, in the context of the shard: once it is cancelled, the shard is
     /// closed, or closes.
     actor: Tasks,
@@ -89,7 +89,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
 
     /// Sends the actor the message that `message` makes with what gives its answer, which this
     /// returns. It is for `call`, as the server names it, of `term`.
-    pub(super) async fn tell<T>(
+    pub(crate) async fn tell<T>(
         &self,
         call: &'static str,
         term: i64,
@@ -107,7 +107,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardHandle<F, R> {
     /// # Errors
     ///
     /// [`ShardError::Closed`].
-    pub(super) fn check_open(&self) -> Result<(), ShardError> {
+    pub(crate) fn check_open(&self) -> Result<(), ShardError> {
         if self.actor.ctx().is_cancelled() {
             return Err(ShardError::Closed);
         }

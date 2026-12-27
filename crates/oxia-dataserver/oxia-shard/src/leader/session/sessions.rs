@@ -30,9 +30,9 @@ use super::live::LiveSessions;
 use super::records::Records;
 use super::session::validate_session_timeout;
 use crate::Role;
+use crate::env::ShardEnv;
 use crate::error::ShardError;
 use crate::leader::quorum::ProposalWriter;
-use crate::shard::ShardEnv;
 
 /// The sessions of a term, as Go's `sessionManager` is to its leader.
 ///

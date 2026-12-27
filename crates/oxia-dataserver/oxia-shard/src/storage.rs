@@ -31,7 +31,7 @@ use oxia_db::{Database, DatabaseReader};
 use oxia_key::compare::Encoder;
 use roble::Fs;
 
-use super::ShardEnv;
+use crate::env::ShardEnv;
 use crate::error::ShardError;
 use crate::log::{Log, ShardHooks, WatchedOffset};
 use crate::replica::Replica;
@@ -113,5 +113,5 @@ pub(crate) async fn close<F: Fs + 'static, R: 'static>(
 }
 
 #[cfg(test)]
-#[path = "../test/shard/storage.rs"]
+#[path = "test/storage.rs"]
 pub(crate) mod tests;

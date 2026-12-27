@@ -12,12 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The calls between the members of a shard, as Go's `oxiad/dataserver/rpc/rpc_provider.go`. The
-//! leader calls its followers through a [`ReplicationProvider`], which opens the streams of
-//! `Replicate` and `SendSnapshot`, and calls `Truncate`: the [`GrpcReplicationProvider`], outside
-//! of the tests. A follower serves the stream of its leader from the [`Requests`] and the
-//! [`Replies`] that the data server joins to the call: what a follower takes from its leader is
-//! [`ShardReplication`](crate::ShardReplication), and not here.
+//! What a leader calls the other members of its shard with, as Go's
+//! `oxiad/dataserver/rpc/rpc_provider.go`: a [`ReplicationProvider`], which opens the streams of
+//! `Replicate` and `SendSnapshot`, and calls `Truncate`. It is the [`GrpcReplicationProvider`],
+//! outside of the tests. What a follower takes from its leader is
+//! [`ShardReplication`](crate::ShardReplication).
 //!
 //! Go turns the errors of the calls into Oxia's with `FromGrpcError`. Here
 //! they stay statuses, which a caller reads with
@@ -25,7 +24,6 @@
 
 mod factory;
 mod provider;
-mod stream;
 
 use oxia_error::Status;
 use oxia_proto::replication::{
@@ -34,10 +32,6 @@ use oxia_proto::replication::{
 
 pub use self::factory::ReplicationProviderFactory;
 pub use self::provider::{GrpcReplicationProvider, TypedStream};
-#[cfg(any(test, feature = "test-util"))]
-pub use self::stream::LocalClient;
-pub(crate) use self::stream::Stream;
-pub use self::stream::{Replies, Requests};
 
 /// Gives the id of the instance that the server is bound to, empty until it is known, which each
 /// call to a follower names.
@@ -158,5 +152,5 @@ pub trait SendSnapshotClient {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "../test/replication/mod.rs"]
+#[path = "../test/provider/mod.rs"]
 pub mod tests;

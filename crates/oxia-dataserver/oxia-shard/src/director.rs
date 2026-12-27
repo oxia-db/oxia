@@ -23,7 +23,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::metrics::DirectorMetrics;
-use crate::replication::ReplicationProvider;
+use crate::provider::ReplicationProvider;
 use crate::{DirectorConfig, Role, Shard, ShardDirector, ShardHandle};
 
 /// The [`ShardDirector`] of a data slot, which owns it.

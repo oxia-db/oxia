@@ -19,7 +19,7 @@ use std::pin::Pin;
 use std::task::Poll;
 use std::time::Duration;
 
-use crate::replication::LocalClient;
+use crate::stream::LocalClient;
 use oxia_db::Database;
 use oxia_db::tests::{CapturedLogs, log_to_nowhere, poll_now};
 use oxia_proto::replication::Append;
@@ -31,9 +31,9 @@ use crate::Role;
 use crate::log::Log;
 use crate::log::LogReader;
 use crate::log::tests::{TempDir, append_all, entry_at};
+use crate::provider::tests::FakeReplicationProvider;
 use crate::replica::Replica;
-use crate::replication::tests::FakeReplicationProvider;
-use crate::shard::storage::tests::open_in;
+use crate::storage::tests::open_in;
 
 #[compio::test]
 async fn test_upstream_duplicate_ack_only_synced() {

@@ -19,13 +19,13 @@ use oxia_db::{INVALID_TERM, feature};
 use oxia_key::compare::Encoder;
 
 use crate::error::ShardError;
-use crate::replication::Stream;
+use crate::stream::Stream;
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, SplitRange};
 
 /// What a shard is told, by the coordinator or by the leader on another server: each message is a
-/// change, which its [actor](super::actor) makes with nothing else beside it. The queue of the actor
+/// change, which its [actor](crate::actor) makes with nothing else beside it. The queue of the actor
 /// gives them one order.
-pub(super) enum ShardMessage {
+pub(crate) enum ShardMessage {
     /// Be fenced in `term`, for an election.
     NewTerm {
         namespace: String,
@@ -101,7 +101,7 @@ pub(super) enum ShardMessage {
 
 /// What gives the answer to a message to its caller. Dropped without one, it tells them that the
 /// shard is closed.
-pub(super) struct Answer<T> {
+pub(crate) struct Answer<T> {
     /// The call, as the server names it, with its shard and its term.
     call: &'static str,
     shard: i64,
@@ -111,7 +111,7 @@ pub(super) struct Answer<T> {
 
 impl<T> Answer<T> {
     /// What gives the answer of `call`, for `shard` in `term`, and the promise of it.
-    pub(super) fn new(
+    pub(crate) fn new(
         call: &'static str,
         shard: i64,
         term: i64,
@@ -128,21 +128,21 @@ impl<T> Answer<T> {
 
     /// Gives `result` to the caller, who logs a failure. This logs it if they are gone: the change
     /// went on without them, and nobody else would hear of it.
-    pub(super) fn resolve(self, result: Result<T, ShardError>) {
+    pub(crate) fn resolve(self, result: Result<T, ShardError>) {
         if let Err(Err(error)) = self.resolver.try_resolve(result) {
             tracing::warn!(shard = self.shard, term = self.term, %error, "{} failed", self.call);
         }
     }
 
     /// Waits until the caller is gone.
-    pub(super) async fn abandoned(&mut self) {
+    pub(crate) async fn abandoned(&mut self) {
         self.resolver.abandoned().await;
     }
 }
 
 impl ShardMessage {
     /// The term that the caller says, or [`INVALID_TERM`].
-    pub(super) fn term(&self) -> i64 {
+    pub(crate) fn term(&self) -> i64 {
         match self {
             ShardMessage::BecomeLeader { leadership, .. } => leadership.term,
             ShardMessage::AddFollower { new_follower, .. } => new_follower.term,
@@ -158,7 +158,7 @@ impl ShardMessage {
 
     /// The term that it fences the shard in, if it is after `term`, and if this binary supports the
     /// features that it pins: the shard refuses it otherwise.
-    pub(super) fn new_term_after(&self, term: i64) -> Option<i64> {
+    pub(crate) fn new_term_after(&self, term: i64) -> Option<i64> {
         let ShardMessage::NewTerm {
             term: Some(new),
             config,
@@ -174,7 +174,7 @@ impl ShardMessage {
 
     /// The namespace, and the key sorting if any, that a shard whose files aren't open opens them
     /// with first. None for a change that only a leader takes.
-    pub(super) fn opens_with(&self) -> Option<(&str, Option<Encoder>)> {
+    pub(crate) fn opens_with(&self) -> Option<(&str, Option<Encoder>)> {
         match self {
             ShardMessage::NewTerm {
                 namespace, config, ..
@@ -194,7 +194,7 @@ impl ShardMessage {
     }
 
     /// Answers with `error`, without a change.
-    pub(super) fn refuse(self, error: ShardError) {
+    pub(crate) fn refuse(self, error: ShardError) {
         match self {
             ShardMessage::NewTerm { answer, .. } => answer.resolve(Err(error)),
             ShardMessage::Replicate { answer, .. } => answer.resolve(Err(error)),

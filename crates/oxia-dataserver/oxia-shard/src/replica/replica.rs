@@ -21,9 +21,9 @@ use oxia_db::{Database, DatabaseReader, Db, DbReader, Term, TermConfig};
 use roble::Fs;
 
 use super::Applying;
+use crate::env::ShardEnv;
 use crate::error::ShardError;
 use crate::log::{LogReader, WatchedOffset};
-use crate::shard::ShardEnv;
 use crate::{NewTermConfig, Role};
 
 /// This member's copy of a shard, in its term: its database, and the task that applies the
@@ -33,7 +33,7 @@ use crate::{NewTermConfig, Role};
 /// otherwise. The other parts of a role only read it.
 ///
 /// The shard has one replica, which goes from one role to the next, with the log
-/// ([storage](crate::shard::storage)).
+/// ([storage](crate::storage)).
 pub(crate) struct Replica<F: Fs, R> {
     env: Rc<ShardEnv<F, R>>,
     /// The term that the database recorded.

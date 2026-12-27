@@ -23,7 +23,7 @@ use oxia_proto::proto::SessionMetadata;
 
 use crate::error::ShardError;
 use crate::leader::quorum::{Proposal, ProposalWriter};
-use crate::shard::Committed;
+use crate::promise::Committed;
 
 /// The records of the sessions, in the database of the shard. A write of them is over once it is
 /// applied, or has failed. It never hangs: the quorum and the replica of the leader say what became

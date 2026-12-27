@@ -27,12 +27,12 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
+use crate::ShardHandle;
 use crate::error::ShardError;
 use crate::leader::quorum::Quorum;
 use crate::leader::session::Sessions;
 use crate::log::LogReader;
-use crate::replication::ReplicationProvider;
-use crate::shard::ShardHandle;
+use crate::provider::ReplicationProvider;
 use crate::{Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardWriter};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.

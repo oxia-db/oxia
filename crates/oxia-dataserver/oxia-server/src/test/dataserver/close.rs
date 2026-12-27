@@ -23,7 +23,7 @@ use oxia_db::tests::CapturedLogs;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{NewTermRequest, NewTermResponse};
 use oxia_rt::spawn;
-use oxia_shard::replication::tests::FakeReplicationProvider;
+use oxia_shard::provider::tests::FakeReplicationProvider;
 
 use super::fixtures::{
     DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, are_free, assert_ready, bind, boot,

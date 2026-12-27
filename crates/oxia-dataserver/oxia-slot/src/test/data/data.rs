@@ -30,7 +30,7 @@ use oxia_error::Code;
 use oxia_proto::replication::KeySortingType;
 use oxia_shard::ShardControl;
 use oxia_shard::error::ShardError;
-use oxia_shard::replication::{
+use oxia_shard::provider::{
     GrpcReplicationProvider, ReplicateStreamProvider, ReplicationProviderFactory,
 };
 use oxia_shard::tests::{NAMESPACE, TempDir};

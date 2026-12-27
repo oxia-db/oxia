@@ -198,7 +198,7 @@ async fn test_leader_controller_logs() {
     assert_eq!(
         logs,
         [
-            "INFO oxia_shard::shard::actor: Opened the shard namespace=\"default\" shard=1 \
+            "INFO oxia_shard::actor: Opened the shard namespace=\"default\" shard=1 \
              term=-1 commit_offset=0",
             "ERROR oxia_shard::fenced::fenced: Rejecting new term: it pins features not supported \
              by this binary namespace=\"default\" shard=1 new_term=1 unsupported=[Unknown(999)]",
@@ -211,14 +211,14 @@ async fn test_leader_controller_logs() {
             "INFO oxia_db::session::read: Recovered sessions count=0",
             "INFO oxia_shard::leader::become_leader: Started leading the shard \
              namespace=\"default\" shard=1 term=1",
-            "WARN oxia_shard::shard::state: Invalid term when deleting shard \
+            "WARN oxia_shard::state: Invalid term when deleting shard \
              namespace=\"default\" shard=1 term=1 new_term=0",
             "INFO oxia_shard::fenced::fenced: Shard successfully initialized in new term \
              namespace=\"default\" shard=1 term=2 head_term=-1 head_offset=0 commit_offset=0",
             "INFO oxia_db::session::read: Recovered sessions count=0",
             "INFO oxia_shard::leader::become_leader: Started leading the shard \
              namespace=\"default\" shard=1 term=2",
-            "INFO oxia_shard::shard::state: Deleting shard namespace=\"default\" shard=1 \
+            "INFO oxia_shard::state: Deleting shard namespace=\"default\" shard=1 \
              term=2",
         ]
     );

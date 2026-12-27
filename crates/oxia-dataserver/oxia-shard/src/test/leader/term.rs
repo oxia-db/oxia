@@ -15,7 +15,7 @@
 //! The tests of the changes of term and of role.
 
 use crate::log::tests::entry_at;
-use crate::shard::{ShardRole, ShardState};
+use crate::state::{ShardRole, ShardState};
 use crate::{Leadership, NewTermConfig, Role, Shard, ShardControl, ShardWriter};
 use oxia_async::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::Status;
@@ -35,7 +35,7 @@ use super::requests::{
 };
 use crate::error::ShardError;
 use crate::leader::quorum::NO_OP_VALUE;
-use crate::shard::storage;
+use crate::storage;
 use buffa::{EnumValue, MessageView};
 use oxia_db::{Database, DatabaseReader, DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{Feature, LogEntryView};

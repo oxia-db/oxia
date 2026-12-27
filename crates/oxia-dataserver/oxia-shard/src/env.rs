@@ -25,9 +25,9 @@ use oxia_metrics::{
 };
 use roble::Fs;
 
-use super::Published;
 use crate::DirectorConfig;
 use crate::error::ShardError;
+use crate::published::Published;
 
 /// What the parts of a shard on this server share, whatever its role: its name, what it runs
 /// with, its contexts, what it publishes and its metrics.

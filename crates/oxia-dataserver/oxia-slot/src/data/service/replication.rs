@@ -33,7 +33,7 @@ use oxia_rpc::headers::{
     read_split_parent_hash_range, read_term,
 };
 use oxia_shard::error::ShardError;
-use oxia_shard::replication::{Replies, Requests};
+use oxia_shard::{Replies, Requests};
 use oxia_shard::{ShardDirector, ShardReplication, SplitRange};
 
 use crate::DataSlot;

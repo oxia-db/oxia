@@ -21,7 +21,7 @@ use oxia_proto::proto::{ControlRequest, LogEntryValue, SessionMetadata, WriteReq
 
 use crate::Promise;
 use crate::error::ShardError;
-use crate::shard::Committed;
+use crate::promise::Committed;
 
 /// What a leader proposes, as Go's `Proposal`: the value of an entry of its log. Every member
 /// applies it once a majority holds the entry, which may never come: a proposal can fail.
