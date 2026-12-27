@@ -36,8 +36,8 @@ use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 use super::fixtures::{
     DataDir, HEALTH_CHECK, NEW_TERM, READ, WRITE, are_free, authenticate, bind_instance, boot,
-    config, connect, coordinate, get_metrics, health, new_server, new_term_request, ports,
-    run_alone, standalone, standalone_in, start, value,
+    config, connect, coordinate, get_metrics, health, new_server, new_server_with,
+    new_term_request, ports, run_alone, standalone, standalone_in, start, value,
 };
 use crate::config::Config;
 use crate::error::DataServerError;
@@ -253,7 +253,7 @@ async fn test_server_start_rejects_same_wal_and_data_dir() {
         |_: Option<ClientTlsConfig>, _: InstanceIdSource| -> Rc<FakeReplicationProvider> {
             unreachable!("the configuration is refused")
         };
-    let started = boot(new_server(config.clone()).replication_provider(replication_provider)).await;
+    let started = boot(new_server_with(config.clone(), replication_provider)).await;
     let without_coordinator = boot(standalone(config, ONE_SHARD)).await;
     for started in [started.map(drop), without_coordinator.map(drop)] {
         let error = started.unwrap_err();
@@ -394,7 +394,8 @@ async fn test_server_start_fails_when_a_slot_panics() {
     let _ports = ports();
     let dir = DataDir::new("slots-panic");
     let config = config(2, &dir);
-    let started = boot(new_server(config).replication_provider(
+    let started = boot(new_server_with(
+        config,
         |_, _| -> Rc<FakeReplicationProvider> { panic!("the calls of a slot") },
     ));
     let error = started.await.unwrap_err().to_string();
@@ -490,8 +491,9 @@ async fn test_server_before_and_after_its_life() {
 async fn test_server_close_after_a_failed_start() {
     let _ports = ports();
     let dir = DataDir::new("slots-failed-start");
-    let mut server = new_server(config(2, &dir))
-        .replication_provider(|_, _| -> Rc<FakeReplicationProvider> { panic!("no data slot") });
+    let mut server = new_server_with(config(2, &dir), |_, _| -> Rc<FakeReplicationProvider> {
+        panic!("no data slot")
+    });
     let error = server.bootstrap().await.unwrap_err();
     assert!(matches!(error, DataServerError::SlotFailed(_)), "{error}");
     assert_eq!(server.public_port(), None);
@@ -628,14 +630,12 @@ async fn test_server_start_fails_when_a_slot_that_would_lead_fails() {
         return;
     }
     let logs = CapturedLogs::new(tracing::Level::ERROR);
-    let started = boot(standalone(config(1, &dir), ONE_SHARD).replication_provider(
-        |_, _| -> Rc<FakeReplicationProvider> {
-            // The ctl slot asks it to lead meanwhile
-            std::thread::sleep(Duration::from_millis(100));
-            panic!("no data slot")
-        },
-    ));
-    let error = started.await.unwrap_err();
+    let server = new_server_with(config(1, &dir), |_, _| -> Rc<FakeReplicationProvider> {
+        // The ctl slot asks it to lead meanwhile
+        std::thread::sleep(Duration::from_millis(100));
+        panic!("no data slot")
+    });
+    let error = boot(server.initial_shards(ONE_SHARD)).await.unwrap_err();
     assert!(matches!(error, DataServerError::SlotFailed(_)), "{error}");
     let message = error.to_string();
     assert!(message.contains("slot data-0 panicked"), "{message}");

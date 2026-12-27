@@ -26,8 +26,8 @@ use oxia_shard::replication::tests::FakeReplicationProvider;
 
 use super::fixtures::{
     DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, are_free, assert_ready, bind, boot,
-    config, connect, coordinate, health, new_server, new_term_request, panic_on_logs, ports,
-    run_alone, start, wait_free,
+    config, connect, coordinate, health, new_server, new_server_with, new_term_request,
+    panic_on_logs, ports, run_alone, start, wait_free,
 };
 use crate::{CancellationToken, DataServer, DataServerConfig, Lifecycle};
 
@@ -197,7 +197,7 @@ async fn test_server_close_reports_a_slot_that_panics_meanwhile() {
     let _ports = ports();
     let dir = DataDir::new("slots-close-panic");
     let config = config(2, &dir);
-    let started = boot(new_server(config).replication_provider(|_, _| {
+    let started = boot(new_server_with(config, |_, _| {
         let replication_provider = FakeReplicationProvider::default();
         *replication_provider.close.borrow_mut() = Box::new(|| panic!("the close of the calls"));
         Rc::new(replication_provider)

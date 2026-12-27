@@ -15,7 +15,7 @@
 //! The tests of what the data slots start from.
 
 use oxia_async::watch;
-use oxia_shard::replication::{GrpcReplicationProvider, ReplicationProviderFactory};
+use oxia_shard::replication::ReplicationProviderFactory;
 use roble::FileFs;
 
 use super::*;
@@ -26,8 +26,7 @@ use super::*;
 fn test_data_slot_config_sizes_the_cache_of_the_logs() {
     let mut config = Config::default();
     config.storage.wal.cache_size_bytes = 3 << 20;
-    let replication_provider_factory =
-        ReplicationProviderFactory::new(GrpcReplicationProvider::new);
+    let replication_provider_factory = ReplicationProviderFactory::default();
     let slot_config = DataSlotConfig::new(config, FileFs, replication_provider_factory, watch().1);
     assert_eq!(slot_config.log_buffer_permits.memory_limit(), 3 << 20);
 }

@@ -56,8 +56,7 @@ pub(crate) fn new_data_slot(wal_dir: &Path, assignments: Watch<Arc<Assignments>>
     config.storage.wal.dir = wal_dir.to_path_buf();
     config.storage.database.dir = PathBuf::from("db");
     config.fill_defaults();
-    let replication_provider_factory =
-        ReplicationProviderFactory::new(GrpcReplicationProvider::new);
+    let replication_provider_factory = ReplicationProviderFactory::default();
     let slot_config = DataSlotConfig::new(
         config,
         SimFs::new(),

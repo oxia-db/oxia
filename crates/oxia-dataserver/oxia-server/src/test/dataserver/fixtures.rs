@@ -23,6 +23,7 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -40,7 +41,8 @@ use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::NewTermRequest;
 use oxia_rpc::client::{Client, ClientStream, build_endpoint};
-use oxia_shard::replication::ReplicationProvider;
+use oxia_shard::replication::{InstanceIdSource, ReplicationProvider, ReplicationProviderFactory};
+use oxia_tls::ClientTlsConfig;
 use roble::{FileFs, Fs};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tracing::field::{Field, Visit};
@@ -105,6 +107,16 @@ pub(super) fn standalone_in(
 ) -> DataServer {
     config.scheduler.checksum.interval = oxia_config::Duration::from_secs(-1);
     DataServer::new(ctx, config).initial_shards(shards)
+}
+
+/// A server as [`new_server`] makes, whose leaders call their followers through the provider that
+/// `new_provider` makes on each data slot.
+pub(super) fn new_server_with<R: ReplicationProvider + 'static>(
+    config: Config,
+    new_provider: impl Fn(Option<ClientTlsConfig>, InstanceIdSource) -> Rc<R> + Send + Sync + 'static,
+) -> DataServer<FileFs, R> {
+    let replication = ReplicationProviderFactory::new(new_provider);
+    DataServer::with_providers(CancellationToken::new(), config, FileFs, replication)
 }
 
 /// `server`, once it has started.

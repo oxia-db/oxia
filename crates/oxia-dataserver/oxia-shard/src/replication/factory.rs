@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use oxia_tls::ClientTlsConfig;
 
-use super::InstanceIdSource;
+use super::{GrpcReplicationProvider, InstanceIdSource};
 
 #[cfg(test)]
 #[path = "../test/replication/factory.rs"]
@@ -36,9 +36,16 @@ pub struct ReplicationProviderFactory<R> {
     tls: Option<ClientTlsConfig>,
 }
 
+impl Default for ReplicationProviderFactory<GrpcReplicationProvider> {
+    /// The factory of the providers whose calls are gRPC's.
+    fn default() -> Self {
+        ReplicationProviderFactory::new(GrpcReplicationProvider::new)
+    }
+}
+
 impl<R> ReplicationProviderFactory<R> {
-    /// A factory that makes each provider with `new`, such as
-    /// [`GrpcReplicationProvider::new`](super::GrpcReplicationProvider::new), without a TLS yet.
+    /// A factory that makes each provider with `new`, such as [`GrpcReplicationProvider::new`],
+    /// without a TLS yet.
     pub fn new(
         new: impl Fn(Option<ClientTlsConfig>, InstanceIdSource) -> Rc<R> + Send + Sync + 'static,
     ) -> Self {

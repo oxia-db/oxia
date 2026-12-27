@@ -39,8 +39,8 @@ use oxia_tls::ClientTlsConfig;
 
 use super::fixtures::{
     BECOME_LEADER, DataDir, GET_STATUS, NEW_TERM, READ, WRITE, bind, bind_instance, boot, call,
-    config, connect, coordinate, databases, get_metrics, new_server, new_term_request, open_log,
-    ports, seed_shard, start, value,
+    config, connect, coordinate, databases, get_metrics, new_server, new_server_with,
+    new_term_request, open_log, ports, seed_shard, start, value,
 };
 use crate::Lifecycle;
 
@@ -387,8 +387,7 @@ async fn test_server_start_with_rpc_calls_the_followers_through_it() {
             Rc::new(replication_provider)
         }
     };
-    let server =
-        boot(new_server(config(1, &dir)).replication_provider(new_replication_provider)).await;
+    let server = boot(new_server_with(config(1, &dir), new_replication_provider)).await;
     let mut server = server.unwrap();
     let client = connect(server.internal_port().unwrap());
     bind(&client).await;

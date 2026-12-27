@@ -26,6 +26,7 @@ use std::thread;
 use oxia_ctl::manifest::Manifest;
 use oxia_server::config::Config;
 use oxia_server::{CancellationToken, DataServer, Lifecycle};
+use oxia_shard::replication::ReplicationProviderFactory;
 use roble::FileFs;
 use tokio::sync::mpsc;
 
@@ -142,8 +143,12 @@ async fn start_data_server<W: Write + Send + 'static>(
     let manifest = Manifest::open(FileFs, &config.storage.database.dir).await?;
     manifest.set_instance_id(INSTANCE_ID).await?;
     let replication = Arc::clone(replication);
-    let mut server =
-        DataServer::new(ctx, config).replication_provider(move |_, _| replication.for_core());
+    let mut server = DataServer::with_providers(
+        ctx,
+        config,
+        FileFs,
+        ReplicationProviderFactory::new(move |_, _| replication.for_core()),
+    );
     server.start().await.map_err(NodeError::Start)?;
     Ok(server)
 }

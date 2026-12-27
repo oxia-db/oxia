@@ -21,7 +21,6 @@
 
 use std::fmt;
 use std::net::SocketAddr;
-use std::rc::Rc;
 
 use grpc_compio::server::{SlotHandle, SlotsHandle};
 use oxia_async::CancellationToken;
@@ -30,10 +29,9 @@ use oxia_lifecycle::Lifecycle;
 use oxia_metrics::PrometheusMetrics;
 use oxia_net::resolve_bind_address;
 use oxia_shard::replication::{
-    GrpcReplicationProvider, InstanceIdSource, ReplicationProvider, ReplicationProviderFactory,
+    GrpcReplicationProvider, ReplicationProvider, ReplicationProviderFactory,
 };
 use oxia_shard::{Director, ShardDirector};
-use oxia_tls::ClientTlsConfig;
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
 
@@ -57,10 +55,10 @@ mod tests;
 #[must_use = "a server runs nothing until its bootstrap, and closes once dropped"]
 pub struct DataServer<F = FileFs, R = GrpcReplicationProvider>
 where
-    // Only the simulated cluster of oxia-integration sets it. roble's FileFs lists and makes
-    // directories, reads the disk usage, and locks through std or libc, around compio, so
-    // compio-sim's disk doesn't see those calls.
-    // TODO: remove F and the setter `fs` once those calls run on the simulated disk by themselves
+    // Only the simulated cluster of oxia-integration gives `with_providers` another one than FileFs.
+    // roble's FileFs lists and makes directories, reads the disk usage, and locks through std or
+    // libc, around compio, so compio-sim's disk doesn't see those calls.
+    // TODO: remove F and the argument `fs` once those calls run on the simulated disk by themselves
     // (https://github.com/mattisonchao/compio-sim/issues/343), or once roble makes them through
     // compio. Only here: oxia-shard, oxia-db and oxia-ctl keep their parameter for good, for the
     // tests on disks that fail.
@@ -95,53 +93,30 @@ impl DataServer {
     /// The context goes both ways. The host cancels `ctx` to have the server close, or stop its
     /// start. The server cancels it as it fails, and as it closes. So each has one of its own.
     pub fn new(ctx: CancellationToken, config: impl Into<DataServerConfig>) -> Self {
-        DataServer {
-            ctx,
-            config: config.into(),
-            fs: FileFs,
-            replication_provider_factory: ReplicationProviderFactory::new(
-                GrpcReplicationProvider::new,
-            ),
-            initial_shards: None,
-            data: None,
-            ctl: None,
-            metrics: None,
-        }
+        DataServer::with_providers(ctx, config, FileFs, ReplicationProviderFactory::default())
     }
 }
 
 impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataServer<F, R> {
-    /// Puts the `MANIFEST`, the databases and the logs on `fs`, such as the disk of a simulation.
-    pub fn fs<G: Fs + Clone + 'static>(self, fs: G) -> DataServer<G, R> {
+    /// As [`new`](DataServer::new), with its `MANIFEST`, its databases and its logs on `fs`, and with
+    /// leaders that call their followers through the providers of `replication`, as Go's
+    /// `NewWithGrpcProvider` takes its `ReplicationRpcProvider`.
+    ///
+    /// Each data slot makes a provider of its own, from the TLS of the replication in the
+    /// configuration, and from the source of the id of the instance that the server is bound to. The
+    /// slot closes it once its shards are closed.
+    pub fn with_providers(
+        ctx: CancellationToken,
+        config: impl Into<DataServerConfig>,
+        fs: F,
+        replication: ReplicationProviderFactory<R>,
+    ) -> Self {
         DataServer {
-            ctx: self.ctx,
-            config: self.config,
+            ctx,
+            config: config.into(),
             fs,
-            replication_provider_factory: self.replication_provider_factory,
-            initial_shards: self.initial_shards,
-            data: None,
-            ctl: None,
-            metrics: None,
-        }
-    }
-
-    /// Has the leaders call their followers through the provider that `new_replication_provider`
-    /// makes on each data slot, as Go's `NewWithGrpcProvider` takes its `ReplicationRpcProvider`:
-    /// from the TLS of the replication, if any, and from the source of the id of the instance that
-    /// the server is bound to. The server closes each provider once the shards of its slot are.
-    pub fn replication_provider<S: ReplicationProvider + 'static>(
-        self,
-        new_replication_provider: impl Fn(Option<ClientTlsConfig>, InstanceIdSource) -> Rc<S>
-        + Send
-        + Sync
-        + 'static,
-    ) -> DataServer<F, S> {
-        DataServer {
-            ctx: self.ctx,
-            config: self.config,
-            fs: self.fs,
-            replication_provider_factory: ReplicationProviderFactory::new(new_replication_provider),
-            initial_shards: self.initial_shards,
+            replication_provider_factory: replication,
+            initial_shards: None,
             data: None,
             ctl: None,
             metrics: None,
@@ -166,11 +141,9 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataServer<F, R>
     /// followers that no shard has. The interval of the checksums has each leader wake as often,
     /// and record nothing: these shards don't enable the checksum of their database, and one that
     /// has enabled it refuses to lead. A negative interval saves the wake-ups.
-    pub fn initial_shards(self, shards: InitialShards) -> Self {
-        DataServer {
-            initial_shards: Some(shards),
-            ..self
-        }
+    pub fn initial_shards(mut self, shards: InitialShards) -> Self {
+        self.initial_shards = Some(shards);
+        self
     }
 
     /// The port that the clients call, as Go's `PublicPort`, once the server has started.

@@ -24,6 +24,7 @@ use compio_sim::process::{self, Process};
 use oxia_server::config::Config;
 use oxia_server::error::DataServerError;
 use oxia_server::{CancellationToken, DataServer, Lifecycle};
+use oxia_shard::replication::ReplicationProviderFactory;
 use tokio::sync::oneshot;
 
 use crate::fs::SimFileFs;
@@ -199,7 +200,8 @@ impl Cluster {
         assert!(!self.is_running(i), "server {i} runs already");
         let slot = &self.servers[i];
         let ctx = CancellationToken::new();
-        let server = DataServer::new(ctx.clone(), self.config()).fs(SimFileFs);
+        let replication = ReplicationProviderFactory::default();
+        let server = DataServer::with_providers(ctx.clone(), self.config(), SimFileFs, replication);
         let (starts, started) = oneshot::channel();
         let (closes, closed) = oneshot::channel();
         let main = Rc::new(Cell::new(Some((server, ctx.clone(), starts, closes))));
