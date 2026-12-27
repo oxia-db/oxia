@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use oxia_key::compare::Encoder;
+
 use crate::{io, replication};
 
 impl replication::KeySortingType {
@@ -26,6 +28,21 @@ impl replication::KeySortingType {
                 io::oxia::proto::v1::KeySorting::KEY_SORTING_NATURAL
             }
             _ => io::oxia::proto::v1::KeySorting::KEY_SORTING_HIERARCHICAL,
+        }
+    }
+}
+
+/// The encoding of the keys of a database with this key sorting, or None for one that isn't set,
+/// which leaves a database in its own.
+///
+/// It is here and not beside [`Encoder`], as the crates of the shards name no type of the
+/// coordinator.
+impl From<replication::KeySortingType> for Option<Encoder> {
+    fn from(key_sorting: replication::KeySortingType) -> Self {
+        match key_sorting {
+            replication::KeySortingType::NATURAL => Some(Encoder::Natural),
+            replication::KeySortingType::HIERARCHICAL => Some(Encoder::Hierarchical),
+            replication::KeySortingType::UNKNOWN => None,
         }
     }
 }

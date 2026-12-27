@@ -13,10 +13,13 @@
 // limitations under the License.
 
 //! Reading the configuration files of the servers: YAML, as Go's yaml.v3
-//! decoder reads it into the options (`common/codec`).
+//! decoder reads it into the options (`common/codec`), and the durations that
+//! they have (`oxiad/common/option`).
 
 mod codec;
+mod duration;
 mod error;
 
-pub use self::codec::{null_as_default, read_yaml};
-pub use self::error::CodecError;
+pub use self::codec::{fill_unset, null_as_default, read_yaml};
+pub use self::duration::Duration;
+pub use self::error::{CodecError, ParseDurationError};
