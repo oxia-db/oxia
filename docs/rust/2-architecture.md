@@ -135,7 +135,7 @@ thing, the latest assignments. For the rest, they send each other the messages o
   a core has alone (D39). The watch is Oxia's own (`oxia_async::watch`), which wakes the
   slots in the order in which they came to wait. tokio's picks an order at random, so a
   seed of the simulation would not give the same run twice ([testing](5-testing.md) §5).
-- **Start and close.** The start opens the `MANIFEST`, and checks that both ports are free.
+- **Start and close.** The start opens the `MANIFEST`, and checks that its ports are free.
   Then each data slot binds a socket of its own for each: a slot that can't fails the
   start, which stops the others. The start waits until the server is ready, or until its
   context is cancelled: it then closes what has started, without waiting for the shards that

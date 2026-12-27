@@ -263,12 +263,21 @@ where
                 (Some(manifest), Some(internal))
             };
             let public = GrpcServer::new("public gRPC", &config.server.public).await?;
-            Ok::<_, DataServerError>((manifest, internal, public))
+            let metrics = &config.observability.metric;
+            let metrics = if metrics.is_enabled() {
+                let tls = metrics.tls.try_into_server_tls_conf()?;
+                let address = resolve_bind_address(&metrics.bind_address).await;
+                let address =
+                    address.map_err(DataServerError::bind("metrics", &metrics.bind_address))?;
+                Some((address, tls))
+            } else {
+                None
+            };
+            Ok::<_, DataServerError>((manifest, internal, public, metrics))
         };
         let opened = ctx.run_until_cancelled(opening).await;
-        let (manifest, internal, public) = opened.ok_or(DataServerError::Cancelled)??;
+        let (manifest, internal, public, metrics) = opened.ok_or(DataServerError::Cancelled)??;
         let validate_authority = config.feature_flags.is_authority_validation_enabled();
-        let metric_options = config.observability.metric.clone();
         let data_slots = config.server.cores().get();
 
         let bridge = SlotBridge::<CtlSlot<Director<F, R>>, DataSlot<Director<F, R>>>::new();
@@ -337,41 +346,32 @@ where
             .serve();
         let (data, ctl) = (self.data.insert(data), self.ctl.insert(ctl));
 
-        let started = async {
-            let ready = async {
+        let mut started = tokio::select! {
+            biased;
+            // First: a slot that fails counts before the context, which it cancels
+            ready = async {
                 if let Some(shards) = standalone {
                     ask_to_lead(ctl, shards).await?;
                 }
                 // Either set may fail while the other waits for it
                 tokio::try_join!(biased; data.ready(), ctl.ready())?;
-                if !metric_options.is_enabled() {
-                    return Ok(None);
-                }
-                let tls = metric_options.tls.try_into_server_tls_conf()?;
-                let bind_address = &metric_options.bind_address;
-                let address = resolve_bind_address(bind_address).await;
-                let address = address.map_err(DataServerError::bind("metrics", bind_address))?;
-                Ok::<_, DataServerError>(Some((address, tls)))
-            };
-            let metrics = tokio::select! {
-                biased;
-                // First: a slot that fails counts before the context, which it cancels
-                ready = ready => ready?,
-                () = ctx.cancelled() => return Err(DataServerError::Cancelled),
-            };
-            let Some((address, tls)) = metrics else {
-                return Ok(None);
-            };
-            // Not cut by the context: dropped halfway, its slot would keep the port for a while
-            Ok(Some(PrometheusMetrics::start(address, tls).await?))
+                Ok(())
+            } => ready,
+            () = ctx.cancelled() => Err(DataServerError::Cancelled),
         };
-        match started.await {
-            Ok(metrics) => self.metrics = metrics,
-            Err(error) => {
-                // Shards may still open: that ends too. Why a slot failed counts first
-                self.close().await?;
-                return Err(error);
+        if started.is_ok()
+            && let Some((address, tls)) = metrics
+        {
+            // Not cut by the context: dropped halfway, its slot would keep the port for a while
+            match PrometheusMetrics::start(address, tls).await {
+                Ok(metrics) => self.metrics = Some(metrics),
+                Err(error) => started = Err(error.into()),
             }
+        }
+        if let Err(error) = started {
+            // Shards may still open: that ends too. Why a slot failed counts first
+            self.close().await?;
+            return Err(error);
         }
         // The public one, and the internal one if the server has it
         let addresses = data.local_addrs();
