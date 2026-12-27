@@ -68,8 +68,8 @@ fn test_is_same_dir() {
         ("a parent dir", dir.join("wal/.."), dir.clone(), true),
         (
             "relative dirs before they are created",
-            PathBuf::from("oxia-config-missing/../oxia-config-new"),
-            PathBuf::from("oxia-config-new"),
+            PathBuf::from("oxia-file-missing/../oxia-file-new"),
+            PathBuf::from("oxia-file-new"),
             true,
         ),
         ("the parent of the root", under_root, dir.clone(), true),

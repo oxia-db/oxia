@@ -12,17 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The options that the servers share, from `oxiad/common/option`, with the
-//! keys of their configuration files, and the comparison of the directories that they name.
+//! Why a directory couldn't be resolved.
 
-mod defaults;
-mod dirs;
-mod duration;
-mod error;
-mod option;
+use std::io;
+use std::path::PathBuf;
 
-pub use self::defaults::{DEFAULT_INTERNAL_PORT, DEFAULT_NAMESPACE, DEFAULT_PUBLIC_PORT};
-pub use self::dirs::is_same_dir;
-pub use self::option::{DEFAULT_LOG_LEVEL, LogOptions, MetricOptions, ObservabilityOptions};
-pub use duration::Duration;
-pub use error::{ParseDurationError, ResolveDirError};
+/// Why a directory of a configuration can't be made absolute: the current directory can't be read.
+#[derive(Debug, thiserror::Error)]
+#[error("failed to resolve the directory {}: {source}", dir.display())]
+pub struct ResolveDirError {
+    /// The directory, as the configuration gives it.
+    pub dir: PathBuf,
+    /// Why the current directory can't be read.
+    pub source: io::Error,
+}

@@ -14,7 +14,7 @@
 
 //! Where a data server keeps its data.
 
-use oxia_config::is_same_dir;
+use oxia_file::is_same_dir;
 use oxia_yaml::null_as_default;
 use serde::Deserialize;
 

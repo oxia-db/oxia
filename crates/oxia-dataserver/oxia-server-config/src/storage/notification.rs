@@ -14,7 +14,7 @@
 
 //! The notifications of the shards.
 
-use oxia_config::Duration;
+use oxia_yaml::Duration;
 use oxia_yaml::{fill_unset, null_as_default};
 use serde::Deserialize;
 

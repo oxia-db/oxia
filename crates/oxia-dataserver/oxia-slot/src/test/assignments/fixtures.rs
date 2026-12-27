@@ -18,9 +18,9 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use buffa::Message;
-use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::poll_now;
 use oxia_error::Status;
+use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
     Int32HashRange, NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardKeyRouter,
 };

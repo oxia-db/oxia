@@ -26,6 +26,7 @@ mod dataserver;
 pub mod error;
 mod feature_flags;
 mod initial_shards;
+mod observability;
 mod replication;
 mod scheduler;
 mod server;
@@ -35,9 +36,10 @@ pub use self::config::Config;
 pub use self::dataserver::{ConfigFile, DataServerConfig};
 pub use self::feature_flags::FeatureFlagsConfig;
 pub use self::initial_shards::InitialShards;
+pub use self::observability::ObservabilityOptions;
 pub use self::replication::ReplicationConfig;
 pub use self::scheduler::{ChecksumSchedulerConfig, SchedulerConfig};
-pub use self::server::{GrpcPortConfig, ServerConfig};
+pub use self::server::{DEFAULT_INTERNAL_PORT, DEFAULT_PUBLIC_PORT, GrpcPortConfig, ServerConfig};
 pub use self::storage::{
     DEFAULT_WAL_CACHE_SIZE_BYTES, DatabaseConfig, NotificationConfig, StorageConfig, WalConfig,
 };

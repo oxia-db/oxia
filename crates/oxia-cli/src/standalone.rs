@@ -20,11 +20,11 @@ use clap::builder::{PossibleValue, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args};
 use oxia_banner::Banner;
-use oxia_config::Duration;
 use oxia_proto::replication::KeySortingType;
 use oxia_server::{DataServer, Lifecycle};
 use oxia_server_config::{Config, DEFAULT_WAL_CACHE_SIZE_BYTES, InitialShards};
 use oxia_signal::notify_context;
+use oxia_yaml::Duration;
 
 use crate::common::version::{self, Info};
 
@@ -88,7 +88,7 @@ impl Cmd {
             let storage = &config.storage;
             let banner = Banner::new("STANDALONE", Info::current().version)
                 .field("Public Endpoint", &config.server.public.bind_address)
-                .metrics(&config.observability.metric)
+                .metrics(config.observability.metric.url().as_deref())
                 .pprof()
                 .field("WAL Dir", storage.wal.dir.display())
                 .field("Data Dir", storage.database.dir.display());

@@ -33,11 +33,11 @@ use buffa::Message;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_auth::{AuthOptions, PROVIDER_OIDC, TOKEN_PREFIX};
-use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::{OnDisk, follow, open, output, put, puts, write_entry};
 use oxia_db::{Database, Factory, FactoryConfig};
 use oxia_error::{Code, Status};
 use oxia_key::compare::Encoder;
+use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::NewTermRequest;
@@ -108,7 +108,7 @@ pub(super) fn standalone_in(
     mut config: Config,
     shards: InitialShards,
 ) -> DataServer {
-    config.scheduler.checksum.interval = oxia_config::Duration::from_secs(-1);
+    config.scheduler.checksum.interval = oxia_yaml::Duration::from_secs(-1);
     DataServer::new(ctx, config).initial_shards(shards)
 }
 

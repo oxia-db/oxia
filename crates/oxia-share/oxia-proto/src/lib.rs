@@ -34,9 +34,11 @@ pub use generated::*;
 
 mod client_ext;
 mod metadata_ext;
+mod namespace;
 pub mod services;
 
 pub use self::client_ext::InvalidKey;
+pub use self::namespace::DEFAULT_NAMESPACE;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 #[cfg(test)]

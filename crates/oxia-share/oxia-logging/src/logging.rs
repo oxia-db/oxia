@@ -27,8 +27,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{Registry, fmt, reload};
 
-use oxia_config::LogOptions;
-
+use crate::LogOptions;
 use crate::error::UnknownLogLevel;
 
 #[cfg(test)]

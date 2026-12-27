@@ -17,12 +17,12 @@ use std::path::PathBuf;
 
 use clap::{ArgAction, Args};
 use oxia_banner::Banner;
-use oxia_config::Duration as DurationFlag;
 use oxia_server::{DataServer, Lifecycle};
 use oxia_server_config::{Config, DEFAULT_WAL_CACHE_SIZE_BYTES, DataServerConfig};
 use oxia_signal::notify_context;
 use oxia_slot::read_instance_id;
 use oxia_tls::TlsOptions;
+use oxia_yaml::Duration as DurationFlag;
 use roble::FileFs;
 
 use crate::common::tls_version::parse_tls_version;
@@ -168,7 +168,7 @@ impl Cmd {
                 .field("InstanceID", instance_id)
                 .field("Public Endpoint", &server.public.bind_address)
                 .field("Internal Endpoint", &server.internal.bind_address)
-                .metrics(&config.observability.metric)
+                .metrics(config.observability.metric.url().as_deref())
                 .pprof()
                 .field("WAL Dir", storage.wal.dir.display())
                 .field("Data Dir", storage.database.dir.display());

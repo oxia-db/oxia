@@ -44,7 +44,6 @@ fanwal.workspace = true
 http.workspace = true
 jsonwebtoken.workspace = true
 oxia-auth.workspace = true
-oxia-config.workspace = true
 oxia-db = { workspace = true, features = ["test-util"] }
 oxia-error.workspace = true
 oxia-key.workspace = true
@@ -52,6 +51,7 @@ oxia-proto.workspace = true
 oxia-rpc.workspace = true
 oxia-rt.workspace = true
 oxia-shard = { workspace = true, features = ["test-util"] }
+oxia-yaml.workspace = true
 rcgen.workspace = true
 rustix.workspace = true
 serde_json.workspace = true

@@ -33,7 +33,7 @@ oxia-rpc.workspace = true
 oxia-metrics.workspace = true
 oxia-panic.workspace = true
 oxia-logging.workspace = true
-oxia-config.workspace = true
+oxia-yaml.workspace = true
 # The messages and the call of `health`
 buffa.workspace = true
 bytes.workspace = true

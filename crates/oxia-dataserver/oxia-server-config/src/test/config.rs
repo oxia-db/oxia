@@ -17,9 +17,10 @@ use std::path::PathBuf;
 use std::{env, fs};
 
 use oxia_auth::AuthOptions;
-use oxia_config::{Duration, LogOptions, MetricOptions};
+use oxia_logging::LogOptions;
+use oxia_metrics::MetricOptions;
 use oxia_tls::TlsOptions;
-use oxia_yaml::CodecError;
+use oxia_yaml::{CodecError, Duration};
 
 use super::*;
 use crate::{

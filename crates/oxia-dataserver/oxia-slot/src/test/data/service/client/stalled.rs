@@ -21,11 +21,11 @@ use std::time::Duration;
 
 use buffa::Message;
 use bytes::Bytes;
-use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::kvstore::tests::{FaultFs, TempDir};
 use oxia_db::tests::{get_value, poll_now, put, puts};
 use oxia_error::ProtocolError;
 use oxia_key::compare::Encoder;
+use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
     ListRequest, ListResponse, NotificationsRequest, RangeScanRequest, ReadRequest,
 };

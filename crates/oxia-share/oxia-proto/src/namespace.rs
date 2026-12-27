@@ -12,13 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The defaults of the options that the servers share.
+//! The namespace of the requests.
 
 /// The namespace of a request that names none.
 pub const DEFAULT_NAMESPACE: &str = "default";
-
-/// The port of the clients' calls by default.
-pub const DEFAULT_PUBLIC_PORT: u16 = 6648;
-
-/// The port of the calls between the nodes by default.
-pub const DEFAULT_INTERNAL_PORT: u16 = 6649;

@@ -26,7 +26,6 @@ members = [
     "crates/oxia-share/oxia-auth",
     "crates/oxia-share/oxia-backoff",
     "crates/oxia-share/oxia-banner",
-    "crates/oxia-share/oxia-config",
     "crates/oxia-share/oxia-crc",
     "crates/oxia-share/oxia-error",
     "crates/oxia-share/oxia-file",
@@ -153,7 +152,6 @@ oxia-async = { path = "crates/oxia-share/oxia-async" }
 oxia-auth = { path = "crates/oxia-share/oxia-auth" }
 oxia-backoff = { path = "crates/oxia-share/oxia-backoff" }
 oxia-banner = { path = "crates/oxia-share/oxia-banner" }
-oxia-config = { path = "crates/oxia-share/oxia-config" }
 oxia-crc = { path = "crates/oxia-share/oxia-crc" }
 oxia-db = { path = "crates/oxia-dataserver/oxia-db" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }

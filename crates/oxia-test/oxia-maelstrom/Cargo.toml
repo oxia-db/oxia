@@ -31,7 +31,6 @@ path = "src/main.rs"
 oxia-panic.workspace = true
 oxia-rpc.workspace = true
 oxia-error.workspace = true
-oxia-config.workspace = true
 # The messages in protobuf's JSON mapping, as Go's protojson writes them
 buffa = { workspace = true, features = ["json"] }
 buffa-types = { workspace = true, features = ["json"] }

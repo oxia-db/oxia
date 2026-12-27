@@ -16,8 +16,8 @@ use std::cell::{Cell, RefCell};
 
 use bytes::Bytes;
 use grpc_compio::server::{Call, Service};
-use oxia_config::DEFAULT_NAMESPACE;
 use oxia_error::ProtocolError;
+use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::replication::EntryId;
 use oxia_rpc::tests::TestServer;
 

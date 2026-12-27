@@ -16,11 +16,13 @@
 
 use std::path::Path;
 
-use oxia_config::ObservabilityOptions;
 use oxia_yaml::{self as codec, null_as_default};
 use serde::Deserialize;
 
-use super::{FeatureFlagsConfig, ReplicationConfig, SchedulerConfig, ServerConfig, StorageConfig};
+use super::{
+    FeatureFlagsConfig, ObservabilityOptions, ReplicationConfig, SchedulerConfig, ServerConfig,
+    StorageConfig,
+};
 use crate::error::ConfigError;
 
 #[cfg(test)]

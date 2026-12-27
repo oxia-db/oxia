@@ -16,7 +16,7 @@
 
 use std::path::PathBuf;
 
-use oxia_config::ResolveDirError;
+use oxia_file::ResolveDirError;
 use oxia_yaml::CodecError;
 
 /// Why a configuration can't be read, or is refused.

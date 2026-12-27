@@ -16,8 +16,8 @@ use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use buffa::MessageField;
-use oxia_config::DEFAULT_NAMESPACE;
 use oxia_error::{Code, Status};
+use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::{AddFollowerRequest, EntryId, FollowerFeatures, NewTermOptions};
 

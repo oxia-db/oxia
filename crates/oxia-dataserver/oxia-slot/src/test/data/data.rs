@@ -324,7 +324,7 @@ async fn test_data_slot_shuts_down() {
 fn test_director_config_takes_the_interval_of_the_checksums() {
     for (seconds, expected) in [(300, Some(Duration::from_secs(300))), (-1, None)] {
         let mut config = Config::default();
-        config.scheduler.checksum.interval = oxia_config::Duration::from_secs(seconds);
+        config.scheduler.checksum.interval = oxia_yaml::Duration::from_secs(seconds);
         let replication_provider_factory = ReplicationProviderFactory::default();
         let slot_config =
             DataSlotConfig::new(config, FileFs, replication_provider_factory, watch().1);

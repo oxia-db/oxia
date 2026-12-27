@@ -20,7 +20,7 @@ use std::fmt;
 
 use buffa::Message;
 use bytes::Bytes;
-use oxia_config::DEFAULT_NAMESPACE;
+use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
     Int32HashRange, NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardKeyRouter,
 };

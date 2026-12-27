@@ -16,8 +16,6 @@
 
 use std::fmt;
 
-use oxia_config::MetricOptions;
-
 #[cfg(test)]
 #[path = "test/banner.rs"]
 mod tests;
@@ -73,22 +71,10 @@ impl Banner {
         self
     }
 
-    /// Adds where the server serves its Prometheus metrics, or that it doesn't.
+    /// Adds the `url` that the server serves its Prometheus metrics at, or that it doesn't.
     #[must_use]
-    pub fn metrics(self, options: &MetricOptions) -> Self {
-        const NAME: &str = "Metrics Endpoint";
-        if !options.is_enabled() {
-            return self.field(NAME, "disabled");
-        }
-        let scheme = if options.tls.is_enabled() {
-            "https"
-        } else {
-            "http"
-        };
-        self.field(
-            NAME,
-            format_args!("{scheme}://{}/metrics", options.bind_address),
-        )
+    pub fn metrics(self, url: Option<&str>) -> Self {
+        self.field("Metrics Endpoint", url.unwrap_or("disabled"))
     }
 
     /// Adds that pprof is disabled: the Rust servers have no pprof server.

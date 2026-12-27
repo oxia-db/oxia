@@ -16,7 +16,6 @@
 
 use std::num::NonZeroUsize;
 
-use oxia_config::{DEFAULT_INTERNAL_PORT, DEFAULT_PUBLIC_PORT};
 use oxia_yaml::{fill_unset, null_as_default};
 use serde::Deserialize;
 
@@ -25,6 +24,12 @@ use super::GrpcPortConfig;
 #[cfg(test)]
 #[path = "../test/server/server.rs"]
 mod tests;
+
+/// The port of the clients' calls by default.
+pub const DEFAULT_PUBLIC_PORT: u16 = 6648;
+
+/// The port of the calls between the nodes by default.
+pub const DEFAULT_INTERNAL_PORT: u16 = 6649;
 
 /// The section `server` of the configuration, as Go's `ServerOptions`: the ports of a data server,
 /// and the cores that serve them. The whole configuration is a [`Config`](crate::Config),

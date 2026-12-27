@@ -34,6 +34,7 @@ pub mod grpc;
 mod histogram;
 mod meters;
 mod metrics;
+mod options;
 mod unit;
 
 pub use counter::{Counter, UpDownCounter, new_counter, new_up_down_counter};
@@ -45,6 +46,7 @@ pub use histogram::{
 pub use meters::{labels_for_shard, meter};
 pub use metrics::{PrometheusMetrics, gather, meter_provider};
 pub use opentelemetry::KeyValue;
+pub use options::MetricOptions;
 pub use unit::Unit;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)

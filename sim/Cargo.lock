@@ -2422,10 +2422,6 @@ dependencies = [
 [[package]]
 name = "oxia-banner"
 version = "0.0.0-dev"
-dependencies = [
- "oxia-config",
- "oxia-tls",
-]
 
 [[package]]
 name = "oxia-cli"
@@ -2440,7 +2436,6 @@ dependencies = [
  "grpc-compio",
  "http",
  "oxia-banner",
- "oxia-config",
  "oxia-error",
  "oxia-logging",
  "oxia-metrics",
@@ -2452,6 +2447,7 @@ dependencies = [
  "oxia-signal",
  "oxia-slot",
  "oxia-tls",
+ "oxia-yaml",
  "rcgen",
  "roble",
  "rustix",
@@ -2470,17 +2466,6 @@ dependencies = [
  "buffa",
  "oxia-proto",
  "oxia-rt",
-]
-
-[[package]]
-name = "oxia-config"
-version = "0.0.0-dev"
-dependencies = [
- "oxia-tls",
- "oxia-yaml",
- "serde",
- "serde-saphyr",
- "thiserror",
 ]
 
 [[package]]
@@ -2539,6 +2524,7 @@ dependencies = [
  "notify",
  "oxia-async",
  "oxia-rt",
+ "thiserror",
  "tokio",
  "tracing",
 ]
@@ -2555,7 +2541,6 @@ dependencies = [
  "http",
  "libc",
  "oxia-backoff",
- "oxia-config",
  "oxia-error",
  "oxia-key",
  "oxia-metrics",
@@ -2590,7 +2575,8 @@ version = "0.0.0-dev"
 name = "oxia-logging"
 version = "0.0.0-dev"
 dependencies = [
- "oxia-config",
+ "oxia-yaml",
+ "serde",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -2608,7 +2594,6 @@ dependencies = [
  "compio-dst",
  "grpc-compio",
  "http",
- "oxia-config",
  "oxia-error",
  "oxia-panic",
  "oxia-proto",
@@ -2647,8 +2632,10 @@ dependencies = [
  "oxia-proto",
  "oxia-rt",
  "oxia-tls",
+ "oxia-yaml",
  "prometheus",
  "rustix",
+ "serde",
  "socket2",
  "thiserror",
  "tracing",
@@ -2739,7 +2726,6 @@ dependencies = [
  "jsonwebtoken",
  "oxia-async",
  "oxia-auth",
- "oxia-config",
  "oxia-db",
  "oxia-error",
  "oxia-key",
@@ -2753,6 +2739,7 @@ dependencies = [
  "oxia-shard",
  "oxia-slot",
  "oxia-tls",
+ "oxia-yaml",
  "rcgen",
  "roble",
  "rustix",
@@ -2769,12 +2756,15 @@ version = "0.0.0-dev"
 dependencies = [
  "num_cpus",
  "oxia-auth",
- "oxia-config",
  "oxia-db",
+ "oxia-file",
+ "oxia-logging",
+ "oxia-metrics",
  "oxia-proto",
  "oxia-tls",
  "oxia-yaml",
  "serde",
+ "serde-saphyr",
  "thiserror",
  "tracing",
 ]
@@ -2792,7 +2782,6 @@ dependencies = [
  "http",
  "oxia-async",
  "oxia-backoff",
- "oxia-config",
  "oxia-crc",
  "oxia-db",
  "oxia-error",
@@ -2838,7 +2827,6 @@ dependencies = [
  "http",
  "oxia-async",
  "oxia-auth",
- "oxia-config",
  "oxia-db",
  "oxia-error",
  "oxia-file",
@@ -2852,6 +2840,7 @@ dependencies = [
  "oxia-server-config",
  "oxia-shard",
  "oxia-tls",
+ "oxia-yaml",
  "protox",
  "roble",
  "serde",

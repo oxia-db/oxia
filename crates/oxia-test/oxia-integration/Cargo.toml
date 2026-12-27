@@ -33,7 +33,6 @@ compio-dst = { workspace = true, features = ["fs"] }
 compio-sim.workspace = true
 http.workspace = true
 oxia-backoff.workspace = true
-oxia-config.workspace = true
 oxia-server.workspace = true
 oxia-slot.workspace = true
 oxia-server-config.workspace = true

@@ -17,8 +17,8 @@ use std::sync::Arc;
 use std::task::Context;
 
 use buffa::Message;
-use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::{WakeCounter, poll_now};
+use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::replication::KeySortingType;
 

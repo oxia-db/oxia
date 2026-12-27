@@ -34,7 +34,7 @@ TestRootPrintsTheBuild = { ported = "oxia_rs::tests::test_root_prints_the_build"
 
 ["cmd/common/banner"]
 TestMetricsFieldShowsEndpoint = { ported = "oxia_banner::banner::tests::test_metrics_field_shows_endpoint" }
-TestMetricsFieldShowsTLSEndpoint = { ported = "oxia_banner::banner::tests::test_metrics_field_shows_tls_endpoint" }
+TestMetricsFieldShowsTLSEndpoint = { ported = "oxia_metrics::options::tests::test_metric_options_url" }
 TestMetricsFieldShowsDisabled = { ported = "oxia_banner::banner::tests::test_metrics_field_shows_disabled" }
 TestPprofFieldShowsAddress = { not_applicable = "oxia-rs has no pprof server: it takes --profile only for compatibility, so the banner always shows pprof disabled, which test_pprof_field_shows_disabled checks." }
 TestPprofFieldShowsDisabled = { ported = "oxia_banner::banner::tests::test_pprof_field_shows_disabled" }
@@ -481,9 +481,9 @@ TestPrometheusMetricsServeLogsFailure = { not_applicable = "Go's Serve fails whe
 TestNoCardinalityLimit = { ported = "oxia_metrics::metrics::metrics::tests::test_no_cardinality_limit" }
 
 ["oxiad/common/option"]
-TestDurationUnmarshalYAMLParsesDurationString = { ported = "oxia_config::duration::tests::test_duration_deserialize" }
-TestDurationUnmarshalYAMLRejectsNonScalar = { ported = "oxia_config::duration::tests::test_duration_deserialize_rejects_non_scalar" }
-TestDurationUnmarshalYAMLRejectsInvalidDuration = { ported = "oxia_config::duration::tests::test_duration_deserialize_rejects_invalid_duration" }
+TestDurationUnmarshalYAMLParsesDurationString = { ported = "oxia_yaml::duration::tests::test_duration_deserialize" }
+TestDurationUnmarshalYAMLRejectsNonScalar = { ported = "oxia_yaml::duration::tests::test_duration_deserialize_rejects_non_scalar" }
+TestDurationUnmarshalYAMLRejectsInvalidDuration = { ported = "oxia_yaml::duration::tests::test_duration_deserialize_rejects_invalid_duration" }
 TestDurationMarshalYAMLWritesDurationString = { not_applicable = "Command-side, ported with the commands in phase 5: the data server only reads its durations, and no Go code of it writes one back; Go's writers serve the tools of cmd/config." }
 TestDurationMarshalJSONWritesDurationString = { not_applicable = "Command-side, ported with the commands in phase 5: the data server only reads its durations, and no Go code of it writes one back; Go's writers serve the tools of cmd/config." }
 TestDurationJSONSchemaDescribesDurationString = { not_applicable = "Command-side, ported with the commands in phase 5: only oxia config createschema describes the schema of the options; the data server doesn't." }
@@ -1415,8 +1415,8 @@ TestManifestGolden = { ported = "oxia_slot::ctl::manifest::manifest::tests::test
 ["oxiad/dataserver/option"]
 TestWALOptionsIsSyncEnabled = { ported = "oxia_server_config::storage::wal::tests::test_wal_options_is_sync_enabled" }
 TestFeatureFlagsOptionsIsAuthorityValidationEnabled = { ported = "oxia_server_config::feature_flags::tests::test_feature_flags_options_is_authority_validation_enabled" }
-TestStorageOptionsRejectsSameWalAndDataDir = { ported = "oxia_config::dirs::tests::test_is_same_dir" }
-TestStorageOptionsValidateUnresolvableDir = { ported = "oxia_config::dirs::tests::test_is_same_dir_unresolvable_dir" }
+TestStorageOptionsRejectsSameWalAndDataDir = { ported = "oxia_file::dirs::tests::test_is_same_dir" }
+TestStorageOptionsValidateUnresolvableDir = { ported = "oxia_file::dirs::tests::test_is_same_dir_unresolvable_dir" }
 
 ["oxiad/dataserver/rpc"]
 TestNewReplicationRpcProviderInvalidTLS = { ported = "oxia_server::dataserver::tests::start::test_server_start_releases_what_it_started_on_error" }

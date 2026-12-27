@@ -18,12 +18,12 @@ use buffa::{EnumValue, Message};
 use bytes::Bytes;
 use clap::{ArgAction, Args};
 use http::HeaderMap;
-use oxia_config::DEFAULT_INTERNAL_PORT;
-use oxia_config::Duration;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
 use oxia_rpc::client::{Client, build_endpoint};
+use oxia_server_config::DEFAULT_INTERNAL_PORT;
 use oxia_tls::TlsOptions;
+use oxia_yaml::Duration;
 
 use crate::common::tls_version::parse_tls_version;
 

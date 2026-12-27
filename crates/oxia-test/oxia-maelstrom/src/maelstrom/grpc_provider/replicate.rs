@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use buffa::Message as _;
 use http::{HeaderMap, HeaderValue};
-use oxia_config::DEFAULT_NAMESPACE;
+use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
 use oxia_rt::{JoinHandle, spawn};
 use tokio::sync::{mpsc, oneshot};

@@ -12,53 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use serde::Deserialize;
+//! The options of the metrics of a server, from `oxiad/common/option`.
 
 use oxia_tls::TlsOptions;
 use oxia_yaml::{fill_unset, null_as_default};
+use serde::Deserialize;
 
 #[cfg(test)]
-#[path = "test/option.rs"]
+#[path = "test/options.rs"]
 mod tests;
 
 /// The port of the metrics by default.
 const DEFAULT_METRICS_PORT: u16 = 8080;
-
-/// The level of the logs by default.
-pub const DEFAULT_LOG_LEVEL: &str = "info";
-
-/// The metrics and the logs of a server, as Go's `ObservabilityOptions`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct ObservabilityOptions {
-    /// The metrics.
-    #[serde(deserialize_with = "null_as_default")]
-    pub metric: MetricOptions,
-    /// The logs.
-    #[serde(deserialize_with = "null_as_default")]
-    pub log: LogOptions,
-}
-
-impl ObservabilityOptions {
-    /// Gives the options that aren't set the values of `other`, as
-    /// [`fill_unset`] does.
-    pub fn merge(&mut self, other: Self) {
-        let Self { metric, log } = other;
-        self.metric.merge(metric);
-        self.log.merge(log);
-    }
-
-    /// Gives the options that aren't set their default, as Go's
-    /// `WithDefault`.
-    pub fn fill_defaults(&mut self) {
-        if self.metric.bind_address.is_empty() {
-            self.metric.bind_address = format!("0.0.0.0:{DEFAULT_METRICS_PORT}");
-        }
-        if self.log.level.is_empty() {
-            DEFAULT_LOG_LEVEL.clone_into(&mut self.log.level);
-        }
-    }
-}
 
 /// The metrics of a server, as Go's `MetricOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -75,7 +40,8 @@ pub struct MetricOptions {
 }
 
 impl MetricOptions {
-    fn merge(&mut self, other: Self) {
+    /// Gives the options that aren't set the values of `other`, as [`fill_unset`] does.
+    pub fn merge(&mut self, other: Self) {
         let Self {
             enabled,
             bind_address,
@@ -86,26 +52,31 @@ impl MetricOptions {
         self.tls.merge(tls);
     }
 
+    /// Gives the options that aren't set their default, as Go's `WithDefault`.
+    pub fn fill_defaults(&mut self) {
+        if self.bind_address.is_empty() {
+            self.bind_address = format!("0.0.0.0:{DEFAULT_METRICS_PORT}");
+        }
+    }
+
     /// Whether the server serves its metrics, as Go's `IsEnabled`: unless
     /// `enabled` is false.
     #[must_use]
     pub fn is_enabled(&self) -> bool {
         self.enabled.unwrap_or(true)
     }
-}
 
-/// The logs of a server, as Go's `LogOptions`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct LogOptions {
-    /// The least level of what is logged, such as `info`.
-    #[serde(deserialize_with = "null_as_default")]
-    pub level: String,
-}
-
-impl LogOptions {
-    fn merge(&mut self, other: Self) {
-        let Self { level } = other;
-        fill_unset(&mut self.level, level);
+    /// The URL that the server serves its metrics at, unless it doesn't.
+    #[must_use]
+    pub fn url(&self) -> Option<String> {
+        if !self.is_enabled() {
+            return None;
+        }
+        let scheme = if self.tls.is_enabled() {
+            "https"
+        } else {
+            "http"
+        };
+        Some(format!("{scheme}://{}/metrics", self.bind_address))
     }
 }

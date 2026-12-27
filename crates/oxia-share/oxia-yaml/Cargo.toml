@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-yaml"
-description = "Reading the configuration files of the Oxia servers, as Go's common/codec"
+description = "Reading the configuration files of the Oxia servers, as Go's common/codec, and the durations in them"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

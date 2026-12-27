@@ -12,8 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The files of the Oxia servers that others change while they run, from Go's `oxiad/common/file`.
+//! The files of the Oxia servers: the watch of one that others change while they run, from Go's
+//! `oxiad/common/file`, and whether two directories are the same.
 
+mod dirs;
+mod error;
 mod watch;
 
+pub use self::dirs::is_same_dir;
+pub use self::error::ResolveDirError;
 pub use self::watch::watch_file;

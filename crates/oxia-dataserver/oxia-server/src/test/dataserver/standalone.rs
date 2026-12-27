@@ -17,10 +17,10 @@ use std::net::{Ipv4Addr, TcpListener};
 
 use buffa::{EnumValue, Message};
 use oxia_auth::METADATA_AUTHORIZATION_KEY;
-use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::{apply, control_entry, feature_enable, put, puts, record_term};
 use oxia_db::{Database, DatabaseReader, Db, TermConfig};
 use oxia_error::{Code, ProtocolError};
+use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CloseSessionResponse, CreateSessionRequest, CreateSessionResponse,
     GetRequest, KeepAliveResponse, ListRequest, ListResponse, PutRequest, RangeScanRequest,

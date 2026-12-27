@@ -23,9 +23,9 @@ use std::sync::Arc;
 use std::task::Waker;
 
 use oxia_async::Watch;
-use oxia_config::DEFAULT_NAMESPACE;
 use oxia_error::{ProtocolError, Status};
 use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
+use oxia_proto::DEFAULT_NAMESPACE;
 use tokio::sync::Notify;
 
 use super::{Assignments, ClientUpdates};

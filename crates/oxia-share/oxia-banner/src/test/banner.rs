@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_tls::TlsOptions;
-
 use super::*;
 
 /// The lines of the fields of `banner`, whose names have the width of the longest.
@@ -26,47 +24,21 @@ fn fields(banner: &Banner) -> Vec<String> {
     fields.collect()
 }
 
-fn metrics_field(options: &MetricOptions) -> String {
-    fields(&Banner::new("SERVER", "1.2.3").metrics(options)).swap_remove(1)
+fn metrics_field(url: Option<&str>) -> String {
+    fields(&Banner::new("SERVER", "1.2.3").metrics(url)).swap_remove(1)
 }
 
 #[test]
 fn test_metrics_field_shows_endpoint() {
-    let options = MetricOptions {
-        bind_address: "0.0.0.0:8080".to_owned(),
-        ..MetricOptions::default()
-    };
     assert_eq!(
-        metrics_field(&options),
+        metrics_field(Some("http://0.0.0.0:8080/metrics")),
         "Metrics Endpoint  http://0.0.0.0:8080/metrics"
     );
 }
 
 #[test]
-fn test_metrics_field_shows_tls_endpoint() {
-    let options = MetricOptions {
-        bind_address: "0.0.0.0:8080".to_owned(),
-        tls: TlsOptions {
-            cert_file: "cert.pem".to_owned(),
-            key_file: "key.pem".to_owned(),
-            ..TlsOptions::default()
-        },
-        ..MetricOptions::default()
-    };
-    assert_eq!(
-        metrics_field(&options),
-        "Metrics Endpoint  https://0.0.0.0:8080/metrics"
-    );
-}
-
-#[test]
 fn test_metrics_field_shows_disabled() {
-    let options = MetricOptions {
-        enabled: Some(false),
-        bind_address: "0.0.0.0:8080".to_owned(),
-        ..MetricOptions::default()
-    };
-    assert_eq!(metrics_field(&options), "Metrics Endpoint  disabled");
+    assert_eq!(metrics_field(None), "Metrics Endpoint  disabled");
 }
 
 #[test]

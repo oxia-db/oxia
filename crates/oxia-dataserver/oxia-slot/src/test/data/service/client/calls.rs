@@ -19,9 +19,9 @@ use std::time::Duration;
 
 use buffa::Message;
 use bytes::Bytes;
-use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::{poll_now, put, puts, session_of};
 use oxia_error::{Code, ProtocolError};
+use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::google::rpc::{ErrorInfo, Status as RpcStatus};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CreateSessionRequest, ListRequest, RangeScanRequest, ReadRequest,
