@@ -22,7 +22,9 @@ use oxia_db::tests::poll_now;
 use oxia_shard::tests::NAMESPACE;
 
 use super::*;
-use crate::tests::fixtures::{Start, TestData, find_slot, hold_ctl, on_data_slot, resolve, stop};
+use crate::tests::fixtures::{
+    Start, TestData, delete_shard, find_slot, hold_ctl, on_data_slot, resolve, stop,
+};
 
 /// Of the methods for one shard, those that may have it assigned to a slot.
 #[test]
@@ -57,6 +59,44 @@ fn test_may_assign_shard() {
         let path = format!("{service}/{method}");
         assert_eq!(may_assign_shard(&path), may_assign, "{path}");
     }
+}
+
+/// Two calls for a new shard at once find the same slot. The shard is there once one of them has made it:
+/// until then, each call asks the ctl slot, as it does again once the shard is deleted, and for a call
+/// that makes none.
+#[compio::test]
+async fn test_shard_placement_asks_until_the_shard_is_made() {
+    let check = async |slot_ctx: &SlotContext<TestData>| {
+        let director = &slot_ctx.local().director;
+        let placement = ShardPlacement::new(slot_ctx.clone());
+        let open = |shard| resolve(&placement, shard, true);
+        let recall = |shard: i64| placement.lookup(RouteKey::from(shard.cast_unsigned()));
+        let here = Some(SlotId::new(0));
+
+        let held = hold_ctl(slot_ctx).await;
+        let (mut first, mut second) = (pin!(open(1).await), pin!(open(1).await));
+        assert!(poll_now(first.as_mut()).is_pending());
+        assert!(poll_now(second.as_mut()).is_pending());
+        drop(held);
+        assert_eq!((first.await, second.await), (here, here));
+        assert!(director.get(1, None).is_err());
+        assert_eq!(recall(1), Lookup::Miss);
+
+        let made = director.get_or_create(1, NAMESPACE).unwrap();
+        assert!(director.get_or_create(1, NAMESPACE).unwrap().is_same(&made));
+        assert_eq!(recall(1), Lookup::Slot(SlotId::new(0)));
+
+        delete_shard(slot_ctx, 1, -1).await;
+        assert_eq!(recall(1), Lookup::Miss);
+        for may_assign in [false, true] {
+            assert_eq!(resolve(&placement, 1, may_assign).await.await, here);
+            assert!(director.get(1, None).is_err());
+        }
+        // Another shard goes to the other slot, and leaves nothing here
+        assert_eq!(open(2).await.await, Some(SlotId::new(1)));
+        assert!(director.get(2, None).is_err());
+    };
+    on_data_slot(Start::Bound, check, stop).await;
 }
 
 /// A shard on another slot is remembered.

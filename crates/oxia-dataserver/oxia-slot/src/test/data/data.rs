@@ -39,8 +39,8 @@ use super::*;
 use crate::assignments::Assignments;
 use crate::error::SlotError;
 use crate::tests::fixtures::{
-    INSTANCE, Start, TestData, find_slot, hold_ctl, leading, new_data_slot, on_data_slot,
-    on_data_slots, stop,
+    INSTANCE, Start, TestData, delete_shard, find_slot, hold_ctl, leading, new_data_slot,
+    on_data_slot, on_data_slots, stop,
 };
 
 /// A slot whose shards `director` has, which it doesn't make itself.
@@ -73,6 +73,31 @@ async fn test_data_slot_instance_id() {
         };
         on_data_slots(start, check, stop).await;
     }
+}
+
+/// The ctl slot hears of a deleted shard, which the slot then forgets.
+#[compio::test]
+async fn test_data_slot_forgets_a_deleted_shard() {
+    let check = async |slot_ctx: &SlotContext<TestData>| {
+        let director = &slot_ctx.local().director;
+        find_slot(slot_ctx, 1, true).await.unwrap();
+        let shard = director.get_or_create(1, NAMESPACE).unwrap();
+
+        let held = hold_ctl(slot_ctx).await;
+        held.fill();
+        let mut deleting = pin!(delete_shard(slot_ctx, 1, -1));
+        let waited = oxia_rt::timeout(Duration::from_millis(100), deleting.as_mut()).await;
+        waited.unwrap_err();
+        // Its files are gone, and it refuses the calls
+        assert!(shard.get_status().await.is_err());
+        assert!(director.get(1, None).is_ok());
+
+        drop(held);
+        deleting.await;
+        assert!(director.get(1, None).is_err());
+        assert_eq!(find_slot(slot_ctx, 1, false).await, Some(SlotId::new(0)));
+    };
+    on_data_slot(Start::Bound, check, stop).await;
 }
 
 /// A slot that starts once the assignments have come gets the last version of them, and then
