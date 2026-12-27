@@ -15,16 +15,18 @@
 //! The assignments that the tests give a data slot.
 
 use std::sync::Arc;
+use std::task::Poll;
 
 use buffa::Message;
 use oxia_config::DEFAULT_NAMESPACE;
+use oxia_db::tests::poll_now;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{
     Int32HashRange, NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardKeyRouter,
 };
 use oxia_proto::replication::KeySortingType;
 
-use crate::{Assignments, SlotAssignments, generate_assignments};
+use crate::{Assignments, ClientUpdates, SlotAssignments, generate_assignments};
 
 /// The leader of the clients of a server that isn't standalone, which nothing asks for.
 pub(crate) fn no_leader() -> Result<Vec<u8>, Status> {
@@ -108,4 +110,10 @@ pub(crate) fn with_unknown_field<M: Message>(message: &M) -> M {
     // The tag of the field 99, a varint, and its value, 1
     encoded.extend_from_slice(&[0x98, 0x06, 0x01]);
     M::decode_from_slice(&encoded).unwrap()
+}
+
+/// What `updates` gives now, decoded.
+pub(crate) fn next(updates: &mut ClientUpdates) -> Poll<Option<ShardAssignments>> {
+    let next = poll_now(updates.next());
+    next.map(|answer| answer.map(|answer| ShardAssignments::decode_from_slice(&answer).unwrap()))
 }

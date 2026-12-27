@@ -173,7 +173,7 @@ impl SlotAssignments {
             // No namespace of the assignments is anything but UTF-8
             _ => str::from_utf8(namespace).map_err(|_| ProtocolError::NamespaceNotFound)?,
         };
-        if current.assignments.namespace(namespace).is_none() {
+        if !current.assignments.has_namespace(namespace) {
             return Err(ProtocolError::NamespaceNotFound.into());
         }
         let is_standalone = current.assignments.is_standalone();

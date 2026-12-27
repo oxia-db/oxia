@@ -338,7 +338,7 @@ pub(super) async fn get_shard_assignments(
         tracing::warn!(peer, %error, "Failed to add client for shards assignments notifications");
     })?;
     while let Some(assignments) = updates.next().await {
-        replies.send(assignments.encode_to_vec()).await;
+        replies.send(assignments).await;
     }
     Ok(())
 }

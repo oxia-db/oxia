@@ -19,9 +19,8 @@ use std::future::poll_fn;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
 
-use oxia_proto::io::oxia::proto::v1::ShardAssignments;
+use bytes::Bytes;
 
-use super::Assignments;
 use super::slot_assignments::Shared;
 
 #[cfg(test)]
@@ -64,16 +63,15 @@ impl ClientUpdates {
         }
     }
 
-    /// The next assignments to send the client: those of its namespace only,
-    /// as Go's `filterByNamespace`, without the authorities that the requests
-    /// may name, nor the fields of the whole message that the server doesn't
-    /// know. A namespace that a later version doesn't have any more leaves
-    /// them empty.
+    /// The next assignments to send the client: the encoding of a
+    /// `ShardAssignments` with its namespace only, which the clients of the
+    /// namespace share, but in a standalone server. A namespace that a later
+    /// version doesn't have any more leaves them empty.
     ///
     /// The first are the latest, at once, even once they are closed,
     /// as Go sends them before it waits. The next ones wait for a new version,
     /// or for the close, and are then `None`: the stream ends.
-    pub async fn next(&mut self) -> Option<ShardAssignments> {
+    pub async fn next(&mut self) -> Option<Bytes> {
         poll_fn(|cx| {
             let shared = &*self.shared;
             if self.sent > 0 && shared.closed.get() {
@@ -82,32 +80,13 @@ impl ClientUpdates {
             let current = shared.current.borrow();
             if current.version > self.sent {
                 self.sent = current.version;
-                return Poll::Ready(Some(self.filter(&current.assignments)));
+                let leader = self.leader.as_deref();
+                return Poll::Ready(Some(current.assignments.answer(&self.namespace, leader)));
             }
             *self.slot.borrow_mut() = Some(cx.waker().clone());
             Poll::Pending
         })
         .await
-    }
-
-    /// The assignments of the namespace of the client in `assignments`, as
-    /// the client gets them.
-    fn filter(&self, assignments: &Assignments) -> ShardAssignments {
-        let mut filtered = ShardAssignments {
-            namespaces: assignments
-                .namespace(&self.namespace)
-                .map(|namespace| (self.namespace.clone(), namespace.clone()))
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        };
-        if let Some(leader) = &self.leader {
-            let namespaces = filtered.namespaces.values_mut();
-            for assignment in namespaces.flat_map(|namespace| &mut namespace.assignments) {
-                assignment.leader.clone_from(leader);
-            }
-        }
-        filtered
     }
 }
 

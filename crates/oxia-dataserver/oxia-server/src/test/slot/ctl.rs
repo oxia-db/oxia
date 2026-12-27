@@ -18,6 +18,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use buffa::Message;
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::Slot;
 use oxia_async::watch;
@@ -234,13 +235,19 @@ async fn test_ctl_slot_assign() {
             assert!(latest.has_authority("oxia:6648"));
             assert!(!latest.has_authority("other:6648"));
             let mut client = latest.register_for_updates(b"", || unreachable!()).unwrap();
-            assert_eq!(client.next().await, Some(leading("server1")));
+            assert_eq!(
+                client.next().await,
+                Some(leading("server1").encode_to_bytes())
+            );
             // Both slots have a client that waits
             steps.wait().await;
             if is_pushed_to {
                 assign(slot_ctx, "server2").await;
             }
-            assert_eq!(client.next().await, Some(leading("server2")));
+            assert_eq!(
+                client.next().await,
+                Some(leading("server2").encode_to_bytes())
+            );
             assert_eq!(latest.leader(1), Some(b"server2".to_vec()));
         },
         stop,
@@ -354,6 +361,7 @@ async fn test_ctl_slot_lead_standalone() {
             let updates = state.assignments();
             let updates = updates.register_for_updates(b"", || Ok(b"localhost:6648".to_vec()));
             let assignments = updates.unwrap().next().await.unwrap();
+            let assignments = ShardAssignments::decode_from_slice(&assignments).unwrap();
             let namespace = &assignments.namespaces["default"];
             assert_eq!(namespace.key_sorting, KeySorting::KEY_SORTING_NATURAL);
             let leaders = namespace.assignments.iter();

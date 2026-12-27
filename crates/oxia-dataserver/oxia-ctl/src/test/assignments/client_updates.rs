@@ -16,17 +16,20 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::task::Context;
 
+use buffa::Message;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::{WakeCounter, poll_now};
+use oxia_proto::io::oxia::proto::v1::ShardAssignments;
+use oxia_proto::replication::KeySortingType;
 
 use super::*;
-use crate::SlotAssignments;
 use crate::assignments::tests::fixtures::{
-    assignments, namespace, no_leader, shard_assignment, single_shard_assignments, update,
-    with_unknown_field,
+    assignments, namespace, next, no_leader, shard_assignment, single_shard_assignments,
+    standalone, update, with_unknown_field,
 };
+use crate::{Assignments, SlotAssignments, generate_assignments};
 
-/// A client that comes once the slot_assignments is closed gets the assignments,
+/// A client that comes once the assignments are closed gets the assignments,
 /// then its stream ends, as in Go, which sends them before it waits: an
 /// update after the close doesn't reach it.
 #[test]
@@ -39,13 +42,13 @@ fn test_client_updates_next_after_close() {
         .register_for_updates(b"", no_leader)
         .unwrap();
     assert_eq!(
-        poll_now(updates.next()),
+        next(&mut updates),
         Poll::Ready(Some(single_shard_assignments("server1")))
     );
-    assert_eq!(poll_now(updates.next()), Poll::Ready(None));
+    assert_eq!(next(&mut updates), Poll::Ready(None));
 
     update(&slot_assignments, single_shard_assignments("server2"));
-    assert_eq!(poll_now(updates.next()), Poll::Ready(None));
+    assert_eq!(next(&mut updates), Poll::Ready(None));
 }
 
 /// A stream that ends, as when a send to its client fails, leaves the
@@ -80,7 +83,7 @@ fn test_client_updates_dropped_leaves_the_clients() {
     assert_eq!(wakes.count(), 1);
     assert_eq!(
         next.as_mut().poll(&mut cx),
-        Poll::Ready(Some(single_shard_assignments("server2")))
+        Poll::Ready(Some(single_shard_assignments("server2").encode_to_bytes()))
     );
 }
 
@@ -109,7 +112,7 @@ fn test_client_updates_next_without_the_namespace() {
 
     update(&slot_assignments, single_shard_assignments("server1"));
     assert_eq!(
-        poll_now(updates.next()),
+        next(&mut updates),
         Poll::Ready(Some(ShardAssignments::default()))
     );
     assert!(poll_now(updates.next()).is_pending());
@@ -131,5 +134,57 @@ fn test_client_updates_next_keeps_the_unknown_fields_of_the_namespace() {
         .register_for_updates(b"", no_leader)
         .unwrap();
     let expected = assignments(vec![(DEFAULT_NAMESPACE, default)]);
-    assert_eq!(poll_now(updates.next()), Poll::Ready(Some(expected)));
+    assert_eq!(next(&mut updates), Poll::Ready(Some(expected)));
+}
+
+/// The clients of a namespace, whatever their slot, get the same bytes of a version, which the ctl
+/// encoded once: those of the message with their namespace only.
+#[test]
+fn test_client_updates_next_shares_the_bytes() {
+    let of = |name, leader| {
+        let shards = vec![shard_assignment(1, leader, 0, u32::MAX)];
+        assignments(vec![(name, namespace(shards))])
+    };
+    let mut whole = of("a", "server1");
+    whole.namespaces.extend(of("b", "server2").namespaces);
+    whole.allowed_authorities = vec![b"server1:6648".to_vec()];
+    let version = Arc::new(Assignments::from(whole));
+    let slots = [(); 2].map(|()| {
+        let slot_assignments = SlotAssignments::new();
+        slot_assignments.update(Arc::clone(&version));
+        slot_assignments
+    });
+    for (name, leader) in [("a", "server1"), ("b", "server2")] {
+        let clients = [&slots[0], &slots[0], &slots[1]];
+        let answers = clients.map(|slot| {
+            let updates = slot.register_for_updates(name.as_bytes(), no_leader);
+            match poll_now(updates.unwrap().next()) {
+                Poll::Ready(Some(answer)) => answer,
+                other => panic!("{other:?}"),
+            }
+        });
+        for answer in &answers {
+            assert_eq!(*answer, of(name, leader).encode_to_vec());
+            assert_eq!(answer.as_ptr(), answers[0].as_ptr());
+        }
+    }
+}
+
+/// The clients of a standalone server get bytes of their own, with the authority of each as the
+/// leader.
+#[test]
+fn test_client_updates_next_standalone() {
+    let slot_assignments = standalone(2, KeySortingType::NATURAL);
+    for authority in ["localhost:6648", "127.0.0.1:6648"] {
+        let leader = || Ok(authority.as_bytes().to_vec());
+        let updates = slot_assignments.register_for_updates(b"", leader);
+        let mut expected = generate_assignments(2, KeySortingType::NATURAL);
+        for namespace in expected.namespaces.values_mut() {
+            for shard in &mut namespace.assignments {
+                shard.leader = authority.as_bytes().to_vec();
+            }
+        }
+        let answer = poll_now(updates.unwrap().next());
+        assert_eq!(answer, Poll::Ready(Some(expected.encode_to_bytes())));
+    }
 }

@@ -18,10 +18,12 @@
 use std::cell::RefCell;
 use std::task::Poll;
 
+use buffa::Message;
 use oxia_async::watch;
-use oxia_ctl::Ctl;
+use oxia_ctl::{Ctl, SlotAssignments};
 use oxia_db::tests::poll_now;
 use oxia_error::{ProtocolError, Status};
+use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::replication::KeySortingType;
 use oxia_shard::tests::{NAMESPACE, simulate};
 use roble::sim::SimFs;
@@ -63,7 +65,15 @@ async fn test_ctl_lead_standalone() {
                 let Poll::Ready(assignments) = given else {
                     panic!("no assignments")
                 };
-                let namespace = assignments.namespace(DEFAULT_NAMESPACE).unwrap();
+                let slot_assignments = SlotAssignments::new();
+                slot_assignments.update(assignments);
+                let leader = || Ok(b"a:1".to_vec());
+                let updates = slot_assignments.register_for_updates(b"", leader);
+                let Poll::Ready(Some(answer)) = poll_now(updates.unwrap().next()) else {
+                    panic!("no answer")
+                };
+                let answer = ShardAssignments::decode_from_slice(&answer).unwrap();
+                let namespace = &answer.namespaces[DEFAULT_NAMESPACE];
                 let shards: Vec<_> = namespace.assignments.iter().map(|s| s.shard).collect();
                 assert_eq!(shards, [0, 1, 2]);
             }

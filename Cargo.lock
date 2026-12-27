@@ -2622,6 +2622,7 @@ name = "oxia-ctl"
 version = "0.0.0-dev"
 dependencies = [
  "buffa",
+ "bytes",
  "compio",
  "compio-dst",
  "grpc-compio",

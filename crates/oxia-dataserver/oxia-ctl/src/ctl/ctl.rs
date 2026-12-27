@@ -24,6 +24,7 @@ use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use roble::Fs;
 
 use super::route_table::RouteTable;
+use crate::assignments::Logged;
 use crate::error::CtlError;
 use crate::manifest::{Binding, Manifest};
 use crate::{Assignments, ServerCtl};
@@ -121,13 +122,13 @@ impl<F: Fs> ServerCtl for Ctl<F> {
         let assignments = if self.manifest.is_none() {
             Assignments::standalone(assignments)
         } else {
-            let assignments = Assignments::from(assignments);
             if tracing::enabled!(tracing::Level::DEBUG) {
+                let assignments = Logged(&assignments);
                 tracing::debug!(?assignments, "Update shard assignments.");
             } else {
                 tracing::info!("Update shard assignments.");
             }
-            assignments
+            Assignments::from(assignments)
         };
         self.assignments.publish(Arc::new(assignments));
         Ok(())

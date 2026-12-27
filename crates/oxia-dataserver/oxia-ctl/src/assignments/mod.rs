@@ -20,6 +20,7 @@ mod assignments;
 mod client_updates;
 mod slot_assignments;
 
+pub(crate) use self::assignments::Logged;
 pub use self::assignments::{Assignments, generate_assignments};
 pub use self::client_updates::ClientUpdates;
 pub use self::slot_assignments::SlotAssignments;

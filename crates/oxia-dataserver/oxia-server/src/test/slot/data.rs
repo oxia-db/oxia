@@ -21,6 +21,7 @@ use std::pin::pin;
 use std::task::Poll;
 use std::time::Duration;
 
+use buffa::Message;
 use grpc_compio::server::SlotHandle;
 use oxia_async::watch;
 use oxia_ctl::{Assignments, Binding};
@@ -245,12 +246,18 @@ async fn test_data_slot_takes_the_assignments() {
     let mut client = assignments
         .register_for_updates(b"", || unreachable!())
         .unwrap();
-    assert_eq!(client.next().await, Some(leading("server2")));
+    assert_eq!(
+        client.next().await,
+        Some(leading("server2").encode_to_bytes())
+    );
     for leader in ["server3", "server4"] {
         publish(leader);
     }
     assert!(poll_now(client.next()).is_pending());
-    assert_eq!(client.next().await, Some(leading("server4")));
+    assert_eq!(
+        client.next().await,
+        Some(leading("server4").encode_to_bytes())
+    );
     assert!(poll_now(client.next()).is_pending());
 }
 

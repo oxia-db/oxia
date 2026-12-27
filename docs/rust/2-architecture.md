@@ -123,15 +123,15 @@ thing, the latest assignments. For the rest, they send each other the messages o
   with 1 once the message is written, and a shard recovers from its log at the next start.
   The library doesn't: whoever embeds the server chooses.
 - **The assignments are in one watch** (D52): every slot needs all of them, and none
-  changes them. The ctl stores each version once, with what the calls look up in it. A
-  task of each data slot waits for the next version, and keeps the slot's own reference
-  to it ([routing](3-routing.md) §9). The calls read that reference and never the watch:
-  each call of a client checks its authority against the assignments, and a look at the
-  watch, which takes no lock but which all the cores share, costs more than one at what a
-  core has alone (D39). The watch is Oxia's own (`oxia_async::watch`), which wakes the
-  slots in the order in which they came to wait.
-  tokio's picks an order at random, so a seed of the simulation would not give the same
-  run twice ([testing](5-testing.md) §5).
+  changes them. The ctl stores each version once, with what the calls look up in it and
+  the encoded answer of the clients of each namespace. A task of each data slot waits
+  for the next version, and keeps the slot's own reference to it
+  ([routing](3-routing.md) §9). The calls read that reference and never the watch: each
+  call of a client checks its authority against the assignments, and a look at the
+  watch, which takes no lock but which all the cores share, costs more than one at what
+  a core has alone (D39). The watch is Oxia's own (`oxia_async::watch`), which wakes the
+  slots in the order in which they came to wait. tokio's picks an order at random, so a
+  seed of the simulation would not give the same run twice ([testing](5-testing.md) §5).
 - **Start and close.** The start opens the `MANIFEST`, and checks that both ports are free.
   Then each data slot binds a socket of its own for each: a slot that can't fails the
   start, which stops the others. The start waits until the server is ready, or until its

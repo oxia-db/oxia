@@ -17,7 +17,7 @@ use super::*;
 /// The log of a new version shows the leaders of the shards, and the
 /// authorities, in order and as text.
 #[test]
-fn test_assignments_debug() {
+fn test_logged_debug() {
     let shard = |shard, leader: &str| ShardAssignment {
         shard,
         leader: leader.into(),
@@ -40,7 +40,7 @@ fn test_assignments_debug() {
         ..ShardAssignments::default()
     };
     assert_eq!(
-        format!("{:?}", Assignments::from(message)),
+        format!("{:?}", Logged(&message)),
         r#"Assignments { leaders: {"default": {}, "ns": {2: "", 3: "s3:1"}}, allowed_authorities: {"a\\xff:1", "b:1"}, .. }"#
     );
 }
@@ -53,13 +53,8 @@ fn test_assignments_standalone() {
     assert!(assignments.is_standalone());
     assert!(assignments.allows("any:6648"));
     assert_eq!((assignments.leader(0), assignments.leader(1)), (None, None));
-    let namespace = assignments.namespace(DEFAULT_NAMESPACE).unwrap();
-    let shards: Vec<_> = namespace
-        .assignments
-        .iter()
-        .map(|shard| shard.shard)
-        .collect();
-    assert_eq!(shards, [0, 1]);
+    assert!(assignments.has_namespace(DEFAULT_NAMESPACE));
+    assert!(!assignments.has_namespace("other"));
 }
 
 const fn shard(id: i64, min: u32, max: u32) -> Shard {

@@ -280,14 +280,16 @@ others of its connection.
 
 **One watch has the latest assignments** (D52), and the ctl owns it. The ctl makes a
 version of each update, with what the calls look up in it, the leader of each shard and
-the authorities that a call may name, and stores it in place of the one before. Each
-data slot subscribes to the watch before it serves. A task of the slot waits for the
-next version, keeps the slot's own reference to it, and wakes the streams of its
-clients. So the slots share each version, and copy only what a client is sent. A slot
-that was busy while several came takes the last one, as each client does in the Go
-server. The calls read the reference of their slot, which no other core touches
-([architecture](2-architecture.md) §2). The last that has a version frees it, whichever
-slot that is.
+the authorities that a call may name, and what the clients of each namespace get, which
+it encodes once. It stores the version in place of the one before. Each data slot
+subscribes to the watch before it serves. A task of the slot waits for the next version,
+keeps the slot's own reference to it, and wakes the streams of its clients. So the slots
+share each version, and copy nothing: every client of a namespace is sent the same
+bytes. Only a standalone server encodes the answer of each client, which names the
+authority that the client connected to as the leader. A slot that was busy while several
+came takes the last one, as each client does in the Go server. The calls read the
+reference of their slot, which no other core touches ([architecture](2-architecture.md)
+§2). The last that has a version frees it, whichever slot that is.
 
 **The updates get one order.** A coordinator that was deposed and doesn't know it yet
 can push while the new one does, each through a slot of its own. The updates go through

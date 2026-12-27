@@ -24,7 +24,7 @@ use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 use crate::assignments::tests::fixtures::{
-    assignments, assignments_with_authorities, namespace, no_leader, shard_assignment,
+    assignments, assignments_with_authorities, namespace, next, no_leader, shard_assignment,
     single_shard_assignments, standalone, update,
 };
 
@@ -87,7 +87,7 @@ fn test_shard_assignment_dispatcher_add_client() {
     let mut updates = slot_assignments
         .register_for_updates(DEFAULT_NAMESPACE.as_bytes(), no_leader)
         .unwrap();
-    assert_eq!(poll_now(updates.next()), Poll::Ready(Some(request)));
+    assert_eq!(next(&mut updates), Poll::Ready(Some(request)));
 
     let request = assignments(vec![(
         DEFAULT_NAMESPACE,
@@ -96,14 +96,14 @@ fn test_shard_assignment_dispatcher_add_client() {
     update(&slot_assignments, request.clone());
 
     // Should get the assignment update as they arrived from controller
-    assert_eq!(poll_now(updates.next()), Poll::Ready(Some(request.clone())));
+    assert_eq!(next(&mut updates), Poll::Ready(Some(request.clone())));
     drop(updates);
 
     // Should get the whole assignment with the update applied
     let mut updates = slot_assignments
         .register_for_updates(DEFAULT_NAMESPACE.as_bytes(), no_leader)
         .unwrap();
-    assert_eq!(poll_now(updates.next()), Poll::Ready(Some(request)));
+    assert_eq!(next(&mut updates), Poll::Ready(Some(request)));
 }
 
 #[test]
@@ -134,14 +134,14 @@ fn test_shard_assignment_dispatcher_multiple_namespaces() {
         .register_for_updates(b"test-ns-1", no_leader)
         .unwrap();
     let expected = assignments(vec![("test-ns-1", test_ns_1)]);
-    assert_eq!(poll_now(updates.next()), Poll::Ready(Some(expected)));
+    assert_eq!(next(&mut updates), Poll::Ready(Some(expected)));
 
     // If namespace is not passed, it will use "default"
     let mut updates = slot_assignments
         .register_for_updates(b"", no_leader)
         .unwrap();
     let expected = assignments(vec![("default", default)]);
-    assert_eq!(poll_now(updates.next()), Poll::Ready(Some(expected)));
+    assert_eq!(next(&mut updates), Poll::Ready(Some(expected)));
 
     // If the namespace is not valid, we'll get an error
     let err = slot_assignments
@@ -247,7 +247,7 @@ fn test_shard_assignment_dispatcher_client_assignments_do_not_include_authoritie
     let mut updates = slot_assignments
         .register_for_updates(DEFAULT_NAMESPACE.as_bytes(), no_leader)
         .unwrap();
-    let Poll::Ready(Some(response)) = poll_now(updates.next()) else {
+    let Poll::Ready(Some(response)) = next(&mut updates) else {
         panic!("no assignments");
     };
     assert!(response.allowed_authorities.is_empty());
@@ -262,7 +262,7 @@ fn test_shard_assignment_dispatcher_busy_client_gets_latest_assignments() {
     let mut updates = slot_assignments
         .register_for_updates(DEFAULT_NAMESPACE.as_bytes(), no_leader)
         .unwrap();
-    let first = poll_now(updates.next());
+    let first = next(&mut updates);
     // Two updates arrive while the client is still busy sending the initial
     // assignments
     update(&slot_assignments, single_shard_assignments("server2"));
@@ -275,7 +275,7 @@ fn test_shard_assignment_dispatcher_busy_client_gets_latest_assignments() {
     // The client is not cut off: once done with the initial assignments, it
     // sends the latest ones
     assert_eq!(
-        poll_now(updates.next()),
+        next(&mut updates),
         Poll::Ready(Some(single_shard_assignments("server3")))
     );
     assert!(poll_now(updates.next()).is_pending());
@@ -304,7 +304,7 @@ fn test_shard_assignment_dispatcher_register_for_updates_returns_on_close() {
         .register_for_updates(b"", no_leader)
         .unwrap();
     assert_eq!(
-        poll_now(updates.next()),
+        next(&mut updates),
         Poll::Ready(Some(single_shard_assignments("server1")))
     );
 
@@ -368,7 +368,7 @@ fn test_shard_assignment_dispatcher_closed() {
     assert!(poll_now(slot_assignments.closed()).is_ready());
 }
 
-/// Dropping the slot_assignments closes it: the streams that wait end.
+/// Dropping the assignments of a slot closes them: the streams that wait end.
 #[test]
 fn test_shard_assignment_dispatcher_drop_ends_the_streams() {
     let slot_assignments = SlotAssignments::new();
@@ -444,13 +444,13 @@ fn test_shard_assignment_dispatcher_standalone() {
     ]);
     default.key_sorting = KeySorting::KEY_SORTING_NATURAL.into();
     let expected = assignments(vec![(DEFAULT_NAMESPACE, default)]);
-    assert_eq!(poll_now(updates.next()), Poll::Ready(Some(expected)));
+    assert_eq!(next(&mut updates), Poll::Ready(Some(expected)));
 
     // Another client gets its own authority
     let mut updates = slot_assignments
         .register_for_updates(b"", || Ok(b"127.0.0.1:6648".to_vec()))
         .unwrap();
-    let Poll::Ready(Some(response)) = poll_now(updates.next()) else {
+    let Poll::Ready(Some(response)) = next(&mut updates) else {
         panic!("no assignments");
     };
     let leaders: Vec<_> = response.namespaces[DEFAULT_NAMESPACE]

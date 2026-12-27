@@ -12,49 +12,59 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A version of the assignments, with what the requests look up in it, and those of a
-//! standalone server.
+//! A version of the assignments, with what the requests look up in it and what the clients get,
+//! and those of a standalone server.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
+use buffa::Message;
+use bytes::Bytes;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
     Int32HashRange, NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardKeyRouter,
 };
 use oxia_proto::replication::KeySortingType;
 
-/// A version of the assignments: the message that the coordinator sent, and
-/// what the requests look up in it. The ctl makes it, and the data slots share it.
-#[derive(Default)]
+/// A version of the assignments: what the requests look up in it, and what the clients that ask
+/// for the assignments get. The ctl makes it, once, and the data slots share it.
+#[derive(Debug, Default)]
 pub struct Assignments {
-    message: ShardAssignments,
-    /// The leader of each shard, as the message names it: empty when it names
-    /// none.
+    /// The leader of each shard, as the coordinator names it: empty when it
+    /// names none.
     leaders: HashMap<i64, Vec<u8>>,
     /// The authorities that the requests may name.
     allowed_authorities: HashSet<Vec<u8>>,
-    /// Whether the server runs standalone: it leads every shard, and the
-    /// assignments name as their leader the authority that each client
-    /// connected to.
-    standalone: bool,
+    answers: Answers,
+}
+
+/// What a client gets of a version: the message with the assignments of its namespace only, as Go's
+/// `filterByNamespace`, without the authorities that the requests may name, nor the fields of the
+/// whole message that the server doesn't know.
+#[derive(Debug)]
+enum Answers {
+    /// The one of each namespace, encoded, which all its clients share.
+    Encoded(HashMap<String, Bytes>),
+    /// Those of a standalone server, which leads every shard: the message, which names no leader.
+    /// Each client gets the authority that it connected to as the leader, so its answer is its own.
+    Standalone(ShardAssignments),
+}
+
+impl Default for Answers {
+    fn default() -> Self {
+        Answers::Encoded(HashMap::new())
+    }
 }
 
 impl From<ShardAssignments> for Assignments {
     fn from(message: ShardAssignments) -> Self {
-        let leaders = message
-            .namespaces
-            .values()
-            .flat_map(|namespace| &namespace.assignments)
-            .map(|assignment| (assignment.shard, assignment.leader.clone()))
-            .collect();
-        let allowed_authorities = message.allowed_authorities.iter().cloned().collect();
-        Assignments {
-            message,
-            leaders,
-            allowed_authorities,
-            standalone: false,
-        }
+        let mut assignments = Assignments::without_answers(&message);
+        let answers = message.namespaces.into_iter().map(|(name, namespace)| {
+            let answer = encode_answer(&name, namespace);
+            (name, answer)
+        });
+        assignments.answers = Answers::Encoded(answers.collect());
+        assignments
     }
 }
 
@@ -63,9 +73,24 @@ impl Assignments {
     /// gets as the leader of every shard the authority that it connected to.
     #[must_use]
     pub fn standalone(message: ShardAssignments) -> Self {
+        let assignments = Assignments::without_answers(&message);
         Assignments {
-            standalone: true,
-            ..message.into()
+            answers: Answers::Standalone(message),
+            ..assignments
+        }
+    }
+
+    /// What the requests look up in `message`.
+    fn without_answers(message: &ShardAssignments) -> Self {
+        let namespaces = message.namespaces.values();
+        let leaders = namespaces
+            .flat_map(|namespace| &namespace.assignments)
+            .map(|assignment| (assignment.shard, assignment.leader.clone()))
+            .collect();
+        Assignments {
+            leaders,
+            allowed_authorities: message.allowed_authorities.iter().cloned().collect(),
+            answers: Answers::default(),
         }
     }
 
@@ -81,35 +106,66 @@ impl Assignments {
     /// allow.
     #[must_use]
     pub fn allows(&self, authority: &str) -> bool {
-        self.standalone || self.allowed_authorities.contains(authority.as_bytes())
+        self.is_standalone() || self.allowed_authorities.contains(authority.as_bytes())
     }
 
     /// Whether the server runs standalone: the leader of every shard is then the authority that
     /// each client connected to.
     #[must_use]
     pub fn is_standalone(&self) -> bool {
-        self.standalone
+        matches!(self.answers, Answers::Standalone(_))
     }
 
-    /// The namespace `name`, with its shards.
+    /// Whether they have the namespace `name`.
     #[must_use]
-    pub fn namespace(&self, name: &str) -> Option<&NamespaceShardsAssignment> {
-        self.message.namespaces.get(name)
+    pub fn has_namespace(&self, name: &str) -> bool {
+        match &self.answers {
+            Answers::Encoded(answers) => answers.contains_key(name),
+            Answers::Standalone(message) => message.namespaces.contains_key(name),
+        }
     }
+
+    /// What a client of the namespace `name` gets, encoded: an empty message if they don't have the
+    /// namespace. In a standalone server, `leader` leads every shard.
+    pub(super) fn answer(&self, name: &str, leader: Option<&[u8]>) -> Bytes {
+        match &self.answers {
+            Answers::Encoded(answers) => answers.get(name).cloned().unwrap_or_default(),
+            Answers::Standalone(message) => {
+                let Some(mut namespace) = message.namespaces.get(name).cloned() else {
+                    return Bytes::new();
+                };
+                for assignment in &mut namespace.assignments {
+                    assignment.leader = leader.unwrap_or_default().to_vec();
+                }
+                encode_answer(name, namespace)
+            }
+        }
+    }
+}
+
+/// The message with the namespace `name` only.
+fn encode_answer(name: &str, namespace: NamespaceShardsAssignment) -> Bytes {
+    let answer = ShardAssignments {
+        namespaces: [(name.to_owned(), namespace)].into_iter().collect(),
+        ..Default::default()
+    };
+    answer.encode_to_bytes()
 }
 
 /// What the log of a new version is read for, in order and as text: the leader
 /// of each shard of each namespace, and the authorities.
-impl fmt::Debug for Assignments {
+pub(crate) struct Logged<'a>(pub(crate) &'a ShardAssignments);
+
+impl fmt::Debug for Logged<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = |bytes: &Vec<u8>| bytes.escape_ascii().to_string();
         let leaders = |namespace: &NamespaceShardsAssignment| -> BTreeMap<_, _> {
             let shards = namespace.assignments.iter();
             shards.map(|s| (s.shard, text(&s.leader))).collect()
         };
-        let namespaces = self.message.namespaces.iter();
+        let namespaces = self.0.namespaces.iter();
         let namespaces: BTreeMap<_, _> = namespaces.map(|(name, n)| (name, leaders(n))).collect();
-        let authorities: BTreeSet<_> = self.allowed_authorities.iter().map(text).collect();
+        let authorities: BTreeSet<_> = self.0.allowed_authorities.iter().map(text).collect();
         f.debug_struct("Assignments")
             .field("leaders", &namespaces)
             .field("allowed_authorities", &authorities)
