@@ -16,8 +16,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::pin::pin;
-use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use buffa::EnumValue;
@@ -28,7 +27,7 @@ use oxia_rt::{JoinHandle, spawn, yield_now};
 use super::*;
 use crate::leader::tests::{
     Env, Lc, NAMESPACE, SHARD, add_follower, add_observer, become_leader, become_leader_request,
-    become_leader_with, freeze, new_term, read_all, simulate, write,
+    become_leader_with, freeze, new_term, panicking_waker, read_all, simulate, write,
 };
 use crate::stream::LocalClient;
 use crate::{
@@ -683,16 +682,10 @@ async fn a_change_that_panics_does_not_hold_up_the_close() {
 /// say that it closed its files.
 #[compio::test]
 async fn a_shard_whose_replica_panicked_fails_to_close() {
-    struct Panics;
-    impl Wake for Panics {
-        fn wake(self: Arc<Self>) {
-            panic!("the client that waits for the answer");
-        }
-    }
     simulate(async |env| {
         let lc = env.leader(1).await;
         let mut written = pin!(lc.write(puts(vec![put("a", "a")])).await.unwrap());
-        let waker = Waker::from(Arc::new(Panics));
+        let waker = panicking_waker();
         let answered = written.as_mut().poll(&mut Context::from_waker(&waker));
         assert!(answered.is_pending());
         env.eventually(async || lc.applied_offset().await == 0)

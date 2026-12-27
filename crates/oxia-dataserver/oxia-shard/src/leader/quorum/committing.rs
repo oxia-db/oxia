@@ -31,7 +31,6 @@ use super::quorum::State;
 use super::votes::Ack;
 use crate::env::ShardEnv;
 use crate::error::ShardError;
-use crate::log::Log;
 use crate::replica::Answer;
 
 /// What is on its way to the disk, in the order of the log.
@@ -44,7 +43,7 @@ pub(super) enum InFlight {
 
 /// The task of a [`Quorum`](super::Quorum), which counts the votes: of the leader, for each entry
 /// that is durable, whose answer then goes to the replica, and of the followers, as their acks come.
-/// It commits an entry once a majority holds it, and gives the log back at the end of the term.
+/// It commits an entry once a majority holds it, and has the log settled at the end of the term.
 pub(super) struct Committing<F: Fs, R> {
     /// Its context, which ends with the term.
     pub(super) ctx: CancellationToken,
@@ -61,13 +60,11 @@ pub(super) struct Committing<F: Fs, R> {
     /// Where the answers of the durable entries go: the replica gives them, as it applies these.
     pub(super) to_apply: mpsc::UnboundedSender<Answer>,
     pub(super) acks: mpsc::UnboundedReceiver<Ack>,
-    /// Where the log goes at the end.
-    pub(super) give_back: Resolver<Log>,
 }
 
 impl<F: Fs + 'static, R: 'static> Committing<F, R> {
-    /// Counts until the context is cancelled. The term then ends, and the log goes back once every
-    /// entry in flight is durable, or dropped.
+    /// Counts until the context is cancelled. The term then ends, and the log is
+    /// settled once every entry in flight is durable, or dropped.
     pub(super) async fn run_event_loop(mut self) {
         let ctx = self.ctx.clone();
         let mut cancelled = pin!(ctx.cancelled());
@@ -113,9 +110,7 @@ impl<F: Fs + 'static, R: 'static> Committing<F, R> {
         }
         let mut state = self.state.borrow_mut();
         state.count();
-        if let Some(log) = state.log.take() {
-            self.give_back.resolve(log);
-        }
+        state.settled_log = state.log.take();
     }
 
     fn on_ack(&mut self, ack: &Ack) {

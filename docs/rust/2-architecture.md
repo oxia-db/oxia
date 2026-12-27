@@ -429,7 +429,8 @@ shards.
 
 As the term ends, a write that waits for room is in no log, and whoever made it hears that
 the shard doesn't lead. The task then ends the downstreams, waits until the entries in flight
-are durable, or dropped, counts the last acks, and gives the log back. The replica ends too:
+are durable, or dropped, and counts the last acks. The leader takes the log from the quorum
+once the task has ended. The replica ends too:
 whoever waits for an entry that it didn't apply hears so, with its offset.
 
 **The upstream has a loop** (D53). One task alone has the log, the entries in flight,

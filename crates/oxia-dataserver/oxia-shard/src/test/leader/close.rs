@@ -17,8 +17,9 @@
 use oxia_proto::io::oxia::proto::v1::Status;
 use std::pin::pin;
 use std::rc::Rc;
+use std::task::Context;
 
-use super::fixtures::{for_each_failing_op, simulate};
+use super::fixtures::{NAMESPACE, for_each_failing_op, panicking_waker, simulate};
 use super::requests::{
     become_leader, become_leader_request, delete_shard, follower_head, get, new_term, write,
 };
@@ -26,7 +27,10 @@ use crate::error::ShardError;
 use crate::leader::quorum::{MAX_UNAPPLIED_WRITES, Proposal, ProposalWriter};
 use crate::state::{ShardRole, ShardState};
 use crate::storage;
-use crate::{Leadership, NewFollower, Observer, Role, Shard};
+use crate::stream::LocalClient;
+use crate::{
+    Leadership, NewFollower, Observer, Role, Shard, ShardControl, ShardReplication, ShardWriter,
+};
 use oxia_async::CancellationToken;
 use oxia_db::tests::{poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
@@ -392,6 +396,73 @@ async fn test_leader_controller_is_feature_enabled_after_close() {
             .await;
         lc.close().await.unwrap();
         assert!(!lc.has_feature(Feature::FEATURE_DB_CHECKSUM).await);
+    })
+    .await;
+}
+
+/// Whatever ends a term, its log comes back whole, with nothing in flight: every write that the leader
+/// took is there, and has its answer.
+#[compio::test]
+async fn the_log_of_a_term_that_ends_has_the_writes_in_flight() {
+    for change in ["new term", "truncate", "snapshot"] {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            let mut written = Vec::new();
+            for key in ["a", "b", "c"] {
+                written.push(lc.write(puts(vec![put(key, "v")])).await.unwrap());
+            }
+            match change {
+                "new term" => {
+                    let fenced = new_term(&lc, 2).await.unwrap();
+                    let head = fenced.head_entry_id;
+                    assert_eq!((head.term, head.offset), (1, 2));
+                }
+                "truncate" => {
+                    assert_eq!(lc.truncate(NAMESPACE, 1, 2).await.unwrap(), 2);
+                }
+                _ => {
+                    let (leader, requests, replies) = LocalClient::open(1);
+                    // It sends no chunk: the leader steps down all the same
+                    leader.finish().await;
+                    let installed = lc.install_snapshot(NAMESPACE, 1, None, requests, replies);
+                    installed.await.unwrap();
+                }
+            }
+            assert_ne!(lc.role().await, Role::Leader, "{change}");
+            for (answer, offset) in written.into_iter().zip(0..) {
+                match answer.await {
+                    Ok(_) => {}
+                    Err(ShardError::NotApplied { offset: of }) => assert_eq!(of, offset),
+                    Err(err) => panic!("{change}: {err}"),
+                }
+            }
+            assert_eq!(lc.log().await.last_offset(), 2, "{change}");
+            lc.close().await.unwrap();
+            let lc = env.open().await;
+            assert_eq!(lc.log().await.last_offset(), 2, "{change}");
+            lc.close().await.unwrap();
+        })
+        .await;
+    }
+}
+
+/// A term whose quorum has a task that panicked doesn't end as one that ended well: nobody knows what
+/// became of what was in flight, and the shard goes on with none of it.
+#[compio::test]
+async fn a_term_whose_quorum_panicked_does_not_end_well() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let quorum = lc.quorum().await;
+        let mut settled = pin!(quorum.settled());
+        let waker = panicking_waker();
+        let polled = settled.as_mut().poll(&mut Context::from_waker(&waker));
+        assert!(polled.is_pending());
+
+        let err = new_term(&lc, 2).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        let err = lc.get_status().await.unwrap_err();
+        assert!(matches!(err, ShardError::NotMember), "{err}");
+        lc.close().await.unwrap();
     })
     .await;
 }

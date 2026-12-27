@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use buffa::Message;
-use oxia_async::{CancellationToken, Promise as Given, Resolver, Tasks, promise};
+use oxia_async::{CancellationToken, Resolver, Tasks, promise};
 use oxia_metrics::{SyncGauge, Unit, labels_for_shard, new_sync_gauge};
 use oxia_proto::replication::{EntryId, LogEntry};
 use oxia_rt::yield_now;
@@ -92,8 +92,11 @@ pub(crate) struct Quorum<F: Fs, R> {
 /// Whoever borrows it waits for nothing meanwhile. To resolve a promise, to start a task or to
 /// cancel one inside a borrow is fine: that only wakes tasks, which run later.
 pub(super) struct State {
-    /// None once it went back, at the end of the term.
+    /// None once the term has ended.
     pub(super) log: Option<Log>,
+    /// The log from then on, with nothing in flight: only its task puts it here, as the last that it
+    /// does, for [`close`](Quorum::close).
+    pub(super) settled_log: Option<Log>,
     pub(super) votes: Votes,
     /// Whether it refuses the writes, for a split.
     is_frozen: bool,
@@ -126,25 +129,21 @@ impl State {
     }
 }
 
-/// What a quorum starts with, for the leader: the quorum, the answers of its proposals, for
-/// the replica to give, and the log, which it gives back as it [closes](Quorum::close).
-pub(crate) type Started<F, R> = (Quorum<F, R>, Answers, Given<Log>);
-
 impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
     /// Leads the term of `replica`, which applies the entries that it writes to `log`, in an
     /// ensemble of `replication_factor` members, none of which gets its entries yet. `leader_head`
-    /// is where the log ends.
+    /// is where the log ends. It comes with the answers of its proposals, for the replica to give.
     pub(crate) fn new(
         ctx: CancellationToken,
         replica: &Replica<F, R>,
         log: Log,
         leader_head: EntryId,
         replication_factor: u32,
-    ) -> Started<F, R> {
-        let (started, committing) =
+    ) -> (Self, Answers) {
+        let (quorum, answers, committing) =
             Self::with_loop_held_back(ctx, replica, log, leader_head, replication_factor);
-        started.0.tasks.spawn(committing.run_event_loop());
-        started
+        quorum.tasks.spawn(committing.run_event_loop());
+        (quorum, answers)
     }
 
     /// The quorum of [`new`](Self::new), and what runs its loop, which hasn't started: a test runs it
@@ -155,7 +154,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
         log: Log,
         leader_head: EntryId,
         replication_factor: u32,
-    ) -> (Started<F, R>, Committing<F, R>) {
+    ) -> (Self, Answers, Committing<F, R>) {
         let env = Rc::clone(replica.env());
         let labels = labels_for_shard(&env.namespace, env.shard);
         let gauge = |name, description| new_sync_gauge(name, description, Unit::NONE, &labels);
@@ -163,11 +162,11 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
         let (in_flight, to_settle) = mpsc::unbounded_channel();
         let (to_count, acks) = mpsc::unbounded_channel();
         let (to_apply, answers) = mpsc::unbounded_channel();
-        let (give_back, given_back) = promise();
         let reader = log.reader().clone();
         let mut state = State {
             votes: Votes::new(replication_factor, reader.durable_offset()),
             log: Some(log),
+            settled_log: None,
             is_frozen: false,
             waiting: Vec::new(),
             downstreams: BTreeMap::new(),
@@ -190,7 +189,6 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
             failed_offset: None,
             to_apply,
             acks,
-            give_back,
         };
         let quorum = Quorum {
             term: replica.term().number,
@@ -205,7 +203,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
             tasks,
             env,
         };
-        ((quorum, answers, given_back), committing)
+        (quorum, answers, committing)
     }
 }
 
@@ -368,12 +366,16 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     }
 
     /// Ends the term: takes no more proposals, stops sending the entries, and waits for
-    /// those in flight. Returns the `log`, which it gives back, and which then ends where the
-    /// member says it does.
-    pub(crate) async fn close(&self, log: Given<Log>) -> Log {
+    /// those in flight. Returns the log, which then ends where the member says it does. It is only
+    /// closed once.
+    ///
+    /// # Panics
+    ///
+    /// If its task panicked: nobody knows then what became of the entries in flight.
+    pub(crate) async fn close(&self) -> Log {
         self.tasks.close().await;
-        let log = log.await;
-        log.expect("the task that gives the log back panicked")
+        let log = self.state.borrow_mut().settled_log.take();
+        log.expect("the task that settles the log panicked")
     }
 }
 

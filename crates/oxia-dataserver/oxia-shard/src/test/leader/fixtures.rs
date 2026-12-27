@@ -16,6 +16,8 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::task::{Wake, Waker};
 use std::time::Duration;
 
 use buffa::Message;
@@ -459,4 +461,15 @@ pub(in crate::leader) async fn for_each_failing_op(mut test: impl AsyncFnMut(u64
     while test(n).await {
         n += 1;
     }
+}
+
+/// What a task wakes, and panics of it: whoever keeps a promise of a future that this polled.
+pub(crate) fn panicking_waker() -> Waker {
+    struct Panics;
+    impl Wake for Panics {
+        fn wake(self: Arc<Self>) {
+            panic!("the one who waits for the answer");
+        }
+    }
+    Waker::from(Arc::new(Panics))
 }

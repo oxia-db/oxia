@@ -39,8 +39,6 @@ use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Role, SplitRange
 pub(crate) struct Leader<F: Fs, R> {
     pub(super) replica: Replica<F, R>,
     pub(super) quorum: Rc<Quorum<F, R>>,
-    /// The log, which the quorum gives back as it ends.
-    pub(super) log: Promise<Log>,
     pub(super) sessions: Rc<Sessions>,
     /// Those that propose on their own: the records of the checksum, and the filter of a split
     /// child. Their context is the one of the leader, the parent of the others.
@@ -150,13 +148,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         let Leader {
             mut replica,
             quorum,
-            log,
             sessions,
             tasks,
         } = self;
         replica.publish(Role::Fenced);
         tasks.ctx().cancel();
-        let log = quorum.close(log).await;
+        let log = quorum.close().await;
         replica.stop().await;
         // The proposals of the others are answered: they end
         sessions.close().await;

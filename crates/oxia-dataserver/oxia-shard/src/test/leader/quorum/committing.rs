@@ -20,7 +20,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use buffa::Message;
-use oxia_async::{Promise as Given, promise};
+use oxia_async::promise;
 use oxia_db::tests::{poll_now, put, puts, write_entry};
 use oxia_db::{Database, INVALID_OFFSET};
 use oxia_proto::proto::SessionMetadata;
@@ -31,10 +31,9 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::leader::quorum::Committed;
-use crate::leader::quorum::quorum::{MAX_APPENDS_IN_A_ROW, MAX_UNAPPLIED_WRITES, Quorum, Started};
+use crate::leader::quorum::quorum::{MAX_APPENDS_IN_A_ROW, MAX_UNAPPLIED_WRITES, Quorum};
 use crate::leader::quorum::{FollowerHead, Observer, Proposal, ProposalWriter, Voter};
 use crate::leader::tests::{Env, SHARD, simulate};
-use crate::log::Log;
 use crate::log::LogReader;
 #[cfg(not(target_env = "msvc"))]
 use crate::log::tests::open_log;
@@ -608,10 +607,10 @@ async fn a_proposal_allocates_nothing_more_in_the_quorum() {
 #[compio::test]
 async fn the_future_of_the_task_is_small() {
     simulate(async |env| {
-        let (started, committing, replica) = parts(&env, 1).await;
+        let (quorum, _answers, committing, replica) = parts(&env, 1).await;
         let size = size_of_val(&committing.run_event_loop());
         assert!(size <= 1536, "{size}");
-        drop(started);
+        drop(quorum);
         replica.into_db().await.close().await.unwrap();
     })
     .await;
@@ -624,14 +623,15 @@ async fn parts(env: &Env, replication_factor: u32) -> Parts {
     replica.set_term(1, None).await.unwrap();
     let head = log.reader().last_entry_id().await.unwrap();
     let ctx = CancellationToken::new();
-    let (started, committing) =
+    let (quorum, answers, committing) =
         Quorum::with_loop_held_back(ctx, &replica, log, head, replication_factor);
-    (started, committing, replica)
+    (quorum, answers, committing, replica)
 }
 
 type Fake = FakeReplicationProvider;
 type Parts = (
-    Started<SimFs, Fake>,
+    Quorum<SimFs, Fake>,
+    Answers,
     Committing<SimFs, Fake>,
     Replica<SimFs, Fake>,
 );
@@ -642,7 +642,6 @@ struct Term {
     quorum: Rc<Quorum<SimFs, Fake>>,
     committing: Pin<Box<dyn Future<Output = ()>>>,
     answers: Answers,
-    log: Given<Log>,
     reader: LogReader,
     replica: Replica<SimFs, Fake>,
 }
@@ -650,13 +649,11 @@ struct Term {
 impl Term {
     /// The leader, alone until the test attaches others, of an ensemble of `replication_factor`.
     async fn new(env: &Env, replication_factor: u32) -> Self {
-        let (started, committing, replica) = parts(env, replication_factor).await;
-        let (quorum, answers, log) = started;
+        let (quorum, answers, committing, replica) = parts(env, replication_factor).await;
         Term {
             quorum: Rc::new(quorum),
             committing: Box::pin(committing.run_event_loop()),
             answers,
-            log,
             reader: replica.log().clone(),
             replica,
         }
@@ -719,7 +716,10 @@ impl Term {
 
     /// Ends the term, and closes its files. Returns what still tells how far the log went.
     async fn close(self) -> LogReader {
-        let ((), log) = tokio::join!(self.committing, self.quorum.close(self.log));
+        // The quorum waits for the tasks that it started, and not for this one
+        self.quorum.tasks.ctx().cancel();
+        self.committing.await;
+        let log = self.quorum.close().await;
         let replica = self.replica;
         // The test may have closed the log
         let _ = storage::close(log, replica).await;

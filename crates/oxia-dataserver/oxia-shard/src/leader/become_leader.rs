@@ -79,7 +79,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     };
     let env = Rc::clone(replica.env());
     let tasks = Tasks::new(env.ctx.child_token());
-    let (quorum, answers, log) = Quorum::new(
+    let (quorum, answers) = Quorum::new(
         tasks.ctx().child_token(),
         &replica,
         log,
@@ -91,7 +91,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     let stored_sessions = match caught_up.await {
         Ok(stored_sessions) => stored_sessions,
         Err(error) => {
-            let log = quorum.close(log).await;
+            let log = quorum.close().await;
             return (Some(ShardState::new(log, replica)), Err(error));
         }
     };
@@ -105,7 +105,6 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     let leader = Leader {
         replica: replica.start(tasks.ctx().child_token(), applying),
         quorum,
-        log,
         sessions: Rc::new(sessions),
         tasks,
     };
