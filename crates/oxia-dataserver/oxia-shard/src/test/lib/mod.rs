@@ -14,6 +14,8 @@
 
 //! What the tests of the other modules, and of the crates that build on this one, run on.
 
+#[cfg(test)]
+pub(crate) mod files;
 mod fixtures;
 
 pub use self::fixtures::count_leader;
