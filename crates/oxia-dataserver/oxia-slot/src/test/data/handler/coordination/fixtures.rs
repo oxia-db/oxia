@@ -12,23 +12,31 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use buffa::view::OwnedView;
 use buffa::{Message, MessageView};
 use bytes::Bytes;
+use grpc_compio::server::{Slot, SlotBridge, SlotContext, Slots};
+use grpc_compio::{Request, Response};
+use oxia_async::{CancellationToken, watch};
+use oxia_config::Config;
 use oxia_db::tests::Logs;
-use oxia_db::{Factory, FactoryConfig};
 use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
-use oxia_shard::provider::{GrpcReplicationProvider, ReplicationProvider};
-use oxia_shard::tests::{TempDir, log_buffer, log_config};
-use oxia_shard::{
-    Director, DirectorConfig, LeaderCount, Leadership, LocalShard, ShardControl, ShardDirector,
+use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
+use oxia_shard::provider::{
+    GrpcReplicationProvider, ReplicationProvider, ReplicationProviderFactory,
 };
+use oxia_shard::tests::TempDir;
+use oxia_shard::{Director, LeaderCount, Leadership, LocalShard, ShardControl, ShardDirector};
 use roble::sim::SimFs;
 
-use crate::data::handler::coordination;
+use crate::data::handler::CoordinationService;
+use crate::tests::fixtures::no_routes;
+use crate::{CtlSlot, DataSlot, DataSlotConfig};
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
@@ -58,9 +66,9 @@ pub(super) fn become_leader(shard: i64, term: i64) -> BecomeLeaderRequest {
     }
 }
 
-/// The view of `message`, as the codec decodes it.
-fn view<V: MessageView<'static>>(message: &[u8]) -> OwnedView<V> {
-    OwnedView::decode(Bytes::copy_from_slice(message)).unwrap()
+/// The request with `message`, as the codec decodes it.
+fn request<V: MessageView<'static>>(message: &[u8]) -> Request<OwnedView<V>> {
+    Request::new(OwnedView::decode(Bytes::copy_from_slice(message)).unwrap())
 }
 
 /// The lines that `body` logs from the module, from the info level on.
@@ -90,8 +98,9 @@ pub(super) type Sd<R = GrpcReplicationProvider> = LocalShard<SimFs, R>;
 pub(super) struct Env<R: ReplicationProvider + 'static = GrpcReplicationProvider> {
     pub(super) fs: SimFs,
     pub(super) director: Rc<Director<SimFs, R>>,
+    service: CoordinationService<Director<SimFs, R>>,
     /// The directory of the logs, on the disk.
-    pub(super) wal_dir: TempDir,
+    pub(super) wal_dir: Arc<TempDir>,
 }
 
 impl<R: ReplicationProvider + 'static> Env<R> {
@@ -113,22 +122,20 @@ impl<R: ReplicationProvider + 'static> Env<R> {
         shard
     }
 
-    /// The answer of the handler of `path` to `message`.
+    /// The answer of the service to a call of `path` with `message`.
     pub(super) async fn answer(&self, path: &str, message: &[u8]) -> Result<Bytes, Status> {
-        let director = &*self.director;
-        match path {
-            NEW_TERM => coordination::new_term(director, &view(message)).await,
-            BECOME_LEADER => coordination::become_leader(director, &view(message)).await,
-            DELETE_SHARD => {
-                let leave = async |id| director.remove(id);
-                coordination::delete_shard(director, &view(message), leave).await
-            }
-            ADD_FOLLOWER => coordination::add_follower(director, &view(message)).await,
-            REMOVE_OBSERVER => coordination::remove_observer(director, &view(message)).await,
-            FREEZE_SHARD => coordination::freeze_shard(director, &view(message)).await,
-            GET_STATUS => coordination::get_status(director, &view(message)).await,
+        let service = &self.service;
+        let answered = match path {
+            NEW_TERM => service.new_term(request(message)).await,
+            BECOME_LEADER => service.become_leader(request(message)).await,
+            DELETE_SHARD => service.delete_shard(request(message)).await,
+            ADD_FOLLOWER => service.add_follower(request(message)).await,
+            REMOVE_OBSERVER => service.remove_observer(request(message)).await,
+            FREEZE_SHARD => service.freeze_shard(request(message)).await,
+            GET_STATUS => service.get_status(request(message)).await,
             path => unreachable!("{path} is a stream"),
-        }
+        };
+        answered.map(Response::into_inner)
     }
 
     /// Calls `path` with `request`, which names the shard: its response, if
@@ -141,43 +148,76 @@ impl<R: ReplicationProvider + 'static> Env<R> {
     }
 }
 
-/// Runs `test` on the shards of a slot whose followers are reached over TCP.
-pub(super) async fn simulate(test: impl AsyncFnOnce(Env)) {
+/// Runs `test` on a data slot, whose followers are reached over TCP.
+pub(super) async fn simulate(test: impl AsyncFn(Env) + Send + Sync + 'static) {
     simulate_with(|| GrpcReplicationProvider::new(None, String::new), test).await;
 }
 
-/// Runs `test` on the shards of a slot whose followers `replication_provider` reaches.
+/// Runs `test` on a data slot, on a new simulated filesystem, whose followers the provider that
+/// `replication_provider` makes reaches.
 pub(super) async fn simulate_with<R: ReplicationProvider + 'static>(
-    replication_provider: impl FnOnce() -> Rc<R>,
-    test: impl AsyncFnOnce(Env<R>),
+    replication_provider: impl Fn() -> Rc<R> + Send + Sync + 'static,
+    test: impl AsyncFn(Env<R>) + Send + Sync + 'static,
 ) {
-    let _logged = oxia_db::tests::log_to_nowhere();
-    test(Env::new(replication_provider())).await;
+    let wal_dir = TempDir::new("handler");
+    let mut config = Config::default();
+    config.storage.wal.dir.clone_from(&wal_dir.0);
+    config.storage.database.dir = "data".into();
+    config.scheduler.checksum.interval = oxia_yaml::Duration::from_secs(-1);
+    config.fill_defaults();
+    let ctx = CancellationToken::new();
+    let bridge = SlotBridge::<CtlSlot<_>, DataSlot<Director<SimFs, R>>>::new();
+    let (assignments, latest) = watch();
+    let replication_provider = Arc::new(replication_provider);
+    let (test, wal_dir) = (Arc::new(test), Arc::new(wal_dir));
+    let of_slot = ctx.clone();
+    let data = Slots::new("data", 1)
+        .mailbox(move |_: SlotContext| {
+            let new_provider = Arc::clone(&replication_provider);
+            let factory = ReplicationProviderFactory::new(move |_, _| new_provider());
+            let latest = latest.clone();
+            let config = DataSlotConfig::new(
+                config.clone(),
+                SimFs::new(),
+                factory,
+                latest,
+                Arc::default(),
+            );
+            // The test takes it
+            FS.set(Some(config.fs.clone()));
+            DataSlot::new(of_slot.clone(), &config, LeaderCount::default())
+        })
+        .bridge(&bridge)
+        .add_server(move |slot_ctx: SlotContext<DataSlot<Director<SimFs, R>>>| {
+            let (test, wal_dir) = (Arc::clone(&test), Arc::clone(&wal_dir));
+            async move {
+                let _logged = oxia_db::tests::log_to_nowhere();
+                let env = Env {
+                    fs: FS.take().unwrap(),
+                    director: Rc::clone(slot_ctx.local().director()),
+                    service: CoordinationService::new(slot_ctx),
+                    wal_dir,
+                };
+                test(env).await;
+                no_routes()
+            }
+        })
+        .serve();
+    let ctl = Slot::new("ctl")
+        .mailbox(move |_: SlotContext| {
+            let config = Config::default().into();
+            CtlSlot::new(ctx, &config, Arc::default(), None, assignments)
+        })
+        .bridge(&bridge)
+        .serve();
+    data.ready().await.unwrap();
+    data.shutdown();
+    data.await.unwrap();
+    ctl.shutdown();
+    ctl.await.unwrap();
 }
 
-impl<R: ReplicationProvider + 'static> Env<R> {
-    /// The shards of a slot, on a new simulated filesystem, whose followers
-    /// `replication_provider` reaches.
-    fn new(replication_provider: Rc<R>) -> Self {
-        let fs = SimFs::new();
-        let databases = FactoryConfig {
-            data_dir: "data".into(),
-            cache_size_mb: 1,
-            ..FactoryConfig::default()
-        };
-        let wal_dir = TempDir::new("handler");
-        let director = Director::new(DirectorConfig {
-            databases: Rc::new(Factory::new(fs.clone(), databases)),
-            log_config: log_config(&wal_dir.0),
-            log_buffer: log_buffer(),
-            replication_provider,
-            checksum_interval: None,
-            leaders: LeaderCount::default(),
-        });
-        Env {
-            fs,
-            director: Rc::new(director),
-            wal_dir,
-        }
-    }
+thread_local! {
+    /// The filesystem of the data slot of the thread, until its test runs.
+    static FS: Cell<Option<SimFs>> = const { Cell::new(None) };
 }

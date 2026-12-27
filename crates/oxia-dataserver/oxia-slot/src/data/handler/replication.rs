@@ -13,8 +13,7 @@
 // limitations under the License.
 
 //! `OxiaLogReplication`, the service of the leaders of other servers, on the
-//! internal port, and the handlers of their calls to a shard, from
-//! `internal_rpc_server.go`.
+//! internal port, from `internal_rpc_server.go`: their calls to a shard.
 
 use std::rc::Rc;
 
@@ -34,7 +33,7 @@ use oxia_rpc::headers::{
 };
 use oxia_shard::error::ShardError;
 use oxia_shard::{ShardDirector, ShardReplication, SplitRange};
-use oxia_stream::{Replies, ReplyStream, Requests, stream_apart};
+use oxia_stream::{ReplyStream, stream_apart};
 
 use crate::DataSlot;
 
@@ -63,17 +62,40 @@ impl<D: ShardDirector + 'static> ReplicationService<D> {
 }
 
 impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
+    /// The shard, which the server opens if no call did, truncates its log to the head of the leader:
+    /// even if the leader gives up on the call.
     async fn truncate(
         &self,
         request: Request<RequestView<TruncateRequest>>,
     ) -> Result<Response<Bytes>, Status> {
-        // The shard truncates its log even if the leader gives up on the call
-        let truncated = truncate(&*self.director, request.get_ref()).await;
-        truncated.map(Response::new)
+        let request = request.get_ref().reborrow();
+        let (shard, term) = (request.shard, request.term);
+        let namespace = String::from_utf8_lossy(request.namespace);
+        tracing::info!(%namespace, shard, term, "Received Truncate request");
+        let truncated = async {
+            let follower = self.director.get(shard, None)?;
+            let head_offset = request.head_entry_id.offset;
+            follower.truncate(&namespace, term, head_offset).await
+        };
+        let offset = truncated.await.inspect_err(|error| {
+            tracing::warn!(shard, term, %error, "Truncate failed");
+        })?;
+        let head_entry_id = EntryId {
+            term,
+            offset,
+            ..EntryId::default()
+        };
+        let response = TruncateResponse {
+            head_entry_id: head_entry_id.into(),
+            ..TruncateResponse::default()
+        };
+        Ok(Response::new(response.encode_to_bytes()))
     }
 
     type ReplicateStream = ReplyStream;
 
+    /// The shard appends the entries of the leader, and replies with its acknowledgements. The split
+    /// headers of an observer make the shard a member of a split child.
     async fn replicate(
         &self,
         request: Request<Streaming<Bytes>>,
@@ -81,14 +103,35 @@ impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
         let director = Rc::clone(&self.director);
         let headers = request.metadata().clone().into_headers();
         let entries = request.into_inner();
-        Ok(Response::new(stream_apart(
+        let replicated = stream_apart(
             &self.tasks,
             entries,
             ENTRIES_AHEAD,
-            |requests, replies| async move { replicate(&*director, &headers, requests, replies).await },
-        )))
+            |requests, replies| async move {
+                let Head {
+                    shard,
+                    namespace,
+                    term,
+                    split,
+                } = Head::read(&headers)?;
+                tracing::info!(%namespace, shard, "Received Replicate request");
+                let replicated = async {
+                    let follower = director.get(shard, None)?;
+                    let ended = follower.append_entries(&namespace, term, split, requests, replies);
+                    ended.await
+                };
+                replicated.await.map_err(|error| {
+                    if !matches!(error, ShardError::StreamEnded) {
+                        tracing::warn!(%namespace, shard, %error, "Replicate failed");
+                    }
+                    error.into()
+                })
+            },
+        );
+        Ok(Response::new(replicated))
     }
 
+    /// The shard installs the snapshot of the leader, and replies once it has.
     async fn send_snapshot(
         &self,
         request: Request<Streaming<Bytes>>,
@@ -98,40 +141,26 @@ impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
         let chunks = request.into_inner();
         // One chunk at a time: they are large
         let installed = stream_apart(&self.tasks, chunks, 1, |requests, replies| async move {
-            send_snapshot(&*director, &headers, requests, replies).await
+            let Head {
+                shard,
+                namespace,
+                term,
+                split,
+            } = Head::read(&headers)?;
+            tracing::info!(%namespace, shard, term, "Received SendSnapshot request");
+            let installed = async {
+                let follower = director.get(shard, None)?;
+                let installed =
+                    follower.install_snapshot(&namespace, term, split, requests, replies);
+                installed.await
+            };
+            installed.await.map_err(|error| {
+                tracing::warn!(%namespace, shard, term, %error, "SendSnapshot failed");
+                error.into()
+            })
         });
         installed.into_single().await.map(Response::new)
     }
-}
-
-/// Serves `Truncate`: the shard, which it opens if no call did, truncates its log to the
-/// head of the leader, as `request` asks.
-async fn truncate(
-    director: &impl ShardDirector,
-    request: &RequestView<TruncateRequest>,
-) -> Result<Bytes, Status> {
-    let request = request.reborrow();
-    let (shard, term) = (request.shard, request.term);
-    let namespace = String::from_utf8_lossy(request.namespace);
-    tracing::info!(%namespace, shard, term, "Received Truncate request");
-    let truncated = async {
-        let follower = director.get(shard, None)?;
-        let head_offset = request.head_entry_id.offset;
-        follower.truncate(&namespace, term, head_offset).await
-    };
-    let offset = truncated.await.inspect_err(|error| {
-        tracing::warn!(shard, term, %error, "Truncate failed");
-    })?;
-    let head_entry_id = EntryId {
-        term,
-        offset,
-        ..EntryId::default()
-    };
-    let response = TruncateResponse {
-        head_entry_id: head_entry_id.into(),
-        ..TruncateResponse::default()
-    };
-    Ok(response.encode_to_bytes())
 }
 
 /// The shard, the namespace and the term of a stream, from its headers, and the range of
@@ -162,61 +191,6 @@ impl Head {
             split,
         })
     }
-}
-
-/// Serves `Replicate`: the shard appends the entries of `requests`, and
-/// replies with its acknowledgements. The split headers of an observer make
-/// the shard a member of a split child.
-async fn replicate(
-    director: &impl ShardDirector,
-    headers: &HeaderMap,
-    requests: Requests,
-    replies: Replies,
-) -> Result<(), Status> {
-    let Head {
-        shard,
-        namespace,
-        term,
-        split,
-    } = Head::read(headers)?;
-    tracing::info!(%namespace, shard, "Received Replicate request");
-    let replicated = async {
-        let follower = director.get(shard, None)?;
-        let ended = follower.append_entries(&namespace, term, split, requests, replies);
-        ended.await
-    };
-    replicated.await.map_err(|error| {
-        if !matches!(error, ShardError::StreamEnded) {
-            tracing::warn!(%namespace, shard, %error, "Replicate failed");
-        }
-        error.into()
-    })
-}
-
-/// Serves `SendSnapshot`: the shard installs the snapshot whose chunks
-/// `requests` hold, and replies once it has.
-async fn send_snapshot(
-    director: &impl ShardDirector,
-    headers: &HeaderMap,
-    requests: Requests,
-    replies: Replies,
-) -> Result<(), Status> {
-    let Head {
-        shard,
-        namespace,
-        term,
-        split,
-    } = Head::read(headers)?;
-    tracing::info!(%namespace, shard, term, "Received SendSnapshot request");
-    let installed = async {
-        let follower = director.get(shard, None)?;
-        let installed = follower.install_snapshot(&namespace, term, split, requests, replies);
-        installed.await
-    };
-    installed.await.map_err(|error| {
-        tracing::warn!(%namespace, shard, term, %error, "SendSnapshot failed");
-        error.into()
-    })
 }
 
 #[cfg(test)]

@@ -102,13 +102,13 @@ async fn test_internal_new_term_get_or_create_leader_error() {
 /// followers it started.
 #[compio::test]
 async fn test_internal_become_leader_cancelled_while_the_followers_commit() {
-    let fake = Rc::new(FakeReplicationProvider::default());
-    fake.manual_acks.set(true);
-    let replication_provider = {
-        let fake = Rc::clone(&fake);
-        move || fake
+    let replication_provider = || {
+        let fake = FakeReplicationProvider::default();
+        fake.manual_acks.set(true);
+        Rc::new(fake)
     };
     simulate_with(replication_provider, async |env| {
+        let fake = env.director.replication_provider();
         let log = open(&env.wal_dir.0, 1, INVALID_OFFSET).await.unwrap();
         let entry = LogEntry {
             term: 1,

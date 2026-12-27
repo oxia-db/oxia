@@ -91,8 +91,8 @@ async fn test_internal_delete_shard() {
 
 #[compio::test]
 async fn test_internal_delete_shard_invalid_term() {
-    let logs = capture_logs(async {
-        simulate(async |env| {
+    simulate(async |env| {
+        let logs = capture_logs(async {
             let shard = env.leader(1, 1).await;
             let request = DeleteShardRequest {
                 namespace: NAMESPACE.into(),
@@ -109,13 +109,13 @@ async fn test_internal_delete_shard_invalid_term() {
             shard.close().await.unwrap();
         })
         .await;
+        let refused = logs.iter().filter(|line| line.contains("WARN"));
+        let refused: Vec<_> = refused.collect();
+        assert_eq!(refused.len(), 1, "{logs:#?}");
+        assert!(
+            refused[0].contains("DeleteShard failed shard=1 term=0 error="),
+            "{logs:#?}"
+        );
     })
     .await;
-    let refused = logs.iter().filter(|line| line.contains("WARN"));
-    let refused: Vec<_> = refused.collect();
-    assert_eq!(refused.len(), 1, "{logs:#?}");
-    assert!(
-        refused[0].contains("DeleteShard failed shard=1 term=0 error="),
-        "{logs:#?}"
-    );
 }

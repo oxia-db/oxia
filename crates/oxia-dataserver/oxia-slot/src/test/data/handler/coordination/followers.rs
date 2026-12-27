@@ -122,11 +122,7 @@ async fn test_internal_add_follower() {
 
 #[compio::test]
 async fn test_internal_add_follower_to_the_leader() {
-    let fake = Rc::new(FakeReplicationProvider::default());
-    let replication_provider = {
-        let fake = Rc::clone(&fake);
-        move || fake
-    };
+    let replication_provider = || Rc::new(FakeReplicationProvider::default());
     simulate_with(replication_provider, async |env| {
         let shard = env.shard(1);
         env.call(NEW_TERM, &new_term(1, 1)).await;

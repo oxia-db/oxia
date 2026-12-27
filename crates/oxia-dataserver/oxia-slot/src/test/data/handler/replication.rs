@@ -12,26 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::rc::Rc;
-
-use buffa::Message;
 use buffa::view::OwnedView;
-use http::{HeaderMap, HeaderName, HeaderValue};
-use oxia_error::{Code, ProtocolError, Status};
-use oxia_proto::replication::{EntryId, TruncateRequest, TruncateResponse};
+use http::{HeaderName, HeaderValue};
+use oxia_async::CancellationToken;
+use oxia_error::{Code, ProtocolError};
+use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplicationServer;
 use oxia_rpc::headers::{
-    METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_SPLIT_HASH_RANGE_MAX,
-    METADATA_SPLIT_HASH_RANGE_MIN, METADATA_SPLIT_PARENT_HASH_RANGE_MAX,
-    METADATA_SPLIT_PARENT_HASH_RANGE_MIN, METADATA_TERM,
+    METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
+    METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN, METADATA_TERM,
 };
+use oxia_shard::provider::GrpcReplicationProvider;
 use oxia_shard::tests::{Env, NAMESPACE, Sd, simulate};
-use oxia_shard::{Leadership, Shard, ShardControl, ShardDirector};
-use oxia_stream::LocalClient;
+use oxia_shard::{Director, Leadership, Shard, ShardControl};
+use roble::sim::SimFs;
 
-use super::{Head, replicate, send_snapshot, truncate};
+use super::*;
+use crate::tests::local::LocalServer;
 
-const REPLICATE: &str = "Replicate";
-const SEND_SNAPSHOT: &str = "SendSnapshot";
+const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
+const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
 
 type Headers = &'static [(&'static str, &'static str)];
 
@@ -125,13 +124,12 @@ async fn test_internal_truncate() {
             .into(),
             ..TruncateRequest::default()
         };
-        let message = OwnedView::from_owned(&request).unwrap();
-        let response = truncate(&*env.director, &message).await.unwrap();
+        let response = truncate(&env, &request).await.unwrap();
         let response = TruncateResponse::decode_from_slice(&response).unwrap();
         assert_eq!(response.head_entry_id.offset, -1);
 
         // The follower truncates once, when it is fenced
-        let status = truncate(&*env.director, &message).await.unwrap_err();
+        let status = truncate(&env, &request).await.unwrap_err();
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidStatus)
@@ -144,8 +142,7 @@ async fn test_internal_truncate() {
             shard: 3,
             ..request
         };
-        let message = OwnedView::from_owned(&request).unwrap();
-        let status = truncate(&*env.director, &message).await.unwrap_err();
+        let status = truncate(&env, &request).await.unwrap_err();
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
@@ -184,7 +181,7 @@ async fn test_internal_replication_calls_for_a_shard_that_is_not_here() {
             term: 1,
             ..TruncateRequest::default()
         };
-        let truncated = truncate(&*env.director, &OwnedView::from_owned(&request).unwrap()).await;
+        let truncated = truncate(&env, &request).await;
         let head = headers(&[
             (METADATA_NAMESPACE, NAMESPACE),
             (METADATA_SHARD_ID, "1"),
@@ -264,15 +261,28 @@ async fn test_internal_replicate_namespace_header() {
     }
 }
 
+/// The follower ends them without an error. A snapshot that has no chunk has no answer either, which
+/// the call must have.
 #[compio::test]
 async fn test_internal_replication_streams_that_the_leader_ends() {
-    for method in [REPLICATE, SEND_SNAPSHOT] {
+    for (method, code, message) in [
+        (REPLICATE, Code::Ok, ""),
+        (
+            SEND_SNAPSHOT,
+            Code::Internal,
+            "the handler sent no response",
+        ),
+    ] {
         simulate(async |env| {
             let shard = env.shard(1);
             shard.open(NAMESPACE, None).await.unwrap();
             shard.new_term(NAMESPACE, Some(1), None).await.unwrap();
             let status = stream(&env, &shard, method, &[]).await;
-            assert_eq!(status.code(), Code::Ok, "{method}: {status}");
+            assert_eq!(
+                (status.code(), status.message()),
+                (code, message),
+                "{method}"
+            );
             shard.close().await.unwrap();
         })
         .await;
@@ -292,6 +302,20 @@ async fn lead(env: &Env, id: i64, term: i64) -> Rc<Sd> {
     led
 }
 
+/// The service of the calls to the shards of `env`.
+fn service(env: &Env) -> ReplicationService<Director<SimFs, GrpcReplicationProvider>> {
+    ReplicationService {
+        director: Rc::clone(&env.director),
+        tasks: Rc::new(Tasks::new(CancellationToken::new())),
+    }
+}
+
+async fn truncate(env: &Env, request: &TruncateRequest) -> Result<Bytes, Status> {
+    let request = Request::new(OwnedView::from_owned(request).unwrap());
+    let truncated = service(env).truncate(request).await;
+    truncated.map(Response::into_inner)
+}
+
 /// Serves a stream of `method` to `shard`, of the leader of term 1, with `fields` too in its
 /// headers, which the leader ends at once: the status it ends with.
 async fn stream(env: &Env, shard: &Sd, method: &str, fields: &[(&'static str, &str)]) -> Status {
@@ -307,14 +331,18 @@ async fn stream(env: &Env, shard: &Sd, method: &str, fields: &[(&'static str, &s
 
 /// As [`stream`], with these `headers`.
 async fn stream_with(env: &Env, method: &str, headers: &HeaderMap) -> Status {
-    let (leader, requests, replies) = LocalClient::open(1);
-    leader.finish().await;
-    let served = match method {
-        REPLICATE => replicate(&*env.director, headers, requests, replies).await,
-        SEND_SNAPSHOT => send_snapshot(&*env.director, headers, requests, replies).await,
-        method => unreachable!("{method} is not a stream"),
-    };
-    served.err().unwrap_or_else(|| Status::ok(""))
+    let service = OxiaLogReplicationServer::new(service(env));
+    let server = LocalServer::start(|mut server| server.add_service(service)).await;
+    let leader = server.client().open(method, headers.clone(), None).await;
+    let leader = leader.unwrap();
+    leader.close_send();
+    loop {
+        match leader.message().await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Status::ok(""),
+            Err(status) => return status,
+        }
+    }
 }
 
 /// The headers of `fields`, each of which comes as often as it is there.

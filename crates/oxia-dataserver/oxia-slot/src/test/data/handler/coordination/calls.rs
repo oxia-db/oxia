@@ -119,8 +119,8 @@ async fn test_internal_calls_for_a_shard_that_is_not_here() {
 /// The calls of the coordinator are logged, with their shard and term.
 #[compio::test]
 async fn test_internal_calls_log_their_requests() {
-    let logs = capture_logs(async {
-        simulate(async |env| {
+    simulate(async |env| {
+        let logs = capture_logs(async {
             let shard = env.shard(1);
             env.call(NEW_TERM, &new_term(1, 1)).await;
             env.call(BECOME_LEADER, &become_leader(1, 1)).await;
@@ -139,17 +139,17 @@ async fn test_internal_calls_log_their_requests() {
             shard.close().await.unwrap();
         })
         .await;
+        for message in [
+            "Received NewTerm request",
+            "Received BecomeLeader request",
+            "Received RemoveObserver request",
+            "Received FreezeShard request",
+        ] {
+            assert!(
+                logs.iter().any(|line| line.contains(message)),
+                "{message}: {logs:?}"
+            );
+        }
     })
     .await;
-    for message in [
-        "Received NewTerm request",
-        "Received BecomeLeader request",
-        "Received RemoveObserver request",
-        "Received FreezeShard request",
-    ] {
-        assert!(
-            logs.iter().any(|line| line.contains(message)),
-            "{message}: {logs:?}"
-        );
-    }
 }
