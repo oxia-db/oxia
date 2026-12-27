@@ -18,6 +18,14 @@
 
 use std::process::{Command, Output};
 
+/// The start of the line that a server logs once it is ready, up to the port of the clients.
+#[cfg(target_os = "linux")]
+const PUBLIC_PORT: &str = r#"Started Grpc server grpc_server="public" bind_address=127.0.0.1:"#;
+
+/// The one that follows it, of a data server, up to the port of the cluster.
+#[cfg(target_os = "linux")]
+const INTERNAL_PORT: &str = r#"Started Grpc server grpc_server="internal" bind_address=127.0.0.1:"#;
+
 fn oxia_rs(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_oxia-rs"))
         .args(args)
@@ -98,7 +106,7 @@ fn test_server_stops_on_sigterm() {
         "--db-cache-size-mb",
         "1",
     ]);
-    server.wait_for("Started the data server");
+    server.wait_for(INTERNAL_PORT);
     std::net::TcpStream::connect(("127.0.0.1", server.public_port())).unwrap();
     let logs = server.stop("TERM");
     assert!(logs.contains("Shutting down the data server"), "{logs}");
@@ -120,8 +128,8 @@ fn test_server_stops_on_sigterm() {
 /// At info, the lines of the calls that no shard serves name their client
 /// themselves, as Go's do: no call has a span.
 #[cfg(target_os = "linux")]
-#[test]
-fn test_server_names_the_client_of_a_call() {
+#[compio::test]
+async fn test_server_names_the_client_of_a_call() {
     let dir = TempDir::new("server-clients");
     let server = RunningServer::start(&[
         "server",
@@ -138,20 +146,22 @@ fn test_server_names_the_client_of_a_call() {
         "--db-cache-size-mb",
         "1",
     ]);
-    server.wait_for("Started the data server");
+    server.wait_for(INTERNAL_PORT);
     let port = server.internal_port();
     call(
         port,
         "/replication.OxiaCoordination/Handshake",
         b"\x0a\x01a",
-    );
-    call(port, "/replication.OxiaCoordination/GetInfo", b"");
+    )
+    .await;
+    call(port, "/replication.OxiaCoordination/GetInfo", b"").await;
     // Assignments that don't decode
     call(
         port,
         "/replication.OxiaCoordination/PushShardAssignments",
         b"\xff",
-    );
+    )
+    .await;
     let lines = [
         "Received Handshake request",
         "Received GetInfo request",
@@ -180,12 +190,13 @@ fn test_server_with_sconfig() {
     let path = dir.path("dataserver.yaml");
     std::fs::write(&path, config("info")).unwrap();
     let server = RunningServer::start(&["server", "--sconfig", &path]);
-    server.wait_for("Started the data server");
+    server.wait_for(INTERNAL_PORT);
 
     std::fs::write(&path, "server: [").unwrap();
     server.wait_for("parse updated configuration file failed");
     std::fs::write(&path, config("debug")).unwrap();
     server.wait_for("configuration file has changed.");
+    server.wait_for("reconfigured log options");
     server.stop("INT");
 }
 
@@ -278,7 +289,7 @@ fn test_standalone_stops_on_sigterm() {
         "--db-cache-size-mb",
         "1",
     ]);
-    server.wait_for("Started the standalone server");
+    server.wait_for(PUBLIC_PORT);
     std::net::TcpStream::connect(("127.0.0.1", server.public_port())).unwrap();
     let logs = server.stop("TERM");
     assert!(
@@ -297,10 +308,73 @@ fn test_standalone_stops_on_sigterm() {
     assert_banner(&logs, &fields);
 }
 
-/// As [`test_server_names_the_client_of_a_call`], for the public port.
+/// A signal that comes during the start ends the process as one that comes after it.
 #[cfg(target_os = "linux")]
 #[test]
-fn test_standalone_names_the_client_of_a_call() {
+fn test_standalone_stops_on_sigterm_during_its_start() {
+    let dir = TempDir::new("standalone-start");
+    let server = RunningServer::start(&[
+        "standalone",
+        "-p",
+        "127.0.0.1:0",
+        "-m",
+        "127.0.0.1:0",
+        "--wal-dir",
+        &dir.path("wal"),
+        "--data-dir",
+        &dir.path("db"),
+        "--shards",
+        "64",
+    ]);
+    server.wait_for("Starting Oxia standalone");
+    server.stop("TERM");
+}
+
+/// The signals that come as the server closes don't kill it: it ends as one that got the first alone.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_standalone_closes_whatever_signals_follow_the_first() {
+    use rustix::process::{Pid, Signal, kill_process};
+
+    let dir = TempDir::new("standalone-signals");
+    let mut server = RunningServer::start(&[
+        "standalone",
+        "-p",
+        "127.0.0.1:0",
+        "-m",
+        "127.0.0.1:0",
+        "--wal-dir",
+        &dir.path("wal"),
+        "--data-dir",
+        &dir.path("db"),
+        "--shards",
+        "16",
+    ]);
+    server.wait_for(PUBLIC_PORT);
+    let pid = Pid::from_child(&server.child);
+    kill_process(pid, Signal::TERM).unwrap();
+    let mut followed = 0;
+    let status = loop {
+        if let Some(status) = server.child.try_wait().unwrap() {
+            break status;
+        }
+        kill_process(pid, [Signal::INT, Signal::TERM][followed % 2]).unwrap();
+        followed += 1;
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    assert!(
+        status.success(),
+        "{status}: {}",
+        server.output.lock().unwrap()
+    );
+    assert!(followed > 1, "it closed before the next signal");
+    server.wait_for("Shutting down the standalone server");
+}
+
+/// As [`test_server_names_the_client_of_a_call`], for the public port.
+#[cfg(target_os = "linux")]
+#[compio::test]
+async fn test_standalone_names_the_client_of_a_call() {
     let dir = TempDir::new("standalone-clients");
     let server = RunningServer::start(&[
         "standalone",
@@ -315,13 +389,14 @@ fn test_standalone_names_the_client_of_a_call() {
         "--db-cache-size-mb",
         "1",
     ]);
-    server.wait_for("Started the standalone server");
+    server.wait_for(PUBLIC_PORT);
     // Of the namespace `a`, which there isn't
     call(
         server.public_port(),
         "/io.oxia.proto.v1.OxiaClient/GetShardAssignments",
         b"\x0a\x01a",
-    );
+    )
+    .await;
     let lines = ["Failed to add client for shards assignments notifications"];
     assert_names_the_client(&server.stop("TERM"), &lines);
 }
@@ -377,7 +452,7 @@ fn test_health_checks_the_readiness_of_a_standalone_server() {
         "--data-dir",
         &data,
     ]);
-    server.wait_for("Started the standalone server");
+    server.wait_for(PUBLIC_PORT);
     let port = format!("--port={}", server.public_port());
     let health =
         |args: &[&str]| oxia_rs(&[&["health", "--host=127.0.0.1", &port][..], args].concat());
@@ -430,7 +505,7 @@ fn test_server_prints_no_banner_with_json_logs() {
         "--db-cache-size-mb",
         "1",
     ]);
-    server.wait_for("Started the data server");
+    server.wait_for("Started Grpc server");
     let logs = server.stop("TERM");
     assert_no_banner(&logs);
 }
@@ -454,7 +529,7 @@ fn test_standalone_prints_no_banner_with_json_logs() {
         "--db-cache-size-mb",
         "1",
     ]);
-    server.wait_for("Started the standalone server");
+    server.wait_for("Started Grpc server");
     let logs = server.stop("TERM");
     assert_no_banner(&logs);
 }
@@ -492,7 +567,7 @@ fn assert_no_banner(output: &str) {
 /// Calls `method` of the server on `port` with `message`, as the coordinator of
 /// the instance `a` does, whatever the server answers.
 #[cfg(target_os = "linux")]
-fn call(port: u16, method: &str, message: &'static [u8]) {
+async fn call(port: u16, method: &str, message: &'static [u8]) {
     use http::{HeaderMap, HeaderName, HeaderValue};
     use oxia_rpc::client::{Client, build_endpoint};
 
@@ -500,13 +575,10 @@ fn call(port: u16, method: &str, message: &'static [u8]) {
         HeaderName::from_static("instance-id"),
         HeaderValue::from_static("a"),
     );
-    oxia_rt::Runtime::block_on_compio(|_| async {
-        let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), None).unwrap();
-        let client = Client::new(endpoint.connect_lazy());
-        let headers = HeaderMap::from_iter([instance]);
-        let _ = client.invoke(method, message.into(), headers, None).await;
-    })
-    .unwrap();
+    let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), None).unwrap();
+    let client = Client::new(endpoint.connect_lazy());
+    let headers = HeaderMap::from_iter([instance]);
+    let _ = client.invoke(method, message.into(), headers, None).await;
 }
 
 /// Checks that each of the `lines` of `logs` has the address of the client, and
@@ -569,17 +641,17 @@ impl RunningServer {
     }
 
     fn public_port(&self) -> u16 {
-        self.port("public_port=")
+        self.port(PUBLIC_PORT)
     }
 
     fn internal_port(&self) -> u16 {
-        self.port("internal_port=")
+        self.port(INTERNAL_PORT)
     }
 
-    /// The port that the output has after `field`.
-    fn port(&self, field: &str) -> u16 {
+    /// The port of the address that the output has after `line`.
+    fn port(&self, line: &str) -> u16 {
         let output = self.output.lock().unwrap();
-        let (_, rest) = output.split_once(field).unwrap();
+        let (_, rest) = output.split_once(line).unwrap();
         let digits = rest.split(|c: char| !c.is_ascii_digit()).next().unwrap();
         digits.parse().unwrap()
     }
