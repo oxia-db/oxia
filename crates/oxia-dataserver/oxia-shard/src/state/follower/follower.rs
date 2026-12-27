@@ -16,7 +16,7 @@
 
 use std::rc::Rc;
 
-use oxia_async::{CancellationToken, Promise};
+use oxia_async::Promise;
 use oxia_db::{Database, DatabaseReader, DbReader, INVALID_TERM};
 use roble::Fs;
 
@@ -28,6 +28,7 @@ use crate::replication::ReplicationProvider;
 use crate::state::Stream;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::fenced::truncate;
+use crate::state::follower::snapshot::SnapshotStream;
 use crate::state::state::check_term;
 use crate::state::{CommitOffset, OpenFiles, Outcome, ShardState};
 use crate::{Role, Shard, SplitRange};
@@ -165,10 +166,9 @@ impl<F: Fs + 'static> Follower<F> {
     pub(in crate::state) async fn install_snapshot<R: ReplicationProvider + 'static>(
         self,
         shard: &Shard<F, R>,
-        ctx: &CancellationToken,
         term: i64,
         split: Option<SplitRange>,
-        stream: Stream,
+        stream: SnapshotStream,
     ) -> Outcome<F, R, ()> {
         let split = split.or_else(|| self.split.clone());
         let is_streaming = self.is_streaming();
@@ -176,7 +176,7 @@ impl<F: Fs + 'static> Follower<F> {
         if is_streaming {
             return state.refuse(ShardError::StreamAlreadyOpen);
         }
-        snapshot::install(ctx, shard, state, term, split, stream).await
+        snapshot::install(shard, state, term, split, stream).await
     }
 
     /// Takes the entries of `stream`, in place of the one before, which ends at once. It waits for the

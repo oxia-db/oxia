@@ -24,23 +24,42 @@ use roble::Fs;
 use super::Follower;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::state::Stream;
 use crate::state::{OpenFiles, Outcome, ShardState, now_millis};
 use crate::{Shard, SplitRange};
-use oxia_stream::Requests;
+use oxia_stream::{Replies, Requests};
+
+/// The stream of a snapshot: its chunks, which wait for the leader no longer than `ctx` lasts, and the
+/// reply to it.
+#[derive(Debug)]
+pub(crate) struct SnapshotStream {
+    pub(crate) ctx: CancellationToken,
+    pub(crate) requests: Requests,
+    pub(crate) replies: Replies,
+}
+
+impl SnapshotStream {
+    /// The next chunk, or none once the leader has sent them all. It may never come: it waits as long as
+    /// the context lasts.
+    async fn next_chunk(&mut self, context: &'static str) -> Result<Option<Bytes>, ShardError> {
+        match self.ctx.run_until_cancelled(self.requests.next()).await {
+            Some(Ok(next)) => Ok(next),
+            Some(Err(_)) | None => Err(ShardError::StreamEnded.change_failed(context)),
+        }
+    }
+}
 
 /// Replaces the log and the database of the shard in `state` with the snapshot of `stream`, of the
 /// leader of `term`, or of one that doesn't say it. The shard then follows the leader, which gets
 /// the offset of the last entry that the snapshot holds. The member of a split child, whose range
 /// is that of `split`, takes only this range of the snapshot, which is of the parent.
 ///
-/// The snapshot loads beside the log and the database of the shard, whose state has ended: until it
-/// is whole, and the one of the child, nothing that the shard has goes. An install that ends early,
-/// as the leader is gone or as `ctx` is cancelled, leaves the shard fenced with all that it had. An
-/// election counts on that: a member that answered with less than it acknowledged could cost the
-/// shard entries that are committed. So does a split, which goes on without the parent once its
-/// children tell its offsets: a member that told them with the records of the other child would
-/// keep those.
+/// The snapshot loads beside the log and the database of the shard, whose state has ended: until it is
+/// whole, and the one of the child, nothing that the shard has goes. An install that ends early, as the
+/// leader is gone or as the context of `stream` is cancelled, leaves the shard fenced with all that it
+/// had. An election counts on that: a member that answered with less than it acknowledged could cost
+/// the shard entries that are committed. So does a split, which goes on without the parent once its
+/// children tell its offsets: a member that told them with the records of the other child would keep
+/// those.
 ///
 /// From then on, nothing waits for another server, and the snapshot takes the place of the log and
 /// of the database at once ([`replace`]): a crash or a failure leaves the shard all that it
@@ -53,17 +72,12 @@ use oxia_stream::Requests;
 /// - [`ShardError::ChangeFailed`]: the stream, the log, the database, or the files of the
 ///   snapshot failed.
 pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
-    ctx: &CancellationToken,
     shard: &Shard<F, R>,
     state: ShardState<F, R>,
     term: i64,
     split: Option<SplitRange>,
-    stream: Stream,
+    mut stream: SnapshotStream,
 ) -> Outcome<F, R, ()> {
-    let Stream {
-        mut requests,
-        replies,
-    } = stream;
     tracing::info!(
         namespace = shard.inner.namespace,
         shard = shard.inner.id,
@@ -74,13 +88,13 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     if let Err(error) = state.check_stream_term(term) {
         return (Some(state), Err(error));
     }
-    let first = match first_chunk(ctx, &state, &mut requests).await {
+    let first = match first_chunk(&state, &mut stream).await {
         Ok(Some(first)) => first,
         Ok(None) => return (Some(state), Ok(())),
         Err(error) => return (Some(state), Err(error)),
     };
     let files = state.stop().await;
-    let loaded = match load(ctx, shard, split.as_ref(), &first, &mut requests).await {
+    let loaded = match load(shard, split.as_ref(), &first, &mut stream).await {
         Ok(loaded) => loaded,
         Err(error) => return (Some(ShardState::new(shard, files)), Err(error)),
     };
@@ -95,7 +109,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
         ack_offset: files.0.reader().applied_offset(),
         ..SnapshotResponse::default()
     };
-    if replies.send(response.encode_to_vec()).await.is_err() {
+    if stream.replies.send(response.encode_to_vec()).await.is_err() {
         let error = ShardError::StreamEnded.change_failed("failed to send snapshot response");
         return (Some(ShardState::new(shard, files)), Err(error));
     }
@@ -107,11 +121,10 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
 /// The first chunk of a snapshot, if the leader sends one: the shard, which is in `state`, stays
 /// as it is until then.
 async fn first_chunk<F: Fs + 'static, R: ReplicationProvider + 'static>(
-    ctx: &CancellationToken,
     state: &ShardState<F, R>,
-    requests: &mut Requests,
+    stream: &mut SnapshotStream,
 ) -> Result<Option<Bytes>, ShardError> {
-    let first = next_chunk(ctx, requests, "failed to read first snapshot chunk");
+    let first = stream.next_chunk("failed to read first snapshot chunk");
     let Some(first) = first.await? else {
         return Ok(None);
     };
@@ -127,14 +140,13 @@ struct Loaded<F: Fs> {
     size: usize,
 }
 
-/// Loads the snapshot whose first chunk is `first`, and whose others `requests` hold, and has it
+/// Loads the snapshot whose first chunk is `first`, and whose others `stream` holds, and has it
 /// keep the range of `split`, if any.
 async fn load<F: Fs, R>(
-    ctx: &CancellationToken,
     shard: &Shard<F, R>,
     split: Option<&SplitRange>,
     first: &Bytes,
-    requests: &mut Requests,
+    stream: &mut SnapshotStream,
 ) -> Result<Loaded<F>, ShardError> {
     let databases = &shard.inner.config.databases;
     let loader = databases
@@ -143,7 +155,7 @@ async fn load<F: Fs, R>(
     let mut loader = loader.map_err(failed("failed to create snapshot loader"))?;
     let loaded = async {
         let mut size = load_chunk(shard, &mut loader, first).await?;
-        while let Some(chunk) = next_chunk(ctx, requests, "failed to read snapshot chunk").await? {
+        while let Some(chunk) = stream.next_chunk("failed to read snapshot chunk").await? {
             size += load_chunk(shard, &mut loader, &chunk).await?;
         }
         let finished = loader.finish().await;
@@ -226,19 +238,6 @@ async fn load_chunk<F: Fs, R>(
     let added = added.await;
     added.map_err(failed("failed to add snapshot chunk"))?;
     Ok(chunk.content.len())
-}
-
-/// The next chunk of a snapshot, or none once the leader has sent them all. It may never come: it
-/// waits as long as `ctx` lasts.
-async fn next_chunk(
-    ctx: &CancellationToken,
-    requests: &mut Requests,
-    context: &'static str,
-) -> Result<Option<Bytes>, ShardError> {
-    match ctx.run_until_cancelled(requests.next()).await {
-        Some(Ok(next)) => Ok(next),
-        Some(Err(_)) | None => Err(ShardError::StreamEnded.change_failed(context)),
-    }
 }
 
 /// An error of the database, which failed `context`.

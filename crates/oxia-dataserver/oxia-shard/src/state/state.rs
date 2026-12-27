@@ -44,7 +44,8 @@ use crate::replication::ReplicationProvider;
 use crate::shard::ShardInner;
 use crate::state::CommitOffset;
 use crate::state::fenced::{Fenced, check_new_term, fence, truncate_to_follow};
-use crate::state::follower::{Follower, snapshot};
+use crate::state::follower::Follower;
+use crate::state::follower::snapshot::{self, SnapshotStream};
 use crate::state::leader::{Leader, become_leader};
 use crate::{FencedHead, Leadership, NewTermConfig, Role, Shard, SplitRange};
 
@@ -291,25 +292,24 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
     pub(crate) async fn install_snapshot(
         self,
         shard: &Shard<F, R>,
-        ctx: &CancellationToken,
         term: i64,
         split: Option<SplitRange>,
-        stream: Stream,
+        stream: SnapshotStream,
     ) -> Outcome<F, R, ()> {
         let in_term = self.check_stream_term(term);
         match self {
             ShardState::NotMember(_) | ShardState::Fenced(_) => {
-                snapshot::install(ctx, shard, self, term, split, stream).await
+                snapshot::install(shard, self, term, split, stream).await
             }
             ShardState::Follower(follower) => {
-                let installed = follower.install_snapshot(shard, ctx, term, split, stream);
+                let installed = follower.install_snapshot(shard, term, split, stream);
                 installed.await
             }
             // It is fenced while it waits for the first chunk, which may never come
             ShardState::Leader(_) => match in_term {
                 Ok(()) => {
                     let fenced = ShardState::new(shard, self.stop().await);
-                    snapshot::install(ctx, shard, fenced, term, split, stream).await
+                    snapshot::install(shard, fenced, term, split, stream).await
                 }
                 Err(error) => self.refuse(error),
             },

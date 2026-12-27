@@ -23,6 +23,7 @@ use tokio::sync::OwnedMutexGuard;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
+use crate::state::follower::snapshot::SnapshotStream;
 use crate::state::{ShardState, Stream};
 use crate::{Shard, ShardReplication, SplitRange};
 
@@ -68,11 +69,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
                 ShardError::StreamEnded.change_failed("failed to read first snapshot chunk")
             );
         }
-        let stream = Stream { requests, replies };
+        let stream = SnapshotStream {
+            ctx,
+            requests,
+            replies,
+        };
         let installed = self.with_state(turn, "SendSnapshot", term, async move |state, shard| {
-            state
-                .install_snapshot(shard, &ctx, term, split, stream)
-                .await
+            state.install_snapshot(shard, term, split, stream).await
         });
         installed.await
     }

@@ -31,6 +31,7 @@ use crate::error::ShardError;
 use crate::log::tests::{TempDir, assert_v1, copy_go_wal, shard_dir};
 use crate::state::ShardState;
 use crate::state::Stream;
+use crate::state::follower::snapshot::SnapshotStream;
 use oxia_db::kvstore::tests::{DirFs, Op};
 use oxia_db::tests::{commit_offset, poll_now, put_raw};
 use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
@@ -653,10 +654,13 @@ fn crash_as_it_installs(last: i64) {
             leader.finish().await;
             streaming.unwrap().await.unwrap().unwrap();
 
-            let ctx = CancellationToken::new();
             let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
-            let stream = Stream { requests, replies };
-            let install = state.install_snapshot(&shard, &ctx, INVALID_TERM, None, stream);
+            let stream = SnapshotStream {
+                ctx: CancellationToken::new(),
+                requests,
+                replies,
+            };
+            let install = state.install_snapshot(&shard, INVALID_TERM, None, stream);
             let installed = env.fs.stop_at(n, install).await;
             acknowledged = installed.is_some();
             env.fs.crash();
