@@ -22,7 +22,10 @@
 
 mod close;
 mod config;
+mod coordinator;
 mod fixtures;
 mod health;
+mod metrics;
+mod replication;
 mod standalone;
 mod start;

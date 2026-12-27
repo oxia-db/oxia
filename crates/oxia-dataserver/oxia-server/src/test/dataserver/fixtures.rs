@@ -22,6 +22,7 @@ use std::fs;
 use std::io;
 use std::iter;
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
@@ -34,9 +35,10 @@ use compio::runtime::JoinError;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_auth::{AuthOptions, PROVIDER_OIDC, TOKEN_PREFIX};
 use oxia_config::{Config, InitialShards};
-use oxia_db::tests::{OnDisk, output};
-use oxia_db::{Factory, FactoryConfig};
+use oxia_db::tests::{OnDisk, follow, open, output, put, puts, write_entry};
+use oxia_db::{Database, Factory, FactoryConfig};
 use oxia_error::{Code, Status};
+use oxia_key::compare::Encoder;
 use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
@@ -59,6 +61,8 @@ use crate::{CancellationToken, DataServer, Lifecycle};
 
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
+pub(super) const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
+pub(super) const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
 pub(super) const PUSH_SHARD_ASSIGNMENTS: &str =
     "/replication.OxiaCoordination/PushShardAssignments";
 pub(super) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
@@ -288,6 +292,39 @@ pub(super) fn config(cores: usize, dir: &DataDir) -> Config {
     config
 }
 
+/// Writes the shard 0 of `namespace` of the server in `dir`, before it starts:
+/// its log holds the writes of `entries`, of term 1, and its database applied
+/// those up to `applied`, as a trimming of the log leaves them. Each write
+/// puts `key-<offset>`. The server is bound to [`INSTANCE`].
+pub(super) async fn seed_shard(
+    dir: &DataDir,
+    namespace: &str,
+    entries: RangeInclusive<i64>,
+    applied: i64,
+) {
+    let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+    manifest.set_instance_id("cluster-a").await.unwrap();
+    let key_sorting = Some(Encoder::Hierarchical);
+    // The entries record notifications, as those of a term that has them
+    let mut db = open(&databases(dir), namespace, 0, key_sorting).await;
+    let wal = open_log(dir, namespace, *entries.start(), 1).await;
+    for offset in 0..=entries.end().max(&applied).to_owned() {
+        let entry = write_entry(offset, puts(vec![put(format!("key-{offset}"), "value")]));
+        if entries.contains(&offset) {
+            let appended = wal
+                .append(wal.next_offset(), &entry.encode_to_vec())
+                .await
+                .unwrap();
+            assert_eq!(appended.offset, offset as u64);
+        }
+        if offset <= applied {
+            follow(&mut db, &entry).await.unwrap();
+        }
+    }
+    wal.close().await.unwrap();
+    db.close().await.unwrap();
+}
+
 /// What opens the databases of the server in `dir`, as the server does.
 pub(super) fn databases(dir: &DataDir) -> Factory {
     let config = FactoryConfig {
@@ -296,6 +333,25 @@ pub(super) fn databases(dir: &DataDir) -> Factory {
         ..FactoryConfig::default()
     };
     Factory::new(FileFs, config)
+}
+
+/// Opens the log of the shard 0 of `namespace` of the server in `dir`, in the
+/// Go WAL's format, as the server does: one it creates starts at `first`,
+/// chained after `previous_crc`. Nothing trims it.
+pub(super) async fn open_log(
+    dir: &DataDir,
+    namespace: &str,
+    first: i64,
+    previous_crc: u32,
+) -> fanwal::Log {
+    let path = dir.0.join("wal").join(namespace).join("shard-0");
+    fanwal::Log::builder(path)
+        .format(fanwal::Format::V1)
+        .initial_offset(u64::try_from(first).unwrap())
+        .initial_crc(previous_crc)
+        .open()
+        .await
+        .unwrap()
 }
 
 /// Binds the server of `dir` to the instance of [`INSTANCE`], before it
@@ -401,6 +457,20 @@ pub(super) async fn assert_ready(client: &Client) {
     let readiness = b"\x0a\x0eoxia-readiness";
     let ready = start(client, HEALTH_CHECK, &[], &[readiness]).await;
     assert_eq!(ready.end().await.unwrap(), [health(ServingStatus::SERVING)]);
+}
+
+/// Waits until the server of `client` is ready: it has its first assignments.
+pub(super) async fn wait_ready(client: &Client) {
+    let ready = async {
+        loop {
+            let asked = start(client, HEALTH_CHECK, &[], &[b"\x0a\x0eoxia-readiness"]).await;
+            match asked.end().await {
+                Ok(answer) if answer == [health(ServingStatus::SERVING)] => return,
+                _ => oxia_rt::sleep(Duration::from_millis(1)).await,
+            }
+        }
+    };
+    oxia_rt::timeout(LIMIT, ready).await.unwrap();
 }
 
 /// The message of the health service that says `status`.
