@@ -29,7 +29,6 @@ use super::fixtures::{
     bind_instance, boot, call, config, connect, coordinate, get_metrics, new_server,
     new_term_request, ports, seed_shard, start, value,
 };
-use crate::Lifecycle;
 
 const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
 const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
@@ -60,18 +59,15 @@ async fn test_server_serves_the_go_metrics() {
     let mut config = config(1, &leader_dir);
     // The client of the test calls the authority `a:1`
     config.feature_flags.authority_validation = Some(false);
-    let mut server = boot(new_server(config)).await.unwrap();
-    let mut follower = boot(new_server(self::config(1, &follower_dir)))
+    let server = boot(new_server(config)).await.unwrap();
+    let follower = boot(new_server(self::config(1, &follower_dir)))
         .await
         .unwrap();
-    let (public, follower_port) = (
-        server.public_port().unwrap(),
-        follower.internal_port().unwrap(),
-    );
-    let metrics_port = server.metrics_port().unwrap();
+    let (public, follower_port) = (server.public_port(), follower.internal_port());
+    let metrics_port = server.metrics_port();
     let follower_address = format!("127.0.0.1:{follower_port}");
     let follower_label = format!("follower=\"{follower_address}\"");
-    let coordinator = connect(server.internal_port().unwrap());
+    let coordinator = connect(server.internal_port());
     let to_follower = connect(follower_port);
     let new_term = NewTermRequest {
         namespace: NAMESPACE.into(),
@@ -145,7 +141,7 @@ async fn test_server_serves_the_go_metrics() {
     let mut text = String::new();
     for round in 0.. {
         assert!(round < 1000, "no acknowledgment, or no checksum:\n{text}");
-        text = get_metrics(metrics_port);
+        text = get_metrics(metrics_port).await;
         let acked = value(
             &text,
             "oxia_server_follower_ack_offset_count",

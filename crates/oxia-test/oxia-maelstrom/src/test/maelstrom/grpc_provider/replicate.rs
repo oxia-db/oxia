@@ -21,13 +21,14 @@ use crate::maelstrom::grpc_provider::tests::*;
 use crate::maelstrom::messages::tests::{Buffer, Closed, capture_logs};
 use crate::maelstrom::messages::{MsgType, Output, OxiaProto};
 use crate::maelstrom::messages::{Parsed, parse_request};
+use crate::maelstrom::serving::Serving;
 use crate::proto::replication::Ack;
 use crate::proto::replication::{
     BecomeLeaderRequest, GetStatusRequest, NewTermRequest, ServingStatus,
 };
 use oxia_ctl::manifest::Manifest;
 use oxia_server::config::Config;
-use oxia_server::{CancellationToken, DataServer, Lifecycle};
+use oxia_shard::replication::ReplicationProviderFactory;
 use roble::FileFs;
 
 #[compio::test]
@@ -164,22 +165,14 @@ async fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term
     drop(manifest);
     let mut config = Config::default();
     config.server.cores = 1;
-    config.server.public.bind_address = "127.0.0.1:0".to_owned();
-    config.server.internal.bind_address = "127.0.0.1:0".to_owned();
     config.storage.database.dir = db;
     config.storage.wal.dir = dir.join("wal");
     config.observability.metric.enabled = Some(false);
-    let mut server = DataServer::new(CancellationToken::new(), config);
-    server.start().await.unwrap();
-    let (internal, public) = (
-        server.internal_port().unwrap(),
-        server.public_port().unwrap(),
-    );
+    let server = Serving::start(config, ReplicationProviderFactory::default()).await;
+    let server = server.unwrap();
     let buffer = Buffer::default();
     let output = Arc::new(Output::new("n2", buffer.clone()));
-    let internal = format!("127.0.0.1:{internal}");
-    let public = format!("127.0.0.1:{public}");
-    let provider = GrpcProvider::new(output, &internal, &public, "maelstrom");
+    let provider = GrpcProvider::new(output, &server.internal, &server.public, "maelstrom");
     let new_term = NewTermRequest {
         namespace: "default".to_owned(),
         term: 1,

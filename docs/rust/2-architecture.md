@@ -107,8 +107,8 @@ thing, the latest assignments. For the rest, they send each other the messages o
   `metrics`, so a scrape holds up no data slot ([compatibility](4-compatibility.md) §4).
 - **The context tells of the end of a server.** The server is no actor (D53), and no
   task watches it: a `DataServer` is made from what it starts from, and its `bootstrap`
-  lasts as long as the context: it starts the two sets of slots and the metrics
-  (`start`), then waits for the end of the context. Each slot has
+  lasts as long as the context: it starts the two sets of slots, then the metrics, and
+  waits for the end of the context. Each slot has
   the context of the server, and cancels it as the slot ends, as when a port can accept
   no more. What the server runs has a child of that context, but for the shards, which
   close in their turn. The `bootstrap` waits for that one context, which a signal
@@ -794,8 +794,9 @@ configuration, and with the shards that it leads by itself if it has no coordina
 (`initial_shards`), and runs nothing until its `bootstrap`, which returns once the server
 has to end, or fails if it can't start. The `close`, which comes next, ends it, for good:
 another start takes a new server. The two are the trait `Lifecycle`, which the coordinator
-will have too. A host that needs the ports, or that has more to do as the server runs,
-calls `start` instead, which returns once the server is ready.
+will have too. A host that has more to do as the server runs has the two on a task of its
+own. It knows the ports, as it gave them to the server, and asks the health service of a
+port whether the server serves, as whoever runs it as a process does.
 
 - **Oxia owns its threads** (D9). Starting a server, on a compio runtime of the host's,
   starts its data slots and its ctl slot. The runtime has to last as long as the server.

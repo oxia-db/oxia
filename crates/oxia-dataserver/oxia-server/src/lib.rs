@@ -20,8 +20,7 @@
 //! A [`DataServer`] is made in a context, from its configuration, and starts once it is told to. It is
 //! a member of a cluster, whose coordinator gives it its shards, unless it is given
 //! [its initial shards](DataServer::initial_shards), which it leads by itself. Its bootstrap lasts
-//! until its context ends, which it does if the server fails too, and whoever runs it closes it then.
-//! A host that has more to do meanwhile only [starts](DataServer::start) it.
+//! until its context ends, which it does if the server fails too, and whoever runs it closes it then:
 //!
 //! ```no_run
 //! # use oxia_server::error::DataServerError;

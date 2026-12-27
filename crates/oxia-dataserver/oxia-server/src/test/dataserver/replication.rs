@@ -42,7 +42,6 @@ use super::fixtures::{
     config, connect, coordinate, databases, get_metrics, new_server, new_server_with,
     new_term_request, open_log, ports, seed_shard, start, value,
 };
-use crate::Lifecycle;
 
 const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
 const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
@@ -82,10 +81,8 @@ async fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
             boot(new_server(config(1, &leader_dir))).await.unwrap(),
             boot(new_server(config(2, &follower_dir))).await.unwrap(),
         ];
-        let [leader, follower] = servers
-            .each_ref()
-            .map(|s| connect(s.internal_port().unwrap()));
-        let follower_address = format!("127.0.0.1:{}", servers[1].internal_port().unwrap());
+        let [leader, follower] = servers.each_ref().map(|s| connect(s.internal_port()));
+        let follower_address = format!("127.0.0.1:{}", servers[1].internal_port());
         let head: NewTermResponse = coordinate(&follower, NEW_TERM, &new_term_request(2)).await;
         assert_eq!(head.head_entry_id.offset, follower_head);
         let _: NewTermResponse = coordinate(&leader, NEW_TERM, &new_term_request(2)).await;
@@ -108,7 +105,7 @@ async fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
         wait_status(&leader, 0, |status| status.commit_offset >= HEAD).await;
         let follower: GetStatusResponse = coordinate(&follower, GET_STATUS, &status).await;
         assert!(follower.head_offset >= HEAD, "{follower:?}");
-        for mut server in servers {
+        for server in servers {
             server.close().await.unwrap();
         }
 
@@ -166,13 +163,10 @@ async fn test_server_split_as_the_coordinator_drives_it() {
     }
     let internal: Vec<_> = servers
         .iter()
-        .map(|server| server.internal_port().unwrap())
+        .map(|server| server.internal_port())
         .collect();
-    let public: Vec<_> = servers
-        .iter()
-        .map(|server| server.public_port().unwrap())
-        .collect();
-    let metrics_port = servers[0].metrics_port().unwrap();
+    let public: Vec<_> = servers.iter().map(|server| server.public_port()).collect();
+    let metrics_port = servers[0].metrics_port();
     let coordinators: Vec<_> = internal.iter().map(|&port| connect(port)).collect();
     let writer = connect(public[0]);
 
@@ -257,7 +251,7 @@ async fn test_server_split_as_the_coordinator_drives_it() {
     };
     let mut text = String::new();
     for _ in 0..1000 {
-        text = get_metrics(metrics_port);
+        text = get_metrics(metrics_port).await;
         if observed(&text) {
             break;
         }
@@ -339,7 +333,7 @@ async fn test_server_split_as_the_coordinator_drives_it() {
         let deleted = |status: &GetStatusResponse| !status.shard_stats.split_filter_pending;
         wait_status(coordinator, child, deleted).await;
     }
-    for mut server in servers {
+    for server in servers {
         server.close().await.unwrap();
     }
 
@@ -388,8 +382,8 @@ async fn test_server_start_with_rpc_calls_the_followers_through_it() {
         }
     };
     let server = boot(new_server_with(config(1, &dir), new_replication_provider)).await;
-    let mut server = server.unwrap();
-    let client = connect(server.internal_port().unwrap());
+    let server = server.unwrap();
+    let client = connect(server.internal_port());
     bind(&client).await;
     let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term_request(1)).await;
     let no_entry = EntryId {

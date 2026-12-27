@@ -20,7 +20,6 @@
 //! the ctl slot ([`CtlSlot`](crate::slot::CtlSlot)).
 
 use std::fmt;
-use std::net::SocketAddr;
 
 use grpc_compio::server::{SlotHandle, SlotsHandle};
 use oxia_async::CancellationToken;
@@ -145,58 +144,45 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataServer<F, R>
         self.initial_shards = Some(shards);
         self
     }
-
-    /// The port that the clients call, as Go's `PublicPort`, once the server has started.
-    #[must_use]
-    pub fn public_port(&self) -> Option<u16> {
-        self.grpc_port(0)
-    }
-
-    /// The port that the coordinator and the other members call, as Go's `InternalPort`, once the
-    /// server has started. One that has [`initial_shards`](Self::initial_shards) has none.
-    #[must_use]
-    pub fn internal_port(&self) -> Option<u16> {
-        self.grpc_port(1)
-    }
-
-    /// The port that the metrics are served on, if they are, once the server has started.
-    #[must_use]
-    pub fn metrics_port(&self) -> Option<u16> {
-        self.metrics.as_ref().map(PrometheusMetrics::port)
-    }
-
-    /// The port of a gRPC server of the data slots: 0 for the public one, 1 for the internal one.
-    fn grpc_port(&self, server: usize) -> Option<u16> {
-        let addresses = self.data.as_ref()?.local_addrs();
-        addresses.get(server).map(SocketAddr::port)
-    }
 }
 
-impl<F, R> DataServer<F, R>
+impl<F, R> Lifecycle for DataServer<F, R>
 where
     F: Fs + Clone + Send + Sync + 'static,
     R: ReplicationProvider + 'static,
 {
-    /// Starts the server, and returns once it is ready: every slot serves, and the metrics if they
-    /// are enabled. It is for a host that has more to do as the server runs, which it closes once
-    /// its context ends; [`bootstrap`](Lifecycle::bootstrap) waits for that too. It must be called on
-    /// a runtime of compio's, which the server needs until it has closed.
+    type Error = DataServerError;
+
+    /// Starts the server, then waits for the end of its context: whoever runs the server only has
+    /// this to wait for, and [closes](Self::close) it then. It must be called on a runtime of
+    /// compio's, which the server needs until it has closed.
     ///
-    /// It also returns once the context is cancelled, whether the server is ready or not, and only
-    /// the [`close`](Lifecycle::close) is left. On a server that runs, or that has closed, it does
-    /// nothing.
+    /// It is the one way to run a server. A host that has more to do meanwhile runs it on a task of
+    /// its own, knows the ports from the configuration, and asks the health service of a port
+    /// whether the server serves. The metrics are served last, once the slots are ready.
+    ///
+    /// The context ends for whoever cancels it, during the start or after it, and if the server
+    /// fails: a slot that ends, as when a port can accept no more, cancels it, and the close says
+    /// why. The other slots go on until that close.
+    ///
+    /// A panic is a bug, which may leave a shard half-updated: a binary should end on it, wherever
+    /// it comes, as `oxia-rs` does with `oxia_panic::exit_on_panic`. The server doesn't choose that
+    /// for whoever embeds it, whose process would end. Without it, the panic of a task goes
+    /// unnoticed, and its slot goes on.
     ///
     /// # Errors
     ///
-    /// The configuration is refused; the `MANIFEST` can't be opened, the TLS or the authentication
-    /// of a port can't be configured, a port can't be bound, that of the metrics too, or a slot fails
-    /// as it starts, but for one whose end cancels the context first: the close then says why.
+    /// The start failed: the configuration is refused; the `MANIFEST` can't be opened, the TLS or
+    /// the authentication of a port can't be configured, a port can't be bound, that of the metrics
+    /// too, or a slot fails as it starts, but for one whose end cancels the context first: the close
+    /// then says why.
     ///
     /// What the server started has then ended, and its ports are free. Its context may be cancelled:
     /// another start takes a new server, in a new one.
-    pub async fn start(&mut self) -> Result<(), DataServerError> {
+    async fn bootstrap(&mut self) -> Result<(), DataServerError> {
         let (ctx, initial_shards) = (&self.ctx, self.initial_shards);
         if self.data.is_some() || ctx.is_cancelled() {
+            ctx.cancelled().await;
             return Ok(());
         }
         let (mut config, fs) = (self.config.config().clone(), self.fs.clone());
@@ -288,35 +274,7 @@ where
         for (name, address) in ["public", "internal"].iter().zip(&addresses) {
             tracing::info!(grpc_server = name, bind_address = %address, "Started Grpc server");
         }
-        Ok(())
-    }
-}
-
-impl<F, R> Lifecycle for DataServer<F, R>
-where
-    F: Fs + Clone + Send + Sync + 'static,
-    R: ReplicationProvider + 'static,
-{
-    type Error = DataServerError;
-
-    /// [Starts](Self::start) the server, then waits for the end of its context: whoever runs the
-    /// server only has this to wait for, and [closes](Self::close) it then.
-    ///
-    /// The context ends for whoever cancels it, during the start or after it, and if the server
-    /// fails: a slot that ends, as when a port can accept no more, cancels it, and the close says
-    /// why. The other slots go on until that close.
-    ///
-    /// A panic is a bug, which may leave a shard half-updated: a binary should end on it, wherever
-    /// it comes, as `oxia-rs` does with `oxia_panic::exit_on_panic`. The server doesn't choose that
-    /// for whoever embeds it, whose process would end. Without it, the panic of a task goes
-    /// unnoticed, and its slot goes on.
-    ///
-    /// # Errors
-    ///
-    /// Those of the start.
-    async fn bootstrap(&mut self) -> Result<(), DataServerError> {
-        self.start().await?;
-        self.ctx.cancelled().await;
+        ctx.cancelled().await;
         Ok(())
     }
 

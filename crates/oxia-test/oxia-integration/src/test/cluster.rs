@@ -13,16 +13,12 @@
 // limitations under the License.
 
 use std::future::pending;
-use std::time::Duration;
 
 use buffa::Message;
-use bytes::Bytes;
 use compio_sim::fs::OpFilter;
-use http::HeaderMap;
 use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
-use oxia_rpc::client::ClientPool;
 
 use super::*;
 
@@ -131,5 +127,3 @@ async fn health(address: &str) -> Result<(), Status> {
     assert_eq!(response.status, ServingStatus::SERVING);
     Ok(())
 }
-
-const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";

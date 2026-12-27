@@ -17,10 +17,15 @@ use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
+use bytes::Bytes;
 use compio_sim::fs::Disk;
 use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
+use http::HeaderMap;
+use oxia_rpc::client::ClientPool;
+use oxia_rt::{sleep, spawn, timeout};
 use oxia_server::config::Config;
 use oxia_server::error::DataServerError;
 use oxia_server::{CancellationToken, DataServer, Lifecycle};
@@ -36,6 +41,11 @@ mod tests;
 const PUBLIC_PORT: u16 = 6648;
 
 const INTERNAL_PORT: u16 = 6649;
+
+const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
+
+/// How long a server may take to answer, or to fail: far longer than any does.
+const START_LIMIT: Duration = Duration::from_secs(600);
 
 /// The directory of the databases of a server, on the disk of its machine.
 pub const DATABASE_DIR: &str = "/oxia/db";
@@ -79,8 +89,8 @@ struct Slot {
 struct Running {
     process: Process,
     ctx: CancellationToken,
-    /// Ends once the server has closed, whoever ended it, or its process has.
-    closed: oneshot::Receiver<()>,
+    /// Resolves once the server has closed, whoever ended it, or its process has.
+    closed: oneshot::Receiver<Result<(), DataServerError>>,
 }
 
 impl Drop for Running {
@@ -202,9 +212,10 @@ impl Cluster {
         let ctx = CancellationToken::new();
         let replication = ReplicationProviderFactory::default();
         let server = DataServer::with_providers(ctx.clone(), self.config(), SimFileFs, replication);
+        let addresses = [self.public_address(i), self.internal_address(i)];
         let (starts, started) = oneshot::channel();
         let (closes, closed) = oneshot::channel();
-        let main = Rc::new(Cell::new(Some((server, ctx.clone(), starts, closes))));
+        let main = Rc::new(Cell::new(Some((server, addresses, starts, closes))));
         // A process boots its main again only on a restart, which the cluster
         // doesn't do: a crashed server starts as a new process
         let process = process::Builder::new(format!("server-{i}"))
@@ -215,20 +226,30 @@ impl Cluster {
                 let main = main.take();
                 async move {
                     let main = main.expect("the cluster boots a process once");
-                    let (mut server, ctx, starts, closes) = main;
-                    let started = server.start().await;
-                    let runs = started.is_ok();
-                    let _ = starts.send(started);
-                    if runs {
-                        ctx.cancelled().await;
-                        let _ = server.close().await;
-                        let _ = closes.send(());
+                    let (mut server, addresses, starts, closes) = main;
+                    let serving = spawn(async move {
+                        server.bootstrap().await?;
+                        server.close().await
+                    });
+                    // From its own machine, which no partition of the network cuts from it
+                    let answer = async {
+                        while !(serving.is_finished() || serve(&addresses).await) {
+                            sleep(Duration::from_millis(1)).await;
+                        }
+                    };
+                    let answered = timeout(START_LIMIT, answer).await;
+                    answered.expect("a server answers, or fails to start");
+                    if !serving.is_finished() {
+                        let _ = starts.send(());
                     }
+                    let _ = closes.send(serving.await.expect("a server doesn't panic"));
                 }
             });
-        started
-            .await
-            .expect("a server's process reports its start")?;
+        if started.await.is_err() {
+            return closed
+                .await
+                .expect("a server's process says why it fails to start");
+        }
         *slot.running.borrow_mut() = Some(Running {
             process,
             ctx,
@@ -305,6 +326,20 @@ impl Cluster {
         config.observability.metric.enabled = Some(false);
         config
     }
+}
+
+/// Whether the servers on `addresses` answer a health check.
+async fn serve(addresses: &[String]) -> bool {
+    let pool = ClientPool::new(None, None);
+    let timeout = Some(Duration::from_secs(1));
+    for address in addresses {
+        let client = pool.connect(address).expect("an address is a valid one");
+        let checked = client.invoke(HEALTH_CHECK, Bytes::new(), HeaderMap::new(), timeout);
+        if checked.await.is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 impl std::fmt::Debug for Cluster {

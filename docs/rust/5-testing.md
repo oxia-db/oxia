@@ -84,7 +84,7 @@ How each thing a Go test relies on converts:
 | A Pebble store and a log in a temporary directory | roble and the log on roble's simulated filesystem, or on a temporary directory where the test is about real files. |
 | `errorfs`, the crashable filesystem, `os.Chmod` | The simulated filesystem, which fails any single operation and crashes on command. It renames files only: a test that renames directories, as the installation of a snapshot does, runs on `DirFs`, a layer over it in the tests of `oxia-db`. |
 | Failpoints | The same names (§4). |
-| A server on `localhost:0` | The same, on compio. |
+| A server on `localhost:0` | The same, on compio, on a task of its own, and on ports that the test picks: it waits until their health service answers. |
 | Unexported constructors and struct literals in white-box tests | Tests inside the module they test. |
 | `t.TempDir`, `t.Cleanup`, `t.Context` | Their equivalents in a small test-support crate. |
 

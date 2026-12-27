@@ -23,3 +23,4 @@ pub mod grpc_provider;
 pub mod messages;
 pub mod node;
 pub mod replication_provider;
+mod serving;

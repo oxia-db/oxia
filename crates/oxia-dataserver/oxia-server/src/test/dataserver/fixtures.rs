@@ -16,10 +16,12 @@
 //! the shards that it finds there, and a client of its ports, which are on
 //! 127.0.0.1.
 
+use std::cell::RefCell;
 use std::fmt::Debug;
 use std::fs;
 use std::io;
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::iter;
+use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::process::Command;
@@ -35,14 +37,15 @@ use oxia_config::DEFAULT_NAMESPACE;
 use oxia_ctl::manifest::Manifest;
 use oxia_db::tests::{OnDisk, follow, open, output, put, puts, write_entry};
 use oxia_db::{Database, Factory, FactoryConfig};
-use oxia_error::Status;
+use oxia_error::{Code, Status};
 use oxia_key::compare::Encoder;
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::NewTermRequest;
 use oxia_rpc::client::{Client, ClientStream, build_endpoint};
+use oxia_rt::{JoinHandle, spawn};
 use oxia_shard::replication::{InstanceIdSource, ReplicationProvider, ReplicationProviderFactory};
-use oxia_tls::ClientTlsConfig;
+use oxia_tls::{ClientTlsConfig, TlsOptions};
 use roble::{FileFs, Fs};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tracing::field::{Field, Visit};
@@ -53,7 +56,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::config::Config;
 use crate::error::DataServerError;
-use crate::{CancellationToken, DataServer, InitialShards};
+use crate::{CancellationToken, DataServer, InitialShards, Lifecycle};
 
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
@@ -119,16 +122,117 @@ pub(super) fn new_server_with<R: ReplicationProvider + 'static>(
     DataServer::with_providers(CancellationToken::new(), config, FileFs, replication)
 }
 
-/// `server`, once it has started.
-pub(super) async fn boot<F, R>(
-    mut server: DataServer<F, R>,
-) -> Result<DataServer<F, R>, DataServerError>
+/// A server that runs on a task of its own, beside the test. Dropped, it is one that is dropped as
+/// it runs.
+#[derive(Debug)]
+pub(super) struct Running {
+    pub(super) ctx: CancellationToken,
+    config: Config,
+    serving: JoinHandle<Result<(), DataServerError>>,
+}
+
+impl Running {
+    pub(super) fn public_port(&self) -> u16 {
+        port_of(&self.config.server.public.bind_address)
+    }
+
+    pub(super) fn internal_port(&self) -> u16 {
+        port_of(&self.config.server.internal.bind_address)
+    }
+
+    /// It is served after the others: [`get_metrics`] waits for it.
+    pub(super) fn metrics_port(&self) -> u16 {
+        port_of(&self.config.observability.metric.bind_address)
+    }
+
+    /// Has the server end, as its host does, and waits until it has closed.
+    pub(super) async fn close(self) -> Result<(), DataServerError> {
+        self.ctx.cancel();
+        self.end().await
+    }
+
+    /// Waits until the server has ended, whoever ends it, and has closed.
+    pub(super) async fn end(self) -> Result<(), DataServerError> {
+        self.serving.await.unwrap()
+    }
+}
+
+fn port_of(address: &str) -> u16 {
+    address.rsplit_once(':').unwrap().1.parse().unwrap()
+}
+
+/// Runs `server`: its ports answer. Fails as the server does, if it ends first.
+pub(super) async fn boot<F, R>(server: DataServer<F, R>) -> Result<Running, DataServerError>
 where
     F: Fs + Clone + Send + Sync + 'static,
     R: ReplicationProvider + 'static,
 {
-    server.start().await?;
-    Ok(server)
+    let (ctx, config) = (server.ctx.clone(), server.config.config().clone());
+    let has_internal = server.initial_shards.is_none();
+    let serving = spawn(run(server));
+    let answer = async {
+        while !(serving.is_finished() || answers(&config, has_internal).await) {
+            oxia_rt::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    oxia_rt::timeout(LIMIT, answer).await.unwrap();
+    if serving.is_finished() {
+        return Err(serving.await.unwrap().expect_err("nothing cancels it"));
+    }
+    Ok(Running {
+        ctx,
+        config,
+        serving,
+    })
+}
+
+/// How long a server may take to answer, or to fail: far longer than any does.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// Why `server` fails to start.
+pub(super) async fn start_error<F, R>(server: DataServer<F, R>) -> DataServerError
+where
+    F: Fs + Clone + Send + Sync + 'static,
+    R: ReplicationProvider + 'static,
+{
+    let ended = oxia_rt::timeout(LIMIT, run(server)).await;
+    ended.expect("the server starts").unwrap_err()
+}
+
+/// Runs `server` until it ends, and closes it, as a binary does.
+async fn run<F, R>(mut server: DataServer<F, R>) -> Result<(), DataServerError>
+where
+    F: Fs + Clone + Send + Sync + 'static,
+    R: ReplicationProvider + 'static,
+{
+    server.bootstrap().await?;
+    server.close().await
+}
+
+/// Whether the public port of the server of `config` answers a health check, and its internal one if
+/// it `has_internal`: over the TLS of the port, and with a refusal if the port checks the tokens.
+pub(super) async fn answers(config: &Config, has_internal: bool) -> bool {
+    let (public, internal) = (&config.server.public, &config.server.internal);
+    let internal = has_internal.then_some(internal);
+    for port in iter::once(public).chain(internal) {
+        let tls = TlsOptions {
+            enabled: Some(port.tls.is_enabled()),
+            insecure_skip_verify: port.tls.is_enabled(),
+            ..TlsOptions::default()
+        };
+        let endpoint = build_endpoint(&port.bind_address, tls.try_into_client_tls_conf().unwrap());
+        let client = Client::new(endpoint.unwrap().connect_lazy());
+        let timeout = Some(Duration::from_secs(1));
+        let checked = client.invoke(HEALTH_CHECK, Bytes::new(), HeaderMap::new(), timeout);
+        let answers = match checked.await {
+            Ok(checked) => checked == health(ServingStatus::SERVING),
+            Err(status) => status.code() == Code::Unauthenticated,
+        };
+        if !answers {
+            return false;
+        }
+    }
+    true
 }
 
 /// Has every thread of the process that logs a line that starts with one of `bugs` panic, once it
@@ -170,16 +274,16 @@ impl Visit for Logged {
     }
 }
 
-/// The configuration of a server of `cores` on ports that the system picks, with
+/// The configuration of a server of `cores` on [free ports](DataDir::free_port), with
 /// its database in `dir`, and its WAL in a directory of it.
 pub(super) fn config(cores: usize, dir: &DataDir) -> Config {
     let mut config = Config::default();
     config.server.cores = cores;
-    config.server.public.bind_address = "127.0.0.1:0".to_owned();
-    config.server.internal.bind_address = "127.0.0.1:0".to_owned();
+    config.server.public.bind_address = dir.free_address();
+    config.server.internal.bind_address = dir.free_address();
     config.storage.database.dir.clone_from(&dir.0);
     config.storage.wal.dir = dir.0.join("wal");
-    config.observability.metric.bind_address = "127.0.0.1:0".to_owned();
+    config.observability.metric.bind_address = dir.free_address();
     config
 }
 
@@ -359,9 +463,17 @@ pub(super) fn health(status: ServingStatus) -> Bytes {
     Bytes::from(response.encode_to_vec())
 }
 
-/// The response to a GET of `/metrics` on `port` of 127.0.0.1.
-pub(super) fn get_metrics(port: u16) -> String {
-    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+/// The response to a GET of `/metrics` on `port` of 127.0.0.1, once a server listens there.
+pub(super) async fn get_metrics(port: u16) -> String {
+    let connecting = async {
+        loop {
+            match TcpStream::connect((Ipv4Addr::LOCALHOST, port)) {
+                Ok(stream) => return stream,
+                Err(_) => oxia_rt::sleep(Duration::from_millis(1)).await,
+            }
+        }
+    };
+    let mut stream = oxia_rt::timeout(LIMIT, connecting).await.unwrap();
     let request = "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
     io::Write::write_all(&mut stream, request.as_bytes()).unwrap();
     let mut response = String::new();
@@ -378,8 +490,8 @@ pub(super) fn ports() -> MutexGuard<'static, ()> {
 }
 
 /// A directory of a test, which it doesn't have yet, and which goes once
-/// dropped.
-pub(super) struct DataDir(pub(super) PathBuf, Option<OnDisk>);
+/// dropped, and the ports of the servers of the test.
+pub(super) struct DataDir(pub(super) PathBuf, Option<OnDisk>, RefCell<Vec<UdpSocket>>);
 
 impl DataDir {
     pub(super) fn new(name: &str) -> Self {
@@ -392,7 +504,28 @@ impl DataDir {
     pub(super) fn for_child(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("oxia-server-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        DataDir(dir, None)
+        DataDir(dir, None, RefCell::default())
+    }
+
+    /// A port of 127.0.0.1 that no server has, for one that starts later.
+    ///
+    /// Until it does, the system may give the port to another test too, of this process or of
+    /// another, and their servers could then share it, as the slots of one do. So each test keeps the
+    /// UDP port of the same number, which only one can have, as long as its directory.
+    pub(super) fn free_port(&self) -> u16 {
+        loop {
+            let picked = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let port = picked.local_addr().unwrap().port();
+            if let Ok(kept) = UdpSocket::bind((Ipv4Addr::LOCALHOST, port)) {
+                self.2.borrow_mut().push(kept);
+                return port;
+            }
+        }
+    }
+
+    /// The address of a [free port](Self::free_port).
+    pub(super) fn free_address(&self) -> String {
+        format!("127.0.0.1:{}", self.free_port())
     }
 }
 
