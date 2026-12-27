@@ -17,7 +17,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use oxia_crc::Checksum;
 use oxia_metrics::{
     LatencyHistogram, SyncGauge, Unit, UpDownCounter, labels_for_shard, new_latency_histogram,
     new_sync_gauge, new_up_down_counter,
@@ -96,8 +95,10 @@ pub(crate) struct ShardMetrics {
     pub(crate) write_latency: LatencyHistogram,
     /// The latency of the appends of a follower.
     pub(crate) append_latency: LatencyHistogram,
-    checksum: SyncGauge,
-    wal_checksum: SyncGauge,
+    /// The checksum of the database, once it applied a control request.
+    pub(crate) checksum: SyncGauge,
+    /// The CRC of the record of that request in the log.
+    pub(crate) wal_checksum: SyncGauge,
 }
 
 impl ShardMetrics {
@@ -127,12 +128,5 @@ impl ShardMetrics {
                 &labels,
             ),
         }
-    }
-
-    /// Records the checksum of the database once it applied a control request, and
-    /// the CRC of the request's record in the log.
-    pub(crate) fn record_checksums(&self, checksum: Checksum, entry_crc: u32) {
-        self.checksum.record(i64::from(checksum.0));
-        self.wal_checksum.record(i64::from(entry_crc));
     }
 }

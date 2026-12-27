@@ -203,7 +203,14 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
             );
             retry_at = Some(Instant::now() + retry_after);
         }
-        self.leave_answers();
+        // The role ended before the entries left were applied: the next leader decides
+        let left = self.answer.take();
+        let mut answers = self.answers.take();
+        let queued = std::iter::from_fn(|| answers.as_mut()?.try_recv().ok());
+        for answer in left.into_iter().chain(queued) {
+            let offset = answer.offset;
+            answer.give(&self.env, Err(ShardError::NotApplied { offset }));
+        }
         db
     }
 
@@ -271,20 +278,11 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         let applied = db.apply(&entry, range, response).await?;
         if let Applied::Control(checksum) = &applied {
             let entry_crc = read.meta().checksum.unwrap_or_default();
-            self.env.metrics.record_checksums(*checksum, entry_crc);
+            let metrics = &self.env.metrics;
+            metrics.checksum.record(i64::from(checksum.0));
+            metrics.wal_checksum.record(i64::from(entry_crc));
         }
         Ok(applied)
-    }
-
-    /// The role ended before the entries left were applied: the next leader decides.
-    fn leave_answers(&mut self) {
-        let left = self.answer.take();
-        let mut answers = self.answers.take();
-        let queued = std::iter::from_fn(|| answers.as_mut()?.try_recv().ok());
-        for answer in left.into_iter().chain(queued) {
-            let offset = answer.offset;
-            answer.give(&self.env, Err(ShardError::NotApplied { offset }));
-        }
     }
 }
 
