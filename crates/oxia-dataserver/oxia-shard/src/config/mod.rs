@@ -12,4 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the shards of a data slot run with.
+//! What the shards of a data slot run with: the [`DirectorConfig`], with the [`LogConfig`] of their
+//! logs.
+
+mod director;
+mod log;
+
+pub use self::director::DirectorConfig;
+pub use self::log::{DEFAULT_SEGMENT_SIZE, LogConfig};

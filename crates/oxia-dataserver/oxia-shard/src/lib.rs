@@ -12,9 +12,116 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The shards of a data slot.
+//! The shards of a data slot, as `oxiad/dataserver` has those of the server in Go. A
+//! [`ShardDirector`] holds them, by their id: a call gets its shard there, and then calls it.
+//!
+//! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data server
+//! (`oxia-slot`) runs their calls on the shards.
+
+#![allow(
+    async_fn_in_trait,
+    reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
+)]
+#![allow(
+    dead_code,
+    reason = "the parts of a shard come one after the other, and nothing uses the first ones yet"
+)]
 
 mod config;
+mod director;
+pub mod error;
 mod handler;
-mod replication;
+pub mod replication;
+mod shard;
 mod state;
+mod status;
+
+use roble::Fs;
+
+pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
+pub use self::director::LeaderCount;
+pub use self::shard::Shard;
+pub use self::status::{Role, ShardStatus};
+/// The features that the shards support, which the server announces to the coordinator.
+pub use oxia_db::feature;
+/// What the coordinator sets for a new term, beyond its number, the range of a split child, the
+/// statistics of the database of a shard, and the offset of no entry.
+pub use oxia_db::{INVALID_OFFSET, NewTermConfig, SplitRange, Stats};
+
+use self::error::ShardError;
+
+/// What the clients of a shard read it with.
+pub trait ShardReader {
+    /// The file system of the database.
+    type Fs: Fs + 'static;
+}
+
+/// The shards of a data slot, by their id, as Go's `ShardsDirector`. It only holds them: a call
+/// gets its shard here, and then calls it.
+pub trait ShardDirector {
+    /// What it holds: a handle, whose clones are the same shard.
+    type Shard: ShardReader + Clone;
+
+    /// The shard `id`, which must have the role `role`, if one is given.
+    ///
+    /// A call of a client gives the leader's, and hears at once that the client has to go
+    /// elsewhere. The calls that change the shard give none: it takes them in their order, and
+    /// checks its role as each of them starts.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::NotMember`]: the slot doesn't run the shard.
+    /// - [`ShardError::NotLeader`]: `role` is the leader's: the shard has another, or isn't here.
+    /// - [`ShardError::RoleInvalid`]: `role` is another one, which the shard doesn't have.
+    /// - [`ShardError::Closed`]: the server closes, and the shard isn't here; or the shard is
+    ///   closed, for a call with a role.
+    fn get(&self, id: i64, role: Option<Role>) -> Result<Self::Shard, ShardError>;
+
+    /// The slot has the shard `id`: from now on, until it is [forgotten](Self::remove), a call may make it
+    /// here. The table of the server says so, as a shard never runs on two slots.
+    fn assign(&self, id: i64);
+
+    /// The shard `id` of `namespace`, which the slot runs from now on, if it didn't. The calls to it open
+    /// its log and its database. One that is here already stays in its namespace, whatever the call says,
+    /// which is logged.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::NotMember`]: the slot isn't [assigned](Self::assign) the shard.
+    /// - [`ShardError::NamespaceInvalid`]: `namespace` can't name a directory. No shard is made.
+    /// - [`ShardError::Closed`] once the server closes.
+    fn get_or_create(&self, id: i64, namespace: &str) -> Result<Self::Shard, ShardError>;
+
+    /// Forgets the shard `id`, once it is deleted. It has to be
+    /// [assigned](Self::assign) again before a call makes the next one: a call that was routed to the
+    /// deleted one makes none.
+    fn remove(&self, id: i64);
+
+    /// Closes the shards, all together, then the calls to the followers. Every shard refuses its
+    /// calls from the start. One that fails to close is logged, and is closed all the same. They
+    /// stay here, for the late calls to hear that they are closed, and no other comes. Closing them
+    /// again does nothing.
+    async fn close(&self);
+}
+
+// The tests of a shard through its API, and what the tests of the other modules, and of the crates that
+// build on this one, run on
+#[cfg(any(test, feature = "test-util"))]
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use,
+    clippy::new_without_default
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
+)]
+#[path = "test/lib/mod.rs"]
+pub mod tests;
+
+// The allocator of the tests, whose counters `allocated_bytes` reads (D39)
+oxia_rt::test_global_allocator!();
