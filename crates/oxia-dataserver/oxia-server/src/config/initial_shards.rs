@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The shards of a standalone server.
+//! The shards that a server leads without a coordinator.
 
 use oxia_proto::replication::KeySortingType;
 
-/// The shards of a standalone server, which leads them from the start.
+/// The shards that a server leads by itself from the start, as Go's standalone server.
 #[derive(Debug, Clone, Copy)]
-pub struct StandaloneShards {
+pub struct InitialShards {
     /// How many shards, from shard 0: 0 is taken as 1, as Go does.
     pub count: u32,
     /// How their keys sort. The shards created before keep their own.

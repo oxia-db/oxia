@@ -17,9 +17,9 @@
 
 mod config_file;
 mod ctl;
+mod initial_shards;
 mod message;
 mod slots;
-mod standalone;
 
 pub(crate) use self::ctl::CtlSlot;
 pub(crate) use self::message::ToCtl;

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! How a data slot leads its shards of a standalone server.
+//! How a data slot leads its part of the initial shards.
 
 use oxia_error::ProtocolError;
 use oxia_shard::tests::{NAMESPACE, simulate};
@@ -22,7 +22,7 @@ use crate::slot::tests::fixtures::SHARDS;
 
 /// Each shard leads in a new term, until one fails: here at the last term.
 #[compio::test]
-async fn test_data_slot_leads_the_shards_of_a_standalone_server() {
+async fn test_data_slot_leads_its_initial_shards() {
     simulate(async |env| {
         let director = &*env.director;
         let lead = |shards| lead_shards(director, shards, SHARDS);

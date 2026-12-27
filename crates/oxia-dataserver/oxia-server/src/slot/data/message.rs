@@ -16,7 +16,7 @@
 
 use tokio::sync::oneshot;
 
-use crate::config::StandaloneShards;
+use crate::config::InitialShards;
 use crate::error::DataServerError;
 
 /// What a data slot is told by the ctl slot.
@@ -28,13 +28,13 @@ pub(crate) enum ToData {
         /// The shard.
         shard: i64,
     },
-    /// Lead `shards`. Only in a standalone server, until its coordinator is
-    /// embedded in it.
+    /// Lead `shards`, as the server starts. Only until the server of such
+    /// shards embeds a coordinator.
     Lead {
         /// The shards that the ctl slot placed on the slot.
         shards: Vec<i64>,
-        /// All the shards of the server, with what these start with.
-        standalone: StandaloneShards,
+        /// All the initial shards of the server, with what these start with.
+        initial_shards: InitialShards,
         /// Gets the first failure, or that all of them lead.
         reply: oneshot::Sender<Result<(), DataServerError>>,
     },

@@ -33,11 +33,11 @@ use oxia_shard::replication::{
     GrpcReplicationProvider, InstanceIdSource, ReplicationProvider, ReplicationProviderFactory,
 };
 use oxia_shard::{Director, ShardDirector};
-use oxia_tls::{ClientTlsConfig, TlsOptions};
+use oxia_tls::ClientTlsConfig;
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
 
-use crate::config::{DataServerConfig, StandaloneShards};
+use crate::config::{DataServerConfig, InitialShards};
 use crate::error::DataServerError;
 use crate::grpc::GrpcServer;
 use crate::slot::{Bridge, CtlSlot, CtlSlots, DataSlot, DataSlotConfig, DataSlots, ToCtl};
@@ -46,8 +46,9 @@ use crate::slot::{Bridge, CtlSlot, CtlSlots, DataSlot, DataSlotConfig, DataSlots
 #[path = "test/dataserver/mod.rs"]
 mod tests;
 
-/// A data server, as Go's `Server`, or its `Standalone`: a member of a cluster, or a server that
-/// leads every shard itself.
+/// A data server, as Go's `Server`: a member of a cluster, whose coordinator gives it its shards.
+/// One that is given its [`initial_shards`](Self::initial_shards) needs no coordinator, as Go's
+/// `Standalone`.
 ///
 /// It is made in a context, from its configuration, where its files are, and how its leaders call
 /// their followers. Nothing runs until its [`bootstrap`](Lifecycle::bootstrap), and nothing once its
@@ -73,8 +74,8 @@ where
     fs: F,
     /// Without the TLS of the replication, which the start loads.
     replication_provider_factory: ReplicationProviderFactory<R>,
-    /// The shards that the server leads by itself, without a coordinator.
-    standalone: Option<StandaloneShards>,
+    /// The shards that the server leads by itself before it is ready, without a coordinator.
+    initial_shards: Option<InitialShards>,
     /// None until the slots start. Dropped, they close by themselves.
     data: Option<SlotsHandle<DataSlot<Director<F, R>>>>,
     /// Starts with the data slots.
@@ -90,16 +91,16 @@ where
 pub struct Ports {
     /// The one that the clients call, as Go's `PublicPort`.
     pub public: u16,
-    /// The one that the coordinator and the other members call, as Go's `InternalPort`. A
-    /// [standalone](DataServer::standalone) server has none.
+    /// The one that the coordinator and the other members call, as Go's `InternalPort`. A server
+    /// that has [its shards](DataServer::initial_shards) from the start has none.
     pub internal: Option<u16>,
     /// The one that the metrics are served on, if they are enabled.
     pub metrics: Option<u16>,
 }
 
 impl DataServer {
-    /// A member of a cluster, as Go's `New`, whose coordinator gives it its shards, unless it is
-    /// [`standalone`](Self::standalone). Its files are on the disk.
+    /// A member of a cluster, as Go's `New`, whose coordinator gives it its shards, unless it
+    /// has [`initial_shards`](Self::initial_shards). Its files are on the disk.
     ///
     /// The `config` is a [`Config`](crate::config::Config), which never changes, or a
     /// [`DataServerConfig`] of a file: the server watches it as it runs, and applies what it can of
@@ -115,7 +116,7 @@ impl DataServer {
             replication_provider_factory: ReplicationProviderFactory::new(
                 GrpcReplicationProvider::new,
             ),
-            standalone: None,
+            initial_shards: None,
             data: None,
             ctl: None,
             metrics: None,
@@ -132,7 +133,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataServer<F, R>
             config: self.config,
             fs,
             replication_provider_factory: self.replication_provider_factory,
-            standalone: self.standalone,
+            initial_shards: self.initial_shards,
             data: None,
             ctl: None,
             metrics: None,
@@ -156,7 +157,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataServer<F, R>
             config: self.config,
             fs: self.fs,
             replication_provider_factory: ReplicationProviderFactory::new(new_replication_provider),
-            standalone: self.standalone,
+            initial_shards: self.initial_shards,
             data: None,
             ctl: None,
             metrics: None,
@@ -164,21 +165,27 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataServer<F, R>
         }
     }
 
-    /// Has the server serve the clients without a coordinator, as Go's `NewStandalone`, for
-    /// development and tests: it leads `shards`, all those of the namespace `default`, with a
-    /// replication factor of one, and tells the clients that the authority they connected to
-    /// leads them.
+    /// Has the server lead `shards` by itself, all those of the namespace `default`, with a
+    /// replication factor of one, before it is ready. Without it, the server waits for a
+    /// coordinator to give it its shards.
     ///
-    /// They lead before it serves: once a client connects, the server is ready. A shard that
-    /// can't be opened or refuses to lead fails the start with [`DataServerError::Lead`], such as
-    /// one whose log is corrupted, one that has enabled a feature that this binary doesn't support,
-    /// or one at the last term.
+    /// So the server needs no coordinator, as Go's standalone server, for development and tests: it
+    /// opens no `MANIFEST` and no internal port, whose configuration it ignores, and tells the
+    /// clients that the authority they connected to leads every shard. It is temporary: once the
+    /// coordinator is written in Rust, such a server embeds it.
     ///
-    /// It has no `MANIFEST` and no internal port, and ignores the configuration of that port, of
-    /// the replication and of the scheduler.
-    pub fn standalone(self, shards: StandaloneShards) -> Self {
+    /// A shard that can't be opened or refuses to lead fails the start with
+    /// [`DataServerError::Lead`], such as one whose log is corrupted, one that has enabled a feature
+    /// that isn't of such a server, or one at the last term.
+    ///
+    /// The rest of the configuration is used as that of any server, though two sections are of no
+    /// use here. The TLS of the replication is loaded, and fails the start if it can't be, for
+    /// followers that no shard has. The interval of the checksums has each leader wake as often,
+    /// and record nothing: these shards don't enable the checksum of their database, and one that
+    /// has enabled it refuses to lead. A negative interval saves the wake-ups.
+    pub fn initial_shards(self, shards: InitialShards) -> Self {
         DataServer {
-            standalone: Some(shards),
+            initial_shards: Some(shards),
             ..self
         }
     }
@@ -227,7 +234,7 @@ where
     async fn bootstrap(&mut self) -> Result<(), DataServerError> {
         // Dropped before the server is ready, it breaks the promise
         let ready = self.ready.take();
-        let (ctx, standalone) = (&self.ctx, self.standalone);
+        let (ctx, initial_shards) = (&self.ctx, self.initial_shards);
         if self.data.is_some() {
             ctx.cancelled().await;
             return Ok(());
@@ -235,12 +242,6 @@ where
         let (mut config, fs) = (self.config.config().clone(), self.fs.clone());
         if ctx.is_cancelled() {
             return Ok(());
-        }
-        if let Some(shards) = &standalone {
-            // Its shards have no checksums of their databases, and no followers to call
-            config.scheduler.checksum.interval = oxia_config::Duration::from_secs(-1);
-            config.replication.tls = TlsOptions::default();
-            tracing::info!(options = ?config, ?shards, "Starting Oxia standalone");
         }
         let replication_tls = config.replication.tls.try_into_client_tls_conf()?;
         let replication_provider_factory =
@@ -251,7 +252,7 @@ where
         // The look-up of the host of an address may take long
         let opening = async {
             // Go configures and binds the internal port first
-            let member = if standalone.is_some() {
+            let member = if initial_shards.is_some() {
                 None
             } else {
                 let manifest = Manifest::open(fs.clone(), &config.storage.database.dir).await?;
@@ -294,7 +295,7 @@ where
             biased;
             // First: a slot that fails counts before the context, which it cancels
             ready = async {
-                if let Some(shards) = standalone {
+                if let Some(shards) = initial_shards {
                     ask_to_lead(ctl, shards).await?;
                 }
                 // Either set may fail while the other waits for it
@@ -378,16 +379,16 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> fmt::Debug for D
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DataServer")
             .field("config", self.config.config())
-            .field("standalone", &self.standalone)
+            .field("initial_shards", &self.initial_shards)
             .finish_non_exhaustive()
     }
 }
 
-/// Asks the ctl slot of a standalone server to have the data slots lead `shards`, before the public
-/// port serves, and waits until they do.
+/// Asks the ctl slot to have the data slots lead the initial `shards`, before the public port
+/// serves, and waits until they do.
 async fn ask_to_lead<D: ShardDirector + 'static>(
     ctl: &SlotHandle<CtlSlot<D>>,
-    shards: StandaloneShards,
+    shards: InitialShards,
 ) -> Result<(), DataServerError> {
     let (reply, led) = oneshot::channel();
     // Fails, as the answer then does, if the ctl slot has stopped

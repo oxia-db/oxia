@@ -333,7 +333,8 @@ pub(super) async fn get_shard_assignments(
     let authority = authority.and_then(|CalledAuthority(authority)| authority.as_deref());
     let namespace = request.get_ref().reborrow().namespace;
     tracing::debug!(peer, namespace = %namespace.escape_ascii(), "Shard assignments requests");
-    let updates = assignments.register_for_updates(namespace, || standalone_leader(authority));
+    let updates =
+        assignments.register_for_updates(namespace, || leader_of_initial_shards(authority));
     let mut updates = updates.inspect_err(|error| {
         tracing::warn!(peer, %error, "Failed to add client for shards assignments notifications");
     })?;
@@ -343,14 +344,14 @@ pub(super) async fn get_shard_assignments(
     Ok(())
 }
 
-/// The leader of every shard of a standalone server, as a client gets it: the `authority` that it
+/// The leader of the initial shards of the server, as a client gets it: the `authority` that it
 /// connected to.
 ///
 /// # Errors
 ///
 /// As in Go, `Internal` for a request without an authority, and `InvalidArgument` for one that
 /// isn't a `host:port` pair.
-fn standalone_leader(authority: Option<&str>) -> Result<Vec<u8>, Status> {
+fn leader_of_initial_shards(authority: Option<&str>) -> Result<Vec<u8>, Status> {
     let leader = authority::from_header(authority).map_err(|error| match error {
         AuthorityError::NotIdentified => Status::internal("oxia: authority not identified"),
         error => Status::invalid_argument(format!("oxia: invalid authority address: {error}")),

@@ -66,7 +66,7 @@ pub enum DataServerError {
     /// The `MANIFEST` can't be opened.
     #[error(transparent)]
     Ctl(#[from] CtlError),
-    /// A standalone server failed to lead one of its shards, as Go's `NewStandalone` fails when
+    /// The server failed to lead one of its initial shards, as Go's `NewStandalone` fails when
     /// a shard refuses its term or its leadership.
     #[error("failed to lead shard {shard}: {source}")]
     Lead {

@@ -252,7 +252,7 @@ fn test_get_shard_assignments_client_gone() {
     }
 }
 
-/// The assignments of a standalone server, with one shard.
+/// The assignments of a server that has one initial shard.
 fn standalone() -> Rc<SlotAssignments> {
     let slot_assignments = Rc::new(SlotAssignments::new());
     let message = generate_assignments(1, KeySortingType::UNKNOWN);
@@ -260,7 +260,7 @@ fn standalone() -> Rc<SlotAssignments> {
     slot_assignments
 }
 
-/// A standalone server sends the client's own authority as the leader, so it refuses a client that
+/// A server that has initial shards sends the client's own authority as the leader, so it refuses a client that
 /// carries none, once it has found the namespace.
 #[test]
 fn test_shard_assignment_dispatcher_standalone_register_without_authority() {

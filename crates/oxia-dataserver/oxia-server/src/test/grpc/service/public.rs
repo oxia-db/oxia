@@ -257,11 +257,11 @@ async fn serve_shard(client: &Client, shard: i64, round: usize) {
     invoke(client, KEEP_ALIVE, heartbeat).await.unwrap_err();
 }
 
-/// The assignments of a standalone server name the authority that the client
+/// The assignments of a server that has initial shards name the authority that the client
 /// connected to.
 #[compio::test]
 async fn test_client_service_gives_the_assignments_for_the_authority() {
-    with_server(Start::Standalone, async |server| {
+    with_server(Start::InitialShards, async |server| {
         let assignments = generate_assignments(1, KeySortingType::NATURAL);
         server.assign(assignments).await;
         for accepting in [0, 1] {

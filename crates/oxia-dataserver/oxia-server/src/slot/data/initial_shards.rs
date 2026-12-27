@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What stands in for the coordinator of a standalone server on a data slot, as `standalone.rs` of
-//! the ctl slot does on that one. It is temporary: once the coordinator is written in Rust, a
-//! standalone server embeds it, and both go, with [`ToCtl::Lead`](crate::slot::ToCtl::Lead) and
+//! What stands in for the coordinator, on a data slot, of a server that has initial shards, as
+//! `initial_shards.rs` of the ctl slot does on that one. It is temporary: once the coordinator is
+//! written in Rust, such a server embeds it, and both go, with [`ToCtl::Lead`](crate::slot::ToCtl::Lead) and
 //! [`ToData::Lead`](super::ToData::Lead).
 
 use oxia_config::DEFAULT_NAMESPACE;
@@ -22,14 +22,14 @@ use oxia_proto::replication::Feature;
 use oxia_shard::error::ShardError;
 use oxia_shard::{Leadership, NewTermConfig, Shard, ShardDirector};
 
-use crate::config::StandaloneShards;
+use crate::config::InitialShards;
 use crate::error::DataServerError;
 
 #[cfg(test)]
-#[path = "../../test/slot/data/standalone.rs"]
+#[path = "../../test/slot/data/initial_shards.rs"]
 mod tests;
 
-/// The features that a standalone server enables on its shards, as Go's: those
+/// The features that the server enables on these shards, as Go's standalone server: those
 /// that are safe on one node, without those of a cluster, such as the
 /// checksums of the databases.
 const FEATURES: [Feature; 10] = [
@@ -45,16 +45,16 @@ const FEATURES: [Feature; 10] = [
     Feature::FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION,
 ];
 
-/// Leads `shards`, of those of a `standalone` server, on the slot of `director`, in their order,
+/// Leads `shards`, of the `initial_shards` of the server, on the slot of `director`, in their order,
 /// each in a new term, as Go's `initializeShards`, until one fails.
 pub(super) async fn lead_shards(
     director: &impl ShardDirector,
     shards: Vec<i64>,
-    standalone: StandaloneShards,
+    initial_shards: InitialShards,
 ) -> Result<(), DataServerError> {
     let config = NewTermConfig {
-        notifications_enabled: standalone.notifications_enabled,
-        key_sorting: standalone.key_sorting.into(),
+        notifications_enabled: initial_shards.notifications_enabled,
+        key_sorting: initial_shards.key_sorting.into(),
         features: Vec::new(),
     };
     for shard in shards {

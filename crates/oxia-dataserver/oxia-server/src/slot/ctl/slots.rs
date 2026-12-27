@@ -28,7 +28,8 @@ use crate::config::DataServerConfig;
 use crate::slot::Bridge;
 
 /// The ctl slot of a server, the only one of its set, before it starts: with what it can't do
-/// without, the [`manifest`](Self::manifest) apart, which a standalone server doesn't have.
+/// without, the [`manifest`](Self::manifest) apart, which a server that has initial shards
+/// doesn't have.
 pub(crate) struct CtlSlots<'a, D: ShardDirector + 'static> {
     ctx: CancellationToken,
     config: DataServerConfig,
@@ -39,7 +40,7 @@ pub(crate) struct CtlSlots<'a, D: ShardDirector + 'static> {
 }
 
 impl<'a, D: ShardDirector + 'static> CtlSlots<'a, D> {
-    /// The ctl slot of a standalone server in the context `ctx`, which is joined to its
+    /// The ctl slot of a server that has initial shards, in the context `ctx`, which is joined to its
     /// `data_slots` by `bridge`, gives them the `assignments`, and follows the file of `config`.
     pub(crate) fn new(
         ctx: CancellationToken,

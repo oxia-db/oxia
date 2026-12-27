@@ -790,11 +790,12 @@ too, `oxia_server_kv_*`, but for those named after Pebble.
 
 The data server is a library, `oxia-server`, and the `oxia-rs` binary (D14) is one user
 of it (D3). A `DataServer` is made from a context that the host gives it and its
-configuration, for a member of a cluster or a standalone server, and runs nothing until
-its `bootstrap`, which returns once the server has to end, or fails if it can't start.
-The `close`, which comes next, ends it, for good: another start takes a new server. The
-two are the trait `Lifecycle`, which the coordinator will have too. A host that needs the
-ports, or to know when the server serves, asks for a promise of them (`ready`) first.
+configuration, and with the shards that it leads by itself if it has no coordinator
+(`initial_shards`), and runs nothing until its `bootstrap`, which returns once the server
+has to end, or fails if it can't start. The `close`, which comes next, ends it, for good:
+another start takes a new server. The two are the trait `Lifecycle`, which the coordinator
+will have too. A host that needs the ports, or to know when the server serves, asks for a
+promise of them (`ready`) first.
 
 - **Oxia owns its threads** (D9). Starting a server, on a compio runtime of the host's,
   starts its data slots and its ctl slot. The runtime has to last as long as the server.
@@ -831,8 +832,9 @@ ports, or to know when the server serves, asks for a promise of them (`ready`) f
   other targets, they are left out.
 - **The network is optional.** A server can be started with no listener, for a host
   that only calls it directly.
-- **Standalone** is the same library with the shards it leads opened at start
-  ([compatibility](4-compatibility.md) §4).
+- **Standalone** is the same server with its `initial_shards`, which it leads before it is
+  ready ([compatibility](4-compatibility.md) §4). The library has no such mode: `oxia-rs
+  standalone` puts the server together from the settings, as a host can.
 
 The coordinator joins the library in phase 5, and with it a whole cluster in one
 process ([the coordinator and the rest](6-coordinator.md)).

@@ -25,7 +25,7 @@ use oxia_shard::{ShardDirector, ShardReader};
 
 use super::ToCtl;
 use super::config_file::follow_config_file;
-use super::standalone::lead_standalone;
+use super::initial_shards::lead_initial_shards;
 use crate::config::DataServerConfig;
 use crate::slot::{DataSlot, ToData};
 
@@ -52,7 +52,7 @@ pub(crate) struct CtlSlot<D: ShardDirector> {
 
 impl<D: ShardDirector> CtlSlot<D> {
     /// The ctl slot of a server of `data_slots` in the context `server_ctx`, with its `manifest`, if
-    /// it isn't standalone. It gives them the `assignments`, and follows the file of `config` from
+    /// it has no initial shards. It gives them the `assignments`, and follows the file of `config` from
     /// now on, if it comes from one.
     pub(crate) fn new(
         server_ctx: CancellationToken,
@@ -117,7 +117,7 @@ impl<D: ShardDirector + 'static> Mailbox for CtlSlot<D> {
                 let _ = reply.send(self.ctl.assign(*assignments));
             }
             ToCtl::Lead { shards, reply } => {
-                let led = lead_standalone(&self.ctl, self.data_slots, shards, mail);
+                let led = lead_initial_shards(&self.ctl, self.data_slots, shards, mail);
                 let _ = reply.send(led.await);
             }
             ToCtl::Bind { instance_id, reply } => {

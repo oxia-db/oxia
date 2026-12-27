@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! How the ctl slot has the shards of a standalone server lead, with data slots that only answer.
+//! How the ctl slot has the initial shards lead, with data slots that only answer.
 
 use std::cell::RefCell;
 use std::task::Poll;
@@ -29,10 +29,10 @@ use roble::sim::SimFs;
 use super::*;
 use crate::slot::tests::fixtures::SHARDS;
 
-/// Each data slot leads its part of the shards of a standalone server, and only then do they
+/// Each data slot leads its part of the initial shards, and only then do they
 /// get the assignments. The first failure ends the start.
 #[compio::test]
-async fn test_ctl_lead_standalone() {
+async fn test_ctl_lead_initial_shards() {
     for failing in [None, Some(1)] {
         let (assignments, mut latest) = watch();
         let ctl = Ctl::<SimFs>::new(2, None, assignments);
@@ -49,7 +49,7 @@ async fn test_ctl_lead_standalone() {
             reply.send(failed.map(error).map_or(Ok(()), Err)).unwrap();
             asked.borrow_mut().push((slot.index(), shards));
         };
-        let led = lead_standalone(&ctl, 2, SHARDS, mail).await;
+        let led = lead_initial_shards(&ctl, 2, SHARDS, mail).await;
         assert_eq!(asked.take(), [(0, vec![0, 2]), (1, vec![1])]);
         let given = poll_now(latest.next());
         match failing {
@@ -82,16 +82,16 @@ async fn test_ctl_lead_standalone() {
 /// The start of a server that stops meanwhile ends too: with a data slot that has stopped, which
 /// drops what it is asked, or once the ctl places no shard any more.
 #[compio::test]
-async fn test_ctl_lead_standalone_as_the_server_stops() {
+async fn test_ctl_lead_initial_shards_as_the_server_stops() {
     let ctl = || Ctl::<SimFs>::new(2, None, watch().0);
-    let stopped = lead_standalone(&ctl(), 2, SHARDS, async |_, _| {}).await;
+    let stopped = lead_initial_shards(&ctl(), 2, SHARDS, async |_, _| {}).await;
     let stopped = stopped.unwrap_err();
     assert!(matches!(stopped, DataServerError::Stopped), "{stopped}");
 
     let closing = ctl();
     closing.close();
     let asks = async |_, message| panic!("no shard is placed: {message:?}");
-    let refused = lead_standalone(&closing, 2, SHARDS, asks)
+    let refused = lead_initial_shards(&closing, 2, SHARDS, asks)
         .await
         .unwrap_err();
     assert!(

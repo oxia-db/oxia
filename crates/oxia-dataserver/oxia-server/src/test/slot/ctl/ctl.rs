@@ -31,7 +31,7 @@ use oxia_shard::{Role, Shard, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::config::StandaloneShards;
+use crate::config::InitialShards;
 use crate::error::DataServerError;
 use crate::slot::SlotStatus;
 use crate::slot::tests::fixtures::{
@@ -320,8 +320,8 @@ async fn test_ctl_slot_without_its_data_slots() {
     .await;
 }
 
-fn shards(count: u32) -> StandaloneShards {
-    StandaloneShards {
+fn shards(count: u32) -> InitialShards {
+    InitialShards {
         count,
         key_sorting: KeySortingType::NATURAL,
         notifications_enabled: true,
@@ -336,9 +336,9 @@ async fn lead(slot_ctx: &SlotContext<TestData>, count: u32) -> Result<(), DataSe
 /// The data slots lead the shards, and then have their assignments, which name
 /// as the leader the authority that each client connected to.
 #[compio::test]
-async fn test_ctl_slot_lead_standalone() {
+async fn test_ctl_slot_lead_initial_shards() {
     on_data_slots(
-        Start::Standalone,
+        Start::InitialShards,
         async |slot_ctx, steps| {
             let state = slot_ctx.local();
             let id = slot_ctx.id().index() as i64;
@@ -385,9 +385,9 @@ async fn test_ctl_slot_lead_standalone() {
 
 /// No shards are one, as in Go.
 #[compio::test]
-async fn test_ctl_slot_lead_standalone_leads_one_shard_at_least() {
+async fn test_ctl_slot_leads_one_initial_shard_at_least() {
     on_data_slots(
-        Start::Standalone,
+        Start::InitialShards,
         async |slot_ctx, _| {
             if slot_ctx.id() == SlotId::new(0) {
                 lead(slot_ctx, 0).await.unwrap();

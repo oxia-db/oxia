@@ -33,7 +33,7 @@ use oxia_shard::{Director, DirectorConfig, LogConfig, ShardDirector};
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use super::standalone::lead_shards;
+use super::initial_shards::lead_shards;
 use super::{DataSlotConfig, ToData};
 use crate::slot::{CtlSlot, ToCtl};
 
@@ -283,7 +283,7 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
     }
 
     /// Keeps the instance of the server, which never changes once it has one.
-    /// A standalone server has none.
+    /// One that has initial shards has none.
     fn learn_instance_id(&self, instance_id: Option<String>) {
         if let Some(instance_id) = instance_id {
             let _ = self.instance_id.set(instance_id);
@@ -305,10 +305,10 @@ impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
             }
             ToData::Lead {
                 shards,
-                standalone,
+                initial_shards,
                 reply,
             } => {
-                let leading = lead_shards(&*self.director, shards, standalone);
+                let leading = lead_shards(&*self.director, shards, initial_shards);
                 // A start that is cancelled doesn't wait for the shards that still open: the
                 // stop of the slot closes them
                 if let Some(led) = self.tasks.ctx().run_until_cancelled(leading).await {
@@ -328,8 +328,8 @@ impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
         self.director.close().await;
     }
 
-    /// Closes the shards that are left, as those of a standalone server that
-    /// failed to start, then waits for the tasks of the slot.
+    /// Closes the shards that are left, as the initial ones of a server
+    /// that failed to start, then waits for the tasks of the slot.
     async fn stop(&self, _: &SlotContext<Self>) {
         self.director.close().await;
         self.tasks.close().await;

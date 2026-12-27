@@ -39,7 +39,7 @@ use oxia_shard::tests::TempDir;
 use roble::sim::SimFs;
 use tokio::sync::{Barrier, oneshot};
 
-use crate::config::{Config, StandaloneShards};
+use crate::config::{Config, InitialShards};
 use crate::slot::{CtlSlot, DataSlot, DataSlotConfig, ToCtl};
 
 /// The instance that the servers are bound to.
@@ -67,8 +67,8 @@ pub(crate) fn new_data_slot(wal_dir: &Path, assignments: Watch<Arc<Assignments>>
     DataSlot::new(CancellationToken::new(), &slot_config)
 }
 
-/// The shards of a standalone server.
-pub(in crate::slot) const SHARDS: StandaloneShards = StandaloneShards {
+/// The initial shards of a server.
+pub(in crate::slot) const SHARDS: InitialShards = InitialShards {
     count: 3,
     key_sorting: KeySortingType::NATURAL,
     notifications_enabled: true,
@@ -77,8 +77,8 @@ pub(in crate::slot) const SHARDS: StandaloneShards = StandaloneShards {
 /// What a ctl slot starts with.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Start {
-    /// A standalone server.
-    Standalone,
+    /// The server has initial shards, and so no `MANIFEST`.
+    InitialShards,
     /// No handshake has bound the server yet.
     Unbound,
     /// The `MANIFEST` has [`INSTANCE`].
@@ -91,7 +91,7 @@ pub(crate) async fn new_ctl_slot(
     assignments: Publisher<Arc<Assignments>>,
 ) -> Result<TestCtl, BoxError> {
     let config = Config::default().into();
-    if matches!(start, Start::Standalone) {
+    if matches!(start, Start::InitialShards) {
         let ctx = CancellationToken::new();
         return Ok(TestCtl::new(ctx, &config, 2, None, assignments));
     }

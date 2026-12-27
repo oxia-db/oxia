@@ -19,7 +19,7 @@ use oxia_ctl::{Binding, Found};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use tokio::sync::oneshot;
 
-use crate::config::StandaloneShards;
+use crate::config::InitialShards;
 use crate::error::DataServerError;
 
 /// What the ctl slot is told, by a data slot or for a call that the slot serves. The mailbox of
@@ -53,16 +53,16 @@ pub(crate) enum ToCtl {
         /// Told once they are the latest, for every data slot.
         reply: oneshot::Sender<Result<(), CtlError>>,
     },
-    /// Have the data slots lead `shards`. Only in a standalone server, until
-    /// its coordinator is embedded in it.
+    /// Have the data slots lead `shards`, as the server starts. Only until the
+    /// server of such shards embeds a coordinator.
     Lead {
-        /// All the shards of the server.
-        shards: StandaloneShards,
+        /// All the initial shards of the server.
+        shards: InitialShards,
         /// Told once they lead, and the data slots have their assignments.
         reply: oneshot::Sender<Result<(), DataServerError>>,
     },
     /// Bind the server to `instance_id`, from `Handshake`. Never in a
-    /// standalone server, which has no `MANIFEST`.
+    /// server that has initial shards, and so no `MANIFEST`.
     Bind {
         /// The instance.
         instance_id: String,

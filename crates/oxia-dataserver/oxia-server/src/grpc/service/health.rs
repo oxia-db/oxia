@@ -149,8 +149,8 @@ async fn watch(
 }
 
 /// The status of `service`, or None for one that the server doesn't know. The
-/// readiness is known from the first assignments, which a standalone server
-/// has from the start. Once the server closes, neither serves: in Go, a
+/// readiness is known from the first assignments, which a server that has initial
+/// shards has from the start. Once the server closes, neither serves: in Go, a
 /// readiness still unknown then stays so, even if the first assignments come.
 fn serving_status(service: &str, assignments: &SlotAssignments) -> Option<ServingStatus> {
     let known = service.is_empty() || service == READINESS && assignments.initialized();

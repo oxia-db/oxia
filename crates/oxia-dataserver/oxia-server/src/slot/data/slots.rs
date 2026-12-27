@@ -31,7 +31,8 @@ use crate::grpc::{
 use crate::slot::Bridge;
 
 /// The data slots of a server, before they start: with what they can't do without, the
-/// [`internal`](Self::internal) port apart, which a standalone server doesn't have.
+/// [`internal`](Self::internal) port apart, which a server that has initial
+/// shards doesn't have.
 pub(crate) struct DataSlots<'a, F, R>
 where
     F: Fs + Clone + 'static,
@@ -49,7 +50,7 @@ where
     F: Fs + Clone + Send + Sync + 'static,
     R: ReplicationProvider + 'static,
 {
-    /// The data slots of a standalone server in the context `ctx`, each of which starts from
+    /// The data slots of a server that has initial shards, in the context `ctx`, each of which starts from
     /// `config`, is joined to the ctl slot by `bridge`, and serves the `public` port.
     pub(crate) fn new(
         ctx: CancellationToken,
@@ -84,7 +85,7 @@ where
             public,
             internal,
         } = self;
-        let is_standalone = internal.is_none();
+        let has_initial_shards = internal.is_none();
         let validate_authority = config.validate_authority;
         let mut slots = Slots::new("data", config.data_slots.get())
             .mailbox(move |_: SlotContext| DataSlot::new(ctx.clone(), &config))
@@ -104,8 +105,8 @@ where
                 let server = public.clone();
                 async move {
                     let assignments = Rc::clone(slot_ctx.local().assignments());
-                    // They come once the shards of a standalone server lead: its clients find it ready
-                    while is_standalone && !assignments.initialized() {
+                    // They come once the initial shards lead: the clients find the server ready
+                    while has_initial_shards && !assignments.initialized() {
                         assignments.changed().await;
                     }
                     let server = server.build().await?;

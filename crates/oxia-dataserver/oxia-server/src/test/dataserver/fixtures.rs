@@ -53,7 +53,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::config::Config;
 use crate::error::DataServerError;
-use crate::{CancellationToken, DataServer, Lifecycle, Ports};
+use crate::{CancellationToken, DataServer, InitialShards, Lifecycle, Ports};
 
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
@@ -91,6 +91,22 @@ pub(super) async fn wait_free(ports: [u16; 2]) {
 /// A server with `config`, in a context that only it cancels.
 pub(super) fn new_server(config: Config) -> DataServer {
     DataServer::new(CancellationToken::new(), config)
+}
+
+/// A server with the settings of `oxia-rs standalone`, in a context that only it cancels: it leads
+/// `shards` by itself, and records no checksums.
+pub(super) fn standalone(config: Config, shards: InitialShards) -> DataServer {
+    standalone_in(CancellationToken::new(), config, shards)
+}
+
+/// The same, in the context `ctx`.
+pub(super) fn standalone_in(
+    ctx: CancellationToken,
+    mut config: Config,
+    shards: InitialShards,
+) -> DataServer {
+    config.scheduler.checksum.interval = oxia_config::Duration::from_secs(-1);
+    DataServer::new(ctx, config).initial_shards(shards)
 }
 
 /// A server that runs on a task of its own, which ends with it. Dropped, it is one that is dropped

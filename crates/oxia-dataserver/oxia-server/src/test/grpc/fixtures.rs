@@ -76,14 +76,14 @@ pub(crate) enum Start {
     /// As [`Bound`](Self::Bound), with the services of the two ports, which
     /// answer in place of [`Whereabouts`].
     Serving,
-    /// As [`Serving`](Self::Serving), but standalone: it has no instance.
-    Standalone,
+    /// As [`Serving`](Self::Serving), but with initial shards: it has no instance.
+    InitialShards,
 }
 
 impl Start {
     /// Whether the ports have their services.
     fn has_services(self) -> bool {
-        matches!(self, Start::Serving | Start::Standalone)
+        matches!(self, Start::Serving | Start::InitialShards)
     }
 
     /// What its ctl slot starts with.
@@ -91,7 +91,7 @@ impl Start {
         match self {
             Start::Unbound => fixtures::Start::Unbound,
             Start::Bound | Start::Serving => fixtures::Start::Bound,
-            Start::Standalone => fixtures::Start::Standalone,
+            Start::InitialShards => fixtures::Start::InitialShards,
         }
     }
 }

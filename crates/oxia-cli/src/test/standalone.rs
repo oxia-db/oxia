@@ -98,6 +98,9 @@ fn test_standalone_defaults() {
     assert_eq!(config.storage.database.dir, PathBuf::from("./data/db"));
     assert_eq!(config.storage.database.read_cache_size_mb, 100);
     assert_eq!(config.storage.wal.cache_size_bytes, 268_435_456);
+    // What no flag sets
+    assert_eq!(config.scheduler.checksum.interval, Duration::from_secs(-1));
+    assert_eq!(config.replication, Config::default().replication);
     let cmd = parse(&["--notifications-enabled", "--wal-sync-data"]).unwrap();
     assert!(cmd.notifications_enabled && cmd.wal_sync_data);
 }

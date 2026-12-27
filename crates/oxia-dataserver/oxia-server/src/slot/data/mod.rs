@@ -18,10 +18,10 @@
 
 mod config;
 mod data;
+mod initial_shards;
 mod message;
 mod placement;
 mod slots;
-mod standalone;
 
 pub(crate) use self::config::DataSlotConfig;
 pub(crate) use self::data::DataSlot;

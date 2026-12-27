@@ -137,12 +137,12 @@ operations, which the ctl slot calls for the messages that it gets.
 | `Left` | The shard was deleted on its slot. |
 | `Assign` | From `PushShardAssignments`: a new version of the assignments. The answer comes once the data slots can take it (§9). |
 | `Bind` | From `Handshake`: bind the server to an instance. |
-| `Lead` | Have the data slots lead these shards. Only in a standalone server, until it embeds a coordinator. |
+| `Lead` | Have the data slots lead the initial shards of a server without a coordinator, until it embeds one. |
 
 | To a data slot | |
 |---|---|
 | `Left` | A shard was deleted: forget its slot. |
-| `Lead` | Lead these shards. Only in a standalone server, as above. |
+| `Lead` | Lead these initial shards, as above. |
 
 An answer comes back on a channel of its own, which a call awaits, never the handling of
 a message. No message brings the assignments to a data slot, which watches them (§9).
@@ -164,8 +164,8 @@ by shard id behind a read-write lock.
   §3), not at startup: a data server doesn't scan its disk. The ctl slot picks the
   slot with the fewest shards, the first one of them, and calls that race for a new shard
   all get the one answer. The shard keeps its slot until it is deleted or the process
-  stops (D11), through every change of role. The ctl slot of a standalone server spreads
-  its shards evenly as it starts.
+  stops (D11), through every change of role. The ctl slot spreads the initial shards of a
+  server without a coordinator evenly as it starts.
 - **Only a call of the server's own instance opens a shard**: the ctl slot checks it
   before it assigns anything, and the token of the call is checked before that.
 - **Making.** The ctl slot tells no slot that a shard is its own. The slot that the call

@@ -38,14 +38,14 @@ use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use super::fixtures::{
     DataDir, HEALTH_CHECK, NEW_TERM, READ, WRITE, are_free, authenticate, bind_instance, boot,
     config, connect, coordinate, get_metrics, health, new_server, new_term_request, ports,
-    run_alone, start, value,
+    run_alone, standalone, standalone_in, start, value,
 };
 use crate::config::Config;
 use crate::error::DataServerError;
-use crate::{CancellationToken, DataServer, Lifecycle, StandaloneShards};
+use crate::{CancellationToken, DataServer, InitialShards, Lifecycle};
 
-/// The only shard of a standalone server.
-const ONE_SHARD: StandaloneShards = StandaloneShards {
+/// The only shard of a server that has initial ones.
+const ONE_SHARD: InitialShards = InitialShards {
     count: 1,
     key_sorting: KeySortingType::HIERARCHICAL,
     notifications_enabled: true,
@@ -249,8 +249,8 @@ async fn test_server_start_rejects_same_wal_and_data_dir() {
             unreachable!("the configuration is refused")
         };
     let started = boot(new_server(config.clone()).replication_provider(replication_provider)).await;
-    let standalone = boot(new_server(config).standalone(ONE_SHARD)).await;
-    for started in [started, standalone] {
+    let without_coordinator = boot(standalone(config, ONE_SHARD)).await;
+    for started in [started, without_coordinator] {
         let error = started.unwrap_err();
         assert!(matches!(error, DataServerError::SameDir { .. }), "{error}");
         assert!(error.to_string().contains("are the same directory"));
@@ -502,21 +502,24 @@ async fn test_server_close_after_a_failed_start() {
 async fn test_server_start_cancelled_while_a_slot_waits_for_an_issuer() {
     let _ports = ports();
     let dir = DataDir::new("slots-cancelled-issuer");
-    cancel_while_a_slot_waits(&dir, |server| server).await;
+    cancel_while_a_slot_waits(&dir, DataServer::new).await;
 }
 
-/// So it does for a standalone server, whose shards lead already.
+/// So it does for a server whose initial shards lead already.
 #[compio::test]
 async fn test_server_start_ends_with_its_context() {
     let _ports = ports();
     let dir = DataDir::new("slots-cancelled-standalone");
-    cancel_while_a_slot_waits(&dir, |server| server.standalone(ONE_SHARD)).await;
+    cancel_while_a_slot_waits(&dir, |ctx, config| standalone_in(ctx, config, ONE_SHARD)).await;
 }
 
-/// Cancels the context of the server that `make` makes of a member of a cluster, while its slots
+/// Cancels the context of the server that `make` makes of it and of a configuration, while its slots
 /// wait for an issuer that never answers: the start ends, which is no failure of the server, and
 /// frees the ports.
-async fn cancel_while_a_slot_waits(dir: &DataDir, make: impl FnOnce(DataServer) -> DataServer) {
+async fn cancel_while_a_slot_waits(
+    dir: &DataDir,
+    make: impl FnOnce(CancellationToken, Config) -> DataServer,
+) {
     let logs = CapturedLogs::new(tracing::Level::ERROR);
     let issuer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let url = format!("https://{}", issuer.local_addr().unwrap());
@@ -536,7 +539,7 @@ async fn cancel_while_a_slot_waits(dir: &DataDir, make: impl FnOnce(DataServer) 
         asked.cancel();
         (issuer, connection)
     });
-    let mut server = make(DataServer::new(ctx.clone(), config));
+    let mut server = make(ctx.clone(), config);
     let ready = server.ready();
     let serving = async {
         server.bootstrap().await?;
@@ -564,7 +567,7 @@ async fn cancel_while_a_slot_waits(dir: &DataDir, make: impl FnOnce(DataServer) 
 async fn test_server_start_cancelled_at_any_time_frees_the_ports() {
     let _ports = ports();
     let dir = DataDir::new("slots-cancelled-during");
-    let shards = StandaloneShards {
+    let shards = InitialShards {
         count: 4,
         ..ONE_SHARD
     };
@@ -578,7 +581,7 @@ async fn test_server_start_cancelled_at_any_time_frees_the_ports() {
     let mut cancelled = 0;
     for delay in (0..40).map(Duration::from_millis) {
         let ctx = CancellationToken::new();
-        let mut server = DataServer::new(ctx.clone(), config.clone()).standalone(shards);
+        let mut server = standalone_in(ctx.clone(), config.clone(), shards);
         let ready = server.ready();
         let cancelling = spawn(async move {
             oxia_rt::sleep(delay).await;
@@ -591,11 +594,11 @@ async fn test_server_start_cancelled_at_any_time_frees_the_ports() {
         cancelling.await.unwrap();
     }
     assert!(cancelled > 0);
-    let server = boot(new_server(config).standalone(shards)).await;
+    let server = boot(standalone(config, shards)).await;
     server.unwrap().close().await.unwrap();
 }
 
-/// A slot that fails as it starts leads no shard of a standalone server: the start says why the
+/// A slot that fails as it starts leads none of the initial shards: the start says why the
 /// slot failed, as the log does, and not that it has stopped.
 ///
 /// The slot panics while the ctl slot waits for its answer, and wakes it as it unwinds, which
@@ -611,15 +614,13 @@ async fn test_server_start_fails_when_a_slot_that_would_lead_fails() {
         return;
     }
     let logs = CapturedLogs::new(tracing::Level::ERROR);
-    let started = boot(
-        new_server(config(1, &dir))
-            .standalone(ONE_SHARD)
-            .replication_provider(|_, _| -> Rc<FakeReplicationProvider> {
-                // The ctl slot asks it to lead meanwhile
-                std::thread::sleep(Duration::from_millis(100));
-                panic!("no data slot")
-            }),
-    );
+    let started = boot(standalone(config(1, &dir), ONE_SHARD).replication_provider(
+        |_, _| -> Rc<FakeReplicationProvider> {
+            // The ctl slot asks it to lead meanwhile
+            std::thread::sleep(Duration::from_millis(100));
+            panic!("no data slot")
+        },
+    ));
     let error = started.await.unwrap_err();
     assert!(matches!(error, DataServerError::Slot(_)), "{error}");
     let message = error.to_string();

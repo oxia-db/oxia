@@ -23,5 +23,5 @@ fn test_server_config_debug() {
         debug.starts_with("DataServer { config: Config { "),
         "{debug}"
     );
-    assert!(debug.ends_with(", standalone: None, .. }"), "{debug}");
+    assert!(debug.ends_with(", initial_shards: None, .. }"), "{debug}");
 }

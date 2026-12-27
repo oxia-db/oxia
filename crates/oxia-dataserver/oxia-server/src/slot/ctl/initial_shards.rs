@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What stands in for the coordinator of a standalone server on the ctl slot, as `standalone.rs` of
-//! the data slots does on each of them. It is temporary: once the coordinator is written in Rust, a
-//! standalone server embeds it, and both go, with [`ToCtl::Lead`](super::ToCtl::Lead) and
+//! What stands in for the coordinator, on the ctl slot, of a server that has initial shards, as
+//! `initial_shards.rs` of the data slots does on each of them. It is temporary: once the coordinator
+//! is written in Rust, such a server embeds it, and both go, with [`ToCtl::Lead`](super::ToCtl::Lead) and
 //! [`ToData::Lead`].
 
 use grpc_compio::routing::SlotId;
@@ -22,12 +22,12 @@ use oxia_ctl::error::CtlError;
 use oxia_ctl::{Found, ServerCtl, generate_assignments};
 use tokio::sync::oneshot;
 
-use crate::config::StandaloneShards;
+use crate::config::InitialShards;
 use crate::error::DataServerError;
 use crate::slot::ToData;
 
 #[cfg(test)]
-#[path = "../../test/slot/ctl/standalone.rs"]
+#[path = "../../test/slot/ctl/initial_shards.rs"]
 mod tests;
 
 /// Places the `shards` on the `data_slots`, evenly, has each slot lead its part of them, and then
@@ -39,10 +39,10 @@ mod tests;
 /// - [`DataServerError::Lead`]: a slot failed to lead one of its shards, the first that says so.
 /// - [`DataServerError::Stopped`]: a slot has stopped.
 /// - [`CtlError::Closing`]: the server closes.
-pub(super) async fn lead_standalone(
+pub(super) async fn lead_initial_shards(
     ctl: &impl ServerCtl,
     data_slots: usize,
-    shards: StandaloneShards,
+    shards: InitialShards,
     mail: impl AsyncFn(SlotId, ToData),
 ) -> Result<(), DataServerError> {
     let count = shards.count.max(1);
@@ -58,7 +58,7 @@ pub(super) async fn lead_standalone(
         let (reply, answer) = oneshot::channel();
         let lead = ToData::Lead {
             shards: led,
-            standalone: shards,
+            initial_shards: shards,
             reply,
         };
         mail(data_slot, lead).await;

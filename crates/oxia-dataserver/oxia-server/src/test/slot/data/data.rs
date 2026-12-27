@@ -39,22 +39,22 @@ use tokio::sync::Barrier;
 
 use super::*;
 use crate::config::Config;
-use crate::config::StandaloneShards;
+use crate::config::InitialShards;
 use crate::error::DataServerError;
 use crate::slot::tests::fixtures::{
     HeldCtl, INSTANCE, Start, TestCtl, TestData, leading, new_data_slot, on_data_slots, stop,
 };
 
 /// A slot serves once it has heard from the ctl slot, which names an
-/// instance unless the server is standalone, and the instance never changes.
+/// instance unless the server has initial shards, and the instance never changes.
 #[compio::test]
 async fn test_data_slot_learn_keeps_the_first_instance() {
     let wal_dir = TempDir::new("data-slot");
-    let standalone = new_data_slot(&wal_dir.0, watch().1);
-    assert_eq!(standalone.status(), SlotStatus::Pending);
-    standalone.learn_instance_id(None);
-    assert_eq!(standalone.status(), SlotStatus::Serving);
-    assert_eq!(standalone.instance_id(), None);
+    let without_instance = new_data_slot(&wal_dir.0, watch().1);
+    assert_eq!(without_instance.status(), SlotStatus::Pending);
+    without_instance.learn_instance_id(None);
+    assert_eq!(without_instance.status(), SlotStatus::Serving);
+    assert_eq!(without_instance.instance_id(), None);
 
     let bound = new_data_slot(&wal_dir.0, watch().1);
     bound.learn_instance_id(Some("cluster-a".to_owned()));
@@ -392,17 +392,17 @@ fn on_slot(slot: u32) -> Found {
     }
 }
 
-/// Has the slot lead `shard`, as the ctl slot of a standalone server asks.
+/// Has the slot lead `shard`, as the ctl slot asks for an initial one.
 async fn lead(slot_ctx: &SlotContext<TestData>, shard: i64) -> Result<(), DataServerError> {
     let (reply, led) = oneshot::channel();
-    let standalone = StandaloneShards {
+    let initial_shards = InitialShards {
         count: 1,
         key_sorting: KeySortingType::HIERARCHICAL,
         notifications_enabled: true,
     };
     let message = ToData::Lead {
         shards: vec![shard],
-        standalone,
+        initial_shards,
         reply,
     };
     slot_ctx.local().on_message(slot_ctx, message).await;
