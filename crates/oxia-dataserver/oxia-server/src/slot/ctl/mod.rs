@@ -12,12 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The [`CtlSlot`], what it is told ([`ToCtl`]), and how it follows the file of the configuration.
+//! The [`CtlSlot`], how it starts ([`CtlSlots`]), what it is told ([`ToCtl`]), and how it follows the
+//! file of the configuration.
 
 mod config_file;
 mod ctl;
 mod message;
+mod slots;
 mod standalone;
 
 pub(crate) use self::ctl::CtlSlot;
 pub(crate) use self::message::ToCtl;
+pub(crate) use self::slots::CtlSlots;

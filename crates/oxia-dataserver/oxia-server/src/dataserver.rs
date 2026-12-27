@@ -23,10 +23,7 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::rc::Rc;
 
-use grpc_compio::BoxError;
-use grpc_compio::server::{
-    Listener, Routes, Server, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
-};
+use grpc_compio::server::{SlotHandle, SlotsHandle};
 use oxia_async::CancellationToken;
 use oxia_ctl::manifest::Manifest;
 use oxia_lifecycle::Lifecycle;
@@ -42,11 +39,8 @@ use tokio::sync::oneshot;
 
 use crate::config::{DataServerConfig, StandaloneShards};
 use crate::error::DataServerError;
-use crate::grpc::{
-    AuthorityCheck, GrpcServer, InstanceCheck, internal_routes, opens_shard, public_routes,
-    route_call,
-};
-use crate::slot::{CtlSlot, DataSlot, DataSlotConfig, ShardPlacement, ToCtl};
+use crate::grpc::GrpcServer;
+use crate::slot::{Bridge, CtlSlot, CtlSlots, DataSlot, DataSlotConfig, DataSlots, ToCtl};
 
 #[cfg(test)]
 #[path = "test/dataserver/mod.rs"]
@@ -235,7 +229,6 @@ where
             return Ok(());
         }
         let (ctx, standalone) = (&self.ctx, self.standalone);
-        let is_standalone = standalone.is_some();
         let (mut config, fs) = (self.config.config().clone(), self.fs.clone());
         if ctx.is_cancelled() {
             return Err(DataServerError::Cancelled);
@@ -255,12 +248,12 @@ where
         // The look-up of the host of an address may take long
         let opening = async {
             // Go configures and binds the internal port first
-            let (manifest, internal) = if is_standalone {
-                (None, None)
+            let member = if standalone.is_some() {
+                None
             } else {
                 let manifest = Manifest::open(fs.clone(), &config.storage.database.dir).await?;
                 let internal = GrpcServer::new("internal gRPC", &config.server.internal).await?;
-                (Some(manifest), Some(internal))
+                Some((manifest, internal))
             };
             let public = GrpcServer::new("public gRPC", &config.server.public).await?;
             let metrics = &config.observability.metric;
@@ -273,77 +266,23 @@ where
             } else {
                 None
             };
-            Ok::<_, DataServerError>((manifest, internal, public, metrics))
+            Ok::<_, DataServerError>((member, public, metrics))
         };
         let opened = ctx.run_until_cancelled(opening).await;
-        let (manifest, internal, public, metrics) = opened.ok_or(DataServerError::Cancelled)??;
-        let validate_authority = config.feature_flags.is_authority_validation_enabled();
+        let (member, public, metrics) = opened.ok_or(DataServerError::Cancelled)??;
         let data_slots = config.server.cores().get();
 
-        let bridge = SlotBridge::<CtlSlot<Director<F, R>>, DataSlot<Director<F, R>>>::new();
+        let bridge = Bridge::new();
         let (assignments, latest) = oxia_async::watch();
         let slot_config = DataSlotConfig::new(config, fs, replication_provider_factory, latest);
-        let (data_ctx, ctl_ctx) = (ctx.clone(), ctx.clone());
+        let mut data = DataSlots::new(ctx.clone(), slot_config, &bridge, public);
         let followed = self.config.clone();
-        let mut data = Slots::new("data", data_slots)
-            .mailbox(move |_: SlotContext| DataSlot::new(data_ctx.clone(), &slot_config))
-            .bridge(&bridge)
-            // A server without a port, ahead of the others: grpc-compio gives a slot as long to close its
-            // shards as the calls of its first server get to end: for ever for this one, and not the 5 s of
-            // the ports. The acceptor is dropped: nothing can hand it a connection.
-            // TODO: remove it once grpc-compio has a time limit for the close of a slot apart from that of
-            // its servers.
-            .add_server(|_| {
-                Server::builder()
-                    .listener(Listener::external().0)
-                    .add_routes(Routes::default())
-            })
-            // They close in this order, as Go's
-            .add_server(move |slot_ctx: SlotContext<DataSlot<Director<F, R>>>| {
-                let server = public.clone();
-                async move {
-                    let assignments = Rc::clone(slot_ctx.local().assignments());
-                    // They come once the shards of a standalone server lead: its clients find it ready
-                    while is_standalone && !assignments.initialized() {
-                        assignments.changed().await;
-                    }
-                    let server = server.build().await?;
-                    let check = AuthorityCheck {
-                        assignments,
-                        validate: validate_authority,
-                    };
-                    let placement = ShardPlacement::new(slot_ctx.clone(), opens_shard);
-                    Ok::<_, BoxError>(
-                        server
-                            .route_by(placement, route_call)
-                            .layer(check)
-                            .add_routes(public_routes(&slot_ctx)),
-                    )
-                }
-            });
-        if let Some(internal) = internal {
-            data = data.add_server(move |slot_ctx: SlotContext<DataSlot<Director<F, R>>>| {
-                let server = internal.clone();
-                async move {
-                    let server = server.build().await?;
-                    let routes = internal_routes(&slot_ctx);
-                    let placement = ShardPlacement::new(slot_ctx.clone(), opens_shard);
-                    Ok::<_, BoxError>(
-                        server
-                            .route_by(placement, route_call)
-                            .layer(InstanceCheck { slot_ctx })
-                            .add_routes(routes),
-                    )
-                }
-            });
+        let mut ctl = CtlSlots::new(ctx.clone(), followed, data_slots, assignments, &bridge);
+        if let Some((manifest, internal)) = member {
+            data = data.internal(internal);
+            ctl = ctl.manifest(manifest);
         }
-        let data = data.serve();
-        let ctl = Slot::new("ctl")
-            .mailbox(move |_: SlotContext| {
-                CtlSlot::new(ctl_ctx, &followed, data_slots, manifest, assignments)
-            })
-            .bridge(&bridge)
-            .serve();
+        let (data, ctl) = (data.bootstrap(), ctl.bootstrap());
         let (data, ctl) = (self.data.insert(data), self.ctl.insert(ctl));
 
         let mut started = tokio::select! {

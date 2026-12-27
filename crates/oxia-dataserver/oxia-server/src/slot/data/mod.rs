@@ -12,13 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The [`DataSlot`]: what it starts from ([`DataSlotConfig`]), what it is told ([`ToData`]), and which
-//! slot it knows to have a shard ([`ShardPlacement`]).
+//! The [`DataSlot`]: what it starts from ([`DataSlotConfig`]), how all of them start with the ports
+//! ([`DataSlots`]), what it is told ([`ToData`]), and which slot it knows to have a shard
+//! ([`ShardPlacement`]).
 
 mod config;
 mod data;
 mod message;
 mod placement;
+mod slots;
 mod standalone;
 
 pub(crate) use self::config::DataSlotConfig;
@@ -27,3 +29,4 @@ pub(crate) use self::data::DataSlot;
 pub(crate) use self::data::SlotStatus;
 pub(crate) use self::message::ToData;
 pub(crate) use self::placement::ShardPlacement;
+pub(crate) use self::slots::DataSlots;

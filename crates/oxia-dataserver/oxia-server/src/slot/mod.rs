@@ -18,15 +18,20 @@
 //! [`DataSlotConfig`], and watch the assignments that the ctl slot gives. The slots share nothing
 //! else: a bridge of grpc-compio passes their messages ([`ToCtl`], [`ToData`]), each in the
 //! directory of the slot that receives it. A data slot tells grpc-compio which one has the shard of
-//! a call ([`ShardPlacement`]).
+//! a call ([`ShardPlacement`](data::ShardPlacement)).
 
 mod ctl;
 mod data;
 
-pub(crate) use self::ctl::{CtlSlot, ToCtl};
+use grpc_compio::server::SlotBridge;
+
+pub(crate) use self::ctl::{CtlSlot, CtlSlots, ToCtl};
+pub(crate) use self::data::{DataSlot, DataSlotConfig, DataSlots, ToData};
 #[cfg(test)]
-pub(crate) use self::data::SlotStatus;
-pub(crate) use self::data::{DataSlot, DataSlotConfig, ShardPlacement, ToData};
+pub(crate) use self::data::{ShardPlacement, SlotStatus};
+
+/// Joins the ctl slot and the data slots of a server, whose shards `D` directs.
+pub(crate) type Bridge<D> = SlotBridge<CtlSlot<D>, DataSlot<D>>;
 
 #[cfg(test)]
 #[path = "../test/slot/mod.rs"]

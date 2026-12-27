@@ -35,7 +35,7 @@ mod tests;
 
 /// The file system of the shards of `D`, the directors of the data slots, which the `MANIFEST` is
 /// on too.
-type FsOf<D> = <<D as ShardDirector>::Shard as ShardReader>::Fs;
+pub(super) type FsOf<D> = <<D as ShardDirector>::Shard as ShardReader>::Fs;
 
 /// The slot that runs the [`Ctl`] of the server, and tells the data slots what they need to hear
 /// of its changes. They expect it to be the slot 0 of its set. It follows the file of the

@@ -15,7 +15,7 @@
 //! The gRPC servers of the ports, grpc-compio's, with the settings of Oxia's, and the way of a
 //! call to its service (`docs/rust/3-routing.md` §3).
 //!
-//! The start of the data server puts them together, for each data slot. A call comes through the
+//! The start of the data slots puts them together, for each slot. A call comes through the
 //! files in this order:
 //! - `server`: the server of the port, with its TLS, which checks the token of the call;
 //! - `method`: where the call has its shard, if its method is for one. The `slot` module says which

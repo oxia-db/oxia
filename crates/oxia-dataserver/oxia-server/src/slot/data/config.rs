@@ -39,6 +39,8 @@ pub(crate) struct DataSlotConfig<F, R> {
     /// How often a leader has the members of its shard record the checksums of their databases,
     /// or none if it doesn't.
     pub(crate) checksum_interval: Option<Duration>,
+    /// Whether the public port refuses the calls to an authority that isn't allowed.
+    pub(crate) validate_authority: bool,
     /// Where the databases and the logs are.
     pub(crate) fs: F,
     /// Makes what the leaders of a slot reach their followers with: each slot has its own.
@@ -63,12 +65,14 @@ impl<F, R> DataSlotConfig<F, R> {
             server,
             storage,
             scheduler,
+            feature_flags,
             ..
         } = config;
         let checksum_interval = scheduler.checksum.interval.to_duration();
         DataSlotConfig {
             data_slots: server.cores(),
             checksum_interval: (!checksum_interval.is_zero()).then_some(checksum_interval),
+            validate_authority: feature_flags.is_authority_validation_enabled(),
             fs,
             replication_provider_factory,
             log_buffer_permits: Permits::new(storage.wal.cache_size_bytes),
