@@ -12,4 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! How the server follows the file of its configuration.
+//! How the server follows the file of its configuration, if it comes from one. A task of the ctl slot
+//! watches it until the server closes (`watch`), as a change of it is one of the whole server.
+//!
+//! The level of the logs applies while the server runs. The rest waits until it starts again, which a
+//! warning says.
+
+mod watch;
+
+pub(super) use self::watch::watch_config;

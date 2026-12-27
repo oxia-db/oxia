@@ -12,4 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The `MANIFEST` of a data server: the id of the instance that it is bound to.
+//! The `MANIFEST` of a data server, as `oxiad/dataserver/manifest` is in Go:
+//! the id of the cluster's instance that the server is bound to, in the
+//! database's directory. `Handshake` binds the server, and the internal port
+//! refuses the calls that carry another id.
+//!
+//! The file is the JSON that Go writes, byte for byte (`json`), and a write of it
+//! replaces it whole (`oxia_file::replace_file`).
+
+mod json;
+mod manifest;
+
+pub use self::manifest::{Binding, Manifest, read_instance_id};

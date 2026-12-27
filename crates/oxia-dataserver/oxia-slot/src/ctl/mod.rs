@@ -16,6 +16,8 @@
 
 mod config;
 mod handler;
-mod manifest;
+pub(crate) mod manifest;
 mod messages;
 mod route_table;
+
+pub use self::manifest::{Manifest, read_instance_id};

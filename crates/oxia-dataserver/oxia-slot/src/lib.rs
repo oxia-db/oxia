@@ -25,8 +25,11 @@ mod admission;
 mod assignments;
 mod ctl;
 mod data;
+pub mod error;
 mod initial;
 mod route;
+
+pub use self::ctl::{Manifest, read_instance_id};
 
 #[cfg(test)]
 #[path = "test/lib/mod.rs"]
