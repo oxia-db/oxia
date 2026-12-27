@@ -16,7 +16,7 @@
 //! `oxiad/dataserver/controller/follow`:
 //!
 //! - it takes the entries of the leader into its log, from one
-//!   [`Stream`](crate::stream::Stream) at a time, acknowledges them once they are durable, and
+//!   [`Stream`](crate::message::Stream) at a time, acknowledges them once they are durable, and
 //!   learns from it which are committed. One loop does so for as long as the shard follows
 //!   (`upstream`);
 //! - it applies those that are, as every role does;

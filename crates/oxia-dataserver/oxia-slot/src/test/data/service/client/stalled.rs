@@ -30,7 +30,6 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::replication::SnapshotChunk;
 use oxia_rt::spawn;
-use oxia_shard::LocalClient;
 use oxia_shard::error::ShardError;
 use oxia_shard::provider::GrpcReplicationProvider;
 use oxia_shard::tests::{new_director, simulate};
@@ -38,11 +37,11 @@ use oxia_shard::{
     Director, Leadership, LocalShard, NewTermConfig, Role, Shard, ShardControl, ShardDirector,
     ShardReplication,
 };
+use oxia_stream::{LocalClient, ReplyStream};
 
 use super::fixtures::{SHARD, handlers, lead, many_keys, message, next_reply, stream_of};
 use crate::assignments::SlotAssignments;
 use crate::data::service::client::{Handlers, MAX_TOTAL_READ_VALUE_SIZE};
-use crate::stream::ReplyStream;
 
 type DiskDirector = Director<FaultFs, GrpcReplicationProvider>;
 type DiskShard = LocalShard<FaultFs, GrpcReplicationProvider>;

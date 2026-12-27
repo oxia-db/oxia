@@ -37,7 +37,6 @@ use crate::log::tests::{
 use crate::provider::tests::FakeReplicationProvider;
 use crate::replica::Replica;
 use crate::storage;
-use crate::stream::{LocalClient, Replies, Requests};
 use crate::{
     Director, DirectorConfig, FencedHead, LeaderCount, LocalShard, LogConfig, NewTermConfig,
     ShardControl, ShardDirector, ShardReplication, ShardStatus, SplitRange,
@@ -47,6 +46,7 @@ use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
 pub(super) use oxia_db::tests::log_to_nowhere;
 use oxia_db::tests::{CapturedLogs, get, get_value, put, puts, record_term, write_entry};
 use oxia_db::{Database, Db, Factory, INVALID_OFFSET, INVALID_TERM, TermConfig};
+use oxia_stream::{LocalClient, Replies, Requests};
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 0;

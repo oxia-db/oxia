@@ -21,11 +21,11 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
-use crate::stream::LocalClient;
 use oxia_db::tests::{poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, PutRequest};
+use oxia_stream::LocalClient;
 
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, Sd, lead, simulate};
 use crate::error::ShardError;

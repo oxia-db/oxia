@@ -83,6 +83,7 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
     let others = [
         (ShardError::AllFollowersAttached, Code::Unknown),
         (ShardError::Cancelled, Code::Cancelled),
+        (ClientGone.into(), Code::Cancelled),
         (ShardError::StreamEnded, Code::Unknown),
         (
             ShardError::InvalidNextOffset { offset: 5, last: 3 },

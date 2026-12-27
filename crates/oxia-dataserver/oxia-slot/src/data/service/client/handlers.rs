@@ -32,12 +32,11 @@ use oxia_proto::services::RequestView;
 use oxia_rpc::authority;
 use oxia_rpc::error::AuthorityError;
 use oxia_shard::error::ShardError;
-use oxia_shard::{Replies, Requests};
 use oxia_shard::{Role, ShardDirector, ShardReader, ShardSession, ShardWriter};
+use oxia_stream::{Batches, ClientGone, Replies, Requests, TaskReplies};
 
 use crate::assignments::SlotAssignments;
 use crate::data::port::CalledAuthority;
-use crate::stream::{Batches, TaskReplies};
 
 /// How many records, or how many bytes, fill a message of a read.
 pub(super) const MAX_TOTAL_SCAN_BATCH_COUNT: usize = 1000;
@@ -88,7 +87,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let written = tokio::select! {
             biased;
             // The others may wait for a write that no follower takes
-            () = replies.client_gone() => Err(ShardError::Cancelled.into()),
+            () = replies.client_gone() => Err(ClientGone.into()),
             written = leader.write_stream(next, answer) => written,
         };
         written.map_err(|error: Status| complain(failed, error))

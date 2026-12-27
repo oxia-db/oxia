@@ -31,15 +31,16 @@ use roble::sim::SimFs;
 
 use super::fixtures::*;
 use crate::error::ShardError;
+use crate::message::Stream;
 use crate::state::{ShardRole, ShardState};
 use crate::storage;
-use crate::stream::{LocalClient, Stream};
 use buffa::Message;
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::tests::{
     control_entry, put, put_raw, puts, record_term, stored_checksum, write_entry,
 };
 use oxia_db::{Database, DatabaseReader, DbError, INVALID_OFFSET, INVALID_TERM, TermConfig};
+use oxia_stream::LocalClient;
 
 #[compio::test]
 async fn test_follower_restore_commit_offset() {

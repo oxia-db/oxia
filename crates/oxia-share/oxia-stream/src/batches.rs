@@ -20,12 +20,13 @@ use buffa::encoding::varint_len;
 use buffa::types::put_len_delimited_header;
 use buffa::{Message, SizeCache};
 
-use super::TaskReplies;
+use crate::TaskReplies;
 
 /// The replies of a read: messages of type `M`, each with the results that come until it is
 /// full. The results are the field 1 of the message, which they are encoded into as they
 /// come: building the message first would take a copy of each of them (D39).
-pub(crate) struct Batches<'a, M> {
+#[derive(Debug)]
+pub struct Batches<'a, M> {
     replies: &'a TaskReplies,
     /// What each message has beside its results.
     rest: M,
@@ -44,7 +45,7 @@ pub(crate) struct Batches<'a, M> {
 impl<'a, M: Message> Batches<'a, M> {
     /// The batches sent to `replies`, each with `rest` beside its results, which `max_bytes`
     /// of them fill.
-    pub(crate) fn new(replies: &'a TaskReplies, rest: M, max_bytes: usize) -> Self {
+    pub fn new(replies: &'a TaskReplies, rest: M, max_bytes: usize) -> Self {
         Batches {
             replies,
             rest,
@@ -58,7 +59,8 @@ impl<'a, M: Message> Batches<'a, M> {
     }
 
     /// The same, which `max_results` results fill too.
-    pub(crate) fn max_results(self, max_results: usize) -> Self {
+    #[must_use]
+    pub fn max_results(self, max_results: usize) -> Self {
         Batches {
             max_results,
             ..self
@@ -66,7 +68,7 @@ impl<'a, M: Message> Batches<'a, M> {
     }
 
     /// Adds `result`, which counts for `bytes`.
-    pub(crate) async fn push(&mut self, result: &impl Message, bytes: usize) {
+    pub async fn push(&mut self, result: &impl Message, bytes: usize) {
         let mut sizes = SizeCache::new();
         let len = result.compute_size(&mut sizes);
         self.push_header(len as usize);
@@ -75,7 +77,7 @@ impl<'a, M: Message> Batches<'a, M> {
     }
 
     /// Adds `result`, as [`push`](Self::push) does, for the messages whose results are bytes.
-    pub(crate) async fn push_bytes(&mut self, result: &[u8], bytes: usize) {
+    pub async fn push_bytes(&mut self, result: &[u8], bytes: usize) {
         self.push_header(result.len());
         self.message.extend_from_slice(result);
         self.count(bytes).await;
@@ -83,7 +85,7 @@ impl<'a, M: Message> Batches<'a, M> {
 
     /// Sends the results that are left. Without any result at all, it sends what the messages
     /// have beside them, if anything.
-    pub(crate) async fn finish(mut self) {
+    pub async fn finish(mut self) {
         let said = self.last_len.is_some() || self.rest.encoded_len() == 0;
         if !self.message.is_empty() || !said {
             self.send().await;

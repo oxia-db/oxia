@@ -25,11 +25,11 @@ use crate::fenced::Fenced;
 use crate::follower::Follower;
 use crate::leader::Leader;
 use crate::log::Log;
+use crate::message::Stream;
 use crate::message::{Answer, ShardMessage};
 use crate::notmember::NotMember;
 use crate::provider::ReplicationProvider;
 use crate::replica::Replica;
-use crate::stream::Stream;
 use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// What a change of a shard gives back: the shard in its next role, or as it was if it

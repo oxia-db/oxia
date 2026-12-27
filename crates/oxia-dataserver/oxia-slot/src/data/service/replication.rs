@@ -33,11 +33,10 @@ use oxia_rpc::headers::{
     read_split_parent_hash_range, read_term,
 };
 use oxia_shard::error::ShardError;
-use oxia_shard::{Replies, Requests};
 use oxia_shard::{ShardDirector, ShardReplication, SplitRange};
+use oxia_stream::{Replies, ReplyStream, Requests, stream_apart};
 
 use crate::DataSlot;
-use crate::stream::{ReplyStream, stream_apart};
 
 /// The entries of a leader that wait for the log, besides the one that it
 /// appends.

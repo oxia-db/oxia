@@ -26,7 +26,6 @@ publish.workspace = true
 buffa.workspace = true
 bytes.workspace = true
 fanwal.workspace = true
-futures-core.workspace = true
 grpc-compio.workspace = true
 http.workspace = true
 oxia-async.workspace = true
@@ -43,6 +42,7 @@ oxia-rpc.workspace = true
 oxia-rt.workspace = true
 oxia-config.workspace = true
 oxia-shard.workspace = true
+oxia-stream.workspace = true
 oxia-tls.workspace = true
 roble.workspace = true
 serde.workspace = true
@@ -60,12 +60,14 @@ compio-tls.workspace = true
 compio-dst-tls.workspace = true
 
 [dev-dependencies]
+futures-core.workspace = true
 futures-util.workspace = true
 oxia-db = { workspace = true, features = ["test-util"] }
 oxia-key.workspace = true
 # The counter of the bytes that the tests of the data path allocate (D39)
 oxia-rt = { workspace = true, features = ["test-util"] }
 oxia-shard = { workspace = true, features = ["test-util"] }
+oxia-stream = { workspace = true, features = ["test-util"] }
 oxia-tls = { workspace = true, features = ["test-util"] }
 oxia-yaml.workspace = true
 protox.workspace = true

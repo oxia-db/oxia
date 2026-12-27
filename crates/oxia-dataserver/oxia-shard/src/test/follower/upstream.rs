@@ -19,11 +19,11 @@ use std::pin::Pin;
 use std::task::Poll;
 use std::time::Duration;
 
-use crate::stream::LocalClient;
 use oxia_db::Database;
 use oxia_db::tests::{CapturedLogs, log_to_nowhere, poll_now};
 use oxia_proto::replication::Append;
 use oxia_rt::{spawn, yield_now};
+use oxia_stream::LocalClient;
 use roble::sim::SimFs;
 
 use super::*;

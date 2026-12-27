@@ -31,6 +31,7 @@ readonly CRATES=(
   crates/oxia-dataserver/oxia-db
   crates/oxia-dataserver/oxia-key
   crates/oxia-share/oxia-crc
+  crates/oxia-share/oxia-stream
 )
 
 # The messages and the enums of the OxiaCoordination service, with their views

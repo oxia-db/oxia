@@ -17,9 +17,9 @@
 use oxia_async::{Promise, Resolver, promise};
 use oxia_db::{INVALID_TERM, feature};
 use oxia_key::compare::Encoder;
+use oxia_stream::{Replies, Requests};
 
 use crate::error::ShardError;
-use crate::stream::Stream;
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, SplitRange};
 
 /// What a shard is told, by the coordinator or by the leader on another server: each message is a
@@ -97,6 +97,13 @@ pub(crate) enum ShardMessage {
         /// Told once the files are gone.
         answer: Answer<()>,
     },
+}
+
+/// A stream of the leader of a shard: what it sends, and the replies to it.
+#[derive(Debug)]
+pub(crate) struct Stream {
+    pub(crate) requests: Requests,
+    pub(crate) replies: Replies,
 }
 
 /// What gives the answer to a message to its caller. Dropped without one, it tells them that the

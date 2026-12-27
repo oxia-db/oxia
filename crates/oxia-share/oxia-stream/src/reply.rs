@@ -26,11 +26,12 @@ use futures_core::Stream;
 use grpc_compio::codec::Streaming;
 use oxia_async::Tasks;
 use oxia_error::Status;
-use oxia_shard::{Replies, Requests};
 use tokio::sync::mpsc;
 
+use crate::{Replies, Requests};
+
 #[cfg(test)]
-#[path = "../test/stream/handler.rs"]
+#[path = "test/reply.rs"]
 mod tests;
 
 /// The replies of a handler on a task of its own that wait for the call to
@@ -39,7 +40,7 @@ const REPLIES: usize = 16;
 
 /// The replies of the handler that `handler` starts, which runs as the call
 /// reads them.
-pub(crate) fn stream_replies<F>(handler: impl FnOnce(TaskReplies) -> F) -> ReplyStream
+pub fn stream_replies<F>(handler: impl FnOnce(TaskReplies) -> F) -> ReplyStream
 where
     F: Future<Output = Result<(), Status>> + 'static,
 {
@@ -53,12 +54,13 @@ where
 ///
 /// Nothing runs the handler while the transport waits for the client to take a reply: it waits then
 /// in [`send`](Self::send), and nowhere else.
-pub(crate) struct TaskReplies(Rc<RefCell<Option<Bytes>>>);
+#[derive(Debug)]
+pub struct TaskReplies(Rc<RefCell<Option<Bytes>>>);
 
 impl TaskReplies {
-    /// Sends `message`, and waits until the call has taken it, and wants the next one. A read whose
-    /// client stops lies still here, with no result under way: its database can end it.
-    pub(crate) async fn send(&self, message: impl Into<Bytes>) {
+    /// Sends `message`, and waits until the call has taken it, and wants the next one. A handler whose
+    /// client stops lies still here, with nothing else under way.
+    pub async fn send(&self, message: impl Into<Bytes>) {
         self.0.replace(Some(message.into()));
         // Nothing wakes it: its call polls it again for the next reply
         let is_taken = |_: &mut Context<'_>| match *self.0.borrow() {
@@ -69,13 +71,13 @@ impl TaskReplies {
     }
 }
 
-/// The replies of the handler that `handler` starts, on a task of its own, of
-/// the `tasks` of the slot, to the `requests` of the client, of which at most `ahead` wait for it. One that
-/// doesn't decode ends the call at once, without those that still wait.
+/// The replies of the handler that `handler` starts, on a task of its own, of the `tasks` of its
+/// server, to the `requests` of the client, of which at most `ahead` wait for it. One that doesn't
+/// decode ends the call at once, without those that still wait.
 ///
-/// The handler can outlive its call, and has no context, which would cut it: it ends once its shard
-/// closes, and its call has ended.
-pub(crate) fn stream_apart<T: 'static, F>(
+/// The handler can outlive its call, and has no context, which would cut it: it ends by itself, once
+/// its client is gone at the latest.
+pub fn stream_apart<T: 'static, F>(
     tasks: &Tasks,
     mut requests: Streaming<T>,
     ahead: usize,
@@ -103,7 +105,7 @@ where
     });
     let running = poll_fn(move |cx| {
         if let Poll::Ready(answer) = Pin::new(&mut answer).poll(cx) {
-            let panicked = || Status::internal("the shard ended the call without a status");
+            let panicked = || Status::internal("the handler ended the call without a status");
             return Poll::Ready(answer.ok_or_else(panicked)?);
         }
         pass.as_mut().poll(cx)
@@ -124,7 +126,7 @@ enum Replied {
 
 /// The replies of a handler, and then the status that it ends the call with,
 /// if it isn't `Ok`. It runs the handler, or what waits for it.
-pub(crate) struct ReplyStream {
+pub struct ReplyStream {
     /// Until it ends.
     running: Option<Running>,
     /// The status that it ended with, if it isn't `Ok`, until the stream gives
@@ -156,7 +158,7 @@ impl ReplyStream {
     /// # Errors
     ///
     /// The status of the handler, and `Internal` if it replied nothing.
-    pub(crate) async fn into_single(mut self) -> Result<Bytes, Status> {
+    pub async fn into_single(mut self) -> Result<Bytes, Status> {
         let mut single = None;
         while let Some(reply) = poll_fn(|cx| Pin::new(&mut self).poll_next(cx)).await {
             single = Some(reply?);

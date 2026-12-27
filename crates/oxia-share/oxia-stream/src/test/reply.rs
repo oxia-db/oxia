@@ -99,7 +99,7 @@ async fn test_stream_replies_ends_the_handler_with_the_call() {
     assert_eq!(Rc::strong_count(&held), 1);
 }
 
-/// The tasks of a slot.
+/// The tasks of a server.
 fn tasks() -> Tasks {
     Tasks::new(CancellationToken::new())
 }
@@ -207,6 +207,6 @@ async fn test_stream_apart() {
     assert_eq!(panicked.code(), Code::Internal);
     assert_eq!(
         panicked.message(),
-        "the shard ended the call without a status"
+        "the handler ended the call without a status"
     );
 }

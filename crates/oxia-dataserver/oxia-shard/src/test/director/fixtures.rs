@@ -28,11 +28,11 @@ use roble::sim::SimFs;
 
 use crate::log::tests::{TempDir, databases, log_buffer, log_config};
 use crate::provider::{GrpcReplicationProvider, ReplicationProvider};
-use crate::stream::LocalClient;
 use crate::{
     Director, DirectorConfig, LeaderCount, Leadership, LocalShard, NewTermConfig, ShardControl,
     ShardDirector, ShardReplication,
 };
+use oxia_stream::LocalClient;
 
 pub const NAMESPACE: &str = "default";
 

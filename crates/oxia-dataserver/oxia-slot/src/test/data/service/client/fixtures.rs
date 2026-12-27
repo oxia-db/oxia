@@ -39,13 +39,12 @@ use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use oxia_shard::provider::GrpcReplicationProvider;
 use oxia_shard::tests::{Env, Sd, new_director};
 use oxia_shard::{Director, Leadership, Shard, ShardControl};
-use oxia_shard::{Replies, Requests};
+use oxia_stream::{Replies, ReplyStream, Requests};
 use roble::Fs;
 use roble::sim::SimFs;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::data::service::client::{ClientService, Handlers};
-use crate::stream::ReplyStream;
 
 pub(super) const SHARD: i64 = 1;
 

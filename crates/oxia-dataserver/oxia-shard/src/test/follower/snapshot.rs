@@ -29,11 +29,12 @@ use oxia_error::Code;
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::log::tests::{TempDir, assert_v1, copy_go_wal, shard_dir};
+use crate::message::Stream;
 use crate::state::{ShardRole, ShardState};
-use crate::stream::{LocalClient, Stream};
 use oxia_db::kvstore::tests::{DirFs, Op};
 use oxia_db::tests::{commit_offset, poll_now, put_raw};
 use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
+use oxia_stream::LocalClient;
 use roble::sim::SimFs;
 
 #[compio::test]

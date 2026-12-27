@@ -16,7 +16,7 @@
 //!
 //! A [`ClientService`] passes each call to its handler, which runs it on the leader of its shard,
 //! and encodes the answer: its error is the status that the call ends with. The shard goes on with
-//! what the client asked for, even once it is gone (see [`stream`](super::stream)).
+//! what the client asked for, even once it is gone (see [`oxia_stream`]).
 
 mod client;
 mod handlers;

@@ -28,11 +28,12 @@ use crate::SplitRange;
 use crate::env::ShardEnv;
 use crate::error::ShardError;
 use crate::log::Log;
+use crate::message::Stream;
 use crate::provider::ReplicationProvider;
 use crate::replica::Replica;
 use crate::state::{Changed, ShardRole, ShardState};
 use crate::storage;
-use crate::stream::{Requests, Stream};
+use oxia_stream::Requests;
 
 /// Replaces the log and the database of the shard in `role` with the snapshot of `stream`, of the
 /// leader of `term`, or of one that doesn't say it. The shard then follows the leader, which gets

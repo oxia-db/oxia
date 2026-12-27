@@ -20,6 +20,7 @@ use oxia_db::{DbError, Rejection};
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_key::error::KeyError;
 use oxia_proto::replication::Feature;
+use oxia_stream::ClientGone;
 
 use crate::Role;
 
@@ -336,6 +337,13 @@ impl From<DbError> for ShardError {
             DbError::Closed => ShardError::Closed,
             error => ShardError::Db(error),
         }
+    }
+}
+
+/// The client of the call is gone, or the leader whose stream it is.
+impl From<ClientGone> for ShardError {
+    fn from(ClientGone: ClientGone) -> Self {
+        ShardError::Cancelled
     }
 }
 

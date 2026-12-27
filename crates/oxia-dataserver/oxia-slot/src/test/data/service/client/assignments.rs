@@ -32,8 +32,8 @@ use crate::assignments::{Assignments, SlotAssignments};
 use crate::ctl::initial_shards::generate_assignments;
 use crate::data::port::CalledAuthority;
 use crate::data::service::client::get_shard_assignments;
-use crate::stream::{ReplyStream, stream_replies};
 use crate::tests::fixtures::{assignments, leading};
+use oxia_stream::{ReplyStream, stream_replies};
 
 /// A client on `a:1` that asks for the assignments, and its call. The transport takes a reply once
 /// the client took the one before.

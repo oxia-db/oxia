@@ -12,9 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The two ends of a call that a task of its own serves, such as the stream of a leader to its
-//! follower: the messages of its client, and the replies to it. Two channels join them to the
-//! call.
+//! The two ends of a call that a task of its own serves: the messages of its client, and the replies
+//! to it. Two channels join them to the call.
 
 #[cfg(any(test, feature = "test-util"))]
 use std::cell::RefCell;
@@ -24,14 +23,7 @@ use std::future::poll_fn;
 use bytes::Bytes;
 use tokio::sync::mpsc;
 
-use crate::error::ShardError;
-
-/// A stream of the leader of a shard: what it sends, and the replies to it.
-#[derive(Debug)]
-pub(crate) struct Stream {
-    pub(crate) requests: Requests,
-    pub(crate) replies: Replies,
-}
+use crate::ClientGone;
 
 /// The messages that a client streams to a task: the bytes of the wire, or the
 /// messages `T` that they were decoded to.
@@ -51,9 +43,9 @@ impl<T> Requests<T> {
     ///
     /// # Errors
     ///
-    /// [`ShardError::Cancelled`] once the client is gone.
-    pub async fn next(&mut self) -> Result<Option<T>, ShardError> {
-        self.0.recv().await.ok_or(ShardError::Cancelled)
+    /// [`ClientGone`] once the client is gone.
+    pub async fn next(&mut self) -> Result<Option<T>, ClientGone> {
+        self.0.recv().await.ok_or(ClientGone)
     }
 }
 
@@ -72,8 +64,8 @@ impl Replies {
     ///
     /// # Errors
     ///
-    /// [`ShardError::Cancelled`] once the client is gone.
-    pub async fn send(&self, message: impl Into<Bytes>) -> Result<(), ShardError> {
+    /// [`ClientGone`] once the client is gone.
+    pub async fn send(&self, message: impl Into<Bytes>) -> Result<(), ClientGone> {
         self.reserve().await?.send(message.into());
         Ok(())
     }
@@ -83,9 +75,9 @@ impl Replies {
     ///
     /// # Errors
     ///
-    /// [`ShardError::Cancelled`] once the client is gone.
-    pub(crate) async fn reserve(&self) -> Result<mpsc::Permit<'_, Bytes>, ShardError> {
-        self.0.reserve().await.map_err(|_| ShardError::Cancelled)
+    /// [`ClientGone`] once the client is gone.
+    pub async fn reserve(&self) -> Result<mpsc::Permit<'_, Bytes>, ClientGone> {
+        self.0.reserve().await.map_err(|_| ClientGone)
     }
 
     /// Waits until the client is gone.
@@ -135,5 +127,5 @@ impl LocalClient {
 }
 
 #[cfg(test)]
-#[path = "test/stream.rs"]
+#[path = "test/channel.rs"]
 mod tests;

@@ -2920,6 +2920,7 @@ dependencies = [
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
+ "oxia-stream",
  "oxia-tls",
  "roble",
  "thiserror",
@@ -2969,6 +2970,7 @@ dependencies = [
  "oxia-rpc",
  "oxia-rt",
  "oxia-shard",
+ "oxia-stream",
  "oxia-tls",
  "oxia-yaml",
  "protox",
@@ -2980,6 +2982,24 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-stream"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "futures-core",
+ "grpc-compio",
+ "oxia-async",
+ "oxia-error",
+ "oxia-proto",
+ "oxia-rt",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

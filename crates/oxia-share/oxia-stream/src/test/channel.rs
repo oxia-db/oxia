@@ -33,7 +33,7 @@ async fn test_local_client() {
         replies.send("c").await.unwrap_err(),
         requests.next().await.unwrap_err(),
     ] {
-        assert!(matches!(err, ShardError::Cancelled), "{err}");
+        assert_eq!(err, ClientGone);
     }
 
     let (client, _, _) = LocalClient::open(1);

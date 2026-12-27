@@ -35,7 +35,7 @@ use oxia_proto::services::RequestView;
 use oxia_proto::services::health::health_server::Health;
 
 use crate::assignments::SlotAssignments;
-use crate::stream::{ReplyStream, stream_replies};
+use oxia_stream::{ReplyStream, stream_replies};
 
 /// The service whose status says whether the server is ready for the clients,
 /// as Go's `ReadinessProbeService`.

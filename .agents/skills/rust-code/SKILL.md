@@ -44,7 +44,7 @@ The crates are small and named after their function; there is no `common` or `ut
 each using only the ones above it ([docs/rust/implementation-plan.md](../../../docs/rust/implementation-plan.md) §2):
 - foundation: `oxia-rt`, `oxia-async`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-crc`, `oxia-backoff`, `oxia-yaml`;
 - infrastructure: `oxia-lifecycle`, `oxia-net`, `oxia-panic`, `oxia-signal`, `oxia-file`, `oxia-tls`,
-  `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`, `oxia-banner`;
+  `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`, `oxia-stream`, `oxia-banner`;
 - storage: `oxia-db`; the log is fanwal (crates.io), which `oxia-shard` opens;
 - the server: `oxia-config`, its configuration; `oxia-shard`, the shards of a slot; `oxia-slot`, the slots,
   with the routing of the calls and their services, on the ports, and what changes the whole server; and `oxia-server`,

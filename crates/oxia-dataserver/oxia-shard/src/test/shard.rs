@@ -29,10 +29,10 @@ use crate::leader::tests::{
     Env, Lc, NAMESPACE, SHARD, add_follower, add_observer, become_leader, become_leader_request,
     become_leader_with, freeze, new_term, panicking_waker, read_all, simulate, write,
 };
-use crate::stream::LocalClient;
 use crate::{
     NewTermConfig, Shard, ShardControl, ShardReplication, ShardSession, ShardStatus, ShardWriter,
 };
+use oxia_stream::LocalClient;
 
 /// A new term after the one of an election ends it, as it waits for its followers, who may never
 /// commit its entries. Go's waits for the election.

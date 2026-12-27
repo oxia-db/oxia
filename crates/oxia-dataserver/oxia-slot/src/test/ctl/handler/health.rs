@@ -36,7 +36,7 @@ use oxia_proto::services::health::health_server::Health;
 
 use super::{HealthService, READINESS};
 use crate::assignments::SlotAssignments;
-use crate::stream::ReplyStream;
+use oxia_stream::ReplyStream;
 
 #[test]
 fn test_shard_assignment_dispatcher_readiness_probe() {

@@ -56,13 +56,13 @@ mod replication;
 mod shard;
 mod state;
 mod storage;
-mod stream;
 
 use std::rc::Rc;
 
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
 };
+use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 pub use self::clients::MAX_WRITE_STREAM_PENDING_WRITES;
@@ -75,9 +75,6 @@ pub use self::leader::{
 pub use self::metrics::LeaderCount;
 pub use self::published::{Role, ShardStatus};
 pub use self::shard::LocalShard;
-#[cfg(any(test, feature = "test-util"))]
-pub use self::stream::LocalClient;
-pub use self::stream::{Replies, Requests};
 /// The features that the shards support, which the server announces to the coordinator.
 pub use oxia_db::feature;
 /// What the reads of a shard give.

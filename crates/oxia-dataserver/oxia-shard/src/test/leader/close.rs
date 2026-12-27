@@ -27,7 +27,6 @@ use crate::error::ShardError;
 use crate::leader::quorum::{MAX_UNAPPLIED_WRITES, Proposal, ProposalWriter};
 use crate::state::{ShardRole, ShardState};
 use crate::storage;
-use crate::stream::LocalClient;
 use crate::{
     Leadership, NewFollower, Observer, Role, Shard, ShardControl, ShardReplication, ShardWriter,
 };
@@ -37,6 +36,7 @@ use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
 use oxia_rt::{spawn, yield_now};
+use oxia_stream::LocalClient;
 use std::time::Duration;
 
 /// The close waits for the reads in progress, which hold the database.

@@ -243,7 +243,7 @@ runs the shard.
 
 ## 8. Flow control and the end of a stream
 
-**How a handler runs** (`stream`). It runs on the task of its call, and stops
+**How a handler runs** (`oxia-stream`). It runs on the task of its call, and stops
 with it. What it asked of the shard goes on without it: a change is a task of the shard
 ([architecture](2-architecture.md) §3.2), and a write, or the creation or the close of a
 session, is up to the loop that has it by then (§3.3 there). Only `BecomeLeader` stops, as

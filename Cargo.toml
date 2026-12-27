@@ -38,6 +38,7 @@ members = [
     "crates/oxia-share/oxia-rpc",
     "crates/oxia-share/oxia-rt",
     "crates/oxia-share/oxia-signal",
+    "crates/oxia-share/oxia-stream",
     "crates/oxia-share/oxia-tls",
     "crates/oxia-share/oxia-yaml",
     "crates/oxia-test/oxia-compat",
@@ -170,6 +171,7 @@ oxia-config = { path = "crates/oxia-dataserver/oxia-config" }
 oxia-shard = { path = "crates/oxia-dataserver/oxia-shard" }
 oxia-slot = { path = "crates/oxia-dataserver/oxia-slot" }
 oxia-signal = { path = "crates/oxia-share/oxia-signal" }
+oxia-stream = { path = "crates/oxia-share/oxia-stream" }
 oxia-tls = { path = "crates/oxia-share/oxia-tls" }
 oxia-yaml = { path = "crates/oxia-share/oxia-yaml" }
 # The code that the build script of oxia-proto generates, as tokens, for

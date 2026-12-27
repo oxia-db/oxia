@@ -37,6 +37,7 @@ oxia-metrics.workspace = true
 oxia-proto.workspace = true
 oxia-rpc.workspace = true
 oxia-rt.workspace = true
+oxia-stream.workspace = true
 oxia-tls.workspace = true
 roble.workspace = true
 thiserror.workspace = true
@@ -49,6 +50,7 @@ oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-db = { workspace = true, features = ["test-util"] }
 # The counter of the bytes that the tests of the data path allocate (D39)
 oxia-rt = { workspace = true, features = ["test-util"] }
+oxia-stream = { workspace = true, features = ["test-util"] }
 roble = { workspace = true, features = ["sim"] }
 tracing-subscriber.workspace = true
 
@@ -72,4 +74,4 @@ workspace = true
 [features]
 # The fixtures of the tests, for the tests of the crates that build on this one.
 # Only dev-dependencies turn it on.
-test-util = ["dep:compio", "dep:compio-dst", "oxia-rpc/test-util", "oxia-db/test-util", "oxia-rt/test-util", "roble/sim"]
+test-util = ["dep:compio", "dep:compio-dst", "oxia-rpc/test-util", "oxia-db/test-util", "oxia-rt/test-util", "oxia-stream/test-util", "roble/sim"]
