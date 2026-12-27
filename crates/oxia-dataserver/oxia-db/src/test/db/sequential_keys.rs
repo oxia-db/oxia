@@ -20,8 +20,8 @@ use super::*;
 /// than the values of the sequence, rejects the write, and one that expects a
 /// version fails. A plain key below the sequence that only starts with the
 /// prefix, e.g. "b+xxxx", has no value.
-#[test]
-fn test_db_sequential_keys() {
+#[compio::test]
+async fn test_db_sequential_keys() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let invalid = |reason| Err(Rejection::InvalidSequentialKey(reason));
@@ -65,7 +65,8 @@ fn test_db_sequential_keys() {
         let key = sequential_key(&mut db, sequential("a", &[6, 9, 15]), 0).await;
         assert_eq!(key, Ok(seq_key("a", &[20, 18, 15])));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A sequential key is the last key of the sequence plus the delta. When
@@ -73,8 +74,8 @@ fn test_db_sequential_keys() {
 /// would restart it, and overwrite its first keys. Go makes the table of the
 /// sequence unreadable; the simulated filesystem fails each of the operations
 /// of the write in turn, from a cache that is empty.
-#[test]
-fn test_db_sequential_keys_read_failure() {
+#[compio::test]
+async fn test_db_sequential_keys_read_failure() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         // The keys of the sequence, in a table of their own
@@ -111,7 +112,8 @@ fn test_db_sequential_keys_read_failure() {
             }
         }
         assert!(failures > 0);
-    });
+    })
+    .await;
 }
 
 /// A delta that takes a value of the sequence to the max, or past it, rejects
@@ -119,8 +121,8 @@ fn test_db_sequential_keys_read_failure() {
 /// the last one; at the max, the next put wouldn't find the key, since the
 /// last key is looked up below the max. The rejected puts leave the sequence
 /// as it was.
-#[test]
-fn test_db_sequential_keys_overflow() {
+#[compio::test]
+async fn test_db_sequential_keys_overflow() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let overflows = Err(Rejection::InvalidSequentialKey("the sequence overflows"));
@@ -140,7 +142,8 @@ fn test_db_sequential_keys_overflow() {
         assert_eq!(key("c", &[1, max]).await, overflows);
         assert_eq!(key("c", &[1, max - 4]).await, overflows);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A plain key made of the prefix of an empty sequence, then a byte that sorts
@@ -149,8 +152,8 @@ fn test_db_sequential_keys_overflow() {
 /// it, like the versions that take it as the last key, so that the replicas
 /// generate the same keys: "users" can't continue from "users+eu-west", and
 /// its write is rejected. With it, the sequences start from zero.
-#[test]
-fn test_db_sequence_tail_shared_prefix() {
+#[compio::test]
+async fn test_db_sequence_tail_shared_prefix() {
     let cases: [(bool, [&str; 3]); 2] = [
         (
             false,
@@ -190,7 +193,8 @@ fn test_db_sequence_tail_shared_prefix() {
                 }
                 assert_eq!(keys, expected, "{encoder:?}, enabled: {enabled}");
                 db.close().await.unwrap();
-            });
+            })
+            .await;
         }
     }
 }
@@ -200,8 +204,8 @@ fn test_db_sequence_tail_shared_prefix() {
 /// `FEATURE_SEQUENCE_LAST_KEY_SEPARATOR`, the puts read its value, as Go's
 /// `Sscanf` reads it, and generate the same key: the second overwrites the
 /// first. With it, their writes are rejected.
-#[test]
-fn test_db_sequential_keys_tail_not_of_the_sequence() {
+#[compio::test]
+async fn test_db_sequential_keys_tail_not_of_the_sequence() {
     let cases: [(bool, [&str; 2]); 2] = [(false, ["seq-00000000000000000006"; 2]), (true, [""; 2])];
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         for (enabled, expected) in cases {
@@ -222,7 +226,8 @@ fn test_db_sequential_keys_tail_not_of_the_sequence() {
                 }
                 assert_eq!(keys, expected, "{encoder:?}, enabled: {enabled}");
                 db.close().await.unwrap();
-            });
+            })
+            .await;
         }
     }
 }
@@ -231,81 +236,78 @@ fn test_db_sequential_keys_tail_not_of_the_sequence() {
 /// with `FEATURE_SEQUENCE_KEY_VALIDATION` it fails alone, with
 /// INVALID_ARGUMENT and no key, while the rest of the write applies. Either
 /// way, the waiters of the sequence get no key.
-#[test]
-fn test_db_sequence_key_validation() {
-    Runtime::block_on_compio(|runtime| async move {
-        let no_partition = PutRequest {
-            partition_key: None,
-            ..sequential("a", &[1])
-        };
-        let cases = [
-            (
-                "missing partition key",
-                no_partition,
-                "missing partition key",
-            ),
-            (
-                "first delta is zero",
-                sequential("a", &[0]),
-                "the first delta must be above zero",
-            ),
-            (
-                "overflow",
-                sequential("max", &[2]),
-                "the sequence overflows",
-            ),
-            (
-                "not a sequence key",
-                sequential("plain", &[1]),
-                "a key is not part of the sequence",
-            ),
-        ];
-        for (name, sequential_put, reason) in cases {
-            let stores = Stores::new(runtime.clone(), false);
-            let mut db = stores.open(Encoder::Natural).await;
-            // A sequence close to the max, and a key with the prefix of a
-            // sequence that is not part of it
-            let setup = puts(vec![sequential("max", &[u64::MAX - 1]), put("plain-", "")]);
-            write(&mut db, &setup, 0).await.unwrap();
-            let mut keys = list_all(&db).await;
-            let mut waiter = db
-                .reader()
-                .sequence_updates(&sequential_put.key)
-                .await
-                .unwrap();
-            // Drop the last key of the sequence
-            let _ = receive_now(&mut waiter);
+#[compio::test]
+async fn test_db_sequence_key_validation() {
+    let no_partition = PutRequest {
+        partition_key: None,
+        ..sequential("a", &[1])
+    };
+    let cases = [
+        (
+            "missing partition key",
+            no_partition,
+            "missing partition key",
+        ),
+        (
+            "first delta is zero",
+            sequential("a", &[0]),
+            "the first delta must be above zero",
+        ),
+        (
+            "overflow",
+            sequential("max", &[2]),
+            "the sequence overflows",
+        ),
+        (
+            "not a sequence key",
+            sequential("plain", &[1]),
+            "a key is not part of the sequence",
+        ),
+    ];
+    for (name, sequential_put, reason) in cases {
+        let stores = Stores::new(false);
+        let mut db = stores.open(Encoder::Natural).await;
+        // A sequence close to the max, and a key with the prefix of a
+        // sequence that is not part of it
+        let setup = puts(vec![sequential("max", &[u64::MAX - 1]), put("plain-", "")]);
+        write(&mut db, &setup, 0).await.unwrap();
+        let mut keys = list_all(&db).await;
+        let mut waiter = db
+            .reader()
+            .sequence_updates(&sequential_put.key)
+            .await
+            .unwrap();
+        // Drop the last key of the sequence
+        let _ = receive_now(&mut waiter);
 
-            let request = puts(vec![sequential_put, put("valid", "0")]);
-            let err = write(&mut db, &request, 1).await.unwrap_err();
-            let rejection = Rejection::InvalidSequentialKey(reason);
-            assert!(
-                matches!(&err, WriteFailure::Rejected(found) if *found == rejection),
-                "{name}: {err}"
-            );
-            assert_eq!(list_all(&db).await, keys, "{name}");
+        let request = puts(vec![sequential_put, put("valid", "0")]);
+        let err = write(&mut db, &request, 1).await.unwrap_err();
+        let rejection = Rejection::InvalidSequentialKey(reason);
+        assert!(
+            matches!(&err, WriteFailure::Rejected(found) if *found == rejection),
+            "{name}: {err}"
+        );
+        assert_eq!(list_all(&db).await, keys, "{name}");
 
-            db.reader
-                .inner
-                .enable_feature(Feature::FEATURE_SEQUENCE_KEY_VALIDATION);
-            let response = write(&mut db, &request, 2).await.unwrap();
-            let statuses = put_statuses(&response);
-            assert_eq!(statuses, [Status::INVALID_ARGUMENT, Status::OK], "{name}");
-            assert_eq!(response.puts[0].key, None, "{name}");
-            assert_eq!(commit_offset(&db).await, 2, "{name}");
-            keys.push("valid".into());
-            assert_eq!(list_all(&db).await, keys, "{name}");
-            assert_eq!(receive_now(&mut waiter), Poll::Pending, "{name}");
-            db.close().await.unwrap();
-        }
-    })
-    .expect("compio starts");
+        db.reader
+            .inner
+            .enable_feature(Feature::FEATURE_SEQUENCE_KEY_VALIDATION);
+        let response = write(&mut db, &request, 2).await.unwrap();
+        let statuses = put_statuses(&response);
+        assert_eq!(statuses, [Status::INVALID_ARGUMENT, Status::OK], "{name}");
+        assert_eq!(response.puts[0].key, None, "{name}");
+        assert_eq!(commit_offset(&db).await, 2, "{name}");
+        keys.push("valid".into());
+        assert_eq!(list_all(&db).await, keys, "{name}");
+        assert_eq!(receive_now(&mut waiter), Poll::Pending, "{name}");
+        db.close().await.unwrap();
+    }
 }
 
 /// With `FEATURE_SEQUENCE_KEY_VALIDATION`, a value of the sequence without a
 /// delta in the put keeps its value. Without it, the write is rejected.
-#[test]
-fn test_db_sequence_key_missing_deltas() {
+#[compio::test]
+async fn test_db_sequence_key_missing_deltas() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let key = sequential_key(&mut db, sequential("a", &[1, 2, 3]), 0).await;
@@ -324,15 +326,16 @@ fn test_db_sequence_key_missing_deltas() {
         let key = sequential_key(&mut db, sequential("a", &[5, 1]), 3).await;
         assert_eq!(key, Ok(seq_key("a", &[7, 3, 3])));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A waiter of a sequence gets the key of each write that commits one: of a
 /// write with several, the last, since each sequential put continues from the
 /// one before it, in the batch. A new waiter gets the last key of the
 /// sequence.
-#[test]
-fn test_db_sequential_keys_notification() {
+#[compio::test]
+async fn test_db_sequential_keys_notification() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let mut waiter = db.reader().sequence_updates(b"a").await.unwrap();
@@ -359,15 +362,16 @@ fn test_db_sequential_keys_notification() {
         db.close().await.unwrap();
         // Closing the database ends its waiters
         assert_eq!(receive_now(&mut waiter), Poll::Ready(None));
-    });
+    })
+    .await;
 }
 
 /// The waiters of a sequence only get the keys that its sequential puts
 /// commit: neither a rejected sequential put nor a write rejected after its
 /// sequential put gives them a key, nor does the next write, which commits a
 /// put of the key of the sequence that is not sequential.
-#[test]
-fn test_db_sequential_keys_notification_rejected_write() {
+#[compio::test]
+async fn test_db_sequential_keys_notification_rejected_write() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let mut waiter = db.reader().sequence_updates(b"a").await.unwrap();
@@ -393,52 +397,50 @@ fn test_db_sequential_keys_notification_rejected_write() {
         write(&mut db, &puts(vec![put("a", "")]), 3).await.unwrap();
         assert_eq!(receive_now(&mut waiter), Poll::Pending);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The waiters of a sequence get the key of a write only once it commits:
 /// none from a write that fails, whichever of its operations fails. Not in the
 /// Go tests.
-#[test]
-fn test_db_sequential_keys_notification_failed_write() {
-    Runtime::block_on_compio(|runtime| async move {
-        let request = puts(vec![sequential("a", &[1])]);
-        let mut failures = 0;
-        for n in 1.. {
-            let stores = Stores::new(runtime.clone(), true);
-            let mut db = stores.open(Encoder::Natural).await;
-            let mut waiter = db.reader().sequence_updates(b"a").await.unwrap();
-            let ops = stores.fs.ops();
-            stores.fs.fail_at(n);
-            let written = write(&mut db, &request, 0).await;
-            stores.fs.stop_failing();
-            let failed = stores.fs.ops() - ops >= n;
-            let errored = written.is_err();
-            match written {
-                Ok(_) => {
-                    let key = seq_key("a", &[1]);
-                    assert_eq!(receive_now(&mut waiter), received(key), "{n}");
-                }
-                Err(err) => {
-                    assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
-                    assert_eq!(receive_now(&mut waiter), Poll::Pending, "{n}");
-                }
+#[compio::test]
+async fn test_db_sequential_keys_notification_failed_write() {
+    let request = puts(vec![sequential("a", &[1])]);
+    let mut failures = 0;
+    for n in 1.. {
+        let stores = Stores::new(true);
+        let mut db = stores.open(Encoder::Natural).await;
+        let mut waiter = db.reader().sequence_updates(b"a").await.unwrap();
+        let ops = stores.fs.ops();
+        stores.fs.fail_at(n);
+        let written = write(&mut db, &request, 0).await;
+        stores.fs.stop_failing();
+        let failed = stores.fs.ops() - ops >= n;
+        let errored = written.is_err();
+        match written {
+            Ok(_) => {
+                let key = seq_key("a", &[1]);
+                assert_eq!(receive_now(&mut waiter), received(key), "{n}");
             }
-            db.close().await.unwrap();
-            failures += usize::from(errored);
-            if !failed {
-                break;
+            Err(err) => {
+                assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
+                assert_eq!(receive_now(&mut waiter), Poll::Pending, "{n}");
             }
         }
-        assert!(failures > 0);
-    })
-    .expect("compio starts");
+        db.close().await.unwrap();
+        failures += usize::from(errored);
+        if !failed {
+            break;
+        }
+    }
+    assert!(failures > 0);
 }
 
 /// A waiter starts from the highest key of its sequence, which takes values up
 /// to the max of a u64: past the max of an i64 too.
-#[test]
-fn test_db_get_sequence_updates_above_max_int64() {
+#[compio::test]
+async fn test_db_get_sequence_updates_above_max_int64() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async move |stores| {
             let mut db = stores.open(encoder).await;
@@ -451,7 +453,8 @@ fn test_db_get_sequence_updates_above_max_int64() {
             let last = seq_key("a", &[5 + (1 << 63)]);
             assert_eq!(receive_now(&mut waiter), received(last), "{encoder:?}");
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
@@ -459,8 +462,8 @@ fn test_db_get_sequence_updates_above_max_int64() {
 /// the request fails, and leaves no waiter behind. Go makes the table of the
 /// sequence unreadable, or fails the scan; the simulated filesystem fails each
 /// of the operations of the read in turn, from a cache that is empty.
-#[test]
-fn test_db_get_sequence_updates_read_failure() {
+#[compio::test]
+async fn test_db_get_sequence_updates_read_failure() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         // The keys of the sequence, in a table of their own
@@ -499,5 +502,6 @@ fn test_db_get_sequence_updates_read_failure() {
             }
         }
         assert!(failures > 0);
-    });
+    })
+    .await;
 }

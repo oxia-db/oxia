@@ -19,8 +19,8 @@ use crate::tests::{put, puts, record_term, simulate, write};
 use crate::{Database, DatabaseReader, TermConfig};
 
 /// As Go's `TestReadCheckpointReturnsTheCommitOffsetAndTermOfTheFiles`.
-#[test]
-fn test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files() {
+#[compio::test]
+async fn test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         record_term(&mut db, 3, &TermConfig::default(), 0)
@@ -47,12 +47,13 @@ fn test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files() {
         snapshot.close().await.unwrap();
         assert!(stores.fs.list(&path).await.unwrap().is_empty());
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestReadCheckpointFailsWithoutDatabase`.
-#[test]
-fn test_read_checkpoint_fails_without_database() {
+#[compio::test]
+async fn test_read_checkpoint_fails_without_database() {
     simulate(async move |stores| {
         let read = stores.factory.read_checkpoint(Path::new("empty")).await;
         let err = read.unwrap_err();
@@ -60,12 +61,13 @@ fn test_read_checkpoint_fails_without_database() {
             err.to_string().starts_with("failed to open the checkpoint"),
             "{err}"
         );
-    });
+    })
+    .await;
 }
 
 /// As Go's `TestReadCheckpointFailsOnCorruptState`.
-#[test]
-fn test_read_checkpoint_fails_on_corrupt_state() {
+#[compio::test]
+async fn test_read_checkpoint_fails_on_corrupt_state() {
     for (key, message) in [
         (
             COMMIT_OFFSET_KEY,
@@ -89,6 +91,7 @@ fn test_read_checkpoint_fails_on_corrupt_state() {
             assert!(err.to_string().starts_with(message), "{err}");
             snapshot.close().await.unwrap();
             kv.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }

@@ -16,8 +16,8 @@ use super::*;
 
 /// The puts and the deletions of a write check the versions they expect, and
 /// see the operations before them in the write.
-#[test]
-fn test_db_simple() {
+#[compio::test]
+async fn test_db_simple() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = WriteRequest {
@@ -87,13 +87,14 @@ fn test_db_simple() {
             ]
         );
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The database records Go's metrics of its writes and its reads, and of the
 /// notifications read, under the labels of its shard.
-#[test]
-fn test_db_records_its_metrics() {
+#[compio::test]
+async fn test_db_records_its_metrics() {
     simulate(async move |stores| {
         let mut db = open(&stores.factory, "db-metrics", 1, Some(Encoder::Natural)).await;
         let request = WriteRequest {
@@ -134,11 +135,12 @@ fn test_db_records_its_metrics() {
         let bytes = value("oxia_server_notifications_read_bytes_total").unwrap();
         assert!(bytes > 0.0, "{bytes}");
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_db_same_key_mutations() {
+#[compio::test]
+async fn test_db_same_key_mutations() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let (t0, t1) = (1000, 2000);
@@ -208,11 +210,12 @@ fn test_db_same_key_mutations() {
         assert!(found.version.is_unset());
         assert_eq!(found.value, None);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_db_retried_put_in_the_same_write_is_notified_as_modified() {
+#[compio::test]
+async fn test_db_retried_put_in_the_same_write_is_notified_as_modified() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Hierarchical).await;
         let key = "/runs/r/notification/key-00004944";
@@ -241,11 +244,12 @@ fn test_db_retried_put_in_the_same_write_is_notified_as_modified() {
         );
         assert_eq!(summary(&batch).3, [modified]);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_db_random_writes_match_a_model() {
+#[compio::test]
+async fn test_db_random_writes_match_a_model() {
     for (seed, encoder) in [(1, Encoder::Hierarchical), (2, Encoder::Natural)] {
         simulate(async move |stores| {
             let mut random = Lcg(seed);
@@ -306,14 +310,15 @@ fn test_db_random_writes_match_a_model() {
             let expected: Vec<_> = model.into_keys().collect();
             assert_eq!(list_all(&db).await, expected);
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// Each put of a key takes the next version id, and counts one more
 /// modification.
-#[test]
-fn test_db_version_id() {
+#[compio::test]
+async fn test_db_version_id() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![put("a", "0"), put("a", "1"), put("a", "2")]);
@@ -327,11 +332,12 @@ fn test_db_version_id() {
             ]
         );
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_db_get_while_write_waits() {
+#[compio::test]
+async fn test_db_get_while_write_waits() {
     simulate_with_wal(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
@@ -353,13 +359,14 @@ fn test_db_get_while_write_waits() {
         assert_eq!(put_results(&response), [(Status::OK, Some((1, 1)))]);
         assert_eq!(value_of(&get(&db, &get_value("a")).await.unwrap()), "1");
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A write that fails takes no version id: the next one takes them from where
 /// the last write committed left them.
-#[test]
-fn test_db_version_id_with_error() {
+#[compio::test]
+async fn test_db_version_id_with_error() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         // A record that doesn't decode fails the write of a put over it
@@ -382,13 +389,14 @@ fn test_db_version_id_with_error() {
             ]
         );
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A put can set its version id and its modifications count. The version id
 /// it sets takes none from the sequence of the others.
-#[test]
-fn test_db_override_version_id() {
+#[compio::test]
+async fn test_db_override_version_id() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![PutRequest {
@@ -427,7 +435,8 @@ fn test_db_override_version_id() {
         let response = write(&mut db, &request, 3).await.unwrap();
         assert_eq!(put_results(&response), [(Status::OK, Some((200, 0)))]);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// With `FEATURE_ORDERED_WRITES`, the operations of a write apply in the
@@ -436,8 +445,8 @@ fn test_db_override_version_id() {
 /// put(r/2). Without the feature, or without the indexes, the puts apply
 /// first, then the deletions, then the range deletions. The responses stay
 /// grouped by kind, in the order of the requests.
-#[test]
-fn test_db_ordered_writes() {
+#[compio::test]
+async fn test_db_ordered_writes() {
     let request = |with_op_index: bool| {
         let op_index = |i| if with_op_index { i } else { 0 };
         WriteRequest {
@@ -510,6 +519,7 @@ fn test_db_ordered_writes() {
                 }
             }
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }

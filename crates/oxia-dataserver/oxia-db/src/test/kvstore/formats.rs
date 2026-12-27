@@ -42,8 +42,8 @@ const KEYS: [&str; 14] = [
     "/key/b/1/y",
 ];
 
-#[test]
-fn test_kv_db_conversion() {
+#[compio::test]
+async fn test_kv_db_conversion() {
     on_disk("conversion", async |factory, _| {
         let old_kv = factory
             .new_kv(NAMESPACE, 0, Some(Encoder::Natural))
@@ -62,11 +62,12 @@ fn test_kv_db_conversion() {
             ["/key/a/1", "/key/a/2"]
         );
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_db_conversion_from_hierarchical_db() {
+#[compio::test]
+async fn test_kv_db_conversion_from_hierarchical_db() {
     on_disk("from-hierarchical", async |factory, fs| {
         let kv = factory
             .new_kv(NAMESPACE, 0, Some(Encoder::Hierarchical))
@@ -82,13 +83,14 @@ fn test_kv_db_conversion_from_hierarchical_db() {
         assert_eq!(scan_all_keys(&kv).await, ["/key/a", "/key/a/1", "/key/b"]);
         kv.close().await.unwrap();
         assert_marker(&fs, &factory, "natural").await;
-    });
+    })
+    .await;
 }
 
 /// More keys than a batch of the copy holds, which a conversion back copies
 /// again.
-#[test]
-fn test_kv_db_conversion_copies_full_batches() {
+#[compio::test]
+async fn test_kv_db_conversion_copies_full_batches() {
     on_disk("full-batches", async |factory, _| {
         let keys: Vec<String> = (0..MAX_BATCH_COUNT + 500)
             .map(|i| format!("/key/{i:05}"))
@@ -107,13 +109,14 @@ fn test_kv_db_conversion_copies_full_batches() {
             assert_eq!(scan_all_keys(&kv).await, keys);
             kv.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// A conversion that stopped with the store moved to its backup: the next
 /// open puts the backup back and converts it.
-#[test]
-fn test_kv_db_conversion_preserves_data_after_crash() {
+#[compio::test]
+async fn test_kv_db_conversion_preserves_data_after_crash() {
     on_disk("crash-after-move-old", async |factory, fs| {
         let old_kv = factory
             .new_kv(NAMESPACE, 0, Some(Encoder::Natural))
@@ -140,14 +143,15 @@ fn test_kv_db_conversion_preserves_data_after_crash() {
             ["/key/a/1", "/key/a/2"]
         );
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// The conversion is complete once the new store replaced the old one: a
 /// failure to remove the old one leaves it as a backup, which the next open
 /// removes.
-#[test]
-fn test_kv_db_cleanup_backup_after_crash_during_final_cleanup() {
+#[compio::test]
+async fn test_kv_db_cleanup_backup_after_crash_during_final_cleanup() {
     on_disk("crash-after-move-new", async |factory, fs| {
         let old_kv = factory
             .new_kv(NAMESPACE, 0, Some(Encoder::Natural))
@@ -179,13 +183,14 @@ fn test_kv_db_cleanup_backup_after_crash_during_final_cleanup() {
         assert_eq!(scan_all_keys(&kv).await, KEYS);
         kv.close().await.unwrap();
         assert!(!holds_files(&fs, &backup).await.unwrap());
-    });
+    })
+    .await;
 }
 
 /// A conversion that fails to open the new store closes the old one, or its
 /// lock would fail the retry.
-#[test]
-fn test_kv_db_conversion_failure_closes_dbs() {
+#[compio::test]
+async fn test_kv_db_conversion_failure_closes_dbs() {
     on_disk("failure-closes-dbs", async |factory, fs| {
         let dir = new_natural_db(&factory).await;
         let tmp = make_swap_tmp_db_path(&dir, Encoder::Hierarchical);
@@ -202,13 +207,14 @@ fn test_kv_db_conversion_failure_closes_dbs() {
         fs.heal();
 
         assert_retry_converts(&factory, &["/key/a"]).await;
-    });
+    })
+    .await;
 }
 
 /// The copy fails to read a table of the old store, after it copied the
 /// keys of the other, and leaves the old store in place.
-#[test]
-fn test_kv_db_conversion_read_failure() {
+#[compio::test]
+async fn test_kv_db_conversion_read_failure() {
     on_disk("read-failure", async |factory, fs| {
         let old_kv = factory
             .new_kv(NAMESPACE, 0, Some(Encoder::Natural))
@@ -240,15 +246,16 @@ fn test_kv_db_conversion_read_failure() {
         fs.heal();
 
         assert_retry_converts(&factory, &["/key/a", "/key/b"]).await;
-    });
+    })
+    .await;
 }
 
 /// The copy fails to write the new store, past a full batch of keys, and
 /// leaves the old store in place. Of the calls that Go fails with failpoints,
 /// the flush is the one that touches a file: the scan's creation, a put and a
 /// commit without a log only fill memory.
-#[test]
-fn test_kv_db_conversion_copy_data_fails_when_flush_fails() {
+#[compio::test]
+async fn test_kv_db_conversion_copy_data_fails_when_flush_fails() {
     on_disk("copy-data", async |factory, fs| {
         let keys: Vec<String> = (0..MAX_BATCH_COUNT)
             .map(|i| format!("/key/{i:04}"))
@@ -275,14 +282,15 @@ fn test_kv_db_conversion_copy_data_fails_when_flush_fails() {
         fs.heal();
 
         assert_retry_converts(&factory, &keys).await;
-    });
+    })
+    .await;
 }
 
 /// An up-to-date marker is left as it is. The simulated filesystem tells: a
 /// marker written again would be a new file, whose name a crash takes away
 /// until its directory is synced. A marker of another encoding is written.
-#[test]
-fn test_create_marker_leaves_up_to_date_marker_alone() {
+#[compio::test]
+async fn test_create_marker_leaves_up_to_date_marker_alone() {
     simulate(async |_, fs| {
         let dir = Path::new("data/default/shard-0");
         create_marker(&fs, dir, Encoder::Natural).await.unwrap();
@@ -298,12 +306,13 @@ fn test_create_marker_leaves_up_to_date_marker_alone() {
             .unwrap();
         let marker = read_marker(&fs, dir).await.unwrap();
         assert_eq!(marker.as_deref(), Some("hierarchical"));
-    });
+    })
+    .await;
 }
 
 /// A marker that names no encoding is written over with the one asked for.
-#[test]
-fn test_kv_db_conversion_skips_unknown_marker() {
+#[compio::test]
+async fn test_kv_db_conversion_skips_unknown_marker() {
     simulate(async |factory, fs| {
         let dir = factory.dir(NAMESPACE, 0);
         write_marker(&fs, &dir, b"unknown-format").await;
@@ -316,13 +325,14 @@ fn test_kv_db_conversion_skips_unknown_marker() {
         kv.close().await.unwrap();
         let marker = read_marker(&fs, &dir).await.unwrap();
         assert_eq!(marker.as_deref(), Some("natural"));
-    });
+    })
+    .await;
 }
 
 /// The marker can't be read. Go puts a directory in its place; here its read
 /// fails.
-#[test]
-fn test_kv_db_conversion_fails_when_marker_is_unreadable() {
+#[compio::test]
+async fn test_kv_db_conversion_fails_when_marker_is_unreadable() {
     simulate(async |factory, fs| {
         write_marker(&fs, &factory.dir(NAMESPACE, 0), b"natural").await;
         // After the looks for the store, the mark of an install and the backup,
@@ -333,11 +343,12 @@ fn test_kv_db_conversion_fails_when_marker_is_unreadable() {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("(Read)"), "{err}");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_db_conversion_fails_when_leftover_backup_cannot_be_removed() {
+#[compio::test]
+async fn test_kv_db_conversion_fails_when_leftover_backup_cannot_be_removed() {
     on_disk("leftover-backup", async |factory, fs| {
         let dir = new_natural_db(&factory).await;
         let backup = make_db_backup_path(&dir);
@@ -353,12 +364,13 @@ fn test_kv_db_conversion_fails_when_leftover_backup_cannot_be_removed() {
             err.to_string().contains("failed to remove the backup"),
             "{err}"
         );
-    });
+    })
+    .await;
 }
 
 /// A conversion that fails to open the old store leaves it as it was.
-#[test]
-fn test_kv_db_conversion_fails_when_old_db_is_locked() {
+#[compio::test]
+async fn test_kv_db_conversion_fails_when_old_db_is_locked() {
     on_disk("old-db-locked", async |factory, fs| {
         let dir = new_natural_db(&factory).await;
         let locked = dir.clone();
@@ -373,11 +385,12 @@ fn test_kv_db_conversion_fails_when_old_db_is_locked() {
             "{err}"
         );
         assert_marker(&fs, &factory, "natural").await;
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_db_conversion_fails_when_temp_db_cannot_be_created() {
+#[compio::test]
+async fn test_kv_db_conversion_fails_when_temp_db_cannot_be_created() {
     on_disk("temp-db", async |factory, fs| {
         let dir = new_natural_db(&factory).await;
         let tmp = make_swap_tmp_db_path(&dir, Encoder::Hierarchical);
@@ -391,11 +404,12 @@ fn test_kv_db_conversion_fails_when_temp_db_cannot_be_created() {
         fs.heal();
 
         assert_retry_converts(&factory, &["/key/a"]).await;
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_db_conversion_fails_when_stale_temp_db_cannot_be_removed() {
+#[compio::test]
+async fn test_kv_db_conversion_fails_when_stale_temp_db_cannot_be_removed() {
     on_disk("stale-temp-db", async |factory, fs| {
         let dir = new_natural_db(&factory).await;
         let tmp = make_swap_tmp_db_path(&dir, Encoder::Hierarchical);
@@ -415,14 +429,15 @@ fn test_kv_db_conversion_fails_when_stale_temp_db_cannot_be_removed() {
         fs.heal();
 
         assert_retry_converts(&factory, &["/key/a"]).await;
-    });
+    })
+    .await;
 }
 
 /// A conversion that stopped left only the backup of the store: an open that
 /// doesn't ask for a key sorting puts it back, and takes the encoding from its
 /// marker.
-#[test]
-fn test_kv_db_conversion_restore_backup_keeps_encoding_on_unknown_sorting() {
+#[compio::test]
+async fn test_kv_db_conversion_restore_backup_keeps_encoding_on_unknown_sorting() {
     on_disk("restore-backup", async |factory, fs| {
         let kv = factory
             .new_kv(NAMESPACE, 0, Some(Encoder::Natural))
@@ -445,13 +460,14 @@ fn test_kv_db_conversion_restore_backup_keeps_encoding_on_unknown_sorting() {
         // The store is the directory of the backup, not a converted copy of it
         assert_eq!(std::fs::metadata(&dir).unwrap().ino(), backup_ino);
         assert!(!backup.exists());
-    });
+    })
+    .await;
 }
 
 /// A conversion that stopped left only the backup of the store, which the
 /// next open fails to put back: it fails, and keeps the backup.
-#[test]
-fn test_kv_db_conversion_fails_when_backup_cannot_be_restored() {
+#[compio::test]
+async fn test_kv_db_conversion_fails_when_backup_cannot_be_restored() {
     on_disk("backup-not-restored", async |factory, fs| {
         let dir = new_natural_db(&factory).await;
         let backup = make_db_backup_path(&dir);
@@ -469,13 +485,14 @@ fn test_kv_db_conversion_fails_when_backup_cannot_be_restored() {
         );
         assert!(holds_files(&fs, &backup).await.unwrap());
         assert!(!dir.exists());
-    });
+    })
+    .await;
 }
 
 /// A failure to move the old store to its backup fails the conversion: the
 /// next open converts the store again.
-#[test]
-fn test_kv_db_conversion_fails_when_old_db_cannot_be_backed_up() {
+#[compio::test]
+async fn test_kv_db_conversion_fails_when_old_db_cannot_be_backed_up() {
     on_disk("old-db-not-backed-up", async |factory, fs| {
         let dir = new_natural_db(&factory).await;
         fs.fail_when(move |op, path| op == Op::Rename && path == dir);
@@ -491,11 +508,12 @@ fn test_kv_db_conversion_fails_when_old_db_cannot_be_backed_up() {
         fs.heal();
 
         assert_retry_converts(&factory, &["/key/a"]).await;
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_db_conversion_fails_when_new_db_cannot_be_renamed() {
+#[compio::test]
+async fn test_kv_db_conversion_fails_when_new_db_cannot_be_renamed() {
     on_disk("new-db-not-renamed", async |factory, fs| {
         let dir = new_natural_db(&factory).await;
         let tmp = make_swap_tmp_db_path(&dir, Encoder::Hierarchical);
@@ -513,15 +531,16 @@ fn test_kv_db_conversion_fails_when_new_db_cannot_be_renamed() {
         fs.heal();
 
         assert_retry_converts(&factory, &["/key/a"]).await;
-    });
+    })
+    .await;
 }
 
 /// A conversion that fails at any operation of the filesystem, whichever it
 /// is, leaves the store as it was or converted: the next open finishes or
 /// undoes it, and the store holds its keys. Not in the Go tests, which fail
 /// some of them.
-#[test]
-fn test_kv_db_conversion_recovers_from_failure_at_each_operation() {
+#[compio::test]
+async fn test_kv_db_conversion_recovers_from_failure_at_each_operation() {
     on_disk("each-operation", async |factory, fs| {
         for (shard, wanted) in [(0, Encoder::Hierarchical), (1, Encoder::Natural)] {
             let old = match wanted {
@@ -570,25 +589,27 @@ fn test_kv_db_conversion_recovers_from_failure_at_each_operation() {
             }
             assert!(failures > 5, "{failures}");
         }
-    });
+    })
+    .await;
 }
 
 /// The marker can't be opened, with no key sorting asked for. Go puts a
 /// directory in its place.
-#[test]
-fn test_get_key_encoder_fails_when_marker_is_unreadable() {
+#[compio::test]
+async fn test_get_key_encoder_fails_when_marker_is_unreadable() {
     simulate(async |factory, fs| {
         write_marker(&fs, &factory.dir(NAMESPACE, 0), b"natural").await;
         // After the looks for the store and for the mark of an install
         fs.fail_at(3);
         let err = factory.new_kv(NAMESPACE, 0, None).await.unwrap_err();
         assert!(err.to_string().contains("(Open)"), "{err}");
-    });
+    })
+    .await;
 }
 
 /// A marker that names no encoding, with no key sorting asked for.
-#[test]
-fn test_get_key_encoder_fails_on_unknown_marker() {
+#[compio::test]
+async fn test_get_key_encoder_fails_on_unknown_marker() {
     simulate(async |factory, fs| {
         write_marker(&fs, &factory.dir(NAMESPACE, 0), b"unknown-format").await;
         let err = factory.new_kv(NAMESPACE, 0, None).await.unwrap_err();
@@ -598,14 +619,15 @@ fn test_get_key_encoder_fails_on_unknown_marker() {
             "unknown key encoding \"unknown-format\" in the marker of the store in \
              data/default/shard-0"
         );
-    });
+    })
+    .await;
 }
 
 /// The marker can't be created: its directory, the read of the one there, its
 /// file, its write or its sync fails. Go puts a file in the way of the
 /// directory, which the simulated filesystem doesn't check.
-#[test]
-fn test_create_marker_fails_when_path_is_under_file() {
+#[compio::test]
+async fn test_create_marker_fails_when_path_is_under_file() {
     simulate(async |_, fs| {
         for (n, operation) in [
             (1, "Mkdir"),
@@ -621,14 +643,15 @@ fn test_create_marker_fails_when_path_is_under_file() {
                 .unwrap_err();
             assert!(err.to_string().contains(&format!("({operation})")), "{err}");
         }
-    });
+    })
+    .await;
 }
 
 /// A store without a marker is in the encoding before the markers, which is
 /// refused, whatever key sorting is asked for (D20). Not in the Go tests,
 /// where it is converted.
-#[test]
-fn test_check_convert_db_refuses_legacy_encoding() {
+#[compio::test]
+async fn test_check_convert_db_refuses_legacy_encoding() {
     simulate(async |factory, fs| {
         let dir = factory.dir(NAMESPACE, 0);
         fs.mkdir_all(&dir).await.unwrap();
@@ -641,13 +664,14 @@ fn test_check_convert_db_refuses_legacy_encoding() {
                 "{err}"
             );
         }
-    });
+    })
+    .await;
 }
 
 /// A store opens with the encoding of its marker when none is asked for. A
 /// new store takes the hierarchical encoding. Not in the Go tests.
-#[test]
-fn test_get_key_encoder_takes_the_marker_encoding() {
+#[compio::test]
+async fn test_get_key_encoder_takes_the_marker_encoding() {
     simulate(async |factory, fs| {
         let kv = factory
             .new_kv(NAMESPACE, 0, Some(Encoder::Natural))
@@ -663,13 +687,14 @@ fn test_get_key_encoder_takes_the_marker_encoding() {
         kv.close().await.unwrap();
         let marker = read_marker(&fs, &factory.dir(NAMESPACE, 1)).await.unwrap();
         assert_eq!(marker.as_deref(), Some("hierarchical"));
-    });
+    })
+    .await;
 }
 
 /// The marker survives a crash with the store: its file is synced, and the
 /// store's sync of its directory makes its name durable. Not in the Go tests.
-#[test]
-fn test_create_marker_survives_crash() {
+#[compio::test]
+async fn test_create_marker_survives_crash() {
     simulate(async |factory, fs| {
         let kv = factory
             .new_kv(NAMESPACE, 0, Some(Encoder::Natural))
@@ -682,7 +707,8 @@ fn test_create_marker_survives_crash() {
         let kv = factory.new_kv(NAMESPACE, 0, None).await.unwrap();
         assert_eq!(kv.encoder(), Encoder::Natural);
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// On a real filesystem, the directory of a new store doesn't exist: there is

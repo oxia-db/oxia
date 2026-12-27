@@ -73,8 +73,8 @@ async fn write_parent<F: Fs>(db: &mut Db<F>, features: &[Feature]) {
 /// Without the deferred filter, the records of the other child go, and the checksum of the parent
 /// with them. The filter records the term of the parent, for its entries, and the entries applied
 /// stay so: all of it once it opens again too.
-#[test]
-fn a_split_deletes_the_records_of_the_other_child() {
+#[compio::test]
+async fn a_split_deletes_the_records_of_the_other_child() {
     simulate(async |stores| {
         let mut db = of_parent(&stores, &[]).await;
         assert_ne!(db.checksum(), Checksum(0));
@@ -100,14 +100,15 @@ fn a_split_deletes_the_records_of_the_other_child() {
         let db = stores.open(Encoder::Natural).await;
         check(&db).await;
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// With the deferred filter, which the term of the parent pins, the child holds the records of the
 /// other one until its steps delete them, and its reads skip them. It delivers the notifications of
 /// its side of the range of the parent.
-#[test]
-fn a_split_with_the_deferred_filter_keeps_the_records_of_the_other_child() {
+#[compio::test]
+async fn a_split_with_the_deferred_filter_keeps_the_records_of_the_other_child() {
     simulate(async |stores| {
         let mut db = of_parent(&stores, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER]).await;
         let checksum = db.checksum();
@@ -142,19 +143,20 @@ fn a_split_with_the_deferred_filter_keeps_the_records_of_the_other_child() {
         let db = stores.open(Encoder::Natural).await;
         check(&db).await;
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A member of the child that stops as it installs the snapshot of the parent, at any operation of
 /// the filesystem, has nothing yet, or the records of its range: with those of the other child it
 /// would tell the offset of a child, and keep them.
-#[test]
-fn a_child_never_has_the_records_of_the_other_one() {
+#[compio::test]
+async fn a_child_never_has_the_records_of_the_other_one() {
     for features in [&[][..], &[Feature::FEATURE_SPLIT_DEFERRED_FILTER]] {
         for stop in Stop::ALL {
             let mut installed = Vec::new();
             for n in 1.. {
-                let (reached, has_records) = stop_install(features, stop, n);
+                let (reached, has_records) = stop_install(features, stop, n).await;
                 installed.push(has_records);
                 if !reached {
                     break;
@@ -168,7 +170,7 @@ fn a_child_never_has_the_records_of_the_other_one() {
 
 /// Stops the install of the snapshot of the parent, of `features`, at its operation `n`. Returns
 /// whether it got there, and whether the member then has its records.
-fn stop_install(features: &[Feature], stop: Stop, n: u64) -> (bool, bool) {
+async fn stop_install(features: &[Feature], stop: Stop, n: u64) -> (bool, bool) {
     simulate_on(DirFs::default(), async |factory, fs| {
         let parent = factory.open(NAMESPACE, 2, Some(Encoder::Natural)).await;
         let mut parent = parent.unwrap();
@@ -200,6 +202,7 @@ fn stop_install(features: &[Feature], stop: Stop, n: u64) -> (bool, bool) {
         child.close().await.unwrap();
         (reached, has_records)
     })
+    .await
 }
 
 /// Installs `files`, those of the parent, as the store of shard 1, the left child.

@@ -30,8 +30,8 @@ use crate::tests::poll_now;
 /// neighbouring indexes and other internal keys. However it is positioned and
 /// moved, the iterator returns the keys with the prefix that sort before its
 /// end, and only them, in the order of the store.
-#[test]
-fn test_kv_key_prefix_iterator() {
+#[compio::test]
+async fn test_kv_key_prefix_iterator() {
     let mut keys: Vec<Vec<u8>> = [
         "a",
         "b/c",
@@ -141,11 +141,12 @@ fn test_kv_key_prefix_iterator() {
             }
             kv.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_key_prefix_iterator_seeks_over_other_keys() {
+#[compio::test]
+async fn test_kv_key_prefix_iterator_seeks_over_other_keys() {
     let deep = "x/".repeat(50);
     let first = "__oxia/idx/b/k".to_string();
     let last = format!("__oxia/idx/b/{deep}k");
@@ -202,13 +203,14 @@ fn test_kv_key_prefix_iterator_seeks_over_other_keys() {
             drop(it);
             kv.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// A lookup reads any key of the store as it was when the iterator was made,
 /// in the tables as in the memtable: the writes since don't show.
-#[test]
-fn test_kv_prefix_iterator_lookup_reads_at_iterator_view() {
+#[compio::test]
+async fn test_kv_prefix_iterator_lookup_reads_at_iterator_view() {
     simulate(async |factory, _| {
         for (shard, encoder) in ENCODERS.into_iter().enumerate() {
             let kv = factory
@@ -255,16 +257,17 @@ fn test_kv_prefix_iterator_lookup_reads_at_iterator_view() {
             assert!(!it.next().await.unwrap());
             kv.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// Once its buffers have grown and the blocks it reads are in the cache, a
 /// lookup allocates nothing, whether it finds the key or not, in the tables
 /// and in the memtable, with writes since the iterator was made (D39). Not in
 /// the Go tests.
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn test_kv_prefix_iterator_lookup_allocations() {
+async fn test_kv_prefix_iterator_lookup_allocations() {
     simulate(async |factory, _| {
         for (shard, encoder) in ENCODERS.into_iter().enumerate() {
             let kv = factory
@@ -307,15 +310,16 @@ fn test_kv_prefix_iterator_lookup_allocations() {
             }
             kv.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// A seek visits the regular keys from the one that the comparison finds,
 /// moving away from the key: forward for Ceiling and Higher, and back for
 /// Floor and Lower. Where Go returns `ErrDBKeyNotFound`, for Lower than the
 /// empty key, the iterator is on no key.
-#[test]
-fn test_kv_seek() {
+#[compio::test]
+async fn test_kv_seek() {
     simulate(async |factory, _| {
         for (shard, encoder) in ENCODERS.into_iter().enumerate() {
             let kv = new_seek_scan_kv(&factory, shard, encoder).await;
@@ -362,24 +366,26 @@ fn test_kv_seek() {
             }
             kv.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kv_seek_rejects_unknown_comparison() {
+#[compio::test]
+async fn test_kv_seek_rejects_unknown_comparison() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         let err = kv.seek(b"a", Equal).await.unwrap_err();
         assert_eq!(err.to_string(), "unsupported comparison type: Equal");
         kv.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A scan that stops returns the stored key to start the next one from, which
 /// keeps the position of the last key visited when its decoded key doesn't, and
 /// none after the last key.
-#[test]
-fn test_kv_scan() {
+#[compio::test]
+async fn test_kv_scan() {
     simulate(async |factory, _| {
         for (shard, encoder) in ENCODERS.into_iter().enumerate() {
             let kv = new_seek_scan_kv(&factory, shard, encoder).await;
@@ -426,14 +432,15 @@ fn test_kv_scan() {
             assert!(matches!(err, VisitError::Failure), "{err:?}");
             kv.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }
 
 /// A scan fails, or visits what it visits when nothing fails, when one of the
 /// operations of the filesystem fails as it reads the store: whether it visits
 /// all the keys, or stops at the first one and looks for the next.
-#[test]
-fn test_kv_scan_read_failure() {
+#[compio::test]
+async fn test_kv_scan_read_failure() {
     simulate(async |factory, fs| {
         new_kv_with_two_tables(&factory).await;
         for more in [true, false] {
@@ -449,14 +456,15 @@ fn test_kv_scan_read_failure() {
             })
             .await;
         }
-    });
+    })
+    .await;
 }
 
 /// The iterators fail, or return what they return when nothing fails, when
 /// one of the operations of the filesystem fails as they read the store. Not
 /// in the Go tests, where an iterator keeps its error.
-#[test]
-fn test_kv_iterator_read_failures() {
+#[compio::test]
+async fn test_kv_iterator_read_failures() {
     simulate(async |factory, fs| {
         new_kv_with_two_tables(&factory).await;
         assert_read_failures(&factory, &fs, async |kv: &Kv<SimFs>| {
@@ -493,15 +501,16 @@ fn test_kv_iterator_read_failures() {
             Ok(keys)
         })
         .await;
-    });
+    })
+    .await;
 }
 
 /// Once its buffers have grown and the blocks it reads are in the cache, an
 /// iterator allocates nothing to go to either end of its range, or to step to a
 /// key, over the internal keys that it hides too (D39). Not in the Go tests.
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn test_key_iter_allocations() {
+async fn test_key_iter_allocations() {
     simulate(async |factory, _| {
         for (shard, encoder) in ENCODERS.into_iter().enumerate() {
             let kv = factory
@@ -544,5 +553,6 @@ fn test_key_iter_allocations() {
             drop(it);
             kv.close().await.unwrap();
         }
-    });
+    })
+    .await;
 }

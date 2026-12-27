@@ -30,8 +30,8 @@ use crate::tests::{
 };
 use crate::{Database, DbError};
 
-#[test]
-fn test_deferred_split_filter_reads() {
+#[compio::test]
+async fn test_deferred_split_filter_reads() {
     for (encoder, format) in [
         (Encoder::Natural, "key-{:03}"),
         (Encoder::Hierarchical, "/a/key-{:03}"),
@@ -95,12 +95,13 @@ fn test_deferred_split_filter_reads() {
                 .collect();
             assert_eq!(keys, kept);
             db.close().await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
-#[test]
-fn test_deferred_split_filter_internal_keys() {
+#[compio::test]
+async fn test_deferred_split_filter_internal_keys() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let records = deferred_split_records("key-{:03}");
@@ -125,7 +126,8 @@ fn test_deferred_split_filter_internal_keys() {
         .unwrap();
         assert_eq!(response.status.as_known(), Some(Status::OK));
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 #[test]
@@ -145,8 +147,8 @@ fn test_entry_partition_key_rejects_malformed_entry() {
     );
 }
 
-#[test]
-fn test_prefix_iterator_keeps_index_entry() {
+#[compio::test]
+async fn test_prefix_iterator_keeps_index_entry() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let request = WriteRequest {
@@ -185,11 +187,12 @@ fn test_prefix_iterator_keeps_index_entry() {
         );
         drop(it);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_deferred_split_filter_get_fails_on_corrupted_record() {
+#[compio::test]
+async fn test_deferred_split_filter_get_fails_on_corrupted_record() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         put_raw(&db, b"a", &[0xff]).await;
@@ -206,11 +209,12 @@ fn test_deferred_split_filter_get_fails_on_corrupted_record() {
             );
         }
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_deferred_split_filter_get_rejects_unknown_comparison() {
+#[compio::test]
+async fn test_deferred_split_filter_get_rejects_unknown_comparison() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         set_left_child_filter(&mut db).await;
@@ -225,11 +229,12 @@ fn test_deferred_split_filter_get_rejects_unknown_comparison() {
             "{err}"
         );
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kept_records_iterator_error() {
+#[compio::test]
+async fn test_kept_records_iterator_error() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let records = deferred_split_records("key-{:03}");
@@ -240,11 +245,12 @@ fn test_kept_records_iterator_error() {
             kept_keys(&db, &records)
         );
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_prefix_iterator_keeps_index_entry_fails_when_record_read_fails() {
+#[compio::test]
+async fn test_prefix_iterator_keeps_index_entry_fails_when_record_read_fails() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         for i in 0..300 {
@@ -275,11 +281,12 @@ fn test_prefix_iterator_keeps_index_entry_fails_when_record_read_fails() {
             it.keeps_index_entry(&filter, &key).await
         })
         .await;
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_deferred_split_filter_get_fails_when_read_fails() {
+#[compio::test]
+async fn test_deferred_split_filter_get_fails_when_read_fails() {
     let (left, right) = split_ranges();
     let range = if is_hash_in_range(xxh332(b"a"), &left) {
         left
@@ -315,11 +322,12 @@ fn test_deferred_split_filter_get_fails_when_read_fails() {
             })
             .await;
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_kept_records_iterator_fails_when_value_read_fails() {
+#[compio::test]
+async fn test_kept_records_iterator_fails_when_value_read_fails() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         set_left_child_filter(&mut db).await;
@@ -346,5 +354,6 @@ fn test_kept_records_iterator_fails_when_value_read_fails() {
             Ok(keys)
         })
         .await;
-    });
+    })
+    .await;
 }

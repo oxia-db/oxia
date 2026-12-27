@@ -32,8 +32,8 @@ async fn value(db: &impl AsRef<DbReader<SimFs>>, key: &str) -> Option<Vec<u8>> {
 
 /// The log flushes the writes that it trims through a weak handle, and a crash then keeps them. The
 /// database closes without waiting for the weak handle, which finds nothing left to flush.
-#[test]
-fn a_weak_handle_flushes_the_database_while_it_is_open() {
+#[compio::test]
+async fn a_weak_handle_flushes_the_database_while_it_is_open() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let weak = db.reader().downgrade();
@@ -61,26 +61,28 @@ fn a_weak_handle_flushes_the_database_while_it_is_open() {
         assert!(error.to_string().contains("simulated failure"), "{error}");
         let _ = db.close().await;
         assert!(weak.upgrade().is_none());
-    });
+    })
+    .await;
 }
 
 /// Each read has a reader of its own: a clone of one, which allocates nothing (D39).
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn a_clone_allocates_nothing() {
+async fn a_clone_allocates_nothing() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
         let (allocated, reader) = allocated_bytes(|| db.reader().clone());
         assert_eq!(allocated, 0);
         drop(reader);
         db.close().await.unwrap();
-    });
+    })
+    .await;
 }
 
 /// A weak handle can be upgraded until the last of the others is gone, even as it goes: the close
 /// waits for the new handle too.
-#[test]
-fn a_close_waits_for_the_handle_that_a_weak_one_gives_meanwhile() {
+#[compio::test]
+async fn a_close_waits_for_the_handle_that_a_weak_one_gives_meanwhile() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &puts(vec![put("a", "1")]), 0).await.unwrap();
@@ -99,7 +101,8 @@ fn a_close_waits_for_the_handle_that_a_weak_one_gives_meanwhile() {
         drop(reading);
         close.await.unwrap();
         assert!(weak.upgrade().is_none());
-    });
+    })
+    .await;
 }
 
 /// The list of a client that takes none of its keys: nothing runs it, and it has a reader.
@@ -128,8 +131,8 @@ impl ReadInProgress for StalledList {
 
 /// A database that closes, or that is deleted, gives the reads that asked for it a moment, then ends
 /// them. It waits for the others.
-#[test]
-fn a_close_ends_the_reads_of_those_who_may_stop() {
+#[compio::test]
+async fn a_close_ends_the_reads_of_those_who_may_stop() {
     for is_deleted in [false, true] {
         simulate(async move |stores| {
             let mut db = stores.open(Encoder::Natural).await;
@@ -162,13 +165,14 @@ fn a_close_ends_the_reads_of_those_who_may_stop() {
             assert_eq!(ended.ends.get(), 0);
             drop(waited);
             closing.await.unwrap();
-        });
+        })
+        .await;
     }
 }
 
 /// A read whose client still takes the results as the database closes goes on to its end.
-#[test]
-fn a_close_waits_for_a_read_that_goes_on() {
+#[compio::test]
+async fn a_close_waits_for_a_read_that_goes_on() {
     simulate(async |mut stores| {
         stores.factory.config.close_grace = Duration::from_secs(60);
         let mut db = stores.open(Encoder::Natural).await;
@@ -187,13 +191,14 @@ fn a_close_waits_for_a_read_that_goes_on() {
         drop((keys, ends));
         closing.await.unwrap();
         assert_eq!(list.ends.get(), 0);
-    });
+    })
+    .await;
 }
 
 /// A read that is to end takes the place of one before it, and allocates nothing (D39).
-#[test]
+#[compio::test]
 #[cfg(not(target_env = "msvc"))]
-fn a_read_that_is_to_end_allocates_nothing() {
+async fn a_read_that_is_to_end_allocates_nothing() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
         let list = Rc::new(StalledList::default());
@@ -211,5 +216,6 @@ fn a_read_that_is_to_end_allocates_nothing() {
         drop(second);
         db.close().await.unwrap();
         assert_eq!(list.ends.get(), 0);
-    });
+    })
+    .await;
 }

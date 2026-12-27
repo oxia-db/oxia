@@ -78,14 +78,15 @@ async fn read_all(kv: &Kv<SimFs>) -> Result<Vec<Vec<u8>>, DbError> {
     Ok(found)
 }
 
-#[test]
-fn test_kv_reads_fail_with_the_filesystem() {
+#[compio::test]
+async fn test_kv_reads_fail_with_the_filesystem() {
     let expected = simulate(async |factory, _| {
         let (kv, _cold) = cold_store(&factory).await;
         let found = read_all(&kv).await.unwrap();
         kv.close().await.unwrap();
         found
-    });
+    })
+    .await;
     let mut failures = 0;
     for n in 1.. {
         let (failed, errored) = simulate(async |factory, fs| {
@@ -112,7 +113,8 @@ fn test_kv_reads_fail_with_the_filesystem() {
             };
             kv.close().await.unwrap();
             (failed, errored)
-        });
+        })
+        .await;
         failures += usize::from(errored);
         if !failed {
             break;
