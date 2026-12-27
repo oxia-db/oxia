@@ -308,24 +308,32 @@ async fn test_server_panics_when_a_port_breaks() {
 /// Has the sockets of this process that listen on `port` listen no more, and returns how many did.
 #[cfg(target_os = "linux")]
 fn stop_listening(port: u16) -> usize {
+    use rustix::io::Errno;
     use rustix::net::{Shutdown, shutdown, sockopt::socket_acceptconn};
     use rustix::process::{PidfdFlags, PidfdGetfdFlags, getpid, pidfd_getfd, pidfd_open};
 
     let process = pidfd_open(getpid(), PidfdFlags::empty()).unwrap();
     let files = std::fs::read_dir("/proc/self/fd").unwrap();
     let files = files.map(|file| file.unwrap().file_name().into_string().unwrap());
-    let files: Vec<i32> = files.map(|file| file.parse().unwrap()).collect();
-    let copies = files.into_iter().filter_map(|file| {
+    let mut files: Vec<i32> = files.map(|file| file.parse().unwrap()).collect();
+    let listener = |file: &i32| {
         // The one that read the directory is gone
-        pidfd_getfd(&process, file, PidfdGetfdFlags::empty()).ok()
-    });
-    let listeners = copies
-        .filter(|file| socket_acceptconn(file).is_ok_and(|listens| listens))
-        .map(std::net::TcpListener::from)
-        .filter(|listener| listener.local_addr().unwrap().port() == port);
-    listeners
-        .map(|listener| shutdown(&listener, Shutdown::Both).unwrap())
-        .count()
+        let copy = pidfd_getfd(&process, *file, PidfdGetfdFlags::empty()).ok()?;
+        let listens = socket_acceptconn(&copy).is_ok_and(|listens| listens);
+        let listener = listens.then(|| std::net::TcpListener::from(copy))?;
+        (listener.local_addr().unwrap().port() == port).then_some(listener)
+    };
+    // Found before any copy is kept, which would take the number of the directory
+    files.retain(|file| listener(file).is_some());
+    // All of them before the first stops: once the server sees that, it stops the others itself
+    let listeners: Vec<_> = files.iter().filter_map(listener).collect();
+    for listener in &listeners {
+        match shutdown(listener, Shutdown::Both) {
+            Ok(()) | Err(Errno::NOTCONN) => {}
+            Err(error) => panic!("{error}"),
+        }
+    }
+    listeners.len()
 }
 
 fn new_term(shard: i64, term: i64) -> NewTermRequest {
