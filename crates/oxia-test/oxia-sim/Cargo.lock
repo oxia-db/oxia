@@ -2490,19 +2490,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-config-old"
-version = "0.0.0-dev"
-dependencies = [
- "oxia-logging",
- "oxia-metrics",
- "oxia-tls",
- "oxia-yaml",
- "serde",
- "serde-saphyr",
- "thiserror",
-]
-
-[[package]]
 name = "oxia-crc"
 version = "0.0.0-dev"
 dependencies = [
@@ -2511,53 +2498,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-ctl"
-version = "0.0.0-dev"
-dependencies = [
- "grpc-compio",
- "oxia-async",
- "oxia-config-old",
- "oxia-db-old",
- "oxia-error",
- "oxia-proto",
- "oxia-rt",
- "roble",
- "serde",
- "serde_json",
- "thiserror",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "oxia-db"
-version = "0.0.0-dev"
-dependencies = [
- "base64 0.22.1",
- "buffa",
- "compio",
- "compio-dst",
- "nanometer",
- "opentelemetry",
- "opentelemetry_sdk",
- "oxia-crc",
- "oxia-key",
- "oxia-metrics",
- "oxia-proto",
- "oxia-rt",
- "roble",
- "rustix",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "oxia-db-old"
 version = "0.0.0-dev"
 dependencies = [
  "base64 0.22.1",
@@ -2833,51 +2774,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-server-old"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "bytes",
- "compio",
- "compio-dst",
- "compio-dst-tls",
- "compio-tls",
- "fanwal",
- "futures-core",
- "futures-util",
- "grpc-compio",
- "http",
- "jsonwebtoken",
- "num_cpus",
- "oxia-async",
- "oxia-auth",
- "oxia-config-old",
- "oxia-ctl",
- "oxia-db-old",
- "oxia-error",
- "oxia-key",
- "oxia-logging",
- "oxia-metrics",
- "oxia-proto",
- "oxia-rpc",
- "oxia-rt",
- "oxia-shard-old",
- "oxia-tls",
- "oxia-yaml",
- "protox",
- "rcgen",
- "roble",
- "rustix",
- "serde",
- "serde_json",
- "socket2",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "oxia-shard"
 version = "0.0.0-dev"
 dependencies = [
@@ -2904,35 +2800,6 @@ dependencies = [
  "roble",
  "thiserror",
  "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "oxia-shard-old"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "bytes",
- "fanwal",
- "grpc-compio",
- "http",
- "oxia-async",
- "oxia-backoff",
- "oxia-config-old",
- "oxia-crc",
- "oxia-db-old",
- "oxia-error",
- "oxia-key",
- "oxia-metrics",
- "oxia-proto",
- "oxia-rpc",
- "oxia-rt",
- "oxia-tls",
- "roble",
- "thiserror",
- "tokio",
- "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]
