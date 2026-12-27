@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the trims, which the task that applies runs between two entries. Those of the
-//! leader and of the follower have what it does with the entries.
+//! The tests of the worker, and of its trims between two entries. Those of the leader and of the
+//! follower have what it does with the entries.
 
 use std::path::Path;
 use std::task::Poll;
@@ -29,21 +29,19 @@ use oxia_proto::replication::LogEntry;
 use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
-use super::super::replica::tests::started;
 use super::*;
 use crate::replication::tests::FakeReplicationProvider;
 use crate::storage;
 use crate::storage::log::Log;
 use crate::storage::log::tests::{NAMESPACE, SEGMENT_SIZE, append_all, log_config_with, run};
-use crate::storage::replica::Replica;
-use crate::storage::tests::open_on;
+use crate::storage::tests::{Files, open_in, open_on};
 
 /// How long the databases keep their notifications: they are trimmed as often as they can be, every
 /// 500 ms.
 const RETENTION: Duration = Duration::from_millis(10);
 
-/// The log and the replica of the shard 0 in term 1, which records notifications.
-async fn open(dir: &Path) -> (Log, Replica<SimFs, FakeReplicationProvider>) {
+/// The files of the shard 0 in term 1, which records notifications.
+async fn open(dir: &Path) -> Files {
     let config = FactoryConfig {
         data_dir: "data".into(),
         cache_size_mb: 1,
@@ -53,6 +51,16 @@ async fn open(dir: &Path) -> (Log, Replica<SimFs, FakeReplicationProvider>) {
     let databases = Rc::new(Factory::new(SimFs::new(), config));
     let log_config = log_config_with(dir, SEGMENT_SIZE);
     open_on(databases, log_config, Rc::default(), 0).await
+}
+
+/// A worker that applies what is committed of `log` to `db`.
+fn started(
+    shard_ctx: &Rc<ShardContext<SimFs, FakeReplicationProvider>>,
+    log: &Log,
+    db: Db<SimFs>,
+) -> ApplyWorker<SimFs> {
+    let applying = Applying::new(shard_ctx, 1, log.reader());
+    ApplyWorker::new(CancellationToken::new(), applying, db)
 }
 
 /// The entry at `offset` that puts a key at the time `timestamp`.
@@ -81,15 +89,59 @@ async fn eventually(mut condition: impl FnMut() -> bool) {
     panic!("the condition never held");
 }
 
+/// The files stay open from one state to the next. The next worker goes on after the last entry
+/// applied, and between the two nothing applies what is committed.
+#[compio::test]
+async fn a_worker_goes_on_after_the_one_before() {
+    run("restarted", async |dir| {
+        let (shard_ctx, mut log, db) = open_in(&dir, 0).await;
+        append_all(log.wal(), (0..4).map(|offset| entry(offset, 0))).await;
+        let worker = started(&shard_ctx, &log, db);
+        log.commit_up_to(1);
+        eventually(|| worker.reader.applied_offset() == 1).await;
+        let db = worker.stop().await;
+
+        log.commit_up_to(3);
+        oxia_rt::sleep(Duration::from_millis(50)).await;
+        assert_eq!(db.reader().applied_offset(), 1);
+
+        let worker = started(&shard_ctx, &log, db);
+        eventually(|| worker.reader.applied_offset() == 3).await;
+        let db = worker.stop().await;
+        assert_eq!(log.reader().applied_offset(), 3);
+        storage::close(log, db).await.unwrap();
+    })
+    .await;
+}
+
+/// The worker has handles of its own on the database, which go with it as it stops: its close waits
+/// for no one then.
+#[compio::test]
+async fn a_worker_that_stopped_has_no_handle_on_the_database() {
+    run("handles", async |dir| {
+        let (shard_ctx, log, mut db) = open_in(&dir, 0).await;
+        for _ in 0..2 {
+            let worker = started(&shard_ctx, &log, db);
+            let handles = format!("{:?}", worker.reader);
+            assert_eq!(handles, "DbReader { handles: 2, .. }");
+            db = worker.stop().await;
+            let handles = format!("{:?}", db.reader());
+            assert_eq!(handles, "DbReader { handles: 1, .. }");
+        }
+        storage::close(log, db).await.unwrap();
+    })
+    .await;
+}
+
 /// The task trims the notifications every tenth of the retention, within 500 ms: those past the
 /// retention go, and the later ones stay.
 #[compio::test]
 async fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
     for cached in [false, true] {
         run("trims", async move |dir| {
-            let (mut log, replica) = open(&dir).await;
+            let (shard_ctx, mut log, db) = open(&dir).await;
             // From the first reader on, the database caches the batches
-            let _reader = cached.then(|| replica.reader().notifications(INVALID_OFFSET));
+            let _reader = cached.then(|| db.reader().notifications(INVALID_OFFSET));
             // The first fifty are of an hour ago, the others of an hour later
             let now = storage::now_millis();
             let entries = (0..100).map(|offset| {
@@ -97,14 +149,14 @@ async fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
                 entry(offset, if offset < 50 { now - hour } else { now + hour })
             });
             commit(&mut log, entries.collect()).await;
-            let replica = started(replica);
-            eventually(|| replica.reader().trimmed_notifications_offset() == 49).await;
+            let worker = started(&shard_ctx, &log, db);
+            eventually(|| worker.reader.trimmed_notifications_offset() == 49).await;
 
-            let mut kept = replica.reader().notifications(49);
+            let mut kept = worker.reader.notifications(49);
             let kept = kept.next().await.unwrap();
             let offsets: Vec<_> = kept.iter().map(|(offset, _)| offset).collect();
             assert_eq!(offsets, Vec::from_iter(50..100), "cached: {cached}");
-            storage::close(log, replica).await.unwrap();
+            storage::close(log, worker.stop().await).await.unwrap();
         })
         .await;
     }
@@ -116,18 +168,18 @@ async fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
     let logs = CapturedLogs::new(tracing::Level::WARN);
     let failed = "Failed to trim notifications";
     run("failed-trims", async |dir| {
-        let (log, replica) = open(&dir).await;
-        let replica = started(replica);
-        put_raw(replica.reader(), &batch_key(0), &[0xff]).await;
-        put_raw(replica.reader(), &batch_key(1), &batch(1)).await;
+        let (shard_ctx, log, db) = open(&dir).await;
+        let worker = started(&shard_ctx, &log, db);
+        put_raw(&worker.reader, &batch_key(0), &[0xff]).await;
+        put_raw(&worker.reader, &batch_key(1), &batch(1)).await;
         eventually(|| logs.lines(failed).len() >= 2).await;
-        let trimmed = replica.reader().trimmed_notifications_offset();
+        let trimmed = worker.reader.trimmed_notifications_offset();
         assert_eq!(trimmed, INVALID_OFFSET);
 
         // The next one trims the batch, once it decodes
-        put_raw(replica.reader(), &batch_key(0), &batch(0)).await;
-        eventually(|| replica.reader().trimmed_notifications_offset() == 1).await;
-        storage::close(log, replica).await.unwrap();
+        put_raw(&worker.reader, &batch_key(0), &batch(0)).await;
+        eventually(|| worker.reader.trimmed_notifications_offset() == 1).await;
+        storage::close(log, worker.stop().await).await.unwrap();
     })
     .await;
     let error = DbError::CorruptedRecord {
@@ -135,7 +187,7 @@ async fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
         source: DecodeError::UnexpectedEof,
     };
     let expected = format!(
-        "WARN oxia_shard::storage::replica::applying: {failed} namespace=\"{NAMESPACE}\" shard=0 \
+        "WARN oxia_shard::state::apply_committed: {failed} namespace=\"{NAMESPACE}\" shard=0 \
          error={error}"
     );
     let lines = logs.lines(failed);
@@ -149,17 +201,17 @@ async fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
 async fn test_notifications_trimmer_goes_ahead_of_the_entries() {
     let logs = CapturedLogs::new(tracing::Level::DEBUG);
     run("due", async |dir| {
-        let (mut log, replica) = open(&dir).await;
-        put_raw(replica.reader(), &batch_key(0), &[0xff]).await;
+        let (shard_ctx, mut log, db) = open(&dir).await;
+        put_raw(db.reader(), &batch_key(0), &[0xff]).await;
         commit(&mut log, (0..100).map(|offset| entry(offset, 0)).collect()).await;
         oxia_rt::sleep(Duration::from_millis(500)).await;
 
-        let replica = started(replica);
-        eventually(|| replica.reader().applied_offset() == 99).await;
-        storage::close(log, replica).await.unwrap();
+        let worker = started(&shard_ctx, &log, db);
+        eventually(|| worker.reader.applied_offset() == 99).await;
+        storage::close(log, worker.stop().await).await.unwrap();
     })
     .await;
-    let lines = logs.lines(" oxia_shard::storage::replica::applying: ");
+    let lines = logs.lines(" oxia_shard::state::apply_committed: ");
     assert!(
         lines[0].contains("Failed to trim notifications"),
         "{lines:#?}"
@@ -176,12 +228,12 @@ async fn test_notifications_trimmer_goes_on_while_an_entry_fails() {
             value: vec![0xff],
             ..entry(1, 0)
         };
-        let (mut log, replica) = open(&dir).await;
+        let (shard_ctx, mut log, db) = open(&dir).await;
         commit(&mut log, vec![entry(0, 0), damaged, entry(2, 0)]).await;
-        let replica = started(replica);
-        eventually(|| replica.reader().trimmed_notifications_offset() == 0).await;
-        assert_eq!(replica.reader().applied_offset(), 0);
-        storage::close(log, replica).await.unwrap();
+        let worker = started(&shard_ctx, &log, db);
+        eventually(|| worker.reader.trimmed_notifications_offset() == 0).await;
+        assert_eq!(worker.reader.applied_offset(), 0);
+        storage::close(log, worker.stop().await).await.unwrap();
     })
     .await;
 }
@@ -197,9 +249,10 @@ async fn test_notifications_trimmer_close_waits_for_the_pass() {
         put_raw(db.reader(), &batch_key(0), &batch(0)).await;
         let reader = db.reader().clone();
 
-        let (log, replica) = open(&dir).await;
+        let (shard_ctx, log, shard_db) = open(&dir).await;
         let ctx = CancellationToken::new();
-        let mut task = pin!(Applying::new(&replica).run_event_loop(ctx.clone(), db));
+        let mut task =
+            pin!(Applying::new(&shard_ctx, 1, log.reader()).apply_committed(ctx.clone(), db));
         // The one of the trim writes its batch, and waits before it syncs it
         let ops = stores.fs.ops();
         stores.fs.pause_at(2);
@@ -215,7 +268,7 @@ async fn test_notifications_trimmer_close_waits_for_the_pass() {
         assert_eq!(reader.trimmed_notifications_offset(), 0);
         drop(reader);
         db.close().await.unwrap();
-        storage::close(log, replica).await.unwrap();
+        storage::close(log, shard_db).await.unwrap();
     })
     .await;
 }
@@ -228,15 +281,15 @@ async fn an_entry_allocates_nothing_in_the_task() {
         let allocated = async |in_task: bool| {
             let stores = Stores::new(false);
             let mut db = stores.open(Encoder::Natural).await;
-            let (mut log, replica) = open(&dir.join(in_task.to_string())).await;
+            let (shard_ctx, mut log, shard_db) = open(&dir.join(in_task.to_string())).await;
             let entries = (0..20).map(|offset| entry(offset, 0));
             append_all(log.wal(), entries).await;
-            let mut applying = Applying::new(&replica);
+            let mut applying = Applying::new(&shard_ctx, 1, log.reader());
             // The first ones grow the buffers
             log.commit_up_to(9);
             let allocated = if in_task {
                 let ctx = CancellationToken::new();
-                let mut task = pin!(applying.run_event_loop(ctx.clone(), db));
+                let mut task = pin!(applying.apply_committed(ctx.clone(), db));
                 assert!(poll_now(task.as_mut()).is_pending());
                 assert_eq!(log.reader().applied_offset(), 9);
                 log.commit_up_to(19);
@@ -257,7 +310,7 @@ async fn an_entry_allocates_nothing_in_the_task() {
             };
             assert_eq!(log.reader().applied_offset(), 19);
             db.close().await.unwrap();
-            storage::close(log, replica).await.unwrap();
+            storage::close(log, shard_db).await.unwrap();
             allocated
         };
         assert_eq!(allocated(true).await, allocated(false).await);

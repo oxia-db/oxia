@@ -32,7 +32,6 @@ use crate::replication::tests::FakeReplicationProvider;
 use crate::storage::log::Log;
 use crate::storage::log::LogReader;
 use crate::storage::log::tests::{TempDir, append_all, entry_at};
-use crate::storage::replica::Replica;
 use crate::storage::tests::open_in;
 
 #[compio::test]
@@ -491,8 +490,9 @@ async fn an_entry_that_comes_again_is_acknowledged_with_those_after_it() {
 #[compio::test]
 async fn a_failed_append_does_not_end_the_next_stream() {
     simulate(async |env| {
-        let (log, replica) = env.parts.take().unwrap();
-        let (mut upstream, mut following) = Upstream::with_loop_held_back(log, replica, None);
+        let (log, db) = env.parts.take().unwrap();
+        let (mut upstream, mut following) =
+            Upstream::with_loop_held_back(Rc::clone(&env.shard), log, db, None);
         let mut open = |following: &mut Following<_, _>| {
             let (caller, requests, replies) = LocalClient::open(AHEAD);
             let ended = upstream.follow(Stream { requests, replies });
@@ -528,8 +528,9 @@ async fn a_failed_append_does_not_end_the_next_stream() {
 #[compio::test]
 async fn the_future_of_the_loop_is_small() {
     simulate(async |env| {
-        let (log, replica) = env.parts.take().unwrap();
-        let (upstream, following) = Upstream::with_loop_held_back(log, replica, None);
+        let (log, db) = env.parts.take().unwrap();
+        let (upstream, following) =
+            Upstream::with_loop_held_back(Rc::clone(&env.shard), log, db, None);
         let run = following.run_event_loop();
         let size = size_of_val(&run);
         assert!(size <= 1536, "{size}");
@@ -542,12 +543,12 @@ async fn the_future_of_the_loop_is_small() {
 /// The messages that wait for either end of the call.
 const AHEAD: usize = 16;
 
-type Parts = (Log, Replica<SimFs, FakeReplicationProvider>);
+type Parts = (Log, Db<SimFs>);
 
 /// A follower in term 1, and a call of its leader.
 struct Env {
     shard: Rc<ShardContext<SimFs, FakeReplicationProvider>>,
-    /// The log and the replica, but while an upstream has them.
+    /// The log and the database, but while an upstream has them.
     parts: Rc<RefCell<Option<Parts>>>,
     reader: LogReader,
     caller: Rc<LocalClient>,
@@ -641,8 +642,8 @@ impl Leader {
 
 impl Env {
     async fn upstream(&self) -> Serving {
-        let (log, replica) = self.parts.take().unwrap();
-        let mut upstream = Upstream::new(log, replica, None);
+        let (log, db) = self.parts.take().unwrap();
+        let mut upstream = Upstream::new(Rc::clone(&self.shard), log, db, None);
         let stream = self.end.borrow_mut().take().unwrap();
         let ended = upstream.follow(stream);
         Serving {
@@ -653,8 +654,9 @@ impl Env {
     }
 
     fn stepped(&self) -> Stepped {
-        let (log, replica) = self.parts.take().unwrap();
-        let (upstream, following) = Upstream::with_loop_held_back(log, replica, None);
+        let (log, db) = self.parts.take().unwrap();
+        let (upstream, following) =
+            Upstream::with_loop_held_back(Rc::clone(&self.shard), log, db, None);
         Stepped {
             upstream,
             following: Box::pin(following.run_event_loop()),
@@ -743,13 +745,10 @@ fn advertisement(commit_offset: i64) -> Append {
 async fn simulate(test: impl AsyncFnOnce(Env)) {
     let _logged = log_to_nowhere();
     let wal_dir = TempDir::new("upstream");
-    let (log, replica) = open_in(&wal_dir.0, 0).await;
-    let term = replica.term().number;
-    replica
-        .shard_ctx()
-        .become_fenced(term, replica.log().clone());
-    let (shard, reader) = (Rc::clone(replica.shard_ctx()), log.reader().clone());
-    let parts = Rc::new(RefCell::new(Some((log, replica))));
+    let (shard, log, db) = open_in(&wal_dir.0, 0).await;
+    let reader = log.reader().clone();
+    shard.become_fenced(1, reader.clone());
+    let parts = Rc::new(RefCell::new(Some((log, db))));
     let (caller, requests, replies) = LocalClient::open(AHEAD);
     test(Env {
         shard,
@@ -759,8 +758,7 @@ async fn simulate(test: impl AsyncFnOnce(Env)) {
         end: RefCell::new(Some(Stream { requests, replies })),
     })
     .await;
-    let (log, replica) = parts.take().expect("the test closed its upstream");
-    let db = replica.into_db().await;
+    let (log, db) = parts.take().expect("the test closed its upstream");
     // A test may have closed it
     let _ = log.close().await;
     db.close().await.unwrap();

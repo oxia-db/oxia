@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The apply of the committed entries to the database, and the trims of its notifications between
-//! two of them.
+//! What applies the committed entries of a shard to its database, in every state with a term, and trims
+//! its notifications between two of them.
 
 use std::pin::pin;
 use std::rc::Rc;
@@ -21,19 +21,18 @@ use std::time::{Instant, SystemTime};
 
 use buffa::MessageView;
 use fanwal::Cursor;
-use oxia_async::{CancellationToken, Resolver};
+use oxia_async::{CancellationToken, Promise, Resolver, Tasks, promise};
 use oxia_backoff::backoff::new_back_off;
-use oxia_db::{Applied, Database, DatabaseReader, Db};
+use oxia_db::{Applied, Database, DatabaseReader, Db, DbReader};
 use oxia_proto::io::oxia::proto::v1::{HashRange, WriteResponse};
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
 
-use super::Replica;
 use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::state::leader::quorum::Committed;
-use crate::storage::log::{LogReader, WatchedOffset, to_offset};
+use crate::storage::log::{LogReader, to_offset};
 
 /// Who waits for the entry of a proposal to be applied. Dropped, it tells them that the entry
 /// wasn't: the term ended before that.
@@ -97,15 +96,13 @@ impl Drop for Answer {
 /// The answers of the durable entries of a term, in the order of their offsets.
 pub(crate) type Answers = mpsc::UnboundedReceiver<Answer>;
 
-/// Applies the committed entries of the log of a [`Replica`] to its database, one at a time and
-/// in the order of their offsets: a new leader up to its last entry, before it serves its
-/// clients, and then the task of the replica. Each role makes its own, and whoever has the database
-/// lends it.
+/// Applies the committed entries of the log of a shard to its database, one at a time and in the
+/// order of their offsets: for a new leader up to its last entry, before it serves its clients, and
+/// then in an [`ApplyWorker`]. Each state with a term makes its own.
 pub(crate) struct Applying<F: Fs, R> {
     shard_ctx: Rc<ShardContext<F, R>>,
     term: i64,
     log: LogReader,
-    applied: WatchedOffset,
     /// The hash range of the split child that this member observes the parent for:
     /// it filters the entries of the parent.
     split_hash_range: Option<HashRange>,
@@ -118,13 +115,12 @@ pub(crate) struct Applying<F: Fs, R> {
 }
 
 impl<F: Fs + 'static, R: 'static> Applying<F, R> {
-    /// Applies the log of `replica` to its database, after the last entry that it applied.
-    pub(crate) fn new(replica: &Replica<F, R>) -> Self {
+    /// Applies the entries of `log`, after the last one that was applied. It answers for `term`.
+    pub(crate) fn new(shard_ctx: &Rc<ShardContext<F, R>>, term: i64, log: &LogReader) -> Self {
         Applying {
-            shard_ctx: Rc::clone(replica.shard_ctx()),
-            term: replica.term().number,
-            log: replica.log().clone(),
-            applied: replica.applied().clone(),
+            shard_ctx: Rc::clone(shard_ctx),
+            term,
+            log: log.clone(),
             split_hash_range: None,
             answers: None,
             answer: None,
@@ -146,7 +142,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
 
     /// Applies the entries up to `offset`, which are committed, to `db`, and fails on the first
     /// that doesn't apply.
-    pub(super) async fn apply_up_to(
+    pub(crate) async fn apply_up_to(
         &mut self,
         db: &mut Db<F>,
         offset: i64,
@@ -160,7 +156,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     /// Applies the entries to `db` as they are committed, and trims its old notifications as that
     /// is due, until `ctx` is cancelled: it then ends after the entry that it applies, or after the
     /// trim, as neither is ever cut, and gives `db` back.
-    pub(super) async fn run_event_loop(mut self, ctx: CancellationToken, mut db: Db<F>) -> Db<F> {
+    async fn apply_committed(mut self, ctx: CancellationToken, mut db: Db<F>) -> Db<F> {
         let mut commit = self.log.subscribe_quorum_commit();
         let mut cancelled = pin!(ctx.cancelled());
         // One timer from a trim to the next: the entries between the two only look at it
@@ -245,7 +241,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
                 return Err(error);
             }
         };
-        self.applied.set(offset);
+        self.log.applied().set(offset);
         if let Some(answer) = self.answer.take_if(|answer| answer.offset == offset) {
             let result = match applied {
                 Applied::Rejected(rejection) => Err(ShardError::WriteRejected(rejection)),
@@ -294,11 +290,54 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     }
 }
 
+/// The worker of a state that applies the entries as they are committed. It has the database, which it
+/// alone changes, until it [stops](Self::stop).
+pub(crate) struct ApplyWorker<F: Fs> {
+    /// For everyone who reads the database meanwhile.
+    pub(crate) reader: DbReader<F>,
+    tasks: Tasks,
+    /// The database, which it gives back.
+    db: Promise<Db<F>>,
+}
+
+impl<F: Fs + 'static> ApplyWorker<F> {
+    /// Has a task go on with `applying`, on `db`, in the context `ctx`.
+    pub(crate) fn new<R: 'static>(
+        ctx: CancellationToken,
+        applying: Applying<F, R>,
+        db: Db<F>,
+    ) -> Self {
+        let tasks = Tasks::new(ctx);
+        let reader = db.reader().clone();
+        let (give_back, given_back) = promise();
+        let ctx = tasks.ctx().clone();
+        tasks.spawn(async move { give_back.resolve(applying.apply_committed(ctx, db).await) });
+        ApplyWorker {
+            reader,
+            tasks,
+            db: given_back,
+        }
+    }
+
+    /// Ends it, after the entry that it applies, if it applies one, and gives the database back. All else
+    /// that it has goes with it: its cursor on the log, and the answers that it hasn't given, which
+    /// fail.
+    ///
+    /// # Panics
+    ///
+    /// If it panicked: the database went with it.
+    pub(crate) async fn stop(self) -> Db<F> {
+        self.tasks.close().await;
+        let db = self.db.await;
+        db.expect("the task that had the database panicked")
+    }
+}
+
 /// The offset of the next entry to apply to `db`.
 fn next_offset<F: Fs>(db: &Db<F>) -> i64 {
     db.reader().applied_offset() + 1
 }
 
 #[cfg(test)]
-#[path = "../../test/storage/replica/applying.rs"]
+#[path = "../test/state/apply_committed.rs"]
 mod tests;

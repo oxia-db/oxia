@@ -31,7 +31,7 @@ use super::quorum::State;
 use super::votes::Ack;
 use crate::context::ShardContext;
 use crate::error::ShardError;
-use crate::storage::replica::Answer;
+use crate::state::apply_committed::Answer;
 
 /// What is on its way to the disk, in the order of the log.
 pub(super) enum InFlight {
@@ -42,7 +42,7 @@ pub(super) enum InFlight {
 }
 
 /// The task of a [`Quorum`](super::Quorum), which counts the votes: of the leader, for each entry
-/// that is durable, whose answer then goes to the replica, and of the followers, as their acks come.
+/// that is durable, whose answer then goes to what applies it, and of the followers, as their acks come.
 /// It commits an entry once a majority holds it, and has the log settled at the end of the term.
 pub(super) struct Committing<F: Fs, R> {
     /// Its context, which ends with the term.
@@ -57,7 +57,7 @@ pub(super) struct Committing<F: Fs, R> {
     pub(super) oldest: Option<InFlight>,
     /// The entry that the log failed to append last, until it appends another.
     pub(super) failed_offset: Option<i64>,
-    /// Where the answers of the durable entries go: the replica gives them, as it applies these.
+    /// Where the answers of the durable entries go: the worker that applies these gives them.
     pub(super) to_apply: mpsc::UnboundedSender<Answer>,
     pub(super) acks: mpsc::UnboundedReceiver<Ack>,
 }
@@ -113,7 +113,8 @@ impl<F: Fs + 'static, R: 'static> Committing<F, R> {
         state.settled_log = state.log.take();
     }
 
-    /// A durable entry is a vote of the leader. The replica has its answer before it is committed.
+    /// A durable entry is a vote of the leader. The worker that applies has its answer before it is
+    /// committed.
     fn on_settled(&mut self, settled: InFlight, appended: Result<(), fanwal::Error>) {
         let mut state = self.state.borrow_mut();
         let answer = match settled {
@@ -124,7 +125,7 @@ impl<F: Fs + 'static, R: 'static> Committing<F, R> {
         let Err(error) = appended else {
             self.failed_offset = None;
             state.votes.durable(offset);
-            // The replica has ended if nothing takes it: it is dropped, and says that the entry
+            // The worker has ended if nothing takes it: it is dropped, and says that the entry
             // wasn't applied
             let _ = self.to_apply.send(answer);
             return;

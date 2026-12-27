@@ -18,7 +18,7 @@ use oxia_metrics::{Counter, KeyValue, LatencyHistogram, Unit, new_counter, new_l
 
 /// What a leader records of the snapshots that it sends to a member, as Go's
 /// `followerCursor` does.
-pub(super) struct SnapshotMetrics {
+pub(in crate::state::leader::quorum) struct SnapshotMetrics {
     pub(super) transfer_time: LatencyHistogram,
     pub(super) started: Counter,
     pub(super) completed: Counter,
@@ -27,7 +27,12 @@ pub(super) struct SnapshotMetrics {
 }
 
 impl SnapshotMetrics {
-    pub(super) fn new(observer: bool, namespace: &str, shard: i64, follower: &str) -> Self {
+    pub(in crate::state::leader::quorum) fn new(
+        observer: bool,
+        namespace: &str,
+        shard: i64,
+        follower: &str,
+    ) -> Self {
         let labels = [
             KeyValue::new("namespace", namespace.to_owned()),
             KeyValue::new("shard", shard),

@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What a shard has on the disk of this member: its [`Log`](log::Log), and the database of its
-//! [`Replica`](replica::Replica), which the log is applied to. The two [open](open()) and
+//! What a shard has on the disk of this member: its [`Log`](log::Log), and its database, which the log is
+//! applied to. The two [open](open()) and
 //! [close](close()) together.
 //!
 //! They go from one role of the shard to the next. A role that writes to the log takes the two apart:
@@ -27,7 +27,6 @@
 //! database makes the log void as it does, and the next open removes it.
 
 pub(crate) mod log;
-pub(crate) mod replica;
 mod storage;
 
 pub(crate) use self::storage::{close, now_millis, open, recover};

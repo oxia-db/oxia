@@ -17,19 +17,21 @@
 
 use buffa::EnumValue;
 use oxia_async::CancellationToken;
+use oxia_db::{DatabaseReader, DbReader};
 use oxia_metrics::{KeyValue, SyncGauge, Unit, new_sync_gauge};
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
+use std::cell::Cell;
 use std::collections::btree_map::Entry;
+use std::rc::Rc;
 
 use super::Quorum;
-use super::downstream::{Downstream, Target, split_metadata};
+use super::downstream::{Downstream, Sending, SnapshotMetrics, Target, split_metadata};
 use super::quorum::State;
 use super::votes::Voter;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::storage::replica::Replica;
 
 /// A follower of a new leader, with the head of its log when it was fenced.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -91,7 +93,7 @@ pub(super) enum Member {
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// Attaches `follower`, once its log ends where it matches the one of the leader: it gets the
-    /// entries of `replica`, the leader's, and a snapshot of its database first if it needs one.
+    /// entries, and a snapshot of `db`, the leader's, first if it needs one.
     /// One already attached is left as it is. It waits for the follower as long as `ctx` lasts.
     ///
     /// # Errors
@@ -108,7 +110,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         &self,
         ctx: &CancellationToken,
         follower: &FollowerHead,
-        replica: &Replica<F, R>,
+        db: &DbReader<F>,
     ) -> Result<(), ShardError> {
         let shard_ctx = &self.shard_ctx;
         let (name, head) = (&follower.name, &follower.head_entry_id);
@@ -129,7 +131,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
                 "Failed to truncate follower"
             );
         })?;
-        let features = &replica.term().config.features;
+        let features = db.term().config.features;
         let advertise_commit = Feature::FEATURE_COMMIT_ADVERTISEMENT;
         let target = Target::Follower {
             advertise_commit: features
@@ -141,7 +143,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             shard_ctx.id,
             name.clone(),
         );
-        self.attach(member, name, target, ack_offset, gauge, replica)?;
+        self.attach(member, name, target, ack_offset, gauge, db)?;
         tracing::info!(
             namespace = shard_ctx.namespace(),
             shard = shard_ctx.id,
@@ -170,8 +172,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
 
     /// Attaches `member`, which observes the shard for `observer`, once its log ends
     /// where it matches the one of the leader. One already attached is left as it is. It
-    /// gets the entries of `replica`, the leader's, in its term, which the coordinator
-    /// fences a split child in, or a snapshot first, as a follower does.
+    /// gets the entries in the term of the leader, which the coordinator fences a split
+    /// child in, or a snapshot of `db`, the leader's, first, as a follower does.
     ///
     /// # Errors
     ///
@@ -181,7 +183,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         ctx: &CancellationToken,
         observer: &Observer,
         member: &FollowerHead,
-        replica: &Replica<F, R>,
+        db: &DbReader<F>,
     ) -> Result<(), ShardError> {
         let shard_ctx = &self.shard_ctx;
         let (name, head) = (&member.name, &member.head_entry_id);
@@ -209,7 +211,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             );
         })?;
         let target = Target::Observer {
-            shard,
             split_metadata: split_metadata(
                 observer.split_hash_range.as_ref(),
                 observer.split_parent_hash_range.as_ref(),
@@ -220,7 +221,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             shard_ctx.id,
             format!("{name}:{shard}"),
         );
-        self.attach(member, name, target, ack_offset, gauge, replica)?;
+        self.attach(member, name, target, ack_offset, gauge, db)?;
         tracing::info!(
             namespace = shard_ctx.namespace(),
             shard = shard_ctx.id,
@@ -269,7 +270,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         target: Target,
         ack_offset: i64,
         gauge: SyncGauge,
-        replica: &Replica<F, R>,
+        db: &DbReader<F>,
     ) -> Result<(), ShardError> {
         let mut state = self.state()?;
         let State {
@@ -282,10 +283,27 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             Member::Follower(_) => Some(Voter::new(votes.join(ack_offset)?, self.to_count.clone())),
             Member::Observer { .. } => None,
         };
-        let ctx = self.tasks.ctx().child_token();
-        let name = name.to_owned();
-        let downstream = Downstream::new(ctx, replica, name, target, ack_offset, gauge, voter);
-        place.insert(downstream);
+        let shard_ctx = &self.shard_ctx;
+        let (namespace, is_observer) = (shard_ctx.namespace(), target.is_observer());
+        let shard = match place.key() {
+            Member::Follower(_) => shard_ctx.id,
+            Member::Observer { shard, .. } => *shard,
+        };
+        place.insert(Downstream::new(Sending {
+            ctx: self.tasks.ctx().child_token(),
+            shard_ctx: Rc::clone(shard_ctx),
+            term: self.term,
+            log: self.reader.clone(),
+            db: db.clone(),
+            member: name.to_owned(),
+            target,
+            voter,
+            shard,
+            ack_offset: Cell::new(ack_offset),
+            ack_offset_gauge: gauge,
+            acknowledged: Cell::default(),
+            metrics: SnapshotMetrics::new(is_observer, namespace, shard, name),
+        }));
         state.count();
         Ok(())
     }

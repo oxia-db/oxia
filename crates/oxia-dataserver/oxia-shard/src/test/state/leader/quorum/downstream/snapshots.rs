@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_db::{DatabaseReader, INVALID_OFFSET};
+use oxia_db::{Database, DatabaseReader, INVALID_OFFSET};
 use std::cell::Cell;
 
 use oxia_error::{Code, ProtocolError, Status};
@@ -120,7 +120,7 @@ async fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
             env.start_after(0).await;
             if fail_read {
                 let before = env.fs.ops();
-                let snapshot = env.replica.reader().snapshot().await.unwrap();
+                let snapshot = env.db.reader().snapshot().await.unwrap();
                 let ops = env.fs.ops() - before;
                 snapshot.close().await.unwrap();
                 env.fs.fail_at(ops + 1);

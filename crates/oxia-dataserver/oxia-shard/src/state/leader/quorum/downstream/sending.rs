@@ -38,64 +38,31 @@ use crate::error::ShardError;
 use crate::replication::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
 use crate::state::leader::quorum::Voter;
 use crate::storage::log::{LogReader, to_offset};
-use crate::storage::replica::Replica;
 
-/// The state of a [`Downstream`](super::Downstream).
-pub(super) struct Sending<F: Fs, R> {
-    ctx: CancellationToken,
-    shard_ctx: Rc<ShardContext<F, R>>,
-    term: i64,
-    log: LogReader,
+/// What a [`Downstream`](super::Downstream) has: who gets the entries of the leader's log, and how far
+/// they are.
+pub(in crate::state::leader::quorum) struct Sending<F: Fs, R> {
+    pub(in crate::state::leader::quorum) ctx: CancellationToken,
+    pub(in crate::state::leader::quorum) shard_ctx: Rc<ShardContext<F, R>>,
+    pub(in crate::state::leader::quorum) term: i64,
+    pub(in crate::state::leader::quorum) log: LogReader,
     /// What a snapshot is taken of.
-    db: DbReader<F>,
-    member: String,
-    target: Target,
+    pub(in crate::state::leader::quorum) db: DbReader<F>,
+    pub(in crate::state::leader::quorum) member: String,
+    pub(in crate::state::leader::quorum) target: Target,
     /// Where the acks go, if they are votes.
-    voter: Option<Voter>,
+    pub(in crate::state::leader::quorum) voter: Option<Voter>,
     /// The shard of the member: that of the leader, unless it observes for another.
-    shard: i64,
+    pub(in crate::state::leader::quorum) shard: i64,
     /// The last entry that the member holds, for all that the leader knows.
-    ack_offset: Cell<i64>,
-    ack_offset_gauge: SyncGauge,
+    pub(in crate::state::leader::quorum) ack_offset: Cell<i64>,
+    pub(in crate::state::leader::quorum) ack_offset_gauge: SyncGauge,
     /// Whether the member acknowledged an entry since the last failure.
-    acknowledged: Cell<bool>,
-    metrics: SnapshotMetrics,
+    pub(in crate::state::leader::quorum) acknowledged: Cell<bool>,
+    pub(in crate::state::leader::quorum) metrics: SnapshotMetrics,
 }
 
 impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
-    pub(super) fn new(
-        ctx: CancellationToken,
-        replica: &Replica<F, R>,
-        member: String,
-        target: Target,
-        ack_offset: i64,
-        ack_offset_gauge: SyncGauge,
-        voter: Option<Voter>,
-    ) -> Self {
-        let shard_ctx = replica.shard_ctx();
-        let shard = match &target {
-            Target::Follower { .. } => shard_ctx.id,
-            Target::Observer { shard, .. } => *shard,
-        };
-        let observer = target.is_observer();
-        let metrics = SnapshotMetrics::new(observer, shard_ctx.namespace(), shard, &member);
-        Sending {
-            ctx,
-            shard_ctx: Rc::clone(shard_ctx),
-            term: replica.term().number,
-            log: replica.log().clone(),
-            db: replica.reader().clone(),
-            member,
-            target,
-            voter,
-            shard,
-            ack_offset: Cell::new(ack_offset),
-            ack_offset_gauge,
-            acknowledged: Cell::new(false),
-            metrics,
-        }
-    }
-
     /// Sends a stream after another, until it is cancelled.
     pub(super) async fn run_event_loop(self) {
         let (shard_ctx, term) = (&self.shard_ctx, self.term);

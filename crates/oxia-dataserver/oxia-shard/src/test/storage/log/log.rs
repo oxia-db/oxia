@@ -582,7 +582,7 @@ async fn test_delete_log_removes_its_files() {
 
     run("delete", async |dir| {
         for (shard, closed) in [(0, false), (1, true)] {
-            let (log, _) = open_in(&dir, shard).await;
+            let (_, log, _) = open_in(&dir, shard).await;
             append_all(log.wal(), (0..3).map(|o| entry(1, o, 10))).await;
             if closed {
                 log.wal().clone().close().await.unwrap();

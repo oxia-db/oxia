@@ -16,40 +16,48 @@
 //! the member lost its files. It takes a new term, which fences it, or the snapshot of a leader,
 //! which it then follows, and refuses the other calls.
 
+use std::rc::Rc;
+
 use oxia_async::{CancellationToken, Promise};
+use oxia_db::{Database, Db, DbReader};
 use roble::Fs;
 
 use crate::change::Stream;
+use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::state::fenced::{check_new_term, fence};
 use crate::state::follower::snapshot;
 use crate::state::{Outcome, ShardRole};
 use crate::storage::log::Log;
-use crate::storage::replica::Replica;
 use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// A shard that has no term yet: a leader called this member before the coordinator did,
 /// or the member lost its files. It takes a new term, or the snapshot of a leader.
 pub(crate) struct NotMember<F: Fs, R> {
+    shard_ctx: Rc<ShardContext<F, R>>,
     log: Log,
-    replica: Replica<F, R>,
+    db: Db<F>,
 }
 
 impl<F: Fs, R> NotMember<F, R> {
-    pub(crate) fn new(log: Log, replica: Replica<F, R>) -> Self {
-        replica.shard_ctx().become_not_member(log.reader().clone());
-        NotMember { log, replica }
+    pub(crate) fn new(shard_ctx: Rc<ShardContext<F, R>>, log: Log, db: Db<F>) -> Self {
+        shard_ctx.become_not_member(log.reader().clone());
+        NotMember { shard_ctx, log, db }
     }
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for NotMember<F, R> {
-    fn replica(&self) -> &Replica<F, R> {
-        &self.replica
+    fn shard_ctx(&self) -> &Rc<ShardContext<F, R>> {
+        &self.shard_ctx
     }
 
-    async fn stop(self) -> (Log, Replica<F, R>) {
-        (self.log, self.replica)
+    fn reader(&self) -> &DbReader<F> {
+        self.db.reader()
+    }
+
+    async fn stop(self) -> (Log, Db<F>) {
+        (self.log, self.db)
     }
 
     async fn new_term(
@@ -57,10 +65,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for NotM
         term: i64,
         config: Option<&NewTermConfig>,
     ) -> Outcome<F, R, FencedHead> {
-        if let Err(error) = check_new_term(&self.replica, term, config) {
+        if let Err(error) = check_new_term(&self, term, config) {
             return (Some(self.into()), Err(error));
         }
-        fence(self.log, self.replica, term, config).await
+        fence(self.shard_ctx, self.log, self.db, term, config).await
     }
 
     async fn become_leader(self, _: &CancellationToken, _: &Leadership) -> Outcome<F, R, ()> {

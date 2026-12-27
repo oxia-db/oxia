@@ -37,10 +37,11 @@ use super::{Proposal, ProposalWriter};
 use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicateStreamProvider;
+use crate::state::apply_committed::{Answer, Answers};
 use crate::state::leader::quorum::Committed;
 use crate::storage::log::{Log, LogReader};
 use crate::storage::now_millis;
-use crate::storage::replica::{Answer, Answers, Replica};
+
 use crate::{LogConfig, Promise, Role};
 
 /// How many writes the quorum takes at most that aren't applied yet. Whoever makes one more waits:
@@ -64,8 +65,8 @@ pub(super) const MAX_APPENDS_IN_A_ROW: usize = 64;
 /// writes it: a call appends the entry of its proposal itself, without a queue. What comes later,
 /// from the disk and from the followers, is for [`Committing`].
 ///
-/// A proposal is answered by the [`Replica`] of the leader, which applies its entry once it is
-/// committed. The leader has the quorum, and ends it.
+/// A proposal is answered by the [`ApplyWorker`](crate::state::apply_committed::ApplyWorker) of the
+/// leader, which applies its entry once it is committed. The leader has the quorum, and ends it.
 pub(crate) struct Quorum<F: Fs, R> {
     pub(super) shard_ctx: Rc<ShardContext<F, R>>,
     pub(super) term: i64,
@@ -131,18 +132,19 @@ impl State {
 }
 
 impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
-    /// Leads the term of `replica`, which applies the entries that it writes to `log`, in an
-    /// ensemble of `replication_factor` members, none of which gets its entries yet. `leader_head`
-    /// is where the log ends. It comes with the answers of its proposals, for the replica to give.
+    /// Leads `term`, whose entries it writes to `log`, in an ensemble of `replication_factor`
+    /// members, none of which gets its entries yet. `leader_head` is where the log ends. It comes
+    /// with the answers of its proposals, for the worker that applies to give.
     pub(crate) fn new(
         ctx: CancellationToken,
-        replica: &Replica<F, R>,
+        shard_ctx: &Rc<ShardContext<F, R>>,
+        term: i64,
         log: Log,
         leader_head: EntryId,
         replication_factor: u32,
     ) -> (Self, Answers) {
         let (quorum, answers, committing) =
-            Self::with_loop_held_back(ctx, replica, log, leader_head, replication_factor);
+            Self::with_loop_held_back(ctx, shard_ctx, term, log, leader_head, replication_factor);
         quorum.tasks.spawn(committing.run_event_loop());
         (quorum, answers)
     }
@@ -151,12 +153,12 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
     /// step by step.
     pub(super) fn with_loop_held_back(
         ctx: CancellationToken,
-        replica: &Replica<F, R>,
+        shard_ctx: &Rc<ShardContext<F, R>>,
+        term: i64,
         log: Log,
         leader_head: EntryId,
         replication_factor: u32,
     ) -> (Self, Answers, Committing<F, R>) {
-        let shard_ctx = Rc::clone(replica.shard_ctx());
         let labels = labels_for_shard(shard_ctx.namespace(), shard_ctx.id);
         let gauge = |name, description| new_sync_gauge(name, description, Unit::NONE, &labels);
         let tasks = Tasks::new(ctx);
@@ -182,7 +184,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
         let room = Arc::new(Semaphore::new(MAX_UNAPPLIED_WRITES));
         let committing = Committing {
             ctx: tasks.ctx().clone(),
-            shard_ctx: Rc::clone(&shard_ctx),
+            shard_ctx: Rc::clone(shard_ctx),
             state: Rc::clone(&state),
             room: Arc::clone(&room),
             in_flight: to_settle,
@@ -192,7 +194,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
             acks,
         };
         let quorum = Quorum {
-            term: replica.term().number,
+            term,
             reader,
             leader_head,
             max_entry_size: max_entry_size(&shard_ctx.config.log_config),
@@ -202,7 +204,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
             room,
             appends_in_a_row: Cell::new(0),
             tasks,
-            shard_ctx,
+            shard_ctx: Rc::clone(shard_ctx),
         };
         (quorum, answers, committing)
     }

@@ -26,7 +26,7 @@ use crate::state::leader::quorum::Committed;
 use crate::state::leader::quorum::{Proposal, ProposalWriter};
 
 /// The records of the sessions, in the database of the shard. A write of them is over once it is
-/// applied, or has failed. It never hangs: the quorum and the replica of the leader say what became
+/// applied, or has failed. It never hangs: the quorum, and the worker that applies, say what became
 /// of it as they end.
 pub(super) struct Records {
     shard: i64,

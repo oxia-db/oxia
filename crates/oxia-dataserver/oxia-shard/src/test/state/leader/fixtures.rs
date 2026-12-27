@@ -38,11 +38,10 @@ use crate::error::ShardError;
 use crate::replication::tests::FakeReplicationProvider;
 use crate::state::{ShardRole, ShardState};
 use crate::storage;
-use crate::storage::log::Log;
 use crate::storage::log::tests::{
     TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
 };
-use crate::storage::replica::Replica;
+use crate::storage::tests::Files;
 use crate::{Director, DirectorConfig, LeaderCount, LogConfig, Shard, ShardDirector};
 
 pub(crate) const NAMESPACE: &str = "default";
@@ -80,16 +79,16 @@ impl Env {
             .unwrap()
     }
 
-    /// The log and the replica of the shard, for a test of a role that no shard runs.
-    pub(in crate::state::leader) async fn open_files(
-        &self,
-    ) -> (Log, Replica<SimFs, FakeReplicationProvider>) {
+    /// The log and the database of the shard, for a test of a role that no shard runs.
+    pub(in crate::state::leader) async fn open_files(&self) -> Files {
         let (config, ctx) = (Rc::new(self.config()), CancellationToken::new());
         let shard_ctx = ShardContext::new(ctx, SHARD, config, LeaderCount::default());
         shard_ctx.open_in(NAMESPACE);
         let key_sorting = Some(Encoder::Hierarchical);
-        let opened = storage::open(Rc::new(shard_ctx), NAMESPACE, key_sorting).await;
-        opened.unwrap()
+        let shard_ctx = Rc::new(shard_ctx);
+        let opened = storage::open(Rc::clone(&shard_ctx), NAMESPACE, key_sorting).await;
+        let (log, db) = opened.unwrap();
+        (shard_ctx, log, db)
     }
 
     /// The leader of term 1, alone, that no shard runs: a test that ends it does so before any
@@ -97,8 +96,8 @@ impl Env {
     pub(in crate::state::leader) async fn lead_files(
         &self,
     ) -> ShardState<SimFs, FakeReplicationProvider> {
-        let (log, replica) = self.open_files().await;
-        let state = ShardState::new(log, replica);
+        let (shard_ctx, log, db) = self.open_files().await;
+        let state = ShardState::new(shard_ctx, log, db);
         let (state, fenced) = state.new_term(1, None).await;
         fenced.unwrap();
         let (leadership, ctx) = (become_leader_request(1, 1, &[]), CancellationToken::new());

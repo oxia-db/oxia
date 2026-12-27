@@ -169,7 +169,7 @@ impl Sessions {
 
     /// Ends the sessions with their term, as Go's `stop`: the calls from now on hear that it has
     /// ended. It waits for the answers of the writes that are in flight, so the quorum and the
-    /// replica of the leader, which give them, end first.
+    /// worker that applies, which give them, end first.
     pub(crate) async fn close(&self) {
         self.tasks.close().await;
         // A call can hold the sessions for a while more

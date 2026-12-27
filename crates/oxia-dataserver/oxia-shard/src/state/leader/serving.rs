@@ -17,11 +17,11 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use oxia_db::Term;
+use oxia_db::{DatabaseReader, Term};
 use roble::Fs;
 
 use super::session::Sessions;
-use super::{Leader, ReplicaReader};
+use super::{Leader, LeaderReader};
 use crate::state::leader::quorum::Quorum;
 use crate::storage::log::LogReader;
 use crate::{Role, ShardStatus};
@@ -29,13 +29,13 @@ use crate::{Role, ShardStatus};
 /// What a leader serves its clients with, which it [shows](crate::context::View) while it
 /// leads. A call goes on with it, or with a part of it, while the shard changes: the quorum and the
 /// sessions refuse it once the term ends, and the database stays open until the call drops the
-/// replica.
+/// reader.
 pub(crate) struct Serving<F: Fs, R> {
     /// For the writes.
     pub(crate) quorum: Rc<Quorum<F, R>>,
     pub(crate) sessions: Rc<Sessions>,
     /// For the reads.
-    pub(crate) replica: ReplicaReader<F>,
+    pub(crate) reader: LeaderReader<F>,
     pub(super) log: LogReader,
     pub(super) term: Term,
     /// Whether the writes are frozen, for a split.
@@ -45,13 +45,12 @@ pub(crate) struct Serving<F: Fs, R> {
 impl<F: Fs + 'static, R: 'static> Serving<F, R> {
     /// What `leader` serves its clients with.
     pub(super) fn new(leader: &Leader<F, R>) -> Self {
-        let replica = &leader.replica;
         Serving {
             quorum: Rc::clone(&leader.quorum),
             sessions: Rc::clone(&leader.sessions),
-            replica: ReplicaReader::new(replica),
-            log: replica.log().clone(),
-            term: replica.term().clone(),
+            reader: LeaderReader::new(leader),
+            log: leader.log.clone(),
+            term: leader.worker.reader.term(),
             is_frozen: Cell::new(false),
         }
     }

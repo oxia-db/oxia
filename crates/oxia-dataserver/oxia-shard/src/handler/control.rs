@@ -103,7 +103,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         }
         let mut status = self.shard_ctx.status()?;
         if let Ok(leader) = self.leader() {
-            status.stats = Some(leader.replica.stats().await);
+            status.stats = Some(leader.reader.stats().await);
         }
         Ok(status)
     }

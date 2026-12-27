@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The shared fixtures of the leader's tests: the calls that the tests make to the leader, and the requests they send.
+//! The shared fixtures of the leader's tests: the calls that the tests make to the leader, and the
+//! requests they send.
 
 use crate::storage::log::tests::entry_at;
 use buffa::Message;

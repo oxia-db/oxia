@@ -12,21 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! How the log and the replica of a shard open and close together, for the roles and for the event
+//! How the log and the database of a shard open and close together, for the roles and for the event
 //! loop.
 
 use std::io;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use oxia_db::{Database, DatabaseReader};
+use oxia_db::{Database, DatabaseReader, Db};
 use oxia_key::compare::Encoder;
 use roble::Fs;
 
 use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::storage::log::{Log, WatchedOffset};
-use crate::storage::replica::Replica;
 
 /// Opens the database of the shard, in `namespace`, with the key sorting `key_sorting`, or with
 /// its own without one, then its log, whose recovery discards only the entries
@@ -36,7 +35,7 @@ pub(crate) async fn open<F: Fs + 'static, R: 'static>(
     shard_ctx: Rc<ShardContext<F, R>>,
     namespace: &str,
     key_sorting: Option<Encoder>,
-) -> Result<(Log, Replica<F, R>), ShardError> {
+) -> Result<(Log, Db<F>), ShardError> {
     let (databases, log_config) = (&shard_ctx.config.databases, &shard_ctx.config.log_config);
     let shard = shard_ctx.id;
     let remove_log = async || {
@@ -67,8 +66,7 @@ pub(crate) async fn open<F: Fs + 'static, R: 'static>(
         Ok(log) => {
             #[cfg(any(test, feature = "test-util"))]
             (shard_ctx.files).replace(Some((db.reader().downgrade(), log.reader().clone())));
-            let replica = Replica::new(shard_ctx, log.reader().clone(), db, applied);
-            Ok((log, replica))
+            Ok((log, db))
         }
         Err(error) => {
             let _ = db.close().await;
@@ -83,7 +81,7 @@ pub(crate) async fn open<F: Fs + 'static, R: 'static>(
 pub(crate) async fn recover<F: Fs + 'static, R: 'static>(
     shard_ctx: Rc<ShardContext<F, R>>,
     heard: i64,
-) -> Option<(Log, Replica<F, R>)> {
+) -> Option<(Log, Db<F>)> {
     let (namespace, shard) = (shard_ctx.namespace(), shard_ctx.id);
     tracing::warn!(namespace, shard, "Recovering database after a failure");
     let opened = open(Rc::clone(&shard_ctx), namespace, None).await;
@@ -95,9 +93,9 @@ pub(crate) async fn recover<F: Fs + 'static, R: 'static>(
             "Failed to recover database, the shard is closed until its next call"
         );
     });
-    let (mut log, replica) = opened.ok()?;
+    let (mut log, db) = opened.ok()?;
     log.hear(heard);
-    Some((log, replica))
+    Some((log, db))
 }
 
 /// The time that is written into the entries and the records, in milliseconds.
@@ -108,11 +106,7 @@ pub(crate) fn now_millis() -> u64 {
 
 /// Closes the log, then the database, once every reader of it is dropped, such as those of the
 /// reads in progress. Both close even when one fails to.
-pub(crate) async fn close<F: Fs + 'static, R: 'static>(
-    log: Log,
-    replica: Replica<F, R>,
-) -> Result<(), ShardError> {
-    let db = replica.into_db().await;
+pub(crate) async fn close<F: Fs + 'static>(log: Log, db: Db<F>) -> Result<(), ShardError> {
     let log = log.close().await;
     db.close().await?;
     log

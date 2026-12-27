@@ -88,7 +88,7 @@ storage, the server, the binaries).
 
 **The crates of the data server follow the ownership instead** (D52): a directory has
 what one owner has, as the quorum in `leader`, since only a leader has one. What several
-own is in the nearest directory that they share, as the log of a shard and its replica,
+own is in the nearest directory that they share, as the log of a shard and its database,
 which every state has in its turn. So the path of a file says what it is a part of, and a
 change of one state of a shard stays in one directory. At the root of a crate are its docs
 and the traits that others use, in `lib.rs`, its one error, in `error.rs`, and what the crate
@@ -137,6 +137,7 @@ oxia-shard        ShardDirector, and a trait for each of the callers of a shard:
                     callers, where the slots have one for each gRPC service: writer, reader,
                     session, control, replication
   state             the ShardState, and what each change does to it
+    apply_committed ApplyWorker, which applies the committed entries, in every state with a term
     notmember       NotMember
     fenced          Fenced, and how a shard is fenced in a new term
     follower        Follower, its Upstream, and the install of a snapshot
@@ -148,7 +149,6 @@ oxia-shard        ShardDirector, and a trait for each of the callers of a shard:
       session       the Sessions of the clients: the live ones, their records, and their expiry
   storage           how the files of the shard open and close together
     log             the Log, for the one who writes it, its LogReaders, and its offsets
-    replica         Replica: the database, and what applies the log to it
   replication       how a shard reaches its other members: what its leader calls them with
 
 oxia-db           Database, DatabaseReader, DbError

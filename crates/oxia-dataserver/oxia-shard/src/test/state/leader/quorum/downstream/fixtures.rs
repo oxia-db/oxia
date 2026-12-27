@@ -12,12 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::state::leader::quorum::downstream::{Downstream, Target, split_metadata};
+use crate::context::ShardContext;
+use crate::state::leader::quorum::downstream::{
+    Downstream, Sending, SnapshotMetrics, Target, split_metadata,
+};
 use crate::state::leader::quorum::votes::{Ack, Voter, Votes};
 use crate::storage;
-use crate::storage::log::Log;
 use crate::storage::log::tests::{TempDir, append_all, databases, log_config_with};
-use crate::storage::replica::Replica;
+use crate::storage::log::{Log, LogReader};
 use crate::storage::tests::open_files;
 use fanwal::Log as Wal;
 use oxia_async::CancellationToken;
@@ -25,7 +27,7 @@ use oxia_metrics::{KeyValue, Unit, new_sync_gauge};
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::Append;
 use oxia_proto::replication::LogEntry;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -39,9 +41,9 @@ use roble::sim::SimFs;
 use tokio::sync::mpsc;
 
 use crate::replication::tests::{FakeReplicationProvider, SnapshotEvent};
-use oxia_db::Database;
 use oxia_db::kvstore::tests::metric;
 use oxia_db::tests::write;
+use oxia_db::{Database, Db};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
 
@@ -51,8 +53,10 @@ pub(super) const SHARD: i64 = 2;
 
 pub(super) struct Env {
     pub(super) fs: SimFs,
-    /// The copy of a leader of term 1.
-    pub(super) replica: Rc<Replica<SimFs, FakeReplicationProvider>>,
+    /// The database of a leader of term 1.
+    pub(super) db: Rc<Db<SimFs>>,
+    shard_ctx: Rc<ShardContext<SimFs, FakeReplicationProvider>>,
+    reader: LogReader,
     /// Its log, whose entries and quorum commit offset the test moves by hand.
     log: Rc<RefCell<Log>>,
     pub(super) wal: Wal,
@@ -170,7 +174,7 @@ impl Env {
         if let Some(votes) = &*self.votes.borrow() {
             votes.count();
         }
-        self.replica.log().quorum_commit_offset()
+        self.reader.quorum_commit_offset()
     }
 
     /// Sends the entries to the follower `f1`, which holds those up to `ack_offset`.
@@ -206,7 +210,6 @@ impl Env {
         range: Option<&Int32HashRange>,
     ) -> Member {
         let target = Target::Observer {
-            shard: SHARD,
             split_metadata: split_metadata(range, None),
         };
         self.attach(name, target, ack_offset, None)
@@ -216,15 +219,21 @@ impl Env {
         static MEMBERS: AtomicUsize = AtomicUsize::new(0);
         let id = MEMBERS.fetch_add(1, Ordering::Relaxed).to_string();
         let labels = [KeyValue::new("id", id.clone())];
-        let downstream = Downstream::new(
-            CancellationToken::new(),
-            &self.replica,
-            name.to_owned(),
+        let downstream = Downstream::new(Sending {
+            ctx: CancellationToken::new(),
+            shard_ctx: Rc::clone(&self.shard_ctx),
+            term: 1,
+            log: self.reader.clone(),
+            db: self.db.reader().clone(),
+            member: name.to_owned(),
+            metrics: SnapshotMetrics::new(target.is_observer(), NAMESPACE, SHARD, name),
             target,
-            ack_offset,
-            new_sync_gauge(ACK_OFFSET, "", Unit::NONE, &labels),
             voter,
-        );
+            shard: SHARD,
+            ack_offset: Cell::new(ack_offset),
+            ack_offset_gauge: new_sync_gauge(ACK_OFFSET, "", Unit::NONE, &labels),
+            acknowledged: Cell::default(),
+        });
         Member { downstream, id }
     }
 
@@ -253,7 +262,7 @@ impl Env {
     }
 
     pub(super) async fn append_entries(&self, count: i64) {
-        for offset in self.replica.log().last_offset() + 1..count {
+        for offset in self.reader.last_offset() + 1..count {
             let entry = LogEntry {
                 term: 1,
                 offset,
@@ -315,7 +324,7 @@ pub(super) async fn simulate(test: impl AsyncFnOnce(Env)) {
     simulate_after(&[], test).await;
 }
 
-/// As [`simulate`], on a replica whose database applied `writes`, from the offset 0 on: its log
+/// As [`simulate`], with a database that applied `writes`, from the offset 0 on: its log
 /// starts after them.
 pub(super) async fn simulate_after(writes: &[WriteRequest], test: impl AsyncFnOnce(Env)) {
     let _logged = oxia_db::tests::log_to_nowhere();
@@ -335,14 +344,18 @@ pub(super) async fn simulate_after(writes: &[WriteRequest], test: impl AsyncFnOn
     provider.manual_acks.set(true);
     *provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
     let replication_provider = Rc::clone(&provider);
-    let (log, replica) = open_files(fs.clone(), log_config, replication_provider, SHARD).await;
-    let (log, replica) = (Rc::new(RefCell::new(log)), Rc::new(replica));
+    let opened = open_files(fs.clone(), log_config, replication_provider, SHARD).await;
+    let (shard_ctx, log, db) = opened;
+    let reader = log.reader().clone();
+    let (log, db) = (Rc::new(RefCell::new(log)), Rc::new(db));
     test(Env {
         fs,
-        wal: replica.log().wal().clone(),
+        wal: reader.wal().clone(),
+        shard_ctx,
+        reader,
         log: Rc::clone(&log),
         votes: RefCell::default(),
-        replica: Rc::clone(&replica),
+        db: Rc::clone(&db),
         provider,
         appended: 0,
     })
@@ -350,6 +363,6 @@ pub(super) async fn simulate_after(writes: &[WriteRequest], test: impl AsyncFnOn
     let log = Rc::into_inner(log)
         .expect("the test has ended")
         .into_inner();
-    let replica = Rc::into_inner(replica).expect("the test has ended");
-    storage::close(log, replica).await.unwrap();
+    let db = Rc::into_inner(db).expect("the test has ended");
+    storage::close(log, db).await.unwrap();
 }

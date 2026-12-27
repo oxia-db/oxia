@@ -19,7 +19,7 @@ use std::rc::Rc;
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_async::CancellationToken;
-use oxia_db::{Database, DbError, INVALID_TERM, SnapshotLoader};
+use oxia_db::{Database, DatabaseReader, Db, DbError, INVALID_TERM, SnapshotLoader};
 use oxia_proto::replication::{SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
 
@@ -32,7 +32,6 @@ use crate::replication::ReplicationProvider;
 use crate::state::{Outcome, ShardRole, ShardState};
 use crate::storage;
 use crate::storage::log::Log;
-use crate::storage::replica::Replica;
 use oxia_stream::Requests;
 
 /// Replaces the log and the database of the shard in `role` with the snapshot of `stream`, of the
@@ -40,12 +39,13 @@ use oxia_stream::Requests;
 /// the offset of the last entry that the snapshot holds. The member of a split child, whose range
 /// is that of `split`, takes only this range of the snapshot, which is of the parent.
 ///
-/// The snapshot loads beside the log and the database of the shard, whose role has ended: until it is whole, and
-/// the one of the child, nothing that the shard has goes. An install that ends early, as the leader
-/// is gone or as `ctx` is cancelled, leaves the shard fenced with all that it had. An election
-/// counts on that: a member that answered with less than it acknowledged could cost the shard
-/// entries that are committed. So does a split, which goes on without the parent once its children
-/// tell its offsets: a member that told them with the records of the other child would keep those.
+/// The snapshot loads beside the log and the database of the shard, whose role has ended: until it
+/// is whole, and the one of the child, nothing that the shard has goes. An install that ends early,
+/// as the leader is gone or as `ctx` is cancelled, leaves the shard fenced with all that it had. An
+/// election counts on that: a member that answered with less than it acknowledged could cost the
+/// shard entries that are committed. So does a split, which goes on without the parent once its
+/// children tell its offsets: a member that told them with the records of the other child would
+/// keep those.
 ///
 /// From then on, nothing waits for another server, and the snapshot takes the place of the log and
 /// of the database at once ([`replace`]): a crash or a failure leaves the shard all that it
@@ -68,33 +68,33 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
         mut requests,
         replies,
     } = stream;
-    let shard_ctx = Rc::clone(role.replica().shard_ctx());
+    let shard_ctx = Rc::clone(role.shard_ctx());
     tracing::info!(
         namespace = shard_ctx.namespace(),
         shard = shard_ctx.id,
-        term = role.replica().term().number,
+        term = role.term(),
         "Installing snapshot..."
     );
     // Before the first chunk, which may never come: the leader of an earlier term may be gone
-    if let Err(error) = check_snapshot_term(role.replica(), term) {
+    if let Err(error) = check_snapshot_term(&role, term) {
         return (Some(role.into()), Err(error));
     }
-    let first = match first_chunk(ctx, role.replica(), &mut requests).await {
+    let first = match first_chunk(ctx, &role, &mut requests).await {
         Ok(Some(first)) => first,
         Ok(None) => return (Some(role.into()), Ok(())),
         Err(error) => return (Some(role.into()), Err(error)),
     };
-    let (log, replica) = role.stop().await;
+    let (log, db) = role.stop().await;
     let loaded = match load(ctx, &shard_ctx, split.as_ref(), &first, &mut requests).await {
         Ok(loaded) => loaded,
-        Err(error) => return (Some(ShardState::new(log, replica)), Err(error)),
+        Err(error) => return (Some(ShardState::new(shard_ctx, log, db)), Err(error)),
     };
     let heard = log.heard_offset();
-    let (log, replica) = match replace(log, replica, loaded).await {
+    let (log, db) = match replace(&shard_ctx, log, db, loaded).await {
         Ok(replaced) => replaced,
         Err(error) => {
-            let recovered = storage::recover(shard_ctx, heard).await;
-            let recovered = recovered.map(|(log, replica)| ShardState::new(log, replica));
+            let recovered = storage::recover(Rc::clone(&shard_ctx), heard).await;
+            let recovered = recovered.map(|(log, db)| ShardState::new(shard_ctx, log, db));
             return (recovered, Err(error));
         }
     };
@@ -104,18 +104,18 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     };
     if replies.send(response.encode_to_vec()).await.is_err() {
         let error = ShardError::StreamEnded.change_failed("failed to send snapshot response");
-        return (Some(ShardState::new(log, replica)), Err(error));
+        return (Some(ShardState::new(shard_ctx, log, db)), Err(error));
     }
-    let follower = Follower::new(log, replica, split);
+    let follower = Follower::new(Rc::clone(&shard_ctx), log, db, split);
     shard_ctx.become_follower();
     (Some(follower.into()), Ok(()))
 }
 
-/// The first chunk of a snapshot, if the leader sends one: the shard of `replica` stays as
-/// it is until then.
-async fn first_chunk<F: Fs, R>(
+/// The first chunk of a snapshot, if the leader sends one: the shard, which is in `role`, stays
+/// as it is until then.
+async fn first_chunk<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
-    replica: &Replica<F, R>,
+    role: &impl ShardRole<F, R>,
     requests: &mut Requests,
 ) -> Result<Option<Bytes>, ShardError> {
     let first = next_chunk(ctx, requests, "failed to read first snapshot chunk");
@@ -123,17 +123,20 @@ async fn first_chunk<F: Fs, R>(
         return Ok(None);
     };
     let chunk = SnapshotChunkView::decode_view(&first).map_err(ShardError::MessageInvalid)?;
-    check_snapshot_term(replica, chunk.term)?;
+    check_snapshot_term(role, chunk.term)?;
     Ok(Some(first))
 }
 
-/// Checks that a snapshot of the leader of `term`, or of one that doesn't say it, is for the shard
-/// of `replica`: one without a term takes any.
-fn check_snapshot_term<F: Fs, R>(replica: &Replica<F, R>, term: i64) -> Result<(), ShardError> {
-    if term == INVALID_TERM || replica.term().number == INVALID_TERM {
+/// Checks that a snapshot of the leader of `term`, or of one that doesn't say it, is for the shard,
+/// which is in `role`: one without a term takes any.
+fn check_snapshot_term<F: Fs + 'static, R: ReplicationProvider + 'static>(
+    role: &impl ShardRole<F, R>,
+    term: i64,
+) -> Result<(), ShardError> {
+    if term == INVALID_TERM || role.term() == INVALID_TERM {
         return Ok(());
     }
-    replica.check_term(term)
+    role.check_term(term)
 }
 
 /// A snapshot that is on disk, whole, beside the log and the database of the shard.
@@ -183,7 +186,7 @@ async fn load<F: Fs, R>(
     }
 }
 
-/// Closes `log` and `replica`, puts the snapshot that is `loaded`, whole, in the place of both, and
+/// Closes `log` and `db`, puts the snapshot that is `loaded`, whole, in the place of both, and
 /// opens it: the open then starts a new log. Until the snapshot is there, the shard has all that it
 /// had on disk, its log included. After a failure, it [recovers](storage::recover), with the one or
 /// the other.
@@ -193,13 +196,12 @@ async fn load<F: Fs, R>(
 /// [`ShardError::ChangeFailed`]: the database, the files of the snapshot, or the new log failed. A
 /// failure of the former log doesn't count, as it goes.
 async fn replace<F: Fs + 'static, R: 'static>(
+    shard_ctx: &Rc<ShardContext<F, R>>,
     log: Log,
-    replica: Replica<F, R>,
+    db: Db<F>,
     loaded: Loaded<F>,
-) -> Result<(Log, Replica<F, R>), ShardError> {
+) -> Result<(Log, Db<F>), ShardError> {
     let Loaded { mut loader, size } = loaded;
-    let shard_ctx = Rc::clone(replica.shard_ctx());
-    let db = replica.into_db().await;
     let _ = log.close().await;
     let installed = async {
         let closed = db.close().await;
@@ -210,18 +212,18 @@ async fn replace<F: Fs + 'static, R: 'static>(
     let installed = installed.await;
     let _ = loader.close().await;
     installed?;
-    let opened = storage::open(Rc::clone(&shard_ctx), shard_ctx.namespace(), None).await;
+    let opened = storage::open(Rc::clone(shard_ctx), shard_ctx.namespace(), None).await;
     let opened = opened.map_err(|error| error.change_failed("failed to initialize database"));
-    let (log, replica) = opened?;
+    let (log, db) = opened?;
     tracing::info!(
         namespace = shard_ctx.namespace(),
         shard = shard_ctx.id,
-        term = replica.term().number,
+        term = db.reader().term().number,
         snapshot_size = size,
         commit_offset = log.reader().quorum_commit_offset(),
         "Successfully installed snapshot"
     );
-    Ok((log, replica))
+    Ok((log, db))
 }
 
 async fn load_chunk<F: Fs, R>(
