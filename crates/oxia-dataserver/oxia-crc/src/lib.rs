@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The checksum of the log's records and of the database's batches.
+//! The checksum of the database's batches. The log, fanwal, has its own.
 
 mod crc;
 
-pub use self::crc::{Checksum, MAGIC_NUMBER};
+pub use self::crc::Checksum;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();

@@ -12,19 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The checksum of the log's records and of the database's batches: CRC-32C,
-//! the Castagnoli CRC, stored masked as Pebble stores its own
-//! (`internal/crc`).
+//! The checksum of the database's batches: CRC-32C, the Castagnoli CRC.
 
 use crc_fast::CrcAlgorithm::Crc32Iscsi;
 use crc_fast::Digest;
 
-/// What [`Checksum::value`] adds to the rotated CRC.
-pub const MAGIC_NUMBER: u32 = 0xa282_ead8;
-
-/// A CRC-32C over the bytes seen so far, as Go's `crc.Checksum`. A record of
-/// the log stores the [`value`](Self::value) of its checksum, and the next
-/// record's checksum starts from that value, as it is.
+/// A CRC-32C over the bytes seen so far, as Go's `crc.Checksum`. The database
+/// stores that of its batches, and the next batch continues it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Checksum(pub u32);
 
@@ -44,14 +38,6 @@ impl Checksum {
     #[must_use]
     pub fn is_zero(self) -> bool {
         self.0 == 0
-    }
-
-    /// The value to store: the CRC rotated, and offset by [`MAGIC_NUMBER`].
-    /// LevelDB masks the CRCs it stores so, because the CRC of bytes that
-    /// hold CRCs is weak.
-    #[must_use]
-    pub fn value(self) -> u32 {
-        self.0.rotate_right(15).wrapping_add(MAGIC_NUMBER)
     }
 }
 
