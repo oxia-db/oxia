@@ -2455,7 +2455,7 @@ dependencies = [
  "clap_complete",
  "grpc-compio",
  "http",
- "oxia-config",
+ "oxia-config-old",
  "oxia-ctl",
  "oxia-error",
  "oxia-logging",
@@ -2463,8 +2463,8 @@ dependencies = [
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
- "oxia-server",
- "oxia-shard",
+ "oxia-server-old",
+ "oxia-shard-old",
  "oxia-tls",
  "oxia-yaml",
  "rcgen",
@@ -2488,7 +2488,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-config"
+name = "oxia-config-old"
 version = "0.0.0-dev"
 dependencies = [
  "oxia-tls",
@@ -2512,7 +2512,7 @@ version = "0.0.0-dev"
 dependencies = [
  "grpc-compio",
  "oxia-async",
- "oxia-config",
+ "oxia-config-old",
  "oxia-db",
  "oxia-error",
  "oxia-proto",
@@ -2576,15 +2576,15 @@ dependencies = [
  "http",
  "libc",
  "oxia-backoff",
- "oxia-config",
+ "oxia-config-old",
  "oxia-error",
  "oxia-key",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
- "oxia-server",
- "oxia-shard",
+ "oxia-server-old",
+ "oxia-shard-old",
  "quanta",
  "roble",
  "tokio",
@@ -2605,7 +2605,7 @@ dependencies = [
 name = "oxia-logging"
 version = "0.0.0-dev"
 dependencies = [
- "oxia-config",
+ "oxia-config-old",
  "tracing",
  "tracing-subscriber",
 ]
@@ -2620,14 +2620,14 @@ dependencies = [
  "bytes",
  "grpc-compio",
  "http",
- "oxia-config",
+ "oxia-config-old",
  "oxia-ctl",
  "oxia-error",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
- "oxia-server",
- "oxia-shard",
+ "oxia-server-old",
+ "oxia-shard-old",
  "protox",
  "roble",
  "serde",
@@ -2712,7 +2712,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-server"
+name = "oxia-server-old"
 version = "0.0.0-dev"
 dependencies = [
  "buffa",
@@ -2730,7 +2730,7 @@ dependencies = [
  "num_cpus",
  "oxia-async",
  "oxia-auth",
- "oxia-config",
+ "oxia-config-old",
  "oxia-ctl",
  "oxia-db",
  "oxia-error",
@@ -2740,7 +2740,7 @@ dependencies = [
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
- "oxia-shard",
+ "oxia-shard-old",
  "oxia-tls",
  "oxia-yaml",
  "protox",
@@ -2757,7 +2757,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-shard"
+name = "oxia-shard-old"
 version = "0.0.0-dev"
 dependencies = [
  "buffa",
@@ -2767,7 +2767,7 @@ dependencies = [
  "http",
  "oxia-async",
  "oxia-backoff",
- "oxia-config",
+ "oxia-config-old",
  "oxia-crc",
  "oxia-db",
  "oxia-error",

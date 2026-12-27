@@ -19,11 +19,11 @@ use std::path::PathBuf;
 use clap::builder::{PossibleValue, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args};
-use oxia_config::Duration;
+use oxia_config_old::Duration;
 use oxia_proto::replication::KeySortingType;
 use oxia_rt::Runtime;
-use oxia_server::config::Config;
-use oxia_server::{CancellationToken, DataServer, Server, ServerConfig, StandaloneShards};
+use oxia_server_old::config::Config;
+use oxia_server_old::{CancellationToken, DataServer, Server, ServerConfig, StandaloneShards};
 
 use crate::common::banner::{self, Field};
 use crate::common::version::{self, Info};

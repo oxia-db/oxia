@@ -26,8 +26,8 @@ use crate::proto::replication::{
     BecomeLeaderRequest, GetStatusRequest, NewTermRequest, ServingStatus,
 };
 use oxia_ctl::manifest::Manifest;
-use oxia_server::config::Config;
-use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
+use oxia_server_old::config::Config;
+use oxia_server_old::{CancellationToken, DataServer, Server, ServerConfig};
 use roble::FileFs;
 
 #[test]

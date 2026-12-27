@@ -32,7 +32,7 @@ oxia-tls.workspace = true
 oxia-rpc.workspace = true
 oxia-metrics.workspace = true
 oxia-logging.workspace = true
-oxia-config.workspace = true
+oxia-config-old.workspace = true
 # The messages and the call of `health`
 buffa.workspace = true
 bytes.workspace = true
@@ -40,7 +40,7 @@ clap.workspace = true
 clap_complete.workspace = true
 http.workspace = true
 # The logger, whose level follows the configuration of --sconfig, and the metrics
-oxia-server.workspace = true
+oxia-server-old.workspace = true
 oxia-ctl.workspace = true
 # The key sorting of --key-sorting, and the messages of the health service
 oxia-proto.workspace = true
@@ -65,7 +65,7 @@ tikv-jemallocator = { workspace = true, features = ["background_threads"] }
 [dev-dependencies]
 grpc-compio.workspace = true
 # The provider of the server that the tests of `server` make panic
-oxia-shard.workspace = true
+oxia-shard-old.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-error.workspace = true
 # The certificates of the TLS tests of `health`

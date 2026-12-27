@@ -27,7 +27,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{Registry, fmt, reload};
 
-use oxia_config::LogOptions;
+use oxia_config_old::LogOptions;
 
 #[cfg(test)]
 #[path = "test/logging.rs"]

@@ -18,7 +18,7 @@
 //! which data slot has each. A server has one [`ServerCtl`] of them, a [`Ctl`].
 //!
 //! It knows nothing of the shards, of the slots' threads and of gRPC. The server
-//! (`oxia-server`) runs it on a slot of its own, which tells the data slots what they need to
+//! (`oxia-server-old`) runs it on a slot of its own, which tells the data slots what they need to
 //! hear of a change.
 
 mod assignments;

@@ -25,8 +25,8 @@ use std::thread;
 
 use oxia_ctl::manifest::Manifest;
 use oxia_rt::Runtime;
-use oxia_server::config::Config;
-use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
+use oxia_server_old::config::Config;
+use oxia_server_old::{CancellationToken, DataServer, Server, ServerConfig};
 use roble::FileFs;
 use tokio::sync::mpsc;
 

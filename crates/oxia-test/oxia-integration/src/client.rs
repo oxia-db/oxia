@@ -24,7 +24,7 @@ use oxia_proto::io::oxia::proto::v1::{
     ReadRequest, ReadResponse, SessionHeartbeat, Status as KvStatus, WriteRequest, WriteResponse,
 };
 use oxia_rpc::client::{ClientPool, ClientStream};
-use oxia_shard::DEFAULT_SEGMENT_SIZE;
+use oxia_shard_old::DEFAULT_SEGMENT_SIZE;
 
 use super::checks::wait_until;
 use super::cluster::Cluster;

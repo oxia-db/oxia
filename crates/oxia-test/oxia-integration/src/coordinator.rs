@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use buffa::{EnumValue, MessageField};
 use oxia_backoff::backoff::new_back_off_with_initial_interval;
-use oxia_config::DEFAULT_NAMESPACE;
+use oxia_config_old::DEFAULT_NAMESPACE;
 use oxia_error::{Code, Status};
 use oxia_proto::replication::{
     AddFollowerRequest, BecomeLeaderRequest, EntryId, Feature, FollowerFeatures, GetStatusResponse,
