@@ -12,16 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The state of a shard, in the role that it has in its term.
+//! The state of a shard, [`ShardState`], in the role that it has in its term: no member of it, before
+//! its first term, or [`Fenced`](fenced::Fenced), until it has a leader. `state` has what each change does to
+//! each of them, as a table.
 //!
-//! In every state with a term, a worker [applies](apply_committed) what is committed.
+//! In every state with a term, a worker [applies](apply_committed) what is committed. The
+//! [`Shard`](crate::Shard) has the state, and lends it to its changes, one at a time.
 
 pub(crate) mod apply_committed;
 mod commit_offset;
+pub(crate) mod fenced;
 mod follower;
 pub(crate) mod leader;
 mod state;
 
 pub(crate) use self::commit_offset::CommitOffset;
-#[allow(unused_imports, reason = "the next parts of the state use them")]
-pub(crate) use self::state::{OpenFiles, now_millis};
+pub(crate) use self::state::{OpenFiles, Outcome, ShardState, now_millis};

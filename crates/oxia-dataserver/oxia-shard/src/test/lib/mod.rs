@@ -12,12 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the tests of the other modules, and of the crates that build on this one, run on.
+//! The tests of a shard, one file per behavior, what the tests of the other modules ask a shard, and the
+//! director that they run on.
 
+#[cfg(test)]
+mod close;
+#[cfg(test)]
+mod delete;
 #[cfg(test)]
 pub(crate) mod files;
 mod fixtures;
+#[cfg(test)]
+mod roles;
+#[cfg(test)]
+mod snapshots;
 
 pub use self::fixtures::count_leader;
-#[cfg(test)]
 pub(crate) use self::fixtures::new_shard;
+pub use crate::director::tests::{
+    Env, INVALID_NAMESPACE, NAMESPACE, Sd, TempDir, append_all, log_buffer, log_config,
+    new_director, open, simulate,
+};

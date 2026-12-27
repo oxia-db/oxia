@@ -40,8 +40,9 @@ mod status;
 use roble::Fs;
 
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
-pub use self::director::LeaderCount;
+pub use self::director::{Director, LeaderCount};
 pub use self::shard::Shard;
+pub use self::state::fenced::FencedHead;
 pub use self::state::leader::Promise;
 pub use self::status::{Role, ShardStatus};
 /// The features that the shards support, which the server announces to the coordinator.
@@ -58,11 +59,51 @@ pub trait ShardReader {
     type Fs: Fs + 'static;
 }
 
+/// What the coordinator calls a shard with, whatever its role: it moves the shard between terms.
+pub trait ShardControl {
+    /// Fences the shard in `term`, as Go's `NewTerm`: it stops leading or following the term
+    /// before, records the term, with `config`, if the call has one, and returns where its log ends
+    /// and its commit offset, for the election. Without a `term`, it is the one after the shard's,
+    /// for a server that has no coordinator to number them.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::TermInvalid`]: the term is before the shard's.
+    /// - [`ShardError::RoleInvalid`]: the shard leads the term already.
+    /// - [`ShardError::TermFeaturesUnsupported`]: the term pins features that this binary doesn't
+    ///   support.
+    /// - [`ShardError::ChangeFailed`]: the database didn't take the key sorting of the term, which
+    ///   leaves it as it was, or the database or the log failed.
+    /// - Those of the database and of the log, which the first call to a shard opens.
+    async fn new_term(
+        &self,
+        term: Option<i64>,
+        config: Option<NewTermConfig>,
+    ) -> Result<FencedHead, ShardError>;
+
+    /// The status of the shard, as Go's `GetStatus`. While a change is under way, it is the one
+    /// from before it, but that a leader that ends doesn't say that it leads.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotMember`]: the files of the shard aren't open.
+    async fn get_status(&self) -> Result<ShardStatus, ShardError>;
+
+    /// Deletes the shard in `term`, as Go's `DeleteShard`, with its log and its database. The
+    /// caller then has the director [forget](ShardDirector::remove) the shard.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::TermInvalid`]: the term is before the shard's.
+    /// - Those of the log and of the database. What is left opens again for the next call.
+    async fn delete(&self, term: i64) -> Result<(), ShardError>;
+}
+
 /// The shards of a data slot, by their id, as Go's `ShardsDirector`. It only holds them: a call
 /// gets its shard here, and then calls it.
 pub trait ShardDirector {
     /// What it holds: a handle, whose clones are the same shard.
-    type Shard: ShardReader + Clone;
+    type Shard: ShardReader + ShardControl + Clone;
 
     /// The shard `id`, which must have the role `role`, if one is given.
     ///
@@ -94,7 +135,7 @@ pub trait ShardDirector {
     /// - [`ShardError::Closed`] once the server closes.
     fn get_or_create(&self, id: i64, namespace: &str) -> Result<Self::Shard, ShardError>;
 
-    /// Forgets the shard `id`, once it is deleted. It has to be
+    /// Forgets the shard `id`, once it is [deleted](ShardControl::delete). It has to be
     /// [assigned](Self::assign) again before a call makes the next one: a call that was routed to the
     /// deleted one makes none.
     fn remove(&self, id: i64);
