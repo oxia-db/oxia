@@ -48,19 +48,19 @@ const CTL_SLOT: SlotId = SlotId::new(0);
 pub struct DataSlot<D: ShardDirector> {
     /// What the slot runs beside its calls, in a child of the context of the server. Once that context
     /// ends, the server closes, and the slot refuses the calls for the shards.
-    tasks: Rc<Tasks>,
+    pub(super) tasks: Rc<Tasks>,
     /// The instance that the server is bound to, once it is. The slots share it, and so only the calls
     /// of the internal port read it, one atomic load each (D39), and the streams to the followers, as
     /// they open. No call clones the `Arc`: a clone writes a count that all the threads share.
     instance_id: Arc<OnceLock<String>>,
     /// The shards that the slot runs.
-    director: Rc<D>,
+    pub(super) director: Rc<D>,
     /// The slots of the shards that the ctl slot said to be on others, which
     /// saves the calls for them a question. A shard never changes its slot, so
     /// this only grows, by a few bytes for each.
     others: RefCell<BTreeMap<i64, SlotId>>,
     /// The latest assignments that the slot has heard of.
-    assignments: Rc<SlotAssignments>,
+    pub(super) assignments: Rc<SlotAssignments>,
 }
 
 impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Director<F, R>> {
@@ -118,22 +118,19 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
 }
 
 impl<D: ShardDirector + 'static> DataSlot<D> {
-    /// What the slot runs beside its calls, whose end it waits for as it stops.
-    pub(crate) fn tasks(&self) -> &Rc<Tasks> {
-        &self.tasks
-    }
-
     /// The instance that the server is bound to, if it is.
     pub(crate) fn instance_id(&self) -> Option<&str> {
         self.instance_id.get().map(String::as_str)
     }
 
-    /// The shards that the slot runs.
+    /// The shards that the slot runs: `data` sees the field.
+    #[cfg(test)]
     pub(crate) fn director(&self) -> &Rc<D> {
         &self.director
     }
 
-    /// The latest assignments that the slot has heard of.
+    /// The latest assignments that the slot has heard of: `data` sees the field.
+    #[cfg(test)]
     pub(crate) fn assignments(&self) -> &Rc<SlotAssignments> {
         &self.assignments
     }
@@ -226,7 +223,7 @@ impl<D: ShardDirector + 'static> ServerInstance for SlotContext<DataSlot<D>> {
     }
 
     fn is_closing(&self) -> bool {
-        self.local().tasks().is_closing()
+        self.local().tasks.is_closing()
     }
 }
 

@@ -63,8 +63,8 @@ impl HealthService {
     #[must_use]
     pub(in crate::ctl) fn new<D: ShardDirector>(slot: &CtlSlot<D>) -> Self {
         HealthService {
-            assignments: slot.assignments().watch(),
-            ctx: slot.tasks().ctx().clone(),
+            assignments: slot.assignments.watch(),
+            ctx: slot.tasks.ctx().clone(),
         }
     }
 }

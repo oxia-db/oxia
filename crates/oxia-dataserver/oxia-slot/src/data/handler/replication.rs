@@ -55,8 +55,8 @@ impl<D: ShardDirector + 'static> ReplicationService<D> {
     pub(crate) fn new(slot_ctx: &SlotContext<DataSlot<D>>) -> Self {
         let slot = slot_ctx.local();
         ReplicationService {
-            director: Rc::clone(slot.director()),
-            tasks: Rc::clone(slot.tasks()),
+            director: Rc::clone(&slot.director),
+            tasks: Rc::clone(&slot.tasks),
         }
     }
 }

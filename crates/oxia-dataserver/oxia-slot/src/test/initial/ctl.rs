@@ -91,7 +91,7 @@ async fn test_ctl_lead_initial_shards_as_the_server_stops() {
     let stopped = stopped.unwrap_err();
     assert!(matches!(stopped, SlotError::SlotStopped), "{stopped}");
 
-    ctl.tasks().ctx().cancel();
+    ctl.tasks.ctx().cancel();
     let asks = async |_, message| panic!("no shard is placed: {message:?}");
     let refused = lead_initial_shards(&ctl, SHARDS, asks).await.unwrap_err();
     assert!(matches!(refused, SlotError::ServerClosing), "{refused}");

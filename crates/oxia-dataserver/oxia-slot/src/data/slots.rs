@@ -202,7 +202,7 @@ where
             .add_server(move |slot_ctx: SlotContext<DataSlot<Director<F, R>>>| {
                 let (port, calls) = public.clone();
                 async move {
-                    let assignments = Rc::clone(slot_ctx.local().assignments());
+                    let assignments = Rc::clone(&slot_ctx.local().assignments);
                     // They come once the initial shards lead: the clients find the server ready
                     while has_initial_shards && !assignments.initialized() {
                         assignments.changed().await;
@@ -231,7 +231,7 @@ where
                     if port.authentication.is_enabled() {
                         // The token of each call is checked before the call is routed or read, as Go's
                         // interceptors do before its handler
-                        let (tasks, client) = (slot_ctx.local().tasks(), HttpClient::system());
+                        let (tasks, client) = (&slot_ctx.local().tasks, HttpClient::system());
                         let options = &port.authentication;
                         let made = new_authentication_provider(tasks, &client, options).await;
                         let provider = made.inspect_err(|error| {
@@ -288,7 +288,7 @@ where
                         .listen(port.address)
                         .shutdown_grace(SHUTDOWN_GRACE);
                     if port.authentication.is_enabled() {
-                        let (tasks, client) = (slot_ctx.local().tasks(), HttpClient::system());
+                        let (tasks, client) = (&slot_ctx.local().tasks, HttpClient::system());
                         let options = &port.authentication;
                         let made = new_authentication_provider(tasks, &client, options).await;
                         let provider = made.inspect_err(|error| {

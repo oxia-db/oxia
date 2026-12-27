@@ -55,7 +55,7 @@ pub struct CtlSlot<D: ShardDirector> {
     /// What the slot runs beside its messages, in a child of the context of the server. Once that
     /// context ends, the server closes: it is bound no more, and its assignments stay. The slot stops
     /// only after the data slots, whose calls it still answers.
-    tasks: Tasks,
+    pub(crate) tasks: Tasks,
     /// The instance that the server is bound to. None if the server has initial shards.
     pub(super) manifest: Option<Manifest<FsOf<D>>>,
     /// Held by a handshake as it binds the server: two coordinators may call at once, as one takes
@@ -64,7 +64,7 @@ pub struct CtlSlot<D: ShardDirector> {
     /// The data slot of each shard, and how many of those of each slot lead.
     pub(crate) routes: RefCell<RouteTable>,
     /// Gives the latest assignments, which the data slots watch, and the health checks.
-    assignments: Publisher<Arc<Assignments>>,
+    pub(super) assignments: Publisher<Arc<Assignments>>,
 }
 
 impl<D: ShardDirector> CtlSlot<D> {
@@ -96,11 +96,6 @@ impl<D: ShardDirector> CtlSlot<D> {
         }
     }
 
-    /// What the slot runs beside its messages, whose context ends with that of the server.
-    pub(crate) fn tasks(&self) -> &Tasks {
-        &self.tasks
-    }
-
     /// The instance that the server is bound to, if it is.
     pub(super) fn instance_id(&self) -> Option<&str> {
         self.manifest.as_ref().and_then(Manifest::instance_id)
@@ -109,11 +104,6 @@ impl<D: ShardDirector> CtlSlot<D> {
     /// The data slots of the server.
     pub(crate) fn data_slots(&self) -> impl Iterator<Item = SlotId> + use<D> {
         self.routes.borrow().slot_ids()
-    }
-
-    /// What gives the latest assignments.
-    pub(super) fn assignments(&self) -> &Publisher<Arc<Assignments>> {
-        &self.assignments
     }
 
     /// Binds the server to the instance `instance_id`, for good, one handshake at a time: once this
@@ -192,7 +182,7 @@ impl<D: ShardDirector + 'static> ServerInstance for SlotContext<CtlSlot<D>> {
     }
 
     fn is_closing(&self) -> bool {
-        self.local().tasks().is_closing()
+        self.local().tasks.is_closing()
     }
 }
 

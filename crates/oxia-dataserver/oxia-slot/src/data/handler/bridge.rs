@@ -28,10 +28,10 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
                 initial_shards,
                 reply,
             }) => {
-                let leading = lead_shards(&**self.director(), shards, initial_shards);
+                let leading = lead_shards(&*self.director, shards, initial_shards);
                 // A start that is cancelled doesn't wait for the shards that still open: the
                 // stop of the slot closes them
-                if let Some(led) = self.tasks().ctx().run_until_cancelled(leading).await {
+                if let Some(led) = self.tasks.ctx().run_until_cancelled(leading).await {
                     // The ctl slot may have stopped
                     let _ = reply.send(led);
                 }

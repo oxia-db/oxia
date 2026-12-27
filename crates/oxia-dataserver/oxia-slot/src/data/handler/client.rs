@@ -83,9 +83,9 @@ impl<D: ShardDirector + 'static> ClientService<D> {
     pub(crate) fn new(slot_ctx: &SlotContext<DataSlot<D>>) -> Self {
         let slot = slot_ctx.local();
         ClientService {
-            director: Rc::clone(slot.director()),
-            assignments: Rc::clone(slot.assignments()),
-            tasks: Rc::clone(slot.tasks()),
+            director: Rc::clone(&slot.director),
+            assignments: Rc::clone(&slot.assignments),
+            tasks: Rc::clone(&slot.tasks),
         }
     }
 

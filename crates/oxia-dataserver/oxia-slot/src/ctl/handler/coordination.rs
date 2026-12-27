@@ -77,7 +77,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CtlService<D> {
             .map_err(|_| Status::invalid_argument("instance id must be UTF-8"))?;
         let slot_ctx = self.slot_ctx.clone();
         // Even if the coordinator goes away: the write of the MANIFEST isn't cut halfway
-        let tasks = self.slot_ctx.local().tasks();
+        let tasks = &self.slot_ctx.local().tasks;
         let bound = tasks.run(async move { slot_ctx.local().bind(&instance_id).await });
         let panicked = || Status::internal("the shard ended the call without a status");
         let status = match bound.await.ok_or_else(panicked)? {
@@ -133,7 +133,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CtlService<D> {
             }
             Ok(())
         };
-        let ended = slot.tasks().ctx().run_until_cancelled(pushed).await;
+        let ended = slot.tasks.ctx().run_until_cancelled(pushed).await;
         ended.unwrap_or(Ok(())).inspect_err(|error: &Status| {
             tracing::warn!(peer, %error, "Failed to provide shards assignments updates");
         })?;

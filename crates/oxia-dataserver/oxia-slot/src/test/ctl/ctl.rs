@@ -46,7 +46,7 @@ async fn test_ctl_slot_refuses_the_changes_once_the_server_closes() {
         .add_server(|slot_ctx: SlotContext<TestCtl>| async move {
             let slot = slot_ctx.local();
             slot.assign(leading("server1")).unwrap();
-            slot.tasks().ctx().cancel();
+            slot.tasks.ctx().cancel();
             let refused = slot.assign(leading("server2")).unwrap_err();
             assert!(matches!(refused, SlotError::ServerClosing), "{refused}");
             let refused = slot.bind(INSTANCE).await.unwrap_err();
@@ -152,7 +152,7 @@ async fn test_ctl_close() {
     let mut env = Env::new(Start::Bound).await;
     env.ctl.assign(assignments("server1")).unwrap();
     assert_eq!(env.given().unwrap().leader(1), Some(&b"server1"[..]));
-    env.ctl.tasks().ctx().cancel();
+    env.ctl.tasks.ctx().cancel();
     let refused = env.ctl.assign(assignments("server2")).unwrap_err();
     assert!(matches!(refused, SlotError::ServerClosing), "{refused}");
     assert!(env.given().is_none());

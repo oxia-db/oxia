@@ -49,7 +49,7 @@ use crate::tests::fixtures::{
 #[compio::test]
 async fn test_data_slot_find_slot_races() {
     let check = async |slot_ctx: &SlotContext<TestData>| {
-        let director = slot_ctx.local().director();
+        let director = &slot_ctx.local().director;
         let (here, there) = (Some(SlotId::new(0)), Some(SlotId::new(1)));
 
         // Two calls open the shard: the second finds the one that the first made
@@ -121,7 +121,7 @@ async fn test_data_slot_find_slot_remembers_the_other_slots() {
         assert_eq!(TestData::recall_slot(slot_ctx, 2), None);
         assert_eq!(open(slot_ctx, 2).await, there);
         assert_eq!(TestData::recall_slot(slot_ctx, 2), there);
-        assert!(state.director().get(2, None).is_err());
+        assert!(state.director.get(2, None).is_err());
     };
     on_data_slot(Start::Bound, check, stop).await;
 }
@@ -177,7 +177,7 @@ async fn test_data_slot_instance_id() {
 #[compio::test]
 async fn test_data_slot_release_shard() {
     let check = async |slot_ctx: &SlotContext<TestData>| {
-        let director = slot_ctx.local().director();
+        let director = &slot_ctx.local().director;
         open(slot_ctx, 1).await;
         let deleted = director.get(1, None).unwrap();
         deleted.delete(NAMESPACE, -1).await.unwrap();
@@ -214,7 +214,7 @@ async fn test_data_slot_takes_the_assignments() {
         Arc::default(),
         LeaderCount::default(),
     );
-    let assignments = slot.assignments();
+    let assignments = &slot.assignments;
     assert!(!assignments.initialized());
     assignments.changed().await;
     assert_eq!(assignments.leader(1), Some(b"server2".to_vec()));
@@ -245,13 +245,13 @@ async fn test_data_slot_stop_waits_for_its_tasks() {
         let state = slot_ctx.local();
         let done = Rc::new(Cell::new(false));
         let change = Rc::clone(&done);
-        state.tasks().spawn(async move {
+        state.tasks.spawn(async move {
             oxia_rt::sleep(Duration::from_millis(20)).await;
             change.set(true);
         });
         state.stop(slot_ctx).await;
         assert!(done.get());
-        assert!(state.tasks().is_closing());
+        assert!(state.tasks.is_closing());
     };
     on_data_slot(Start::Bound, check, stop).await;
 }
@@ -266,27 +266,27 @@ async fn test_data_slot_shuts_down() {
         lead(slot_ctx, 1).await.unwrap();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let follower = listener.local_addr().unwrap().to_string();
-        let replication_provider = state.director().replication_provider();
+        let replication_provider = state.director.replication_provider();
         let replicate = replication_provider.get_replicate_stream(&follower, NAMESPACE, 1, 1, &[]);
         let mut replicate = pin!(replicate);
         assert!(poll_now(replicate.as_mut()).is_pending());
 
-        let mut changed = pin!(state.assignments().changed());
+        let mut changed = pin!(state.assignments.changed());
         assert!(poll_now(changed.as_mut()).is_pending());
 
         state.on_shutdown(slot_ctx).await;
-        assert!(state.tasks().is_closing());
+        assert!(state.tasks.is_closing());
         // They close
         assert!(poll_now(changed).is_ready());
         assert_eq!(replicate.await.err().unwrap().code(), Code::Cancelled);
-        let closed = state.director().get(1, None).unwrap();
+        let closed = state.director.get(1, None).unwrap();
         let error = closed.get_status().await.unwrap_err();
         assert!(matches!(error, ShardError::Closed), "{error}");
         // The ctl slot placed it here, and its answer doesn't have the slot serve again
         assert_eq!(open(slot_ctx, 2).await, None);
-        assert!(state.director().get(2, None).is_err());
+        assert!(state.director.get(2, None).is_err());
         assert_eq!(ask(slot_ctx, 2, false).await, Some(SlotId::new(0)));
-        assert!(state.tasks().is_closing());
+        assert!(state.tasks.is_closing());
         // It gives no answer: the ctl slot takes it for one that has stopped
         let error = lead(slot_ctx, 1).await.unwrap_err();
         assert!(matches!(error, SlotError::SlotStopped), "{error}");

@@ -73,7 +73,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
         tracing::info!(%namespace, shard, term, "Received NewTerm request");
         let config = request.options.as_option().map(new_term_config);
         let fenced = async {
-            let shard = self.slot_ctx.local().director().get(shard, None)?;
+            let shard = self.slot_ctx.local().director.get(shard, None)?;
             shard.new_term(&namespace, Some(term), config).await
         };
         let head = fenced
@@ -90,7 +90,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
         tracing::info!(shard, term, "Received BecomeLeader request");
         let leadership = leadership(request);
         let led = async {
-            let shard = self.slot_ctx.local().director().get(shard, None)?;
+            let shard = self.slot_ctx.local().director.get(shard, None)?;
             shard.become_leader(&namespace, leadership).await
         };
         led.await
@@ -107,7 +107,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
         let (shard, term) = (request.shard, request.term);
         tracing::info!(shard, term, %follower, "Received AddFollower request");
         let added = async {
-            let leader = get_leader(&**self.slot_ctx.local().director(), shard)?;
+            let leader = get_leader(&*self.slot_ctx.local().director, shard)?;
             leader.add_follower(new_follower(request)).await
         };
         added.await.inspect_err(|error| {
@@ -128,7 +128,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
         let (shard, term, target_shard) = (request.shard, request.term, request.target_shard);
         tracing::info!(shard, term, %follower, target_shard, "Received RemoveObserver request");
         let removed = async {
-            let leader = get_leader(&**self.slot_ctx.local().director(), shard)?;
+            let leader = get_leader(&*self.slot_ctx.local().director, shard)?;
             leader.remove_observer(term, &follower, target_shard).await
         };
         removed.await.inspect_err(|error| {
@@ -145,7 +145,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
         let (shard, term, frozen) = (request.shard, request.term, request.frozen);
         tracing::info!(shard, term, frozen, "Received FreezeShard request");
         let head_offset = async {
-            let leader = get_leader(&**self.slot_ctx.local().director(), shard)?;
+            let leader = get_leader(&*self.slot_ctx.local().director, shard)?;
             leader.freeze(term, frozen).await
         };
         let head_offset = head_offset
@@ -163,13 +163,13 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
     /// call.
     async fn delete_shard(&self, request: Request<RequestView<DeleteShardRequest>>) -> Answer {
         let (slot_ctx, request) = (self.slot_ctx.clone(), request.into_inner());
-        let tasks = Rc::clone(slot_ctx.local().tasks());
+        let tasks = Rc::clone(&slot_ctx.local().tasks);
         let deleted = tasks.run(async move {
             let request = request.reborrow();
             let namespace = String::from_utf8_lossy(request.namespace);
             let (shard, term) = (request.shard, request.term);
             let deleted = async {
-                let shard = slot_ctx.local().director().get(shard, None)?;
+                let shard = slot_ctx.local().director.get(shard, None)?;
                 shard.delete(&namespace, term).await
             };
             deleted
@@ -185,7 +185,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
     /// The status of the shard, whatever its role.
     async fn get_status(&self, request: Request<RequestView<GetStatusRequest>>) -> Answer {
         let request = request.get_ref().reborrow();
-        let shard = self.slot_ctx.local().director().get(request.shard, None)?;
+        let shard = self.slot_ctx.local().director.get(request.shard, None)?;
         let status = shard.get_status().await?;
         Ok(Response::new(get_status_response(status).encode_to_bytes()))
     }

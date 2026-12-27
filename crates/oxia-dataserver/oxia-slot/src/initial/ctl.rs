@@ -43,7 +43,7 @@ pub(crate) async fn lead_initial_shards<D: ShardDirector>(
     shards: InitialShards,
     mail: impl AsyncFn(SlotId, ToData),
 ) -> Result<(), SlotError> {
-    if slot.tasks().is_closing() {
+    if slot.tasks.is_closing() {
         return Err(SlotError::ServerClosing);
     }
     let count = shards.count.max(1);

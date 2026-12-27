@@ -194,7 +194,7 @@ pub(super) async fn simulate_with<R: ReplicationProvider + 'static>(
                 let _logged = oxia_db::tests::log_to_nowhere();
                 let env = Env {
                     fs: FS.take().unwrap(),
-                    director: Rc::clone(slot_ctx.local().director()),
+                    director: Rc::clone(&slot_ctx.local().director),
                     service: CoordinationService::new(slot_ctx),
                     wal_dir,
                 };
