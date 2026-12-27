@@ -12,4 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The end of the process of an Oxia binary on a panic.
+//! The end of the process of an Oxia binary on a panic, as Go's process ends on that of any of its
+//! goroutines, and as TiKV's does.
+
+mod hook;
+
+pub use self::hook::exit_on_panic;
