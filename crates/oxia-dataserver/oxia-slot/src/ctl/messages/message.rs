@@ -14,9 +14,9 @@
 
 //! The messages of the ctl slot.
 
-use super::{FindOrAssign, Left};
+use super::{FindOrAssign, Lead, Left};
 
-/// What the ctl slot is told by a data slot. Its mailbox gives the changes of
+/// What the ctl slot is told, by a data slot or as the server starts. Its mailbox gives the changes of
 /// the table of shards one order. What a coordinator changes in the whole server comes as calls,
 /// to `CtlService`.
 #[derive(Debug)]
@@ -25,4 +25,6 @@ pub enum ToCtl {
     FindOrAssign(FindOrAssign),
     /// A shard was deleted on its slot.
     Left(Left),
+    /// Have the data slots lead the initial shards.
+    Lead(Lead),
 }

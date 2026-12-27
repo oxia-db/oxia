@@ -87,6 +87,13 @@ pub(crate) fn new_data_slot(
     DataSlot::new(ctx, &slot_config, &shared, leaders)
 }
 
+/// The initial shards of a server.
+pub(crate) const SHARDS: InitialShards = InitialShards {
+    count: 3,
+    key_sorting: KeySortingType::NATURAL,
+    notifications_enabled: true,
+};
+
 /// What a ctl slot starts with.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Start {

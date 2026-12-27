@@ -31,6 +31,7 @@ use super::{DataSlotConfig, SharedState};
 use crate::admission::ServerInstance;
 use crate::assignments::SlotAssignments;
 use crate::ctl::CtlSlot;
+use crate::initial::{LeadShards, handle_lead_shards};
 
 #[cfg(test)]
 #[path = "../test/data/data.rs"]
@@ -107,11 +108,15 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
 }
 
 impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
-    /// A data slot gets no message: its shards come with the calls of the coordinator, and the data
-    /// slots ask the ctl slot, not the other way round. grpc-compio asks for one.
-    type Message = ();
+    /// Only for a server that has initial shards, as it starts. A data slot of a cluster gets no
+    /// message at all: its shards come with the calls of the coordinator, and the data slots ask the
+    /// ctl slot, not the other way round. It is temporary, as `initial` is: the message is `()` then, as
+    /// grpc-compio asks for one.
+    type Message = LeadShards;
 
-    async fn on_message(&self, _: &SlotContext<Self>, (): ()) {}
+    async fn on_message(&self, _: &SlotContext<Self>, message: LeadShards) {
+        handle_lead_shards(self.tasks.ctx(), &*self.director, message).await;
+    }
 
     /// Refuses the calls from now on, if the context of the server hasn't
     /// ended, ends the streams of the assignments and the watches of the
