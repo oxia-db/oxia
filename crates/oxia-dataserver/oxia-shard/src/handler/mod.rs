@@ -24,7 +24,7 @@
 //!
 //! A call through the control loop is a [`ShardChange`](crate::messages::ShardChange), which waits for its
 //! turn. A direct one never
-//! reaches the loop: it takes what the shard [shows](crate::view::View), and goes on with that while
+//! reaches the loop: it takes what the shard [shows](crate::shard::View), and goes on with that while
 //! the shard changes.
 
 mod control;

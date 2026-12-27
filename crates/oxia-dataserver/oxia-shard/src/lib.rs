@@ -27,7 +27,7 @@
 //!
 //! There are three paths into a shard:
 //!
-//! - the clients: they are served directly, by what the leader shows (`view`), and never go through
+//! - the clients: they are served directly, by what the leader shows (`shard`), and never go through
 //!   the control loop. Neither does the status;
 //! - the coordinator, and
 //! - the leaders on other servers: they ask for changes, a channel for each of the two.
@@ -53,7 +53,6 @@ pub mod replication;
 mod shard;
 mod shard_control;
 mod state;
-mod view;
 
 use futures_util::Stream;
 use oxia_proto::io::oxia::proto::v1::{
@@ -65,7 +64,7 @@ use roble::Fs;
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::{Director, LeaderCount};
 pub use self::handler::MAX_WRITE_STREAM_PENDING_WRITES;
-pub use self::shard::Shard;
+pub use self::shard::{Role, Shard, ShardStatus};
 pub use self::state::fenced::FencedHead;
 pub use self::state::leader::{
     FollowerHead, Leadership, NewFollower, Notifications, Observer, Promise, SequenceUpdates,
@@ -77,8 +76,6 @@ pub use oxia_db::{Gets, Keys, Records};
 /// What the coordinator sets for a new term, beyond its number, the range of a split child, the
 /// statistics of the database of a shard, and the offset of no entry.
 pub use oxia_db::{INVALID_OFFSET, NewTermConfig, SplitRange, Stats};
-
-pub use self::view::{Role, ShardStatus};
 
 use self::error::ShardError;
 
