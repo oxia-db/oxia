@@ -17,13 +17,18 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use fanwal::Buffer;
-use oxia_db::Factory;
-use oxia_db::tests::CapturedLogs;
+use fanwal::{Buffer, Log as Wal};
+use oxia_db::tests::{CapturedLogs, put, puts, write_entry};
+use oxia_db::{Factory, INVALID_OFFSET};
+use oxia_key::compare::Encoder;
+use oxia_proto::replication::LogEntry;
 use roble::sim::SimFs;
 
-use crate::log::tests::{TempDir, databases, log_buffer, log_config};
+use crate::log::tests::{
+    TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
+};
 use crate::replication::tests::FakeReplicationProvider;
+use crate::tests::files::Files;
 use crate::tests::new_shard;
 use crate::{DirectorConfig, LogConfig, Shard};
 
@@ -63,6 +68,47 @@ impl Env {
     /// As [`shard`](Self::shard), in `namespace`.
     pub(crate) fn shard_in(&self, namespace: &str) -> Lc {
         new_shard(SHARD, namespace, self.config())
+    }
+
+    /// The log and the database of the shard, for a test of a state that no shard has.
+    pub(in crate::state::leader) async fn open_files(&self) -> Files {
+        let shard = self.shard();
+        let key_sorting = Some(Encoder::Hierarchical);
+        let opened = shard.open_files(key_sorting).await;
+        (shard, opened.unwrap())
+    }
+
+    pub(in crate::state::leader) async fn append_writes(&self, offsets: std::ops::Range<i64>) {
+        for offset in offsets {
+            let request = puts(vec![put(format!("key-{offset}"), "v")]);
+            self.append(&write_entry(offset, request)).await;
+        }
+    }
+
+    /// Appends `entry` to the log of the shard: a log that ends before it
+    /// starts over at it.
+    pub(in crate::state::leader) async fn append(&self, entry: &LogEntry) {
+        let wal = self.open_wal(NAMESPACE).await;
+        if wal.next_offset() < entry.offset as u64 {
+            wal.reset(entry.offset as u64, 0).await.unwrap();
+        }
+        append(&wal, entry).await.unwrap();
+        wal.close().await.unwrap();
+    }
+
+    /// Opens the log of the shard of `namespace`, which starts at 0.
+    pub(crate) async fn open_wal(&self, namespace: &str) -> Wal {
+        let opened = open_log(&self.wal, namespace, SHARD, INVALID_OFFSET);
+        opened.await.unwrap().wal().clone()
+    }
+
+    /// The environment with segments of `segment_size` in its logs: small
+    /// ones for a test that fills one, which the log trims once applied.
+    pub(in crate::state::leader) fn with_segment_size(self, segment_size: u64) -> Env {
+        Env {
+            wal: log_config_with(&self.wal_dir.0, segment_size),
+            ..self
+        }
     }
 
     fn new() -> Self {
