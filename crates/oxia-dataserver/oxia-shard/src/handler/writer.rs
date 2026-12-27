@@ -14,9 +14,11 @@
 
 //! The writes of the clients of a shard: its [`ShardWriter`].
 
+use std::collections::VecDeque;
 use std::rc::Rc;
 
-use futures_util::{Stream, TryFutureExt, TryStreamExt, stream};
+use futures_util::future::OptionFuture;
+use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use oxia_async::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use roble::Fs;
@@ -41,25 +43,40 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for Shard<F,
         &self,
         requests: impl Stream<Item = Result<WriteRequest, E>>,
     ) -> impl Stream<Item = Result<WriteResponse, E>> {
-        let written = requests
-            .and_then(async |request| Ok(self.write(request).await?.map_err(E::from)))
-            .try_buffered(MAX_WRITE_STREAM_PENDING_WRITES);
+        // The write that waits for room in the log stays in it, and the next request waits for that one
+        let taken = requests.and_then(async |request| Ok(self.write(request).await?));
         let started = async move {
             let streams = CancellationToken::clone(self.leader()?.replica.streams());
             // One future for the whole stream: each takes a lock
             let ended = Box::pin(streams.cancelled_owned());
+            let state = (Box::pin(taken.fuse()), VecDeque::new(), ended);
             Ok(stream::try_unfold(
-                (Box::pin(written), ended),
-                async |(mut written, mut ended)| {
-                    let response = tokio::select! {
-                        biased;
-                        () = &mut ended => {
-                            let role = Role::Leader;
-                            Err(ShardError::NotLeader { role }.into())
+                state,
+                async |(mut taken, mut promises, mut ended)| {
+                    loop {
+                        let has_room = promises.len() < MAX_WRITE_STREAM_PENDING_WRITES;
+                        let first: Option<&mut Promise<_>> = promises.front_mut();
+                        if first.is_none() && taken.is_done() {
+                            return Ok(None);
                         }
-                        response = written.try_next() => response,
-                    };
-                    Ok(response?.map(|response| (response, (written, ended))))
+                        tokio::select! {
+                            biased;
+                            () = &mut ended => {
+                                let role = Role::Leader;
+                                return Err(ShardError::NotLeader { role }.into());
+                            }
+                            // In the order of the writes, so only the first is waited for. They go before the
+                            // writes: one that gives way to the other tasks would go on at once otherwise,
+                            // while there are responses to give
+                            Some(response) = OptionFuture::from(first) => {
+                                promises.pop_front();
+                                return Ok(Some((response?, (taken, promises, ended))));
+                            }
+                            promise = taken.next(), if has_room && !taken.is_done() => {
+                                promises.extend(promise.transpose()?);
+                            }
+                        }
+                    }
                 },
             ))
         };

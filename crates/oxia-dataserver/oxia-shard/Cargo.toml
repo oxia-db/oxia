@@ -26,7 +26,7 @@ publish.workspace = true
 buffa.workspace = true
 bytes.workspace = true
 fanwal.workspace = true
-futures-util = { workspace = true, features = ["alloc"] }
+futures-util.workspace = true
 http.workspace = true
 oxia-async.workspace = true
 oxia-backoff.workspace = true

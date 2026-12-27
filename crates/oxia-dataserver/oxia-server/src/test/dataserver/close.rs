@@ -15,19 +15,21 @@
 use std::fs::File;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use buffa::Message;
-use oxia_config::DataServerConfig;
+use oxia_config::{DataServerConfig, InitialShards};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
-use oxia_proto::replication::{NewTermRequest, NewTermResponse};
+use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
+use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
 use oxia_rt::spawn;
+use oxia_shard::MAX_WRITE_STREAM_PENDING_WRITES;
 use oxia_shard::replication::tests::FakeReplicationProvider;
 
 use super::fixtures::{
     DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, are_free, assert_ready, bind, boot,
     config, connect, coordinate, health, new_server, new_server_with, new_term_request,
-    panic_on_logs, ports, run_alone, start, wait_free,
+    panic_on_logs, ports, run_alone, standalone, start, wait_free,
 };
 use crate::{CancellationToken, DataServer};
 
@@ -169,6 +171,56 @@ async fn test_server_end_ends_the_follower_of_its_file() {
         oxia_rt::sleep(Duration::from_millis(500)).await;
         assert_eq!(changes(), before + 1, "{closes}");
     }
+}
+
+/// A client that sends writes and reads nothing holds up the close no longer than the 5 s that a port
+/// gives its calls. More of its responses wait than the queue of the call has room for: the handler
+/// waits for room then, and hears that the client is gone as the port cuts the call.
+#[compio::test]
+async fn test_server_close_ends_the_writes_of_a_client_that_reads_nothing() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-close-writes");
+    let shards = InitialShards {
+        count: 1,
+        key_sorting: KeySortingType::NATURAL,
+        notifications_enabled: false,
+    };
+    let server = boot(standalone(config(1, &dir), shards)).await.unwrap();
+    let headers = [("shard-id", "0"), ("namespace", "default")];
+    let headers = headers.map(|(name, value)| {
+        let value = http::HeaderValue::from_static(value);
+        (http::HeaderName::from_static(name), value)
+    });
+    let client = connect(server.public_port());
+    let path = "/io.oxia.proto.v1.OxiaClient/WriteStream";
+    let headers = http::HeaderMap::from_iter(headers);
+    let stream = client.open(path, headers, None).await.unwrap();
+    let write = WriteRequest {
+        shard: Some(0),
+        puts: vec![PutRequest {
+            key: b"k".to_vec(),
+            value: vec![b'v'; 100],
+            ..PutRequest::default()
+        }],
+        ..WriteRequest::default()
+    };
+    let write = write.encode_to_bytes();
+    let mut sent = 0;
+    // It ends as nothing takes the writes any more
+    while let Ok(taken) =
+        oxia_rt::timeout(Duration::from_secs(1), stream.send_message(write.clone())).await
+    {
+        taken.unwrap();
+        sent += 1;
+    }
+    assert!(sent > 2 * MAX_WRITE_STREAM_PENDING_WRITES, "{sent}");
+
+    let closing = Instant::now();
+    let closed = oxia_rt::timeout(Duration::from_secs(20), server.close()).await;
+    closed.expect("the client holds up the close").unwrap();
+    let took = closing.elapsed();
+    assert!(took < Duration::from_secs(8), "{took:?}");
+    drop(stream);
 }
 
 /// A slot that panics in the middle of the close ends it too, and the close says

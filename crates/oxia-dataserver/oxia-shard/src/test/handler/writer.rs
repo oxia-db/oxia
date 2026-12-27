@@ -12,19 +12,34 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::Cell;
 use std::pin::pin;
+use std::task::Poll;
 use std::time::Duration;
 
 use futures_util::StreamExt;
 use oxia_db::tests::{poll_now, put, puts};
 
 use super::*;
-use crate::director::tests::{NAMESPACE, lead, simulate};
+use crate::director::tests::{Env, NAMESPACE, Sd, lead, simulate};
 use crate::{Leadership, Role, ShardControl, ShardDirector, ShardReplication};
 
 /// `n` writes of a record each.
 fn writes(n: usize) -> impl Stream<Item = Result<WriteRequest, ShardError>> {
     stream::iter((0..n).map(|i| Ok(puts(vec![put(format!("k{i}"), "v")]))))
+}
+
+/// A shard that leads, and has no follower: no write is committed.
+async fn lead_without_a_majority(env: &Env) -> Rc<Sd> {
+    let sd = env.director.get_or_create(1).unwrap();
+    sd.new_term(NAMESPACE, Some(1), None).await.unwrap();
+    let leadership = Leadership {
+        term: 1,
+        replication_factor: 2,
+        ..Leadership::default()
+    };
+    sd.become_leader(NAMESPACE, leadership).await.unwrap();
+    sd
 }
 
 /// The responses come in the order of the writes, and the stream ends after the last.
@@ -37,6 +52,61 @@ async fn it_answers_the_writes_in_their_order() {
         let versions: Vec<_> = versions.try_collect().await.unwrap();
         assert_eq!(versions, [0, 1, 2, 3, 4]);
         assert!(pin!(sd.write_stream(writes(0))).next().await.is_none());
+        sd.close().await.unwrap();
+    })
+    .await;
+}
+
+/// Five streams have more writes in work than a term has room for. A write that waits for room is
+/// taken once, though its stream gives responses meanwhile.
+#[compio::test]
+async fn it_takes_a_write_that_waits_for_room_once() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        let count = 3 * MAX_WRITE_STREAM_PENDING_WRITES;
+        let stream = async || -> Vec<i64> {
+            let versions = sd.write_stream(writes(count));
+            let versions = versions.map_ok(|response| response.puts[0].version.version_id);
+            versions.try_collect().await.unwrap()
+        };
+        let (a, b, c, d, e) = tokio::join!(stream(), stream(), stream(), stream(), stream());
+        let all = [a, b, c, d, e];
+        assert!(all.iter().all(|versions| versions.is_sorted()));
+        let mut all = all.concat();
+        all.sort_unstable();
+        let total = i64::try_from(5 * count).unwrap();
+        assert!(all.into_iter().eq(0..total));
+        assert_eq!(sd.applied_offset().await, total - 1);
+        sd.close().await.unwrap();
+    })
+    .await;
+}
+
+/// It gives way to the other tasks after 64 writes, though the client has more of them ready, and there
+/// are responses to give.
+#[compio::test]
+async fn it_gives_way_between_the_writes() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        let count = 4 * MAX_WRITE_STREAM_PENDING_WRITES;
+        let taken = Cell::new(0);
+        let requests = writes(count).inspect(|_| taken.set(taken.get() + 1));
+        let mut stream = pin!(sd.write_stream(requests));
+        let (mut given, mut before) = (0, 0);
+        while given < count {
+            match poll_now(pin!(stream.next())) {
+                Poll::Ready(response) => {
+                    response.unwrap().unwrap();
+                    given += 1;
+                }
+                Poll::Pending => {
+                    // One more is taken, and waits for its turn
+                    assert!(taken.get() - before <= 65, "{} {before}", taken.get());
+                    before = taken.get();
+                    oxia_rt::yield_now().await;
+                }
+            }
+        }
         sd.close().await.unwrap();
     })
     .await;
@@ -69,6 +139,24 @@ async fn it_ends_with_the_first_error() {
     .await;
 }
 
+/// An error of the requests ends it at once, before the responses that wait for a majority.
+#[compio::test]
+async fn it_ends_with_an_error_before_the_responses_that_wait() {
+    simulate(async |env| {
+        let sd = lead_without_a_majority(&env).await;
+        let requests = writes(3).chain(stream::iter([Err(ShardError::SessionNotFound)]));
+        let mut stream = pin!(sd.write_stream(requests));
+        let ended = oxia_rt::timeout(Duration::from_secs(10), stream.next()).await;
+        let ended = ended.expect("it waits for no response");
+        assert!(
+            matches!(ended, Some(Err(ShardError::SessionNotFound))),
+            "{ended:?}"
+        );
+        sd.close().await.unwrap();
+    })
+    .await;
+}
+
 /// The writes that the shard took go on without the stream.
 #[compio::test]
 async fn it_leaves_its_writes_to_the_shard_as_it_is_dropped() {
@@ -91,15 +179,7 @@ async fn it_leaves_its_writes_to_the_shard_as_it_is_dropped() {
 #[compio::test]
 async fn it_takes_the_writes_up_to_the_limit() {
     simulate(async |env| {
-        // There is no follower: no write is committed
-        let sd = env.director.get_or_create(1).unwrap();
-        sd.new_term(NAMESPACE, Some(1), None).await.unwrap();
-        let leadership = Leadership {
-            term: 1,
-            replication_factor: 2,
-            ..Leadership::default()
-        };
-        sd.become_leader(NAMESPACE, leadership).await.unwrap();
+        let sd = lead_without_a_majority(&env).await;
         let total = MAX_WRITE_STREAM_PENDING_WRITES + 100;
         let mut stream = pin!(sd.write_stream(writes(total)));
         let last = i64::try_from(MAX_WRITE_STREAM_PENDING_WRITES).unwrap() - 1;
