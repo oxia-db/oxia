@@ -28,7 +28,7 @@ mod tests;
 /// slots. The first call that opens a shard has the ctl assign it a slot, which it keeps until it is
 /// deleted, or the process ends.
 // TODO: once the coordinator is in Rust, it can assign the slot of each shard, as it sees the load of
-// all servers (docs/rust/6-coordinator.md). The calculation of `assign` goes then.
+// all servers (docs/rust/6-coordinator.md §5.1). The calculation of `assign` goes then.
 #[derive(Debug)]
 pub(super) struct RouteTable {
     routes: HashMap<i64, SlotId>,

@@ -185,6 +185,9 @@ by shard id behind a read-write lock.
   it will lead here, and it never moves. When a server starts and all its shards come at
   once, none leads yet, and the number of shards decides alone: the leaders can still
   gather on one slot. The load counts for the shards that come later.
+- **Later, the coordinator can assign the slots**, once it is in Rust: it sees the load of
+  all servers, and picks the leaders. It is a proposal
+  ([the coordinator](6-coordinator.md) §5.1).
 - **Only a call of the server's own instance opens a shard**: the ctl slot checks it
   before it assigns anything, and the token of the call is checked before that.
 - **Making.** The ctl slot tells no slot that a shard is its own. The slot that the call

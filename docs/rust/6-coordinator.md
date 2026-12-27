@@ -263,6 +263,31 @@ a gRPC service (D19):
 - **Embedded** (D3), the coordinator is part of the library, so a host process can run
   a whole cluster ([architecture](2-architecture.md) §6).
 
+### 5.1 Who assigns the slots
+
+A proposal, which comes with the Rust coordinator: until then, there is nothing of it in
+the protocol or in the code. Today a data server assigns the slots of its shards itself
+([routing](3-routing.md) §6): the coordinator knows servers, not their slots. A Rust one
+could do better, as it sees the load of all servers, and picks the leaders.
+
+The coordinator tells the server in its `Handshake` which of two modes it wants:
+
+| Mode | Who assigns the slot of a shard |
+|---|---|
+| `Hosted`, the default | The server, as now. Its value is 0, so it is what a coordinator that doesn't know the field gets, such as Go's. |
+| `Coordinator` | The coordinator. A call that opens a shard without saying its slot is refused. |
+
+The second mode needs three things:
+
+- **The number of slots**, which the server gives in its answer to the handshake.
+- **The slot of a shard**, which the coordinator names as it opens the shard, e.g. in
+  `NewTerm`.
+- **The load of each slot**, which the server reports.
+
+**Open: what a change of mode does**, as when a Go coordinator takes over from a Rust one,
+or the reverse. Proposed: a shard keeps its slot until the process ends, whoever assigned
+it, as a shard never moves (D11). The new mode is for the shards that open from then on.
+
 ## 6. What converting it takes
 
 ### 6.1 The coordinator
