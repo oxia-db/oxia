@@ -1351,6 +1351,113 @@ func TestLeaderController_AddFollower_Truncate(t *testing.T) {
 	assert.NoError(t, walFactory.Close())
 }
 
+// A follower that led a term whose entries never reached a quorum, and missed
+// the election of the leader, gets its uncommitted entries truncated.
+func TestLeaderController_AddFollower_TruncateDeposedLeader(t *testing.T) {
+	var shard int64 = 1
+
+	kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+	assert.NoError(t, err)
+	walFactory := wal.NewWalFactory(&wal.FactoryOptions{BaseWalDir: t.TempDir()})
+
+	walObject, err := walFactory.NewWal(constant.DefaultNamespace, shard, nil)
+	assert.NoError(t, err)
+	db, err := database.NewDB(constant.DefaultNamespace, shard, kvFactory, proto.KeySortingType_HIERARCHICAL, 1*time.Hour, time2.SystemClock)
+	assert.NoError(t, err)
+
+	for i := int64(0); i < 10; i++ {
+		wr := &proto.WriteRequest{Puts: []*proto.PutRequest{{
+			Key:   "my-key",
+			Value: []byte(""),
+		}}}
+		value, err := pb.Marshal(wrapInLogEntryValue(wr))
+		assert.NoError(t, err)
+
+		assert.NoError(t, walObject.Append(&proto.LogEntry{
+			Term:   5,
+			Offset: i,
+			Value:  value,
+		}))
+
+		_, err = db.ProcessWrite(wr, i-1, 0, database.NoOpCallback)
+		assert.NoError(t, err)
+	}
+
+	assert.NoError(t, db.UpdateTerm(5, database.TermOptions{}))
+	assert.NoError(t, db.Close())
+	assert.NoError(t, walObject.Close())
+
+	rpcClient := rpc.NewMockRpcClient()
+
+	lc, err := NewLeaderController(&option.StorageOptions{}, constant.DefaultNamespace, shard, rpcClient, walFactory, kvFactory, nil)
+	assert.NoError(t, err)
+
+	_, err = lc.NewTerm(&proto.NewTermRequest{
+		Term:  7,
+		Shard: shard,
+	})
+	assert.NoError(t, err)
+
+	go func() {
+		for i := 0; i < 1; i++ {
+			req := <-rpcClient.AppendReqs
+
+			rpcClient.AckResps <- &proto.Ack{
+				Offset: req.Entry.Offset,
+			}
+		}
+	}()
+
+	_, err = lc.BecomeLeader(context.Background(), &proto.BecomeLeaderRequest{
+		Shard:             shard,
+		Term:              7,
+		ReplicationFactor: 3,
+		FollowerMaps: map[string]*proto.EntryId{
+			"f1": {Term: 5, Offset: 9},
+		},
+	})
+	assert.NoError(t, err)
+
+	// A follower whose head is later than the leader's own term is invalid
+	afRes, err := lc.AddFollower(&proto.AddFollowerRequest{
+		Shard:               shard,
+		Term:                7,
+		FollowerName:        "f2",
+		FollowerHeadEntryId: &proto.EntryId{Term: 8, Offset: 10},
+	})
+	assert.Nil(t, afRes)
+	assert.ErrorIs(t, err, constant.ErrInvalidTerm)
+
+	// f2 led term 6 and appended entry 10, which no other member has
+	afRes, err = lc.AddFollower(&proto.AddFollowerRequest{
+		Shard:               shard,
+		Term:                7,
+		FollowerName:        "f2",
+		FollowerHeadEntryId: &proto.EntryId{Term: 6, Offset: 10},
+	})
+	assert.Nil(t, afRes)
+	assert.ErrorIs(t, err, constant.ErrInvalidTerm, "without a commit offset")
+
+	rpcClient.TruncateResps <- rpc.TruncateResps{Response: &proto.TruncateResponse{HeadEntryId: &proto.EntryId{Term: 5, Offset: 9}}}
+
+	_, err = lc.AddFollower(&proto.AddFollowerRequest{
+		Shard:                shard,
+		Term:                 7,
+		FollowerName:         "f2",
+		FollowerHeadEntryId:  &proto.EntryId{Term: 6, Offset: 10},
+		FollowerCommitOffset: ptr(9),
+	})
+	require.NoError(t, err)
+
+	trReq := <-rpcClient.TruncateReqs
+	assert.EqualValues(t, 7, trReq.Term)
+	AssertProtoEqual(t, &proto.EntryId{Term: wal.InvalidTerm, Offset: 9}, trReq.HeadEntryId)
+
+	assert.NoError(t, lc.Close())
+	assert.NoError(t, kvFactory.Close())
+	assert.NoError(t, walFactory.Close())
+}
+
 func TestLeaderController_AddFollowerCheckTerm(t *testing.T) {
 	var shard int64 = 1
 
@@ -3787,6 +3894,51 @@ func TestLeaderController_BecomeLeaderWithFollowerBehindTheWalOfTheLeader(t *tes
 					assert.Fail(t, "the leader sent no entry to the follower")
 				}
 				assert.Empty(t, rpcClient.SendSnapshotStream.Requests, "the follower got a snapshot")
+			}
+		})
+	}
+}
+
+func TestLeaderControllerAddFollowerTruncatesAnEntryOfAnotherTermToTheCommitOffset(t *testing.T) {
+	for _, test := range []struct {
+		name                 string
+		followerOffset       int64
+		followerCommitOffset int64
+	}{
+		{name: "entry at the leader's head", followerOffset: 9, followerCommitOffset: 8},
+		{name: "leader's head past the follower's", followerOffset: 8, followerCommitOffset: 7},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			lc, rpcClient, closeAll := newLeaderWithWalAfter(t, 0, 10)
+			defer closeAll()
+			rpcClient.TruncateResps <- rpc.TruncateResps{Response: &proto.TruncateResponse{
+				HeadEntryId: &proto.EntryId{Term: 1, Offset: test.followerCommitOffset},
+			}}
+
+			_, err := lc.BecomeLeader(context.Background(),
+				&proto.BecomeLeaderRequest{Shard: 1, Term: 3, ReplicationFactor: 3})
+			require.NoError(t, err)
+			_, err = lc.AddFollower(&proto.AddFollowerRequest{
+				Shard:                1,
+				Term:                 3,
+				FollowerName:         "f1",
+				FollowerHeadEntryId:  &proto.EntryId{Term: 2, Offset: test.followerOffset},
+				FollowerCommitOffset: ptr(test.followerCommitOffset),
+			})
+			require.NoError(t, err)
+
+			select {
+			case req := <-rpcClient.TruncateReqs:
+				AssertProtoEqual(t, &proto.EntryId{Term: wal.InvalidTerm, Offset: test.followerCommitOffset},
+					req.HeadEntryId)
+			case <-time.After(10 * time.Second):
+				assert.Fail(t, "the follower didn't get truncated")
+			}
+			select {
+			case req := <-rpcClient.AppendReqs:
+				assert.EqualValues(t, test.followerCommitOffset+1, req.Entry.Offset)
+			case <-time.After(10 * time.Second):
+				assert.Fail(t, "the leader sent no entry to the follower")
 			}
 		})
 	}

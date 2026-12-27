@@ -74,10 +74,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         if head.term == leader_head.term && head.offset <= leader_head.offset {
             return Ok(head.offset);
         }
-        if head.term > leader_head.term {
+        // A member that led a term after the leader's head, without a quorum for its entries,
+        // gets them truncated below: only a term past the leader's own is invalid, or any term
+        // when the leader's log has none to compare
+        if head.term > term || leader_head.term == INVALID_TERM {
             return Err(ShardError::InvalidTerm {
                 term: head.term,
-                current: leader_head.term,
+                current: term,
             });
         }
         let mut last_common = highest_entry_of_term(log, head.term).await?;
@@ -90,6 +93,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
                 "No need to truncate follower"
             );
             return Ok(head.offset);
+        }
+        let term_mismatch = last_common.term != head.term;
+        if commit_offset.is_none() && term_mismatch && head.term > leader_head.term {
+            return Err(ShardError::InvalidTerm {
+                term: head.term,
+                current: term,
+            });
         }
         let first_offset = log.first_offset();
         let needs_snapshot = || {
@@ -106,7 +116,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         };
         if let Some(commit_offset) = commit_offset {
             let committed = commit_offset.min(head.offset);
-            if committed > last_common.offset {
+            if committed > last_common.offset || term_mismatch {
                 // The leader has what the member committed, even if it trimmed it
                 if committed + 1 < first_offset {
                     return Ok(needs_snapshot());
