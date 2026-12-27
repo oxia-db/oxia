@@ -220,7 +220,7 @@ TestGetAttrSetConvertsLabelTypes = { not_applicable = "Go's labels are a map of 
 TestGetAttrSetPanicsOnInvalidLabelType = { not_applicable = "Go's labels are a map of any value, which getAttrSet converts or refuses. Rust's are typed KeyValues." }
 TestHistogram_ExportedDataUnchanged = { ported = "oxia_metrics::histogram::tests::test_histogram_exported_data" }
 TestTimer_RecordsElapsedTime = { ported = "oxia_metrics::histogram::tests::test_timer_records_elapsed_time" }
-TestGaugeUnregisterStopsObserving = { ported = "oxia_metrics::gauge::tests::test_gauge_unregister_stops_observing" }
+TestGaugeUnregisterStopsObserving = { ported = "oxia_metrics::gauge::tests::test_gauge_stops_observing_once_dropped" }
 TestGaugeUnregisterLogsFailure = { not_applicable = "Go's Unregister logs the error of the SDK. Unregistering a Rust gauge drops nanometer's handle, which can't fail." }
 TestNewGaugeCallbackSkipsCanceledCollection = { not_applicable = "Go's callback checks the context of the collection, which may be canceled. A collection of the Rust SDK has no context." }
 TestNewGaugePanicsOnInvalidName = { not_applicable = "Go panics when the SDK refuses the name of an instrument. The names are Go's literals, and nanometer has no error to return." }
@@ -328,7 +328,7 @@ TestOxiaErrorServerStreamingClientRecvConvertsTheError = { not_applicable = "Go 
 TestUnary = { ported = "oxia_rpc::client::tests::test_calls_are_counted" }
 TestServerStream = { ported = "oxia_rpc::client::tests::test_calls_are_counted" }
 TestBidiStream = { ported = "oxia_rpc::client::tests::test_calls_are_counted" }
-TestRegisterPreInitializesSeries = { ported = "oxia_metrics::grpc::tests::test_register_pre_initializes_series" }
+TestRegisterPreInitializesSeries = { ported = "oxia_metrics::grpc::tests::test_register_metrics_pre_initializes_series" }
 TestMethodMetricsHandledWithUnknownCode = { not_applicable = "grpc-go keeps a code past Unauthenticated, which Go counts under its number. The Rust transport's Code has gRPC's codes alone, and Code::from_i32 reads an unknown number as Unknown." }
 TestSplitMethodNameWithoutService = { ported = "oxia_metrics::grpc::tests::test_split_method_name_without_service" }
 

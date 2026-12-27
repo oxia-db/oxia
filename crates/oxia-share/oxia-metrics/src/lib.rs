@@ -34,6 +34,7 @@ pub mod grpc;
 mod histogram;
 mod meters;
 mod metrics;
+mod options;
 mod unit;
 
 pub use counter::{Counter, UpDownCounter, new_counter, new_up_down_counter};
@@ -42,9 +43,10 @@ pub use gauge::{Gauge, SyncGauge, new_gauge, new_sync_gauge};
 pub use histogram::{
     Histogram, LatencyHistogram, new_bytes_histogram, new_count_histogram, new_latency_histogram,
 };
-pub use meters::{METER_NAME, labels_for_shard, meter};
+pub use meters::{labels_for_shard, meter};
 pub use metrics::{PrometheusMetrics, gather, meter_provider};
 pub use opentelemetry::KeyValue;
+pub use options::MetricOptions;
 pub use unit::Unit;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)

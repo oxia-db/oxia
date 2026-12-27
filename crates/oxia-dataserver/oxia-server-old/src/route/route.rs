@@ -31,7 +31,7 @@ use grpc_compio::BoxError;
 use grpc_compio::routing::{Lookup, Placement, Route, RouteKey, RouteRequest, SlotId};
 use grpc_compio::server::{Router, Routes, SlotContext};
 use http::HeaderMap;
-use oxia_metrics::grpc::register;
+use oxia_metrics::grpc::register_metrics;
 use oxia_proto::services::compat::oxia_client_server as compat;
 use oxia_proto::services::health::health_server::{self, HealthServer};
 use oxia_proto::services::replication::oxia_coordination_server::{self, OxiaCoordinationServer};
@@ -94,9 +94,9 @@ pub(crate) fn public_routes<D: ShardDirector + 'static>(
     let former = compat::OxiaClientServer::new(ClientService::new(slot_ctx))
         .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
     let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
-    register(v1::SERVICE_NAME);
-    register(compat::SERVICE_NAME);
-    register(health_server::SERVICE_NAME);
+    register_metrics(v1::SERVICE_NAME);
+    register_metrics(compat::SERVICE_NAME);
+    register_metrics(health_server::SERVICE_NAME);
     Routes::new(service)
         .add_service(former)
         .add_service(HealthServer::new(health))
@@ -111,9 +111,9 @@ pub(crate) fn internal_routes<D: ShardDirector + 'static>(
     let replication = OxiaLogReplicationServer::new(ReplicationService::new(slot_ctx))
         .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
     let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
-    register(oxia_coordination_server::SERVICE_NAME);
-    register(oxia_log_replication_server::SERVICE_NAME);
-    register(health_server::SERVICE_NAME);
+    register_metrics(oxia_coordination_server::SERVICE_NAME);
+    register_metrics(oxia_log_replication_server::SERVICE_NAME);
+    register_metrics(health_server::SERVICE_NAME);
     Routes::new(coordination)
         .add_service(replication)
         .add_service(HealthServer::new(health))
