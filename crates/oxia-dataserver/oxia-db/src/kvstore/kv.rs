@@ -14,8 +14,7 @@
 
 //! The store itself, as Go's `KV`.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::Cell;
 use std::ops::Bound;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -25,7 +24,6 @@ use oxia_metrics::{Counter, Histogram, LatencyHistogram};
 use roble::{Db, Fs, Scan};
 
 use super::iterators::{KeyIter, PrefixIter};
-use super::open::database_replaced;
 use super::write_batch::WriteBatch;
 use crate::DbError;
 use crate::kvstore::{Comparison, Snapshot, snapshot};
@@ -96,8 +94,6 @@ pub(crate) struct Kv<F: Fs> {
     pub(super) dir: PathBuf,
     pub(super) snapshots_dir: PathBuf,
     pub(super) snapshot_counter: Rc<Cell<i64>>,
-    pub(super) generations: Rc<RefCell<HashMap<String, u64>>>,
-    pub(super) generation_key: String,
     pub(super) batch_commit_latency: LatencyHistogram,
     pub(super) read_latency: LatencyHistogram,
     pub(super) write_bytes: Counter,
@@ -126,6 +122,13 @@ impl<F: Fs> Kv<F> {
             end: Vec::new(),
             prefix: Vec::new(),
         }
+    }
+
+    /// Reads the value of `key`, one that the database keeps for itself, into `buf`, and returns
+    /// whether there is one.
+    pub(crate) async fn get_equal(&self, key: &[u8], buf: &mut GetBuf) -> Result<bool, DbError> {
+        let config = IteratorConfig::NO_INTERNAL_KEYS;
+        self.get(key, Comparison::Equal, config, buf).await
     }
 
     /// Reads the key that `comparison` finds from `key` into `buf`, and
@@ -424,7 +427,6 @@ impl<F: Fs> Kv<F> {
     /// Closes the store and removes its files. Its directory is left behind,
     /// empty: roble's filesystem doesn't remove one.
     pub(crate) async fn delete(self) -> Result<(), DbError> {
-        database_replaced(&self.generations, &self.generation_key);
         self.db.destroy().await?;
         Ok(())
     }

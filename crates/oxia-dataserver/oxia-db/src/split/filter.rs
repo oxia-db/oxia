@@ -27,8 +27,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::term::{TERM_KEY, TERM_OPTIONS_KEY};
 use crate::db::{
-    CHECKSUM_KEY, COMMIT_OFFSET_KEY, FEATURE_FLAG_PREFIX, LAST_VERSION_ID_KEY, PointReader,
-    decode_entry, put_internal,
+    CHECKSUM_KEY, COMMIT_OFFSET_KEY, FEATURE_FLAG_PREFIX, LAST_VERSION_ID_KEY, decode_entry,
+    put_internal,
 };
 use crate::kvstore::{GetBuf, IteratorConfig, Kv, WriteBatch};
 use crate::notifications::{NOTIFICATIONS_PREFIX, decode_notification_batch};

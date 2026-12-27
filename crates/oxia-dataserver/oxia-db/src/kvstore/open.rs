@@ -14,8 +14,6 @@
 
 //! What the stores run on, and how one opens.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -155,8 +153,6 @@ impl<F: Fs> Factory<F> {
                 fs: self.env.fs.clone(),
                 snapshots_dir: self.snapshots_dir(shard),
                 snapshot_counter: Rc::clone(&self.snapshot_counter),
-                generations: Rc::clone(&self.generations),
-                generation_key: generation_key(namespace, shard),
                 dir,
                 batch_commit_latency: new_latency_histogram(
                     "oxia_server_kv_batch_commit_latency",
@@ -218,16 +214,6 @@ impl<F: Fs> Factory<F> {
             Err(source) => Err(DbError::Open { dir, source }),
         }
     }
-}
-
-/// Records that the store of the shard of `key` is being replaced or deleted.
-pub(crate) fn database_replaced(generations: &RefCell<HashMap<String, u64>>, key: &str) {
-    *generations.borrow_mut().entry(key.to_owned()).or_default() += 1;
-}
-
-/// The key of the generations of the store of `shard` of `namespace`.
-pub(crate) fn generation_key(namespace: &str, shard: i64) -> String {
-    format!("{namespace}/{shard}")
 }
 
 /// Removes the files in `dir` and in the directories under it, as Go's

@@ -1070,9 +1070,9 @@ TestNewProposalFromLogEntryInvalidBytes = { ported = "oxia_db::db::apply::tests:
 TestNewProposalFromLogEntryUnknownType = { ported = "oxia_db::db::apply::tests::entries::test_apply_log_entry_unknown_type" }
 
 ["oxiad/dataserver/database"]
-TestReadCheckpointReturnsTheCommitOffsetAndTermOfTheFiles = { ported = "oxia_db::factory::checkpoint::tests::test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files" }
-TestReadCheckpointFailsWithoutDatabase = { ported = "oxia_db::factory::checkpoint::tests::test_read_checkpoint_fails_without_database" }
-TestReadCheckpointFailsOnCorruptState = { ported = "oxia_db::factory::checkpoint::tests::test_read_checkpoint_fails_on_corrupt_state" }
+TestReadCheckpointReturnsTheCommitOffsetAndTermOfTheFiles = { ported = "oxia_db_old::factory::checkpoint::tests::test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files" }
+TestReadCheckpointFailsWithoutDatabase = { ported = "oxia_db_old::factory::checkpoint::tests::test_read_checkpoint_fails_without_database" }
+TestReadCheckpointFailsOnCorruptState = { ported = "oxia_db_old::factory::checkpoint::tests::test_read_checkpoint_fails_on_corrupt_state" }
 TestDB_Notifications = { ported = "oxia_db::db::tests::notification_batches::test_db_notifications" }
 TestDB_NotificationsTypeOfTheNotifiedVersion = { ported = "oxia_db::db::tests::notification_batches::test_db_notifications_type_of_the_notified_version" }
 TestDB_NotificationsCancelWait = { ported = "oxia_db::db::tests::notification_batches::test_db_notifications_cancel_wait" }
@@ -1266,10 +1266,10 @@ TestParseSecondaryIndexKey = { ported = "oxia_db::sec_indexes::keys::tests::test
 TestParseSecondaryIndexKeyRejectsMalformedKey = { ported = "oxia_db::sec_indexes::keys::tests::test_parse_secondary_index_key_rejects_malformed_key" }
 
 ["oxiad/dataserver/database/kvstore"]
-TestOpenSnapshotReaderFailsOnUnknownKeyEncoding = { ported = "oxia_db::kvstore::snapshot_reader::tests::test_open_snapshot_reader_fails_on_unknown_key_encoding" }
-TestOpenSnapshotReaderFailsWithoutDatabase = { ported = "oxia_db::kvstore::snapshot_reader::tests::test_open_snapshot_reader_fails_without_database" }
-TestSnapshotReaderGetRejectsRangeReads = { ported = "oxia_db::kvstore::snapshot_reader::tests::test_snapshot_reader_get_rejects_range_reads" }
-TestSnapshotReaderGetReturnsReadError = { ported = "oxia_db::kvstore::snapshot_reader::tests::test_snapshot_reader_get_returns_read_error" }
+TestOpenSnapshotReaderFailsOnUnknownKeyEncoding = { ported = "oxia_db_old::kvstore::snapshot_reader::tests::test_open_snapshot_reader_fails_on_unknown_key_encoding" }
+TestOpenSnapshotReaderFailsWithoutDatabase = { ported = "oxia_db_old::kvstore::snapshot_reader::tests::test_open_snapshot_reader_fails_without_database" }
+TestSnapshotReaderGetRejectsRangeReads = { ported = "oxia_db_old::kvstore::snapshot_reader::tests::test_snapshot_reader_get_rejects_range_reads" }
+TestSnapshotReaderGetReturnsReadError = { ported = "oxia_db_old::kvstore::snapshot_reader::tests::test_snapshot_reader_get_returns_read_error" }
 TestPebbleMemTablesLeaveTheBlockCache = { ported = "oxia_db::factory::factory::tests::test_factory_mem_tables_leave_the_block_cache" }
 TestPebbleMemTableSlots = { not_applicable = "The room that Go's factory adds to Pebble's cache for the memtables of the shards, which Pebble takes from its cache. roble's memtables take nothing from its cache, which test_factory_mem_tables_leave_the_block_cache checks." }
 TestPebbleDbConversionFromMarkerlessDb = { not_applicable = "The conversion of a store from the oldest key encoding, oxia-slash-spans, which roble can't read: the Rust server refuses a store without a marker, which a Go server of 0.15 or later converted when it opened it (D20). test_check_convert_db_refuses_legacy_encoding checks the refusal." }
@@ -1379,7 +1379,7 @@ TestPebbleLoggerErrorf = { not_applicable = "As TestPebbleLoggerInfof." }
 TestPebbleLoggerFatalfPanicsAfterLogging = { not_applicable = "As TestPebbleLoggerInfof." }
 TestPebbleSnapshot = { ported = "oxia_db::kvstore::tests::snapshots::test_kv_snapshot" }
 TestPebbleSnapshotPathsStayUniqueAcrossReopen = { ported = "oxia_db::kvstore::tests::snapshots::test_kv_snapshot_paths_stay_unique_across_reopen" }
-TestPebbleDatabaseGenerationCountsReplacementsAndDeletions = { ported = "oxia_db::factory::factory::tests::test_database_generation_counts_replacements_and_deletions" }
+TestPebbleDatabaseGenerationCountsReplacementsAndDeletions = { ported = "oxia_db_old::factory::factory::tests::test_database_generation_counts_replacements_and_deletions" }
 TestPebbleSnapshotNewFailsWhenCheckpointDirectoryExists = { ported = "oxia_db::kvstore::snapshot::tests::test_snapshot_new_fails_when_checkpoint_directory_exists" }
 TestPebbleSnapshotNewFailsWhenMarkerIsMissing = { ported = "oxia_db::kvstore::snapshot::tests::test_snapshot_new_fails_when_marker_is_missing" }
 TestPebbleSnapshotNewFailsOnFilesystemErrors = { ported = "oxia_db::kvstore::snapshot::tests::test_snapshot_new_fails_on_filesystem_errors" }

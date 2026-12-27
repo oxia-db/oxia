@@ -49,8 +49,7 @@ pub(super) use self::iter::PrefixIter;
 pub(super) use self::reader::InProgress;
 pub use self::reader::{DbReader, EndOnClose, WeakDbReader};
 pub(super) use self::records::{
-    PointReader, decode_entry, push_hex16, put_internal, put_number, read_number, set_found,
-    set_not_found,
+    decode_entry, push_hex16, put_internal, put_number, set_found, set_not_found,
 };
 pub use self::term::{INVALID_TERM, NewTermConfig, Term, TermConfig};
 
