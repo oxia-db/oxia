@@ -21,7 +21,7 @@ use oxia_logging::reconfigure_logger;
 use crate::config::{Config, ConfigFile};
 
 #[cfg(test)]
-#[path = "../../test/slot/ctl/config_file.rs"]
+#[path = "../../test/slot/ctl/config_watch.rs"]
 mod tests;
 
 /// Follows `file`, which `started_with` was read from, until `ctx` is cancelled, as Go's
@@ -31,11 +31,7 @@ mod tests;
 ///
 /// A change since the file was read counts too. A version of the file that is refused is left
 /// out, with a warning, and the server goes on with the one that it has.
-pub(super) async fn follow_config_file(
-    ctx: CancellationToken,
-    file: ConfigFile,
-    started_with: Config,
-) {
+pub(super) async fn watch_config(ctx: CancellationToken, file: ConfigFile, started_with: Config) {
     let ConfigFile { path, flags } = file;
     let mut previous = started_with.clone();
     let on_change = || {

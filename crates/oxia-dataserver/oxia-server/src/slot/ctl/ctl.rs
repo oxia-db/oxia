@@ -24,7 +24,7 @@ use oxia_ctl::{Assignments, Ctl, ServerCtl};
 use oxia_shard::{ShardDirector, ShardReader};
 
 use super::ToCtl;
-use super::config_file::follow_config_file;
+use super::config_watch::watch_config;
 use super::initial_shards::lead_initial_shards;
 use crate::config::DataServerConfig;
 use crate::slot::{DataSlot, ToData};
@@ -64,11 +64,7 @@ impl<D: ShardDirector> CtlSlot<D> {
         let tasks = Tasks::new(server_ctx.child_token());
         if let Some(file) = config.file() {
             let ctx = tasks.ctx().clone();
-            tasks.spawn(follow_config_file(
-                ctx,
-                file.clone(),
-                config.config().clone(),
-            ));
+            tasks.spawn(watch_config(ctx, file.clone(), config.config().clone()));
         }
         CtlSlot {
             tasks,

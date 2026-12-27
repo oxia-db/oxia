@@ -27,7 +27,7 @@ use crate::config::DataServerConfig;
 /// The changes of the file are applied over the flags, one that came before the watch too. A version
 /// that is refused is left out, and the same one, written in another way, is no change.
 #[compio::test]
-async fn test_follow_config_file() {
+async fn test_watch_config() {
     let logs = CapturedLogs::new(Level::INFO);
     let dir = Dir::new("follows");
     let path = dir.0.join("dataserver.yaml");
@@ -62,7 +62,7 @@ async fn test_follow_config_file() {
     };
     let ctx = CancellationToken::new();
     let file = config.file().unwrap().clone();
-    let following = follow_config_file(ctx.clone(), file, config.config().clone());
+    let following = watch_config(ctx.clone(), file, config.config().clone());
     let following = spawn(following);
     let changed = logged("configuration file has changed.").await;
     assert!(changed.contains("wal-of-the-flags"), "{changed}");

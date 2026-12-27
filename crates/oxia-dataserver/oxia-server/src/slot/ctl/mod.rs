@@ -15,7 +15,7 @@
 //! The [`CtlSlot`], how it starts ([`CtlSlots`]), what it is told ([`ToCtl`]), and how it follows the
 //! file of the configuration.
 
-mod config_file;
+mod config_watch;
 mod ctl;
 mod initial_shards;
 mod message;
