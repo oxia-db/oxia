@@ -12,5 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The files of the Oxia servers: the watch of one that others change, and the content of one, read and
-//! replaced whole.
+//! The files of the Oxia servers: the content of one, read and replaced whole, from Go's
+//! `common/commonio`, and whether two directories are the same.
+
+mod content;
+mod dirs;
+mod error;
+
+pub use self::content::{read_file, replace_file};
+pub use self::dirs::is_same_dir;
+pub use self::error::ResolveDirError;
