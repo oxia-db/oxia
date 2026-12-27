@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The [`DataSlot`]: what it starts from ([`DataSlotConfig`]), how all of them start with the ports
+//! The [`DataSlot`]: what it starts from ([`DataSlotConfig`]), what it shares with the others
+//! ([`SharedState`]), how all of them start with the ports
 //! ([`DataSlots`]), and what it serves (`handler`).
 //!
 //! A call comes through a port in this order (`docs/rust/3-routing.md` §3):
@@ -25,8 +26,10 @@
 mod config;
 mod data;
 pub(super) mod handler;
+mod shared;
 mod slots;
 
 pub use self::config::DataSlotConfig;
 pub use self::data::DataSlot;
+pub use self::shared::SharedState;
 pub use self::slots::{DataSlots, GrpcServer};

@@ -36,7 +36,7 @@ use roble::sim::SimFs;
 
 use crate::data::handler::CoordinationService;
 use crate::tests::fixtures::no_routes;
-use crate::{CtlSlot, DataSlot, DataSlotConfig};
+use crate::{CtlSlot, DataSlot, DataSlotConfig, SharedState};
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
@@ -167,7 +167,6 @@ pub(super) async fn simulate_with<R: ReplicationProvider + 'static>(
     config.fill_defaults();
     let ctx = CancellationToken::new();
     let bridge = SlotBridge::<CtlSlot<_>, DataSlot<Director<SimFs, R>>>::new();
-    let (assignments, latest) = watch();
     let replication_provider = Arc::new(replication_provider);
     let (test, wal_dir) = (Arc::new(test), Arc::new(wal_dir));
     let of_slot = ctx.clone();
@@ -175,17 +174,12 @@ pub(super) async fn simulate_with<R: ReplicationProvider + 'static>(
         .mailbox(move |_: SlotContext| {
             let new_provider = Arc::clone(&replication_provider);
             let factory = ReplicationProviderFactory::new(move |_, _| new_provider());
-            let latest = latest.clone();
-            let config = DataSlotConfig::new(
-                config.clone(),
-                SimFs::new(),
-                factory,
-                latest,
-                Arc::default(),
-            );
+            let config = DataSlotConfig::new(config.clone(), SimFs::new(), factory);
+            // Its assignments come from nowhere
+            let (shared, _) = SharedState::new(&config, Arc::default());
             // The test takes it
             FS.set(Some(config.fs.clone()));
-            DataSlot::new(of_slot.clone(), &config, LeaderCount::default())
+            DataSlot::new(of_slot.clone(), &config, &shared, LeaderCount::default())
         })
         .bridge(&bridge)
         .add_server(move |slot_ctx: SlotContext<DataSlot<Director<SimFs, R>>>| {
@@ -206,7 +200,7 @@ pub(super) async fn simulate_with<R: ReplicationProvider + 'static>(
     let ctl = Slot::new("ctl")
         .mailbox(move |_: SlotContext| {
             let config = Config::default().into();
-            CtlSlot::new(ctx, &config, Arc::default(), None, assignments)
+            CtlSlot::new(ctx, &config, Arc::default(), None, watch().0)
         })
         .bridge(&bridge)
         .serve();

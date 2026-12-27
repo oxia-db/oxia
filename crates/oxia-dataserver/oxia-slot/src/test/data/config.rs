@@ -14,28 +14,10 @@
 
 //! The tests of what the data slots start from.
 
-use oxia_async::watch;
 use oxia_shard::replication::ReplicationProviderFactory;
 use roble::FileFs;
 
 use super::*;
-
-/// The logs of a server cache their entries in the memory of `storage.wal.cacheSizeBytes`, which
-/// the slots share. Not in Go.
-#[test]
-fn test_data_slot_config_sizes_the_cache_of_the_logs() {
-    let mut config = Config::default();
-    config.storage.wal.cache_size_bytes = 3 << 20;
-    let replication_provider_factory = ReplicationProviderFactory::default();
-    let slot_config = DataSlotConfig::new(
-        config,
-        FileFs,
-        replication_provider_factory,
-        watch().1,
-        Arc::default(),
-    );
-    assert_eq!(slot_config.log_buffer_permits.memory_limit(), 3 << 20);
-}
 
 /// The leaders record their checksums as often as the configuration says, or never.
 #[test]
@@ -44,7 +26,7 @@ fn test_data_slot_config_takes_the_interval_of_the_checksums() {
         let mut config = Config::default();
         config.scheduler.checksum.interval = oxia_yaml::Duration::from_secs(seconds);
         let factory = ReplicationProviderFactory::default();
-        let slot_config = DataSlotConfig::new(config, FileFs, factory, watch().1, Arc::default());
+        let slot_config = DataSlotConfig::new(config, FileFs, factory);
         assert_eq!(slot_config.checksum_interval, expected);
     }
 }

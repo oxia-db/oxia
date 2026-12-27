@@ -15,25 +15,18 @@
 //! What the data slots of a server start from.
 
 use std::fmt;
-use std::iter;
 use std::num::NonZeroUsize;
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use fanwal::Permits;
-use oxia_async::Watch;
 use oxia_config::{Config, StorageConfig};
-use oxia_shard::LeaderCount;
 use oxia_shard::replication::ReplicationProviderFactory;
-
-use crate::assignments::Assignments;
 
 #[cfg(test)]
 #[path = "../test/data/config.rs"]
 mod tests;
 
-/// What each data slot of a server starts from. The slots share it: each makes what is its own
-/// from it, on its own thread.
+/// What each data slot of a server starts from: each makes what is its own from it, on its own thread.
+/// What they share while they run is [`SharedState`](super::SharedState).
 pub struct DataSlotConfig<F, R> {
     /// Where the data is kept, and for how long.
     pub(crate) storage: StorageConfig,
@@ -48,28 +41,14 @@ pub struct DataSlotConfig<F, R> {
     pub(crate) fs: F,
     /// Makes what the leaders of a slot reach their followers with: each slot has its own.
     pub(crate) replication_provider_factory: ReplicationProviderFactory<R>,
-    /// The memory that the log buffers of all the slots may take together, from
-    /// `storage.wal.cacheSizeBytes`: each slot makes its own `Buffer` from it.
-    pub(crate) log_buffer_permits: Permits,
-    /// The assignments that the ctl slot gives, which each data slot follows.
-    pub(crate) assignments: Watch<Arc<Assignments>>,
-    /// The instance that the server is bound to, which the `MANIFEST` sets once, and never changes: unset
-    /// before a handshake, and for good if the server has initial shards.
-    pub(crate) instance_id: Arc<OnceLock<String>>,
-    /// How many shards of each data slot lead, which the slot counts, for the ctl slot.
-    pub leaders: Arc<[LeaderCount]>,
 }
 
 impl<F, R> DataSlotConfig<F, R> {
-    /// What the data slots of a server with `config` start from: its logs have the memory of
-    /// `storage.wal.cacheSizeBytes`. They read the `instance_id` of the server from the value that the
-    /// [`Manifest`](crate::Manifest) sets, or, without one, from one that nothing does.
+    /// What the data slots of a server with `config` start from.
     pub fn new(
         config: Config,
         fs: F,
         replication_provider_factory: ReplicationProviderFactory<R>,
-        assignments: Watch<Arc<Assignments>>,
-        instance_id: Arc<OnceLock<String>>,
     ) -> Self {
         let Config {
             server,
@@ -80,18 +59,13 @@ impl<F, R> DataSlotConfig<F, R> {
         } = config;
         let checksum_interval = scheduler.checksum.interval.to_duration();
         let data_slots = server.cores();
-        let leaders = iter::repeat_with(LeaderCount::default).take(data_slots.get());
         DataSlotConfig {
             data_slots,
             checksum_interval: (!checksum_interval.is_zero()).then_some(checksum_interval),
             validate_authority: feature_flags.is_authority_validation_enabled(),
             fs,
             replication_provider_factory,
-            log_buffer_permits: Permits::new(storage.wal.cache_size_bytes),
             storage,
-            assignments,
-            instance_id,
-            leaders: leaders.collect(),
         }
     }
 }

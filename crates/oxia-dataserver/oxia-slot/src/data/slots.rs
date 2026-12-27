@@ -55,7 +55,7 @@ use oxia_shard::replication::ReplicationProvider;
 use roble::Fs;
 
 use super::handler::{ClientService, CoordinationService, ReplicationService};
-use super::{DataSlot, DataSlotConfig};
+use super::{DataSlot, DataSlotConfig, SharedState};
 use crate::Bridge;
 use crate::admission::{AuthorityControl, InstanceControl};
 use crate::error::SlotError;
@@ -126,6 +126,7 @@ where
 {
     ctx: CancellationToken,
     config: DataSlotConfig<F, R>,
+    shared: SharedState,
     bridge: &'a Bridge<Director<F, R>>,
     public: (GrpcServer, ServerBridge),
     /// None if the server has initial shards.
@@ -149,14 +150,15 @@ where
     F: Fs + Clone + Send + Sync + 'static,
     R: ReplicationProvider + 'static,
 {
-    /// The data slots of a server in the context `ctx`, each of which starts from `config`, is joined
-    /// to the ctl slot by `bridge`, and serves the `public` port and the `internal` one, with the
-    /// [`ServerBridge`] of each, which takes the calls for the whole server and the health checks to the
-    /// ctl slot. Without an internal port, the server has initial shards: the public one serves once
-    /// they lead.
+    /// The data slots of a server in the context `ctx`, each of which starts from `config`, has what is
+    /// `shared`, is joined to the ctl slot by `bridge`, and serves the `public` port and the `internal`
+    /// one, with the [`ServerBridge`] of each, which takes the calls for the whole server and the health
+    /// checks to the ctl slot. Without an internal port, the server has initial shards: the public one
+    /// serves once they lead.
     pub fn new(
         ctx: CancellationToken,
         config: DataSlotConfig<F, R>,
+        shared: SharedState,
         bridge: &'a Bridge<Director<F, R>>,
         public: (GrpcServer, ServerBridge),
         internal: Option<(GrpcServer, ServerBridge)>,
@@ -164,6 +166,7 @@ where
         DataSlots {
             ctx,
             config,
+            shared,
             bridge,
             public,
             internal,
@@ -176,6 +179,7 @@ where
         let DataSlots {
             ctx,
             config,
+            shared,
             bridge,
             public,
             internal,
@@ -184,8 +188,8 @@ where
         let validate_authority = config.validate_authority;
         let mut slots = Slots::new("data", config.data_slots.get())
             .mailbox(move |slot_ctx: SlotContext| {
-                let leaders = config.leaders[slot_ctx.id().index()].clone();
-                DataSlot::new(ctx.clone(), &config, leaders)
+                let leaders = shared.leaders[slot_ctx.id().index()].clone();
+                DataSlot::new(ctx.clone(), &config, &shared, leaders)
             })
             .bridge(bridge)
             // A server without a port, ahead of the others: grpc-compio gives a slot as long to close its

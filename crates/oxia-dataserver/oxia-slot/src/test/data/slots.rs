@@ -23,7 +23,6 @@ use grpc_compio::server::{Call, Service, SlotHandle};
 use grpc_compio::service::CallType;
 use grpc_compio::{Code, Status};
 use http::{HeaderMap, HeaderValue};
-use oxia_async::watch;
 use oxia_config::Config;
 use oxia_logging::configure_logger;
 use oxia_metrics::gather;
@@ -373,23 +372,23 @@ impl TestServer {
         };
         let port = GrpcServer::new("test", &port).await.unwrap();
         let (health, calls) = (ServerBridge::new(), ServerBridge::new());
-        let (assignments, latest) = watch();
         let factory = ReplicationProviderFactory::default();
         let manifest = new_manifest(Start::Bound, &files.0).await.unwrap().unwrap();
         let instance_id = manifest.shared_instance_id();
-        let slot_config = DataSlotConfig::new(config.clone(), FileFs, factory, latest, instance_id);
+        let slot_config = DataSlotConfig::new(config.clone(), FileFs, factory);
+        let (shared, assignments) = SharedState::new(&slot_config, instance_id);
         let (ctx, bridge) = (CancellationToken::new(), Bridge::new());
         let ctl = CtlSlots::new(
             ctx.clone(),
             config.into(),
-            Arc::clone(&slot_config.leaders),
+            Arc::clone(&shared.leaders),
             assignments,
             &bridge,
             health.clone(),
             Some((manifest, calls.clone())),
         );
         let (public, internal) = ((port.clone(), health), Some((port, calls)));
-        let data = DataSlots::new(ctx, slot_config, &bridge, public, internal);
+        let data = DataSlots::new(ctx, slot_config, shared, &bridge, public, internal);
         let (data, ctl) = (data.bootstrap(), ctl.bootstrap());
         data.ready().await.unwrap();
         ctl.ready().await.unwrap();

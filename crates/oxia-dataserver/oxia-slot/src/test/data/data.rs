@@ -206,12 +206,14 @@ async fn test_data_slot_keeps_a_part_of_the_cache_of_the_logs() {
         let mut config = Config::default();
         config.storage.wal.cache_size_bytes = cache_size;
         let factory = ReplicationProviderFactory::<GrpcReplicationProvider>::default();
-        let slot_config = DataSlotConfig::new(config, FileFs, factory, watch().1, Arc::default());
-        let permits = slot_config.log_buffer_permits.clone();
+        let slot_config = DataSlotConfig::new(config, FileFs, factory);
+        let (shared, _) = SharedState::new(&slot_config, Arc::default());
+        let permits = shared.log_buffer_permits.clone();
         assert_eq!(permits.used(), 0);
         let slot = DataSlot::new(
             CancellationToken::new(),
             &slot_config,
+            &shared,
             LeaderCount::default(),
         );
         assert_eq!(permits.used() > 0, keeps, "{cache_size}");

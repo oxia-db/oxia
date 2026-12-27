@@ -34,7 +34,7 @@ use oxia_shard::replication::{
 };
 use oxia_slot::{
     Bridge, CtlSlot, CtlSlots, DataSlot, DataSlotConfig, DataSlots, GrpcServer, Lead, Manifest,
-    ToCtl,
+    SharedState, ToCtl,
 };
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
@@ -235,22 +235,17 @@ where
         let (ctl_member, internal) = member.unzip();
 
         let bridge = Bridge::new();
-        let (assignments, latest) = oxia_async::watch();
         // Without a `MANIFEST`, nothing sets it
         let instance_id = ctl_member
             .as_ref()
             .map(|(manifest, _)| manifest.shared_instance_id());
-        let slot_config = DataSlotConfig::new(
-            config,
-            fs,
-            replication_provider_factory,
-            latest,
-            instance_id.unwrap_or_default(),
-        );
-        let leaders = Arc::clone(&slot_config.leaders);
+        let slot_config = DataSlotConfig::new(config, fs, replication_provider_factory);
+        let (shared, assignments) = SharedState::new(&slot_config, instance_id.unwrap_or_default());
+        let leaders = Arc::clone(&shared.leaders);
         let data = DataSlots::new(
             ctx.clone(),
             slot_config,
+            shared,
             &bridge,
             (public, health.clone()),
             internal,

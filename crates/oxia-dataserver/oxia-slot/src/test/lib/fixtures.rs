@@ -55,7 +55,7 @@ use crate::ctl::{CTL_SLOT, FindOrAssign};
 use crate::data::handler::CoordinationService;
 use crate::error::SlotError;
 use crate::route::ShardPlacement;
-use crate::{CtlSlot, DataSlot, DataSlotConfig, ToCtl};
+use crate::{CtlSlot, DataSlot, DataSlotConfig, SharedState, ToCtl};
 
 /// The instance that the servers are bound to.
 pub(crate) const INSTANCE: &str = "cluster-a";
@@ -79,14 +79,13 @@ pub(crate) fn new_data_slot(
     config.storage.database.dir = dir.join("db");
     config.fill_defaults();
     let replication_provider_factory = ReplicationProviderFactory::default();
-    let slot_config = DataSlotConfig::new(
-        config,
-        FileFs,
-        replication_provider_factory,
+    let slot_config = DataSlotConfig::new(config, FileFs, replication_provider_factory);
+    let (shared, _) = SharedState::new(&slot_config, instance_id);
+    let shared = SharedState {
         assignments,
-        instance_id,
-    );
-    DataSlot::new(ctx, &slot_config, leaders)
+        ..shared
+    };
+    DataSlot::new(ctx, &slot_config, &shared, leaders)
 }
 
 /// The initial shards of a server.

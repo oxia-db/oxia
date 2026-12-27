@@ -27,7 +27,7 @@ use oxia_shard::replication::ReplicationProvider;
 use oxia_shard::{Director, DirectorConfig, LeaderCount, LogConfig, ShardDirector};
 use roble::Fs;
 
-use super::DataSlotConfig;
+use super::{DataSlotConfig, SharedState};
 use crate::admission::ServerInstance;
 use crate::assignments::SlotAssignments;
 use crate::ctl::CtlSlot;
@@ -54,15 +54,17 @@ pub struct DataSlot<D: ShardDirector> {
 
 impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Director<F, R>> {
     /// A data slot that starts from `config`, on its own thread, in the context
-    /// `server_ctx` of the server: it has no shard, and follows the assignments from now on, until
-    /// its context ends. It counts those of its shards that lead in `leaders`.
+    /// `server_ctx` of the server, with what is `shared` with the others: it has
+    /// no shard, and follows the assignments from now on, until its context
+    /// ends. It counts those of its shards that lead in `leaders`.
     pub(crate) fn new(
         server_ctx: CancellationToken,
         config: &DataSlotConfig<F, R>,
+        shared: &SharedState,
         leaders: LeaderCount,
     ) -> Self {
         let tasks = Rc::new(Tasks::new(server_ctx.child_token()));
-        let instance_id = Arc::clone(&config.instance_id);
+        let instance_id = Arc::clone(&shared.instance_id);
         let instance = Box::new(move || instance_id.get().cloned().unwrap_or_default());
         let replication_provider = config.replication_provider_factory.make(instance);
         let storage = &config.storage;
@@ -75,7 +77,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
             ..FactoryConfig::default()
         };
         // With the minimum that fanwal reserves for it when the permits have room, and none otherwise
-        let permits = &config.log_buffer_permits;
+        let permits = &shared.log_buffer_permits;
         let log_buffer = Buffer::new(permits).unwrap_or_else(|error| {
             tracing::warn!(%error, "The wal cache is too small to reserve memory for each slot");
             let without_minimum = Buffer::builder(permits).min(0).build();
@@ -94,11 +96,11 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
         }));
         let assignments = Rc::new(SlotAssignments::new());
         let ctx = tasks.ctx().clone();
-        let (followed, latest) = (Rc::clone(&assignments), config.assignments.clone());
+        let (followed, latest) = (Rc::clone(&assignments), shared.assignments.clone());
         tasks.spawn(async move { followed.follow(ctx, latest).await });
         DataSlot {
             tasks,
-            instance_id: Arc::clone(&config.instance_id),
+            instance_id: Arc::clone(&shared.instance_id),
             director,
             assignments,
         }

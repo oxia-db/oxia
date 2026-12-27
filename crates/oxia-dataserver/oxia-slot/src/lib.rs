@@ -16,12 +16,14 @@
 //! serve the ports ([`DataSlot`]), and the ctl slot, which places the shards and changes the whole
 //! server ([`CtlSlot`]), with a directory for each. `oxia-server` starts them, and closes them.
 //!
-//! The data slots start from one [`DataSlotConfig`], and watch the `assignments` that the ctl slot
-//! gives. Each counts its shards that lead, for the ctl slot to read as it assigns a slot, and reads
-//! the instance that the server is bound to, which the [`Manifest`] sets once. The slots share nothing
-//! else. A bridge of grpc-compio passes the messages of the data slots to the ctl slot ([`ToCtl`]), and,
-//! as a server that has initial shards starts, those back (`initial`). Another takes the calls for the whole server from the
-//! internal port of the data slots to the ctl slot, which serves them.
+//! The data slots start from one [`DataSlotConfig`], and share a [`SharedState`]: they watch the
+//! assignments that the ctl slot gives, count their shards that lead, for the ctl slot to read as it
+//! assigns a slot, and read the instance that the server is bound to, which the [`Manifest`] sets once.
+//! The slots share nothing else.
+//!
+//! A bridge of grpc-compio passes the messages of the data slots to the ctl slot ([`ToCtl`]), and, as a
+//! server that has initial shards starts, those back (`initial`). Another takes the calls for the whole
+//! server from the internal port of the data slots to the ctl slot, which serves them.
 //!
 //! Each slot has the services that it serves, and how a call comes to them. `route` says which slot
 //! runs a call; both slots check that it may come in (`admission`), and run its handler, and stream its
@@ -38,7 +40,7 @@ mod route;
 use grpc_compio::server::SlotBridge;
 
 pub use self::ctl::{CtlSlot, CtlSlots, Lead, Manifest, ToCtl, read_instance_id};
-pub use self::data::{DataSlot, DataSlotConfig, DataSlots, GrpcServer};
+pub use self::data::{DataSlot, DataSlotConfig, DataSlots, GrpcServer, SharedState};
 
 /// Joins the ctl slot and the data slots of a server, whose shards `D` directs.
 pub type Bridge<D> = SlotBridge<CtlSlot<D>, DataSlot<D>>;
