@@ -115,7 +115,9 @@ pub(crate) fn capture_logs_at(level: tracing::Level, run: impl FnOnce()) -> Vec<
     let logs = CapturedLogs::new(level);
     run();
     let mut lines = logs.lines(" oxia_");
-    lines.retain(|line| line.contains(" oxia_shard_old::") || line.contains(" oxia_db::session::"));
+    lines.retain(|line| {
+        line.contains(" oxia_shard_old::") || line.contains(" oxia_db_old::session::")
+    });
     lines
 }
 
