@@ -430,6 +430,29 @@ async fn test_follower_cursor_ignores_an_ack_beyond_the_head() {
     .await;
 }
 
+/// The acks that a stream gives together with its end count: the next stream gets none of them again.
+/// Not in the Go tests.
+#[compio::test]
+async fn the_acks_right_before_the_end_of_a_stream_count() {
+    simulate(async |mut env| {
+        let votes = env.votes(2, INVALID_OFFSET, INVALID_OFFSET);
+        env.append_entries(2).await;
+        votes.lead(1);
+        let fc = env.follower(&votes, INVALID_OFFSET, false);
+        env.next_append().await;
+        env.next_append().await;
+
+        env.ack(0);
+        env.ack(1);
+        let ended = Status::new(Code::Unavailable, "gone");
+        env.provider.reply("f1", Err(ended));
+        env.eventually(|| env.commit_offset() == 1).await;
+        assert_eq!((fc.ack_offset(), votes.members_with(1)), (1, 2));
+        fc.close().await;
+    })
+    .await;
+}
+
 /// The acks of an observer are no votes: they commit nothing.
 #[compio::test]
 async fn test_observer_follower_cursor_does_not_affect_quorum() {

@@ -280,7 +280,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             return Ok(());
         };
         let voter = match place.key() {
-            Member::Follower(_) => Some(Voter::new(votes.join(ack_offset)?, self.to_count.clone())),
+            Member::Follower(_) => {
+                let slot = votes.join(ack_offset)?;
+                Some(Voter::new(slot, Rc::clone(&self.state)))
+            }
             Member::Observer { .. } => None,
         };
         let shard_ctx = &self.shard_ctx;

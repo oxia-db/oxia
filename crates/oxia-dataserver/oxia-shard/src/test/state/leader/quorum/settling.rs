@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of a quorum, whose task here runs only when the test says so.
+//! The tests of a quorum, whose worker here runs only when the test says so.
 
 use std::fmt::Debug;
 use std::pin::Pin;
@@ -127,22 +127,18 @@ async fn the_entries_of_an_earlier_term_wait_for_one_of_this_term() {
 #[compio::test]
 async fn a_restart_and_the_acks_around_it_count_in_their_order() {
     simulate(async |env| {
-        let (mut term, voter) = Term::with_voter(&env).await;
+        let (term, voter) = Term::with_voter(&env).await;
         let quorum = Rc::clone(&term.quorum);
         let members_with = |offset| quorum.state().unwrap().votes.members_with(offset);
         quorum.state().unwrap().votes.durable(9);
         voter.ack(4);
+        assert_eq!((members_with(4), term.committed()), (2, 4));
         voter.restart(2);
         voter.ack(3);
-        term.run();
         assert_eq!((members_with(3), members_with(4)), (2, 1));
-        // Those that came together count once
-        assert_eq!(term.committed(), 3);
-
         voter.restart(INVALID_OFFSET);
-        term.run();
         assert_eq!(members_with(0), 1);
-        assert_eq!(term.committed(), 3);
+        assert_eq!(term.committed(), 4);
         term.close().await;
     })
     .await;
@@ -297,7 +293,7 @@ async fn a_member_that_joins_twice_at_once_is_attached_once() {
 }
 
 /// A client can have many writes ready. It gives way to the other tasks after a few of them, those of
-/// the other shards, and the one that hears of the disk and of the members.
+/// the other shards, and the one that waits for the disk.
 #[compio::test]
 async fn many_writes_hold_up_no_other_task() {
     simulate(async |env| {
@@ -315,8 +311,8 @@ async fn many_writes_hold_up_no_other_task() {
             assert!(poll_now(many.as_mut()).is_pending());
             assert_eq!(term.reader.next_offset(), appended);
             term.write_up_to(appended - 1).await;
-            voter.ack(appended - 1);
             term.run();
+            voter.ack(appended - 1);
             assert_eq!(term.committed(), appended - 1);
         }
         assert_eq!(now(many).len(), 2 * MAX_APPENDS_IN_A_ROW + 1);
@@ -481,7 +477,6 @@ async fn a_majority_holds_an_entry_once_a_follower_does() {
         }
         term.run();
         voter.ack(1);
-        term.run();
         let [first, second, mut third, mut last] = held;
         now(first).unwrap();
         now(second).unwrap();
@@ -609,12 +604,12 @@ async fn a_proposal_allocates_nothing_more_in_the_quorum() {
     .await;
 }
 
-/// Every leader has the future of this task.
+/// Every leader has the future of this worker.
 #[compio::test]
-async fn the_future_of_the_task_is_small() {
+async fn the_future_of_the_worker_is_small() {
     simulate(async |env| {
-        let (quorum, _durable, committing, db) = parts(&env, 1).await;
-        let size = size_of_val(&committing.run_event_loop());
+        let (quorum, _durable, settling, db) = parts(&env, 1).await;
+        let size = size_of_val(&settling.settle_appends());
         assert!(size <= 1536, "{size}");
         drop(quorum);
         db.close().await.unwrap();
@@ -629,16 +624,16 @@ async fn parts(env: &Env, replication_factor: u32) -> Parts {
     record_term(&mut db, 1).await;
     let head = log.reader().last_entry_id().await.unwrap();
     let ctx = CancellationToken::new();
-    let (quorum, durable, committing) =
-        Quorum::with_loop_held_back(ctx, &shard_ctx, 1, (log, commit), head, replication_factor);
-    (quorum, durable, committing, db)
+    let (quorum, durable, settling) =
+        Quorum::with_worker_held_back(ctx, &shard_ctx, 1, (log, commit), head, replication_factor);
+    (quorum, durable, settling, db)
 }
 
 type Fake = FakeReplicationProvider;
 type Parts = (
     Quorum<SimFs, Fake>,
     mpsc::UnboundedReceiver<PendingWrite>,
-    Committing<SimFs, Fake>,
+    Settling<SimFs, Fake>,
     Db<SimFs>,
 );
 
@@ -646,7 +641,7 @@ type Parts = (
 /// test waits: until then, what is appended is in flight. Nothing applies anything.
 struct Term {
     quorum: Rc<Quorum<SimFs, Fake>>,
-    committing: Pin<Box<dyn Future<Output = ()>>>,
+    settling: Pin<Box<dyn Future<Output = ()>>>,
     durable: mpsc::UnboundedReceiver<PendingWrite>,
     reader: LogReader,
     db: Db<SimFs>,
@@ -655,11 +650,11 @@ struct Term {
 impl Term {
     /// The leader, alone until the test attaches others, of an ensemble of `replication_factor`.
     async fn new(env: &Env, replication_factor: u32) -> Self {
-        let (quorum, durable, committing, db) = parts(env, replication_factor).await;
+        let (quorum, durable, settling, db) = parts(env, replication_factor).await;
         Term {
             reader: quorum.reader.clone(),
             quorum: Rc::new(quorum),
-            committing: Box::pin(committing.run_event_loop()),
+            settling: Box::pin(settling.settle_appends()),
             durable,
             db,
         }
@@ -670,13 +665,13 @@ impl Term {
     async fn with_voter(env: &Env) -> (Self, Voter) {
         let term = Self::new(env, 3).await;
         let slot = term.quorum.state().unwrap().votes.join(INVALID_OFFSET);
-        let voter = Voter::new(slot.unwrap(), term.quorum.to_count.clone());
+        let voter = Voter::new(slot.unwrap(), Rc::clone(&term.quorum.state));
         (term, voter)
     }
 
     /// Runs the task until it waits.
     fn run(&mut self) {
-        assert!(poll_now(self.committing.as_mut()).is_pending());
+        assert!(poll_now(self.settling.as_mut()).is_pending());
     }
 
     /// Waits until the disk has the entries up to `offset`, of which the task learns as it runs.
@@ -724,7 +719,7 @@ impl Term {
     async fn close(self) -> LogReader {
         // The quorum waits for the tasks that it started, and not for this one
         self.quorum.tasks.ctx().cancel();
-        self.committing.await;
+        self.settling.await;
         let (log, _) = self.quorum.close().await;
         // The test may have closed the log
         let _ = storage::close(log, self.db).await;

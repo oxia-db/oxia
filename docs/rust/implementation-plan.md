@@ -143,8 +143,8 @@ oxia-shard        ShardDirector, and a trait for each of the callers of a shard:
     follower        Follower, its Upstream, and the install of a snapshot
     leader          Leader: how a member becomes it, the reads of the clients, and what it
                     does on its own
-      quorum        the Quorum of the term, which has the log; its task, which commits; the
-                    proposals; and the votes of the members
+      quorum        the Quorum of the term, which has the log; the proposals; the votes of the members,
+                    which commit; and the worker that waits for the disk
         downstream  what the leader sends another member
       session       the Sessions of the clients: the live ones, their records, and their expiry
   storage           how the files of the shard open and close together

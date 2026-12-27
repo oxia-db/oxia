@@ -23,24 +23,6 @@ impl Votes {
     pub(in crate::state::leader::quorum) fn members_with(&self, offset: i64) -> usize {
         self.holders(offset)
     }
-
-    /// The follower at `slot` holds the entries up to `offset`.
-    fn ack(&mut self, slot: usize, offset: i64) {
-        self.hear(slot, |voter| voter.ack(offset));
-    }
-
-    /// The follower at `slot` holds the entries up to `offset`, and none after it.
-    fn restart(&mut self, slot: usize, offset: i64) {
-        self.hear(slot, |voter| voter.restart(offset));
-    }
-
-    /// Takes what the follower at `slot` says, as the loop of the quorum does.
-    fn hear(&mut self, slot: usize, say: impl FnOnce(&Voter)) {
-        let (sender, mut acks) = mpsc::unbounded_channel();
-        say(&Voter::new(slot, sender));
-        self.take(&acks.try_recv().unwrap());
-        assert!(acks.try_recv().is_err());
-    }
 }
 
 /// The followers beside the leader are of the replication factor, not of those that

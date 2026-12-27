@@ -16,6 +16,7 @@
 
 use std::cell::Cell;
 use std::future::poll_fn;
+use std::mem;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
@@ -151,9 +152,6 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         let ack_offset = offset.max(self.ack_offset.get());
         self.ack_offset.set(ack_offset);
         self.ack_offset_gauge.record(ack_offset);
-        if let Some(voter) = &self.voter {
-            voter.ack(offset);
-        }
     }
 
     /// Sends a snapshot, if the member needs one, then the entries after its last
@@ -366,8 +364,22 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
 
     async fn receive_acks(&self, stream: &R::Replicate) -> Result<(), ShardError> {
         let (shard_ctx, term) = (&self.shard_ctx, self.term);
+        let mut has_acks = false;
         loop {
-            let ack = match stream.recv().await {
+            let mut next = pin!(stream.recv());
+            let received = poll_fn(|cx| {
+                let polled = next.as_mut().poll(cx);
+                // The acks that came together count once: the member holds the entries up to the last
+                let is_last = !matches!(polled, Poll::Ready(Ok(Some(_))));
+                if is_last
+                    && mem::take(&mut has_acks)
+                    && let Some(voter) = &self.voter
+                {
+                    voter.ack(self.ack_offset.get());
+                }
+                polled
+            });
+            let ack = match received.await {
                 Ok(Some(ack)) => ack,
                 Ok(None) => {
                     tracing::info!(
@@ -401,6 +413,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 "Received ack"
             );
             self.ack(ack.offset);
+            has_acks = true;
         }
     }
 }

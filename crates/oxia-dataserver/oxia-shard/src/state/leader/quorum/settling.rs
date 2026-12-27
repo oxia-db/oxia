@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What comes later for the entries of a quorum: the disk makes them durable, or drops them, the
-//! followers acknowledge them, and a majority commits them.
+//! What waits for the disk, for a quorum: it makes the entries durable, or drops them.
 
 use std::cell::RefCell;
 use std::future::ready;
@@ -28,7 +27,6 @@ use roble::Fs;
 use tokio::sync::{Semaphore, mpsc};
 
 use super::quorum::State;
-use super::votes::Ack;
 use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::state::apply_committed::PendingWrite;
@@ -41,10 +39,12 @@ pub(super) enum InFlight {
     Mark(Resolver<i64>),
 }
 
-/// The task of a [`Quorum`](super::Quorum), which counts the votes: of the leader, for each entry
-/// that is durable, whose write then goes to what applies it, and of the followers, as their acks come.
-/// It commits an entry once a majority holds it, and has the log settled at the end of the term.
-pub(super) struct Committing<F: Fs, R> {
+/// The worker of a [`Quorum`](super::Quorum), which waits for its appends, in their order. An entry that
+/// is durable is the vote of the leader, and its write goes to what applies it. At the end of the term,
+/// it has the log settled.
+///
+/// It has the writes in flight, which go with it if it panics: whoever waits for them hears so at once.
+pub(super) struct Settling<F: Fs, R> {
     /// Its context, which ends with the term.
     pub(super) ctx: CancellationToken,
     pub(super) shard_ctx: Rc<ShardContext<F, R>>,
@@ -59,32 +59,27 @@ pub(super) struct Committing<F: Fs, R> {
     pub(super) failed_offset: Option<i64>,
     /// Where the writes go once they are durable: the worker that applies them finishes them.
     pub(super) to_apply: mpsc::UnboundedSender<PendingWrite>,
-    pub(super) acks: mpsc::UnboundedReceiver<Ack>,
 }
 
-impl<F: Fs + 'static, R: 'static> Committing<F, R> {
-    /// Counts until the context is cancelled. The term then ends, and the log is
+impl<F: Fs + 'static, R: 'static> Settling<F, R> {
+    /// Waits for the appends until the context is cancelled. The term then ends, and the log is
     /// settled once every entry in flight is durable, or dropped.
-    pub(super) async fn run_event_loop(mut self) {
+    pub(super) async fn settle_appends(mut self) {
         let ctx = self.ctx.clone();
         let mut cancelled = pin!(ctx.cancelled());
-        let mut has_new_votes = false;
+        let mut has_durable = false;
         loop {
             tokio::select! {
                 biased;
                 () = &mut cancelled => break,
                 Some((oldest, appended)) = next_settled(&mut self.in_flight, &mut self.oldest) => {
                     self.on_settled(oldest, appended);
-                    has_new_votes = true;
+                    has_durable = true;
                 }
-                Some(ack) = self.acks.recv() => {
-                    self.state.borrow_mut().votes.take(&ack);
-                    has_new_votes = true;
-                }
-                // Last: those that came together count once
-                () = ready(()), if has_new_votes => {
+                // Last: those that are durable together count once
+                () = ready(()), if has_durable => {
                     self.state.borrow_mut().count();
-                    has_new_votes = false;
+                    has_durable = false;
                 }
             }
         }
@@ -105,9 +100,6 @@ impl<F: Fs + 'static, R: 'static> Committing<F, R> {
             self.on_settled(oldest, appended);
         }
         // The members say nothing more: this is all that they hold
-        while let Ok(ack) = self.acks.try_recv() {
-            self.state.borrow_mut().votes.take(&ack);
-        }
         let mut state = self.state.borrow_mut();
         state.count();
         state.settled_log = state.log.take();
@@ -125,7 +117,7 @@ impl<F: Fs + 'static, R: 'static> Committing<F, R> {
         let Err(error) = appended else {
             self.failed_offset = None;
             state.votes.durable(offset);
-            // Dropped if the worker has ended
+            // Dropped if the worker that applies has ended
             let _ = self.to_apply.send(write);
             return;
         };
@@ -165,5 +157,5 @@ async fn next_settled(
 }
 
 #[cfg(test)]
-#[path = "../../../test/state/leader/quorum/committing.rs"]
+#[path = "../../../test/state/leader/quorum/settling.rs"]
 mod tests;

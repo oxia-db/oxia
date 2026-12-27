@@ -13,18 +13,18 @@
 // limitations under the License.
 
 use crate::context::ShardContext;
-use crate::state::CommitOffset;
 use crate::state::leader::quorum::downstream::{
     Downstream, Sending, SnapshotMetrics, Target, split_metadata,
 };
-use crate::state::leader::quorum::votes::{Ack, Voter, Votes};
+use crate::state::leader::quorum::quorum::State;
+use crate::state::leader::quorum::votes::{Voter, Votes};
 use crate::storage;
-use crate::storage::log::LogReader;
 use crate::storage::log::tests::{TempDir, append_all, databases, log_config_with};
+use crate::storage::log::{LogReader, WatchedOffset};
 use crate::storage::tests::open_files;
 use fanwal::Log as Wal;
 use oxia_async::CancellationToken;
-use oxia_metrics::{KeyValue, Unit, new_sync_gauge};
+use oxia_metrics::{KeyValue, Unit, labels_for_shard, new_sync_gauge};
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::Append;
 use oxia_proto::replication::LogEntry;
@@ -39,7 +39,6 @@ use std::path::Path;
 use oxia_proto::replication::SnapshotChunk;
 use roble::Fs;
 use roble::sim::SimFs;
-use tokio::sync::mpsc;
 
 use crate::replication::tests::{FakeReplicationProvider, SnapshotEvent};
 use oxia_db::kvstore::tests::metric;
@@ -58,70 +57,39 @@ pub(super) struct Env {
     pub(super) db: Rc<Db<SimFs>>,
     shard_ctx: Rc<ShardContext<SimFs, FakeReplicationProvider>>,
     reader: LogReader,
-    /// How far its log is committed, which the test moves by hand, as the entries.
-    commit: Rc<RefCell<CommitOffset>>,
+    committed: WatchedOffset,
+    /// The one of a quorum without a worker: the test moves the log, and votes for the leader.
+    state: Rc<RefCell<State>>,
     pub(super) wal: Wal,
-    votes: RefCell<Option<Rc<Counted>>>,
     pub(super) provider: Rc<FakeReplicationProvider>,
     pub(super) appended: usize,
 }
 
-/// The votes of the leader's term, which the test counts rather than the loop of a quorum: it takes
-/// the acks, and commits what a majority holds, whenever the test looks at them.
+/// The votes of the leader's term.
 pub(super) struct Counted {
-    votes: RefCell<Votes>,
-    to_count: mpsc::UnboundedSender<Ack>,
-    acks: RefCell<mpsc::UnboundedReceiver<Ack>>,
-    commit: Rc<RefCell<CommitOffset>>,
+    state: Rc<RefCell<State>>,
 }
 
 impl Counted {
     /// The leader made the entries up to `offset` durable.
     pub(super) fn lead(&self, offset: i64) {
-        self.votes.borrow_mut().durable(offset);
-        self.count();
+        let mut state = self.state.borrow_mut();
+        state.votes.durable(offset);
+        state.count();
     }
 
-    /// The vote of a follower that holds the entries up to `ack_offset`.
-    fn join(&self, ack_offset: i64) -> Voter {
-        let slot = self.votes.borrow_mut().join(ack_offset).unwrap();
-        self.count();
-        Voter::new(slot, self.to_count.clone())
-    }
-
-    /// The vote of a follower that holds the entries up to `ack_offset`, for the test to cast.
-    pub(super) fn voter(self: &Rc<Self>, ack_offset: i64) -> ByHand {
-        let (votes, voter) = (Rc::clone(self), self.join(ack_offset));
-        ByHand { votes, voter }
+    /// The vote of a follower that holds the entries up to `ack_offset`, which the test casts unless
+    /// a member has it.
+    pub(super) fn voter(&self, ack_offset: i64) -> Voter {
+        let mut state = self.state.borrow_mut();
+        let slot = state.votes.join(ack_offset).unwrap();
+        state.count();
+        Voter::new(slot, Rc::clone(&self.state))
     }
 
     /// How many members hold the entry at `offset`, the leader with them.
     pub(super) fn members_with(&self, offset: i64) -> usize {
-        self.count();
-        self.votes.borrow().members_with(offset)
-    }
-
-    fn count(&self) {
-        let mut votes = self.votes.borrow_mut();
-        while let Ok(ack) = self.acks.borrow_mut().try_recv() {
-            votes.take(&ack);
-        }
-        if let Some(offset) = votes.committed() {
-            self.commit.borrow_mut().commit(offset);
-        }
-    }
-}
-
-/// The vote of a follower that gets no entry, which the test casts.
-pub(super) struct ByHand {
-    votes: Rc<Counted>,
-    voter: Voter,
-}
-
-impl ByHand {
-    pub(super) fn ack(&self, offset: i64) {
-        self.voter.ack(offset);
-        self.votes.count();
+        self.state.borrow().votes.members_with(offset)
     }
 }
 
@@ -158,24 +126,17 @@ impl Env {
         replication_factor: u32,
         durable_offset: i64,
         commit_offset: i64,
-    ) -> Rc<Counted> {
-        self.commit.borrow_mut().commit(commit_offset);
-        let (to_count, acks) = mpsc::unbounded_channel();
-        let votes = Rc::new(Counted {
-            votes: RefCell::new(Votes::new(replication_factor, durable_offset)),
-            to_count,
-            acks: RefCell::new(acks),
-            commit: Rc::clone(&self.commit),
-        });
-        self.votes.replace(Some(Rc::clone(&votes)));
-        votes
+    ) -> Counted {
+        let mut state = self.state.borrow_mut();
+        state.log.as_mut().unwrap().1.commit(commit_offset);
+        state.votes = Votes::new(replication_factor, durable_offset);
+        Counted {
+            state: Rc::clone(&self.state),
+        }
     }
 
     pub(super) fn commit_offset(&self) -> i64 {
-        if let Some(votes) = &*self.votes.borrow() {
-            votes.count();
-        }
-        self.commit.borrow().committed().get()
+        self.committed.get()
     }
 
     /// Sends the entries to the follower `f1`, which holds those up to `ack_offset`.
@@ -191,7 +152,7 @@ impl Env {
         advertise_commit: bool,
     ) -> Member {
         let target = Target::Follower { advertise_commit };
-        self.attach(name, target, ack_offset, Some(votes.join(ack_offset)))
+        self.attach(name, target, ack_offset, Some(votes.voter(ack_offset)))
     }
 
     /// Sends the entries to the member `f1` of a split child.
@@ -225,7 +186,7 @@ impl Env {
             shard_ctx: Rc::clone(&self.shard_ctx),
             term: 1,
             log: self.reader.clone(),
-            committed: self.commit.borrow().committed().clone(),
+            committed: self.committed.clone(),
             db: self.db.reader().clone(),
             member: name.to_owned(),
             metrics: SnapshotMetrics::new(target.is_observer(), NAMESPACE, SHARD, name),
@@ -348,20 +309,24 @@ pub(super) async fn simulate_after(writes: &[WriteRequest], test: impl AsyncFnOn
     let replication_provider = Rc::clone(&provider);
     let opened = open_files(fs.clone(), log_config, replication_provider, SHARD).await;
     let (shard_ctx, (log, db, commit)) = opened;
-    let reader = log.reader().clone();
-    let (commit, db) = (Rc::new(RefCell::new(commit)), Rc::new(db));
+    let (reader, committed) = (log.reader().clone(), commit.committed().clone());
+    // Its gauges are apart from those of the quorums
+    let labels = labels_for_shard("downstreams", SHARD);
+    let state = Rc::new(RefCell::new(State::new(&labels, (log, commit), 1)));
+    let db = Rc::new(db);
     test(Env {
         fs,
         wal: reader.wal().clone(),
         shard_ctx,
         reader,
-        commit: Rc::clone(&commit),
-        votes: RefCell::default(),
+        committed,
+        state: Rc::clone(&state),
         db: Rc::clone(&db),
         provider,
         appended: 0,
     })
     .await;
     let db = Rc::into_inner(db).expect("the test has ended");
+    let (log, _) = state.borrow_mut().log.take().unwrap();
     storage::close(log, db).await.unwrap();
 }

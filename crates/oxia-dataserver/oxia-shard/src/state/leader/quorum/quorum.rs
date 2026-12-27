@@ -22,17 +22,17 @@ use std::time::Instant;
 
 use buffa::Message;
 use oxia_async::{CancellationToken, Resolver, Tasks, promise};
-use oxia_metrics::{SyncGauge, Unit, labels_for_shard, new_sync_gauge};
+use oxia_metrics::{KeyValue, SyncGauge, Unit, labels_for_shard, new_sync_gauge};
 use oxia_proto::replication::{EntryId, LogEntry};
 use oxia_rt::yield_now;
 use roble::Fs;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
-use super::committing::{Committing, InFlight};
 use super::downstream::Downstream;
 use super::members::Member;
 use super::proposal::Value;
-use super::votes::{Ack, Votes};
+use super::settling::{InFlight, Settling};
+use super::votes::Votes;
 use super::{Proposal, ProposalWriter};
 use crate::context::ShardContext;
 use crate::error::ShardError;
@@ -63,8 +63,8 @@ pub(in crate::state::leader) const MAX_UNAPPLIED_WRITES: usize = 4096;
 pub(super) const MAX_APPENDS_IN_A_ROW: usize = 64;
 
 /// The quorum of the term that this member leads. It has the log while the term lasts, and alone
-/// writes it: a call appends the entry of its proposal itself, without a queue. What comes later,
-/// from the disk and from the followers, is for [`Committing`].
+/// writes it: a call appends the entry of its proposal itself, without a queue. [`Settling`] waits for
+/// the disk.
 ///
 /// A proposal is answered by the [`ApplyWorker`](crate::state::apply_committed::ApplyWorker) of the
 /// leader, which applies its entry once it is committed. The leader has the quorum, and ends it.
@@ -79,23 +79,22 @@ pub(crate) struct Quorum<F: Fs, R> {
     /// followers compares theirs with.
     pub(super) leader_head: EntryId,
     max_entry_size: usize,
-    state: Rc<RefCell<State>>,
+    pub(super) state: Rc<RefCell<State>>,
     /// The appends that aren't settled yet, in the order of the log.
     in_flight: mpsc::UnboundedSender<InFlight>,
-    /// For the voters of the followers.
-    pub(super) to_count: mpsc::UnboundedSender<Ack>,
     /// The room for the writes that aren't applied yet. It closes with the term.
     room: Arc<Semaphore>,
     /// How many entries were appended since a caller last gave way.
     appends_in_a_row: Cell<usize>,
-    /// The task of [`Committing`], in the context of the term.
+    /// The task of [`Settling`], in the context of the term.
     pub(super) tasks: Tasks,
 }
 
 /// What changes in a quorum while its term lasts.
 ///
-/// Whoever borrows it waits for nothing meanwhile. To resolve a promise, to start a task or to
-/// cancel one inside a borrow is fine: that only wakes tasks, which run later.
+/// Whoever borrows it waits for nothing meanwhile, and calls nothing that borrows it. To resolve a
+/// promise, to start a task or to cancel one inside a borrow is fine: that only wakes tasks, which
+/// run later.
 pub(super) struct State {
     /// The log, and what is committed of it. None once the term has ended.
     pub(super) log: Option<(Log, CommitOffset)>,
@@ -114,6 +113,29 @@ pub(super) struct State {
 }
 
 impl State {
+    /// That of a term of `log`, whose leader has an ensemble of `replication_factor`, with the
+    /// `labels` of the shard for its gauges.
+    pub(super) fn new(
+        labels: &[KeyValue],
+        log: (Log, CommitOffset),
+        replication_factor: u32,
+    ) -> Self {
+        let gauge = |name, description| new_sync_gauge(name, description, Unit::NONE, labels);
+        State {
+            votes: Votes::new(replication_factor, log.0.reader().durable_offset()),
+            log: Some(log),
+            settled_log: None,
+            is_frozen: false,
+            waiting: Vec::new(),
+            downstreams: BTreeMap::new(),
+            head_offset_gauge: gauge("oxia_server_leader_head_offset", "The current head offset"),
+            commit_offset_gauge: gauge(
+                "oxia_server_leader_commit_offset",
+                "The current commit offset",
+            ),
+        }
+    }
+
     /// Commits the entries of the term that a majority holds, and tells those who wait for a
     /// majority.
     pub(super) fn count(&mut self) {
@@ -145,50 +167,32 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
         leader_head: EntryId,
         replication_factor: u32,
     ) -> (Self, mpsc::UnboundedReceiver<PendingWrite>) {
-        let (quorum, writes, committing) =
-            Self::with_loop_held_back(ctx, shard_ctx, term, log, leader_head, replication_factor);
-        quorum.tasks.spawn(committing.run_event_loop());
+        let (quorum, writes, settling) =
+            Self::with_worker_held_back(ctx, shard_ctx, term, log, leader_head, replication_factor);
+        quorum.tasks.spawn(settling.settle_appends());
         (quorum, writes)
     }
 
-    /// The quorum of [`new`](Self::new), and what runs its loop, which hasn't started: a test runs it
-    /// step by step.
-    pub(super) fn with_loop_held_back(
+    /// The quorum of [`new`](Self::new), and its worker, which hasn't started: a test runs it step by
+    /// step.
+    pub(super) fn with_worker_held_back(
         ctx: CancellationToken,
         shard_ctx: &Rc<ShardContext<F, R>>,
         term: i64,
         log: (Log, CommitOffset),
         leader_head: EntryId,
         replication_factor: u32,
-    ) -> (
-        Self,
-        mpsc::UnboundedReceiver<PendingWrite>,
-        Committing<F, R>,
-    ) {
+    ) -> (Self, mpsc::UnboundedReceiver<PendingWrite>, Settling<F, R>) {
         let labels = labels_for_shard(shard_ctx.namespace(), shard_ctx.id);
-        let gauge = |name, description| new_sync_gauge(name, description, Unit::NONE, &labels);
         let tasks = Tasks::new(ctx);
         let (in_flight, to_settle) = mpsc::unbounded_channel();
-        let (to_count, acks) = mpsc::unbounded_channel();
         let (to_apply, writes) = mpsc::unbounded_channel();
         let (reader, committed) = (log.0.reader().clone(), log.1.committed().clone());
-        let mut state = State {
-            votes: Votes::new(replication_factor, reader.durable_offset()),
-            log: Some(log),
-            settled_log: None,
-            is_frozen: false,
-            waiting: Vec::new(),
-            downstreams: BTreeMap::new(),
-            head_offset_gauge: gauge("oxia_server_leader_head_offset", "The current head offset"),
-            commit_offset_gauge: gauge(
-                "oxia_server_leader_commit_offset",
-                "The current commit offset",
-            ),
-        };
+        let mut state = State::new(&labels, log, replication_factor);
         state.count();
         let state = Rc::new(RefCell::new(state));
         let room = Arc::new(Semaphore::new(MAX_UNAPPLIED_WRITES));
-        let committing = Committing {
+        let settling = Settling {
             ctx: tasks.ctx().clone(),
             shard_ctx: Rc::clone(shard_ctx),
             state: Rc::clone(&state),
@@ -197,7 +201,6 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
             oldest: None,
             failed_offset: None,
             to_apply,
-            acks,
         };
         let quorum = Quorum {
             term,
@@ -207,13 +210,12 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
             max_entry_size: max_entry_size(&shard_ctx.config.log_config),
             state,
             in_flight,
-            to_count,
             room,
             appends_in_a_row: Cell::new(0),
             tasks,
             shard_ctx: Rc::clone(shard_ctx),
         };
-        (quorum, writes, committing)
+        (quorum, writes, settling)
     }
 }
 

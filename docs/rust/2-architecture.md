@@ -226,7 +226,7 @@ and the mutexes go, because between two points where a task waits nothing else r
 | In Go | Here |
 |---|---|
 | `proposeMu` | None: whoever writes gives its proposal the next offset, and appends its entry, without a wait between the two (§3.3). |
-| The sync goroutine and its queue | fanwal's writer: one sync covers every entry appended before it started. The task of the quorum takes what is durable, in the order of the offsets. |
+| The sync goroutine and its queue | fanwal's writer: one sync covers every entry appended before it started. A worker of the quorum takes what is durable, in the order of the offsets. |
 | The tracker's mutex and condition | Plain fields of the quorum, the last entry that each member holds. Its task counts them, and moves the quorum commit offset, a watch of fanwal's that who waits subscribes to. |
 | The goroutine that applies and answers | One task, the only one that applies entries to the database. It waits for the quorum commit offset to reach the next one, applies it, and answers whoever waits for it: the callbacks that Go queues in the tracker are its own. |
 | The goroutine that trims the old notifications | The task that applies, between two entries. |
@@ -425,15 +425,20 @@ member, or freezes the writes, in the same way: it changes the state of the quor
 Whoever attaches a follower first finds out with it where their logs match, and has it
 truncate its own.
 
-One task takes what comes later. It waits for the end of its context, the oldest entry in
-flight, or the ack of a follower:
+**A vote changes the state of the quorum directly** too, and commits what a majority then
+holds, if it is one of the term:
 
-- An entry that is durable is the leader's vote, and its write goes to the worker, which
-  finishes it once it has applied the entry. One that the log drops fails, with those after it.
-  A write that is dropped, as what has it panics, fails too: its promise says so, as for one
-  that the term ended before.
-- An ack is the vote of a follower. The quorum commit offset moves to the last entry that
-  a majority holds, if it is one of the term.
+- One worker waits for the disk, for the oldest entry in flight. An entry that is durable is
+  the leader's vote, and its write goes to the worker that applies, which finishes it once it
+  has applied the entry. One that the log drops fails, with those after it. The writes in
+  flight are with this worker: if it panics, they go with it, and their promises say that
+  they weren't applied, as for one that the term ended before.
+- An ack is the vote of a follower, which the task of its `Downstream` gives as it reads it.
+
+Those that come together count once: the worker counts after it has taken every append that
+is settled, and a downstream after it has read every ack that is there, as the last one
+confirms those before it. A count wakes whoever waits for the commit offset, and calls
+nobody, so nothing comes back into the state while it is borrowed.
 
 What waits for the disk, as the freeze of the writes does, stands behind the entries in
 flight.
@@ -446,9 +451,9 @@ that a client that writes much holds up neither the disk, nor the members, nor t
 shards.
 
 As the term ends, a write that waits for room is in no log, and whoever made it hears that
-the shard doesn't lead. The task then ends the downstreams, waits until the entries in flight
-are durable, or dropped, and counts the last acks. The leader takes the log from the quorum
-once the task has ended. The worker that applies ends too:
+the shard doesn't lead. The worker then ends the downstreams, which give their last acks, waits
+until the entries in flight are durable, or dropped, and counts once more. The leader takes the
+log from the quorum once the worker has ended. The one that applies ends too:
 whoever waits for an entry that it didn't apply hears so, with its offset.
 
 **The upstream has a loop** (D53). One task alone has the log, the entries in flight,

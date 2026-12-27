@@ -23,21 +23,22 @@
 //!   the two logs have in common on (`agree`);
 //! - it [freezes](Quorum::freeze) the writes, for a split.
 //!
-//! Its calls change its state directly. One task counts what comes later, from the disk and from the
-//! followers, and commits (`committing`). What waits for another member runs in the task of the
-//! caller: the quorum only gets a member whose log agrees with the leader's.
+//! Its calls change its state directly, and so does each vote, which commits what a majority then holds:
+//! the worker that waits for the disk votes for the leader (`settling`), and the task of each
+//! `Downstream` for its follower. What waits for another member runs in the task of the caller: the
+//! quorum only gets a member whose log agrees with the leader's.
 //!
 //! It has the log until it [closes](Quorum::close), and nothing of the database: the leader gives a
 //! reader of that one to each `Downstream`, which sends a snapshot of it to a member behind the log.
 
 mod agree;
-mod committing;
 mod downstream;
 mod majority;
 mod members;
 mod promise;
 mod proposal;
 mod quorum;
+mod settling;
 mod votes;
 
 use self::majority::majority;

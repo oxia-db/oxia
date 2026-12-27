@@ -14,17 +14,19 @@
 
 //! Which entries of its log a term commits, by the votes of its members.
 
-use tokio::sync::mpsc;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use super::majority;
+use super::quorum::State;
 use crate::error::ShardError;
 
 /// The votes of the members of a term: the last entry that each one holds. A member that
 /// holds an entry holds those before it, so one offset per member tells which entries a
 /// majority holds.
 ///
-/// The task of the quorum ([`Committing`](super::committing::Committing)) votes for the leader, as the
-/// log makes its entries durable, and takes the [acks](Ack) of the followers.
+/// The worker of the quorum ([`Settling`](super::settling::Settling)) votes for the leader, as the log
+/// makes its entries durable, and each follower has a [`Voter`].
 #[derive(Debug)]
 pub(super) struct Votes {
     replication_factor: u32,
@@ -93,14 +95,15 @@ impl Votes {
         Ok(self.ack_offsets.len() - 1)
     }
 
-    /// Takes what a follower says that it holds.
-    pub(super) fn take(&mut self, ack: &Ack) {
-        let held = &mut self.ack_offsets[ack.slot];
-        *held = if ack.is_restart {
-            ack.offset
-        } else {
-            ack.offset.max(*held)
-        };
+    /// The follower at `slot` holds the entries up to `offset`.
+    fn ack(&mut self, slot: usize, offset: i64) {
+        let held = &mut self.ack_offsets[slot];
+        *held = offset.max(*held);
+    }
+
+    /// The follower at `slot` holds the entries up to `offset`, and none after it.
+    fn restart(&mut self, slot: usize, offset: i64) {
+        self.ack_offsets[slot] = offset;
     }
 
     /// The last entry that the votes commit, with those before it: one of the term, which a
@@ -131,50 +134,32 @@ impl Votes {
     }
 }
 
-/// What a follower votes with. What it says goes to the [`Votes`] through one channel, in the order
-/// in which it says it.
-#[derive(Debug)]
+/// What a follower votes with: it changes the state of the quorum itself, on the thread of the shard.
+/// The state isn't borrowed while the task of the follower runs.
 pub(super) struct Voter {
     /// Its slot in the votes.
     slot: usize,
-    acks: mpsc::UnboundedSender<Ack>,
-}
-
-/// What a follower says that it holds.
-#[derive(Debug)]
-pub(super) struct Ack {
-    slot: usize,
-    /// It holds the entries up to this one.
-    offset: i64,
-    /// Whether it holds none after it, whatever it acknowledged before.
-    is_restart: bool,
+    state: Rc<RefCell<State>>,
 }
 
 impl Voter {
-    /// The voter of the follower that [joined](Votes::join) at `slot`, whose `acks` go to the votes.
-    pub(super) fn new(slot: usize, acks: mpsc::UnboundedSender<Ack>) -> Self {
-        Voter { slot, acks }
+    /// The voter of the follower that [joined](Votes::join) the votes of `state` at `slot`.
+    pub(super) fn new(slot: usize, state: Rc<RefCell<State>>) -> Self {
+        Voter { slot, state }
     }
 
-    /// The follower holds the entries up to `offset`.
+    /// The follower holds the entries up to `offset`, which commits those that a majority then holds.
+    /// Once the log of the term is settled, it commits nothing more.
     pub(super) fn ack(&self, offset: i64) {
-        self.say(offset, false);
+        let mut state = self.state.borrow_mut();
+        state.votes.ack(self.slot, offset);
+        state.count();
     }
 
     /// The follower holds the entries up to `offset`, and none after it, whatever it
     /// acknowledged: it lost its files, or took a snapshot.
     pub(super) fn restart(&self, offset: i64) {
-        self.say(offset, true);
-    }
-
-    fn say(&self, offset: i64, is_restart: bool) {
-        let slot = self.slot;
-        // A term that has ended counts no more
-        let _ = self.acks.send(Ack {
-            slot,
-            offset,
-            is_restart,
-        });
+        self.state.borrow_mut().votes.restart(self.slot, offset);
     }
 }
 

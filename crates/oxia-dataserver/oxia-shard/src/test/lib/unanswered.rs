@@ -61,8 +61,8 @@ async fn the_writes_fail_as_the_task_that_applies_them_panics() {
 /// The task that waits for the disk panics: the writes in flight fail, and so does one that the shard
 /// takes later. One that is durable waits for a majority, and fails once the term ends.
 #[compio::test]
-async fn the_writes_fail_as_the_task_that_commits_them_panics() {
-    on_disk("commit-panics", async |sd, _| {
+async fn the_writes_fail_as_the_task_that_settles_them_panics() {
+    on_disk("settle-panics", async |sd, _| {
         // No other member holds its entries
         lead(&sd, 2, 2).await.unwrap();
         let head = async || sd.get_status().await.unwrap().head_offset;
