@@ -124,6 +124,13 @@ impl<F: Fs> Kv<F> {
         }
     }
 
+    /// Reads the value of `key`, one that the database keeps for itself, into `buf`, and returns
+    /// whether there is one.
+    pub(crate) async fn get_equal(&self, key: &[u8], buf: &mut GetBuf) -> Result<bool, DbError> {
+        let config = IteratorConfig::NO_INTERNAL_KEYS;
+        self.get(key, Comparison::Equal, config, buf).await
+    }
+
     /// Reads the key that `comparison` finds from `key` into `buf`, and
     /// returns whether there is one. On `true`, [`GetBuf::key`] and
     /// [`GetBuf::value`] hold the key found and its value.

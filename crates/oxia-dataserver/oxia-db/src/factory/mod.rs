@@ -15,13 +15,10 @@
 //! The databases of the shards of a data slot, on disk. The [`Factory`] of the slot has them:
 //!
 //! - it opens each, and converts it to another key sorting if it is asked to;
-//! - it [loads a snapshot](Factory::load_snapshot) in the place of one;
-//! - it [reads](Factory::read_checkpoint) what the files of a snapshot hold.
+//! - it [loads a snapshot](Factory::load_snapshot) in the place of one.
 
-mod checkpoint;
 mod config;
 mod factory;
 
-pub use self::checkpoint::CheckpointState;
 pub use self::config::FactoryConfig;
 pub use self::factory::Factory;

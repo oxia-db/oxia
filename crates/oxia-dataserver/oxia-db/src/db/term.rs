@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::Db;
-use super::records::{PointReader, decode_entry, put_internal, put_number, read_number};
+use super::records::{decode_entry, put_internal, put_number, read_number};
 use crate::DbError;
 use crate::kvstore::{GetBuf, Kv};
 

@@ -19,6 +19,7 @@ use oxia_proto::io::oxia::proto::v1::HashRange;
 
 use super::*;
 use crate::DbError;
+use crate::db::records::read_number;
 
 pub const NAMESPACE: &str = "default";
 

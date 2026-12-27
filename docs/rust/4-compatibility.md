@@ -487,9 +487,9 @@ compatibility with Pebble's files is a matter of correctness in a mixed cluster 
 of convenience.
 
 A shard of the Go server has two more methods, for a backup: `Checkpoint` takes a snapshot of
-its database, and `WithDatabase` runs a function on the directory of the database that a
-checkpoint was taken from. The Rust server has no counterpart yet, for lack of a caller: in Go
-too, only the tests call them.
+its database, whose offset and term `ReadCheckpoint` reads, and `WithDatabase` runs a function
+on the directory of the database that a checkpoint was taken from. The Rust server has no
+counterpart of them yet, for lack of a caller: in Go too, only the tests call them.
 
 ## 3. Bytes that two nodes must agree on
 

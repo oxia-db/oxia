@@ -64,7 +64,7 @@ pub use self::db::{
     Records, Rejection, Stats, Term, TermConfig, WeakDbReader,
 };
 pub use self::error::DbError;
-pub use self::factory::{CheckpointState, Factory, FactoryConfig};
+pub use self::factory::{Factory, FactoryConfig};
 pub use self::kvstore::{Snapshot, SnapshotChunk, SnapshotLoader};
 pub use self::notifications::{NotificationBatches, NotificationsReader};
 pub use self::sequences::waiters::SequenceUpdates;
