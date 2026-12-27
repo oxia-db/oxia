@@ -40,7 +40,6 @@
     reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
 )]
 
-mod change;
 mod config;
 mod director;
 pub mod error;

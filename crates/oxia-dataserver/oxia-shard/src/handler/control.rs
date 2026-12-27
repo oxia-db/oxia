@@ -17,12 +17,11 @@
 use oxia_db::{INVALID_TERM, feature};
 use roble::Fs;
 
-use crate::change::{ChangeKind, ChangeRequest};
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Shard, ShardControl, ShardStatus};
 
-/// They are changes, which wait for their turn, but for the status, which doesn't wait for the changes.
+/// They change the shard, in their turn, but for the status, which doesn't wait for the changes.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F, R> {
     async fn new_term(
         &self,
@@ -30,38 +29,42 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
         let pinned = config.iter().flat_map(|config| &config.features).copied();
-        let request = ChangeRequest {
-            is_supported: feature::unsupported(pinned).is_empty(),
-            key_sorting: config.as_ref().and_then(|config| config.key_sorting),
-            ..ChangeRequest::new(ChangeKind::NewTerm, term.unwrap_or(INVALID_TERM))
-        };
-        let fenced = self.change(request, async move |state, shard, _| {
+        // The election needs this member. A term that the shard would refuse ends nothing
+        if feature::unsupported(pinned).is_empty() && term > self.shown().0 {
+            self.end_waits();
+        }
+        let turn = self.turn().await?;
+        let call = ("NewTerm", term.unwrap_or(INVALID_TERM));
+        let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
+        let fenced = self.with_state(turn, call, key_sorting, async move |state, shard| {
             state.new_term(shard, term, config.as_ref()).await
         });
         fenced.await
     }
 
     async fn become_leader(&self, leadership: Leadership) -> Result<(), ShardError> {
-        let (kind, term) = (ChangeKind::BecomeLeader, leadership.term);
-        let led = self.change(
-            ChangeRequest::new(kind, term),
-            async move |state, shard, ctx| state.become_leader(shard, ctx, &leadership).await,
-        );
+        let ctx = self.wait_ctx();
+        // As Go's, it ends with its call
+        let _ends_with_its_call = ctx.clone().drop_guard();
+        let turn = self.turn().await?;
+        // A leader that steps down for it would do so for nothing
+        if ctx.is_cancelled() {
+            return Err(self.interrupted());
+        }
+        let call = ("BecomeLeader", leadership.term);
+        let led = self.with_state(turn, call, None, async move |state, shard| {
+            state.become_leader(shard, &ctx, &leadership).await
+        });
         led.await
     }
 
     async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
-        let (kind, term) = (ChangeKind::AddFollower, new_follower.term);
-        let added = self.change(
-            ChangeRequest::new(kind, term),
-            async move |state, shard, ctx| {
-                let added = match state.leader_in(shard, term) {
-                    Ok(leader) => leader.add_follower(ctx, &new_follower).await,
-                    Err(error) => Err(error),
-                };
-                (Some(state), added)
-            },
-        );
+        let ctx = self.wait_ctx();
+        let turn = self.turn().await?;
+        let call = ("AddFollower", new_follower.term);
+        let added = self.with_leader(turn, call, async move |leader| {
+            leader.add_follower(&ctx, &new_follower).await
+        });
         added.await
     }
 
@@ -71,35 +74,19 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         follower: &str,
         target_shard: i64,
     ) -> Result<(), ShardError> {
-        let (kind, follower) = (ChangeKind::RemoveObserver, follower.to_owned());
-        let removed = self.change(
-            ChangeRequest::new(kind, term),
-            async move |state, shard, _| {
-                let removed = match state.leader_in(shard, term) {
-                    Ok(leader) => {
-                        let quorum = leader.quorum();
-                        quorum.remove_observer(&follower, target_shard).await
-                    }
-                    Err(error) => Err(error),
-                };
-                (Some(state), removed)
-            },
-        );
+        let (turn, follower) = (self.turn().await?, follower.to_owned());
+        let removed = self.with_leader(turn, ("RemoveObserver", term), async move |leader| {
+            let quorum = leader.quorum();
+            quorum.remove_observer(&follower, target_shard).await
+        });
         removed.await
     }
 
     async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError> {
-        let kind = ChangeKind::FreezeShard;
-        let head_offset = self.change(
-            ChangeRequest::new(kind, term),
-            async move |state, shard, _| {
-                let head_offset = match state.leader_in(shard, term) {
-                    Ok(leader) => leader.freeze(frozen).await,
-                    Err(error) => Err(error),
-                };
-                (Some(state), head_offset)
-            },
-        );
+        let turn = self.turn().await?;
+        let head_offset = self.with_leader(turn, ("FreezeShard", term), async move |leader| {
+            leader.freeze(frozen).await
+        });
         head_offset.await
     }
 
@@ -118,10 +105,16 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
     }
 
     async fn delete(&self, term: i64) -> Result<(), ShardError> {
-        let kind = ChangeKind::DeleteShard;
-        let deleted = self.change(
-            ChangeRequest::new(kind, term),
-            async move |state, shard, _| state.delete(shard, term).await,
+        // A split that starts over deletes members that may still be installing a snapshot
+        if Some(term) >= self.shown().0 {
+            self.end_waits();
+        }
+        let turn = self.turn().await?;
+        let deleted = self.with_state(
+            turn,
+            ("DeleteShard", term),
+            None,
+            async move |state, shard| state.delete(shard, term).await,
         );
         deleted.await
     }

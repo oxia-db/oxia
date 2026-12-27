@@ -159,21 +159,25 @@ async fn the_calls_that_wait_for_a_deletion_are_refused() {
     .await;
 }
 
-/// A later term that comes in the same turn as a deletion goes ahead of it: the shard refuses the
-/// deletion, which is of an earlier term.
+/// A later term that comes right behind a deletion doesn't stop it, as in Go, where they have the lock in
+/// turn: it hears that the shard is closed, and the coordinator, which repeats it, gets a new member, whose
+/// log is empty.
 #[compio::test]
-async fn a_later_term_goes_ahead_of_a_deletion_that_comes_with_it() {
+async fn a_later_term_behind_a_deletion_finds_the_shard_closed() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
+        sd.write_and_wait(puts(vec![put("k1", "hello")]))
+            .await
+            .unwrap();
         let mut deleting = pin!(sd.delete(1));
         assert!(poll_now(deleting.as_mut()).is_pending());
-        sd.new_term(Some(2), None).await.unwrap();
-        let err = deleting.await.unwrap_err();
-        assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
-        assert_eq!(
-            (sd.settled_role().await, sd.term().await),
-            (Role::Fenced, 2)
-        );
+        let err = sd.new_term(Some(2), None).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        deleting.await.unwrap();
+
+        let sd = env.shard(1);
+        let fenced = sd.new_term(Some(2), None).await.unwrap();
+        assert_eq!(fenced.head_entry_id.offset, INVALID_OFFSET);
         sd.close().await;
     })
     .await;

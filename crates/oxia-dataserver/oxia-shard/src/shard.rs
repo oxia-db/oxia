@@ -12,32 +12,34 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A shard on this server: what everyone holds of it, how it starts and closes, and what it shows to
-//! those who don't wait for its changes. [`Shard::change`] has how it changes.
+//! A shard on this server: what everyone holds of it, how it starts and closes, how the calls that change
+//! it have its state in turn, and what it shows to those who don't wait for them.
 
 use std::cell::{Cell, RefCell};
+use std::fmt;
+use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::rc::Rc;
-use std::{fmt, io};
+use std::sync::Arc;
 
+use futures_util::FutureExt;
 use oxia_async::{CancellationToken, Tasks, promise};
 #[cfg(any(test, feature = "test-util"))]
 use oxia_db::WeakDbReader;
-use oxia_db::{Database, DatabaseReader, INVALID_TERM};
+use oxia_db::{Database, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_metrics::{
     LatencyHistogram, SyncGauge, Unit, UpDownCounter, labels_for_shard, new_latency_histogram,
     new_sync_gauge,
 };
 use roble::Fs;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use crate::change::{Change, ChangeKind, ChangeRequest, PendingChange};
 use crate::director::CountedLeader;
 use crate::error::ShardError;
-use crate::log::{Log, LogReader, WatchedOffset};
+use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
-use crate::state::leader::Serving;
-use crate::state::{CommitOffset, OpenFiles, Outcome, ShardState};
+use crate::state::leader::{Leader, Serving};
+use crate::state::{Outcome, ShardState};
 use crate::{DirectorConfig, LeaderCount, Role, ShardStatus};
 
 /// A shard of a [`Director`](crate::Director), on this server, beside its other members on theirs. It
@@ -45,12 +47,14 @@ use crate::{DirectorConfig, LeaderCount, Role, ShardStatus};
 /// change it.
 ///
 /// The calls of the coordinator and of the leaders of other servers open it, and move it from one
-/// state to the next, one at a time, in the order in which they come. A call goes on to its end even if
-/// its caller goes away, but for [`become_leader`](crate::ShardControl::become_leader). One that waits is
-/// refused once a later [term](crate::ShardControl::new_term) waits behind it, and one that runs ends
-/// early for that, if it waits for another server. So it does for the
-/// [deletion](crate::ShardControl::delete) of the shard, and for the next
-/// [snapshot](crate::ShardReplication::install_snapshot) of the same leader.
+/// state to the next, one at a time, in the order in which they come. A call whose caller goes away before
+/// its turn never starts, and one that has started goes on to its end, but for
+/// [`become_leader`](crate::ShardControl::become_leader), which ends with its caller.
+///
+/// None waits for another server that may be gone while a call waits that the shard needs more: a later
+/// [term](crate::ShardControl::new_term), the [deletion](crate::ShardControl::delete) of the shard, and the
+/// next stream or [snapshot](crate::ShardReplication::install_snapshot) of its leader end that wait as they
+/// come. The rest of the calls before them have their turn all the same.
 ///
 /// Once it is [closed](Self::close), or [deleted](crate::ShardControl::delete), or once its director
 /// closes or is dropped, it refuses every call, with [`ShardError::Closed`].
@@ -68,19 +72,20 @@ pub(crate) struct ShardInner<F: Fs, R> {
     pub(crate) namespace: String,
     /// The configuration of its director.
     pub(crate) config: Rc<DirectorConfig<F, R>>,
-    /// The changes, and the close. The context is a child of the director's, and the parent of those of
-    /// the parts: once it is cancelled, the shard is closed, or closes. It answers no call from then on:
+    /// The changes that run, and the close. The context is a child of the director's, and the parent of
+    /// those of the parts: once it is cancelled, the shard is closed, or closes. It answers no call from then on:
     /// another member may lead it since, and what this one has is then old.
     pub(crate) tasks: Tasks,
     /// What the shard is. One change at a time has it, in the order in which they came, and leaves None if
     /// the files aren't open: no call opened them yet, or they didn't open again after a failure.
     ///
-    /// Only [`change`](Shard::change) and [`close`](Shard::close) lock it, and no part of the shard
-    /// waits for either: they wait for the parts.
-    pub(crate) state: Mutex<Option<Box<ShardState<F, R>>>>,
-    /// The changes that were asked for, and haven't ended, in the order in which they came. A call
-    /// that comes ends those that it makes void.
-    pub(crate) changes: RefCell<Vec<Rc<PendingChange>>>,
+    /// Only [`turn`](Shard::turn) and [`close`](Shard::close) lock it, and no part of the shard waits for
+    /// either: they wait for the parts.
+    state: Arc<Mutex<Option<Box<ShardState<F, R>>>>>,
+    /// What the calls wait for another server in, which may be gone: an election and a new follower for
+    /// the other members, and a snapshot for its leader. A call that they would hold up for nothing
+    /// [ends](Shard::end_waits) it as it comes, and the calls that come from then on wait in the next one.
+    waits: RefCell<CancellationToken>,
     /// Whether the files opened once.
     pub(crate) has_opened: Cell<bool>,
     /// What the shard shows. A change of it leaves the one from before until its next state begins. A
@@ -165,6 +170,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         let labels = labels_for_shard(namespace, id);
         let latency = |name, description| new_latency_histogram(name, description, &labels);
         let gauge = |name, description| new_sync_gauge(name, description, Unit::NONE, &labels);
+        let waits = RefCell::new(ctx.child_token());
         let tasks = Tasks::new(ctx);
         let inner = ShardInner {
             id,
@@ -190,8 +196,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             ),
             tasks,
             leaders,
-            state: Mutex::default(),
-            changes: RefCell::default(),
+            #[expect(
+                clippy::arc_with_non_send_sync,
+                reason = "an owned guard of tokio's needs it, though the shard stays on its thread"
+            )]
+            state: Arc::default(),
+            waits,
             has_opened: Cell::default(),
             leaders_count,
             followers_count,
@@ -221,7 +231,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         let Some(state) = place.take() else {
             return;
         };
-        let role = self.role();
         let (log, db, _) = state.stop().await;
         let log = log.close().await;
         match db.close().await.map_err(ShardError::from).and(log) {
@@ -231,133 +240,107 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             }
         }
         self.become_closed();
-        self.count(Some(role), None);
     }
 
-    /// Changes the shard by `make`, on its state, for the `request` of a call, and returns the
-    /// answer: all the changes end in this one way.
-    ///
-    /// It waits for its turn, opens the files first if they aren't open, and goes on to its end even if
-    /// the caller goes away, but for an election, which ends with its call, as Go's. What it waits for
-    /// another server in is the context that `make` gets, which is cancelled once a later call makes the
-    /// change void.
+    /// Waits until the changes that came before have ended, for a call that changes the shard, which then has
+    /// its state for as long as it holds what this returns. One whose caller goes away meanwhile never
+    /// starts.
     ///
     /// # Errors
     ///
-    /// Those of `make`, and of the files, and:
-    ///
-    /// - [`ShardError::Closed`]: the shard closes, or the change panicked.
-    /// - [`ShardError::TermInvalid`]: a later term waits behind it.
-    /// - [`ShardError::StreamEnded`]: the same, for a leader that doesn't say its term, or the
-    ///   shard has a new leader meanwhile.
-    /// - [`ShardError::NotLeader`]: only a leader takes the change, and the files aren't open.
-    pub(crate) async fn change<T: 'static>(
+    /// [`ShardError::Closed`]: the shard closes, or is deleted.
+    pub(crate) async fn turn(
         &self,
-        request: ChangeRequest,
-        make: impl AsyncFnOnce(ShardState<F, R>, &Shard<F, R>, &CancellationToken) -> Outcome<F, R, T>
+    ) -> Result<OwnedMutexGuard<Option<Box<ShardState<F, R>>>>, ShardError> {
+        let ctx = self.inner.tasks.ctx();
+        let turn = ctx.run_until_cancelled(Arc::clone(&self.inner.state).lock_owned());
+        // The lock can be got though the context is cancelled already: the call would open the files of a
+        // shard that was deleted meanwhile, which nobody closes
+        let turn = turn.await.filter(|_| !ctx.is_cancelled());
+        turn.ok_or(ShardError::Closed)
+    }
+
+    /// Has the call `name`, in its `turn`, take the shard from its state to the next, by `make`. It opens the
+    /// files first if they aren't open, with `key_sorting` if the database is new.
+    ///
+    /// # Errors
+    ///
+    /// Those of `make`, and of the files, and [`ShardError::Closed`]: the shard closes, or the change
+    /// panicked.
+    pub(crate) async fn with_state<T: 'static>(
+        &self,
+        turn: OwnedMutexGuard<Option<Box<ShardState<F, R>>>>,
+        (name, term): (&'static str, i64),
+        key_sorting: Option<Encoder>,
+        make: impl AsyncFnOnce(ShardState<F, R>, &Shard<F, R>) -> Outcome<F, R, T> + 'static,
+    ) -> Result<T, ShardError> {
+        let changed = self.run(turn, (name, term), async move |shard, place| {
+            let state = match place.take() {
+                Some(state) => state,
+                None => Box::new(ShardState::open(shard, key_sorting).await?),
+            };
+            if shard.inner.tasks.is_closing() {
+                *place = Some(state);
+                return Err(ShardError::Closed);
+            }
+            let (next, result) = make(*state, shard).await;
+            if next.is_none() {
+                shard.become_closed();
+            }
+            *place = next.map(Box::new);
+            result
+        });
+        changed.await
+    }
+
+    /// Has the call `name`, in its `turn`, use the leader of the shard in `term`, by `make`. The files don't
+    /// open for it: the shard wouldn't lead.
+    ///
+    /// # Errors
+    ///
+    /// Those of `make`, and of [`ShardState::leader_in`], and [`ShardError::Closed`]: `make` panicked.
+    pub(crate) async fn with_leader<T: 'static>(
+        &self,
+        turn: OwnedMutexGuard<Option<Box<ShardState<F, R>>>>,
+        (name, term): (&'static str, i64),
+        make: impl AsyncFnOnce(&Leader<F, R>) -> Result<T, ShardError> + 'static,
+    ) -> Result<T, ShardError> {
+        let used = self.run(turn, (name, term), async move |shard, place| {
+            let Some(state) = place else {
+                let role = Role::NotMember;
+                return Err(ShardError::NotLeader { role });
+            };
+            make(state.leader_in(shard, term)?).await
+        });
+        used.await
+    }
+
+    /// Runs `make` on the place of the state in a task of the shard, to its end even if the caller goes away:
+    /// its failure is then logged, with `name` and `term`, as nobody else hears of it.
+    async fn run<T: 'static>(
+        &self,
+        mut turn: OwnedMutexGuard<Option<Box<ShardState<F, R>>>>,
+        (name, term): (&'static str, i64),
+        make: impl AsyncFnOnce(&Self, &mut Option<Box<ShardState<F, R>>>) -> Result<T, ShardError>
         + 'static,
     ) -> Result<T, ShardError> {
-        let shard = self.clone();
-        let ctx = shard.inner.tasks.ctx().child_token();
-        if ctx.is_cancelled() {
-            return Err(ShardError::Closed);
-        }
-        let is_election = request.kind == ChangeKind::BecomeLeader;
-        let _ends_with_its_call = is_election.then(|| ctx.clone().drop_guard());
-        let mut change = Change::new(self, request, ctx.clone());
-        let (answer, answered) = promise();
+        let (shard, (answer, answered)) = (self.clone(), promise());
         self.inner.tasks.spawn(async move {
-            let mut place = ctx.run_until_cancelled(shard.inner.state.lock()).await;
-            let result = match &mut place {
-                Some(place) => change.run(place, make).await,
-                None => Err(change.refusal()),
-            };
-            change.answer(answer, result);
+            // Apart: the task has room for the largest change otherwise, and to move it takes most of a stack
+            let made = AssertUnwindSafe(Box::pin(make(&shard, &mut turn))).catch_unwind();
+            let result = made.await.unwrap_or_else(|panic| {
+                // The files went with it
+                *turn = None;
+                shard.become_closed();
+                resume_unwind(panic)
+            });
+            if let Err(Err(error)) = answer.try_resolve(result) {
+                tracing::warn!(shard = shard.inner.id, term, %error, "{name} failed");
+            }
             // Only now, so that the caller hears the answer before the next change has its turn
-            drop(place);
+            drop(turn);
         });
         answered.await.unwrap_or(Err(ShardError::Closed))
-    }
-
-    /// Counts the shard in the role `after`, and no longer in `before`, for the metrics. None is a shard
-    /// whose files aren't open.
-    pub(crate) fn count(&self, before: Option<Role>, after: Option<Role>) {
-        let count_of = |role| match role {
-            Role::Leader => &self.inner.leaders_count,
-            Role::NotMember | Role::Fenced | Role::Follower => &self.inner.followers_count,
-        };
-        if let Some(role) = after {
-            count_of(role).inc();
-        }
-        if let Some(role) = before {
-            count_of(role).dec();
-        }
-    }
-
-    /// Opens the database of the shard, in its namespace, with the key sorting `key_sorting`, or with its
-    /// own without one, then its log. They stay open from one state to the next: only a snapshot, or
-    /// another key sorting, replaces them, and only a failure has them open again.
-    ///
-    /// The database opens first, and closes last: the log opens after the last entry that the database
-    /// applied, so that its recovery discards only entries past that one, and has the database flushed
-    /// before it trims.
-    ///
-    /// The two belong together, whenever the process dies: a snapshot that takes the place of the
-    /// database makes the log void as it does, and the next open removes that one first.
-    pub(crate) async fn open_files(
-        &self,
-        key_sorting: Option<Encoder>,
-    ) -> Result<OpenFiles<F>, ShardError> {
-        let ShardInner {
-            id,
-            namespace,
-            config,
-            ..
-        } = &*self.inner;
-        let (databases, log_config) = (&config.databases, &config.log_config);
-        let remove_log = async || {
-            tracing::info!(
-                namespace,
-                shard = id,
-                "Removing the wal of the replaced database"
-            );
-            let removed = Log::remove(log_config, namespace, *id).await;
-            removed.map_err(|error| error.change_failed("failed to delete WAL"))
-        };
-        let finished = databases.finish_install(namespace, *id, remove_log);
-        finished.await?;
-        let db = databases.open(namespace, *id, key_sorting).await?;
-        let applied = WatchedOffset::at(db.reader().applied_offset());
-        let commit = CommitOffset::at(applied.get());
-        // Weak: the database closes once its last reader is dropped, and whoever still reads the log keeps
-        // this with it
-        let weak = db.reader().downgrade();
-        // The database keeps no log of its own: a crash loses what its memtables hold, which it applies
-        // again from this one. Once it has closed, it has nothing left to flush
-        let flush = async move || match weak.upgrade() {
-            Some(db) => db.flush().await.map_err(io::Error::other),
-            None => Ok(()),
-        };
-        let log = Log::open(
-            log_config,
-            &config.log_buffer,
-            namespace,
-            *id,
-            &applied,
-            commit.committed(),
-            flush,
-        );
-        match log.await {
-            Ok(log) => {
-                #[cfg(any(test, feature = "test-util"))]
-                (self.inner.files).replace(Some((db.reader().downgrade(), log.reader().clone())));
-                Ok((log, db, commit))
-            }
-            Err(error) => {
-                let _ = db.close().await;
-                Err(error)
-            }
-        }
     }
 }
 
@@ -372,6 +355,17 @@ impl<F: Fs, R> Shard<F, R> {
         }
     }
 
+    /// Ends what the calls that have come wait for another server for, whether they have started or not.
+    pub(crate) fn end_waits(&self) {
+        let next = self.inner.tasks.ctx().child_token();
+        self.inner.waits.replace(next).cancel();
+    }
+
+    /// What a call that comes now waits for another server in, until a later one [ends](Self::end_waits) it.
+    pub(crate) fn wait_ctx(&self) -> CancellationToken {
+        self.inner.waits.borrow().child_token()
+    }
+
     pub(crate) fn role(&self) -> Role {
         match *self.inner.view.borrow() {
             View::Closed => Role::NotMember,
@@ -380,21 +374,37 @@ impl<F: Fs, R> Shard<F, R> {
         }
     }
 
+    /// Shows `view`, and counts the shard by it.
+    fn show(&self, view: View<F, R>) {
+        let count_of = |view: &View<F, R>| match view {
+            View::Closed => None,
+            View::Member { .. } => Some(&self.inner.followers_count),
+            View::Leader { .. } => Some(&self.inner.leaders_count),
+        };
+        if let Some(count) = count_of(&view) {
+            count.inc();
+        }
+        let before = self.inner.view.replace(view);
+        if let Some(count) = count_of(&before) {
+            count.dec();
+        }
+    }
+
     /// The files of the shard are closed.
     pub(crate) fn become_closed(&self) {
-        self.inner.view.replace(View::Closed);
+        self.show(View::Closed);
     }
 
     /// The shard has no term yet, and has `log`.
     pub(crate) fn become_not_member(&self, log: LogReader) {
         let (role, term) = (Role::NotMember, INVALID_TERM);
-        self.inner.view.replace(View::Member { role, term, log });
+        self.show(View::Member { role, term, log });
     }
 
     /// The shard is fenced in `term`, with `log`.
     pub(crate) fn become_fenced(&self, term: i64, log: LogReader) {
         let role = Role::Fenced;
-        self.inner.view.replace(View::Member { role, term, log });
+        self.show(View::Member { role, term, log });
     }
 
     /// The shard, which was fenced, has something of the leader of its term, which it follows from now
@@ -407,7 +417,7 @@ impl<F: Fs, R> Shard<F, R> {
 
     /// The shard leads, and serves its clients with `serving` from now on.
     pub(crate) fn become_leader_with(&self, serving: Serving<F, R>) {
-        self.inner.view.replace(View::Leader {
+        self.show(View::Leader {
             serving: Rc::new(serving),
             _counted: self.inner.leaders.count_one(),
         });
@@ -442,6 +452,12 @@ impl<F: Fs + 'static, R: 'static> Shard<F, R> {
             }),
             View::Leader { serving, .. } => Ok(serving.status()),
         }
+    }
+
+    /// The term that the shard shows, or None if its files aren't open, and whether it leads.
+    pub(crate) fn shown(&self) -> (Option<i64>, bool) {
+        let term = self.status().ok().map(|status| status.term);
+        (term, self.role() == Role::Leader)
     }
 
     /// What the leader of the shard serves its clients with. A read goes on with it while the shard

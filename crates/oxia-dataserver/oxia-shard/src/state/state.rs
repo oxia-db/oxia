@@ -14,31 +14,34 @@
 
 //! The state of a shard, and what each change does to it.
 //!
-//! | Change of term `t` | `NotMember` | `Fenced` | `Follower` | `Leader` |
+//! | Call of term `t` | `NotMember` | `Fenced` | `Follower` | `Leader` |
 //! |---|---|---|---|---|
-//! | `NewTerm` | `Fenced` | `Fenced` | `Fenced` | `Fenced`, not for its own term |
-//! | `BecomeLeader` | refused | `Leader` | `Leader` | refused |
-//! | `Truncate` | refused | `Follower` | `Follower`, but not once it has something of its leader | `Follower` |
-//! | `Replicate` | refused: a snapshot first | `Follower` | the next stream | `Follower` |
-//! | `InstallSnapshot` | `Follower` | `Follower` | `Follower`, but not while a stream is open | `Follower` |
-//! | `AddFollower`, `RemoveObserver`, `Freeze` | refused | refused | refused | the same `Leader` |
-//! | `Delete` | gone | gone | gone | gone |
+//! | `new_term` | `Fenced` | `Fenced` | `Fenced` | `Fenced`, not for its own term |
+//! | `become_leader` | refused | `Leader` | `Leader` | refused |
+//! | `truncate` | refused | `Follower` | `Follower`, but not once it has something of its leader | `Follower` |
+//! | `replicate` | refused: a snapshot first | `Follower` | the next stream | `Follower` |
+//! | `install_snapshot` | `Follower` | `Follower` | `Follower`, but not while a stream is open | `Follower` |
+//! | `add_follower`, `remove_observer`, `freeze` | refused | refused | refused | the same `Leader` |
+//! | `delete` | gone | gone | gone | gone |
 //!
-//! Each needs `t` to be the term of the shard, but for `NewTerm`, which takes a later one too, and for
-//! `Delete`, which takes any that isn't earlier. A stream or a snapshot may say none. Where there is
+//! Each needs `t` to be the term of the shard, but for `new_term`, which takes a later one too, and for
+//! `delete`, which takes any that isn't earlier. A stream or a snapshot may say none. Where there is
 //! more than one reason to refuse a change, the order is Go's, as each function below has it. A change
 //! that fails leaves the shard fenced, or without its files, for the next one to open.
 
+use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use oxia_async::{CancellationToken, Promise};
 use oxia_db::{Database, DatabaseReader, Db, DbReader, INVALID_TERM};
+use oxia_key::compare::Encoder;
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::log::Log;
+use crate::log::{Log, WatchedOffset};
 use crate::replication::ReplicationProvider;
+use crate::shard::ShardInner;
 use crate::state::CommitOffset;
 use crate::state::fenced::{Fenced, check_new_term, fence, truncate_to_follow};
 use crate::state::follower::{Follower, snapshot};
@@ -94,6 +97,36 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         } else {
             ShardState::Fenced(Fenced::new(shard, files))
         }
+    }
+
+    /// Opens the files of the shard, the database with `key_sorting` if it is new. The snapshots that a previous
+    /// run left go first, unless the files opened in this one, which has its own.
+    pub(crate) async fn open(
+        shard: &Shard<F, R>,
+        key_sorting: Option<Encoder>,
+    ) -> Result<Self, ShardError> {
+        let ShardInner {
+            id,
+            namespace,
+            config,
+            has_opened,
+            ..
+        } = &*shard.inner;
+        if !has_opened.get() {
+            let removed = config.databases.remove_snapshots(*id).await;
+            removed.map_err(ShardError::SnapshotRemovalFailed)?;
+        }
+        let files = shard.open_files(key_sorting).await?;
+        has_opened.set(true);
+        let (_, db, commit) = &files;
+        tracing::info!(
+            namespace,
+            shard = id,
+            term = db.reader().term().number,
+            commit_offset = commit.committed().get(),
+            "Opened the shard"
+        );
+        Ok(ShardState::new(shard, files))
     }
 
     /// The shard on what is on disk, after a failure closed its files: it goes on with them, and still
@@ -283,7 +316,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         }
     }
 
-    /// Deletes the files of the shard, unless `term` is before its own. The change then ends the shard.
+    /// Deletes the files of the shard, unless `term` is before its own, and ends the shard.
     pub(crate) async fn delete(self, shard: &Shard<F, R>, term: i64) -> Outcome<F, R, ()> {
         let current = self.term();
         if term < current {
@@ -315,6 +348,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         };
         let deleted = deleted.await;
         let deleted = deleted.map_err(|error| error.change_failed("delete shard failed"));
+        if deleted.is_ok() {
+            shard.inner.tasks.ctx().cancel();
+        }
         (None, deleted)
     }
 
@@ -334,6 +370,74 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         };
         self.check_term(term)?;
         Ok(leader)
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
+    /// Opens the database of the shard, in its namespace, with the key sorting `key_sorting`, or with its
+    /// own without one, then its log. They stay open from one state to the next: only a snapshot, or
+    /// another key sorting, replaces them, and only a failure has them open again.
+    ///
+    /// The database opens first, and closes last: the log opens after the last entry that the database
+    /// applied, so that its recovery discards only entries past that one, and has the database flushed
+    /// before it trims.
+    ///
+    /// The two belong together, whenever the process dies: a snapshot that takes the place of the
+    /// database makes the log void as it does, and the next open removes that one first.
+    pub(crate) async fn open_files(
+        &self,
+        key_sorting: Option<Encoder>,
+    ) -> Result<OpenFiles<F>, ShardError> {
+        let ShardInner {
+            id,
+            namespace,
+            config,
+            ..
+        } = &*self.inner;
+        let (databases, log_config) = (&config.databases, &config.log_config);
+        let remove_log = async || {
+            tracing::info!(
+                namespace,
+                shard = id,
+                "Removing the wal of the replaced database"
+            );
+            let removed = Log::remove(log_config, namespace, *id).await;
+            removed.map_err(|error| error.change_failed("failed to delete WAL"))
+        };
+        let finished = databases.finish_install(namespace, *id, remove_log);
+        finished.await?;
+        let db = databases.open(namespace, *id, key_sorting).await?;
+        let applied = WatchedOffset::at(db.reader().applied_offset());
+        let commit = CommitOffset::at(applied.get());
+        // Weak: the database closes once its last reader is dropped, and whoever still reads the log keeps
+        // this with it
+        let weak = db.reader().downgrade();
+        // The database keeps no log of its own: a crash loses what its memtables hold, which it applies
+        // again from this one. Once it has closed, it has nothing left to flush
+        let flush = async move || match weak.upgrade() {
+            Some(db) => db.flush().await.map_err(io::Error::other),
+            None => Ok(()),
+        };
+        let log = Log::open(
+            log_config,
+            &config.log_buffer,
+            namespace,
+            *id,
+            &applied,
+            commit.committed(),
+            flush,
+        );
+        match log.await {
+            Ok(log) => {
+                #[cfg(any(test, feature = "test-util"))]
+                (self.inner.files).replace(Some((db.reader().downgrade(), log.reader().clone())));
+                Ok((log, db, commit))
+            }
+            Err(error) => {
+                let _ = db.close().await;
+                Err(error)
+            }
+        }
     }
 }
 

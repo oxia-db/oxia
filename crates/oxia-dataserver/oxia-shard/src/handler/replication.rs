@@ -15,23 +15,25 @@
 //! The calls of the leaders of other servers to a shard, what comes in from them: its
 //! [`ShardReplication`]. What a leader here sends to the other members is in [`crate::replication`].
 
+use oxia_async::CancellationToken;
+use oxia_db::INVALID_TERM;
+use oxia_stream::{Replies, Requests};
 use roble::Fs;
+use tokio::sync::OwnedMutexGuard;
 
-use crate::change::{ChangeKind, ChangeRequest};
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::state::Stream;
+use crate::state::{ShardState, Stream};
 use crate::{Shard, ShardReplication, SplitRange};
-use oxia_stream::{Replies, Requests};
 
-/// They are changes, which wait for their turn.
+/// They change the shard, in their turn.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Shard<F, R> {
     async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
-        let kind = ChangeKind::Truncate;
-        let truncated = self.change(
-            ChangeRequest::new(kind, term),
-            async move |state, shard, _| state.truncate(shard, term, head_offset).await,
-        );
+        let turn = self.turn().await?;
+        let truncated =
+            self.with_state(turn, ("Truncate", term), None, async move |state, shard| {
+                state.truncate(shard, term, head_offset).await
+            });
         truncated.await
     }
 
@@ -42,10 +44,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        let (kind, stream) = (ChangeKind::Replicate, Stream { requests, replies });
-        let started = self.change(
-            ChangeRequest::new(kind, term),
-            async move |state, shard, _| state.replicate(shard, term, split, stream).await,
+        let (_, turn) = self.leader_turn(term).await?;
+        let stream = Stream { requests, replies };
+        let started = self.with_state(
+            turn,
+            ("Replicate", term),
+            None,
+            async move |state, shard| state.replicate(shard, term, split, stream).await,
         );
         // The follower serves it, while the shard takes other calls
         let ended = started.await?;
@@ -59,15 +64,59 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        let (kind, stream) = (ChangeKind::SendSnapshot, Stream { requests, replies });
-        let installed = self.change(
-            ChangeRequest::new(kind, term),
-            async move |state, shard, ctx| {
+        let (ctx, turn) = self.leader_turn(term).await?;
+        // A leader that steps down for it would do so for nothing
+        if ctx.is_cancelled() {
+            return Err(
+                ShardError::StreamEnded.change_failed("failed to read first snapshot chunk")
+            );
+        }
+        let stream = Stream { requests, replies };
+        let installed = self.with_state(
+            turn,
+            ("SendSnapshot", term),
+            None,
+            async move |state, shard| {
                 state
-                    .install_snapshot(shard, ctx, term, split, stream)
+                    .install_snapshot(shard, &ctx, term, split, stream)
                     .await
             },
         );
         installed.await
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
+    /// The [turn](Self::turn) of a stream or a snapshot of the leader of `term`, or of one that doesn't say
+    /// it, and what it waits for that leader in.
+    ///
+    /// The leader gave up on the snapshot that the shard installs, whose connection may be dead, which the
+    /// server only notices after two hours: this ends it, unless it may be of an earlier leader.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`turn`](Self::turn), and [`ShardError::StreamEnded`]: the leader doesn't say its term, and
+    /// the shard has a later one since it called, or leads. It is of an earlier term then: a leader calls
+    /// this member only once the coordinator has had the answer to the new term.
+    async fn leader_turn(
+        &self,
+        term: i64,
+    ) -> Result<
+        (
+            CancellationToken,
+            OwnedMutexGuard<Option<Box<ShardState<F, R>>>>,
+        ),
+        ShardError,
+    > {
+        let (says_term, (term_before, led)) = (term != INVALID_TERM, self.shown());
+        if says_term && Some(term) >= term_before {
+            self.end_waits();
+        }
+        let (ctx, turn) = (self.wait_ctx(), self.turn().await?);
+        let (term_now, leads) = self.shown();
+        if !says_term && (term_now > term_before || leads && !led) {
+            return Err(ShardError::StreamEnded);
+        }
+        Ok((ctx, turn))
     }
 }

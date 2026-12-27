@@ -122,30 +122,22 @@ async fn the_change_that_opens_the_files_hears_why_they_do_not_open() {
     .await;
 }
 
-/// A change that waits before a later term is refused, even if that term then fails to be stored. The
-/// shard stays in its term, and takes the next change of it, as Go's.
+/// A change that comes before a later term has its turn before it, as in Go, whether that term then fails to
+/// be stored or not. After the failure, the shard stays in its term, and takes the next change of it.
 #[compio::test]
-async fn a_change_is_refused_for_a_later_term_that_fails() {
+async fn a_change_has_its_turn_before_a_later_term_that_fails() {
     simulate(async |env| {
         let sd = env.shard(1);
         sd.new_term(Some(1), None).await.unwrap();
-        env.fs.fail_at(1);
         let mut truncating = pin!(sd.truncate(1, INVALID_OFFSET));
         assert!(poll_now(truncating.as_mut()).is_pending());
-        let err = sd.new_term(Some(2), None).await.unwrap_err();
+        let mut fencing = pin!(sd.new_term(Some(2), None));
+        assert!(poll_now(fencing.as_mut()).is_pending());
+        assert_eq!(truncating.await.unwrap(), INVALID_OFFSET);
+        env.fs.fail_at(1);
+        let err = fencing.await.unwrap_err();
         assert!(err.to_string().contains("simulated failure"), "{err}");
         env.fs.stop_failing();
-        let err = truncating.await.unwrap_err();
-        assert!(
-            matches!(
-                err,
-                ShardError::TermInvalid {
-                    term: 1,
-                    current: 2
-                }
-            ),
-            "{err}"
-        );
         assert_eq!(
             (sd.settled_role().await, sd.term().await),
             (Role::Fenced, 1)
