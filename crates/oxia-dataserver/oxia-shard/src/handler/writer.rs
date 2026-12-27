@@ -46,7 +46,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for Shard<F,
         // The write that waits for room in the log stays in it, and the next request waits for that one
         let taken = requests.and_then(async |request| Ok(self.write(request).await?));
         let started = async move {
-            let streams = CancellationToken::clone(self.leader()?.replica.streams());
+            let streams = CancellationToken::clone(self.leader()?.reader.streams());
             // One future for the whole stream: each takes a lock
             let ended = Box::pin(streams.cancelled_owned());
             let state = (Box::pin(taken.fuse()), VecDeque::new(), ended);
@@ -65,9 +65,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for Shard<F,
                                 let role = Role::Leader;
                                 return Err(ShardError::NotLeader { role }.into());
                             }
-                            // In the order of the writes, so only the first is waited for. They go before the
-                            // writes: one that gives way to the other tasks would go on at once otherwise,
-                            // while there are responses to give
+                            // In the order of the writes, so only the first is waited for. They go
+                            // before the writes: one that gives way to the other tasks would go on
+                            // at once otherwise, while there are responses to give
                             Some(response) = OptionFuture::from(first) => {
                                 promises.pop_front();
                                 return Ok(Some((response?, (taken, promises, ended))));

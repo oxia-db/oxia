@@ -26,7 +26,7 @@ use std::mem;
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise, Tasks, promise};
-use oxia_db::INVALID_TERM;
+use oxia_db::{Database, DatabaseReader, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_metrics::UpDownCounter;
 use roble::Fs;
@@ -40,8 +40,8 @@ use crate::replication::ReplicationProvider;
 use crate::state::{EndedChange, ShardRole, ShardState};
 use crate::storage;
 
-/// Makes the `changes` of the shard of `shard_ctx`, until its context is cancelled, by its holder or as it is
-/// deleted, then closes it. It counts it in `leaders_count` or in `followers_count`.
+/// Makes the `changes` of the shard of `shard_ctx`, until its context is cancelled, by its holder
+/// or as it is deleted, then closes it. It counts it in `leaders_count` or in `followers_count`.
 pub(crate) async fn run_event_loop<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard_ctx: Rc<ShardContext<F, R>>,
     leaders_count: Rc<UpDownCounter>,
@@ -140,7 +140,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> EventLoop<F, R> {
     fn next(&mut self) -> Option<Box<ShardChange>> {
         // It opens the files first, if it can: the term of the shard isn't known until then
         if let Some(state) = &self.state {
-            let term = state.replica().term().number;
+            let term = state.term();
             let new_terms = self
                 .waiting
                 .iter()
@@ -168,7 +168,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> EventLoop<F, R> {
                     "The call names another namespace than the one of the shard, which it keeps"
                 );
             }
-            let term = change.term().max(state.replica().term().number);
+            let term = change.term().max(state.term());
             let is_install = matches!(*change, ShardChange::InstallSnapshot { .. });
             let work = {
                 let ctx = ctx.clone();
@@ -219,8 +219,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> EventLoop<F, R> {
         let Some(state) = self.state.take() else {
             return Ok(());
         };
-        let (log, replica) = state.stop().await;
-        let closed = storage::close(log, replica).await;
+        let (log, db) = state.stop().await;
+        let closed = storage::close(log, db).await;
         self.put(None);
         match &closed {
             Ok(()) => tracing::info!(shard = self.shard_ctx.id, "Closed the shard"),
@@ -347,16 +347,16 @@ async fn open<F: Fs + 'static, R: ReplicationProvider + 'static>(
         &namespace
     };
     let opened = storage::open(Rc::clone(&shard_ctx), namespace, key_sorting);
-    let (log, replica) = opened.await?;
+    let (log, db) = opened.await?;
     shard_ctx.open_in(namespace);
     tracing::info!(
         namespace,
         shard = shard_ctx.id,
-        term = replica.term().number,
+        term = db.reader().term().number,
         commit_offset = log.reader().quorum_commit_offset(),
         "Opened the shard"
     );
-    Ok(Box::new(ShardState::new(log, replica)))
+    Ok(Box::new(ShardState::new(shard_ctx, log, db)))
 }
 
 #[cfg(test)]

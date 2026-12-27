@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The reads of the clients from the replica of a leader.
+//! The reads of the clients from a leader.
 
 use std::mem;
 use std::rc::Rc;
@@ -27,15 +27,15 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use roble::Fs;
 
+use super::Leader;
 use crate::ShardReader;
 use crate::error::ShardError;
 use crate::storage::log::LogReader;
-use crate::storage::replica::Replica;
 
-/// The local replica of a leader, for those who read it: the clients, through their shard, and
-/// the status of the shard. It keeps the database open, as each read of it does.
+/// What a leader serves the reads with: those of the clients, through their shard, and of the status
+/// of the shard. It keeps the database open, as each read of it does.
 #[derive(Debug)]
-pub(crate) struct ReplicaReader<F: Fs> {
+pub(crate) struct LeaderReader<F: Fs> {
     shard: i64,
     db: DbReader<F>,
     log: LogReader,
@@ -45,15 +45,16 @@ pub(crate) struct ReplicaReader<F: Fs> {
     streams: Rc<CancellationToken>,
 }
 
-impl<F: Fs> ReplicaReader<F> {
-    /// Reads `replica`, in its term.
-    pub(super) fn new<R>(replica: &Replica<F, R>) -> Self {
-        ReplicaReader {
-            shard: replica.shard_ctx().id,
-            db: replica.reader().clone(),
-            log: replica.log().clone(),
-            notifications_enabled: replica.term().config.notifications_enabled,
-            streams: Rc::clone(&replica.shard_ctx().opened().streams.borrow()),
+impl<F: Fs> LeaderReader<F> {
+    /// Reads what `leader` applied, in its term.
+    pub(super) fn new<R>(leader: &Leader<F, R>) -> Self {
+        let (shard_ctx, db) = (&leader.shard_ctx, &leader.worker.reader);
+        LeaderReader {
+            shard: shard_ctx.id,
+            db: db.clone(),
+            log: leader.log.clone(),
+            notifications_enabled: db.term().config.notifications_enabled,
+            streams: Rc::clone(&shard_ctx.opened().streams.borrow()),
         }
     }
 
@@ -68,7 +69,7 @@ impl<F: Fs> ReplicaReader<F> {
     }
 }
 
-impl<F: Fs + 'static> ShardReader for ReplicaReader<F> {
+impl<F: Fs + 'static> ShardReader for LeaderReader<F> {
     type Fs = F;
 
     async fn read<'request>(

@@ -192,13 +192,12 @@ async fn test_session_manager_stop_during_expiry_proposal() {
                     state
                 }
                 "close" => {
-                    let (log, replica) = state.stop().await;
-                    storage::close(log, replica).await.unwrap();
+                    let (log, db) = state.stop().await;
+                    storage::close(log, db).await.unwrap();
                     None
                 }
                 _ => {
-                    let (log, replica) = state.stop().await;
-                    let db = replica.into_db().await;
+                    let (log, db) = state.stop().await;
                     log.delete().await.unwrap();
                     db.delete().await.unwrap();
                     None
@@ -209,8 +208,8 @@ async fn test_session_manager_stop_during_expiry_proposal() {
             oxia_rt::sleep(Duration::from_secs(1)).await;
             if let Some(state) = state {
                 assert!(is_stored(&state, id).await);
-                let (log, replica) = state.stop().await;
-                storage::close(log, replica).await.unwrap();
+                let (log, db) = state.stop().await;
+                storage::close(log, db).await.unwrap();
             }
         })
         .await;
@@ -232,8 +231,8 @@ async fn test_session_manager_stopped_manager_does_not_write() {
         state.leader().unwrap().sessions.keep_alive(id).unwrap();
         let err = stopped.keep_alive(id).unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
-        let (log, replica) = state.stop().await;
-        storage::close(log, replica).await.unwrap();
+        let (log, db) = state.stop().await;
+        storage::close(log, db).await.unwrap();
     })
     .await;
 }
@@ -754,6 +753,6 @@ async fn is_stored(state: &State, id: i64) -> bool {
         key: session_of(id),
         ..GetRequest::default()
     };
-    let response = oxia_db::tests::get(state.replica().reader(), &request).await;
+    let response = oxia_db::tests::get(state.reader(), &request).await;
     response.unwrap().status == Status::OK
 }

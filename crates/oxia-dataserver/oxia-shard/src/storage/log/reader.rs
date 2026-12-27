@@ -99,6 +99,12 @@ impl LogReader {
         self.quorum_commit.subscribe()
     }
 
+    /// The offset of the last entry applied to the database, for what applies them, which moves it: the
+    /// log trims up to there.
+    pub(crate) fn applied(&self) -> &WatchedOffset {
+        &self.applied
+    }
+
     /// The offset of the last entry applied to the database.
     pub(crate) fn applied_offset(&self) -> i64 {
         self.applied.get()

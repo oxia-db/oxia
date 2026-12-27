@@ -17,42 +17,46 @@
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise};
-use oxia_db::INVALID_TERM;
+use oxia_db::{Database, DatabaseReader, Db, DbReader, INVALID_TERM};
 use roble::Fs;
 
 use super::snapshot;
 use super::upstream::Upstream;
 use crate::change::Stream;
+use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::state::fenced::{check_new_term, fence, truncate};
 use crate::state::leader;
 use crate::state::{Outcome, ShardRole};
 use crate::storage::log::Log;
-use crate::storage::replica::Replica;
 use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// A shard that takes the entries of the leader of its term, and applies those that the
 /// leader committed.
 pub(crate) struct Follower<F: Fs, R> {
-    /// What has the log and the replica, for the entries of the streams of the leader.
+    /// What has the log and the database, for the entries of the streams of the leader.
     upstream: Upstream<F, R>,
     /// The range of the split child that the member observes the parent for, in this term.
     split: Option<SplitRange>,
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
-    /// The follower of `log` and `replica`, whose role ended: it has nothing of the leader yet, and keeps
+    /// The follower of `log` and `db`, whose role ended: it has nothing of the leader yet, and keeps
     /// only what is in the range of `split`, if any, of what it applies.
-    pub(crate) fn new(log: Log, replica: Replica<F, R>, split: Option<SplitRange>) -> Self {
+    pub(crate) fn new(
+        shard_ctx: Rc<ShardContext<F, R>>,
+        log: Log,
+        db: Db<F>,
+        split: Option<SplitRange>,
+    ) -> Self {
         // Another member leads: the streams that the clients opened here end
-        let shard_ctx = replica.shard_ctx();
         let next = Rc::new(shard_ctx.tasks.ctx().child_token());
         shard_ctx.opened().streams.replace(next).cancel();
         // A stream alone makes no follower, as in Go: its first entry does, or a truncation, or a snapshot
-        shard_ctx.become_fenced(replica.term().number, log.reader().clone());
+        shard_ctx.become_fenced(db.reader().term().number, log.reader().clone());
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
-        let upstream = Upstream::new(log, replica, hash_range);
+        let upstream = Upstream::new(shard_ctx, log, db, hash_range);
         Follower { upstream, split }
     }
 
@@ -68,11 +72,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Follower<F, R> {
-    fn replica(&self) -> &Replica<F, R> {
-        self.upstream.replica()
+    fn shard_ctx(&self) -> &Rc<ShardContext<F, R>> {
+        self.upstream.shard_ctx()
     }
 
-    async fn stop(self) -> (Log, Replica<F, R>) {
+    fn reader(&self) -> &DbReader<F> {
+        self.upstream.reader()
+    }
+
+    async fn stop(self) -> (Log, Db<F>) {
         self.upstream.close().await
     }
 
@@ -81,11 +89,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
         term: i64,
         config: Option<&NewTermConfig>,
     ) -> Outcome<F, R, FencedHead> {
-        if let Err(error) = check_new_term(self.replica(), term, config) {
+        if let Err(error) = check_new_term(&self, term, config) {
             return (Some(self.into()), Err(error));
         }
-        let (log, replica) = self.stop().await;
-        fence(log, replica, term, config).await
+        let shard_ctx = Rc::clone(self.shard_ctx());
+        let (log, db) = self.stop().await;
+        fence(shard_ctx, log, db, term, config).await
     }
 
     async fn become_leader(
@@ -93,11 +102,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
         ctx: &CancellationToken,
         leadership: &Leadership,
     ) -> Outcome<F, R, ()> {
-        if let Err(error) = self.replica().check_term(leadership.term) {
+        if let Err(error) = self.check_term(leadership.term) {
             return (Some(self.into()), Err(error));
         }
-        let (log, replica) = self.stop().await;
-        leader::become_leader(ctx, log, replica, leadership).await
+        let shard_ctx = Rc::clone(self.shard_ctx());
+        let (log, db) = self.stop().await;
+        leader::become_leader(ctx, shard_ctx, log, db, leadership).await
     }
 
     async fn truncate(self, term: i64, head_offset: i64) -> Outcome<F, R, i64> {
@@ -107,17 +117,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
         } else if role == Role::Follower {
             Some(ShardError::RoleInvalid { role })
         } else {
-            self.replica().check_term(term).err()
+            self.check_term(term).err()
         };
         if let Some(error) = refused {
             return (Some(self.into()), Err(error));
         }
         let split = self.split.clone();
-        let (mut log, replica) = self.stop().await;
-        let truncated = truncate(&mut log, replica.shard_ctx(), head_offset).await;
-        let follower = Follower::new(log, replica, split);
+        let shard_ctx = Rc::clone(self.shard_ctx());
+        let (mut log, db) = self.stop().await;
+        let truncated = truncate(&mut log, &shard_ctx, head_offset).await;
+        let follower = Follower::new(shard_ctx, log, db, split);
         if truncated.is_ok() {
-            follower.replica().shard_ctx().become_follower();
+            follower.shard_ctx().become_follower();
         }
         (Some(follower.into()), truncated)
     }
@@ -135,12 +146,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
             return (Some(self.into()), Err(ShardError::StreamAlreadyOpen));
         }
         if term != INVALID_TERM
-            && let Err(error) = self.replica().check_term(term)
+            && let Err(error) = self.check_term(term)
         {
             return (Some(self.into()), Err(error));
         }
         if is_streaming {
-            let shard_ctx = self.replica().shard_ctx();
+            let shard_ctx = self.shard_ctx();
             tracing::warn!(
                 namespace = shard_ctx.namespace(),
                 shard = shard_ctx.id,
@@ -149,12 +160,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Foll
             );
         }
         if split.is_some() && split != self.split {
-            let (log, replica) = self.stop().await;
+            let shard_ctx = Rc::clone(self.shard_ctx());
+            let (log, db) = self.stop().await;
             // Once its stream has ended, whose first entry makes it a follower
-            let role = replica.shard_ctx().role();
-            self = Follower::new(log, replica, split);
+            let role = shard_ctx.role();
+            self = Follower::new(shard_ctx, log, db, split);
             if role == Role::Follower {
-                self.replica().shard_ctx().become_follower();
+                self.shard_ctx().become_follower();
             }
         }
         let ended = self.follow(stream);

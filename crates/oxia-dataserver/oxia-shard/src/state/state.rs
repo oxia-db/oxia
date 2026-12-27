@@ -17,11 +17,12 @@
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise};
-use oxia_db::{Database, INVALID_TERM};
+use oxia_db::{Database, DatabaseReader, Db, DbReader, INVALID_TERM};
 use roble::Fs;
 
 use crate::change::Stream;
 use crate::change::{Answer, ShardChange};
+use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::state::fenced::Fenced;
@@ -29,7 +30,6 @@ use crate::state::follower::Follower;
 use crate::state::leader::Leader;
 use crate::state::notmember::NotMember;
 use crate::storage::log::Log;
-use crate::storage::replica::Replica;
 use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// What a change of a shard gives back: the shard in its next role, or as it was if it
@@ -43,22 +43,38 @@ pub(crate) type Outcome<F, R, T> = (Option<ShardState<F, R>>, Result<T, ShardErr
 pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationProvider + 'static>:
     Sized + Into<ShardState<F, R>>
 {
-    /// The role, as the shard reports it: each [shows](crate::context::View) its own as it starts.
-    fn role(&self) -> Role {
-        self.replica().shard_ctx().role()
+    fn shard_ctx(&self) -> &Rc<ShardContext<F, R>>;
+
+    /// The database, for everyone who reads it.
+    fn reader(&self) -> &DbReader<F>;
+
+    /// The term, which the database recorded, or [`INVALID_TERM`].
+    fn term(&self) -> i64 {
+        self.reader().term().number
     }
 
-    /// This member's copy of the shard.
-    fn replica(&self) -> &Replica<F, R>;
+    /// Checks that `term`, of a call, is the one of the shard.
+    fn check_term(&self, term: i64) -> Result<(), ShardError> {
+        let current = self.term();
+        if term != current {
+            return Err(ShardError::TermInvalid { term, current });
+        }
+        Ok(())
+    }
 
-    /// Ends the parts of the role, and gives back the log and the replica, which the next role goes on
+    /// The role, as the shard [shows](crate::context::View) it.
+    fn role(&self) -> Role {
+        self.shard_ctx().role()
+    }
+
+    /// Ends the parts of the role, and gives back the log and the database, which the next role goes on
     /// with.
     ///
     /// Nothing works on them then, but the reads in progress of the clients, which have the only
     /// other handles on the database: what the role appended to the log is durable, or dropped,
     /// and its apply ended between two entries. The next role goes on with nothing else of this
-    /// one: its apply starts from the replica alone.
-    async fn stop(self) -> (Log, Replica<F, R>);
+    /// one: its apply starts from the two alone.
+    async fn stop(self) -> (Log, Db<F>);
 
     /// The leader, which alone serves the clients.
     ///
@@ -130,13 +146,13 @@ macro_rules! from_role {
 from_role!(NotMember, Fenced, Follower, Leader);
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
-    /// The shard of `log` and `replica`, which has no role: fenced in the term that its database
+    /// The shard of `log` and `db`, which has no role: fenced in the term that its database
     /// recorded, or no member of it without one.
-    pub(crate) fn new(log: Log, replica: Replica<F, R>) -> Self {
-        if replica.term().number == INVALID_TERM {
-            NotMember::new(log, replica).into()
+    pub(crate) fn new(shard_ctx: Rc<ShardContext<F, R>>, log: Log, db: Db<F>) -> Self {
+        if db.reader().term().number == INVALID_TERM {
+            NotMember::new(shard_ctx, log, db).into()
         } else {
-            Fenced::new(log, replica).into()
+            Fenced::new(shard_ctx, log, db).into()
         }
     }
 }
@@ -161,7 +177,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                 ..
             } => {
                 // After the last term, it is one that the shard refuses
-                let next = || state.replica().term().number.wrapping_add(1);
+                let next = || state.term().wrapping_add(1);
                 let term = term.unwrap_or_else(next);
                 let fenced = Box::pin(state.new_term(term, config.as_ref())).await;
                 EndedChange::new(fenced, answer)
@@ -288,12 +304,11 @@ fn leader_in<F: Fs + 'static, R: ReplicationProvider + 'static>(
     state: &ShardState<F, R>,
     term: i64,
 ) -> Result<&Leader<F, R>, ShardError> {
-    let replica = state.replica();
-    if term < replica.term().number {
-        replica.check_term(term)?;
+    if term < state.term() {
+        state.check_term(term)?;
     }
     let leader = state.leader()?;
-    replica.check_term(term)?;
+    state.check_term(term)?;
     Ok(leader)
 }
 
@@ -304,8 +319,8 @@ async fn delete<F: Fs + 'static, R: ReplicationProvider + 'static>(
     namespace: &str,
     term: i64,
 ) -> Outcome<F, R, ()> {
-    let shard_ctx = Rc::clone(state.replica().shard_ctx());
-    let current = state.replica().term().number;
+    let shard_ctx = Rc::clone(state.shard_ctx());
+    let current = state.term();
     if term < current {
         tracing::warn!(
             namespace,
@@ -322,14 +337,13 @@ async fn delete<F: Fs + 'static, R: ReplicationProvider + 'static>(
         term = current,
         "Deleting shard"
     );
-    let (log, replica) = state.stop().await;
+    let (log, db) = state.stop().await;
     // They can take a while to go, and are no member any more: a coordinator that asks meanwhile, as
     // it adds this member again, would take them for the new one, caught up
     shard_ctx.become_closed();
     let deleted = async {
         // The log goes first, once the readers of the database have ended, and the database even if
         // the log doesn't
-        let db = replica.into_db().await;
         let log = log.delete().await;
         db.delete().await?;
         log
@@ -354,11 +368,15 @@ macro_rules! in_role {
 
 /// Passes each call to the role.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for ShardState<F, R> {
-    fn replica(&self) -> &Replica<F, R> {
-        in_role!(self, role => role.replica())
+    fn shard_ctx(&self) -> &Rc<ShardContext<F, R>> {
+        in_role!(self, role => role.shard_ctx())
     }
 
-    async fn stop(self) -> (Log, Replica<F, R>) {
+    fn reader(&self) -> &DbReader<F> {
+        in_role!(self, role => role.reader())
+    }
+
+    async fn stop(self) -> (Log, Db<F>) {
         in_role!(self, role => role.stop().await)
     }
 

@@ -56,11 +56,11 @@ and `ShardError` give theirs, as Go's `IntoGrpcStatusError` does.
   closes them all, together (`close`).
 - **Every request goes to the shard**, and from there to the part that serves it. A
   shard that leads passes a write on to its quorum, which puts it in the log, and a read
-  to its replica, which reads the database. Each part has the trait of what it does:
+  to its `LeaderReader`, which reads the database. Each part has the trait of what it does:
 
   ```
   request -> Shard -> Quorum  (ProposalWriter) -> log
-                   -> Replica (ShardReader)    -> database
+                   -> LeaderReader (ShardReader) -> database
   ```
 
   A read is a cursor, which has a reader of the database, and nothing of the shard. The
@@ -281,7 +281,7 @@ of the shard hold that one, never the `Shard`, which they would keep for ever.
 
 **Who doesn't wait.** The clients and `GetStatus` don't go through the loop. Each role
 shows itself as it starts: its term and a reader of its log, and a leader what its
-clients need, which is its quorum, its sessions and a reader of its replica. The shard
+clients need, which is its quorum, its sessions and a reader of its database. The shard
 passes the call of a client on to them, and the call then goes on without the shard: so a
 change doesn't wait for a long read, nor for a write that no majority holds yet. A leader
 shows itself last as it starts, and is fenced first as it stops: a client that comes
@@ -362,39 +362,37 @@ Who owns what, which the directories follow (D52):
 ```
 Director          the shards of a data slot, by their id
 └─ Shard          a shard, whose event loop changes its state, one of:
-   ├─ NotMember   the Log and the Replica
-   ├─ Fenced      the Log and the Replica
-   ├─ Follower    Upstream, which has the Log and the Replica
-   └─ Leader      Replica, Quorum, which has the Log and a Downstream for each other
+   ├─ NotMember   the Log and the database
+   ├─ Fenced      the Log, and the worker
+   ├─ Follower    Upstream, which has the Log, and the worker
+   └─ Leader      the worker, Quorum, which has the Log and a Downstream for each other
                   member, Sessions
 
-Log               it goes from one state to the next, with the Replica
-Replica           the database, and the task that applies the log to it
+worker            ApplyWorker, which applies the Log to the database, and has that meanwhile
 ```
 
 **One log, and one owner that writes it.** On a leader, that is the quorum, and on a
 follower, the upstream. Nobody appends to it in the other states. Everyone else reads it
-(§4), and each replica of the shard follows it with a cursor of its own: a `Downstream`
-sends its member what is on this server's disk, and the local `Replica` applies what a
-majority holds. So a slow one only falls behind by itself.
+(§4), and who does follows it with a cursor of its own: a `Downstream` sends its member what is
+on this server's disk, and the worker that applies does so with what a majority holds. So a slow one only falls behind by itself.
 
-`Replica` is this member's copy of the shard: the database, and the task that applies the
-committed entries of the log to it, one at a time and in their order. The task does the
-same in every state with a term, so every member applies an entry in the same way; on a
-leader, it also answers those who wait for the entry. `NotMember` has none running, as
-nothing is committed for it without a term.
+**One worker applies.** `ApplyWorker` waits for the commit offset, and applies the committed
+entries of the log to the database, one at a time and in their order. It does the same in
+every state with a term, so every member applies an entry in the same way; on a leader, it
+also answers those who wait for the entry. `NotMember` has none, as nothing is committed for
+it without a term.
 
-The database has one owner at a time, which alone changes it (§5). It is the task while
-it runs, which also trims the old notifications between two entries. Once it has ended,
-the task gives the database back to the replica, which records the next term in it.
-Everyone else gets a reader.
+The database has one owner at a time, which alone changes it (§5). It is the worker while
+it runs, which also trims the old notifications between two entries. As it stops, it gives
+the database back to the state, and the step to the next one records the term in it, if that
+is a new one. Everyone else gets a reader.
 
 Who appends to the log has nothing of the database: neither the quorum, nor the loop of
 the upstream. A leader gives a reader of it to those of its parts that need one: each
 downstream, for the snapshot of a member behind the log, and two of its own tasks (below),
 the record of the checksums and the deferred filter of a split child.
 
-What a state has beside its replica:
+What a state has beside its worker:
 
 | Part | Of | What it does |
 |---|---|---|
@@ -416,7 +414,7 @@ entry of a leader whose log has entries of earlier terms, which it commits. The 
 gives a proposal its offset and appends its entry, so that nothing else decides what the
 log holds. A proposal can still fail: the log can drop its entry, and a term that ends
 leaves it to the next leader. Once a majority holds the entry, it is decided, and each
-member applies it to its database (§5): a replica whose database fails to take it tries
+member applies it to its database (§5): one whose database fails to take it tries
 again until it does, or until its state ends. The two are apart because they are two
 stages (D52): a proposal may never be applied, and a committed entry always is, by every
 member.
@@ -430,7 +428,7 @@ truncate its own.
 One task takes what comes later. It waits for the end of its context, the oldest entry in
 flight, or the ack of a follower:
 
-- An entry that is durable is the leader's vote, and its answer goes to the replica, which
+- An entry that is durable is the leader's vote, and its answer goes to the worker, which
   gives it once it has applied the entry. One that the log drops fails, with those after it.
 - An ack is the vote of a follower. The quorum commit offset moves to the last entry that
   a majority holds, if it is one of the term.
@@ -448,7 +446,7 @@ shards.
 As the term ends, a write that waits for room is in no log, and whoever made it hears that
 the shard doesn't lead. The task then ends the downstreams, waits until the entries in flight
 are durable, or dropped, and counts the last acks. The leader takes the log from the quorum
-once the task has ended. The replica ends too:
+once the task has ended. The worker that applies ends too:
 whoever waits for an entry that it didn't apply hears so, with its offset.
 
 **The upstream has a loop** (D53). One task alone has the log, the entries in flight,
@@ -470,7 +468,7 @@ task of the sessions, which finishes what it starts, though the client goes away
 whose record is written is live, or closed. Several are in flight at once.
 
 As the term ends, the calls hear that the shard doesn't lead, and the expiry deletes
-nothing more. The leader ends its quorum and its replica first: they say what became of the
+nothing more. The leader ends its quorum and its worker first: they say what became of the
 proposals in flight, which the clients hear. It waits for the tasks of the sessions last,
 then drops the live ones.
 
@@ -497,9 +495,9 @@ The Go server closes the controller of the old role and builds the other, which 
 and reopens the log and the database: the store is flushed and the log is recovered.
 Here the shard stays on its core (D11), and its log and its database stay open. The
 change consumes the old state, whose parts end, and builds the next one on its log
-and its replica, all that is passed on. Its quorum or its upstream gives back the log, which
+and its database, all that is passed on. Its quorum or its upstream gives back the log, which
 then ends where the member says it does, with the highest commit offset that the member
-heard of. Its replica has the database again, as the task that applies has ended too: the
+heard of. Its worker gives back the database, as it has stopped too: the
 next state starts its own, with its own place in the log. So no task of the old role, and
 no piece of its state, is carried into the new one: the certainty that a close and reopen
 gave before (D16), without its cost.
@@ -565,7 +563,7 @@ trim.
 |---|---|---|---|
 | `durable_offset` | On this server's disk. | The log. | The downstreams, and the quorum: it is this server's vote. |
 | `quorum_commit_offset` | On the disks of a majority, and on this one. The log never drops it, by a truncation or a recovery. | Who has the log: the quorum counts the members, and an upstream hears it from the leader. | The local replica. A downstream passes it on to its member. |
-| `applied_offset` | In the database. | The local replica. | The log, which trims up to it. |
+| `applied_offset` | In the database. | The worker that applies. | The log, which trims up to it. |
 
 In the protocol and in Go, a `commit_offset` is the quorum's. The one that a follower
 hears from its leader can be past what the follower holds. The log keeps that one too,
@@ -588,7 +586,7 @@ truncates nothing that is committed.
   from the entry after the member's last ack, which waits at the durable end of the log:
   a member never gets an entry that the leader can still lose. A cursor below the log's
   first entry gets `Trimmed`, which sends a snapshot. The entry's previous CRC fills
-  `previous_entry_crc`. The local replica reads the committed entries with a cursor too,
+  `previous_entry_crc`. The worker reads the committed entries with a cursor too,
   applies them, then moves the applied offset. fanwal serves the last entries from its
   buffer, so the follower needs no copy of its own (Go's `appendedEntries`).
 - **Trimming.** fanwal removes a sealed segment once the applied offset passes its
@@ -683,14 +681,14 @@ members hold the same records only if they applied the same entries in the same 
 and the database makes sure of it itself, whoever has it.
 
 **Why no channel** to a task that writes. The log is the queue already: its entries wait
-there, durable and in their order, until the replica takes the next one. And an entry
+there, durable and in their order, until the worker takes the next one. And an entry
 that fails to apply must hold back those after it, which through a channel would be on
 their way already.
 
 **The old notifications** are trimmed every tenth of their retention, within 500 ms and
 5 minutes, as in Go. The database says when the next trim is due, and its owner runs it,
 between two entries: a task of the database itself would have to take turns with them.
-The task of the replica has one timer from a trim to the next, so that an entry costs
+The worker has one timer from a trim to the next, so that an entry costs
 neither a timer nor a look at the clock. A trim that is due goes ahead of the entries,
 which may come without a gap. Each member trims by its own clock, so the checksum
 doesn't count it.

@@ -23,7 +23,7 @@ use buffa::{Message, MessageView};
 use bytes::Bytes;
 use fanwal::Append;
 use oxia_async::{CancellationToken, Promise, Resolver, Tasks, promise};
-use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_db::{Database, DatabaseReader, Db, DbReader, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use roble::Fs;
@@ -32,19 +32,20 @@ use tokio::sync::mpsc;
 use crate::change::Stream;
 use crate::context::ShardContext;
 use crate::error::ShardError;
+use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::storage::log::Log;
-use crate::storage::replica::{Applying, Replica};
 use oxia_stream::{Replies, Requests};
 
 /// Follower ← leader: appends the entries that the leader sends at the offsets that it gave them,
-/// acknowledges those that are durable, and moves the quorum commit offset, up to which the local
-/// replica applies them.
+/// acknowledges those that are durable, and moves the quorum commit offset, up to which its
+/// worker applies them.
 ///
-/// It has the log and the replica of the shard for as long as the shard follows. Its
+/// It has the log and the database of the shard for as long as the shard follows. Its
 /// [loop](Following) has the log, which it alone writes, and serves the streams that the leader
 /// opens, one after another.
 pub(super) struct Upstream<F: Fs, R> {
-    replica: Replica<F, R>,
+    shard_ctx: Rc<ShardContext<F, R>>,
+    worker: ApplyWorker<F>,
     streams: mpsc::UnboundedSender<LeaderStream>,
     /// Of the last stream, which has the other end of it as long as it is open.
     open: Weak<()>,
@@ -55,10 +56,15 @@ pub(super) struct Upstream<F: Fs, R> {
 }
 
 impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
-    /// Takes `log` and `replica`, whose role ended, for the entries of the leader of their term. The
-    /// replica applies only what is in `hash_range` of them, if any.
-    pub(super) fn new(log: Log, replica: Replica<F, R>, hash_range: Option<HashRange>) -> Self {
-        let (upstream, following) = Self::with_loop_held_back(log, replica, hash_range);
+    /// Takes `log` and `db`, whose role ended, for the entries of the leader of their term. It applies
+    /// only what is in `hash_range` of them, if any.
+    pub(super) fn new(
+        shard_ctx: Rc<ShardContext<F, R>>,
+        log: Log,
+        db: Db<F>,
+        hash_range: Option<HashRange>,
+    ) -> Self {
+        let (upstream, following) = Self::with_loop_held_back(shard_ctx, log, db, hash_range);
         upstream.tasks.spawn(following.run_event_loop());
         upstream
     }
@@ -66,18 +72,20 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
     /// The upstream of [`new`](Self::new), and what runs its loop, which hasn't started: a test runs
     /// it step by step.
     fn with_loop_held_back(
+        shard_ctx: Rc<ShardContext<F, R>>,
         log: Log,
-        replica: Replica<F, R>,
+        db: Db<F>,
         hash_range: Option<HashRange>,
     ) -> (Self, Following<F, R>) {
-        let shard_ctx = Rc::clone(replica.shard_ctx());
+        let term = db.reader().term().number;
+        let applying = Applying::new(&shard_ctx, term, log.reader()).filter(hash_range);
         let tasks = Tasks::new(shard_ctx.tasks.ctx().child_token());
         let (streams, to_serve) = mpsc::unbounded_channel();
         let (give_back, given_back) = promise();
         let following = Following {
             ctx: tasks.ctx().clone(),
-            shard_ctx,
-            term: replica.term().number,
+            shard_ctx: Rc::clone(&shard_ctx),
+            term,
             log,
             give_back,
             in_flight: VecDeque::new(),
@@ -86,9 +94,9 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
             next: None,
             takes_cumulative_acks: false,
         };
-        let applying = Applying::new(&replica).filter(hash_range);
         let upstream = Upstream {
-            replica: replica.start(tasks.ctx().child_token(), applying),
+            shard_ctx,
+            worker: ApplyWorker::new(tasks.ctx().child_token(), applying, db),
             streams,
             open: Weak::new(),
             tasks,
@@ -97,9 +105,13 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
         (upstream, following)
     }
 
-    /// This member's copy of the shard, which applies what the leader commits.
-    pub(super) fn replica(&self) -> &Replica<F, R> {
-        &self.replica
+    pub(super) fn shard_ctx(&self) -> &Rc<ShardContext<F, R>> {
+        &self.shard_ctx
+    }
+
+    /// The database, to which it applies what the leader commits.
+    pub(super) fn reader(&self) -> &DbReader<F> {
+        &self.worker.reader
     }
 
     /// Serves `stream`, of the leader, in place of the one before, if one is open: the shard follows
@@ -120,13 +132,13 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
     }
 
     /// Ends the stream, if one is open, and waits for the entries in flight. Returns the log,
-    /// which then ends where the member says it does, and the replica.
-    pub(super) async fn close(mut self) -> (Log, Replica<F, R>) {
+    /// which then ends where the member says it does, and the database.
+    pub(super) async fn close(self) -> (Log, Db<F>) {
         self.tasks.close().await;
         let log = self.log.await;
-        self.replica.stop().await;
+        let db = self.worker.stop().await;
         let log = log.expect("the loop that had the log panicked");
-        (log, self.replica)
+        (log, db)
     }
 }
 

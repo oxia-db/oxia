@@ -598,12 +598,12 @@ async fn test_leader_controller_logs_a_failed_delete_of_orphaned_ephemerals() {
 #[compio::test]
 async fn test_leader_controller_become_leader_fails_when_the_features_cant_be_enabled() {
     simulate(async |env| {
-        let (mut log, replica) = env.open_files().await;
+        let (shard_ctx, mut log, db) = env.open_files().await;
         log.hear(5);
-        let (state, fenced) = ShardState::new(log, replica).new_term(1, None).await;
+        let wal = log.wal().clone();
+        let (state, fenced) = ShardState::new(shard_ctx, log, db).new_term(1, None).await;
         assert_eq!(fenced.unwrap().commit_offset, 5);
         let state = state.unwrap();
-        let wal = state.replica().log().wal().clone();
         wal.close().await.unwrap();
 
         let features = [Feature::FEATURE_DB_CHECKSUM];
@@ -617,12 +617,12 @@ async fn test_leader_controller_become_leader_fails_when_the_features_cant_be_en
         let err = led.unwrap_err();
         assert!(matches!(err, ShardError::LogFailed(_)), "{err}");
         let state = state.unwrap();
-        let term = state.replica().term().number;
+        let term = state.term();
         assert_eq!((state.role(), term), (Role::Fenced, 1));
         let (state, fenced) = state.new_term(2, None).await;
         assert_eq!(fenced.unwrap().commit_offset, 5);
-        let (log, replica) = state.unwrap().stop().await;
-        let _ = storage::close(log, replica).await;
+        let (log, db) = state.unwrap().stop().await;
+        let _ = storage::close(log, db).await;
     })
     .await;
 }

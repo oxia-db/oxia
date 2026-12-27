@@ -12,24 +12,40 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The log and the replica that the tests of a shard's parts run on. Those of the roles have what
+//! The log and the database that the tests of a shard's parts run on. Those of the roles have what
 //! becomes of them.
 
 use std::path::Path;
 use std::time::Duration;
 
 use oxia_async::CancellationToken;
-use oxia_db::Factory;
 use oxia_db::tests::{CLOSE_GRACE, put, puts, write_entry};
+use oxia_db::{Factory, Term, TermConfig};
 use roble::sim::SimFs;
 
 use super::*;
 use crate::replication::tests::FakeReplicationProvider;
+use crate::state::apply_committed::Applying;
 use crate::storage::log::tests::{
     NAMESPACE, SEGMENT_SIZE, append_all, databases, log_buffer, log_config_with, run,
 };
-use crate::storage::replica::Applying;
 use crate::{DirectorConfig, LeaderCount, LogConfig};
+
+/// What a state has of a shard.
+pub(crate) type Files = (
+    Rc<ShardContext<SimFs, FakeReplicationProvider>>,
+    Log,
+    Db<SimFs>,
+);
+
+/// Records `term` in `db`, as a new term does.
+pub(crate) async fn record_term<F: Fs>(db: &mut Db<F>, term: i64) {
+    let term = Term {
+        number: term,
+        config: TermConfig::of_new_term(None),
+    };
+    db.set_term(&term, now_millis()).await.unwrap();
+}
 
 /// Those of `shard` in term 1, which no role has yet: a log in `log_config`, and a new database
 /// on `fs`. The member calls the others through `replication_provider`.
@@ -38,7 +54,7 @@ pub(crate) async fn open_files(
     log_config: LogConfig,
     replication_provider: Rc<FakeReplicationProvider>,
     shard: i64,
-) -> (Log, Replica<SimFs, FakeReplicationProvider>) {
+) -> Files {
     let databases = databases(fs, "data");
     open_on(databases, log_config, replication_provider, shard).await
 }
@@ -49,7 +65,7 @@ pub(crate) async fn open_on(
     log_config: LogConfig,
     replication_provider: Rc<FakeReplicationProvider>,
     shard: i64,
-) -> (Log, Replica<SimFs, FakeReplicationProvider>) {
+) -> Files {
     let config = DirectorConfig {
         databases,
         log_config,
@@ -61,17 +77,15 @@ pub(crate) async fn open_on(
     let shard_ctx = ShardContext::new(ctx, shard, Rc::new(config), LeaderCount::default());
     shard_ctx.open_in(NAMESPACE);
     let key_sorting = Some(Encoder::Hierarchical);
-    let opened = open(Rc::new(shard_ctx), NAMESPACE, key_sorting).await;
-    let (log, mut replica) = opened.unwrap();
-    replica.set_term(1, None).await.unwrap();
-    (log, replica)
+    let shard_ctx = Rc::new(shard_ctx);
+    let opened = open(Rc::clone(&shard_ctx), NAMESPACE, key_sorting).await;
+    let (log, mut db) = opened.unwrap();
+    record_term(&mut db, 1).await;
+    (shard_ctx, log, db)
 }
 
 /// Those of `shard` in term 1, with the log in `dir`.
-pub(crate) async fn open_in(
-    dir: &Path,
-    shard: i64,
-) -> (Log, Replica<SimFs, FakeReplicationProvider>) {
+pub(crate) async fn open_in(dir: &Path, shard: i64) -> Files {
     let log_config = log_config_with(dir, SEGMENT_SIZE);
     open_files(SimFs::new(), log_config, Rc::default(), shard).await
 }
@@ -102,17 +116,18 @@ async fn test_storage_flushes_the_database_before_the_log_trims() {
         run("flushes", async |dir| {
             let fs = SimFs::new();
             let config = log_config_with(&dir, SEGMENT_SIZE);
-            let (mut log, mut replica) = open_files(fs.clone(), config, Rc::default(), 0).await;
+            let (shard_ctx, mut log, mut db) =
+                open_files(fs.clone(), config, Rc::default(), 0).await;
             commit_segments(&mut log).await;
             if fails {
                 fs.fail_at(1);
             }
-            let mut applying = Applying::new(&replica);
-            replica.apply_up_to(&mut applying, 39).await.unwrap();
+            let mut applying = Applying::new(&shard_ctx, 1, log.reader());
+            applying.apply_up_to(&mut db, 39).await.unwrap();
             assert_eq!(is_trimmed(&log).await, !fails);
             if !fails {
                 fs.crash();
-                drop((applying, replica));
+                drop((applying, db));
                 let databases = databases(fs, "data");
                 let db = databases.open(NAMESPACE, 0, None).await.unwrap();
                 assert_eq!(db.reader().applied_offset(), 39);
@@ -128,14 +143,14 @@ async fn test_storage_flushes_the_database_before_the_log_trims() {
 #[compio::test]
 async fn test_storage_closes_the_database_while_the_log_is_open() {
     run("closes", async |dir| {
-        let (mut log, mut replica) = open_in(&dir, 0).await;
+        let (shard_ctx, mut log, mut db) = open_in(&dir, 0).await;
         commit_segments(&mut log).await;
-        let weak = replica.reader().downgrade();
-        let mut applying = Applying::new(&replica);
+        let weak = db.reader().downgrade();
+        let mut applying = Applying::new(&shard_ctx, 1, log.reader());
         // The segments are trimmed only as this ends, or once the database has closed
-        replica.apply_up_to(&mut applying, 39).await.unwrap();
+        applying.apply_up_to(&mut db, 39).await.unwrap();
         drop(applying);
-        let closed = async { replica.into_db().await.close().await };
+        let closed = async { db.close().await };
         let closed = oxia_rt::timeout(CLOSE_GRACE / 2, closed).await;
         closed.expect("nothing holds the database open").unwrap();
         assert!(weak.upgrade().is_none());

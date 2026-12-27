@@ -21,6 +21,8 @@ mod sending;
 mod snapshot_metrics;
 
 pub(super) use self::downstream::{Downstream, Target, split_metadata};
+pub(super) use self::sending::Sending;
+pub(super) use self::snapshot_metrics::SnapshotMetrics;
 
 #[cfg(test)]
 #[path = "../../../../test/state/leader/quorum/downstream/mod.rs"]

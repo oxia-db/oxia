@@ -14,8 +14,7 @@
 
 //! A member that a leader sends the entries to.
 
-use oxia_async::{CancellationToken, Tasks};
-use oxia_metrics::SyncGauge;
+use oxia_async::Tasks;
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_rpc::headers::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
@@ -25,8 +24,6 @@ use roble::Fs;
 
 use super::sending::Sending;
 use crate::replication::ReplicateStreamProvider;
-use crate::state::leader::quorum::Voter;
-use crate::storage::replica::Replica;
 
 /// What a leader sends the entries for.
 #[derive(Debug)]
@@ -41,15 +38,13 @@ pub(in crate::state::leader::quorum) enum Target {
     /// always gets the advances of the commit offset. One that holds no entry is seeded
     /// with a snapshot that holds one.
     Observer {
-        /// The shard that it observes for.
-        shard: i64,
         /// The headers of the streams to the member of a split child.
         split_metadata: Vec<(&'static str, String)>,
     },
 }
 
 impl Target {
-    pub(super) fn is_observer(&self) -> bool {
+    pub(in crate::state::leader::quorum) fn is_observer(&self) -> bool {
         matches!(self, Target::Observer { .. })
     }
 }
@@ -65,34 +60,14 @@ pub(in crate::state::leader::quorum) struct Downstream {
 }
 
 impl Downstream {
-    /// Sends the entries of the log of `replica`, the leader's, to `member`, which holds those up to
-    /// `ack_offset`. Its acks are reported to `ack_offset_gauge`, and go to `voter`, unless there is
-    /// none: those of an observer are no votes.
-    pub(in crate::state::leader::quorum) fn new<F, R>(
-        ctx: CancellationToken,
-        replica: &Replica<F, R>,
-        member: String,
-        target: Target,
-        ack_offset: i64,
-        ack_offset_gauge: SyncGauge,
-        voter: Option<Voter>,
-    ) -> Self
+    /// Has a task send what `sending` has, in its context.
+    pub(in crate::state::leader::quorum) fn new<F, R>(sending: Sending<F, R>) -> Self
     where
         F: Fs + 'static,
         R: ReplicateStreamProvider + 'static,
     {
-        ack_offset_gauge.record(ack_offset);
-        let tasks = Tasks::new(ctx);
-        let ctx = tasks.ctx().clone();
-        let sending = Sending::new(
-            ctx,
-            replica,
-            member,
-            target,
-            ack_offset,
-            ack_offset_gauge,
-            voter,
-        );
+        sending.ack_offset_gauge.record(sending.ack_offset.get());
+        let tasks = Tasks::new(sending.ctx.clone());
         tasks.spawn(sending.run_event_loop());
         Downstream { tasks }
     }

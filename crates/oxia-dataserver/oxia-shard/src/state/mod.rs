@@ -25,6 +25,7 @@
 //! A later term fences any of them, and a deletion ends any of them. The [event loop](crate::event_loop)
 //! has the state, and makes the changes, one at a time.
 
+pub(crate) mod apply_committed;
 pub(crate) mod fenced;
 pub(crate) mod follower;
 pub(crate) mod leader;

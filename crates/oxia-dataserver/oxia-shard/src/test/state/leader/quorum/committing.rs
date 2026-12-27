@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use buffa::Message;
 use oxia_async::promise;
 use oxia_db::tests::{poll_now, put, puts, write_entry};
-use oxia_db::{Database, INVALID_OFFSET};
+use oxia_db::{Database, Db, DbReader, INVALID_OFFSET};
 use oxia_proto::proto::SessionMetadata;
 use oxia_proto::replication::{EntryId, LogEntry};
 #[cfg(not(target_env = "msvc"))]
@@ -31,6 +31,7 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::replication::tests::FakeReplicationProvider;
+use crate::state::apply_committed::Answers;
 use crate::state::leader::quorum::Committed;
 use crate::state::leader::quorum::quorum::{MAX_APPENDS_IN_A_ROW, MAX_UNAPPLIED_WRITES, Quorum};
 use crate::state::leader::quorum::{FollowerHead, Observer, Proposal, ProposalWriter, Voter};
@@ -39,11 +40,10 @@ use crate::storage;
 use crate::storage::log::LogReader;
 #[cfg(not(target_env = "msvc"))]
 use crate::storage::log::tests::open_log;
-use crate::storage::replica::Answers;
-use crate::storage::replica::Replica;
+use crate::storage::tests::record_term;
 use crate::{Promise, Role};
 
-/// The leader alone holds an entry once its disk does, and that commits it. The replica has its
+/// The leader alone holds an entry once its disk does, and that commits it. The worker that applies has its
 /// answer then.
 #[compio::test]
 async fn a_leader_alone_commits_what_its_disk_holds() {
@@ -82,7 +82,7 @@ async fn three_members_commit_what_two_of_them_hold() {
         term.run();
         term.write_up_to(2).await;
         term.run();
-        // The leader votes for both: the replica has their answers, and nothing is committed
+        // The leader votes for both: the worker has their answers, and nothing is committed
         assert_eq!(
             (term.committed(), term.answers()),
             (INVALID_OFFSET, vec![1, 2])
@@ -217,7 +217,7 @@ async fn a_write_waits_for_room_until_another_is_applied() {
         let _of_the_leader = now(quorum.propose(Proposal::NoOp)).unwrap();
         assert_eq!(term.reader.next_offset(), last + 2);
 
-        // One is applied: the replica gives its answer
+        // One is applied: the worker gives its answer
         drop(term.answers.try_recv().unwrap());
         assert!(poll_now(second.as_mut()).is_pending());
         let _first = now(first).unwrap();
@@ -253,7 +253,7 @@ async fn a_member_that_joins_as_the_term_ends_is_not_attached() {
                 let _in_the_log = term.propose();
                 let quorum = Rc::clone(&term.quorum);
                 let head = EntryId::default();
-                let joins = attach(&quorum, &term.replica, "m1", head, observer.clone());
+                let joins = attach(&quorum, term.db.reader(), "m1", head, observer.clone());
                 let mut joins = Box::pin(joins);
                 if has_started {
                     // It waits for the member, whose log diverges
@@ -279,9 +279,9 @@ async fn a_member_that_joins_twice_at_once_is_attached_once() {
         env.append_writes(0..3).await;
         env.replication_provider.block_truncate.set(true);
         let term = Term::new(&env, 3).await;
-        let (quorum, replica) = (Rc::clone(&term.quorum), &term.replica);
+        let (quorum, db) = (Rc::clone(&term.quorum), term.db.reader());
         let mut joins =
-            [(); 2].map(|()| Box::pin(attach(&quorum, replica, "m1", EntryId::default(), None)));
+            [(); 2].map(|()| Box::pin(attach(&quorum, db, "m1", EntryId::default(), None)));
         for joins in &mut joins {
             // It isn't attached yet, and its log diverges
             assert!(poll_now(joins.as_mut()).is_pending());
@@ -365,7 +365,7 @@ async fn the_term_ends_once_no_member_gets_its_entries() {
 
 /// The log drops the entries in flight after the one that fails, and takes the next one at
 /// the same offset, which can fail too: only the first at each offset says why. Those that failed
-/// are no votes, and the replica gets no answer of them, which it would give for the entry that took
+/// are no votes, and the worker gets no answer of them, which it would give for the entry that took
 /// their offset. They leave their room.
 #[compio::test]
 async fn the_entries_after_one_that_fails_are_rewound() {
@@ -433,7 +433,8 @@ async fn a_freeze_covers_the_writes_before_it() {
     .await;
 }
 
-/// Whoever waits for a proposal to be durable hears of it though no majority holds it. If the log drops it, it hears why.
+/// Whoever waits for a proposal to be durable hears of it though no majority holds it. If the log
+/// drops it, it hears why.
 #[compio::test]
 async fn a_proposal_is_durable_once_the_disk_has_it() {
     simulate(async |env| {
@@ -607,11 +608,11 @@ async fn a_proposal_allocates_nothing_more_in_the_quorum() {
 #[compio::test]
 async fn the_future_of_the_task_is_small() {
     simulate(async |env| {
-        let (quorum, _answers, committing, replica) = parts(&env, 1).await;
+        let (quorum, _answers, committing, db) = parts(&env, 1).await;
         let size = size_of_val(&committing.run_event_loop());
         assert!(size <= 1536, "{size}");
         drop(quorum);
-        replica.into_db().await.close().await.unwrap();
+        db.close().await.unwrap();
     })
     .await;
 }
@@ -619,13 +620,13 @@ async fn the_future_of_the_task_is_small() {
 /// The files of a shard in term 1, whose log may have entries of an earlier term, with its quorum of
 /// `replication_factor` members, whose task doesn't run yet.
 async fn parts(env: &Env, replication_factor: u32) -> Parts {
-    let (log, mut replica) = env.open_files().await;
-    replica.set_term(1, None).await.unwrap();
+    let (shard_ctx, log, mut db) = env.open_files().await;
+    record_term(&mut db, 1).await;
     let head = log.reader().last_entry_id().await.unwrap();
     let ctx = CancellationToken::new();
     let (quorum, answers, committing) =
-        Quorum::with_loop_held_back(ctx, &replica, log, head, replication_factor);
-    (quorum, answers, committing, replica)
+        Quorum::with_loop_held_back(ctx, &shard_ctx, 1, log, head, replication_factor);
+    (quorum, answers, committing, db)
 }
 
 type Fake = FakeReplicationProvider;
@@ -633,29 +634,29 @@ type Parts = (
     Quorum<SimFs, Fake>,
     Answers,
     Committing<SimFs, Fake>,
-    Replica<SimFs, Fake>,
+    Db<SimFs>,
 );
 
 /// The quorum of a term, whose task runs only when the test says so. The disk goes on only while the
-/// test waits: until then, what is appended is in flight. No replica applies anything.
+/// test waits: until then, what is appended is in flight. Nothing applies anything.
 struct Term {
     quorum: Rc<Quorum<SimFs, Fake>>,
     committing: Pin<Box<dyn Future<Output = ()>>>,
     answers: Answers,
     reader: LogReader,
-    replica: Replica<SimFs, Fake>,
+    db: Db<SimFs>,
 }
 
 impl Term {
     /// The leader, alone until the test attaches others, of an ensemble of `replication_factor`.
     async fn new(env: &Env, replication_factor: u32) -> Self {
-        let (quorum, answers, committing, replica) = parts(env, replication_factor).await;
+        let (quorum, answers, committing, db) = parts(env, replication_factor).await;
         Term {
+            reader: quorum.reader.clone(),
             quorum: Rc::new(quorum),
             committing: Box::pin(committing.run_event_loop()),
             answers,
-            reader: replica.log().clone(),
-            replica,
+            db,
         }
     }
 
@@ -701,14 +702,14 @@ impl Term {
     /// [Attaches](attach) the member `name`, which has the last entry of the log as the term began.
     async fn attach(&self, name: &str, observer: Option<Observer>) -> Result<(), ShardError> {
         let head = self.quorum.leader_head.clone();
-        attach(&self.quorum, &self.replica, name, head, observer).await
+        attach(&self.quorum, self.db.reader(), name, head, observer).await
     }
 
     fn committed(&self) -> i64 {
         self.reader.quorum_commit_offset()
     }
 
-    /// The offsets of the entries whose answers came to the replica since the last call.
+    /// The offsets of the entries whose answers came to the worker since the last call.
     fn answers(&mut self) -> Vec<i64> {
         let answers = std::iter::from_fn(|| self.answers.try_recv().ok());
         answers.map(|answer| answer.offset).collect()
@@ -720,9 +721,8 @@ impl Term {
         self.quorum.tasks.ctx().cancel();
         self.committing.await;
         let log = self.quorum.close().await;
-        let replica = self.replica;
         // The test may have closed the log
-        let _ = storage::close(log, replica).await;
+        let _ = storage::close(log, self.db).await;
         self.reader
     }
 }
@@ -731,7 +731,7 @@ impl Term {
 /// a follower.
 async fn attach(
     quorum: &Quorum<SimFs, Fake>,
-    replica: &Replica<SimFs, Fake>,
+    db: &DbReader<SimFs>,
     name: &str,
     head_entry_id: EntryId,
     observer: Option<Observer>,
@@ -743,8 +743,8 @@ async fn attach(
         commit_offset: None,
     };
     match observer {
-        Some(observer) => quorum.add_observer(&ctx, &observer, &head, replica).await,
-        None => quorum.add_follower(&ctx, &head, replica).await,
+        Some(observer) => quorum.add_observer(&ctx, &observer, &head, db).await,
+        None => quorum.add_follower(&ctx, &head, db).await,
     }
 }
 

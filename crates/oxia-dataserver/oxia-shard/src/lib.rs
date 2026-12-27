@@ -21,8 +21,9 @@
 //! The state of a shard is the role that it has in its term, as Go's leader and follower controllers:
 //! `NotMember` before its first term, `Fenced` between two leaders, a `Follower` of the leader of its
 //! term, or its `Leader`, which has the `Quorum`, and sends the entries to the other members with the
-//! calls of [`replication`]. The `Log` and the `Replica`, this member's copy of the shard with its
-//! [database](oxia_db), go from one role to the next, open (`storage`).
+//! calls of [`replication`]. The `Log` and the [database](oxia_db) go from one role to the
+//! next, open (`storage`), and one worker applies the one to the other in every role with a term
+//! (`apply_committed`).
 //!
 //! One loop alone changes the state (`event_loop`), by the changes that the coordinator and the leaders
 //! of other servers ask for, one at a time. The clients, and the status, don't wait for it: they take
@@ -104,7 +105,7 @@ pub trait ShardWriter {
     ) -> impl Stream<Item = Result<WriteResponse, E>>;
 }
 
-/// What the clients of a shard read it with: the replica of its leader, and the shard itself, which
+/// What the clients of a shard read it with: its leader, and the shard itself, which
 /// passes their reads on to it.
 ///
 /// What a read gives isn't a `Stream`, whose items own what they have: each result lends from the

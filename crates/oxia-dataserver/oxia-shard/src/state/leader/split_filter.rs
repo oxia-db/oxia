@@ -30,7 +30,7 @@ use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::{Proposal, ProposalWriter, Quorum};
 
-/// The bounds of a step of the deferred split filter, which every replica of the shard
+/// The bounds of a step of the deferred split filter, which every member of the shard
 /// applies like a write: the records it goes through, and the size of their entries, which
 /// it reads.
 const SPLIT_FILTER_STEP_RECORDS: u32 = 1000;

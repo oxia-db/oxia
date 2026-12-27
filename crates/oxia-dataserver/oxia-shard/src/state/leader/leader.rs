@@ -18,26 +18,30 @@ use std::rc::Rc;
 
 use buffa::EnumValue;
 use oxia_async::{CancellationToken, Promise, Tasks};
-use oxia_db::{DatabaseReader, INVALID_TERM, feature};
+use oxia_db::{DatabaseReader, Db, DbReader, INVALID_TERM, feature};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::session::Sessions;
 use crate::change::Stream;
+use crate::context::ShardContext;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
+use crate::state::apply_committed::ApplyWorker;
 use crate::state::fenced::{Fenced, check_new_term, fence};
 use crate::state::leader::quorum::Quorum;
 use crate::state::{Outcome, ShardRole};
-use crate::storage::log::Log;
-use crate::storage::replica::Replica;
+use crate::storage::log::{Log, LogReader};
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Role, SplitRange};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their
-/// writes to its quorum, which its replica answers once it applied them, and reads from the
+/// writes to its quorum, which its worker answers once it applied them, and reads from the
 /// database.
 pub(crate) struct Leader<F: Fs, R> {
-    pub(super) replica: Replica<F, R>,
+    pub(super) shard_ctx: Rc<ShardContext<F, R>>,
+    /// The log, which the quorum has.
+    pub(super) log: LogReader,
+    pub(super) worker: ApplyWorker<F>,
     pub(super) quorum: Rc<Quorum<F, R>>,
     pub(super) sessions: Rc<Sessions>,
     /// Those that propose on their own: the records of the checksum, and the filter of a split
@@ -71,17 +75,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
             self.check_features(&head.name, supported)?;
         }
         if let Some(observer) = &new_follower.observer {
-            if observer.split_hash_range.is_some() && self.replica.reader().is_split_pending() {
+            if observer.split_hash_range.is_some() && self.worker.reader.is_split_pending() {
                 return Err(ShardError::SplitFilterPending);
             }
             return quorum
-                .add_observer(ctx, observer, head, &self.replica)
+                .add_observer(ctx, observer, head, &self.worker.reader)
                 .await;
         }
         if !quorum.has_room_for(&head.name).await? {
             return Err(ShardError::AllFollowersAttached);
         }
-        quorum.add_follower(ctx, head, &self.replica).await
+        quorum.add_follower(ctx, head, &self.worker.reader).await
     }
 
     /// Checks that `follower`, which supports the features `supported`, supports those that
@@ -91,9 +95,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         follower: &str,
         supported: &[EnumValue<Feature>],
     ) -> Result<(), ShardError> {
-        let (shard_ctx, term) = (self.replica.shard_ctx(), self.replica.term());
-        let mut required = term.config.features.clone();
-        let enabled = self.replica.reader().features();
+        let (shard_ctx, term) = (&self.shard_ctx, self.worker.reader.term());
+        let mut required = term.config.features;
+        let enabled = self.worker.reader.features();
         required.extend(enabled.iter().map(EnumValue::from));
         required.sort_by_key(EnumValue::to_i32);
         required.dedup();
@@ -122,7 +126,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
     ///
     /// [`ShardError::NotLeader`]: the term ended.
     pub(crate) async fn freeze(&self, frozen: bool) -> Result<i64, ShardError> {
-        let shard_ctx = self.replica.shard_ctx();
+        let shard_ctx = &self.shard_ctx;
         if frozen {
             shard_ctx.freeze(true);
         }
@@ -134,57 +138,63 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
             namespace = shard_ctx.namespace(),
             shard = shard_ctx.id,
             frozen,
-            term = self.replica.term().number,
+            term = self.quorum.term(),
             head_offset,
             "Set shard write-freeze"
         );
         Ok(head_offset)
     }
 
-    /// Ends the parts of the leader, and gives back the log and the replica. The clients that come
-    /// from now on hear that the shard doesn't lead. The proposals not applied yet fail, and are left to the
-    /// next leader.
-    pub(super) async fn close(self) -> (Log, Replica<F, R>) {
+    /// Ends the parts of the leader, and gives back the log and the database. The clients that come
+    /// from now on hear that the shard doesn't lead. The proposals not applied yet fail, and are
+    /// left to the next leader.
+    pub(super) async fn close(self) -> (Log, Db<F>) {
         let Leader {
-            mut replica,
+            shard_ctx,
+            log: reader,
+            worker,
             quorum,
             sessions,
             tasks,
         } = self;
-        let shard_ctx = replica.shard_ctx();
-        shard_ctx.become_fenced(replica.term().number, replica.log().clone());
+        shard_ctx.become_fenced(quorum.term(), reader);
         tasks.ctx().cancel();
         let log = quorum.close().await;
-        replica.stop().await;
+        let db = worker.stop().await;
         // The proposals of the others are answered: they end
         sessions.close().await;
         tasks.close().await;
-        (log, replica)
+        (log, db)
     }
 
     /// Stops leading, for another leader of the same term, as Go's.
     async fn step_down(self) -> Fenced<F, R> {
-        let (log, replica) = self.stop().await;
-        Fenced::new(log, replica)
+        let shard_ctx = Rc::clone(&self.shard_ctx);
+        let (log, db) = self.stop().await;
+        Fenced::new(shard_ctx, log, db)
     }
 
     fn check_stream_term(&self, term: i64) -> Result<(), ShardError> {
         if term == INVALID_TERM {
             return Ok(());
         }
-        self.replica.check_term(term)
+        self.check_term(term)
     }
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Leader<F, R> {
-    fn replica(&self) -> &Replica<F, R> {
-        &self.replica
+    fn shard_ctx(&self) -> &Rc<ShardContext<F, R>> {
+        &self.shard_ctx
     }
 
-    async fn stop(self) -> (Log, Replica<F, R>) {
-        let (mut log, replica) = self.close().await;
+    fn reader(&self) -> &DbReader<F> {
+        &self.worker.reader
+    }
+
+    async fn stop(self) -> (Log, Db<F>) {
+        let (mut log, db) = self.close().await;
         log.forget_heard();
-        (log, replica)
+        (log, db)
     }
 
     fn leader(&self) -> Result<&Leader<F, R>, ShardError> {
@@ -196,16 +206,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Lead
         term: i64,
         config: Option<&NewTermConfig>,
     ) -> Outcome<F, R, FencedHead> {
-        if let Err(error) = check_new_term(&self.replica, term, config) {
+        if let Err(error) = check_new_term(&self, term, config) {
             return (Some(self.into()), Err(error));
         }
-        if term == self.replica.term().number {
+        if term == self.term() {
             // It left the fence of its term
             let role = Role::Leader;
             return (Some(self.into()), Err(ShardError::RoleInvalid { role }));
         }
-        let (log, replica) = self.stop().await;
-        fence(log, replica, term, config).await
+        let shard_ctx = Rc::clone(&self.shard_ctx);
+        let (log, db) = self.stop().await;
+        fence(shard_ctx, log, db, term, config).await
     }
 
     async fn become_leader(self, _: &CancellationToken, _: &Leadership) -> Outcome<F, R, ()> {
@@ -214,7 +225,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole<F, R> for Lead
     }
 
     async fn truncate(self, term: i64, head_offset: i64) -> Outcome<F, R, i64> {
-        if let Err(error) = self.replica.check_term(term) {
+        if let Err(error) = self.check_term(term) {
             return (Some(self.into()), Err(error));
         }
         self.step_down().await.truncate(term, head_offset).await

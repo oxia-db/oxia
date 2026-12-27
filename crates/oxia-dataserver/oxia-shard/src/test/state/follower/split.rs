@@ -273,8 +273,8 @@ fn crash_as_a_child_installs(config: &TermConfig, n: u64) -> (bool, bool) {
     });
     let (fs, wal_dir) = (DirFs::default(), Rc::new(TempDir::new("split-crash")));
     let completed = run_a_life(fs.clone(), base_dir, &wal_dir, async |env| {
-        let (log, replica) = env.open_files().await;
-        let state = ShardState::new(log, replica);
+        let (shard_ctx, log, db) = env.open_files().await;
+        let state = ShardState::new(shard_ctx, log, db);
         let ctx = CancellationToken::new();
         let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
         let (stream, range) = (Stream { requests, replies }, split_test_range());

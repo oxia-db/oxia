@@ -17,7 +17,7 @@
 //!
 //! It serves the clients, who take what they need of what it [serves](Serving) them with: it proposes their
 //! writes to the [`quorum`] of the term, which has what a majority of its members holds, keeps their
-//! sessions ([`session`]), and has them read its replica ([`ReplicaReader`]). For the coordinator,
+//! sessions ([`session`]), and has them read its database ([`LeaderReader`]). For the coordinator,
 //! it attaches the followers and the observers, and freezes the writes. On its own, it has the
 //! members record the [checksums] of their databases, and deletes the records that a split child
 //! holds of the other one ([`split_filter`]).
@@ -35,7 +35,7 @@ pub use self::become_leader::Leadership;
 pub(crate) use self::become_leader::become_leader;
 pub(crate) use self::leader::Leader;
 pub use self::quorum::{FollowerHead, NewFollower, Observer, Promise};
-pub(crate) use self::reader::ReplicaReader;
+pub(crate) use self::reader::LeaderReader;
 pub use self::reader::{Notifications, SequenceUpdates};
 pub(crate) use self::serving::Serving;
 

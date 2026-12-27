@@ -30,7 +30,7 @@ use crate::storage;
 use crate::{Leadership, NewFollower, Observer, Role, ShardControl, ShardReplication, ShardWriter};
 use oxia_async::CancellationToken;
 use oxia_db::tests::{poll_now, put, puts};
-use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
 use oxia_rt::{spawn, yield_now};
@@ -52,16 +52,19 @@ async fn test_leader_controller_close_waits_for_the_reads() {
 }
 
 /// The handles of a leader on the database go with its role: those of its apply, of the streams to
-/// its members, one of which gets a snapshot, of its own tasks, and of what the clients see. The quorum has none: a call
-/// that still has it doesn't hold the files. Not in the Go tests.
+/// its members, one of which gets a snapshot, of its own tasks, and of what the clients see. The
+/// quorum has none: a call that still has it doesn't hold the files. Not in the Go tests.
 #[compio::test]
 async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
     simulate(async |env| {
         let env = env.with_checksum_interval(Duration::from_millis(10));
         *env.replication_provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
         env.replication_provider.block_snapshot.set(true);
-        let (log, replica) = env.open_files().await;
-        let (state, ctx) = (ShardState::new(log, replica), CancellationToken::new());
+        let (shard_ctx, log, db) = env.open_files().await;
+        let (state, ctx) = (
+            ShardState::new(shard_ctx, log, db),
+            CancellationToken::new(),
+        );
         let (state, fenced) = ShardState::new_term(state, 1, None).await;
         fenced.unwrap();
         let invalid = (INVALID_TERM, INVALID_OFFSET);
@@ -88,18 +91,15 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         leader.add_follower(&ctx, &observer).await.unwrap();
         env.eventually(async || env.replication_provider.snapshot_sends.get() == 1)
             .await;
-        // The replica, its apply, what the clients see, the records of the checksum, and the two
+        // The leader, its worker, what the clients see, the records of the checksum, and the two
         // members
-        let db = format!("{:?}", state.replica().reader());
+        let db = format!("{:?}", state.reader());
         assert_eq!(db, "DbReader { handles: 6, .. }");
 
-        let (log, replica) = state.stop().await;
-        assert_eq!(
-            format!("{:?}", replica.reader()),
-            "DbReader { handles: 1, .. }"
-        );
+        let (log, db) = state.stop().await;
+        assert_eq!(format!("{:?}", db.reader()), "DbReader { handles: 1, .. }");
         assert_eq!(env.replication_provider.open.get(), 0);
-        let closed = oxia_rt::timeout(Duration::from_secs(10), storage::close(log, replica)).await;
+        let closed = oxia_rt::timeout(Duration::from_secs(10), storage::close(log, db)).await;
         closed.expect("the quorum holds the database").unwrap();
         let err = quorum.write(Proposal::NoOp).await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
@@ -111,8 +111,11 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
 #[compio::test]
 async fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
     simulate(async |env| {
-        let (log, replica) = env.open_files().await;
-        let (state, ctx) = (ShardState::new(log, replica), CancellationToken::new());
+        let (shard_ctx, log, db) = env.open_files().await;
+        let (state, ctx) = (
+            ShardState::new(shard_ctx, log, db),
+            CancellationToken::new(),
+        );
         let (state, fenced) = ShardState::new_term(state, 1, None).await;
         fenced.unwrap();
         let leadership = become_leader_request(1, 2, &[]);
@@ -133,8 +136,8 @@ async fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
             let err = refused.unwrap_err();
             assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         }
-        let (log, replica) = state.stop().await;
-        storage::close(log, replica).await.unwrap();
+        let (log, db) = state.stop().await;
+        storage::close(log, db).await.unwrap();
     })
     .await;
 }
@@ -146,11 +149,11 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
     for turns in 0..10 {
         simulate(async move |env| {
             env.append_writes(0..1).await;
-            let (log, replica) = env.open_files().await;
-            let (state, fenced) = ShardState::new(log, replica).new_term(2, None).await;
+            let (shard_ctx, log, db) = env.open_files().await;
+            let (state, fenced) = ShardState::new(shard_ctx, log, db).new_term(2, None).await;
             fenced.unwrap();
             let state = state.unwrap();
-            let shard_ctx = state.replica().shard_ctx().tasks.ctx().clone();
+            let shard_ctx = state.shard_ctx().tasks.ctx().clone();
             let ctx = shard_ctx.child_token();
             // No other member holds its entries
             let leadership = become_leader_request(2, 2, &[]);
@@ -165,8 +168,8 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
             let (state, led) = leading.await;
             let err = led.unwrap_err();
             assert!(matches!(err, ShardError::Closed), "{turns}: {err}");
-            let (log, replica) = state.unwrap().stop().await;
-            storage::close(log, replica).await.unwrap();
+            let (log, db) = state.unwrap().stop().await;
+            storage::close(log, db).await.unwrap();
         })
         .await;
     }
@@ -174,12 +177,12 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
 
 /// A leader without a majority ends all the same: a session whose creation waits for room, behind the
 /// writes that nothing commits, is in no log, and one whose creation is in the log isn't applied. The
-/// quorum and the replica say so, before the sessions wait for both.
+/// quorum and the worker say so, before the sessions wait for both.
 #[compio::test]
 async fn test_leader_controller_closes_with_sessions_that_wait_for_room() {
     simulate(async |env| {
-        let (log, replica) = env.open_files().await;
-        let (state, fenced) = ShardState::new(log, replica).new_term(1, None).await;
+        let (shard_ctx, log, db) = env.open_files().await;
+        let (state, fenced) = ShardState::new(shard_ctx, log, db).new_term(1, None).await;
         fenced.unwrap();
         // No other member holds its entries
         let (leadership, ctx) = (become_leader_request(1, 2, &[]), CancellationToken::new());
@@ -201,7 +204,7 @@ async fn test_leader_controller_closes_with_sessions_that_wait_for_room() {
         }
 
         let stopped = oxia_rt::timeout(Duration::from_secs(10), state.stop()).await;
-        let (log, replica) = stopped.expect("the leader waits for room");
+        let (log, db) = stopped.expect("the leader waits for room");
         let last = MAX_UNAPPLIED_WRITES as i64 - 1;
         assert_eq!(log.reader().last_offset(), last);
         let [first, second, third] = created;
@@ -214,7 +217,7 @@ async fn test_leader_controller_closes_with_sessions_that_wait_for_room() {
             let err = waited.await.unwrap().unwrap_err();
             assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         }
-        storage::close(log, replica).await.unwrap();
+        storage::close(log, db).await.unwrap();
     })
     .await;
 }
