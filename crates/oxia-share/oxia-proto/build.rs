@@ -44,8 +44,9 @@ const FILES: [&str; 5] = [
 /// `client.proto`.
 const COMPAT: &str = "compat/client_grpc_sn.proto";
 
-/// The services that the data server serves, with the module of each.
-const SERVICES: [(&str, &str); 5] = [
+/// The services that the data server and the coordinator serve, with the module of each.
+const SERVICES: [(&str, &str); 6] = [
+    ("io.oxia.proto.v1.OxiaAdmin", "admin"),
     ("io.oxia.proto.v1.OxiaClient", "v1"),
     ("io.streamnative.oxia.proto.OxiaClient", "compat"),
     ("replication.OxiaCoordination", "replication"),
@@ -201,6 +202,7 @@ impl ServiceOf {
             input: method.input_type().to_owned(),
             client_streaming: method.client_streaming(),
             server_streaming: method.server_streaming(),
+            is_admin: service.name() == "OxiaAdmin",
         });
         ServiceOf {
             package: package.to_owned(),
@@ -243,6 +245,8 @@ struct MethodOf {
     input: String,
     client_streaming: bool,
     server_streaming: bool,
+    /// Of the admin service: its handlers keep most of what their requests have, and get them owned.
+    is_admin: bool,
 }
 
 impl grpc_compio_build::Method for MethodOf {
@@ -283,7 +287,7 @@ impl grpc_compio_build::Method for MethodOf {
         }
         let message = format!("crate{}", self.input.replace('.', "::"));
         let message: TokenStream = message.parse().expect("the path of a message");
-        let request = if OWNED.contains(&&*self.input) {
+        let request = if OWNED.contains(&&*self.input) || self.is_admin {
             message
         } else {
             quote!(crate::services::RequestView<#message>)

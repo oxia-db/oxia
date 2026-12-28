@@ -267,6 +267,22 @@ fn assert_not_decoded(status: &Status, reason: &str) {
     assert_eq!(status.message(), message);
 }
 
+/// A request of the admin service is decoded into a message of its own, as its handlers keep what it has.
+#[test]
+fn test_admin_request_is_decoded_as_an_owned_message() {
+    let request = SplitShardRequest {
+        namespace: "default".to_owned(),
+        shard: 3,
+        split_point: Some(7),
+        ..SplitShardRequest::default()
+    };
+    let mut codec = RequestCodec::<SplitShardRequest>::default();
+    let decoded = decode_message(&mut codec, request.encode_to_bytes());
+    assert_eq!(decoded.unwrap(), request);
+    let garbled = decode_message(&mut codec, Bytes::from_static(b"\xff"));
+    assert_not_decoded(&garbled.unwrap_err(), "unexpected end of buffer");
+}
+
 /// The view of a request allocates no more with its buffer than without it, as
 /// a handler decoded it from the bytes of the wire.
 #[cfg(not(target_env = "msvc"))]
@@ -307,6 +323,7 @@ fn test_find_call_type() {
             "/io.streamnative.oxia.proto.OxiaClient/WriteStream",
             CallType::BidiStreaming,
         ),
+        ("/io.oxia.proto.v1.OxiaAdmin/SplitShard", CallType::Unary),
         ("/replication.OxiaCoordination/NewTerm", CallType::Unary),
         (
             "/replication.OxiaLogReplication/SendSnapshot",
