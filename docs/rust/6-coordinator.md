@@ -10,11 +10,12 @@ directions, every test ported, every failure testable. Its code differs from the
 server's in one way: it has no data path, so it favours simplicity and readability over
 performance (D40).
 
-This document is preliminary research: what there is, what has to stay the same, and
-what converting it takes. The Go code is `main` at `a804a440`. It is less settled than
-the other documents: everything that is neither a description of the Go code nor a
-decision of the [README](README.md) is a proposal, and §8 holds the questions still
-open.
+This document has two parts. The coordinator is built: §2 and §3 say what it does and what
+stays the same, and §5 how it is made. `oxia-rs coordinator` runs it, on files and on
+Kubernetes. The raft provider (§4) and the rest of the binary (§6) are preliminary
+research: there, everything that is neither a description of the Go code nor a decision of
+the [README](README.md) is a proposal, and §8 holds the questions still open. The Go code
+is `main` at `a804a440`.
 
 ## 1. What there is
 
@@ -36,7 +37,8 @@ against the data servers, two documents it keeps, and three ways to keep them.
 
 ## 2. What the coordinator does
 
-One coordinator is active at a time, and the others stand by.
+One coordinator is active at a time, and the others stand by. The components are Go's; those of
+the Rust one are in §5.
 
 | Component | What it does |
 |---|---|
@@ -147,7 +149,7 @@ A fourth, in memory, is for tests and Maelstrom.
     what an operator did since.
 - **ConfigMap.** The calls are few: get, create, apply and watch one ConfigMap, and get,
   create and update one Lease. The Rust coordinator makes them as plain HTTP calls, to
-  start with (D29, §6.1). The Lease has to be taken and renewed by client-go's rules,
+  start with (D29, §5.8). The Lease has to be taken and renewed by client-go's rules,
   so that a Go standby and a Rust coordinator, or the reverse, never both think they
   are active during an upgrade.
 - **Raft.** This is the hard one, and §4 is about it.
@@ -227,7 +229,8 @@ What the ported tests define (D5). Some things worth knowing beforehand:
     where Go's split elects them before that. Their data is safe by then: a majority of
     each child has all of it.
   - The copies of the children of a split that is given up are deleted, where Go leaves
-    them on the data servers.
+    them on the data servers. A data server that is down then keeps its copies: nothing
+    in the status tells of them any more.
 
 ## 4. Raft
 
@@ -327,27 +330,164 @@ a gRPC service (D19):
 - **In `common/proto`**, as a new service. It is an addition, so the breaking-change
   check has nothing to say about it.
 
-## 5. How it fits the Rust design
+## 5. How it is built
 
-- **One thread.** The coordinator is not a data path, and thread-per-core gives it
-  nothing. It runs on one compio runtime, as tasks. The Go shard controller is already
-  an event loop with mailboxes, so it carries over almost as it is, and the locks around
-  it (the runtime's, the status lock) go.
-- **The same seams** as the data server ([implementation plan](implementation-plan.md)
-  §3): time, randomness, the network, and one more, the metadata provider, which the
-  Go code already has as an interface with a conformance test over all its
-  implementations.
-- **Every failure testable** (D12). On the virtual clock, the coordinator's periods
-  cost nothing to wait for. Its tests today wait in real time: about 90 `Eventually`
-  and 19 sleeps in `oxiad/coordinator` alone, through retries of 1 s and health checks
-  of 2 s that the code fixes.
-- **In the simulation**, the scripted coordinator of [testing](5-testing.md) §5 is
-  replaced by the real one, and a whole cluster, coordinators and data servers, runs
-  from one seed.
-- **Embedded** (D3), the coordinator is part of the library, so a host process can run
-  a whole cluster ([architecture](2-architecture.md) §6).
+### 5.1 The crates
 
-### 5.1 Who assigns the slots
+In `crates/oxia-coordination/`:
+
+| Crate | What it has |
+|---|---|
+| `oxia-metadata` | The two documents, their encoding (§3.1), `Metadata`, which reads and changes them, and the providers that keep them, behind the trait `MetadataProvider`: files, Kubernetes and memory. |
+| `oxia-scheduler` | Where a new shard goes, and which moves even the shards out. It is pure: it reads a snapshot of the cluster, and says what to do. |
+| `oxia-coordinator` | The rest: `Coordinator`, its configuration and its ports, the cluster that it manages while it leads, with a controller for each shard and for each data server, and the admin service. |
+
+`Coordinator` has the life of the data server's `DataServer`, by the same trait,
+`Lifecycle`: it is made from a context and a configuration, its `bootstrap` lasts until
+the context ends, and its `close` returns once nothing of it runs. It is a library, which
+a host can embed (D3), and it never ends its host.
+
+### 5.2 One slot
+
+The whole coordinator is one slot of grpc-compio's (D55): one thread with one compio
+runtime, which serves the two ports and does all the rest. It has no data path, so
+thread-per-core gives it nothing, and on one thread nothing needs a lock to be read. A
+call of an admin finds the cluster by a method call.
+
+What that thread costs was measured, on one core:
+
+| | 1,000 shards, 51 data servers | 10,000 shards, 51 data servers |
+|---|---|---|
+| Read the status and the configuration | 0.2 ms | 2.9 ms |
+| Plan a round of moves | 0.65 ms | 7.4 ms |
+| Make the assignments, once per turn in which a leader is elected | 0.24 ms | 12.9 ms |
+
+### 5.3 Who leads
+
+`Leadership` has the only loop at the top, `lead`: it waits for the leadership, runs the
+`Cluster` for as long as it lasts, closes it, and waits again. The ports serve before
+that, so a standby answers its probes, and sends the admins to the leader.
+
+- **A leadership that is lost doesn't end the process** (D56), as it does in Go. The
+  `Cluster` closes first: no call and no election of it runs once the coordinator waits
+  for the Lease again. What it still has to store is refused, by the check of the
+  leadership before each store and by the version of the document after it.
+- **A document that can't be read doesn't either** (D56). Go panics on one, so a bad edit
+  of the configuration stops the leader, then the next one, and so on. Here the leader
+  keeps the last configuration that it could read. While the stored one can't be read, it
+  elects, and watches the data servers, and does nothing that adds or removes: no
+  reconcile, no rebalancing, no change by an admin. The last one that it could read may be
+  older than what was stored before the broken edit, and lack a namespace that was just
+  added.
+- **A coordinator that never had a configuration doesn't ask for the leadership**, such as
+  one that starts while the stored one is broken. It would keep the Lease from the
+  standbys, which have the last good one.
+- **A configuration that is gone, with namespaces in the status**, is an error too: an
+  empty one would delete them.
+
+### 5.4 The documents
+
+`Metadata` gives snapshots of the two documents, which a change replaces and never
+modifies. A change of the status is a function on it, which runs at once, on what the
+changes before it left.
+
+**The stores of the status are grouped** (D57). One is under way at a time, and the
+changes that come meanwhile go together in the next one. Each election makes two changes
+(the term, then the leader), and each store writes the whole document, which is about
+750 KiB for 1,000 shards. Go writes one store per change. The caller of a change hears
+once it is stored, so nothing is sent to a data server before what it relies on is.
+
+After a store that failed, which may have been applied all the same, the document is
+loaded again.
+
+### 5.5 No event loop
+
+Nothing in the coordinator has an event loop, not even a shard (D58). Go's shard
+controller is one, with mailboxes. Here a `ShardController` is an object with a method for
+each change of the shard, an election, a new member, another leader, a split and the
+deletion, and what the shard is, is in the stored status.
+
+- **The changes of one shard take turns**, through a fair async lock, in the order in
+  which they came. Each looks at the status as it is by then: another one may have elected
+  a leader already. The shards don't wait for each other.
+- **There are three async locks**, each for something that waits in the middle and must
+  not run twice at once: the load of the status, the read, check and store of the
+  configuration, and the changes of one shard. Everything else is on one thread, and needs
+  none.
+- **What waits for the network or the clock is a worker**, named for what it does, which
+  its owner tracks, cancels and waits for, by the rules of the data server (D53). A child
+  never cancels its parent.
+
+| Owner | Workers |
+|---|---|
+| The slot | `lead`, and `watch_config` for the file of the process's configuration |
+| `Metadata` | `follow_config`, `store_changes`; its provider on Kubernetes, `renew_lease` and `watch_config` |
+| `Cluster` | `publish_assignments`, `reconcile_changes`, `rebalance` |
+| `DataServerController` | `watch_health`, `ping_health`, the push of the assignments, `finish_drain` |
+| `ShardController` | `run_periodic_tasks`, `retry_election`, and those of a term, which end with it: they add the members that missed the fence, and wait until all have caught up |
+
+### 5.6 The splits
+
+A split is a change of its parent shard, which the `ShardController` of the parent makes
+(D58). Go has a controller of its own for it, which changes the same shard beside the
+shard's, so each has to look out for the other.
+
+- **Each step takes the turn of the parent**, like an election, and looks at the status as
+  it is by then. So the parent can elect a leader between two steps, and the split goes on
+  from the new term.
+- **The parent owns its two children** until the split ends. Only then does the `Cluster`
+  make a controller for each, which has nothing to wait for.
+- **What the status stores of a split is as Go stores it**, so that a coordinator of
+  either language goes on with a split that the other one started.
+- **The writes to the parent wait** from the freeze until a child leads: 0.1 to 0.6 s in
+  the runs of §5.11. If the leading coordinator dies in between, they wait for the next
+  one, which is up to 18 s with a Lease, as Go's. A coordinator that dies in another phase
+  delays the split, and no write.
+- **The automatic splits measure the disk space of a shard**, as Go's do. After a split,
+  each child still has the data of the other one on disk, until compactions drop it, which
+  took some members more than 3 minutes for 20 MB. A child that is still over the limit
+  after the cooldown, 5 minutes by default, is split again.
+
+### 5.7 The calls to the data servers
+
+They share one connection per data server, of the same pool as the replication's. The one
+difference: this pool doesn't watch the health of the server, and never holds a call back
+for it. The coordinator is the one who judges it, and it tells a server that closes
+(`NOT_SERVING`, so its shards get other leaders at once) from one that is only slow (three
+probes in a row).
+
+### 5.8 Kubernetes, over plain HTTP
+
+Seven kinds of request, written by hand on cyper, an HTTP client on compio, with no
+Kubernetes client library (D29). They need no more rights than the Role of the Helm chart
+gives.
+
+- **Who it is.** The service account of its pod: the address from the pod's environment,
+  the CA read once, and the token read again for each request, as Kubernetes replaces it
+  before it expires.
+- **The documents.** A store is a server-side apply, forced, as the field manager
+  `oxia-coordinator`, as Go's, with the `resourceVersion` that it expects. The API server
+  answers with the metadata alone, and not with the document that it was just sent.
+- **The watch** of the configuration is a response that stays open, with one JSON event
+  per line. The API server ends it after 2 minutes, and the coordinator opens it again and
+  reads the configuration then, so a connection that dies without a word hides a change
+  for 2.5 minutes at most.
+- **The Lease**, by client-go's rules and with its times (§3.2). An expired one is never
+  judged by its own timestamp: a standby counts 15 s from when it saw the record change,
+  as client-go does, so clocks that disagree do no harm.
+
+It runs in a pod only: a kubeconfig file, which Go also takes, is in §8.
+
+### 5.9 Where else it runs
+
+- **The simulation** (D12, D48): the provider in memory keeps its documents outside of
+  the coordinator, so that a second one can take over. The one on Kubernetes isn't in a
+  simulated build: nothing there speaks HTTP to an API server.
+- **Embedded** (D3): not yet. A process that runs a data server and a coordinator, and
+  `oxia-rs standalone` with a coordinator on files, are for later.
+- **Outside of Kubernetes**, `oxia-rs coordinator` runs on files, which is Go's default.
+
+### 5.10 Who assigns the slots
 
 A proposal, which comes with the Rust coordinator: until then, there is nothing of it in
 the protocol or in the code. Today a data server assigns the slots of its shards itself
@@ -373,37 +513,57 @@ or the reverse. Proposed: a shard keeps its slot until the process ends, whoever
 it, even once it is deleted, as a shard never moves (D11). The new mode is for the shards
 that open from then on.
 
-## 6. What converting it takes
+### 5.11 In a real cluster
 
-### 6.1 The coordinator
+It ran on 2026-12-27 in kind, by the Helm chart 0.0.9 with the changes of §6.1: 3 data
+servers with a coordinator beside each, while clients wrote and read back. The same runs
+were made with Go's coordinators. No acknowledged write was lost, no shard had two leaders
+in one term, and the replicas were the same at the end. The machine was shared with other
+work, so the times say how large, and not how exact.
 
-| Part | What it takes |
-|---|---|
-| The documents | A YAML reader with YAML 1.1's rules, which gives Go's values for every document Go accepts and may accept more (D30). protobuf's JSON mapping for the messages of `metadata.proto`. A writer whose output the Go reader takes back unchanged. Golden documents written by Go, and read by Go after Rust wrote them, from phase 0. |
-| The file provider | Small. The same `flock`, and an overwrite of the same file, with a copy beside it (§3.2). |
-| The ConfigMap provider | Plain HTTP calls to the API server, on compio, with no Kubernetes client library, to start with (D29). What they have to cover is below the table. |
-| The raft provider | §4. |
-| The RPC client to data servers | The `rpc` module's client side, which the data server already needs for replication. |
-| The controllers, the election, splits | A port, file by file, with their tests. The scripted fake of the data servers (`rpctest`) is ported first, since six test files, with about 270 of the tests, are written against it. |
-| The scheduler | The most self-contained part: a pure planner, with unit tests that touch neither files nor the network, and a simulation that already runs from a seed. It can be ported at any time. |
-| The management server | `OxiaAdmin` on the `rpc` module's server transport. |
+| What happens | Rust | Go |
+|---|---|---|
+| The leading coordinator dies | Another one leads up to 18 s later, once the Lease has run out. No write waits, unless a data server fails meanwhile. | The same |
+| It is paused for longer than its Lease, then goes on | Another one leads. The old one stands by. | Another one leads. The process of the old one ends. |
+| It can't reach the API server for 30 s | The same | The same |
+| Its connections to the API server go silent, and new ones work | It loses the Lease after 12.0 s, and takes it again 8 ms later, on a new connection. | Its process ends. Another one leads 17.9 s after the cut. |
+| The configuration can't be read, and a data server dies | Its shards have other leaders after 0.7 s. | The coordinators end again and again, and its shards have no leader until the repair: 67.9 s in the run. |
+| The token of its service account is replaced | It goes on. | Not tried |
+| A data server dies, and is back before the coordinator looks | Its shards have leaders 64 ms after the coordinator looks again. | They have none until the coordinator is restarted: 93 s in the run. |
+| The coordinator dies in any phase of a split | The next one finishes it, of either language. | The same |
+| A data server is down for good during a split, and led the parent | The parent takes writes with another leader. The split is given up after 5 minutes. | Not tried |
 
-**What the plain HTTP calls cover** (D29). It stays one runtime, and the simulation
-stays whole: the API server a test talks to is a fake behind the network seam (§6.3).
+- **Go and Rust take over from each other**, by one Lease or one `flock`: in 12 takeovers
+  in Kubernetes and 24 on files, with elections on both sides, and in 16 in the middle of a
+  split.
+- **The same configuration of the process** did for both.
+- **A cluster half Go and half Rust** held for 12 minutes under faults: 6 data servers and 6
+  coordinators, with the leadership moved 11 times between the two languages, a data server
+  drained, and four killed.
+- **A data server that was drained can't come back** under its old name, in either language:
+  the coordinator refuses it, and logs so.
 
-- **Who it is and where the API server is.** In a pod, the service account's token and
-  the cluster's CA, from the files Kubernetes mounts, and the address from the pod's
-  environment. The token is rotated, so it is read again, not once.
-- **The ConfigMap.** Get, create, a watch, and the write the Go provider makes: a
-  server-side apply, forced, as the field manager `oxia-coordinator`, with the
-  `resourceVersion` it expects. The watch is a response that stays open, with one JSON
-  event per line.
-- **The Lease.** Get, create and update, by client-go's rules for leader election, with
-  its times (§3.2). This part has to be exact, since a Go coordinator is on the other
-  side of it during an upgrade.
-- **Not at first: a kubeconfig file.** The Go coordinator finds the API server by
-  client-go's default rules, which try a kubeconfig file before the pod's service
-  account, so it also runs outside a cluster. Whether the Rust one has to is in §8.
+## 6. What is left
+
+### 6.1 Of the coordinator
+
+- **The raft provider** (§4). Until it is there, `oxia-rs coordinator` refuses to start
+  with it, and a cluster on raft stays on Go's coordinator.
+- **The Helm chart**, which is in `oxia-db/helm-charts`, has to give the keys since Oxia
+  0.17 (§3.3) before it can start a Rust coordinator.
+  In the chart `oxia-cluster` 0.0.9 these are four places, which work for Go's coordinator
+  as well:
+
+  | File | Now | Then |
+  |---|---|---|
+  | `templates/daemon-configmap.yaml` | `configMapName: {{ .Release.Name }}-status` | `statusName: {{ .Release.Name }}-status`, and beside it `configName: {{ .Release.Name }}-coordinator` |
+  | `templates/dataserver-statefulset.yaml` | `--cconfig=configmap:…` in the command of the coordinator | gone |
+  | `values.yaml` | `coordinator.config.server.admin` | `coordinator.config.server.public` |
+  | `templates/dataserver-networkpolicy.yaml` | `.Values.coordinator.config.server.admin.bindAddress` | `.Values.coordinator.config.server.public.bindAddress` |
+
+  Whoever sets `coordinator.config.server.admin` in the values of a release has to rename
+  it too.
+- **A coordinator in the process of a data server**, and in `oxia-rs standalone` (§5.9).
 
 ### 6.2 The rest of the binary
 
@@ -499,24 +659,18 @@ don't exist yet.
 
 ## 7. Order
 
-A proposal, inside phase 5 of the [implementation plan](implementation-plan.md) §4:
+The coordinator came first, before the performance phase of the data server, which
+changes D38 (D60). In its place in phase 5 of the
+[implementation plan](implementation-plan.md) §4, what is left goes in this order, which
+is a proposal:
 
-1. The documents and the file provider, against Go's.
-2. The scripted fake, the data server controller, the shard controller and the
-   election: a coordinator that elects leaders of Go data servers.
-3. The runtime, the reconciler, the assignments, the management server: a coordinator
-   the Go end-to-end suites can run against.
-4. The scheduler and splits.
-5. The ConfigMap provider, then the raft provider.
-6. The commands.
-7. Backups, as far as the Go implementation has come (§6.4).
+1. The raft provider (§4).
+2. The commands (§6.2).
+3. Backups, as far as the Go implementation has come (§6.4).
 
-It comes after phases 1 to 4, and not beside them (D38): not too many things are done
-in parallel. None of it needs the Rust data server, only the protocol, so the order is
-a choice and not a dependency. The coordinator is also where `main` moves fastest: of
-the 92 commits since `v0.18.0-rc1`, 49 touch `oxiad/coordinator` and 22 the data
-server. What is ported early is ported again as it changes
-([compatibility](4-compatibility.md) §6).
+The coordinator is where `main` moves fastest: of the 92 commits since `v0.18.0-rc1`, 49
+touch `oxiad/coordinator` and 22 the data server. What was ported is ported again as it
+changes ([compatibility](4-compatibility.md) §6).
 
 ## 8. Open questions
 
@@ -527,7 +681,7 @@ server. What is ported early is ported again as it changes
    messages cross as opaque bytes, or its protobuf definitions are imported into
    `common/proto`. And who runs the raft provider today: the Helm chart uses the
    ConfigMap one.
-2. **A kubeconfig file** (§6.1). The plain HTTP calls start from the pod's service
+2. **A kubeconfig file** (§5.8). The plain HTTP calls start from the pod's service
    account, which is how the chart runs the coordinator. The Go coordinator also takes
    a kubeconfig file, from `KUBECONFIG` or the home directory, so it runs outside a
    cluster against one. Does the Rust coordinator have to?
