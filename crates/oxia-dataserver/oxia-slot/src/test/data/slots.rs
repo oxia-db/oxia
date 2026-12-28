@@ -17,6 +17,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bytes::Bytes;
 use grpc_compio::server::{Call, Service, SlotHandle};
