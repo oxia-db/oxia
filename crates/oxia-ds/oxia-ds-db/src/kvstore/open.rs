@@ -108,6 +108,11 @@ impl<F: Fs> Factory<F> {
         let exists = exists.map_err(failed)?;
         let marked = formats::create_marker(&self.env.fs, &dir, encoder).await;
         marked.map_err(failed)?;
+        // roble syncs what is in the directory, and not its name, which a power loss could take, with the whole store.
+        // Also if it was there already: who made it may have died before this
+        for holder in [formats::parent(&dir), &self.config.data_dir] {
+            self.env.fs.sync_dir(holder).await.map_err(failed)?;
+        }
         let mut options = Options::new().create_if_missing(!exists);
         if let Some(provider) = &self.config.meter_provider {
             // The labels of Go's `metric.LabelsForShard`

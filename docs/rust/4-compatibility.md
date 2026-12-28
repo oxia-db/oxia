@@ -303,6 +303,10 @@ in between, by the death of the process or a crash, the next open of the Rust se
 store anew. It does so only if nothing is there but what a creation leaves: a store keeps no log of its own, so all that
 it held for good is in a table. A store that has other files, but no `marker.manifest.*`, is damaged, and is refused.
 
+Each open of the Rust server syncs the directory of the namespace and `<db>`, so that a power loss doesn't take the
+directory of a store with all that it holds. Go's Pebble syncs only the one of the namespace. Nobody syncs the directory
+that holds `<db>`: if the server makes `<db>` itself, a power loss soon after can still take it.
+
 A directory with no marker is in a third, older encoding: raw keys under a comparer of
 Oxia's own (`oxia-slash-spans`), which the Go server only opens to convert. roble
 refuses any comparer but Pebble's default, so the Rust server can't read such a store,
