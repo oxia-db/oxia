@@ -442,12 +442,15 @@ after a crash at any point, whichever implementation starts next finds the old s
 the new one, whole.
 
 **A deletion is safe against one in the same way.** The Rust server renames the store to
-`snapshots/shard-<id>/deleted`, syncs the namespace's directory, then the one of the rename's other
-side, and only then removes the files. So the store is whole, or gone, wherever the deletion
-stops, and what it leaves goes with the snapshots at the next open of the shard. A Go server removes the
-files one by one, as earlier builds of the Rust server did: if one of them died in between, a part of the store is left,
-which doesn't open, and can't be told from a store that is damaged. To delete such a shard, remove its directories
-under `<db>` and `<wal>` by hand, once it is sure that the shard isn't this server's any more.
+`snapshots/shard-<id>/deleted`, syncs the directory of the namespace, then `snapshots/shard-<id>`, and only then
+removes the files. So the store is whole, or gone, wherever the deletion stops, and what it leaves goes with the
+snapshots at the next open of the shard.
+
+A Go server removes the files one by one, as earlier builds of the Rust server did. If one of them died in between, a
+part of the store is left. While that has a table or a `marker.manifest.*`, the Rust server refuses it, as it can't
+tell it from a store that is damaged. To delete such a shard by hand, once it is sure that it isn't this server's any
+more, stop the server, and remove `<db>/<namespace>/shard-<id>`, `shard-<id>-backup` and any `shard-<id>-tmp-*` beside
+it, and `<wal>/<namespace>/shard-<id>`. A backup that stays would be put back as the store.
 
 **The log goes with the old store, and not before.** It has entries that the member
 acknowledged, and that the old store may not have on disk. Nor may it stay beside the

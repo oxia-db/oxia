@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of a store whose creation, or deletion, stops at any moment: at a failure, as the process dies, or as the machine
-//! crashes. Not in the Go tests.
+//! The tests of a store whose creation, or deletion, stops at any moment: at a failure, as the process dies, or as the
+//! machine crashes. Not in the Go tests.
 
 use oxia_key::compare::Encoder;
 use roble::Fs;
