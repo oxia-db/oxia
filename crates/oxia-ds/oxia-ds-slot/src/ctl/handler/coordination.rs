@@ -114,8 +114,13 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CtlService<D> {
     /// Gives every data slot the assignments that the requests hold, each version in its turn, until
     /// the coordinator ends its request, or the server closes.
     ///
-    /// The coordinator keeps the stream open, and opens another whenever it ends.
-    /// So the close ends it at once, whatever it waits for.
+    /// The coordinator keeps the stream open, and opens another whenever it ends, on which it sends
+    /// the latest version again. So the close ends it at once, whatever it waits for.
+    ///
+    /// Only the newest stream counts, and ends the one before with `Aborted`: that one is of a
+    /// coordinator that was replaced, and may not know it yet, or is one that its coordinator gave up. Its
+    /// next version would overwrite the right one. If it still leads, it opens another. Go takes the
+    /// versions of all of them.
     ///
     /// The answer is an empty message, as the generated service sends one with
     /// `OK`. Go sends none, and its coordinator reads the stream only for its end.
@@ -127,14 +132,25 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CtlService<D> {
         tracing::info!(peer, "Received shard assignment request from coordinator");
         let mut requests = request.into_inner();
         let slot = self.slot_ctx.local();
+        let ctx = slot.tasks.ctx().child_token();
+        slot.pushing.replace(ctx.clone()).cancel();
         let pushed = async {
             while let Some(assignments) = requests.message().await? {
                 slot.assign(assignments)?;
             }
             Ok(())
         };
-        let ended = slot.tasks.ctx().run_until_cancelled(pushed).await;
-        ended.unwrap_or(Ok(())).inspect_err(|error: &Status| {
+        let ended = tokio::select! {
+            // First, or a version that is here already would still overwrite one of the newer stream
+            biased;
+            () = ctx.cancelled() => if slot.tasks.is_closing() {
+                Ok(())
+            } else {
+                Err(Status::aborted("a newer stream pushes the assignments"))
+            },
+            ended = pushed => ended,
+        };
+        ended.inspect_err(|error: &Status| {
             tracing::warn!(peer, %error, "Failed to provide shards assignments updates");
         })?;
         let response = CoordinationShardAssignmentsResponse::default();
