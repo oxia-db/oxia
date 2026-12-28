@@ -127,6 +127,8 @@ fn main() {
         // As Go does: a field that this version doesn't know is kept, and
         // written back
         .preserve_unknown_fields(true)
+        // The documents of the coordinator are stored with protobuf's JSON mapping
+        .generate_json(true)
         // An owned oneof holds its message inline rather than in a box, which
         // is one allocation fewer to build or decode it. Views keep the box.
         .unbox_oneof()
