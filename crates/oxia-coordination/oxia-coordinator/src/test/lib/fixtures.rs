@@ -13,13 +13,14 @@
 // limitations under the License.
 
 use std::cell::RefCell;
+use std::io;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use buffa::Message;
 use http::HeaderMap;
-use oxia_error::{ProtocolError, Status};
+use oxia_error::Status;
 use oxia_metadata::{Document, MemoryProvider, MemoryStore, MetadataProvider};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
@@ -29,6 +30,8 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::{JoinHandle, spawn};
+use tracing::subscriber::{DefaultGuard, NoSubscriber};
+use tracing::{Dispatch, Level};
 
 use crate::config::{Config, PROVIDER_MEMORY};
 use crate::error::CoordinatorError;
@@ -176,21 +179,6 @@ impl Running {
         }
     }
 
-    /// Waits until it answers the admin calls with `error`.
-    pub(crate) async fn wait_until_it_refuses(&self, error: ProtocolError) -> Status {
-        let start = Instant::now();
-        loop {
-            let refusal = self.refusal().await;
-            if let Some(refusal) = &refusal
-                && ProtocolError::from_status(refusal) == Some(error)
-            {
-                return refusal.clone();
-            }
-            assert!(start.elapsed() < LIMIT, "{refusal:?}");
-            oxia_rt::sleep(Duration::from_millis(1)).await;
-        }
-    }
-
     /// Has it end, as its host does, and waits until it has closed.
     pub(crate) async fn close(self) -> Result<(), CoordinatorError> {
         self.ctx.cancel();
@@ -295,5 +283,54 @@ pub(crate) fn coordinator(name: &str) -> CoordinatorIdentity {
         name: name.to_owned(),
         public_address: format!("{name}.example.com:6651"),
         ..Default::default()
+    }
+}
+
+/// What the thread of a test logs, instead of its output.
+pub(crate) struct CapturedLogs {
+    output: Output,
+    _logger: DefaultGuard,
+    /// tracing asks a subscriber once whether it wants a line, as long as it is the only one: another test,
+    /// without any, could have the answer kept for this one.
+    _other: Dispatch,
+}
+
+impl CapturedLogs {
+    /// Of `level` and above.
+    pub(crate) fn new(level: Level) -> Self {
+        let other = Dispatch::new(NoSubscriber::default());
+        let output = Output::default();
+        let writer = output.clone();
+        let logger = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(level)
+            .with_writer(move || writer.clone())
+            .finish();
+        CapturedLogs {
+            output,
+            _logger: tracing::subscriber::set_default(logger),
+            _other: other,
+        }
+    }
+
+    /// The lines so far.
+    pub(crate) fn lines(&self) -> Vec<String> {
+        let output = self.output.0.lock().unwrap();
+        let output = String::from_utf8_lossy(&output);
+        output.lines().map(str::to_owned).collect()
+    }
+}
+
+#[derive(Clone, Default)]
+struct Output(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }

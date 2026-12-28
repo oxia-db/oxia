@@ -11,3 +11,18 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
+use super::*;
+
+/// The configuration refuses such a name before anyone asks for its provider, but in a build for the
+/// simulation, which has no Kubernetes.
+#[test]
+fn test_configured_provider_that_is_missing() {
+    let config = MetadataConfig {
+        provider_name: "etcd".to_owned(),
+        ..MetadataConfig::default()
+    };
+    let error = ConfiguredProvider::try_new(CancellationToken::new(), &config).unwrap_err();
+    let expected = "this build has no metadata provider \"etcd\"";
+    assert_eq!(error.to_string(), expected);
+}
