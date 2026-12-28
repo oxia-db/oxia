@@ -32,6 +32,7 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use crate::Shard;
 use crate::error::ShardError;
 use crate::log::{LogReader, WatchedOffset, to_offset};
+use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::Committed;
 
 /// A write whose entry is in the log, and that waits to be applied. Dropped, whoever waits for it hears
@@ -65,7 +66,7 @@ impl PendingWrite {
 /// Applies the committed entries of the log of a shard to its database, one at a time and in the
 /// order of their offsets: for a new leader up to its last entry, before it serves its clients, and
 /// then in an [`ApplyWorker`]. Each state with a term makes its own.
-pub(crate) struct Applying<F: Fs, R> {
+pub(crate) struct Applying<F: Fs + 'static, R: ReplicationProvider + 'static> {
     shard: Shard<F, R>,
     term: i64,
     log: LogReader,
@@ -81,7 +82,7 @@ pub(crate) struct Applying<F: Fs, R> {
     cursor: Option<Cursor>,
 }
 
-impl<F: Fs + 'static, R: 'static> Applying<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Applying<F, R> {
     /// Applies the entries of `log` that are `committed`, after the last one that was applied, in `term`.
     pub(crate) fn new(
         shard: &Shard<F, R>,
@@ -269,7 +270,7 @@ pub(crate) struct ApplyWorker<F: Fs> {
 
 impl<F: Fs + 'static> ApplyWorker<F> {
     /// Has a task go on with `applying`, on `db`, in the context `ctx`.
-    pub(crate) fn new<R: 'static>(
+    pub(crate) fn new<R: ReplicationProvider + 'static>(
         ctx: CancellationToken,
         applying: Applying<F, R>,
         db: Db<F>,

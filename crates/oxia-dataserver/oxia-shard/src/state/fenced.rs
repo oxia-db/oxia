@@ -21,7 +21,8 @@
 //!   when the leader asks.
 
 use buffa::EnumValue;
-use oxia_db::{Database, DatabaseReader, INVALID_OFFSET, Term, TermConfig, feature};
+use oxia_async::{CancellationToken, Promise};
+use oxia_db::{Database, DatabaseReader, DbReader, INVALID_OFFSET, Term, TermConfig, feature};
 use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
@@ -30,8 +31,10 @@ use crate::log::Log;
 use crate::replication::ReplicationProvider;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::follower::Follower;
-use crate::state::{CommitOffset, OpenFiles, Outcome, ShardState, now_millis};
-use crate::{NewTermConfig, Shard};
+use crate::state::leader::become_leader;
+use crate::state::state::{check_stream_term, check_term};
+use crate::state::{CommitOffset, OpenFiles, Outcome, ShardState, State, Stream, now_millis};
+use crate::{Leadership, NewTermConfig, Shard, SplitRange};
 
 /// Where the log of a shard ends once it is fenced in a new term, which the
 /// coordinator elects the leader from.
@@ -75,15 +78,66 @@ impl<F: Fs + 'static> Fenced<F> {
             worker,
         }
     }
+}
 
-    pub(super) async fn stop(self) -> OpenFiles<F> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> State<F, R> for Fenced<F> {
+    fn reader(&self) -> &DbReader<F> {
+        &self.worker.reader
+    }
+
+    async fn stop(self) -> OpenFiles<F> {
         (self.log, self.worker.stop().await, self.commit)
+    }
+
+    async fn become_leader(
+        self,
+        shard: &Shard<F, R>,
+        ctx: &CancellationToken,
+        leadership: &Leadership,
+    ) -> Outcome<F, R, ()> {
+        become_leader(ctx, shard, self.into(), leadership).await
+    }
+
+    /// It then follows the leader that asked. It is fenced again if it fails.
+    async fn truncate(
+        self,
+        shard: &Shard<F, R>,
+        term: i64,
+        head_offset: i64,
+    ) -> Outcome<F, R, i64> {
+        if let Err(error) = check_term(term, self.worker.reader.term().number) {
+            return self.refuse(error);
+        }
+        let mut files = State::<F, R>::stop(self).await;
+        let truncated = truncate(&mut files.0, shard, head_offset).await;
+        if truncated.is_err() {
+            return (Some(ShardState::new(shard, files)), truncated);
+        }
+        let follower = Follower::new(shard, files, None);
+        shard.become_follower();
+        (Some(follower.into()), truncated)
+    }
+
+    /// The first entry of the stream makes it a follower for the others.
+    async fn replicate(
+        self,
+        shard: &Shard<F, R>,
+        term: i64,
+        split: Option<SplitRange>,
+        stream: Stream,
+    ) -> Outcome<F, R, Promise<Result<(), ShardError>>> {
+        if let Err(error) = check_stream_term(term, self.worker.reader.term().number) {
+            return self.refuse(error);
+        }
+        let follower = Follower::new(shard, State::<F, R>::stop(self).await, split);
+        let (follower, ended) = follower.follow(shard, stream).await;
+        (Some(follower.into()), Ok(ended))
     }
 }
 
 /// Where the log of `files` ends, for the election, and what is known to be committed: the leader of the term
 /// doesn't truncate `shard` below it.
-async fn head<F: Fs, R>(
+async fn head<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: &Shard<F, R>,
     (log, db, commit): &OpenFiles<F>,
 ) -> Result<FencedHead, ShardError> {
@@ -164,22 +218,6 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     (Some(ShardState::Fenced(fenced)), head)
 }
 
-/// [Drops](truncate) the entries of the shard of `files`, whose state ended, after `head_offset`, and has
-/// it follow the leader that asked. It is fenced again if it fails.
-pub(super) async fn truncate_to_follow<F: Fs + 'static, R: ReplicationProvider + 'static>(
-    shard: &Shard<F, R>,
-    mut files: OpenFiles<F>,
-    head_offset: i64,
-) -> Outcome<F, R, i64> {
-    let truncated = truncate(&mut files.0, shard, head_offset).await;
-    if truncated.is_err() {
-        return (Some(ShardState::new(shard, files)), truncated);
-    }
-    let follower = Follower::new(shard, files, None);
-    shard.become_follower();
-    (Some(ShardState::Follower(follower)), truncated)
-}
-
 /// Drops the entries of `log`, of `shard`, after `head_offset`, the last one that it has
 /// in common with the leader. Returns the offset of the last one left.
 ///
@@ -189,7 +227,7 @@ pub(super) async fn truncate_to_follow<F: Fs + 'static, R: ReplicationProvider +
 ///   applied.
 /// - [`ShardError::ChangeFailed`]: the log failed, or refused to drop an entry that a
 ///   majority committed.
-pub(crate) async fn truncate<F: Fs, R>(
+pub(crate) async fn truncate<F: Fs + 'static, R: ReplicationProvider + 'static>(
     log: &mut Log,
     shard: &Shard<F, R>,
     head_offset: i64,
@@ -231,7 +269,7 @@ pub(crate) async fn truncate<F: Fs, R>(
 /// - [`ShardError::TermInvalid`]: the term is before the shard's.
 /// - [`ShardError::TermFeaturesUnsupported`]: it pins features that this binary doesn't
 ///   support.
-pub(crate) fn check_new_term<F: Fs, R>(
+pub(crate) fn check_new_term<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: &Shard<F, R>,
     current: i64,
     term: i64,

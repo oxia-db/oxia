@@ -23,7 +23,7 @@ use oxia_rpc::headers::{
 use roble::Fs;
 
 use super::sending::Sending;
-use crate::replication::ReplicateStreamProvider;
+use crate::replication::ReplicationProvider;
 
 /// What a leader sends the entries for.
 #[derive(Debug)]
@@ -64,7 +64,7 @@ impl Downstream {
     pub(in crate::state::leader::quorum) fn new<F, R>(sending: Sending<F, R>) -> Self
     where
         F: Fs + 'static,
-        R: ReplicateStreamProvider + 'static,
+        R: ReplicationProvider + 'static,
     {
         sending.ack_offset_gauge.record(sending.ack_offset.get());
         let tasks = Tasks::new(sending.ctx.clone());

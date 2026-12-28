@@ -15,6 +15,7 @@
 //! A shard on this server: what everyone holds of it, how it starts and closes, how the calls that change
 //! it have its state in turn, and what it shows to those who don't wait for them.
 
+use crate::state::State;
 use std::cell::RefCell;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, resume_unwind};
@@ -60,12 +61,12 @@ use crate::{DirectorConfig, LeaderCount, Role, ShardStatus};
 ///
 /// This is a handle, whose clones are the same shard: its director has one, and so do its calls, its
 /// changes, and the parts of its state. The shard doesn't end as they are dropped.
-pub struct Shard<F: Fs, R> {
+pub struct Shard<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(crate) inner: Rc<ShardInner<F, R>>,
 }
 
 /// What a shard has.
-pub(crate) struct ShardInner<F: Fs, R> {
+pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(crate) id: i64,
     /// The one of the call that made it, where its files are.
     pub(crate) namespace: String,
@@ -120,7 +121,7 @@ pub(crate) type StatePlace<F, R> = Option<Box<ShardState<F, R>>>;
 
 /// What a shard shows to those who don't wait for its changes: the clients, and who asks for its
 /// status.
-pub(crate) enum View<F: Fs, R> {
+pub(crate) enum View<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// The files of the shard aren't open: it has no member here.
     Closed,
     /// A member that doesn't lead, with its log.
@@ -138,14 +139,14 @@ pub(crate) enum View<F: Fs, R> {
     },
 }
 
-impl<F: Fs, R> Clone for Shard<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Clone for Shard<F, R> {
     fn clone(&self) -> Self {
         let inner = Rc::clone(&self.inner);
         Shard { inner }
     }
 }
 
-impl<F: Fs, R> fmt::Debug for Shard<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> fmt::Debug for Shard<F, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Shard")
             .field("id", &self.inner.id)
@@ -332,7 +333,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     }
 }
 
-impl<F: Fs, R> Shard<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// Why a change whose context is cancelled waits for another server no longer: the shard
     /// closes, or no one wants the change any more.
     pub(crate) fn interrupted(&self) -> ShardError {
@@ -416,7 +417,7 @@ impl<F: Fs, R> Shard<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: 'static> Shard<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// The status of the shard, without the statistics of its database, which take a while.
     ///
     /// # Errors

@@ -36,7 +36,7 @@ use super::votes::Votes;
 use super::{Proposal, ProposalWriter};
 use crate::error::ShardError;
 use crate::log::{Log, LogReader, WatchedOffset};
-use crate::replication::ReplicateStreamProvider;
+use crate::replication::ReplicationProvider;
 use crate::state::CommitOffset;
 use crate::state::apply_committed::PendingWrite;
 use crate::state::leader::quorum::Committed;
@@ -67,7 +67,7 @@ pub(super) const MAX_APPENDS_IN_A_ROW: usize = 64;
 ///
 /// A proposal is answered by the [`ApplyWorker`](crate::state::apply_committed::ApplyWorker) of the
 /// leader, which applies its entry once it is committed. The leader has the quorum, and ends it.
-pub(crate) struct Quorum<F: Fs, R> {
+pub(crate) struct Quorum<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(super) shard: Shard<F, R>,
     pub(super) term: i64,
     /// The log, for everyone who reads it.
@@ -154,7 +154,7 @@ impl State {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// Leads `term`, whose entries it writes to `log`, in an ensemble of `replication_factor`
     /// members, none of which gets its entries yet. `leader_head` is where the log ends. It comes
     /// with its writes that are durable, for the worker that applies them to finish.
@@ -218,7 +218,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// The shard whose writes it takes.
     pub(crate) fn shard(&self) -> &Shard<F, R> {
         &self.shard
@@ -393,7 +393,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: 'static> ProposalWriter for Quorum<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ProposalWriter for Quorum<F, R> {
     /// Appends the entry of `proposal`, once there is room among the writes that aren't applied
     /// yet, and sends it to the followers once it is durable. The promise is what its apply does.
     /// On an error, the entry is in no log.

@@ -34,7 +34,8 @@ use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::leader::quorum::{FollowerHead, Proposal, ProposalWriter, Quorum};
-use crate::state::{OpenFiles, Outcome, ShardState};
+use crate::state::state::check_term;
+use crate::state::{Outcome, ShardState, State};
 
 /// The deletions of the ephemeral records whose session is gone that a new leader proposes
 /// in one entry, as Go's `orphanedEphemeralsBatchSize`.
@@ -53,7 +54,7 @@ pub struct Leadership {
     pub features_supported: Vec<EnumValue<Feature>>,
 }
 
-/// Leads the shard of `files`, whose state ended, in its term, as Go's `BecomeLeader`: it
+/// Leads the shard, which is in `state`, in its term, as Go's `BecomeLeader`: it
 /// attaches the followers of `leadership`, commits the entries of the earlier terms, applies
 /// those that its database doesn't hold, and serves the clients from then on. On a failure, the
 /// shard is fenced again. It waits for the followers as long as `ctx` lasts, as Go's with the
@@ -61,6 +62,7 @@ pub struct Leadership {
 ///
 /// # Errors
 ///
+/// - [`ShardError::TermInvalid`]: the term of `leadership` isn't the one of the shard.
 /// - Those of [`Quorum::add_follower`].
 /// - [`ShardError::Cancelled`]: `ctx` was cancelled while the leader waited for its followers to
 ///   commit its entries.
@@ -71,10 +73,13 @@ pub struct Leadership {
 pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
     shard: &Shard<F, R>,
-    files: OpenFiles<F>,
+    state: ShardState<F, R>,
     leadership: &Leadership,
 ) -> Outcome<F, R, ()> {
-    let (log, mut db, commit) = files;
+    if let Err(error) = check_term(leadership.term, state.term()) {
+        return state.refuse(error);
+    }
+    let (log, mut db, commit) = state.stop().await;
     let head = match log.reader().last_entry_id().await {
         Ok(head) => head,
         Err(error) => {
@@ -171,7 +176,7 @@ async fn catch_up<F: Fs + 'static, R: ReplicationProvider + 'static>(
 
 /// Commits every entry of `log`. The votes for those of an earlier term don't: they
 /// are committed with an entry of this term after them.
-async fn commit_log<F: Fs + 'static, R: 'static>(
+async fn commit_log<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
     shard: &Shard<F, R>,
     log: &LogReader,
@@ -200,7 +205,7 @@ async fn commit_log<F: Fs + 'static, R: 'static>(
 /// Checks that the ensemble, which supports the features `supported`, supports those that
 /// the database `db` enabled: a member without them would apply the entries
 /// differently.
-fn check_features<F: Fs + 'static, R>(
+fn check_features<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: &Shard<F, R>,
     db: &DbReader<F>,
     supported: &[EnumValue<Feature>],

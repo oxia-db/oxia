@@ -14,6 +14,7 @@
 
 //! The calls of the coordinator to a shard: its [`ShardControl`].
 
+use crate::state::State;
 use oxia_db::{INVALID_TERM, feature};
 use roble::Fs;
 
@@ -38,6 +39,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         let turn = self.turn().await?;
         let said = term.unwrap_or(INVALID_TERM);
         let fenced = self.with_state(turn, "NewTerm", said, async move |state, shard| {
+            // After the last term, it is one that the shard refuses
+            let term = term.unwrap_or(state.term().wrapping_add(1));
             state.new_term(shard, term, config.as_ref()).await
         });
         fenced.await

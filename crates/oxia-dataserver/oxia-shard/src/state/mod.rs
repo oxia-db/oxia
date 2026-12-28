@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The state of a shard, [`ShardState`], in the role that it has in its term: no member of it, before
-//! its first term, [`Fenced`](fenced::Fenced) between two leaders, a [`Follower`](follower::Follower)
+//! The state of a shard, [`ShardState`], in the role that it has in its term: a
+//! [`NotMember`](notmember::NotMember) before its first term, [`Fenced`](fenced::Fenced) between two leaders, a [`Follower`](follower::Follower)
 //! of the leader of its term, or its [`Leader`](leader::Leader). `state` has what each change does to
 //! each of them, as a table.
 //!
@@ -25,7 +25,8 @@ mod commit_offset;
 pub(crate) mod fenced;
 pub(crate) mod follower;
 pub(crate) mod leader;
+mod notmember;
 mod state;
 
 pub(crate) use self::commit_offset::CommitOffset;
-pub(crate) use self::state::{OpenFiles, Outcome, ShardState, Stream, now_millis};
+pub(crate) use self::state::{OpenFiles, Outcome, ShardState, State, Stream, now_millis};

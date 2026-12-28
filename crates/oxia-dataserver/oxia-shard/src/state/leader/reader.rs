@@ -14,6 +14,7 @@
 
 //! The reads of the clients from a leader.
 
+use crate::replication::ReplicationProvider;
 use std::mem;
 
 use buffa::Message;
@@ -44,9 +45,9 @@ pub(crate) struct LeaderReader<F: Fs> {
     ctx: CancellationToken,
 }
 
-impl<F: Fs> LeaderReader<F> {
+impl<F: Fs + 'static> LeaderReader<F> {
     /// Reads what `leader` applied, in its term.
-    pub(super) fn new<R>(leader: &Leader<F, R>) -> Self {
+    pub(super) fn new<R: ReplicationProvider + 'static>(leader: &Leader<F, R>) -> Self {
         let (shard, db) = (&leader.shard, &leader.worker.reader);
         LeaderReader {
             shard: shard.inner.id,

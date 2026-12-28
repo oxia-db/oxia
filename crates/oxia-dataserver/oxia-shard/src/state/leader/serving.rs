@@ -14,6 +14,7 @@
 
 //! What a leader serves its clients with.
 
+use crate::replication::ReplicationProvider;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -30,7 +31,7 @@ use crate::{Role, ShardStatus};
 /// leads. A call goes on with it, or with a part of it, while the shard changes: the quorum and the
 /// sessions refuse it once the term ends, and the database stays open until the call drops the
 /// reader.
-pub(crate) struct Serving<F: Fs, R> {
+pub(crate) struct Serving<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// For the writes.
     pub(crate) quorum: Rc<Quorum<F, R>>,
     pub(crate) sessions: Rc<Sessions>,
@@ -43,7 +44,7 @@ pub(crate) struct Serving<F: Fs, R> {
     pub(crate) is_frozen: Cell<bool>,
 }
 
-impl<F: Fs + 'static, R: 'static> Serving<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Serving<F, R> {
     /// What `leader` serves its clients with.
     pub(super) fn new(leader: &Leader<F, R>) -> Self {
         Serving {

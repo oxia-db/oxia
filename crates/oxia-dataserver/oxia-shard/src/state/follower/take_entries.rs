@@ -32,6 +32,7 @@ use roble::Fs;
 use crate::Shard;
 use crate::error::ShardError;
 use crate::log::Log;
+use crate::replication::ReplicationProvider;
 use crate::state::CommitOffset;
 use crate::state::Stream;
 
@@ -48,7 +49,7 @@ pub(super) struct EntriesWorker {
 
 impl EntriesWorker {
     /// Has a task take the entries of `stream`, of the leader of `term`, in the context `ctx`.
-    pub(super) fn new<F: Fs + 'static, R: 'static>(
+    pub(super) fn new<F: Fs + 'static, R: ReplicationProvider + 'static>(
         ctx: CancellationToken,
         shard: Shard<F, R>,
         term: i64,
@@ -93,7 +94,7 @@ impl EntriesWorker {
 }
 
 /// What the worker has.
-struct Taking<F: Fs, R> {
+struct Taking<F: Fs + 'static, R: ReplicationProvider + 'static> {
     shard: Shard<F, R>,
     /// The term of the shard, which is that of the leader.
     term: i64,
@@ -114,7 +115,7 @@ struct InFlight {
     append: Append,
 }
 
-impl<F: Fs + 'static, R: 'static> Taking<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Taking<F, R> {
     /// Takes the entries of the stream until it ends, or until `ctx` is cancelled, which ends it. Returns
     /// the log once every entry in flight is durable, or dropped.
     async fn take_entries(mut self, ctx: CancellationToken) -> (Log, CommitOffset) {

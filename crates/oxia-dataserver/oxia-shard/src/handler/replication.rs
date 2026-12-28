@@ -15,6 +15,7 @@
 //! The calls of the leaders of other servers to a shard, what comes in from them: its
 //! [`ShardReplication`]. What a leader here sends to the other members is in [`crate::replication`].
 
+use crate::state::State;
 use oxia_async::CancellationToken;
 use oxia_db::INVALID_TERM;
 use oxia_stream::{Replies, Requests};

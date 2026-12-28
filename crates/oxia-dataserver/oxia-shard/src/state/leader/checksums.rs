@@ -15,6 +15,7 @@
 //! The records of the checksum of the database, as `checksum_scheduler.go`. Go runs one
 //! scheduler over the leaders of the server; here each leader records its own.
 
+use crate::replication::ReplicationProvider;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -26,7 +27,7 @@ use roble::Fs;
 use crate::state::leader::quorum::{Proposal, ProposalWriter, Quorum};
 
 /// Records the checksum of `db` every `interval`, if it has the feature, while `quorum` leads.
-pub(super) async fn record_checksums<F: Fs + 'static, R: 'static>(
+pub(super) async fn record_checksums<F: Fs + 'static, R: ReplicationProvider + 'static>(
     quorum: Rc<Quorum<F, R>>,
     db: DbReader<F>,
     interval: Duration,
@@ -51,7 +52,7 @@ pub(super) async fn record_checksums<F: Fs + 'static, R: 'static>(
 
 /// Has each member record the checksum of its database at the same offset, that of an entry of
 /// `quorum`, as Go's `ProposeRecordChecksum`. It logs whether the entry was applied.
-async fn record<F: Fs + 'static, R: 'static>(quorum: &Quorum<F, R>) {
+async fn record<F: Fs + 'static, R: ReplicationProvider + 'static>(quorum: &Quorum<F, R>) {
     let (shard, term) = (quorum.shard().inner.id, quorum.term());
     let request = ControlRequest {
         value: RecordChecksumRequest::default().into(),

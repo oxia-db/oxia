@@ -14,6 +14,8 @@
 
 //! The install of the snapshot of a leader, in place of the log and the database.
 
+use crate::state::State;
+use crate::state::state::check_stream_term;
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_async::CancellationToken;
@@ -85,13 +87,13 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
         "Installing snapshot..."
     );
     // Before the first chunk, which may never come: the leader of an earlier term may be gone
-    if let Err(error) = state.check_stream_term(term) {
-        return (Some(state), Err(error));
+    if let Err(error) = check_stream_term(term, state.term()) {
+        return state.refuse(error);
     }
     let first = match first_chunk(&state, &mut stream).await {
         Ok(Some(first)) => first,
         Ok(None) => return (Some(state), Ok(())),
-        Err(error) => return (Some(state), Err(error)),
+        Err(error) => return state.refuse(error),
     };
     let files = state.stop().await;
     let loaded = match load(shard, split.as_ref(), &first, &mut stream).await {
@@ -115,7 +117,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     }
     let follower = Follower::new(shard, files, split);
     shard.become_follower();
-    (Some(ShardState::Follower(follower)), Ok(()))
+    (Some(follower.into()), Ok(()))
 }
 
 /// The first chunk of a snapshot, if the leader sends one: the shard, which is in `state`, stays
@@ -129,7 +131,7 @@ async fn first_chunk<F: Fs + 'static, R: ReplicationProvider + 'static>(
         return Ok(None);
     };
     let chunk = SnapshotChunkView::decode_view(&first).map_err(ShardError::MessageInvalid)?;
-    state.check_stream_term(chunk.term)?;
+    check_stream_term(chunk.term, state.term())?;
     Ok(Some(first))
 }
 
@@ -142,7 +144,7 @@ struct Loaded<F: Fs> {
 
 /// Loads the snapshot whose first chunk is `first`, and whose others `stream` holds, and has it
 /// keep the range of `split`, if any.
-async fn load<F: Fs, R>(
+async fn load<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: &Shard<F, R>,
     split: Option<&SplitRange>,
     first: &Bytes,
@@ -219,7 +221,7 @@ async fn replace<F: Fs + 'static, R: ReplicationProvider + 'static>(
     Ok((log, db, commit))
 }
 
-async fn load_chunk<F: Fs, R>(
+async fn load_chunk<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: &Shard<F, R>,
     loader: &mut SnapshotLoader<F>,
     chunk: &Bytes,
