@@ -209,6 +209,17 @@ impl Cluster {
         self.get(name).get_status.answer(Ok(status));
     }
 
+    /// `name` answers `GetStatus` as the leader, with the features that `term` pins.
+    pub(crate) fn reports_features(&self, name: &str, term: i64, pinned: &[Feature]) {
+        let mut status = get_status_response(term, ServingStatus::LEADER, 0, 0);
+        status.term_features = oxia_proto::replication::TermFeatures {
+            features: features(pinned),
+            ..Default::default()
+        }
+        .into();
+        self.get(name).get_status.answer(Ok(status));
+    }
+
     /// Waits until each of `names` is asked for the term.
     pub(crate) async fn expect_fence(&self, names: &[&str], term: i64) {
         for name in names {

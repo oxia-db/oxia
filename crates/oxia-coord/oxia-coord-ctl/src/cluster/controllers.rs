@@ -201,6 +201,12 @@ impl<P: MetadataProvider, C: CoordinationProvider> DataServerListener for Cluste
         }
     }
 
+    fn features_discovered(&self, name: &str) {
+        for shard in self.shards.borrow().values() {
+            shard.features_discovered(name);
+        }
+    }
+
     fn became_drained(&self, name: &str) {
         if let Some(controller) = self.data_servers.borrow_mut().remove(name) {
             self.tasks.spawn(async move { controller.close().await });

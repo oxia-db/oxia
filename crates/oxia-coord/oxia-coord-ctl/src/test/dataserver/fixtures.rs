@@ -43,6 +43,7 @@ pub(crate) const POLICY: HealthCheckPolicy = HealthCheckPolicy {
 pub(crate) enum Event {
     Unavailable(String),
     MaybeRestarted(String),
+    FeaturesDiscovered(String),
     Drained(String),
 }
 
@@ -57,6 +58,11 @@ impl DataServerListener for Owner {
 
     fn maybe_restarted(&self, name: &str) {
         let event = Event::MaybeRestarted(name.to_owned());
+        self.0.borrow_mut().push(event);
+    }
+
+    fn features_discovered(&self, name: &str) {
+        let event = Event::FeaturesDiscovered(name.to_owned());
         self.0.borrow_mut().push(event);
     }
 
@@ -132,7 +138,7 @@ impl Fixture {
         let health = &self.server.health;
         eventually(|| controller.is_available() && health.checks() > 0 && health.watches() > 0)
             .await;
-        assert_eq!(self.events(), []);
+        assert_eq!(self.events(), [self.discovered()]);
         controller
     }
 
@@ -153,6 +159,10 @@ impl Fixture {
 
     pub(crate) fn maybe_restarted(&self) -> Event {
         Event::MaybeRestarted(self.identity.name_or_default().to_owned())
+    }
+
+    pub(crate) fn discovered(&self) -> Event {
+        Event::FeaturesDiscovered(self.identity.name_or_default().to_owned())
     }
 
     pub(crate) fn drained(&self) -> Event {

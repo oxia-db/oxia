@@ -221,6 +221,7 @@ async fn test_controller_run_stops_when_split_is_aborted() {
     let controller = cluster.controller();
     controller.data_server_failed("s1");
     controller.data_server_maybe_restarted("s1");
+    controller.features_discovered("s1");
     controller.refresh();
     settled(&controller).await;
     oxia_rt::sleep(4 * cluster.periods.periodic_tasks).await;
@@ -433,6 +434,7 @@ async fn test_controller_notifications_after_close_are_dropped() {
     controller.close().await;
 
     controller.data_server_failed("s1");
+    controller.features_discovered("s1");
     controller.refresh();
     controller.delete();
     let error = controller.transfer_leader("s2").await.unwrap_err();

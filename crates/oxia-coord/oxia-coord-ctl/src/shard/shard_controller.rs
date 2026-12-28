@@ -14,7 +14,8 @@
 
 //! The controller: how it starts and ends, the turns of its changes, and the notices of its owner.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
@@ -92,6 +93,8 @@ pub struct ShardController<P: MetadataProvider, C> {
     /// The changes, and the workers that aren't those of a term or of a split.
     pub(super) tasks: Tasks,
     turn: Mutex<Turn>,
+    /// The data servers whose features were discovered since a task last looked at them.
+    pub(super) discovered: RefCell<BTreeSet<String>>,
     pub(super) is_deleting: Cell<bool>,
     /// The last term in which this controller began to empty the members of the children of its split.
     pub(super) bootstrap_term: Cell<Option<i64>>,
@@ -106,6 +109,8 @@ pub(super) struct Turn {
     pub(super) is_election_due: bool,
     /// The features that the elections that failed found enabled on the shard, which the next one pins.
     pub(super) required_features: Features,
+    /// Whether the members may support features that the term doesn't pin.
+    pub(super) is_features_check_due: bool,
     /// The worker of the last split, which may have ended.
     pub(super) split: Option<Tasks>,
 }
@@ -154,6 +159,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             metrics: ShardMetrics::new(namespace, shard),
             tasks: Tasks::new(ctx),
             turn: Mutex::default(),
+            discovered: RefCell::default(),
             is_deleting: Cell::default(),
             bootstrap_term: Cell::default(),
         });
@@ -331,6 +337,9 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         let interval = jitter(self.periods.periodic_tasks, random);
         while self.pause(interval).await.is_some() {
             self.delete_removed_copies().await;
+            if let Some((mut turn, shard)) = self.next_turn().await {
+                self.check_term_features(&mut turn, &shard).await;
+            }
         }
     }
 

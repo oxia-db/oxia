@@ -45,6 +45,10 @@ pub trait DataServerListener {
     /// anything found out, and then it leads no shard any more.
     fn maybe_restarted(&self, name: &str);
 
+    /// A handshake said that the data server supports other features than those known before: it is the
+    /// first one, or the data server runs another version since.
+    fn features_discovered(&self, name: &str);
+
     /// The data server is drained, and stored so: its controller has nothing left to do.
     fn became_drained(&self, name: &str);
 }

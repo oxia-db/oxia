@@ -95,9 +95,10 @@ async fn test_data_server_controller_drain_handshakes_when_available_again() {
     ];
     server.set_features(&upgraded);
     server.health.set(Ok(ServingStatus::SERVING));
-    eventually(|| controller.is_available()).await;
+    assert_eq!(fixture.event().await, fixture.discovered());
     assert_eq!(controller.features(), upgraded);
     assert_eq!(controller.state(), DRAINING);
+    assert!(controller.is_available());
     assert_eq!(server.handshakes(), 1);
     closes(controller).await;
 }

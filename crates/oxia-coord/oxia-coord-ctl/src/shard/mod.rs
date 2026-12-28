@@ -21,7 +21,7 @@
 //!
 //! ```text
 //! the owner: a data server failed,   rebalancing:           a split    deletion of
-//! or has another address             a member, the leader              the namespace
+//! its features, its address          a member, the leader              the namespace
 //!              |                              |                |            |
 //!              v                              v                v            v
 //!            the turn, one change of the shard at a time (`shard_controller`)
