@@ -206,7 +206,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     }
 
     /// Ends the election of a term before `term`, whose call comes: one that runs leaves the shard fenced in its own
-    /// term, with all that it has.
+    /// term, with all that it has. It waits for no other server any more, but goes on with what it does on its own
+    /// disk, as to apply the committed entries.
     pub(crate) fn end_election(&self, term: i64) {
         let latest = self.inner.latest_term.get();
         self.inner.latest_term.set(latest.max(term));
