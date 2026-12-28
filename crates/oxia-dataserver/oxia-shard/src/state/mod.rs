@@ -16,18 +16,22 @@
 //! [`NotMember`](notmember::NotMember) before its first term, [`Fenced`](fenced::Fenced) between two
 //! leaders, a [`Follower`](follower::Follower) of the leader of its term, or its
 //! [`Leader`](leader::Leader). Each says what it does with each change of
-//! the shard, by the trait [`State`]. `state` has them all, as a table.
+//! the shard, by the traits of the calls. `state` has them all, as a table.
 //!
 //! In every state with a term, a worker [applies](apply_committed) what is committed. The
-//! [`Shard`](crate::Shard) has the state, and its changes take it, one at a time.
+//! [`Shard`](crate::Shard) has the state, which its changes call, one at a time, and which has the shard
+//! become the next one.
 
 pub(crate) mod apply_committed;
 mod commit_offset;
 pub(crate) mod fenced;
 pub(crate) mod follower;
 pub(crate) mod leader;
-mod notmember;
+pub(crate) mod notmember;
 mod state;
+mod storage;
 
 pub(crate) use self::commit_offset::CommitOffset;
-pub(crate) use self::state::{OpenFiles, Outcome, ShardState, State, Stream, now_millis};
+pub(crate) use self::fenced::fence;
+pub(crate) use self::state::{ShardState, delete, now_millis};
+pub(crate) use self::storage::Storage;

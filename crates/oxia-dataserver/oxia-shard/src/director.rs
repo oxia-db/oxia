@@ -14,6 +14,7 @@
 
 //! The director of the shards of a data slot, from `shards_director.go`.
 
+use crate::ShardControl;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -27,7 +28,6 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::shard::CurrentState;
 use crate::{DirectorConfig, Role, Shard, ShardDirector};
 
 /// The [`ShardDirector`] of a data slot, which owns it.
@@ -72,7 +72,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for Director<F, R> 
     fn drop(&mut self) {
         self.ctx.cancel();
         for shard in self.shards.get_mut().values() {
-            shard.put(CurrentState::Closed);
+            shard.become_closed();
         }
     }
 }
@@ -91,7 +91,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
                 _ => ShardError::NotMember,
             });
         };
-        let current = shard.inner.state.borrow().role();
+        let current = shard.role();
         if role.is_none_or(|role| role == current) {
             return Ok(shard);
         }
@@ -197,23 +197,23 @@ impl RoleCounts {
         }
     }
 
-    /// A shard goes from the role `before` to the role `after`, or none while its files aren't open.
-    pub(crate) fn change(&self, before: Option<Role>, after: Option<Role>) {
+    /// A shard, which leads if that says so, goes from `before` to `after`, or none while its files aren't open.
+    pub(crate) fn change(&self, before: Option<bool>, after: Option<bool>) {
         match after {
             None => {}
-            Some(Role::Leader) => {
+            Some(true) => {
                 self.leaders.0.fetch_add(1, Ordering::Relaxed);
                 self.leaders_count.inc();
             }
-            Some(_) => self.followers_count.inc(),
+            Some(false) => self.followers_count.inc(),
         }
         match before {
             None => {}
-            Some(Role::Leader) => {
+            Some(true) => {
                 self.leaders.0.fetch_sub(1, Ordering::Relaxed);
                 self.leaders_count.dec();
             }
-            Some(_) => self.followers_count.dec(),
+            Some(false) => self.followers_count.dec(),
         }
     }
 }

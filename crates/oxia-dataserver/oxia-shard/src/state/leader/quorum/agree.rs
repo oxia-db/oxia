@@ -144,14 +144,16 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             head_entry_id: head.into(),
             ..TruncateRequest::default()
         };
-        // The member may never answer
+        // The member may never answer. Neither the term nor the caller waits for it then
         let truncated = shard
             .inner
             .config
             .replication_provider
             .truncate(member, request);
-        let truncated = ctx.run_until_cancelled(truncated).await;
-        let head = truncated.ok_or(ShardError::Cancelled)??.head_entry_id;
+        let truncated = ctx.run_until_cancelled(truncated);
+        let truncated = self.ctx().run_until_cancelled(truncated).await;
+        let head = truncated.flatten().ok_or(ShardError::Cancelled)??;
+        let head = head.head_entry_id;
         tracing::info!(
             namespace = shard.inner.namespace,
             shard = shard.inner.id,

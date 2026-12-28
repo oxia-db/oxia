@@ -16,7 +16,7 @@
 //! `oxiad/dataserver/controller/follow`:
 //!
 //! - it takes the entries of the leader into its log, from one
-//!   [`Stream`](crate::state::Stream) at a time, acknowledges them once they are durable, and
+//!   stream at a time, acknowledges them once they are durable, and
 //!   learns from it which are committed. Each stream has a worker that does so (`take_entries`);
 //! - it applies those that are, as every state with a term does;
 //! - when the leader no longer has the entries that it misses, it goes on from a [`snapshot`] of the
@@ -26,7 +26,7 @@ mod follower;
 pub(crate) mod snapshot;
 mod take_entries;
 
-pub(crate) use self::follower::Follower;
+pub(crate) use self::follower::{Follower, follow};
 
 #[cfg(test)]
 #[path = "../../test/state/follower/mod.rs"]

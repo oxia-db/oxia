@@ -34,7 +34,6 @@ use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
 use crate::state::CommitOffset;
-use crate::state::Stream;
 
 /// The worker of one stream of the leader: it appends the entries at the offsets that the leader gave
 /// them, acknowledges those that are durable, and moves the commit offset to what the leader committed.
@@ -87,14 +86,12 @@ impl EntriesWorker {
 
     /// Ends the stream, if it is open, and waits for the entries in flight.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// If it panicked: nobody knows then what became of the entries in flight.
-    pub(super) async fn stop(self) -> CommitOffset {
+    /// [`ShardError::Closed`]: it panicked, and nobody knows what became of the entries in flight.
+    pub(super) async fn stop(self) -> Result<CommitOffset, ShardError> {
         self.tasks.close().await;
-        self.commit
-            .await
-            .expect("the task that takes the entries panicked")
+        self.commit.await.map_err(|_| ShardError::Closed)
     }
 }
 
@@ -288,7 +285,7 @@ async fn next_appended(in_flight: &mut VecDeque<InFlight>) -> Result<i64, ShardE
 }
 
 /// A stream of the leader.
-pub(super) struct LeaderStream {
+pub(in crate::state) struct LeaderStream {
     requests: Requests,
     replies: Replies,
     /// The entries that are durable here, and whose acks wait for the leader to take them.
@@ -299,8 +296,9 @@ pub(super) struct LeaderStream {
 
 impl LeaderStream {
     /// `stream`, and the promise that is kept once it ends, with how it does.
-    pub(super) fn new(stream: Stream) -> (Self, Promise<Result<(), ShardError>>) {
-        let Stream { requests, replies } = stream;
+    pub(super) fn new(
+        (requests, replies): (Requests, Replies),
+    ) -> (Self, Promise<Result<(), ShardError>>) {
         let (ended, end) = promise();
         let stream = LeaderStream {
             requests,

@@ -21,7 +21,7 @@ use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::{Gets, Keys, Notifications, Records, SequenceUpdates, Shard, ShardReader};
 
-/// The reads of the clients go to the `LeaderReader` of the leader.
+/// They go to the leader.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for Shard<F, R> {
     type Fs = F;
 
@@ -29,25 +29,25 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for Shard<F,
         &self,
         request: &'request ReadRequestView<'request>,
     ) -> Result<Gets<'request, F>, ShardError> {
-        self.leader()?.reader.read(request).await
+        self.leader(None)?.read(request).await
     }
 
     async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<F>, ShardError> {
-        self.leader()?.reader.list(request).await
+        self.leader(None)?.list(request).await
     }
 
     async fn range_scan(
         &self,
         request: &RangeScanRequestView<'_>,
     ) -> Result<Records<F>, ShardError> {
-        self.leader()?.reader.range_scan(request).await
+        self.leader(None)?.range_scan(request).await
     }
 
     async fn sequence_updates(&self, key: &[u8]) -> Result<SequenceUpdates, ShardError> {
-        self.leader()?.reader.sequence_updates(key).await
+        self.leader(None)?.sequence_updates(key).await
     }
 
     async fn notifications(&self, after: Option<i64>) -> Result<Notifications<F>, ShardError> {
-        self.leader()?.reader.notifications(after).await
+        self.leader(None)?.notifications(after).await
     }
 }

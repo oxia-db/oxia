@@ -61,7 +61,7 @@ const LOG_FORMAT: Format = Format::V1;
 /// The log of a shard on this member. A clone is the same log, and none keeps it open: once it is closed, the
 /// cursors end, and it only tells how far it went.
 ///
-/// The entries are [`LogEntry`](oxia_proto::replication::LogEntry)s, at offsets that are `i64`, with
+/// The entries are [`LogEntry`]s, at offsets that are `i64`, with
 /// [`INVALID_OFFSET`] for none, as in Go; fanwal's are `u64`.
 #[derive(Clone, Debug)]
 pub(crate) struct Log {

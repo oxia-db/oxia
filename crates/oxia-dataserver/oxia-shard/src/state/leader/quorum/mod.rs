@@ -15,7 +15,7 @@
 //! The [`Quorum`] of the term that this member leads, the only writer of its log:
 //!
 //! - it takes the [`Proposal`]s, and appends the entry of each at the next offset. The
-//!   [`Promise`](crate::Promise) of each tells what the entry did, once it is applied;
+//!   [`Promise`] of each tells what the entry did, once it is applied;
 //! - it commits an entry once a [majority](majority()) of the members holds it, by their votes
 //!   (`votes`);
 //! - it has a [`Downstream`](downstream::Downstream) send the entries to each other member: to the

@@ -291,13 +291,12 @@ impl<F: Fs + 'static> ApplyWorker<F> {
     /// that it has goes with it: its cursor on the log, and the writes that it hasn't finished, which
     /// fail.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// If it panicked: the database went with it.
-    pub(crate) async fn stop(self) -> Db<F> {
+    /// [`ShardError::Closed`]: it panicked, and the database went with it.
+    pub(crate) async fn stop(self) -> Result<Db<F>, ShardError> {
         self.tasks.close().await;
-        let db = self.db.await;
-        db.expect("the task that had the database panicked")
+        self.db.await.map_err(|_| ShardError::Closed)
     }
 }
 

@@ -17,6 +17,7 @@
 //! server are the ctl slot's ([routing](../../../../../../docs/rust/3-routing.md) §9): they never come
 //! here, and would get `Unimplemented`.
 
+use oxia_async::CancellationToken;
 use std::rc::Rc;
 
 use buffa::Message;
@@ -115,10 +116,13 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
             followers: followers.collect(),
             features_supported: request.features_supported.to_vec(),
         };
+        // The leader waits for its followers no longer than this call lasts
+        let ctx = CancellationToken::new();
+        let _ends_with_the_call = ctx.clone().drop_guard();
         let led = async {
             let director = &self.slot_ctx.local().director;
             let shard = director.get_or_create(shard, &namespace)?;
-            shard.become_leader(leadership).await
+            shard.become_leader(&ctx, leadership).await
         };
         led.await
             .inspect_err(|error| tracing::warn!(shard, term, %error, "BecomeLeader failed"))?;

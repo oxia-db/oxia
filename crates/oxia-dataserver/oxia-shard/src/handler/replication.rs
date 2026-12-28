@@ -15,28 +15,23 @@
 //! The calls of the leaders of other servers to a shard, what comes in from them: its
 //! [`ShardReplication`]. What a leader here sends to the other members is in [`crate::replication`].
 
-use oxia_db::INVALID_TERM;
+use oxia_async::Promise;
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::state::State;
-use crate::state::Stream;
-use crate::state::follower::snapshot::SnapshotStream;
+use crate::state::follower::snapshot;
 use crate::{Shard, ShardReplication, SplitRange};
 
-/// They change the shard as the calls of the coordinator do, each in a task of its own.
+/// They change the shard as the calls of the coordinator do, each in a task of its own. A snapshot loads
+/// beside them, and has the control only as it takes its place.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Shard<F, R> {
     async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
         let shard = self.clone();
         let truncated = self.inner.tasks.run(async move {
             let _control = shard.inner.control.lock().await;
-            let ctx = shard.inner.tasks.ctx().child_token();
-            let state = shard.take(ctx, None).await?;
-            let (next, truncated) = state.truncate(&shard, term, head_offset).await;
-            shard.put(next);
-            truncated
+            shard.state(None).await?.truncate(term, head_offset).await
         });
         truncated.await.unwrap_or(Err(ShardError::Closed))
     }
@@ -47,21 +42,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         split: Option<SplitRange>,
         requests: Requests,
         replies: Replies,
-    ) -> Result<(), ShardError> {
-        let (shard, came) = (self.clone(), self.shown());
+    ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
+        let (shard, came) = (self.clone(), self.inner.state.borrow().clone());
         let started = self.inner.tasks.run(async move {
             let _control = shard.inner.control.lock().await;
-            shard.check_still_leads(term, came)?;
-            let ctx = shard.inner.tasks.ctx().child_token();
-            let state = shard.take(ctx, None).await?;
-            let stream = Stream { requests, replies };
-            let (next, started) = state.replicate(&shard, term, split, stream).await;
-            shard.put(next);
-            started
+            shard.check_same_leader(term, came.as_deref())?;
+            shard
+                .state(None)
+                .await?
+                .append_entries(term, split, requests, replies)
+                .await
         });
-        // The follower serves it, while the shard takes other calls
-        let ended = started.await.unwrap_or(Err(ShardError::Closed))?;
-        ended.await.unwrap_or(Err(ShardError::StreamEnded))
+        started.await.unwrap_or(Err(ShardError::Closed))
     }
 
     async fn install_snapshot(
@@ -71,39 +63,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        let (shard, came) = (self.clone(), self.shown());
-        let installed = self.inner.tasks.run(async move {
-            let _control = shard.inner.control.lock().await;
-            shard.check_still_leads(term, came)?;
-            let ctx = shard.inner.tasks.ctx().child_token();
-            let state = shard.take(ctx.clone(), None).await?;
-            let stream = SnapshotStream {
-                ctx,
-                requests,
-                replies,
-            };
-            let (next, installed) = state.install_snapshot(&shard, term, split, stream).await;
-            shard.put(next);
-            installed
-        });
+        let shard = self.clone();
+        let installed = self
+            .inner
+            .loads
+            .run(async move { snapshot::install(&shard, term, split, requests, replies).await });
         installed.await.unwrap_or(Err(ShardError::Closed))
-    }
-}
-
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
-    /// Checks that a stream or a snapshot that doesn't say its `term`, and that came as the shard showed
-    /// `came`, isn't of an earlier leader. It is if the shard has a later term since, or leads: a leader calls
-    /// this member only once the coordinator has had the answer to the new term. If the files weren't open as
-    /// it came, and are now, nothing tells: its leader comes again.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::StreamEnded`]: it is.
-    fn check_still_leads(&self, term: i64, came: (Option<i64>, bool)) -> Result<(), ShardError> {
-        let ((term_then, led), (term_now, leads)) = (came, self.shown());
-        if term == INVALID_TERM && (term_now > term_then || leads && !led) {
-            return Err(ShardError::StreamEnded);
-        }
-        Ok(())
     }
 }

@@ -60,7 +60,8 @@ pub(in crate::state::leader) const MAX_UNAPPLIED_WRITES: usize = 4096;
 /// a client can have many writes ready, and nothing makes it wait.
 pub(super) const MAX_APPENDS_IN_A_ROW: usize = 64;
 
-/// The quorum of the term that this member leads. While the term lasts, it alone appends to the log: a call appends the entry of its proposal itself, without a queue. [`Settling`] waits for
+/// The quorum of the term that this member leads. While the term lasts, it alone appends to the log: a call
+/// appends the entry of its proposal itself, without a queue. [`Settling`] waits for
 /// the disk.
 ///
 /// A proposal is answered by the [`ApplyWorker`](crate::state::apply_committed::ApplyWorker) of the
@@ -390,13 +391,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// flight: the log then ends where the member says it does. Returns what is committed of it. It is only
     /// closed once.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// If its task panicked: nobody knows then what became of the entries in flight.
-    pub(crate) async fn close(&self) -> CommitOffset {
+    /// [`ShardError::Closed`]: its task panicked, and nobody knows what became of the entries in flight.
+    pub(crate) async fn close(&self) -> Result<CommitOffset, ShardError> {
         self.tasks.close().await;
         let commit = self.state.borrow_mut().settled_commit.take();
-        commit.expect("the task that settles the log panicked")
+        commit.ok_or(ShardError::Closed)
     }
 }
 

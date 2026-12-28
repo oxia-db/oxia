@@ -11,52 +11,86 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 //! A shard without a term, [`NotMember`].
 
+use std::cell::Cell;
+
 use oxia_async::Promise;
-use oxia_db::{Database, DbReader};
+use oxia_db::INVALID_TERM;
+use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
-use crate::state::{OpenFiles, Outcome, State, Stream};
-use crate::{Role, Shard, SplitRange};
+use crate::state::state::{check_delete, check_new_term};
+use crate::state::storage::Storage;
+use crate::state::{delete, fence};
+use crate::{
+    FencedHead, NewTermConfig, Role, Shard, ShardControl, ShardReplication, ShardStatus, SplitRange,
+};
 
 /// A shard that has no term yet: a leader called this member before the coordinator did, or the member lost
 /// its files. Nothing works on them, and only a new term, a snapshot or its deletion changes it.
-pub(crate) struct NotMember<F: Fs> {
-    pub(super) files: OpenFiles<F>,
+pub(crate) struct NotMember<F: Fs + 'static, R: ReplicationProvider + 'static> {
+    shard: Shard<F, R>,
+    pub(super) log: Log,
+    /// None once it has stopped.
+    storage: Cell<Option<Storage<F>>>,
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> State<F, R> for NotMember<F> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> NotMember<F, R> {
+    pub(crate) fn new(shard: &Shard<F, R>, storage: Storage<F>) -> Self {
+        NotMember {
+            shard: shard.clone(),
+            log: storage.log.clone(),
+            storage: Cell::new(Some(storage)),
+        }
+    }
+
+    pub(super) fn stop(&self) -> Result<Storage<F>, ShardError> {
+        self.storage.take().ok_or(ShardError::Closed)
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for NotMember<F, R> {
     fn role(&self) -> Role {
         Role::NotMember
     }
 
-    fn reader(&self) -> &DbReader<F> {
-        let (_, db, _) = &self.files;
-        db.reader()
+    async fn new_term(
+        &self,
+        term: Option<i64>,
+        config: Option<NewTermConfig>,
+    ) -> Result<FencedHead, ShardError> {
+        let term = check_new_term(&self.shard, INVALID_TERM, term, config.as_ref())?;
+        fence(&self.shard, self.stop()?, term, config.as_ref()).await
     }
 
-    fn log(&self) -> &Log {
-        let (log, _, _) = &self.files;
-        log
+    async fn get_status(&self) -> Result<ShardStatus, ShardError> {
+        Ok(ShardStatus::of_member(self.role(), INVALID_TERM, &self.log))
     }
 
-    async fn stop(self) -> OpenFiles<F> {
-        self.files
+    async fn delete(&self, term: i64) -> Result<(), ShardError> {
+        check_delete(&self.shard, INVALID_TERM, term)?;
+        delete(&self.shard, self.stop()?).await
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for NotMember<F, R> {
+    async fn truncate(&self, _: i64, _: i64) -> Result<i64, ShardError> {
+        let role = Role::NotMember;
+        Err(ShardError::RoleInvalid { role })
     }
 
     /// Its leader then sends it a snapshot.
-    async fn replicate(
-        self,
-        _: &Shard<F, R>,
+    async fn append_entries(
+        &self,
         _: i64,
         _: Option<SplitRange>,
-        _: Stream,
-    ) -> Outcome<F, R, Promise<Result<(), ShardError>>> {
-        self.refuse(ShardError::NotMember)
+        _: Requests,
+        _: Replies,
+    ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
+        Err(ShardError::NotMember)
     }
 }
