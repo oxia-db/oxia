@@ -21,11 +21,10 @@
 //! A coordinator is given a [`CoordinatorConfig`]: a [`Config`], which never changes, or that of a
 //! file, which the coordinator follows.
 //!
-//! The deprecated keys that Go still takes are taken too: `server.admin`, `cluster.configPath`,
-//! `metadata.file.path` and `metadata.kubernetes.configMapName`. The provider `raft` isn't there yet, nor are
-//! its keys, which are ignored.
+//! The keys are those since Oxia 0.17. The former ones, which Go still takes, are refused: `server.admin`,
+//! `cluster.configPath`, `metadata.file.path` and `metadata.kubernetes.configMapName`. The provider `raft` isn't
+//! there yet, nor are its keys, which are ignored, as any key that the coordinator doesn't know.
 
-mod cluster;
 mod config;
 mod controller;
 mod coordinator;
@@ -35,7 +34,6 @@ mod observability;
 mod server;
 mod watch;
 
-pub use self::cluster::ClusterConfig;
 pub use self::config::Config;
 pub use self::controller::ControllerConfig;
 pub use self::coordinator::{ConfigFile, CoordinatorConfig};

@@ -55,14 +55,35 @@ mod tests;
 ///
 /// If the file can't be read, or isn't YAML of the options.
 pub fn read_yaml<T: DeserializeOwned + Default>(path: &Path) -> Result<T, CodecError> {
-    let yaml = fs::read(path).map_err(|source| CodecError::Read {
+    parse_yaml(path, &read_file(path)?)
+}
+
+/// The content of the file at `path`, for [`parse_yaml`].
+///
+/// # Errors
+///
+/// If the file can't be read.
+pub fn read_file(path: &Path) -> Result<Vec<u8>, CodecError> {
+    fs::read(path).map_err(|source| CodecError::Read {
         path: path.to_owned(),
         source,
-    })?;
+    })
+}
+
+/// Reads `yaml`, the content of the file at `path`, as [`read_yaml`] does: a caller that reads it as more than
+/// one type has the same content for each.
+///
+/// # Errors
+///
+/// If it isn't YAML of the options.
+pub fn parse_yaml<T: DeserializeOwned + Default>(
+    path: &Path,
+    mut yaml: &[u8],
+) -> Result<T, CodecError> {
     let mut options = serde_saphyr::Options::default();
     options.legacy_octal_numbers = true;
     // The reader skips the null documents, and yields none for an empty file
-    serde_saphyr::read_with_options(&mut yaml.as_slice(), options)
+    serde_saphyr::read_with_options(&mut yaml, options)
         .next()
         .unwrap_or_else(|| Ok(T::default()))
         .map_err(|source| CodecError::Parse {

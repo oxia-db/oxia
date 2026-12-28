@@ -66,6 +66,12 @@ async fn test_watch_config() {
 
     fs::write(&path, "server: [").unwrap();
     logged("parse updated configuration file failed").await;
+    fs::write(&path, "server: { admin: {} }").unwrap();
+    let refused = logged("parse updated configuration file failed").await;
+    assert!(
+        refused.contains("the key server.admin was removed"),
+        "{refused}"
+    );
     fs::write(&path, format!("# The same\n{}", level("warn"))).unwrap();
     // What can't change while it runs
     let restart = "metadata: { name: another }\n";

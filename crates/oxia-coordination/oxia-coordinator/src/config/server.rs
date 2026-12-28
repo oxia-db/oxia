@@ -18,8 +18,6 @@ use oxia_rpc::server::GrpcPortConfig;
 use oxia_yaml::null_as_default;
 use serde::Deserialize;
 
-use crate::error::CoordinatorError;
-
 #[cfg(test)]
 #[path = "../test/config/server.rs"]
 mod tests;
@@ -32,39 +30,14 @@ pub const DEFAULT_INTERNAL_PORT: u16 = 6649;
 
 /// The ports of a coordinator, as Go's `ServerOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "ServerKeys")]
+#[serde(default)]
 pub struct ServerConfig {
-    /// The port of the admin API, whose deprecated key is `admin`.
+    /// The port of the admin API.
+    #[serde(deserialize_with = "null_as_default")]
     pub public: GrpcPortConfig,
     /// The port of the health checks.
-    pub internal: GrpcPortConfig,
-}
-
-/// The keys of a [`ServerConfig`].
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct ServerKeys {
-    public: Option<GrpcPortConfig>,
-    admin: Option<GrpcPortConfig>,
     #[serde(deserialize_with = "null_as_default")]
-    internal: GrpcPortConfig,
-}
-
-impl TryFrom<ServerKeys> for ServerConfig {
-    type Error = CoordinatorError;
-
-    fn try_from(keys: ServerKeys) -> Result<Self, CoordinatorError> {
-        if keys.public.is_some() && keys.admin.is_some() && keys.public != keys.admin {
-            return Err(CoordinatorError::KeyConflict {
-                key: "server.public",
-                deprecated: "server.admin",
-            });
-        }
-        Ok(ServerConfig {
-            public: keys.public.or(keys.admin).unwrap_or_default(),
-            internal: keys.internal,
-        })
-    }
+    pub internal: GrpcPortConfig,
 }
 
 impl ServerConfig {

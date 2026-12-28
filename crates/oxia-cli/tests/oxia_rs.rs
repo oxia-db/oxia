@@ -498,8 +498,6 @@ fn test_coordinator_stops_on_sigterm() {
         "127.0.0.1:0",
         "--file-clusters-status-path",
         &dir.path("status.json"),
-        "--cconfig",
-        &dir.path("cluster.yaml"),
     ]);
     coordinator.wait_for(INTERNAL_PORT);
     let port = format!("--port={}", coordinator.internal_port());
@@ -551,12 +549,18 @@ fn test_coordinator_returns_its_errors() {
     let dir = TempDir::new("coordinator-errors");
     let invalid = dir.path("invalid.yaml");
     std::fs::write(&invalid, "server:\n  public: [invalid yaml syntax\n").unwrap();
+    let removed = dir.path("removed.yaml");
+    std::fs::write(&removed, "server: { admin: {} }\n").unwrap();
     let ports = "-p=127.0.0.1:0 -i=127.0.0.1:0 -m=127.0.0.1:0";
     let missing = dir.path("missing.yaml");
     let outside_a_pod = format!("{ports} --metadata=configmap --k8s-namespace=oxia");
     let cases = [
         (format!("--sconfig={missing}"), "No such file or directory"),
         (format!("--sconfig={invalid}"), "yaml"),
+        (
+            format!("--sconfig={removed}"),
+            "the key server.admin was removed",
+        ),
         ("--metadata=raft".to_owned(), "must be one of"),
         (outside_a_pod, "no Kubernetes here"),
     ];

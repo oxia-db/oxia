@@ -604,6 +604,9 @@ What the ported tests define (D5). The parts that no file or message shows:
   twice, reads the first document only, a null as the default, YAML 1.1's booleans
   (`yes`, `off`) and merge keys. Unlike Go, which reads a null first document as no
   options, it skips the null documents before the first one with options.
+  The coordinator takes the keys since Oxia 0.17 only, and refuses the former ones, which
+  Go still takes, rather than ignore them ([the coordinator and the
+  rest](6-coordinator.md) §3.3).
 - **Metrics.** What Oxia itself measures keeps its names, units and labels on
   `/metrics`, since dashboards and alerts read them: about sixty under `oxia_server_`
   and `oxia_dataserver_`, and the gRPC counters. They are named as Go 0.18 names them

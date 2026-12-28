@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use std::io::ErrorKind;
-use std::path::PathBuf;
 
 use oxia_auth::AuthOptions;
 use oxia_logging::LogOptions;
@@ -31,8 +30,6 @@ use crate::config::{FileConfig, KubernetesConfig};
 #[test]
 fn test_config_read() {
     let yaml = r#"
-cluster:
-  configPath: "configmap:oxia-system/cluster-config"
 server:
   public:
     bindAddress: "0.0.0.0:6643"
@@ -52,10 +49,11 @@ metadata:
   name: "coordinator-0"
   providerName: "configmap"
   file:
-    path: "/data/cluster-status.json"
+    dir: "/data"
   kubernetes:
     namespace: "oxia-system"
-    configMapName: "cluster-status"
+    statusName: "cluster-status"
+    configName: "cluster-config"
   raft:
     bootstrapNodes:
       - "node1:6645"
@@ -77,9 +75,6 @@ observability:
         ..TlsOptions::default()
     };
     let expected = Config {
-        cluster: ClusterConfig {
-            config_path: "configmap:oxia-system/cluster-config".to_owned(),
-        },
         server: ServerConfig {
             public: GrpcPortConfig {
                 bind_address: "0.0.0.0:6643".to_owned(),
@@ -106,8 +101,8 @@ observability:
             name: "coordinator-0".to_owned(),
             provider_name: "configmap".to_owned(),
             file: FileConfig {
-                dir: PathBuf::new(),
-                status_name: "/data/cluster-status.json".into(),
+                dir: "/data".into(),
+                status_name: "cluster-status.json".into(),
                 config_name: "cluster.yaml".into(),
             },
             kubernetes: KubernetesConfig {
@@ -165,9 +160,9 @@ fn test_config_read_empty_file() {
 
     assert_eq!(config.server.public.bind_address, "0.0.0.0:6651");
     assert_eq!(config.metadata.provider_name, "memory");
-    let empty = "cluster:\nserver:\ncontroller:\nmetadata:\nobservability:\n";
+    let empty = "server:\ncontroller:\nmetadata:\nobservability:\n";
     assert_eq!(read(empty, flags.clone()).unwrap(), config);
-    let empty = "server:\n  public:\n  admin:\n  internal:\nmetadata:\n  kubernetes:\n";
+    let empty = "server:\n  public:\n  internal:\nmetadata:\n  kubernetes:\n";
     assert_eq!(read(empty, flags).unwrap(), config);
 }
 
@@ -186,8 +181,8 @@ fn test_config_read_file_not_found() {
 #[test]
 fn test_config_read_invalid_yaml() {
     let yaml = "
-cluster:
-  configPath: [invalid yaml syntax
+server:
+  public: [invalid yaml syntax
 ";
 
     let error = read(yaml, Config::default()).unwrap_err();
@@ -201,18 +196,70 @@ cluster:
     );
 }
 
-/// The file that the Helm chart makes, with the flag that it gives the coordinator beside it.
+/// A key from before Oxia 0.17 is refused, whatever it has, and with those that replace it too: ignored, its
+/// port would open without the TLS that the file asks for, or another place would have the metadata.
+#[test]
+fn test_config_read_refuses_removed_keys() {
+    let mut flags = Config::default();
+    flags.metadata.provider_name = "memory".to_owned();
+    for (yaml, key, replacement) in [
+        (
+            "server: { admin: { tls: { certFile: cert.pem } }, public: {} }",
+            "server.admin",
+            "server.public",
+        ),
+        ("server:\n  admin:\n", "server.admin", "server.public"),
+        // By an alias of the YAML
+        (
+            "other: &base { admin: {} }\nserver:\n  <<: *base\n",
+            "server.admin",
+            "server.public",
+        ),
+        (
+            "cluster: { configPath: 'configmap:oxia/config' }",
+            "cluster.configPath",
+            "metadata.kubernetes.configName",
+        ),
+        (
+            "metadata: { kubernetes: { configMapName: status } }",
+            "metadata.kubernetes.configMapName",
+            "metadata.kubernetes.statusName",
+        ),
+        (
+            "metadata: { file: { path: data/status.json } }",
+            "metadata.file.path",
+            "metadata.file.statusName",
+        ),
+    ] {
+        let error = read(yaml, flags.clone()).unwrap_err();
+        assert!(
+            matches!(&error, CoordinatorError::KeyRemoved { key: removed, .. } if *removed == key),
+            "{yaml}: {error:?}"
+        );
+        let error = error.to_string();
+        let expected = format!("the key {key} was removed from the configuration: set ");
+        assert!(
+            error.starts_with(&expected) && error.contains(replacement),
+            "{error}"
+        );
+    }
+    // Any other key that isn't known is ignored, as in Go
+    for yaml in ["admin: {}", "cluster: {}", "server: [a]\nadmin: 1\n"] {
+        let refused = read(yaml, flags.clone()).err();
+        let is_removed = matches!(refused, Some(CoordinatorError::KeyRemoved { .. }));
+        assert!(!is_removed, "{yaml}");
+    }
+}
+
+/// The file that a Helm chart for this coordinator makes.
 #[test]
 fn test_config_read_helm_chart() {
-    let mut flags = Config::default();
-    flags.cluster.config_path = "configmap:oxia-ns/oxia-coordinator".to_owned();
-
     let config = read(
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/testdata/config/helm.yaml"
         )),
-        flags.clone(),
+        Config::default(),
     )
     .unwrap();
 
@@ -237,7 +284,7 @@ fn test_config_read_helm_chart() {
             env!("CARGO_MANIFEST_DIR"),
             "/testdata/config/helm-tls.yaml"
         )),
-        flags,
+        Config::default(),
     )
     .unwrap();
     let mut expected = config;
@@ -286,9 +333,6 @@ fn every_key(name: &str, set: bool) -> Config {
         tls: tls(port),
     };
     Config {
-        cluster: ClusterConfig {
-            config_path: format!("{name}-config-path"),
-        },
         server: ServerConfig {
             public: port("public"),
             internal: port("internal"),
