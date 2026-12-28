@@ -28,6 +28,7 @@ use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use tokio::sync::Notify;
 use tracing::{info, warn};
 
+use super::overshoot::Overshoots;
 use crate::dataserver::{DataServerController, HealthCheckPolicy};
 use crate::rpc::CoordinationProvider;
 use crate::shard::{ShardController, ShardPeriods};
@@ -75,6 +76,8 @@ pub struct Cluster<P: MetadataProvider, C: CoordinationProvider> {
     pub(super) assignments: Publisher<Rc<ShardAssignments>>,
     /// Wakes `publish_assignments`, once for all the changes that come before it runs.
     pub(super) assignments_changed: Notify,
+    /// By which `rebalance` splits the shards.
+    pub(super) overshoots: RefCell<Overshoots>,
     /// Whether the controllers have started from the status, which [`started`](Self::started) waits for.
     is_started: Cell<bool>,
     /// Wakes those that wait for the start.
@@ -110,6 +113,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
             shards: RefCell::default(),
             assignments: watch().0,
             assignments_changed: Notify::new(),
+            overshoots: RefCell::new(Overshoots::new()),
             is_started: Cell::new(false),
             started: Notify::new(),
         });
@@ -135,8 +139,10 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
             oxia_rt::sleep(wait).await;
         }
         self.run(Rc::clone(&self).publish_assignments());
+        // Between the two: the reconciler, which waits for it, runs after the first one and before the second one
         self.is_started.set(true);
         self.started.notify_waiters();
+        self.run(Rc::clone(&self).rebalance());
     }
 
     /// Waits until the controllers have started from the status, and says whether they have: false if the

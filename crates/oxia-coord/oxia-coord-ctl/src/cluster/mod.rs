@@ -17,9 +17,12 @@
 //! `reconciler` is beside its runtime: it calls the public methods of the [`Cluster`].
 //!
 //! A [`Cluster`] has a controller for each data server and for each shard, and is the owner that they report
-//! to. It has no event loop: what a controller tells it is a method call, and a worker waits.
+//! to. It has no event loop: what a controller tells it is a method call, and two workers wait.
 //!
 //! ```text
+//! the configuration
+//!   changed       ---------->  rebalance: moves replicas and leaders, and splits the shards that are too big
+//!                              or too busy, in rounds, every 30 s too (`rebalance`, `overshoot`, `split`)
 //! a leader was elected, a
 //!   shard was deleted, a
 //!   split has ended, the
@@ -27,12 +30,16 @@
 //!                              (`assignments`)
 //! ```
 //!
-//! The elections and the health of the data servers go on while the configuration can't be read.
+//! What moves anything goes by the configuration that is stored, and waits while it can't be read: the last one
+//! that could be read may be older than what the leader before this one went by. The elections and the health of
+//! the data servers go on.
 
 mod assignments;
 mod cluster;
 mod controllers;
 mod data_servers;
+mod overshoot;
+mod rebalance;
 mod split;
 
 pub use self::cluster::{Cluster, ClusterPeriods};

@@ -394,11 +394,13 @@ pub fn servers(names: &[&str]) -> Vec<DataServerIdentity> {
     names.iter().map(|name| server(name)).collect()
 }
 
-/// The configuration that has these data servers and namespaces.
+/// The configuration that has these data servers and namespaces. The rounds of the rebalancing only follow its
+/// changes: the next one after the interval is far away.
 pub fn config(names: &[&str], namespaces: &[Namespace]) -> ClusterConfiguration {
     ClusterConfiguration {
         servers: servers(names),
         namespaces: namespaces.to_vec(),
+        load_balancer: load_balancer("1h").into(),
         ..Default::default()
     }
 }
