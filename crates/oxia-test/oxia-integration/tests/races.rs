@@ -69,7 +69,10 @@ fn test_leader_fenced_while_it_applies_a_committed_put_acknowledges_it() {
                 (written, Instant::now())
             };
             let fence = async {
-                wait_for(|| disk.ops(&reads) > reads_before).await;
+                let is_reading = async || disk.ops(&reads) > reads_before;
+                let reading =
+                    wait_until(CATCH_UP, "the apply reads the database", is_reading).await;
+                reading.expect("the put applies");
                 let elected = coordinator.elect().await;
                 (elected, Instant::now())
             };
@@ -389,12 +392,6 @@ fn test_follower_whose_acks_are_held_back_catches_up_with_a_long_backlog() {
     );
 }
 
-async fn wait_for(done: impl Fn() -> bool) {
-    while !done() {
-        oxia_rt::sleep(Duration::from_millis(100)).await;
-    }
-}
-
 /// A snapshot that has taken its place makes its member a follower, also when its leader crashes before
 /// the answer reaches it.
 #[test]
@@ -433,7 +430,9 @@ fn test_follower_whose_leader_crashes_once_its_snapshot_installs_follows() {
             let opens_before = disk.ops(&opens);
             disk.pause_at(1, HOLD, opens.clone());
             let (added, ()) = join(coordinator.add_follower_with_retries(follower), async {
-                wait_for(|| disk.ops(&opens) > opens_before).await;
+                let opens_again = async || disk.ops(&opens) > opens_before;
+                let opened = wait_until(CATCH_UP, "the database opens again", opens_again).await;
+                opened.expect("the snapshot takes its place");
                 cluster.crash(leader);
             })
             .await;
@@ -591,7 +590,9 @@ fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
                 .await
                 .expect("the crashed follower starts");
             // fanwal reads a chunk of 256 KiB at a time, which holds the entries
-            wait_for(|| disk.ops(&reads) > reads_before).await;
+            let reads_log = async || disk.ops(&reads) > reads_before;
+            let read = wait_until(CATCH_UP, "the follower reads its log", reads_log).await;
+            read.expect("the follower applies its entries");
             let head = lag_behind_trimmed_log(
                 &cluster,
                 &coordinator,
@@ -604,7 +605,9 @@ fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
             let snapshots = counter(SNAPSHOTS);
             let applying = disk.ops(&reads) - reads_before;
             net::heal_all();
-            wait_for(|| counter(SNAPSHOTS) > snapshots).await;
+            let is_sent = async || counter(SNAPSHOTS) > snapshots;
+            let sent = wait_until(CATCH_UP, "the snapshot of the leader", is_sent).await;
+            sent.expect("the follower needs a snapshot");
             disk.stop_failing();
 
             let mut failures = Vec::new();

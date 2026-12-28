@@ -31,7 +31,7 @@ use compio_sim::rand::{below, chance};
 use oxia_error::ProtocolError;
 use oxia_integration::{
     Client, Cluster, Coordinator, DATABASE_DIR, History, WAL_DIR, check_history, costly_scenario,
-    counter, join, join_all, scenario, wait_caught_up,
+    counter, join, join_all, scenario, wait_caught_up, wait_until,
 };
 
 const CATCH_UP: Duration = Duration::from_secs(120);
@@ -81,7 +81,9 @@ fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
             for n in 0..PADS {
                 let client = &client;
                 writes.push(Box::pin(async move {
-                    wait_for(|| counter(KV_READ_ERRORS) > kv_errors).await;
+                    let is_failing = async || counter(KV_READ_ERRORS) > kv_errors;
+                    let failed = wait_until(CATCH_UP, "an apply that fails", is_failing).await;
+                    failed.expect("the first write reads the database");
                     client
                         .write(leader, &format!("pad-{n}"), &vec![b'p'; MIB])
                         .await
@@ -92,9 +94,8 @@ fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
                     let status = coordinator.check_status(leader).await;
                     status.is_ok_and(|status| status.commit_offset > PADS as i64)
                 };
-                while !appended().await {
-                    oxia_rt::sleep(Duration::from_millis(100)).await;
-                }
+                let appended = wait_until(CATCH_UP, "the commit of the writes", appended).await;
+                appended.expect("the followers take them");
                 disk.fail_at(1, libc::EIO, wal_reads.clone());
                 oxia_rt::sleep(WAL_FAULT).await;
                 disk.stop_failing();
@@ -229,7 +230,9 @@ fn test_wal_restarts_after_a_snapshot_install() {
             client.outgrow_segment(leader, &mut history).await;
             let snapshots = counter(SNAPSHOTS);
             net::heal_all();
-            wait_for(|| counter(SNAPSHOTS) > snapshots).await;
+            let is_sent = async || counter(SNAPSHOTS) > snapshots;
+            let sent = wait_until(CATCH_UP, "the snapshot of the leader", is_sent).await;
+            sent.expect("the follower needs a snapshot");
             cluster.crash(follower);
             cluster
                 .start(follower)
@@ -488,9 +491,3 @@ fn marked_values(disk: Disk) -> BTreeSet<Vec<u8>> {
 const SNAPSHOTS: &str = "oxia_server_snapshots_completed_count_total";
 
 const APPEND_ERRORS: &str = "fanwal_append_errors_total";
-
-async fn wait_for(done: impl Fn() -> bool) {
-    while !done() {
-        oxia_rt::sleep(Duration::from_millis(100)).await;
-    }
-}
