@@ -20,6 +20,7 @@ members = [
     "crates/oxia-coordinator/oxia-coord-balancer",
     "crates/oxia-coordinator/oxia-coord-config",
     "crates/oxia-coordinator/oxia-coord-metadata",
+    "crates/oxia-coordinator/oxia-coord-reconciler",
     "crates/oxia-coordinator/oxia-coord-server",
     "crates/oxia-coordinator/oxia-coord-slot",
     "crates/oxia-dataserver/oxia-db",
@@ -164,6 +165,7 @@ oxia-coord = { path = "crates/oxia-coordinator/oxia-coord" }
 oxia-coord-balancer = { path = "crates/oxia-coordinator/oxia-coord-balancer" }
 oxia-coord-config = { path = "crates/oxia-coordinator/oxia-coord-config" }
 oxia-coord-metadata = { path = "crates/oxia-coordinator/oxia-coord-metadata" }
+oxia-coord-reconciler = { path = "crates/oxia-coordinator/oxia-coord-reconciler" }
 oxia-coord-server = { path = "crates/oxia-coordinator/oxia-coord-server" }
 oxia-coord-slot = { path = "crates/oxia-coordinator/oxia-coord-slot" }
 oxia-crc = { path = "crates/oxia-share/oxia-crc" }

@@ -13,14 +13,16 @@
 // limitations under the License.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
-use oxia_proto::io::oxia::proto::v1::{AntiAffinity, ClusterStatus};
-
-use super::*;
-use crate::cluster::tests::fixtures::{
+use oxia_coord::cluster::tests::fixtures::{
     Fixture, config, eventually, names, namespace, next, server, settle, shard, status,
     with_data_servers, zone,
 };
+use oxia_proto::io::oxia::proto::v1::{AntiAffinity, ClusterStatus};
+
+use super::*;
+use crate::tests::fixtures::lead;
 
 const DRAINING: DataServerState = DataServerState::DATA_SERVER_STATE_DRAINING;
 const DRAINED: DataServerState = DataServerState::DATA_SERVER_STATE_DRAINED;
@@ -30,7 +32,7 @@ const DRAINED: DataServerState = DataServerState::DATA_SERVER_STATE_DRAINED;
 async fn test_namespace_reconciler_reconcile_initial_placement_sees_prior_shards() {
     let servers = ["s1", "s2", "s3", "s4"];
     let fixture = Fixture::new(config(&servers, &[namespace("ns-1", 16, 3)]), status(&[])).await;
-    let leader = fixture.lead().await;
+    let leader = lead(&fixture).await;
     let status = fixture
         .wait_for(|status| !status.namespaces.is_empty())
         .await;
@@ -54,7 +56,7 @@ async fn test_namespace_reconciler_reconcile_namespace_added_persists_aggregate_
     let namespaces = [namespace("ns-1", 1, 3), namespace("ns-2", 2, 3)];
     let fixture = Fixture::serving(&servers, config(&servers, &namespaces), before).await;
     // Its members serve it as it is stored
-    let leader = fixture.lead().await;
+    let leader = lead(&fixture).await;
     let status = fixture
         .wait_for(|status| {
             let added = status
@@ -93,7 +95,7 @@ async fn test_namespace_reconciler_reconcile_namespace_removed_marks_deleting_an
     let status = status(&[("ns-1", &[(0, shard(&["s1"]))]), ("ns-2", &removed)]);
     let servers = ["s1", "s2"];
     let fixture = Fixture::new(config(&servers, &[namespace("ns-1", 1, 1)]), status).await;
-    let leader = fixture.lead().await;
+    let leader = lead(&fixture).await;
     let status = fixture
         .wait_for(|status| {
             let shards = status.namespaces["ns-2"].shards.values();
@@ -111,7 +113,7 @@ async fn test_namespace_reconciler_reconcile_namespace_removed_marks_deleting_an
     let status = fixture
         .wait_for(|status| status.namespaces.len() == 1)
         .await;
-    let mut published = leader.assignments.watch();
+    let mut published = leader.assignments();
     while next(&mut published).await.namespaces.len() > 1 {}
     assert_ne!(
         status.namespaces["ns-1"].shards[&0].status,
@@ -131,7 +133,7 @@ async fn test_metadata_delete_namespace_status_retries() {
         status(&[("default", &shards)]),
     )
     .await;
-    let leader = fixture.lead().await;
+    let leader = lead(&fixture).await;
     fixture
         .wait_for(|status| {
             let shard = &status.namespaces["default"].shards[&0];
@@ -160,7 +162,7 @@ async fn test_namespace_reconciler_reconcile_does_not_create_reserved_namespace(
         namespace("ns-1", 1, 1),
     ];
     let fixture = Fixture::new(config(&["s1"], &namespaces), status(&[])).await;
-    let leader = fixture.lead().await;
+    let leader = lead(&fixture).await;
     fixture
         .wait_for(|status| !status.namespaces.is_empty())
         .await;
@@ -178,7 +180,7 @@ async fn test_namespace_reconciler_reconcile_does_not_create_reserved_namespace(
 #[compio::test]
 async fn test_runtime_create_namespace_repairs_committed_write() {
     let fixture = Fixture::serving(&["s1"], config(&["s1"], &[]), status(&[])).await;
-    let leader = fixture.lead().await;
+    let leader = lead(&fixture).await;
     fixture
         .wait_for(|status| !status.data_servers.is_empty())
         .await;
@@ -196,14 +198,15 @@ async fn test_runtime_create_namespace_repairs_committed_write() {
     assert_eq!(status.shard_id_generator, 12);
     assert!(status.namespaces["default"].shards.keys().eq(&[10, 11]));
 
-    let controllers = leader.shards.borrow().clone();
+    let controllers = leader.shard_controllers();
     assert!(
         leader
+            .reconciler
             .reconcile_namespaces(&leader.metadata.config().await.unwrap())
             .await
             .unwrap()
     );
-    for (id, controller) in &*leader.shards.borrow() {
+    for (id, controller) in &leader.shard_controllers() {
         assert!(Rc::ptr_eq(controller, &controllers[id]));
     }
     drop(controllers);
@@ -216,7 +219,7 @@ async fn test_runtime_create_namespace_repairs_committed_write() {
 #[compio::test]
 async fn test_namespace_reconciler_reconcile_returns_creation_error() {
     let fixture = Fixture::new(config(&["s1"], &[]), status(&[])).await;
-    let leader = fixture.lead().await;
+    let leader = lead(&fixture).await;
     fixture
         .wait_for(|status| !status.data_servers.is_empty())
         .await;
@@ -228,7 +231,13 @@ async fn test_namespace_reconciler_reconcile_returns_creation_error() {
 
     // The ids of the first one
     fixture.faults.status_stores.set(1);
-    assert!(!leader.reconcile_namespaces(&configured).await.unwrap());
+    assert!(
+        !leader
+            .reconciler
+            .reconcile_namespaces(&configured)
+            .await
+            .unwrap()
+    );
     let status = fixture.status().await;
     assert_eq!(status.namespaces.keys().collect::<Vec<_>>(), ["second"]);
     assert_eq!(leader.shard_ids(), [10]);
@@ -241,7 +250,7 @@ async fn test_namespace_reconciler_reconcile_returns_creation_error() {
     );
     fixture.faults.stores_before.set(1);
     fixture.faults.status_stores.set(1);
-    assert!(!leader.reconcile_namespaces(&more).await.unwrap());
+    assert!(!leader.reconciler.reconcile_namespaces(&more).await.unwrap());
     assert!(!fixture.status().await.namespaces.contains_key("third"));
 
     // The status can't be read either: a store that fails leaves no snapshot of it
@@ -249,9 +258,13 @@ async fn test_namespace_reconciler_reconcile_returns_creation_error() {
     fixture.faults.status_stores.set(1);
     let stored = leader.metadata.allocate_shard_ids(1).await;
     stored.unwrap_err();
-    leader.reconcile_namespaces(&more).await.unwrap_err();
+    leader
+        .reconciler
+        .reconcile_namespaces(&more)
+        .await
+        .unwrap_err();
     fixture.faults.status_loads.set(0);
-    assert!(leader.reconcile_namespaces(&more).await.unwrap());
+    assert!(leader.reconciler.reconcile_namespaces(&more).await.unwrap());
     assert!(fixture.status().await.namespaces.contains_key("third"));
     leader.close().await;
 }
@@ -271,7 +284,7 @@ async fn test_runtime_create_namespace_fails_when_ensemble_selection_fails() {
         metadata.insert(name.to_owned(), zone("z1"));
     }
     let fixture = Fixture::new(configuration, status(&[])).await;
-    let leader = fixture.lead().await;
+    let leader = lead(&fixture).await;
     fixture
         .wait_for(|status| !status.namespaces.is_empty())
         .await;
@@ -308,7 +321,7 @@ async fn test_runtime_place_shard_skips_data_servers_not_live() {
         namespace("two", 1, 2),
     ];
     let fixture = Fixture::new(config(&servers, &namespaces), status).await;
-    let leader = fixture.lead().await;
+    let leader = lead(&fixture).await;
     let status = fixture
         .wait_for(|status| status.namespaces.contains_key("one"))
         .await;
@@ -327,7 +340,7 @@ async fn test_runtime_place_shard_skips_data_servers_not_live() {
 async fn test_a_namespace_that_comes_back_is_created_again() {
     let status = status(&[("default", &[(0, shard(&["s1"]))])]);
     let fixture = Fixture::new(config(&["s1"], &[namespace("default", 1, 1)]), status).await;
-    let leader = fixture.lead().await;
+    let leader = lead(&fixture).await;
     let removed = fixture.edit(|config| config.namespaces.clear());
     removed.await;
     let is_deleting = |status: &ClusterStatus| {
@@ -358,7 +371,7 @@ async fn test_a_namespace_that_comes_back_is_created_again() {
 #[compio::test]
 async fn test_a_new_shard_has_no_leader() {
     let fixture = Fixture::new(config(&["s1"], &[namespace("ns", 1, 1)]), status(&[])).await;
-    let leader = fixture.lead().await;
+    let leader = lead(&fixture).await;
     let request = fixture.server("s1").new_term.request().await;
     assert_eq!((request.shard, request.term), (10, 0));
     let stored = fixture.status().await;

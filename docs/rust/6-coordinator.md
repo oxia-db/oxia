@@ -342,10 +342,11 @@ In `crates/oxia-coordinator/`:
 | `oxia-coord-balancer` | Where a new shard goes, and which moves even the shards out. It is pure: it reads a snapshot of the cluster, and says what to do. |
 | `oxia-coord-config` | The configuration of a coordinator: the keys of its file, their defaults and their checks, and how a coordinator follows its file. |
 | `oxia-coord` | The core: the cluster that the coordinator manages while it leads, with a controller for each shard, its elections and splits, and for each data server, the rounds that even the shards out, and the calls to the data servers. |
-| `oxia-coord-slot` | The slot of the coordinator (§5.2), its two ports and what serves on them: the admin and health services, and the leadership, which makes the cluster while the coordinator leads. |
+| `oxia-coord-reconciler` | The reconciler, as Go's `reconciler` beside its runtime: it applies the configuration to the cluster as the coordinator starts to lead, then on each change, through the public methods of `Cluster`. |
+| `oxia-coord-slot` | The slot of the coordinator (§5.2), its two ports and what serves on them: the admin and health services, and the leadership, which makes the cluster and its reconciler while the coordinator leads, and closes the reconciler first. |
 | `oxia-coord-server` | `Coordinator`, from its configuration to the close of its slot, with the provider of the metadata that its configuration names. |
 
-The dependencies go one way: `oxia-coord-config`, `oxia-coord-metadata` and `oxia-coord-balancer` at the bottom, `oxia-coord` on them, `oxia-coord-slot` on `oxia-coord`, and `oxia-coord-server` on all, as `oxia-slot` and `oxia-server` are for the data server.
+The dependencies go one way: `oxia-coord-config`, `oxia-coord-metadata` and `oxia-coord-balancer` at the bottom, `oxia-coord` on them, `oxia-coord-reconciler` on `oxia-coord`, `oxia-coord-slot` on both, and `oxia-coord-server` on all, as `oxia-slot` and `oxia-server` are for the data server.
 
 `Coordinator` has the life of the data server's `DataServer`, by the same trait,
 `Lifecycle`: it is made from a context and a configuration, its `bootstrap` lasts until
@@ -427,7 +428,8 @@ deletion, and what the shard is, is in the stored status.
 |---|---|
 | The slot | `lead`, and `watch_config` for the file of the process's configuration |
 | `Metadata` | `follow_config`, `store_changes`; its provider on Kubernetes, `renew_lease` and `watch_config` |
-| `Cluster` | `publish_assignments`, `reconcile_changes`, `rebalance` |
+| `Cluster` | `publish_assignments`, `rebalance` |
+| `Reconciler` | `reconcile_changes`, which waits until the controllers of its cluster have started |
 | `DataServerController` | `watch_health`, `ping_health`, the push of the assignments, `finish_drain` |
 | `ShardController` | `run_periodic_tasks`, `retry_election`, and those of a term, which end with it: they add the members that missed the fence, and wait until all have caught up |
 

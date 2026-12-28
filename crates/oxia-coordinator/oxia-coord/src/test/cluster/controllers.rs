@@ -298,31 +298,3 @@ async fn test_runtime_shard_deleted_ignored_after_close() {
     leader.became_drained("s1");
     leader.close().await;
 }
-
-/// The namespace of a split that hasn't ended is deleted whole: the controller of the parent deletes the
-/// children too.
-#[compio::test]
-async fn test_a_namespace_is_deleted_in_the_middle_of_a_split() {
-    let part_of_split = |children: &[i64]| ShardMetadata {
-        split: SplitMetadata {
-            parent_shard_id: 1,
-            child_shard_ids: children.to_vec(),
-            ..Default::default()
-        }
-        .into(),
-        ..shard(&["s1"])
-    };
-    let shards = [
-        (1, part_of_split(&[2, 3])),
-        (2, part_of_split(&[])),
-        (3, part_of_split(&[])),
-    ];
-    let status = status(&[("ns", &shards)]);
-    let fixture = Fixture::serving(&["s1"], config(&["s1"], &[]), status).await;
-    let leader = fixture.lead().await;
-    fixture
-        .wait_for(|status| status.namespaces.is_empty())
-        .await;
-    eventually(|| leader.shard_ids().is_empty()).await;
-    leader.close().await;
-}

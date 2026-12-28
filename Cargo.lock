@@ -2647,7 +2647,6 @@ dependencies = [
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
- "oxia-sharding",
  "oxia-tls",
  "thiserror",
  "tokio",
@@ -2720,6 +2719,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-coord-reconciler"
+version = "0.0.0-dev"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "futures-util",
+ "oxia-async",
+ "oxia-backoff",
+ "oxia-coord",
+ "oxia-coord-balancer",
+ "oxia-coord-metadata",
+ "oxia-error",
+ "oxia-proto",
+ "oxia-rt",
+ "oxia-sharding",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "oxia-coord-server"
 version = "0.0.0-dev"
 dependencies = [
@@ -2766,6 +2785,7 @@ dependencies = [
  "oxia-coord",
  "oxia-coord-config",
  "oxia-coord-metadata",
+ "oxia-coord-reconciler",
  "oxia-error",
  "oxia-key",
  "oxia-metrics",

@@ -21,12 +21,11 @@ use oxia_proto::replication::ShardStats;
 
 use super::*;
 use crate::cluster::tests::fixtures::{
-    Fixture, Leader, config, eventually, load_balancer, names, namespace, server, settle, shard,
-    status, with_data_servers,
+    Fixture, Leader, config, eventually, names, namespace, server, settle, shard, status,
+    with_data_servers,
 };
 
 const RUNNING: DataServerState = DataServerState::DATA_SERVER_STATE_RUNNING;
-const DRAINED: DataServerState = DataServerState::DATA_SERVER_STATE_DRAINED;
 
 /// The members of the shard `id` of the namespace `ns`, in the order of their names.
 fn ensemble(status: &ClusterStatus, id: i64) -> Vec<&str> {
@@ -69,55 +68,9 @@ async fn idle(
     eventually(|| leader.are_available(names)).await;
     fixture.wait_for(is_settled).await;
     fixture.faults.is_config_broken.set(false);
-    eventually(|| leader.metadata.is_config_current()).await;
+    // As the reconciler does, which tries again until it can
+    leader.metadata.current_config().await.unwrap();
     (fixture, leader, config(configured, &namespaces))
-}
-
-/// Go's TestSchedulerRunsARoundEveryInterval too: the first round finds no data server that answers, and the next
-/// ones follow without a change.
-#[compio::test]
-async fn test_scheduler_drains_a_removed_data_server() {
-    let names = ["s1", "s2", "s3"];
-    let mut configuration = config(&["s2", "s3"], &[namespace("ns", 1, 2)]);
-    configuration.load_balancer = load_balancer("10ms").into();
-    let shards = [(1, shard(&["s1", "s2"]))];
-    let fixture = Fixture::serving(&names, configuration, status(&[("ns", &shards)])).await;
-    let leader = fixture.lead().await;
-    let is_drained = |status: &ClusterStatus| {
-        let removed = status.data_servers.get("s1");
-        removed.is_some_and(|removed| removed.state == DRAINED)
-    };
-    let status = fixture.wait_for(is_drained).await;
-    assert_eq!(ensemble(&status, 1), ["s2", "s3"]);
-    leader.close().await;
-}
-
-/// Go's TestSchedulerRunsTheNextRoundRightAwayAfterItsActionsSucceed too: a round takes one shard to a data server,
-/// so that the four that leave take two rounds, and the interval is an hour.
-#[compio::test]
-async fn test_scheduler_runs_a_round_on_a_change_of_the_configuration() {
-    let names = ["s1", "s2", "s3"];
-    // Even, so that the rounds before the change move no replica
-    let ensembles = [["s1", "s2"], ["s2", "s3"], ["s3", "s1"]];
-    let shards = (1..=6).map(|id| (id, shard(&ensembles[id as usize % 3])));
-    let fixture = Fixture::serving(
-        &names,
-        config(&names, &[namespace("ns", 6, 2)]),
-        status(&[("ns", &shards.collect::<Vec<_>>())]),
-    )
-    .await;
-    let leader = fixture.lead().await;
-    eventually(|| leader.are_available(&names)).await;
-    fixture.wait_for(is_settled).await;
-    settle().await;
-    fixture.edit(|config| drop(config.servers.remove(0))).await;
-    let status = fixture
-        .wait_for(|status| status.data_servers["s1"].state == DRAINED)
-        .await;
-    for id in 1..=6 {
-        assert_eq!(ensemble(&status, id), ["s2", "s3"]);
-    }
-    leader.close().await;
 }
 
 /// Go's TestDispatcherDispatchTransfersTheLeader: once the replicas are even, the leaders even out.
@@ -207,22 +160,6 @@ async fn test_a_blocked_replica_stays() {
     assert!(!leader.run_round(&configured).await);
     assert_eq!(ensemble(&fixture.status().await, 1), ["s1", "s2"]);
     leader.close().await;
-}
-
-/// Go's TestDispatcherDispatchGivesUpTheWaitOnClose: the close doesn't wait for a data server that takes no
-/// shard.
-#[compio::test]
-async fn test_close_ends_a_round_that_waits() {
-    let names = ["s1", "s2", "s3"];
-    let mut configuration = config(&["s2", "s3"], &[namespace("ns", 1, 2)]);
-    configuration.load_balancer = load_balancer("10ms").into();
-    let shards = [(1, shard(&["s1", "s2"]))];
-    // s3 doesn't answer the calls for a shard
-    let fixture = Fixture::serving(&names[..2], configuration, status(&[("ns", &shards)])).await;
-    let leader = fixture.lead().await;
-    fixture.server("s3").new_term.request().await;
-    leader.close().await;
-    assert_eq!(ensemble(&fixture.status().await, 1), ["s1", "s2"]);
 }
 
 /// Go's TestRuntimeDispatchActionFailsForUnknownShard: a shard that was deleted meanwhile.

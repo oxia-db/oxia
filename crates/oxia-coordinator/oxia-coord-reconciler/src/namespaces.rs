@@ -11,11 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 //! The namespaces, as the configuration has them.
 
-use std::rc::Rc;
-
+use oxia_coord::error::CoordinatorError;
+use oxia_coord::rpc::CoordinationProvider;
 use oxia_coord_balancer::{ClusterStats, place};
 use oxia_coord_metadata::MetadataProvider;
 use oxia_coord_metadata::error::MetadataError;
@@ -26,15 +25,13 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_sharding::generate_shards;
 use tracing::{error, info};
 
-use super::Cluster;
-use crate::error::CoordinatorError;
-use crate::rpc::CoordinationProvider;
+use crate::Reconciler;
 
 #[cfg(test)]
-#[path = "../test/cluster/namespaces.rs"]
+#[path = "test/namespaces.rs"]
 mod tests;
 
-impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
+impl<P: MetadataProvider, C: CoordinationProvider> Reconciler<P, C> {
     /// Creates the namespaces that `config` has and the status hasn't, and deletes the others, as Go's
     /// `namespaceReconciler`. It says whether all of it is done, but for the deletion of the shards, which their
     /// controllers go on with.
@@ -43,7 +40,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
     ///
     /// The status can't be read.
     pub(super) async fn reconcile_namespaces(
-        self: &Rc<Self>,
+        &self,
         config: &ClusterConfiguration,
     ) -> Result<bool, MetadataError> {
         let mut is_done = true;
@@ -80,7 +77,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
     /// Creates the status of `namespace`, unless it has one, with its shards placed on the data servers that
     /// run, and starts their controllers, as Go's `CreateNamespace`.
     async fn create_namespace(
-        self: &Rc<Self>,
+        &self,
         config: &ClusterConfiguration,
         namespace: &Namespace,
     ) -> Result<(), CoordinatorError> {
@@ -89,13 +86,13 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
         if !status.namespaces.contains_key(name) {
             let mut stats = ClusterStats::new(&status, config);
             let count = namespace.initial_shard_count;
+            let controllers = self.cluster.data_server_statuses();
             // Before they have their ids, so that a namespace that can't be placed takes none each time
             let ensembles = (0..i64::from(count)).map(|shard| {
                 place(&mut stats, namespace, shard, |data_server| {
-                    let data_servers = self.data_servers.borrow();
-                    let controller = data_servers.get(&data_server.name);
+                    let controller = controllers.get(&data_server.name);
                     controller.is_some_and(|controller| {
-                        controller.state() == DataServerState::DATA_SERVER_STATE_RUNNING
+                        controller.state == DataServerState::DATA_SERVER_STATE_RUNNING
                     })
                 })
             });
@@ -135,7 +132,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
             return Ok(());
         };
         // Also those of a store that seemed to fail
-        self.start_shards(name, stored);
+        self.cluster.start_shards(name, stored);
         let mut shards = stored.shards.values();
         if shards.any(|shard| shard.status == ShardStatus::Deleting) {
             // It left the configuration, and came back before its shards were gone
@@ -157,12 +154,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
             "Deleting the namespace"
         );
         self.metadata.delete_namespace_status(name).await?;
-        for id in namespace.shards.keys() {
-            // The children of a split have none: that of their parent deletes them
-            if let Some(controller) = self.shards.borrow().get(id) {
-                controller.delete();
-            }
-        }
+        self.cluster.delete_namespace(namespace);
         Ok(())
     }
 }

@@ -16,13 +16,10 @@ use oxia_proto::io::oxia::proto::v1::{
     EnsembleChangeMetadata, KeySorting, ShardMetadata, SplitMetadata,
 };
 
-use oxia_proto::replication::ServingStatus;
-
 use super::*;
 use crate::cluster::tests::fixtures::{
     Fixture, config, namespace, next, server, settle, shard, status,
 };
-use crate::rpc::tests::get_status_response;
 use crate::shard::ShardOwner;
 
 fn authorities(assignments: &ShardAssignments) -> Vec<&str> {
@@ -201,6 +198,8 @@ async fn test_runtime_compute_new_assignments_retries_status_load_error() {
 async fn test_the_assignments_are_computed_once_for_the_changes_of_a_turn() {
     let fixture = Fixture::new(config(&["s1"], &[]), status(&[])).await;
     let leader = fixture.lead().await;
+    // As the reconciler does once it has applied the configuration
+    leader.assignments_changed();
     next(&mut leader.assignments.watch()).await;
     settle().await;
     let mut published = leader.assignments.watch();
@@ -215,21 +214,5 @@ async fn test_the_assignments_are_computed_once_for_the_changes_of_a_turn() {
         _ = published.next() => panic!("they are computed more than once"),
         () = settle() => {}
     }
-    leader.close().await;
-}
-
-/// A coordinator that takes over with a configuration that it can't read, while the shards are as they are
-/// stored: no election tells of the leaders, and the clients still get them.
-#[compio::test]
-async fn test_the_assignments_come_without_an_election() {
-    let status = status(&[("ns", &[(0, shard(&["s1"]))])]);
-    let fixture = Fixture::new(config(&["s1"], &[]), status).await;
-    let server = fixture.server("s1");
-    let leads = get_status_response(1, ServingStatus::LEADER, 0, 0);
-    server.get_status.answer(Ok(leads));
-    let leader = fixture.lead_without_config().await;
-    let first = server.assignments.update().await;
-    assert_eq!(leaders(&first, "ns"), [(0, "s1:9091".to_owned())]);
-    assert!(server.new_term.take_requests().is_empty());
     leader.close().await;
 }

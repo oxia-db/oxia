@@ -21,6 +21,7 @@ use oxia_proto::replication::{Feature, ShardStats};
 use super::*;
 use crate::cluster::tests::fixtures::{
     Fixture, Leader, config, eventually, names, namespace, settle, shard, status,
+    with_configured_data_servers,
 };
 
 const PARENTS: [&str; 3] = ["p1", "p2", "p3"];
@@ -43,17 +44,15 @@ fn ranged(ensemble: &[&str], min: u32, max: u32) -> ShardMetadata {
 }
 
 /// The cluster of a namespace with the shard 1, and the shard 2 after it, that a coordinator leads. The members of
-/// a child have nothing before the split.
+/// a child have nothing before the split. The data servers of the configuration are stored as the reconciler stores
+/// them, so that those without a shard have their controllers from the start too.
 async fn lead(parent: ShardMetadata, others: &[(i64, ShardMetadata)]) -> (Fixture, Leader) {
     let shards = [(1, parent), (2, ranged(&OTHERS, 1001, u32::MAX))];
     let shards = [&shards, others].concat();
 
-    let fixture = Fixture::serving(
-        &[PARENTS, OTHERS].concat(),
-        config(&servers(), &[namespace("ns", 2, 3)]),
-        status(&[("ns", &shards)]),
-    )
-    .await;
+    let configuration = config(&servers(), &[namespace("ns", 2, 3)]);
+    let status = with_configured_data_servers(status(&[("ns", &shards)]), &configuration);
+    let fixture = Fixture::serving(&[PARENTS, OTHERS].concat(), configuration, status).await;
     for name in FREE {
         fixture.serve_with(name, -1, &ShardStats::default());
     }

@@ -19,6 +19,7 @@ use std::rc::Rc;
 use oxia_coord_metadata::MetadataProvider;
 use oxia_coord_metadata::error::MetadataError;
 use oxia_proto::io::oxia::proto::v1::{DataServerIdentity, DataServerState, NamespaceStatus};
+use tracing::info;
 
 use super::Cluster;
 use crate::dataserver::{DataServerController, DataServerListener, stored_data_servers};
@@ -53,7 +54,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
             {
                 identity = registered.identity.into_option().unwrap_or_default();
             }
-            let controller = self.start_data_server(identity, &status.instance_id);
+            let controller = self.replace_data_server(identity, &status.instance_id);
             if is_draining {
                 controller.drain();
             }
@@ -64,8 +65,59 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
         Ok(())
     }
 
+    /// Starts the controller of the data server `identity` of the instance `instance_id`, unless it has one at
+    /// these addresses: one at others is replaced.
+    pub fn start_data_server(self: &Rc<Self>, identity: &DataServerIdentity, instance_id: &str) {
+        let name = identity.name_or_default();
+        let controller = self.data_servers.borrow().get(name).cloned();
+        let is_here = controller.is_some_and(|controller| {
+            let current = controller.identity();
+            current.public == identity.public && current.internal == identity.internal
+        });
+        if !is_here {
+            info!(
+                data_server = name,
+                address = identity.internal,
+                "Detected a data server"
+            );
+            self.replace_data_server(identity.clone(), instance_id);
+        }
+    }
+
+    /// Drains the data server `name`, as Go's `DeleteDataServer`. It does nothing if it drains already, or has no
+    /// controller.
+    pub fn drain_data_server(&self, name: &str) {
+        if let Some(controller) = self.data_servers.borrow().get(name) {
+            controller.drain();
+        }
+    }
+
+    /// The configuration changed: each shard elects a leader if a member has other addresses since.
+    pub fn config_changed(&self) {
+        for shard in self.shards.borrow().values() {
+            shard.refresh();
+        }
+    }
+
+    /// The assignments may have changed: the data servers get them again, once for all the changes that come
+    /// before they are computed.
+    pub fn assignments_changed(&self) {
+        self.assignments_changed.notify_one();
+    }
+
+    /// Has the controllers of the shards of `namespace`, which is being deleted, delete them, as Go's
+    /// `DeleteNamespace` does once it is stored. It can be repeated.
+    pub fn delete_namespace(&self, namespace: &NamespaceStatus) {
+        for id in namespace.shards.keys() {
+            // The children of a split have none: that of their parent deletes them
+            if let Some(controller) = self.shards.borrow().get(id) {
+                controller.delete();
+            }
+        }
+    }
+
     /// Starts the controller of the data server `identity`, in place of the one that it has, if any.
-    pub(super) fn start_data_server(
+    fn replace_data_server(
         self: &Rc<Self>,
         identity: DataServerIdentity,
         instance_id: &str,
@@ -91,7 +143,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
     /// Starts the controllers of the shards of the namespace `name` that have none, as Go's
     /// `initShardControllers`. The children of a split get theirs once it ends: the controller of their parent
     /// drives them until then.
-    pub(super) fn start_shards(self: &Rc<Self>, name: &str, namespace: &NamespaceStatus) {
+    pub fn start_shards(self: &Rc<Self>, name: &str, namespace: &NamespaceStatus) {
         let mut shards = self.shards.borrow_mut();
         for (&id, shard) in &namespace.shards {
             if shard.is_split_child() || shards.contains_key(&id) {

@@ -24,6 +24,7 @@ use oxia_backoff::backoff::new_back_off;
 use oxia_coord::cluster::{Cluster, ClusterPeriods};
 use oxia_coord::rpc::CoordinationProvider;
 use oxia_coord_metadata::{Metadata, MetadataProvider};
+use oxia_coord_reconciler::Reconciler;
 use oxia_error::{LeaderHint, ProtocolError, Status};
 use oxia_metrics::{SyncGauge, Unit, new_sync_gauge};
 use tracing::warn;
@@ -129,11 +130,19 @@ impl<P: MetadataProvider, C: CoordinationProvider> Leadership<P, C> {
     /// Manages the cluster `instance_id` for as long as this coordinator leads.
     async fn run_cluster(&self, ctx: &CancellationToken, instance_id: String) {
         let provider = Rc::new((self.new_provider)(instance_id));
+        let periods = ClusterPeriods::default();
         let cluster = Cluster::new(
             ctx.child_token(),
-            ClusterPeriods::default(),
+            periods,
             Rc::clone(&self.metadata),
             Rc::clone(&provider),
+        );
+        // Beside its cluster, as Go's `reconciler.New(runtime)`
+        let reconciler = Reconciler::new(
+            ctx.child_token(),
+            Rc::clone(&cluster),
+            Rc::clone(&self.metadata),
+            periods.retry,
         );
         self.cluster.replace(Some(Rc::clone(&cluster)));
         self.is_leader.record(1);
@@ -143,6 +152,8 @@ impl<P: MetadataProvider, C: CoordinationProvider> Leadership<P, C> {
         // No admin call finds it from here on. Nothing of it may run once this coordinator leads again: an
         // election would go on beside that of the next cluster
         self.cluster.take();
+        // First, as it changes the cluster
+        reconciler.close().await;
         cluster.close().await;
         provider.close();
     }

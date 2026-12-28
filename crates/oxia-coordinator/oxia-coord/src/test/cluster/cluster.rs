@@ -17,7 +17,7 @@ use oxia_proto::replication::Feature;
 
 use super::*;
 use crate::cluster::tests::fixtures::{
-    Fixture, config, eventually, namespace, shard, status, with_data_servers,
+    Fixture, config, eventually, namespace, settle, shard, status, with_data_servers,
 };
 
 /// The data servers are found, with their features, while the controllers of many shards start.
@@ -51,30 +51,6 @@ async fn test_runtime_new_discovers_features_while_starting_shard_controllers() 
 }
 
 const RUNNING: DataServerState = DataServerState::DATA_SERVER_STATE_RUNNING;
-const DRAINED: DataServerState = DataServerState::DATA_SERVER_STATE_DRAINED;
-
-/// Go's TestRuntimeNewFailsWithoutInstanceID and TestRuntimeNewFailsWithoutMetadata, whose process ends:
-/// here, the controllers start once the status can be read.
-#[compio::test]
-async fn test_new_starts_once_the_status_can_be_read() {
-    let status = with_data_servers(status(&[]), &[("gone", RUNNING)]);
-    let fixture = Fixture::new(config(&["s1"], &[]), status).await;
-    let metadata = fixture.standby("coordinator-0").await;
-    metadata.become_leader().await.unwrap();
-    // A store that fails leaves no snapshot of the status
-    fixture.faults.status_stores.set(1);
-    metadata.allocate_shard_ids(1).await.unwrap_err();
-    fixture.faults.status_loads.set(3);
-    let leader = fixture.start(metadata);
-    assert!(leader.states().is_empty());
-    eventually(|| leader.are_available(&["s1"])).await;
-    assert_eq!(fixture.server("s1").instance_ids()[0], b"instance");
-    // That of a data server that left meanwhile too, or it would never drain
-    fixture
-        .wait_for(|status| status.data_servers["gone"].state == DRAINED)
-        .await;
-    leader.close().await;
-}
 
 /// A cluster that closes before it could read the status starts nothing.
 #[compio::test]
@@ -83,6 +59,29 @@ async fn test_close_before_the_controllers_start() {
     let leader = fixture.lead().await;
     let debug = format!("{:?}", **leader);
     assert!(debug.starts_with("Cluster"), "{debug}");
+    leader.close().await;
+    assert_eq!(fixture.server("s1").handshakes(), 0);
+}
+
+/// Whoever waits for the start of a cluster that closes before its controllers could start, as its reconciler
+/// does, stops waiting then, and is told that they didn't start.
+#[compio::test]
+async fn test_started_ends_with_a_close_before_the_start() {
+    let fixture = Fixture::new(config(&["s1"], &[]), status(&[])).await;
+    let metadata = fixture.standby("coordinator-0").await;
+    metadata.become_leader().await.unwrap();
+    // A store that fails leaves no snapshot of the status, which can't be read from here on
+    fixture.faults.status_stores.set(1);
+    metadata.allocate_shard_ids(1).await.unwrap_err();
+    fixture.faults.status_loads.set(usize::MAX);
+    let leader = fixture.start(metadata);
+    let closing = async {
+        settle().await;
+        leader.cluster.close().await;
+    };
+    let (started, ()) = tokio::join!(leader.started(), closing);
+    assert!(!started);
+    fixture.faults.status_loads.set(0);
     leader.close().await;
     assert_eq!(fixture.server("s1").handshakes(), 0);
 }

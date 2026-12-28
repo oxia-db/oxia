@@ -14,7 +14,7 @@
 
 //! The controllers of the cluster, and its life.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
@@ -78,6 +78,10 @@ pub struct Cluster<P: MetadataProvider, C: CoordinationProvider> {
     pub(super) assignments_changed: Notify,
     /// By which `rebalance` splits the shards.
     pub(super) overshoots: RefCell<Overshoots>,
+    /// Whether the controllers have started from the status, which [`started`](Self::started) waits for.
+    is_started: Cell<bool>,
+    /// Wakes those that wait for the start.
+    started: Notify,
 }
 
 impl<P: MetadataProvider, C: CoordinationProvider> fmt::Debug for Cluster<P, C> {
@@ -110,6 +114,8 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
             assignments: watch().0,
             assignments_changed: Notify::new(),
             overshoots: RefCell::new(Overshoots::new()),
+            is_started: Cell::new(false),
+            started: Notify::new(),
         });
         cluster.run(Rc::clone(&cluster).start());
         cluster
@@ -133,16 +139,31 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
             oxia_rt::sleep(wait).await;
         }
         self.run(Rc::clone(&self).publish_assignments());
-        self.run(Rc::clone(&self).reconcile_changes());
+        // Between the two: the reconciler, which waits for it, runs after the first one and before the second one
+        self.is_started.set(true);
+        self.started.notify_waiters();
         self.run(Rc::clone(&self).rebalance());
+    }
+
+    /// Waits until the controllers have started from the status, and says whether they have: false if the
+    /// cluster closes first, whose controllers never start then.
+    pub async fn started(&self) -> bool {
+        if !self.is_started.get() {
+            tokio::select! {
+                biased;
+                () = self.started.notified() => {}
+                () = self.tasks.ctx().cancelled() => {}
+            }
+        }
+        self.is_started.get()
     }
 
     /// Ends the workers and the controllers, and waits until nothing of the cluster runs: no call to a data
     /// server, and no change of the metadata. The provider of the calls and the metadata stay open, for the
     /// caller to close.
     pub async fn close(&self) {
-        // The workers first, which may start a controller until they have ended. The contexts of the controllers are
-        // children of this one, so that all end at once
+        // The workers first, which may start a controller until they have ended, as the reconciler may, which its
+        // owner closes before. The contexts of the controllers are children of this one, so that all end at once
         self.tasks.close().await;
         let (shards, data_servers) = (self.shards.take(), self.data_servers.take());
         for controller in shards.values() {

@@ -12,4 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub(super) mod fixtures;
+//! The clusters that the tests lead, with their documents and data servers, which the tests of the reconciler
+//! lead too.
+
+pub mod fixtures;

@@ -39,11 +39,12 @@ oxia-metrics.workspace = true
 oxia-proto.workspace = true
 oxia-rpc.workspace = true
 oxia-rt.workspace = true
-oxia-sharding.workspace = true
 oxia-tls.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "sync"] }
 tracing.workspace = true
+# The logs of the clusters that the tests lead, under `test-util`
+tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
 futures-util = { workspace = true, features = ["async-await-macro"] }
@@ -63,5 +64,6 @@ compio-dst = { workspace = true, features = ["macros"] }
 workspace = true
 
 [features]
-# The data servers that a test scripts, for the tests of the crates that build on this one
-test-util = []
+# The data servers that a test scripts, and the clusters that it leads, for the tests of the crates that build on
+# this one
+test-util = ["dep:tracing-subscriber"]

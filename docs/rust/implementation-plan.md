@@ -71,6 +71,7 @@ ends up once the Go code is gone:
 | `oxia-coord-balancer` | Where a new shard goes, and the moves that even the shards out. It is pure: a snapshot of the cluster in, a plan out. | Yes |
 | `oxia-coord-config` | The configuration of the coordinator: the keys of its file, their defaults and their checks. | Yes |
 | `oxia-coord` | The core of the coordinator: the cluster that it manages while it leads, with the controllers of the shards and of the data servers, and the calls to the data servers ([the coordinator and the rest](6-coordinator.md) §5). | Yes |
+| `oxia-coord-reconciler` | The reconciler of the coordinator, which applies the configuration to the cluster, as Go's `reconciler`. | Yes |
 | `oxia-coord-slot` | The slot of the coordinator: its two ports, the admin and health services, and the leadership. | Yes |
 | `oxia-coord-server` | The coordinator: its life, from its configuration to the close of its slot. A library too, so that a host can embed a whole cluster. | Yes |
 | `oxia-cli` | The `oxia-rs` binary (D14), with the commands that have been converted. | Yes |

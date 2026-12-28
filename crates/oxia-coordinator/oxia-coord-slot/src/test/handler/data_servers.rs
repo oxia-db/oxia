@@ -17,6 +17,7 @@ use std::slice;
 use oxia_async::CancellationToken;
 use oxia_coord::cluster::ClusterPeriods;
 use oxia_coord::rpc::tests::FakeDataServers;
+use oxia_coord_reconciler::Reconciler;
 use oxia_proto::replication::Feature;
 
 use super::*;
@@ -355,7 +356,7 @@ async fn test_management_server_drained_data_server() {
 #[compio::test]
 async fn test_management_server_create_data_server_rejects_draining_data_server() {
     let (metadata, gate) = lead(&data_servers(2)).await;
-    let cluster = cluster(&metadata);
+    let (cluster, reconciler) = cluster(&metadata);
     let state = || {
         let statuses = cluster.data_server_statuses();
         let status = statuses.get("server-1");
@@ -379,6 +380,7 @@ async fn test_management_server_create_data_server_rejects_draining_data_server(
     let expected = "data server \"server-1\" is DATA_SERVER_STATE_DRAINING";
     assert_eq!(refused.message(), expected);
     gate.release();
+    reconciler.close().await;
     cluster.close().await;
 }
 
@@ -386,7 +388,7 @@ async fn test_management_server_create_data_server_rejects_draining_data_server(
 #[compio::test]
 async fn test_management_server_list_data_servers_status_load_error() {
     let metadata = lead_without_status(&data_servers(1)).await;
-    let cluster = cluster(&metadata);
+    let (cluster, reconciler) = cluster(&metadata);
     let request = GetDataServerRequest {
         data_server: "server-1".to_owned(),
         ..Default::default()
@@ -406,16 +408,29 @@ async fn test_management_server_list_data_servers_status_load_error() {
         let expected = format!("failed to {action}: the Status isn't valid: a broken edit");
         assert_eq!(failed.message(), expected);
     }
+    reconciler.close().await;
     cluster.close().await;
 }
 
-fn cluster(metadata: &Rc<Metadata<GatedProvider>>) -> Rc<Cluster<GatedProvider, FakeDataServers>> {
-    Cluster::new(
+type GatedCluster = Rc<Cluster<GatedProvider, FakeDataServers>>;
+type GatedReconciler = Rc<Reconciler<GatedProvider, FakeDataServers>>;
+
+/// The cluster of `metadata`, with its reconciler, as the leadership has them.
+fn cluster(metadata: &Rc<Metadata<GatedProvider>>) -> (GatedCluster, GatedReconciler) {
+    let periods = ClusterPeriods::default();
+    let cluster = Cluster::new(
         CancellationToken::new(),
-        ClusterPeriods::default(),
+        periods,
         Rc::clone(metadata),
         Rc::default(),
-    )
+    );
+    let reconciler = Reconciler::new(
+        CancellationToken::new(),
+        Rc::clone(&cluster),
+        Rc::clone(metadata),
+        periods.retry,
+    );
+    (cluster, reconciler)
 }
 
 fn labels(rack: &str) -> DataServerMetadata {
