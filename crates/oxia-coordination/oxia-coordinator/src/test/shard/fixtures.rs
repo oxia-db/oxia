@@ -83,12 +83,17 @@ impl Cluster {
         status: ClusterStatus,
     ) -> Self {
         let store = MemoryStore::new();
-        let faults = Rc::new(Faults::default());
-        let provider = MemoryProvider::new(&store, "coordinator");
+        let provider = MemoryProvider::new(&store, "operator");
         provider.store(&config, &Version::Missing).await.unwrap();
         provider.store(&status, &Version::Missing).await.unwrap();
+        Self::lead(store, Rc::default()).await
+    }
+
+    /// The coordinator that leads the cluster of `store` next.
+    async fn lead(store: MemoryStore, servers: Rc<FakeDataServers>) -> Self {
+        let faults = Rc::new(Faults::default());
         let provider = FaultyProvider {
-            provider,
+            provider: MemoryProvider::new(&store, "coordinator"),
             faults: Rc::clone(&faults),
         };
         let metadata = Metadata::new(CancellationToken::new(), provider, "coordinator");
@@ -97,19 +102,30 @@ impl Cluster {
             store,
             metadata,
             faults,
-            servers: Rc::default(),
+            servers,
             owner: Rc::default(),
             periods: ShardPeriods {
                 periodic_tasks: Duration::from_secs(60),
                 retry: Duration::from_millis(5),
                 status_timeout: Duration::from_secs(3),
+                catch_up: Duration::from_millis(1),
                 fence_grace: Duration::from_millis(20),
             },
         }
     }
 
+    /// Another coordinator, which takes the leadership of this one, with the same documents and data servers.
+    pub(crate) async fn take_over(&self) -> Self {
+        self.store.revoke_leadership();
+        Self::lead(self.store.clone(), Rc::clone(&self.servers)).await
+    }
+
     /// The controller of [`SHARD`].
     pub(crate) fn controller(&self) -> Rc<TestController> {
+        self.controller_of(SHARD)
+    }
+
+    pub(crate) fn controller_of(&self, id: i64) -> Rc<TestController> {
         ShardController::new(
             CancellationToken::new(),
             self.periods,
@@ -117,8 +133,31 @@ impl Cluster {
             Rc::clone(&self.servers),
             Rc::clone(&self.owner) as Rc<dyn ShardOwner>,
             NAMESPACE,
-            SHARD,
+            id,
         )
+    }
+
+    /// The controller of [`SHARD`], which has a leader: its members serve it as it is stored, and it starts
+    /// without an election.
+    pub(crate) async fn steady_controller(&self) -> Rc<TestController> {
+        let shard = self.shard().await;
+        for member in names(&shard.ensemble) {
+            let is_leader = member == shard.leader.name_or_default();
+            let status = if is_leader {
+                ServingStatus::LEADER
+            } else {
+                ServingStatus::FOLLOWER
+            };
+            self.answers_status(member, shard.term, status, 0);
+        }
+        let controller = self.controller();
+        for member in names(&shard.ensemble) {
+            self.get(member).get_status.expect(SHARD, 0).await;
+        }
+        // The start, then the refresh that it asks for
+        settled(&controller).await;
+        settled(&controller).await;
+        controller
     }
 
     pub(crate) fn get(&self, name: &str) -> Rc<FakeDataServer> {
@@ -226,6 +265,16 @@ impl Cluster {
         changed.await.unwrap();
     }
 
+    /// Has the next `loads` of the status fail: a store that fails makes the metadata load it again.
+    pub(crate) async fn fail_loads(&self, loads: usize) {
+        self.faults.stores.set(1);
+        let changed = self
+            .metadata
+            .patch_shard_status(NAMESPACE, SHARD, |_| Outcome::Changed(()));
+        changed.await.unwrap_err();
+        self.faults.loads.set(loads);
+    }
+
     /// Waits until [`SHARD`] is as `condition` says.
     pub(crate) async fn wait_for(
         &self,
@@ -320,8 +369,8 @@ pub(crate) struct Faults {
     pub(crate) is_applied: Cell<bool>,
     is_held: Cell<bool>,
     released: Notify,
-    /// How many stores have started.
-    pub(crate) started: Cell<usize>,
+    /// Whether the coordinator doesn't hear that it lost the leadership, as while it is paused.
+    pub(crate) is_deaf: Cell<bool>,
 }
 
 impl Faults {
@@ -362,7 +411,6 @@ impl MetadataProvider for FaultyProvider {
         version: &Version,
     ) -> Result<Version, MetadataError> {
         let faults = &self.faults;
-        faults.started.set(faults.started.get() + 1);
         while faults.is_held.get() {
             faults.released.notified().await;
         }
@@ -387,6 +435,9 @@ impl MetadataProvider for FaultyProvider {
 
     async fn leadership_lost(&self) {
         self.provider.leadership_lost().await;
+        if self.faults.is_deaf.get() {
+            std::future::pending::<()>().await;
+        }
     }
 
     fn leader(&self) -> Option<String> {

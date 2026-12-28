@@ -52,6 +52,8 @@ pub struct ShardPeriods {
     /// For the status of a member. The pod of a data server that is gone neither refuses nor answers the
     /// connection, and a coordinator that takes over asks every shard for it before it elects.
     pub status_timeout: Duration,
+    /// Between the first two looks at how far a follower has caught up, then longer and longer.
+    pub catch_up: Duration,
     /// For the members that haven't answered yet once an election has fenced a quorum.
     pub fence_grace: Duration,
 }
@@ -62,6 +64,7 @@ impl Default for ShardPeriods {
             periodic_tasks: Duration::from_secs(60),
             retry: Duration::from_secs(1),
             status_timeout: Duration::from_secs(3),
+            catch_up: Duration::from_millis(100),
             fence_grace: Duration::from_millis(100),
         }
     }
@@ -317,8 +320,11 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
     ///
     /// The controller closes.
     pub(super) async fn turn(&self) -> Result<MutexGuard<'_, Turn>, CoordinatorError> {
-        let turn = self.tasks.ctx().run_until_cancelled(self.turn.lock());
-        turn.await.ok_or(CoordinatorError::ShardClosed)
+        let ctx = self.tasks.ctx();
+        let turn = ctx.run_until_cancelled(self.turn.lock()).await;
+        // It can come at the same time as the close
+        let turn = turn.filter(|_| !ctx.is_cancelled());
+        turn.ok_or(CoordinatorError::ShardClosed)
     }
 
     /// The turn of a change that nobody waits for, with the shard as it is stored by then: it waits for as
