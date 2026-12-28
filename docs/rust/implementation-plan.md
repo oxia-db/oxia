@@ -60,14 +60,20 @@ ends up once the Go code is gone:
 | `oxia-rt` | What Oxia adds to compio: a task that gives way to the others, and a timeout that a simulation replays (§3). Its `test-util` feature, which only the tests turn on, counts the bytes that a thread allocates, for the tests of the data path (D39). Shared with the Rust client (D36), and in this repository for now (D42). | Yes |
 | `oxia-async` | What the tasks of a component are made of: the promise of a value that another task gives, the watch of a value that changes, across threads, and the tasks that share a context and end together. A context is a `CancellationToken` of tokio-util, as Go's `context.Context`. | Yes |
 | `oxia-error`, `oxia-key`, `oxia-crc`, `oxia-backoff`, `oxia-yaml`, `oxia-sharding` | What everything uses, as `common` is in Go, in a crate per function: the statuses of the calls and the errors of the protocol; the keys (their encodings and order, hash, escaping and checks); the checksum of the database's batches; the backoff of the retries; the reading of the configuration files, the durations in them, and what fills their values that aren't set; how a namespace is divided into shards. `oxia-key`, which only the data server uses, is in `crates/oxia-dataserver/`. | Yes |
-| `oxia-lifecycle`, `oxia-net`, `oxia-panic`, `oxia-signal`, `oxia-file`, `oxia-tls`, `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`, `oxia-stream`, `oxia-banner` | How a server starts and closes; the addresses that the servers listen on; the end of a binary on a panic; the signals that end them; the watch of a file that changes, the read of a file and its atomic replacement, over roble's filesystem, and whether two directories are the same; TLS; the logger of the servers, with its options; the metrics and `/metrics`, with their options; the authentication of the calls; the gRPC clients, with their pool and keep-alive, and the headers and the authority of a call; how the handler of a call runs on a server, and what it streams; the banner that the servers print. The admin client, which lives in this repository (D33), is proposed as a crate of its own ([the coordinator and the rest](6-coordinator.md) §6.2). | Yes |
+| `oxia-lifecycle`, `oxia-net`, `oxia-panic`, `oxia-signal`, `oxia-file`, `oxia-tls`, `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`, `oxia-stream`, `oxia-banner` | How a server starts and closes; the addresses that the servers listen on; the end of a binary on a panic; the signals that end them; the watch of a file that changes, the read of a file and its atomic replacement, over roble's filesystem, and whether two directories are the same; TLS; the logger of the servers, with its options; the metrics and `/metrics`, with their options; the authentication of the calls; the gRPC clients, with their pool and keep-alive, the headers and the authority of a call, and what the server of a port is made from; how the handler of a call runs on a server, and what it streams; the banner that the servers print. The admin client, which lives in this repository (D33), is proposed as a crate of its own ([the coordinator and the rest](6-coordinator.md) §6.2). | Yes |
 | fanwal | A shard's log ([architecture](2-architecture.md) §4), from crates.io. `oxia-shard` opens it. | Yes |
 | `oxia-db` | A shard's database on roble ([architecture](2-architecture.md) §5): how the entries of the log change it, the reads, with the secondary indexes, the sessions and the notifications that it stores, and the features that the shards negotiate. | Yes |
 | `oxia-shard` | The shards of a slot, which their director holds: the states of a shard, the quorum of a leader and what it sends its followers, the live sessions, and this member's copy of the shard, its log and its database. It knows nothing of the slots and of the coordinator: no message of the coordinator, which `just rust-shard-boundary` checks. | Yes |
 | `oxia-config` | The configuration of the data server: the keys of its file, their defaults and their checks, with the ports by default, and the shards that a server leads without a coordinator. A crate below those that start from it. | Yes |
 | `oxia-slot` | The slots of the data server and their messages: the gRPC servers of the two ports, grpc-compio's with Oxia's settings, the routing and the checks of the calls ([routing](3-routing.md)), the services, which have their logic, and what changes the whole server, on the ctl slot: the `MANIFEST`, the assignments of the shards, which the data slots watch, and the table of the shards ([routing](3-routing.md) §6). | Yes |
 | `oxia-server` | The data server: its life, from its configuration to the close of the slots, with the shards that it leads without a coordinator. A library that a host process embeds (D3). | Yes |
-| `oxia-coordinator` | The coordinator: the two documents and their providers, the controllers, the scheduler, the management server ([the coordinator and the rest](6-coordinator.md)). A library too, so that a host can embed a whole cluster. | Yes |
+| `oxia-coord-metadata` | The two documents of the coordinator, their encoding, which is Go's, their snapshots and changes, and the providers that keep them: Kubernetes, files and memory ([the coordinator and the rest](6-coordinator.md) §5.4). | Yes |
+| `oxia-coord-balancer` | Where a new shard goes, and the moves that even the shards out. It is pure: a snapshot of the cluster in, a plan out. | Yes |
+| `oxia-coord-config` | The configuration of the coordinator: the keys of its file, their defaults and their checks. | Yes |
+| `oxia-coord-ctl` | The core of the coordinator: the cluster that it manages while it leads, with the controllers of the shards and of the data servers, and the calls to the data servers ([the coordinator and the rest](6-coordinator.md) §5). | Yes |
+| `oxia-coord-reconciler` | The reconciler of the coordinator, which applies the configuration to the cluster, as Go's `reconciler`. | Yes |
+| `oxia-coord-slot` | The slot of the coordinator: its two ports, the admin and health services, and the leadership. | Yes |
+| `oxia-coord-server` | The coordinator: its life, from its configuration to the close of its slot. A library too, so that a host can embed a whole cluster. | Yes |
 | `oxia-cli` | The `oxia-rs` binary (D14), with the commands that have been converted. | Yes |
 | `oxia-maelstrom` | The node that Maelstrom runs, as `oxiad/maelstrom` is today. | No |
 | `oxia-integration` | The end-to-end tests on compio-sim: the simulated cluster, its faults and its checkers ([testing](5-testing.md) §5). | No |
@@ -275,12 +281,15 @@ alone (PR #2114). Most of the three checkpoints are met. What is met, and what i
   Go and half Rust, each switched to the other implementation on its own disk, one at
   a time under load, and back, and it passed on `main`. CI's mixed leg runs Go and Rust
   side by side, but no node there changes implementation.
+- **Phase 5.** The coordinator is on `main` with its rebalancing, its splits and three of
+  its providers, on Kubernetes, on files and in memory (D59), started before phase 4
+  (D60). `oxia-rs coordinator` runs it. Its raft provider, the commands and the backups
+  are left.
 
 Still open from these phases: a rolling upgrade and downgrade in CI; the clients'
 suites in CI; and the suites of `tests/`, none of them converted.
 
-Next are phase 4, the performance, phase 5, the coordinator and the rest, and phase 6,
-the first release.
+Next are phase 4, the performance, the rest of phase 5, and phase 6, the first release.
 
 Every milestone that adds code, once done:
 
@@ -380,12 +389,12 @@ the runs are those of its published report ([goals](1-goals.md) §2).
 ### Phase 5: the coordinator and the rest
 
 Everything is in Rust when the first release is out (D18), so this comes before it.
-It comes after phases 1 to 4, and not beside them (D38). What it takes is in
+The coordinator came before phase 4 (D60). How it is built, and what is left, are in
 [the coordinator and the rest](6-coordinator.md).
 
-- The coordinator, with its metadata providers. The raft one is built on tikv's `raft`
-  library, over the Go node's files, with a gRPC protocol between coordinators (D19).
-  The ConfigMap one makes plain HTTP calls to Kubernetes, to start with (D29).
+- The coordinator, which is built, but for the raft provider. That one is built on tikv's
+  `raft` library, over the Go node's files, with a gRPC protocol between coordinators
+  (D19).
 - The command-line tools, on the Rust client and on an admin client that lives in this
   repository (D33). `oxia pebble` is removed (D31).
 - Backups, as far as the Go implementation has come by then (D34).

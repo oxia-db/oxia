@@ -66,7 +66,7 @@ pub enum Method {
     DeleteShard,
     RemoveObserver,
     FreezeShard,
-    /// It changes nothing, and isn't among the recorded ones.
+    /// It changes nothing, and isn't among the [recorded](super::Coordinators::calls) ones.
     GetStatus,
 }
 
@@ -188,7 +188,8 @@ impl Record {
     }
 }
 
-/// Holds the first step of a coordinator that a test looks for. Dropped, it lets the coordinator go on.
+/// Holds the first step of a coordinator that a test looks for, from
+/// [`Coordinators::hold`](super::Coordinators::hold). Dropped, it lets the coordinator go on.
 #[must_use = "dropped, it holds nothing"]
 pub struct Hold {
     record: Arc<Record>,
