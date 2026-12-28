@@ -395,10 +395,12 @@ async fn wait_for(done: impl Fn() -> bool) {
     }
 }
 
+/// A snapshot that has taken its place makes its member a follower, also when its leader crashes before
+/// the answer reaches it.
 #[test]
-fn test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow() {
+fn test_follower_whose_leader_crashes_once_its_snapshot_installs_follows() {
     costly_scenario(
-        "test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow",
+        "test_follower_whose_leader_crashes_once_its_snapshot_installs_follows",
         || async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
             let cluster = Cluster::new(3, cores);
@@ -444,11 +446,11 @@ fn test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow()
             match coordinator.check_status(follower).await {
                 Ok(status)
                     if status.term == coordinator.term()
-                        && status.status != ServingStatus::FOLLOWER
+                        && status.status == ServingStatus::FOLLOWER
                         && status.commit_offset >= head => {}
                 status => failures.push(format!(
-                    "the follower whose snapshot answer failed has {:?}, not the snapshot up to {head} \
-                     without following in term {}",
+                    "the follower whose snapshot answer failed has {:?}, and doesn't follow with the \
+                     snapshot up to {head} in term {}",
                     status.map(|status| (status.term, status.status, status.commit_offset)),
                     coordinator.term()
                 )),
