@@ -533,6 +533,11 @@ work, so the times say how large, and not how exact.
   in Kubernetes and 24 on files, with elections on both sides, and in 16 in the middle of a
   split.
 - **The same configuration of the process** did for both.
+- **A cluster half Go and half Rust** held for 12 minutes under faults: 6 data servers and 6
+  coordinators, with the leadership moved 11 times between the two languages, a data server
+  drained, and four killed.
+- **A data server that was drained can't come back** under its old name, in either language:
+  the coordinator refuses it, and logs so.
 
 ## 6. What is left
 
