@@ -194,7 +194,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<
     async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
         let (quorum, head) = (&self.inner.quorum, &new_follower.head);
         let joining = quorum.ctx().run_until_cancelled(self.inner.joins.lock());
-        let role = Role::Leader;
+        let role = Role::Fenced;
         let _joining = joining.await.ok_or(ShardError::NotLeader { role })?;
         let db = self.db()?;
         if let Some(supported) = &new_follower.features_supported {
@@ -220,7 +220,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<
     ) -> Result<(), ShardError> {
         let quorum = &self.inner.quorum;
         let joining = quorum.ctx().run_until_cancelled(self.inner.joins.lock());
-        let role = Role::Leader;
+        let role = Role::Fenced;
         let _joining = joining.await.ok_or(ShardError::NotLeader { role })?;
         quorum.remove_observer(follower, target_shard).await
     }

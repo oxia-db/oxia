@@ -116,13 +116,16 @@ async fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
             head: follower_head("f1", (INVALID_TERM, INVALID_OFFSET), None),
             ..NewFollower::default()
         };
-        for refused in [
-            leader.add_follower(follower).await,
-            leader.freeze(1, true).await.map(drop),
+        for err in [
+            leader.add_follower(follower).await.unwrap_err(),
+            leader.remove_observer(1, "f1", 1).await.unwrap_err(),
         ] {
-            let err = refused.unwrap_err();
-            assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+            let role = Role::Fenced;
+            let is_fenced = matches!(err, ShardError::NotLeader { role: r } if r == role);
+            assert!(is_fenced, "{err}");
         }
+        let err = leader.freeze(1, true).await.unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let (log, db, _) = shard.close_state().await;
         close_files(log, db).await.unwrap();
     })
