@@ -51,6 +51,9 @@ pub struct ShardPeriods {
     pub catch_up: Duration,
     /// For the members that haven't answered yet once an election has fenced a quorum.
     pub fence_grace: Duration,
+    /// For the children of a split to catch up with what their parent has at one moment, and while it is
+    /// frozen, as Go's `DefaultCatchUpRoundTimeout`.
+    pub split_round: Duration,
 }
 
 impl Default for ShardPeriods {
@@ -60,6 +63,7 @@ impl Default for ShardPeriods {
             status_timeout: Duration::from_secs(3),
             catch_up: Duration::from_millis(100),
             fence_grace: Duration::from_millis(100),
+            split_round: Duration::from_secs(10),
         }
     }
 }

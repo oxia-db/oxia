@@ -116,6 +116,7 @@ impl Cluster {
                 status_timeout: Duration::from_secs(3),
                 catch_up: Duration::from_millis(1),
                 fence_grace: Duration::from_millis(20),
+                split_round: Duration::from_secs(10),
             },
             _logs: tracing::subscriber::set_default(logs),
         }

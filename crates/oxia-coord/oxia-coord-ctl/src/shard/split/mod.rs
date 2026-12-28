@@ -27,20 +27,23 @@
 //!      |             +-----------+  they keep those of their range (`bootstrap`)
 //!      |                   |
 //!  the parent        +-----------+  a majority of each child applies what the parent has committed
-//!  has a new    <----| CatchUp   |
+//!  has a new    <----| CatchUp   |  (`catch_up`)
 //!  term              +-----------+
 //!      ^                   |
 //!      |             +-----------+  the parent is frozen, as it takes no more writes, and the same
-//!      +-------------| Cutover   |  majorities apply the last ones
+//!      +-------------| Cutover   |  majorities apply the last ones (`cut_over`)
 //!                    +-----------+
 //!                          |        the point of no return: the parent has a new term, without a leader
 //!                    +-----------+
-//!                    | Finalize  |  the parent is fenced in it
+//!                    | Finalize  |  the parent is fenced in it (`complete`)
 //!                    +-----------+
 //!                          |
 //!                          v
 //!   the children are shards as any other, which need their first leader, and the parent is being deleted
 //! ```
+//!
+//! Before the point of no return, a split can be given up (`abort`): the parent goes on alone, and the children are
+//! being deleted.
 //!
 //! What is stored is as Go's coordinator stores it, so that one can go on with the split of the other.
 //!
@@ -48,7 +51,8 @@
 //!
 //! The clients use the parent until the point of no return, and it can elect between any two steps. Its new
 //! term ends the streams to the children, so the split starts over: `parent_term_at_bootstrap` isn't the term
-//! of the parent any more. A step that an election overtakes stores nothing.
+//! of the parent any more. No step but the cutover holds the turn of the parent while it waits, and the
+//! cutover does so for 10 s at most. A step that an election overtakes stores nothing.
 //!
 //! The streams of the parent are of its term, and only open to a member that is in the same one. So the
 //! children take it at the bootstrap, and nobody leads them in it: their first election takes the next one.
@@ -70,8 +74,32 @@
 //! No election of the child could tell that this one is wrong: it ends last, and in the highest term that there
 //! is. So the split waits for that member. If it doesn't come back in time, the split is given up, which needs
 //! nothing of the children.
+//!
+//! # The freeze
+//!
+//! The parent is only frozen once `Cutover` is stored, in the term that it has then. From the freeze to the
+//! point of no return is one turn, so that no election comes in between: its leader would take writes that the
+//! children never get. A frozen leader never takes writes again, whatever happens: the parent goes on in a new
+//! term, with a leader that isn't frozen. So a coordinator that doesn't lead any more can't end the freeze of
+//! the next one.
+//!
+//! - **The children are too slow, or the leader dies**: the parent elects, still in this turn. The leader is
+//!   asked for the freeze again each time that the children are looked at, so one that dies, or restarts and has
+//!   lost the freeze, ends the cutover at once.
+//! - **The coordinator dies**: the next one goes on with the cutover, or gives the split up, with an election.
+//! - **The store of the point of no return fails**: the parent stays frozen until the status can be read, as the
+//!   store may have been applied.
+//!
+//! # The end
+//!
+//! It is one store, so that the clients see the parent, or both children, and never a mix. Past the point of
+//! no return, a majority of each child has all of its data, so its first election, by its own controller, is
+//! one as any other.
 
 mod bootstrap;
+mod catch_up;
+mod cutover;
+mod end;
 mod step;
 
 #[cfg(test)]
