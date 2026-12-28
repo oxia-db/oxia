@@ -50,8 +50,9 @@ fn is_settled(status: &ClusterStatus) -> bool {
     })
 }
 
-/// A cluster with these shards, whose data servers all serve. It runs no round by itself, as its configuration
-/// can't be read, but those that a test makes with the configuration of the data servers `configured`.
+/// A cluster with these shards, whose data servers all serve. It runs no round but those that a test makes, with the
+/// configuration of the data servers `configured`: its own first round fails, as the configuration can't be read
+/// until the shards have settled, and the next one is far away.
 async fn idle(
     names: &[&str],
     shards: &[(i64, ShardMetadata)],
@@ -59,12 +60,14 @@ async fn idle(
 ) -> (Fixture, Leader, ClusterConfiguration) {
     let stored: Vec<_> = names.iter().map(|name| (*name, RUNNING)).collect();
     let status = with_data_servers(status(&[("ns", shards)]), &stored);
-    let fixture = Fixture::serving(names, config(names, &[]), status).await;
+    let namespaces = [namespace("ns", shards.len() as u32, 2)];
+    let fixture = Fixture::serving(names, config(names, &namespaces), status).await;
     let leader = fixture.lead_without_config().await;
     eventually(|| leader.are_available(names)).await;
     fixture.wait_for(is_settled).await;
-    let configured = config(configured, &[namespace("ns", shards.len() as u32, 2)]);
-    (fixture, leader, configured)
+    fixture.faults.is_config_broken.set(false);
+    eventually(|| leader.metadata.is_config_current()).await;
+    (fixture, leader, config(configured, &namespaces))
 }
 
 /// Go's TestSchedulerRunsARoundEveryInterval too: the first round finds no data server that answers, and the next

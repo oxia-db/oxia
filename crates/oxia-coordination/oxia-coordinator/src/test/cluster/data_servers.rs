@@ -213,9 +213,10 @@ async fn test_data_server_reconciler_reconcile_returns_status_errors() {
         .await;
     settle().await;
 
-    fixture.faults.status_stores.set(1);
-    leader.metadata.allocate_shard_ids(1).await.unwrap_err();
     fixture.faults.status_loads.set(3);
+    fixture.faults.status_stores.set(1);
+    let stored = leader.metadata.allocate_shard_ids(1).await;
+    stored.unwrap_err();
     fixture.faults.stores_before.set(0);
     fixture
         .edit(|config| config.servers.push(server("s2")))

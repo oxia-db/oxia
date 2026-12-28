@@ -243,10 +243,10 @@ async fn test_namespace_reconciler_reconcile_returns_creation_error() {
     assert!(!fixture.status().await.namespaces.contains_key("third"));
 
     // The status can't be read either: a store that fails leaves no snapshot of it
+    fixture.faults.status_loads.set(usize::MAX);
     fixture.faults.status_stores.set(1);
     let stored = leader.metadata.allocate_shard_ids(1).await;
     stored.unwrap_err();
-    fixture.faults.status_loads.set(usize::MAX);
     leader.reconcile_namespaces(&more).await.unwrap_err();
     fixture.faults.status_loads.set(0);
     assert!(leader.reconcile_namespaces(&more).await.unwrap());
