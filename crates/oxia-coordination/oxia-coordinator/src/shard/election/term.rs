@@ -14,6 +14,8 @@
 
 //! The new term, which is stored before any data server hears of it.
 
+use std::rc::Rc;
+
 use oxia_metadata::{MetadataProvider, Outcome};
 use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, DataServerIdentity, EnsembleChangeMetadata, ShardMetadata,
@@ -40,11 +42,17 @@ impl<P: MetadataProvider, C> ShardController<P, C> {
     ) -> Result<(ShardMetadata, NewTermOptions), CoordinatorError> {
         // Before the store: a load that fails takes no term
         let config = self.metadata.config().await?;
+        // One that is older than what is stored would take a member back to the addresses that it had then
+        let registrations = if self.metadata.is_config_current() {
+            Rc::clone(&config)
+        } else {
+            Rc::default()
+        };
         let status = self.metadata.status().await?;
         let shard = self
             .metadata
             .patch_shard_status(&self.namespace, self.shard, |shard| {
-                match start_term(shard, change, &config, &status) {
+                match start_term(shard, change, &registrations, &status) {
                     Ok(()) => Outcome::Changed(Ok(shard.clone())),
                     Err(error) => Outcome::Unchanged(Err(error)),
                 }

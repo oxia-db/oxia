@@ -20,7 +20,7 @@ use std::rc::Rc;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use oxia_async::Tasks;
-use oxia_backoff::backoff::{new_back_off, new_back_off_with_initial_interval};
+use oxia_backoff::backoff::new_back_off_with_initial_interval;
 use oxia_error::ProtocolError;
 use oxia_metadata::error::MetadataError;
 use oxia_metadata::{MetadataProvider, Outcome};
@@ -201,7 +201,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             shard,
             ..Default::default()
         };
-        for wait in new_back_off() {
+        for wait in new_back_off_with_initial_interval(self.periods.catch_up) {
             match self.provider.get_status(follower, &request).await {
                 Ok(status) if status.commit_offset >= offset => {
                     info!(
@@ -243,24 +243,26 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
                 .patch_shard_status(&self.namespace, self.shard, |shard| {
                     // Another coordinator may have elected a leader meanwhile
                     if shard.term != term {
-                        return Outcome::Unchanged(());
+                        return Outcome::Unchanged(false);
                     }
                     let change = shard.ensemble_change.take();
                     let is_changed = change.is_some() || has_ensemble;
                     add_pending_deletion(shard, change.as_ref().map(|change| &*change.from));
                     shard.ensemble_caught_up |= has_ensemble;
                     if is_changed {
-                        Outcome::Changed(())
+                        Outcome::Changed(true)
                     } else {
-                        Outcome::Unchanged(())
+                        Outcome::Unchanged(false)
                     }
                 });
             match stored.await {
-                Ok(()) => {
-                    info!(
-                        shard = self.shard,
-                        term, has_ensemble, "The ensemble has caught up with the leader"
-                    );
+                Ok(is_stored) => {
+                    if is_stored {
+                        info!(
+                            shard = self.shard,
+                            term, has_ensemble, "The ensemble has caught up with the leader"
+                        );
+                    }
                     return;
                 }
                 // Nothing is left to store of a shard that is deleted

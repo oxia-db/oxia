@@ -108,13 +108,13 @@ impl<P: MetadataProvider, C: CoordinationProvider> DataServerController<P, C> {
             is_handshaking: Cell::new(false),
             features: RefCell::default(),
             running_gauge: new_sync_gauge(
-                "oxia_coordinator_node_running",
+                "oxia_coordinator_node_running_count",
                 "Whether the dataServer is considered to be running by the coordinator",
                 Unit::NONE,
                 &labels,
             ),
             failed_health_checks: new_counter(
-                "oxia_coordinator_node_health_checks_failed",
+                "oxia_coordinator_node_health_checks_failed_count",
                 "The number of failed health checks to a dataServer",
                 Unit::NONE,
                 &labels,

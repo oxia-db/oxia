@@ -124,7 +124,27 @@ What follows for the Rust coordinator:
 A fourth, in memory, is for tests and Maelstrom.
 
 - **File.** Simple to match, and the lock is the same kind on both sides, an `flock`,
-  so a Go and a Rust coordinator exclude each other on one directory.
+  so a Go and a Rust coordinator exclude each other on one directory. It is why a write
+  can't put a new file in place by a rename: nobody would have locked that one. Go's plain
+  overwrite loses the document if a crash cuts it.
+  - **The copy.** The Rust provider writes and syncs a copy beside the file first,
+    `.cluster-status.json.storing`, and removes it once the file is written and synced. The
+    next Rust coordinator that leads finds a copy only if a store was cut. It writes the
+    file again from it if the file has only the beginning of the copy, or can't be read, as
+    with the zeros that some file systems leave after a crash of the machine. Any other
+    document is kept.
+  - **A Go coordinator doesn't look at the copy.** If it is the first to lead after a store
+    of a Rust one was cut, it finds what the crash left, as after a crash of a Go one: an
+    empty file, which it takes for a new cluster, or one that it can't read, on which it
+    stops, or a beginning that it takes for the whole. So after a crash, let a Rust
+    coordinator lead once before going back to Go, or, if there is a copy, put it in the
+    place of the file while no coordinator runs.
+  - **The configuration** is stored the same way, with `.cluster.yaml.storing`, so the
+    coordinator has to be able to write in its directory, and not only the file. If a store
+    is cut while an operator saves a configuration that can't be read, the coordinator goes
+    back to the one of that store.
+  - **The version** changes with the content, whoever wrote it, so a store never writes over
+    what an operator did since.
 - **ConfigMap.** The calls are few: get, create, apply and watch one ConfigMap, and get,
   create and update one Lease. The Rust coordinator makes them as plain HTTP calls, to
   start with (D29, §6.1). The Lease has to be taken and renewed by client-go's rules,
@@ -315,7 +335,7 @@ that open from then on.
 | Part | What it takes |
 |---|---|
 | The documents | A YAML reader with YAML 1.1's rules, which gives Go's values for every document Go accepts and may accept more (D30). protobuf's JSON mapping for the messages of `metadata.proto`. A writer whose output the Go reader takes back unchanged. Golden documents written by Go, and read by Go after Rust wrote them, from phase 0. |
-| The file provider | Small. The same `flock`, the same plain overwrite. |
+| The file provider | Small. The same `flock`, and an overwrite of the same file, with a copy beside it (§3.2). |
 | The ConfigMap provider | Plain HTTP calls to the API server, on compio, with no Kubernetes client library, to start with (D29). What they have to cover is below the table. |
 | The raft provider | §4. |
 | The RPC client to data servers | The `rpc` module's client side, which the data server already needs for replication. |

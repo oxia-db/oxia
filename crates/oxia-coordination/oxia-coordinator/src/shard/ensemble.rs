@@ -82,7 +82,8 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         if self.metadata.status().await?.has_left(to) {
             return Err(CoordinatorError::DataServerLeft(to.to_owned()));
         }
-        let config = self.metadata.config().await?;
+        // Not an older one, where it may have other addresses
+        let config = self.metadata.current_config().await?;
         let registered = config.data_server(to);
         let to = registered.ok_or_else(|| MetadataError::DataServerMissing(to.to_owned()))?;
         let features = |server: &str| self.owner.supported_features(server);

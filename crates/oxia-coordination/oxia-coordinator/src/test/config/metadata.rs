@@ -155,10 +155,10 @@ fn test_metadata_options_apply_legacy_cluster_config_path_other_providers() {
 }
 
 /// Go's `TestCoordinator_MultipleMetadataProviders`, in `cmd/coordinator`, too. The error of a provider
-/// that isn't there says which are, and that Go's others aren't there yet.
+/// that isn't there says which are, and that `raft` isn't yet.
 #[test]
 fn test_provider_options_validate() {
-    for provider in [PROVIDER_MEMORY, PROVIDER_CONFIGMAP] {
+    for provider in [PROVIDER_FILE, PROVIDER_MEMORY, PROVIDER_CONFIGMAP] {
         let yaml =
             format!("metadata: {{ providerName: {provider}, kubernetes: {{ namespace: oxia }} }}");
         let config = read(&yaml, Config::default()).unwrap();
@@ -171,14 +171,14 @@ fn test_provider_options_validate() {
         matches!(error, CoordinatorError::NamespaceMissing),
         "{error:?}"
     );
-    for provider in ["file", "raft", "etcd", ""] {
+    for provider in ["raft", "etcd", ""] {
         let yaml = format!("metadata: {{ providerName: {provider:?} }}");
         let error = read(&yaml, Config::default()).unwrap_err();
         assert_eq!(
             error.to_string(),
             format!(
-                "metadata.providerName must be one of \"configmap\", or \"memory\" for the tests, not \
-                 {provider:?}: the Rust coordinator doesn't have \"file\" and \"raft\" yet"
+                "metadata.providerName must be one of \"file\", \"configmap\" or \"memory\", not \
+                 {provider:?}: the Rust coordinator doesn't have \"raft\" yet"
             )
         );
     }

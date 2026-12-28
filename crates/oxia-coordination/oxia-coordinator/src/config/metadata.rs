@@ -19,16 +19,20 @@ use oxia_yaml::{fill_unset, null_as_default};
 use rustix::system::uname;
 use serde::Deserialize;
 
+use super::FileConfig;
 use crate::error::CoordinatorError;
 
 #[cfg(test)]
 #[path = "../test/config/metadata.rs"]
 mod tests;
 
+/// The provider that keeps the metadata in two files, for a coordinator that runs alone.
+pub const PROVIDER_FILE: &str = "file";
+
 /// The provider that keeps the metadata in two `ConfigMap`s of Kubernetes.
 pub const PROVIDER_CONFIGMAP: &str = "configmap";
 
-/// The provider that keeps the metadata in memory, for the tests.
+/// The provider that keeps the metadata in memory, for the tests: they end with the coordinator.
 pub const PROVIDER_MEMORY: &str = "memory";
 
 /// What the deprecated `cluster.configPath` starts with if it names a `ConfigMap`.
@@ -44,9 +48,12 @@ pub struct MetadataConfig {
     /// restarts, such as the name of its pod. By default, that of its host.
     #[serde(deserialize_with = "null_as_default")]
     pub name: String,
-    /// Where they are: [`PROVIDER_CONFIGMAP`], or [`PROVIDER_MEMORY`]. It has no default.
+    /// Where they are: [`PROVIDER_FILE`], [`PROVIDER_CONFIGMAP`] or [`PROVIDER_MEMORY`]. It has no default.
     #[serde(deserialize_with = "null_as_default")]
     pub provider_name: String,
+    /// Of the provider [`PROVIDER_FILE`].
+    #[serde(deserialize_with = "null_as_default")]
+    pub file: FileConfig,
     /// Of the provider [`PROVIDER_CONFIGMAP`].
     #[serde(deserialize_with = "null_as_default")]
     pub kubernetes: KubernetesConfig,
@@ -116,6 +123,7 @@ impl MetadataConfig {
         let Self {
             name,
             provider_name,
+            file,
             kubernetes:
                 KubernetesConfig {
                     namespace,
@@ -125,21 +133,27 @@ impl MetadataConfig {
         } = other;
         fill_unset(&mut self.name, name);
         fill_unset(&mut self.provider_name, provider_name);
+        // Whole: a name of the flags may not be in the directory of the file. In Go too, the section replaces
+        // the flags
+        fill_unset(&mut self.file, file);
         fill_unset(&mut self.kubernetes.namespace, namespace);
         fill_unset(&mut self.kubernetes.status_name, status_name);
         fill_unset(&mut self.kubernetes.config_name, config_name);
     }
 
-    /// Takes the namespace and the name of the cluster configuration from the deprecated
-    /// `cluster.configPath`, as Go's `ApplyLegacyClusterConfigPath`.
+    /// Takes where the cluster configuration is from the deprecated `cluster.configPath`, as Go's
+    /// `ApplyLegacyClusterConfigPath`: a file, or `configmap:<namespace>/<name>`.
     pub(super) fn set_config_path(&mut self, config_path: &str) -> Result<(), CoordinatorError> {
-        let Some(path) = config_path.strip_prefix(CONFIGMAP_PREFIX) else {
-            return Ok(());
+        let config_map = config_path.strip_prefix(CONFIGMAP_PREFIX);
+        let config_map = match (self.provider_name.as_str(), config_map) {
+            (PROVIDER_CONFIGMAP, Some(config_map)) => config_map,
+            (PROVIDER_FILE, None) => return self.file.set_config_path(config_path.as_ref()),
+            (PROVIDER_FILE, Some(_)) => {
+                return Err(CoordinatorError::ConfigPathNotFile(config_path.to_owned()));
+            }
+            _ => return Ok(()),
         };
-        if self.provider_name != PROVIDER_CONFIGMAP {
-            return Ok(());
-        }
-        let (namespace, name) = path
+        let (namespace, name) = config_map
             .split_once('/')
             .filter(|(namespace, name)| !namespace.is_empty() && !name.is_empty())
             .ok_or_else(|| CoordinatorError::ConfigPathInvalid(config_path.to_owned()))?;
@@ -161,6 +175,7 @@ impl MetadataConfig {
         if self.name.is_empty() {
             self.name = uname().nodename().to_string_lossy().into_owned();
         }
+        self.file.fill_defaults();
         if self.kubernetes.status_name.is_empty() {
             self.kubernetes.status_name = "oxia-cluster-status".to_owned();
         }
@@ -177,7 +192,7 @@ impl MetadataConfig {
             PROVIDER_CONFIGMAP if self.kubernetes.namespace.is_empty() => {
                 Err(CoordinatorError::NamespaceMissing)
             }
-            PROVIDER_CONFIGMAP | PROVIDER_MEMORY => Ok(()),
+            PROVIDER_FILE | PROVIDER_CONFIGMAP | PROVIDER_MEMORY => Ok(()),
             other => Err(CoordinatorError::ProviderInvalid(other.to_owned())),
         }
     }
