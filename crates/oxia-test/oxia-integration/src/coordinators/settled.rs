@@ -16,7 +16,7 @@
 
 use std::time::Duration;
 
-use oxia_coordinator::rpc::{CoordinationProvider, GrpcCoordinationProvider};
+use oxia_coord::rpc::{CoordinationProvider, GrpcCoordinationProvider};
 use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, DataServerIdentity, DataServerState, ShardMetadata,

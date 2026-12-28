@@ -22,7 +22,9 @@ use std::time::Duration;
 
 use compio_sim::rand::below;
 use oxia_coord_metadata::error::MetadataError;
-use oxia_coord_metadata::{Document, DocumentKind, MemoryProvider, MetadataProvider, Version, Versioned};
+use oxia_coord_metadata::{
+    Document, DocumentKind, MemoryProvider, MetadataProvider, Version, Versioned,
+};
 use oxia_proto::io::oxia::proto::v1::ClusterStatus;
 use oxia_server::CancellationToken;
 

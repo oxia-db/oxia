@@ -2572,7 +2572,8 @@ dependencies = [
  "oxia-async",
  "oxia-banner",
  "oxia-config",
- "oxia-coordinator",
+ "oxia-coord-config",
+ "oxia-coord-server",
  "oxia-error",
  "oxia-logging",
  "oxia-metrics",
@@ -2625,6 +2626,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-coord"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "futures-util",
+ "getrandom 0.4.3",
+ "grpc-compio",
+ "http",
+ "oxia-async",
+ "oxia-backoff",
+ "oxia-coord-balancer",
+ "oxia-coord-metadata",
+ "oxia-error",
+ "oxia-key",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-sharding",
+ "oxia-tls",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "oxia-coord-balancer"
 version = "0.0.0-dev"
 dependencies = [
@@ -2632,6 +2663,29 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "oxia-coord-config"
+version = "0.0.0-dev"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "oxia-async",
+ "oxia-auth",
+ "oxia-file",
+ "oxia-logging",
+ "oxia-metrics",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-tls",
+ "oxia-yaml",
+ "rustix",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2666,45 +2720,62 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-coordinator"
+name = "oxia-coord-server"
+version = "0.0.0-dev"
+dependencies = [
+ "bytes",
+ "compio",
+ "compio-dst",
+ "grpc-compio",
+ "http",
+ "jsonwebtoken",
+ "oxia-async",
+ "oxia-auth",
+ "oxia-coord",
+ "oxia-coord-config",
+ "oxia-coord-metadata",
+ "oxia-coord-slot",
+ "oxia-error",
+ "oxia-lifecycle",
+ "oxia-metrics",
+ "oxia-net",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-tls",
+ "rcgen",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "oxia-coord-slot"
 version = "0.0.0-dev"
 dependencies = [
  "buffa",
  "bytes",
  "compio",
  "compio-dst",
- "futures-util",
- "getrandom 0.4.3",
  "grpc-compio",
  "http",
- "jsonwebtoken",
  "oxia-async",
  "oxia-auth",
  "oxia-backoff",
- "oxia-coord-balancer",
+ "oxia-coord",
+ "oxia-coord-config",
  "oxia-coord-metadata",
  "oxia-error",
- "oxia-file",
  "oxia-key",
- "oxia-lifecycle",
- "oxia-logging",
  "oxia-metrics",
- "oxia-net",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
- "oxia-sharding",
  "oxia-stream",
  "oxia-tls",
- "oxia-yaml",
- "rcgen",
- "rustix",
- "serde",
- "serde_json",
- "thiserror",
  "tokio",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -2784,8 +2855,10 @@ dependencies = [
  "oxia-async",
  "oxia-backoff",
  "oxia-config",
+ "oxia-coord",
+ "oxia-coord-config",
  "oxia-coord-metadata",
- "oxia-coordinator",
+ "oxia-coord-server",
  "oxia-error",
  "oxia-key",
  "oxia-metrics",

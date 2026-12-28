@@ -69,7 +69,10 @@ ends up once the Go code is gone:
 | `oxia-server` | The data server: its life, from its configuration to the close of the slots, with the shards that it leads without a coordinator. A library that a host process embeds (D3). | Yes |
 | `oxia-coord-metadata` | The two documents of the coordinator, their encoding, which is Go's, their snapshots and changes, and the providers that keep them: Kubernetes, files and memory ([the coordinator and the rest](6-coordinator.md) §5.4). | Yes |
 | `oxia-coord-balancer` | Where a new shard goes, and the moves that even the shards out. It is pure: a snapshot of the cluster in, a plan out. | Yes |
-| `oxia-coordinator` | The coordinator: its life, its configuration and its ports, the cluster that it manages while it leads, with the controllers of the shards and of the data servers, and the admin service ([the coordinator and the rest](6-coordinator.md) §5). A library too, so that a host can embed a whole cluster. | Yes |
+| `oxia-coord-config` | The configuration of the coordinator: the keys of its file, their defaults and their checks. | Yes |
+| `oxia-coord` | The core of the coordinator: the cluster that it manages while it leads, with the controllers of the shards and of the data servers, and the calls to the data servers ([the coordinator and the rest](6-coordinator.md) §5). | Yes |
+| `oxia-coord-slot` | The slot of the coordinator: its two ports, the admin and health services, and the leadership. | Yes |
+| `oxia-coord-server` | The coordinator: its life, from its configuration to the close of its slot. A library too, so that a host can embed a whole cluster. | Yes |
 | `oxia-cli` | The `oxia-rs` binary (D14), with the commands that have been converted. | Yes |
 | `oxia-maelstrom` | The node that Maelstrom runs, as `oxiad/maelstrom` is today. | No |
 | `oxia-integration` | The end-to-end tests on compio-sim: the simulated cluster, its faults and its checkers ([testing](5-testing.md) §5). | No |

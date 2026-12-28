@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use clap::Parser;
 use clap::error::ErrorKind;
-use oxia_coordinator::config::{KubernetesConfig, PROVIDER_CONFIGMAP};
+use oxia_coord_config::{KubernetesConfig, PROVIDER_CONFIGMAP};
 
 use super::*;
 
@@ -142,7 +142,7 @@ fn test_coordinator_refuses_deprecated_flags() {
 fn test_coordinator_of_the_helm_chart() {
     let file = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../oxia-coordinator/oxia-coordinator/testdata/config/helm.yaml"
+        "/../oxia-coordinator/oxia-coord-config/testdata/config/helm.yaml"
     );
     let cmd = parse(&["--sconfig", file]);
 

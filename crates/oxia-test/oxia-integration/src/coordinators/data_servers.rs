@@ -16,8 +16,8 @@
 
 use std::sync::Arc;
 
-use oxia_coordinator::error::CoordinatorError;
-use oxia_coordinator::rpc::{
+use oxia_coord::error::CoordinatorError;
+use oxia_coord::rpc::{
     CoordinationProvider, GrpcAssignmentsStream, GrpcCoordinationProvider, GrpcHealthWatch,
 };
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;

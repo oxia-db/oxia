@@ -22,8 +22,8 @@ use std::collections::BTreeMap;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use oxia_proto::io::oxia::proto::v1::AntiAffinity;
 use oxia_coord_balancer::{ClusterStats, DataServerStats, NamespaceStats, ShardStats, plan};
+use oxia_proto::io::oxia::proto::v1::AntiAffinity;
 
 fn main() {
     for (servers_per_zone, used, namespaces, shards) in [

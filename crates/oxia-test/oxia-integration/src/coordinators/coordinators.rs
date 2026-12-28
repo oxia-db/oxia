@@ -20,11 +20,11 @@ use compio_sim::machine::{self, Machine};
 use compio_sim::net::{self, Group};
 use compio_sim::rand::below;
 use oxia_async::Tasks;
-use oxia_coordinator::Coordinator;
-use oxia_coordinator::config::Config;
-use oxia_coordinator::error::CoordinatorError;
-use oxia_coordinator::rpc::GrpcCoordinationProvider;
+use oxia_coord::rpc::GrpcCoordinationProvider;
+use oxia_coord_config::Config;
 use oxia_coord_metadata::{Document, MemoryProvider, MemoryStore, MetadataProvider};
+use oxia_coord_server::Coordinator;
+use oxia_coord_server::error::ServerError;
 use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, Coordinator as CoordinatorIdentity, DataServerIdentity,
     Namespace,
@@ -57,7 +57,7 @@ const INTERNAL_PORT: u16 = 6649;
 /// [hold](Self::hold) a coordinator at one.
 pub struct Coordinators<'c> {
     pub(super) cluster: &'c Cluster,
-    hosts: Vec<Host<CoordinatorError>>,
+    hosts: Vec<Host<ServerError>>,
     store: MemoryStore,
     /// Changes the documents from the outside, and never leads.
     operator: MemoryProvider,

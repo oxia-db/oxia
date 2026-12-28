@@ -18,8 +18,8 @@ use std::path::PathBuf;
 use clap::{ArgAction, Args};
 use oxia_async::{CancellationToken, Tasks};
 use oxia_banner::Banner;
-use oxia_coordinator::config::{Config, CoordinatorConfig};
-use oxia_coordinator::{Coordinator, Lifecycle};
+use oxia_coord_config::{Config, CoordinatorConfig};
+use oxia_coord_server::{Coordinator, Lifecycle};
 use oxia_signal::notify_context;
 use oxia_tls::TlsOptions;
 
