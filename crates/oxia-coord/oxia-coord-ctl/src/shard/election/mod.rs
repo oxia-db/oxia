@@ -90,4 +90,5 @@ mod fence;
 mod pinned;
 mod term;
 
+pub(super) use self::fence::majority;
 pub(super) use self::term::registered;
