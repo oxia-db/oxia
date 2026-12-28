@@ -354,6 +354,18 @@ impl<'c> Coordinators<'c> {
             .change(|state| state.statuses.push(loaded.document));
     }
 
+    /// Breaks the configuration that is stored, which no coordinator can read any more, or repairs it.
+    ///
+    /// # Panics
+    ///
+    /// As [`config`](Self::config).
+    pub async fn set_config_broken(&self, is_broken: bool) {
+        self.record
+            .change(|state| state.is_config_broken = is_broken);
+        // Another version of it, which the coordinators hear of
+        self.configure(|_| {}).await;
+    }
+
     /// Waits until the status that is stored is as `is` asks.
     ///
     /// # Errors
