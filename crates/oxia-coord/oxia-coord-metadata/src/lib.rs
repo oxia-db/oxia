@@ -24,6 +24,14 @@ pub mod error;
 mod file;
 /// Not in a simulated build, where nothing speaks HTTP to an API server.
 #[cfg(not(compio_sim))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "what uses it comes in the next patches"
+    )
+)]
 mod kubernetes;
 mod memory;
 mod metadata;
