@@ -52,9 +52,9 @@ impl<F: Fs> roble::Env for StoreEnv<F> {
     }
 
     /// Runs `task`, which the store that starts it owns, so no `Tasks` of ours has it: roble counts
-    /// the tasks of a store, and has them end as it closes, or is destroyed, once the flush or the
-    /// merge in progress is done. The close returns after they have ended. So every store is closed
-    /// or destroyed, and never only dropped, which stops its tasks, but waits for none.
+    /// the tasks of a store, and has them end as it closes, once the flush or the merge in progress is
+    /// done. The close returns after they have ended. So every store is closed, and never only
+    /// dropped, which stops its tasks, but waits for none.
     fn spawn(&self, task: impl Future<Output = ()> + 'static) {
         spawn(task).detach();
     }

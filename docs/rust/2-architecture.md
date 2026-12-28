@@ -786,7 +786,7 @@ which sessions are alive, and until when (§3.3).
 | `KeyRangeScan`, `RangeScan`, `KeyRangeScanReverse`, `Seek`, `Scan` | `range`, stepped with `first`, `next`, `last`, `prev`, `seek_ge`, `seek_lt` |
 | `KeyPrefixIterator`, with `Lookup` | A `snapshot`, with `range` and `get` on it |
 | `Snapshot`, `SnapshotLoader` | `checkpoint`; the chunks and the installation are Oxia's |
-| `Flush`, `Close`, `Delete`, `DiskSpaceUsage` | `flush`, `close`, `destroy`, `disk_usage` |
+| `Flush`, `Close`, `Delete`, `DiskSpaceUsage` | `flush`, `close`, `close` and a rename (below), `disk_usage` |
 | The filesystem given to the factory | roble's `Fs` |
 
 Key encoding, the hiding of internal keys from scans, `RangeOverlaps`, `CompareKeys`
@@ -872,7 +872,8 @@ bet on small shards.
   snapshots that are left of a shard are emptied each time before the shard opens
   its store, and their directories stay, as does that of a snapshot that is closed. Those
   of a shard that never opens again stay, where Go removes all of them when it starts.
-  Its `destroy` empties the directory of a store, which Go removes.
+  Its `destroy` isn't used, as it removes the files of a store one by one: a process that died in between would leave
+  a store that doesn't open. A deletion renames the store among the snapshots of the shard first, and removes it there.
 - Reads that don't allocate (D39). A get of a batch returns the value it found in a
   buffer of its own, where the store's `get_into` and a snapshot's take the caller's,
   and making a snapshot allocates once. So a get of the store that lands on an internal

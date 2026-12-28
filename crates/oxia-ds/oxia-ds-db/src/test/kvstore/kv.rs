@@ -21,6 +21,7 @@ use roble::Fs;
 use roble::sim::SimFs;
 
 use super::super::*;
+use super::dir_fs::DirFs;
 use super::fixtures::*;
 use crate::DbError;
 use crate::kvstore::Comparison;
@@ -688,12 +689,11 @@ async fn test_kv_close_closes_db_when_flush_fails() {
     .await;
 }
 
-/// Deleting a store removes its files, the marker of its encoding too, and
-/// leaves its directory, empty: a store opens there with any encoding, and
-/// without keys. Not in the Go tests.
+/// Deleting a store removes its files, the marker of its encoding too: a store
+/// opens in its place with any encoding, and without keys. Not in the Go tests.
 #[compio::test]
 async fn test_kv_delete() {
-    simulate(async |factory, fs| {
+    simulate_on(DirFs::default(), async |factory, fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         put_all(&kv, &[b"a"]).await;
         kv.flush().await.unwrap();
@@ -704,7 +704,9 @@ async fn test_kv_delete() {
 
         let kv = factory.new_kv(NAMESPACE, 1, None).await.unwrap();
         assert_eq!(kv.encoder(), Encoder::Hierarchical);
-        assert_eq!(get(&kv, b"a", Equal).await, None);
+        let mut buf = GetBuf::new();
+        let found = kv.get(b"a", Equal, IteratorConfig::NO_INTERNAL_KEYS, &mut buf);
+        assert!(!found.await.unwrap());
         kv.close().await.unwrap();
     })
     .await;

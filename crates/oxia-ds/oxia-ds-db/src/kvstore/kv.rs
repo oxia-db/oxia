@@ -23,10 +23,11 @@ use oxia_key::compare::Encoder;
 use oxia_metrics::{Counter, Histogram, LatencyHistogram};
 use roble::{Db, Fs, Scan};
 
+use super::formats::{remove_stale_backup, sync_replacement};
 use super::iterators::{KeyIter, PrefixIter};
 use super::write_batch::WriteBatch;
+use super::{Comparison, Snapshot, remove_all, snapshot};
 use crate::DbError;
-use crate::kvstore::{Comparison, Snapshot, snapshot};
 
 /// Which keys a read returns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -424,11 +425,22 @@ impl<F: Fs> Kv<F> {
         Ok(())
     }
 
-    /// Closes the store and removes its files. Its directory is left behind,
-    /// empty: roble's filesystem doesn't remove one.
+    /// Closes the store and removes its files, once its directory is among the snapshots of the shard. So a deletion
+    /// that stops leaves the store whole, or none: what is left goes with the
+    /// [snapshots](crate::Factory::remove_snapshots), before the shard opens again.
     pub(crate) async fn delete(self) -> Result<(), DbError> {
-        self.db.destroy().await?;
-        Ok(())
+        self.db.close().await?;
+        let (fs, dir, snapshots_dir) = (&self.fs, &self.dir, &self.snapshots_dir);
+        // An open takes a backup for the store if there is none
+        remove_stale_backup(fs, snapshots_dir, dir).await?;
+        let deleted = snapshots_dir.join("deleted");
+        remove_all(fs, &deleted).await?;
+        fs.mkdir_all(snapshots_dir).await?;
+        fs.rename(dir, &deleted).await?;
+        // Its place first: with both names, what removes the snapshots would empty the store there
+        sync_replacement(fs, snapshots_dir, dir).await?;
+        remove_all(fs, &deleted).await?;
+        Ok(fs.sync_dir(&deleted).await?)
     }
 
     /// The bytes that the files of the store take.

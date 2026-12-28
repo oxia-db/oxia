@@ -307,23 +307,30 @@ pub(crate) async fn sync_replacement<F: Fs>(
     db_path: &Path,
 ) -> roble::Result<()> {
     fs.sync_dir(parent(db_path)).await?;
-    match fs.sync_dir(snapshots_dir).await {
-        // The shard had no snapshot, or a Go server that ran since removed their
-        // directory
+    // The shard may have had no snapshot, or a Go server that ran since removed
+    // their directory
+    sync_if_there(fs, snapshots_dir).await
+}
+
+async fn sync_if_there<F: Fs>(fs: &F, dir: &Path) -> roble::Result<()> {
+    match fs.sync_dir(dir).await {
         Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         synced => synced,
     }
 }
 
 /// Removes the backup that a replacement of the store `db_path` left beside it
-/// when it stopped, once the store is [there for good](sync_replacement).
+/// when it stopped, once the store is [there for good](sync_replacement). No crash
+/// brings it back.
 pub(super) async fn remove_stale_backup<F: Fs>(
     fs: &F,
     snapshots_dir: &Path,
     db_path: &Path,
 ) -> roble::Result<()> {
     sync_replacement(fs, snapshots_dir, db_path).await?;
-    remove_all(fs, &make_db_backup_path(db_path)).await
+    let backup = make_db_backup_path(db_path);
+    remove_all(fs, &backup).await?;
+    sync_if_there(fs, &backup).await
 }
 
 pub(super) fn parent(path: &Path) -> &Path {

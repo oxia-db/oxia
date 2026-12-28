@@ -380,6 +380,7 @@ async fn test_snapshot_loader_syncs_each_step_before_the_next() {
                 (Op::SyncDir, namespace.clone()),
                 (Op::SyncDir, snapshots.clone()),
                 (Op::Remove, backup.clone()),
+                (Op::SyncDir, backup.clone()),
                 (Op::Rename, dir.clone()),
                 (Op::SyncDir, namespace.clone()),
                 (Op::Rename, staged),

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of a store whose creation stops at any moment: at a failure, as the process dies, or as the machine
+//! The tests of a store whose creation, or deletion, stops at any moment: at a failure, as the process dies, or as the machine
 //! crashes. Not in the Go tests.
 
 use oxia_key::compare::Encoder;
@@ -20,6 +20,7 @@ use roble::Fs;
 
 use super::dir_fs::{DirFs, Stop};
 use super::fixtures::*;
+use crate::kvstore::formats::holds_files;
 
 /// oxia#2631: a server that stops as it makes the store of a shard makes it at its next start, wherever it was, also if
 /// that asks for another key sorting, or for none.
@@ -81,4 +82,47 @@ async fn test_store_without_the_marker_of_its_manifest_is_refused() {
         assert_eq!(names().await, left);
     })
     .await;
+}
+
+/// oxia#2552: a server that stops as it deletes the store of a shard has the store whole at its next start, or none, and
+/// can delete it. What was in its place before doesn't come back.
+#[compio::test]
+async fn test_store_whose_deletion_stopped_is_deleted_again() {
+    for stop in Stop::ALL {
+        for n in 1.. {
+            let reached = simulate_on(DirFs::default(), async |factory, fs| {
+                let kv = new_kv(&factory, Encoder::Natural).await;
+                put_keys(&kv, 1).await;
+                kv.close().await.unwrap();
+                // It leaves a backup, whose removal nothing made durable yet
+                let kv = new_kv(&factory, Encoder::Hierarchical).await;
+                let (reached, deleted) = stop.at(n, &fs, kv.delete()).await;
+                for is_deleted in [deleted, true] {
+                    let factory = cold(&factory);
+                    // As the shard does before it opens its database
+                    factory.remove_snapshots(1).await.unwrap();
+                    let kv = factory.new_kv(NAMESPACE, 1, None).await;
+                    let kv = kv.unwrap_or_else(|error| panic!("{stop:?} at {n}: {error}"));
+                    // A new one, without a key sorting, has no table
+                    let entries = fs.list(&factory.dir(NAMESPACE, 1)).await.unwrap();
+                    let mut names = entries.iter().map(|entry| &entry.name);
+                    let is_there =
+                        names.any(|name| name.extension().is_some_and(|ext| ext == "sst"));
+                    assert!(!(is_deleted && is_there), "{stop:?} at {n}");
+                    if is_there {
+                        assert_eq!(kv.encoder(), Encoder::Hierarchical);
+                        assert_keys(&kv, 1).await;
+                    }
+                    kv.delete().await.unwrap();
+                    fs.crash();
+                }
+                let snapshots = factory.snapshots_dir(1);
+                assert!(!holds_files(&fs, &snapshots.join("deleted")).await.unwrap());
+                reached
+            });
+            if !reached.await {
+                break;
+            }
+        }
+    }
 }
