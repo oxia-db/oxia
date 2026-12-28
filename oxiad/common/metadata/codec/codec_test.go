@@ -15,11 +15,21 @@
 package codec
 
 import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
 	gproto "google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	commonproto "github.com/oxia-db/oxia/common/proto"
 )
@@ -642,4 +652,324 @@ func TestEncodeClusterStatusJSONCompatibility(t *testing.T) {
 	decoded, err := ClusterStatusCodec.UnmarshalJSON(data)
 	require.NoError(t, err)
 	require.True(t, gproto.Equal(status, decoded))
+}
+
+var updateGolden = flag.Bool("update", false, "write the golden files of the documents")
+
+// TestDocumentsGolden checks the documents as Go writes them, against the
+// committed ones that the Rust port is tested with (oxia-metadata), so that the
+// files can't drift from what the Go code does. The JSON beside each says what
+// it holds. Regenerate them with:
+//
+//	go test ./oxiad/common/metadata/codec -run Golden -update
+func TestDocumentsGolden(t *testing.T) {
+	for _, document := range goldenDocuments() {
+		t.Run(document.name, func(t *testing.T) {
+			data, err := marshalYAML(document.message)
+			require.NoError(t, err)
+			checkGolden(t, document.name+".yaml", data)
+			checkGoldenJSON(t, document.name+".json", stableJSON(t, document.message))
+
+			decoded, err := unmarshalYAML(document.message, data)
+			require.NoError(t, err)
+			require.True(t, gproto.Equal(document.message, decoded))
+		})
+	}
+}
+
+// TestStringsGolden checks the same for the strings that need care, each in a
+// document of its own, as a key and as a value.
+func TestStringsGolden(t *testing.T) {
+	texts := make([]goldenText, 0, len(goldenStrings)+len(goldenScalars))
+	for _, text := range append(slices.Clone(goldenStrings), goldenScalars...) {
+		data, err := ClusterConfigCodec.MarshalYAML(configWithText(text))
+		require.NoError(t, err)
+		decoded, err := ClusterConfigCodec.UnmarshalYAML(data)
+		readBack := err == nil && gproto.Equal(configWithText(text), decoded)
+		texts = append(texts, goldenText{Text: text, YAML: string(data), ReadBack: readBack})
+	}
+	checkGoldenJSON(t, "strings.json", texts)
+}
+
+// TestDocumentsFromRust reads the same documents as the Rust port writes them.
+// Its own tests check that they are what it writes.
+func TestDocumentsFromRust(t *testing.T) {
+	dir := filepath.Join("..", "..", "..", "..",
+		"crates", "oxia-coordination", "oxia-metadata", "testdata", "document")
+	for _, document := range goldenDocuments() {
+		data, err := os.ReadFile(filepath.Join(dir, document.name+".yaml"))
+		require.NoError(t, err)
+		decoded, err := unmarshalYAML(document.message, data)
+		require.NoError(t, err, document.name)
+		require.True(t, gproto.Equal(document.message, decoded), "%s: %v", document.name, decoded)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "strings.json"))
+	require.NoError(t, err)
+	var texts []goldenText
+	require.NoError(t, json.Unmarshal(data, &texts))
+	require.Len(t, texts, len(goldenStrings)+len(goldenScalars))
+	for _, text := range texts {
+		decoded, err := ClusterConfigCodec.UnmarshalYAML([]byte(text.YAML))
+		require.NoError(t, err, "%q", text.Text)
+		require.True(t, gproto.Equal(configWithText(text.Text), decoded), "%q: %v", text.Text, decoded)
+	}
+}
+
+// TestDecodeGolden lists what Go reads from the documents below, but for those
+// that it refuses. The Rust port is tested to read the same.
+func TestDecodeGolden(t *testing.T) {
+	var all strings.Builder
+	add := func(document string, message gproto.Message, yaml string) {
+		value, err := unmarshalYAML(message, []byte(yaml))
+		if err != nil {
+			return
+		}
+		data, err := json.Marshal(map[string]any{"document": document, "yaml": yaml, "json": stableJSON(t, value)})
+		require.NoError(t, err)
+		all.Write(append(data, '\n'))
+	}
+	config := func(yaml string) { add("configuration", &commonproto.ClusterConfiguration{}, yaml) }
+	status := func(yaml string) { add("status", &commonproto.ClusterStatus{}, yaml) }
+
+	for _, scalar := range goldenScalars {
+		config("annotations: {a: " + scalar + "}")
+		config("annotations: {" + scalar + ": a}")
+		config("autoSplit: {enabled: " + scalar + "}")
+		status("shardIdGenerator: " + scalar)
+	}
+	for _, yaml := range []string{
+		// No document, and empty ones
+		"", "\n", "# only a comment\n", "---\n", "null", "~", "{}", "[]", "servers", "--- {}\n",
+		// The first document only
+		"--- {annotations: {a: b}}\n--- {annotations: {c: d}}\n", "---\n---\nannotations: {a: b}\n",
+		// Either naming of the fields, but not both, and no other case
+		"namespaces: [{name: a, initial_shard_count: 1, replicationFactor: 2, notifications_enabled: off}]",
+		"namespaces: [{initial_shard_count: 1, initialShardCount: 2}]",
+		"namespaces: [{Name: a, INITIALSHARDCOUNT: 1}]",
+		// Fields that no version has
+		"unknown: {a: [1, {b: .inf}]}\nservers: [{public: a, port: 1}]",
+		"unknown: {a: [1, {b: c}]}\nservers: [{public: a, port: 1}]",
+		// Values that aren't there
+		"namespaces:\nservers:\nloadBalancer:\nautoSplit:\nserverMetadata:\nannotations:\n",
+		"namespaces: [{name: , notificationsEnabled: , antiAffinities: }]\nautoSplit: {enabled: , maxShardSizeMb: }",
+		"servers: [~]", "allowExtraAuthorities: [~]", "annotations: {a: ~}", "serverMetadata: {a: ~}",
+		"loadBalancer: {}", "serverMetadata: {a: {}}", "servers: []",
+		// Values of another kind
+		"servers: {public: a}", "annotations: [a]", "loadBalancer: a", "allowExtraAuthorities: a",
+		"allowExtraAuthorities: [[a]]", "annotations: {a: {b: c}}", "namespaces: {default: {}}",
+		// The styles of the strings
+		"annotations: {a: 'it''s', b: \"\\x41\\u00e9\\n\\t\\\\\", c: \"a\\\n  b\"}",
+		"annotations:\n  a: |\n    one\n    two\n  b: |-\n    one\n\n    two\n  c: >\n    one\n    two\n\n    three\n",
+		"annotations:\n  a: |+\n    one\n\n  b: >-\n    one\n    two\n  c: one\n    two\n\n    three\n",
+		"annotations:\n  a: |2\n     one\n    two\n",
+		// Keys
+		"annotations: {'yes': a, \"012\": b, '~': c, ? d : e}", "annotations: {? [a, b] : c}",
+		"annotations: {a: 1, a: b}", "annotations: {a: b, a: c}",
+		// Anchors, aliases and merge keys
+		"annotations: {a: &x b, c: *x}", "servers: [&x {public: a, internal: b}, *x]", "annotations: {a: *x}",
+		"serverMetadata:\n  a: &a {labels: &l {zone: x, rack: r}}\n  b: *a\n  c: {labels: {<<: *l, zone: y}}\n",
+		"serverMetadata:\n  a: {labels: &a {zone: x}}\n  b: {labels: &b {zone: y, rack: r}}\n" +
+			"  c: {labels: {<<: [*a, *b], room: z}}\n  d: {labels: {zone: z, <<: *a}}\n",
+		"annotations: {<<: a}", "annotations: {<<: [a]}", "annotations: {'<<': a}", "annotations: {<<: {a: b}}",
+		// Tags
+		"annotations: {a: !!str 12, b: !!str yes, c: !custom 12, d: !!str}", "autoSplit: {maxShardSizeMb: !!int \"12\"}",
+		"autoSplit: {enabled: !!bool \"yes\"}", "annotations: {a: !!null \"\"}", "annotations: {a: !!binary aGk=}",
+		"autoSplit: {maxShardSizeMb: !!float \"12\"}", "autoSplit: !!map {enabled: true}",
+		"annotations: {a: !!timestamp 2001-01-01}",
+	} {
+		config(yaml)
+	}
+	for _, yaml := range []string{
+		"", "{}", "~",
+		// Enums by name, by number, and those that this version doesn't have
+		"namespaces: {a: {shards: {1: {status: Election, split: {phase: Cutover}}, 2: {status: 2, split: {phase: 3}}}}}",
+		"namespaces: {a: {shards: {1: {status: 0x2}, 2: {status: 010}, 3: {status: ~}}}}",
+		"namespaces: {a: {shards: {1: {status: Unheard}, 2: {status: 99}, 3: {status: -1}}}}",
+		"dataServers: {a: {state: DATA_SERVER_STATE_DRAINING, supportedFeatures: [1, FEATURE_ORDERED_WRITES, Unheard, 99]}}",
+		"dataServers: {a: {supportedFeatures: [~]}}",
+		// The ids of the shards, and the largest integers
+		"namespaces: {a: {shards: {'1': {term: 1}, 0x10: {term: '2'}, 010: {term: '3.0'}, -1: {term: 4}}}}",
+		"namespaces: {a: {shards: {a: {}}}}", "namespaces: {a: {shards: {1.5: {}}}}",
+		"namespaces: {a: {shards: {'9223372036854775807': {term: 9223372036854775807}}}}",
+		"namespaces: {a: {shards: {-9223372036854775808: {term: -9223372036854775808}}}}",
+		"namespaces: {a: {shards: {1: {term: 9223372036854775808}}}}",
+		"namespaces: {a: {shards: {1: {int32HashRange: {min: 0, max: 4294967295}}}}}",
+		"namespaces: {a: {shards: {1: {int32HashRange: {min: -1, max: 4294967296}}}}}",
+		"namespaces: {a: {shards: {1: {split: {childShardIds: [1, '2', 0x3], childLeadersAtBootstrap: {2: a, '3': b}}}}}}",
+		"namespaces: {a: {shards: {1: {ensembleCaughtUp: yes, ensemble_change: {from: {name: ''}, to: {}}}}}}",
+	} {
+		status(yaml)
+	}
+
+	checkGolden(t, "decoded.jsonl", []byte(all.String()))
+}
+
+// goldenScalars are the scalars that YAML 1.1 takes for something else than a
+// string, or nearly.
+var goldenScalars = []string{
+	"''", "~", "null", "Null", "NULL", "nUll",
+	"y", "Y", "yes", "Yes", "YES", "yEs", "on", "On", "ON", "oN", "true", "True", "TRUE", "tRUE",
+	"n", "N", "no", "No", "NO", "nO", "off", "Off", "OFF", "oFF", "false", "False", "FALSE", "fALSE",
+	"'yes'", "\"true\"", "'~'",
+	"0", "1", "-1", "+1", "-0", "12", "012", "-012", "08", "0o12", "0O12", "0b101", "0B101", "-0b11", "0x1f", "0X1F",
+	"-0x1", "1_000", "1__0", "1_", "_1", "0x_1", "0b", "0x", "0xg", "0b2", "0b-1", "00", "0_1",
+	"'012'", "\"12\"", "'1.0'", "' 1'",
+	"1.0", "1.5", "1.10", "-1.5", ".5", "-.5", "5.", "1e3", "1E3", "1e+3", "1.5e-7", "1e6", "100000.0", "1e21", ".5_0",
+	"12e4567", "-12e4567", "1e-4567", ".", "-", "+", ".e1", "1e", "1.2.3", "1.5e3.2",
+	"9223372036854775807", "9223372036854775808", "18446744073709551615", "18446744073709551616",
+	"-9223372036854775808", "-9223372036854775809", "123456789012345678901234567890123456789012345",
+	"0xffffffffffffffffff", "4294967295", "4294967296",
+	".inf", ".Inf", "-.inf", "+.INF", ".nan", ".NaN", "inf", "nan", "-inf", "Infinity",
+	"2001-01-01", "2001-1-1", "'2001-01-01'", "2001-12-14t21:59:43.10-05:00", "2001-01-01x", "1:30", "190:20:30.15",
+	"=", "<", "a", "a b", "10.0.0.1:6648", "SteadyState", "Deleting", "é", "😀",
+}
+
+// goldenStrings are the strings that need care in YAML.
+var goldenStrings = []string{
+	"", " ", "  a", "a ", "\n", "a\n", "\na", "a\n\n", "a\nb", "a\n b\n", " a\nb", "a\n\nb\n", "a\tb", "\t", "\ta", "a\r\nb", "\r",
+	"\x00", "\x01\x1f\x7f", "\u0080\u0085\u00a0", "\u2028\u2029", "\ufeffa", "a\ufeff", "é☃😀", "\ue000", "\uffff",
+	"-", "- a", "-a", "?", "? a", ":", ": a", "a:", "a: b", "a:b", "a #b", "a#b", "#a", ",", "a, b", "[", "[a]", "]", "{", "{a: b}", "}",
+	"&a", "*a", "!a", "!!str a", "|", "| a", ">", "%a", "@a", "`a", "'", "'a'", "it's", "\"", "\"a\"", "a\"b", "\\", "a\\nb",
+	"---", "--- a", "...", "... a", "<<", "=", "a\\", "a: 'b' \"c\" #d",
+	"a long text with spaces that goes past the width of a line, " +
+		"which a writer may fold, and which has to be read back as a single line of text, with  two  spaces too",
+	"line one is a long text with spaces that goes past the width of a line, which a writer may fold\nline two is short\n",
+}
+
+type goldenDocument struct {
+	name    string
+	message gproto.Message
+}
+
+// goldenText is a string that needs care, in a document.
+type goldenText struct {
+	Text string `json:"text"`
+	YAML string `json:"yaml"`
+	// Not all: Go writes some that it reads as something else
+	ReadBack bool `json:"readBack,omitempty"`
+}
+
+func configWithText(text string) *commonproto.ClusterConfiguration {
+	return &commonproto.ClusterConfiguration{
+		AllowExtraAuthorities: []string{text},
+		Annotations:           map[string]string{text: text},
+	}
+}
+
+// goldenDocuments are the empty documents, and the two with a value in every
+// field.
+func goldenDocuments() []goldenDocument {
+	configuration := &commonproto.ClusterConfiguration{}
+	fillFields(configuration.ProtoReflect())
+	status := &commonproto.ClusterStatus{}
+	fillFields(status.ProtoReflect())
+	return []goldenDocument{
+		{"configuration", configuration},
+		{"configuration_empty", &commonproto.ClusterConfiguration{}},
+		{"status", status},
+		{"status_empty", &commonproto.ClusterStatus{}},
+	}
+}
+
+// fillFields gives every field of a message a value, and every list and map two
+// of them, all distinct from their neighbors, so that a new field is in the
+// golden files without a change here.
+func fillFields(message protoreflect.Message) {
+	fields := message.Descriptor().Fields()
+	for i := range fields.Len() {
+		field := fields.Get(i)
+		switch {
+		case field.IsMap():
+			entries := message.Mutable(field).Map()
+			for n := range 2 {
+				value := entries.NewValue()
+				if field.MapValue().Message() != nil {
+					fillFields(value.Message())
+				} else {
+					value = goldenValue(field.MapValue(), n)
+				}
+				entries.Set(goldenValue(field.MapKey(), n).MapKey(), value)
+			}
+		case field.IsList():
+			list := message.Mutable(field).List()
+			for n := range 2 {
+				if field.Message() != nil {
+					fillFields(list.AppendMutable().Message())
+				} else {
+					list.Append(goldenValue(field, n))
+				}
+			}
+		case field.Message() != nil:
+			fillFields(message.Mutable(field).Message())
+		default:
+			message.Set(field, goldenValue(field, 0))
+		}
+	}
+}
+
+func goldenValue(field protoreflect.FieldDescriptor, n int) protoreflect.Value {
+	switch field.Kind() {
+	case protoreflect.StringKind:
+		return protoreflect.ValueOfString(fmt.Sprintf("%s-%d", field.Name(), n))
+	case protoreflect.BoolKind:
+		return protoreflect.ValueOfBool(true)
+	case protoreflect.Uint32Kind:
+		return protoreflect.ValueOfUint32(math.MaxUint32 - uint32(field.Number()))
+	case protoreflect.Int64Kind:
+		if field.ContainingMessage().IsMapEntry() {
+			// 9 and 10 are in the order of the numbers, not of the text
+			return protoreflect.ValueOfInt64(int64(9 + n))
+		}
+		return protoreflect.ValueOfInt64(math.MaxInt64 - int64(field.Number()) - int64(n))
+	case protoreflect.EnumKind:
+		values := field.Enum().Values()
+		return protoreflect.ValueOfEnum(values.Get(values.Len() - 1 - n).Number())
+	default:
+		panic("no golden value for " + string(field.FullName()))
+	}
+}
+
+func marshalYAML(message gproto.Message) ([]byte, error) {
+	if config, ok := message.(*commonproto.ClusterConfiguration); ok {
+		return ClusterConfigCodec.MarshalYAML(config)
+	}
+	return ClusterStatusCodec.MarshalYAML(message.(*commonproto.ClusterStatus)) //nolint:revive
+}
+
+func unmarshalYAML(like gproto.Message, data []byte) (gproto.Message, error) {
+	if _, ok := like.(*commonproto.ClusterConfiguration); ok {
+		return ClusterConfigCodec.UnmarshalYAML(data)
+	}
+	return ClusterStatusCodec.UnmarshalYAML(data)
+}
+
+// stableJSON is protobuf's JSON of a message without its spacing, which varies
+// from one build to another.
+func stableJSON(t *testing.T, message gproto.Message) any {
+	t.Helper()
+	data, err := protojson.Marshal(message)
+	require.NoError(t, err)
+	var value any
+	require.NoError(t, json.Unmarshal(data, &value))
+	return value
+}
+
+func checkGoldenJSON(t *testing.T, name string, value any) {
+	t.Helper()
+	data, err := json.MarshalIndent(value, "", " ")
+	require.NoError(t, err)
+	checkGolden(t, name, append(data, '\n'))
+}
+
+func checkGolden(t *testing.T, name string, data []byte) {
+	t.Helper()
+	path := filepath.Join("testdata", name)
+	if *updateGolden {
+		require.NoError(t, os.MkdirAll("testdata", 0o755))
+		require.NoError(t, os.WriteFile(path, data, 0o600))
+	}
+	committed, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, string(committed), string(data), "regenerate with -update")
 }

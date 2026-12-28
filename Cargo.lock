@@ -2866,6 +2866,7 @@ dependencies = [
  "grpc-compio-build",
  "oxia-key",
  "oxia-rt",
+ "oxia-yaml",
  "proc-macro2",
  "protox",
  "quote",

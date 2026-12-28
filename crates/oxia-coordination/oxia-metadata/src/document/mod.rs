@@ -11,10 +11,12 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-//! The two documents, and their versions.
+//! The two documents, their YAML, and their versions.
 
 mod document;
+mod read;
 mod version;
+mod write;
 
 pub use self::document::{Document, DocumentKind};
 pub use self::version::{Version, Versioned};
