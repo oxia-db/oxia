@@ -160,6 +160,15 @@ standby: it ends the elections and the calls of what it managed, then waits for 
 leadership again, and a document that can't be read is tried again until someone repairs
 it. Its ports, its health and its metrics serve meanwhile.
 
+What a coordinator that led still has on its way can't change the status any more once
+another one leads: that one stores the status before anything else, also as it is, and
+the store on its way is for the version before. On Kubernetes, where a store that changes
+nothing keeps the version, the status has an annotation with the leadership that stored
+it. A coordinator that loads the status first can still store it, such as one of Go that
+hasn't heard yet that it lost its Lease (oxia#2536). The one that leads finds it out with
+its next store, which fails: it closes the cluster, and starts another one from what is
+stored, which verifies every shard.
+
 ### 3.3 The wire
 
 - **To the data servers**: the client side of `OxiaCoordination`, with the `instance-id`
@@ -193,6 +202,23 @@ What the ported tests define (D5). Three things worth knowing beforehand:
 - **Its periods are part of how a cluster behaves**: health every 2 s with three
   failures to declare a server down, 30 s for an RPC, a 100 ms grace after a quorum is
   fenced, a scheduler round every 30 s, 5 minutes for a split.
+- **A split takes Go's steps**, and either coordinator goes on with what the other one
+  stored. The steps and what ends each of them are in the docs of
+  `oxia-coordinator/src/shard/split`. Some things differ from Go, by design:
+  - The controller of the parent drives it, and there is no split controller. The
+    children get controllers of their own once the split has ended, so none has to wait
+    for that.
+  - The parent is never unfrozen. A split that can't pass the point of no return ends the
+    freeze with an election of the parent, whose new leader isn't frozen. Go's leader
+    takes writes again when it is told to, which a coordinator that doesn't lead any more
+    could still do, after the next one has frozen it.
+  - One coordinator only empties the members of the children in a term of the parent:
+    another one elects the parent first.
+  - The children are elected once they have taken the place of the parent, as any shard,
+    where Go's split elects them before that. Their data is safe by then: a majority of
+    each child has all of it.
+  - The copies of the children of a split that is given up are deleted, where Go leaves
+    them on the data servers.
 
 ## 4. Raft
 

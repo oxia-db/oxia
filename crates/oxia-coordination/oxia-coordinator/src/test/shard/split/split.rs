@@ -273,18 +273,24 @@ async fn test_split_controller_resumes_from_each_phase() {
 }
 
 /// The parent elected before the coordinator left: the members have to observe its new leader. Go's
-/// TestSplitController_ParentTermChangeDuringCatchUp and TestSplitController_ParentElectionBeforeCutover.
+/// TestSplitController_ParentTermChangeDuringCatchUp, TestSplitController_ParentTermChangeFromFirstTerm and
+/// TestSplitController_ParentElectionBeforeCutover.
 #[compio::test]
 async fn test_split_controller_parent_election_before_cutover() {
-    for phase in [SplitPhase::CatchUp, SplitPhase::Cutover] {
+    for (phase, before) in [
+        (SplitPhase::CatchUp, TERM - 1),
+        (SplitPhase::Cutover, TERM - 1),
+        // The first term of a shard, which is as one that nobody set
+        (SplitPhase::CatchUp, 0),
+    ] {
         let mut split = split_in(phase);
         split
             .parent
             .split
             .get_or_insert_default()
-            .parent_term_at_bootstrap = TERM - 1;
+            .parent_term_at_bootstrap = before;
         for (_, child) in &mut split.children {
-            child.term = TERM - 1;
+            child.term = before;
         }
         let cluster = cluster_of(&split).await;
         cluster.serves_parent();

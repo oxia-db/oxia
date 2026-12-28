@@ -23,8 +23,7 @@ use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 use super::config::Config;
-use super::instance_id::new_instance_id;
-use super::status::{Outcome, Status};
+use super::status::Status;
 use crate::error::MetadataError;
 use crate::{Document, MetadataProvider, Version, Versioned};
 
@@ -47,8 +46,8 @@ pub struct Metadata<P: MetadataProvider> {
     name: String,
     pub(super) provider: P,
     pub(super) tasks: Tasks,
-    /// Cancelled once this coordinator doesn't lead, as before it leads.
-    leadership: RefCell<CancellationToken>,
+    /// Cancelled once this coordinator doesn't lead, as before it leads, or someone else stored the status.
+    pub(super) leadership: RefCell<CancellationToken>,
 
     pub(super) status: RefCell<Status>,
     /// The turn of those that load the status, or change it.
@@ -117,29 +116,8 @@ impl<P: MetadataProvider> Metadata<P> {
             }
             warn!(%error, "Leading with the last configuration that could be read");
         }
-        loop {
-            let status = self.reload_status().await?;
-            // The status only gets a namespace from a configuration, so this one was deleted: an empty one
-            // would drain every data server, and delete every namespace
-            if self.config.borrow().version() == Some(Version::Missing)
-                && !status.namespaces.is_empty()
-            {
-                return Err(MetadataError::ConfigurationMissing);
-            }
-            // Also one that doesn't change: a store of the last leader that is still on its way is for the version
-            // before this one, and fails from here on. It would leave a shard in a term that nobody goes on with
-            let stored = self.change_status(|status| {
-                if status.instance_id.is_empty() {
-                    status.instance_id = new_instance_id();
-                }
-                Outcome::Changed(())
-            });
-            match stored.await {
-                // One that was still on its way
-                Err(MetadataError::VersionOutdated(_)) => {}
-                stored => return stored,
-            }
-        }
+        let taken_over = self.tasks.run(Rc::clone(self).take_over_status());
+        taken_over.await.unwrap_or(Err(MetadataError::Closed))
     }
 
     /// Has a new token say that this coordinator leads, until it no longer does.
@@ -160,7 +138,9 @@ impl<P: MetadataProvider> Metadata<P> {
         });
     }
 
-    /// Waits until this coordinator, which leads, no longer does, or closes. Its changes fail from then on.
+    /// Waits until this coordinator, which leads, no longer does, or closes, or until someone else has stored the
+    /// status: what the caller knows of it is wrong then. The changes fail from then on, until the coordinator
+    /// [leads](Self::become_leader) again, which it does at once if it is still the one that does.
     pub async fn leadership_lost(&self) {
         let leadership = self.leadership.borrow().clone();
         leadership.cancelled().await;

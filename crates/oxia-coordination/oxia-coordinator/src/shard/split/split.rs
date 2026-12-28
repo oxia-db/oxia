@@ -47,7 +47,7 @@ pub struct SplitChildren {
 impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
     /// Starts a split of the shard after the hash `split_point`, or in its middle, into two children that are
     /// placed on `ensembles`, the left one first, as Go's `InitiateSplit`. It returns once the split is stored:
-    /// the controller goes on with it until the owner [hears](super::ShardOwner::split_ended) of its end. A
+    /// the controller goes on with it until the owner [hears](crate::shard::ShardOwner::split_ended) of its end. A
     /// caller that goes away doesn't stop it.
     ///
     /// # Errors

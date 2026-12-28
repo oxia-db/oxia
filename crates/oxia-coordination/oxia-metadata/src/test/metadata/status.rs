@@ -291,7 +291,13 @@ async fn test_metadata_status_version_conflict_while_leading_fails() {
         matches!(error, MetadataError::VersionOutdated(DocumentKind::Status)),
         "{error}"
     );
-    // Another try is made on what is there
+    // What this coordinator knows is wrong: it changes nothing until it has taken the status over again, which it
+    // can at once
+    metadata.leadership_lost().await;
+    let error = metadata.allocate_shard_ids(1).await.unwrap_err();
+    assert!(matches!(error, MetadataError::LeadershipLost), "{error}");
+    assert_eq!(metadata.leader().as_deref(), Some("coordinator-0"));
+    metadata.become_leader().await.unwrap();
     assert_eq!(metadata.allocate_shard_ids(1).await.unwrap(), 5);
     metadata.close().await;
 }
@@ -325,10 +331,38 @@ async fn test_a_version_conflict_fails_the_changes_that_wait() {
         );
     }
     assert_eq!(faults.stores.get(), 1);
-    // Nothing of them is left in the next one
+    metadata.leadership_lost().await;
+    // Nothing of them is left once it leads again
+    metadata.become_leader().await.unwrap();
     assert_eq!(metadata.allocate_shard_ids(1).await.unwrap(), 5);
     let current = metadata.status().await.unwrap();
     assert_eq!(current.namespaces, status().namespaces);
+    metadata.close().await;
+}
+
+/// An operator who edits the configuration at the same time changes nothing for the cluster.
+#[compio::test]
+async fn test_metadata_config_version_conflict_keeps_the_leadership() {
+    let store = store_with(Some(config()), Some(status())).await;
+    let (metadata, faults) = leader(&store).await;
+    faults.hold_stores();
+    let mut changed = pin!(metadata.delete_namespace("default"));
+    tokio::select! {
+        biased;
+        _ = &mut changed => panic!("it isn't stored"),
+        () = settle() => {}
+    }
+    put(&store, &config()).await;
+    faults.release_stores();
+    let error = changed.await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            MetadataError::VersionOutdated(DocumentKind::Configuration)
+        ),
+        "{error}"
+    );
+    assert_eq!(metadata.allocate_shard_ids(1).await.unwrap(), 0);
     metadata.close().await;
 }
 
