@@ -37,6 +37,14 @@ pub enum MetadataError {
     /// The place where the documents are doesn't answer, or refuses.
     #[error("{0}")]
     ProviderFailed(String),
+    /// This coordinator doesn't lead, or no longer does.
+    #[error("the coordinator doesn't lead")]
+    LeadershipLost,
+    /// The configuration is gone, while the status still has namespaces.
+    #[error(
+        "the cluster configuration is missing, but the cluster status has namespaces: restore the configuration"
+    )]
+    ConfigurationMissing,
     /// The metadata closes.
     #[error("the metadata is closed")]
     Closed,

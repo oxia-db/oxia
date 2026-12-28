@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The configuration, and the leadership of the coordinator.
+//! The two documents, and the leadership of the coordinator.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -23,17 +23,19 @@ use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 use super::config::Config;
+use super::status::Status;
 use crate::error::MetadataError;
-use crate::{Document, MetadataProvider, Versioned};
+use crate::{Document, MetadataProvider, Version, Versioned};
 
 #[cfg(test)]
 #[path = "../test/metadata/metadata.rs"]
 mod tests;
 
-/// The cluster configuration, on the provider that keeps it, as Go's `Metadata`.
+/// The documents of the coordinator, on the provider that keeps them, as Go's `Metadata`.
 ///
-/// A read gives a snapshot, [`config`](Self::config), which a change replaces and never modifies. It is
-/// loaded when there is none.
+/// A read gives a snapshot, [`status`](Self::status) or [`config`](Self::config), which a change replaces
+/// and never modifies. It is loaded when there is none: at first, and after a store that failed, which may
+/// have been applied all the same.
 ///
 /// It ends by its [`close`](Self::close).
 #[derive(Debug)]
@@ -45,17 +47,22 @@ pub struct Metadata<P: MetadataProvider> {
     /// Cancelled once this coordinator doesn't lead, as before it leads.
     leadership: RefCell<CancellationToken>,
 
+    pub(super) status: RefCell<Status>,
+    /// The turn of those that load the status, or change it.
+    pub(super) status_turn: Mutex<()>,
+
     pub(super) config: RefCell<Config>,
     /// The turn of those that load the configuration: what one read before never replaces what another read
     /// after it.
     pub(super) config_turn: Mutex<()>,
 
     load_latency: LatencyHistogram,
+    store_latency: LatencyHistogram,
 }
 
 impl<P: MetadataProvider> Metadata<P> {
-    /// The configuration that `provider` keeps, for the coordinator `name`, which doesn't lead yet. It follows
-    /// its changes from here on.
+    /// The documents that `provider` keeps, for the coordinator `name`, which doesn't lead yet. It follows
+    /// the changes of the configuration from here on.
     #[must_use]
     pub fn new(ctx: CancellationToken, provider: P, name: &str) -> Rc<Self> {
         let leadership = ctx.child_token();
@@ -65,6 +72,8 @@ impl<P: MetadataProvider> Metadata<P> {
             provider,
             tasks: Tasks::new(ctx),
             leadership: RefCell::new(leadership),
+            status: RefCell::default(),
+            status_turn: Mutex::new(()),
             config: RefCell::default(),
             config_turn: Mutex::new(()),
             load_latency: new_latency_histogram(
@@ -72,25 +81,32 @@ impl<P: MetadataProvider> Metadata<P> {
                 "Latency for reading coordinator metadata",
                 &[],
             ),
+            store_latency: new_latency_histogram(
+                "oxia_coordinator_metadata_store_latency",
+                "Latency for storing coordinator metadata",
+                &[],
+            ),
         });
         metadata.tasks.spawn(Rc::clone(&metadata).follow_config());
         metadata
     }
 
-    /// Waits until this coordinator leads, with the configuration as the leader before it left it, as Go's
-    /// `WaitToBecomeLeader`. One that isn't valid leaves the last one that could be read.
+    /// Waits until this coordinator leads, with the documents as the leader before it left them, as Go's
+    /// `WaitToBecomeLeader`. A new cluster gets its instance id.
+    ///
+    /// It stores the status once, whatever is in it: what the leader before it still stores is outdated then.
     ///
     /// # Errors
     ///
-    /// The configuration can't be loaded. The coordinator may keep the leadership then: it can call this
-    /// again, or close.
+    /// The documents can't be loaded, or the configuration is gone. The coordinator may keep the leadership
+    /// then: it can call this again, or close.
     pub async fn become_leader(self: &Rc<Self>) -> Result<(), MetadataError> {
         info!(coordinator = self.name, "Waiting to become leader");
         self.provider.become_leader().await?;
         info!(coordinator = self.name, "This coordinator is now leader");
         self.follow_leadership();
 
-        // The leader before it may have changed it since it was loaded
+        // The leader before it may have changed them since they were loaded
         if let Err(error) = self.reload_config().await {
             let last = self.config.borrow().version();
             if last.is_none() || !matches!(error, MetadataError::DocumentInvalid { .. }) {
@@ -98,7 +114,8 @@ impl<P: MetadataProvider> Metadata<P> {
             }
             warn!(%error, "Leading with the last configuration that could be read");
         }
-        Ok(())
+        let taken_over = self.tasks.run(Rc::clone(self).take_over_status());
+        taken_over.await.unwrap_or(Err(MetadataError::Closed))
     }
 
     /// Has a new token say that this coordinator leads, until it no longer does.
@@ -132,10 +149,21 @@ impl<P: MetadataProvider> Metadata<P> {
         self.provider.leader()
     }
 
-    /// Ends, and gives up the leadership.
+    /// Ends: it waits for the store that is under way, then gives up the leadership.
     pub async fn close(&self) {
         self.tasks.close().await;
         self.provider.close().await;
+    }
+
+    /// Whether the documents can be changed.
+    pub(super) fn check_leadership(&self) -> Result<(), MetadataError> {
+        if self.tasks.is_closing() {
+            return Err(MetadataError::Closed);
+        }
+        if self.leadership.borrow().is_cancelled() {
+            return Err(MetadataError::LeadershipLost);
+        }
+        Ok(())
     }
 
     pub(super) async fn load<D: Document>(&self) -> Result<Versioned<D>, MetadataError> {
@@ -144,5 +172,14 @@ impl<P: MetadataProvider> Metadata<P> {
         }
         let _timer = self.load_latency.timer();
         self.provider.load().await
+    }
+
+    pub(super) async fn store<D: Document>(
+        &self,
+        document: &D,
+        version: &Version,
+    ) -> Result<Version, MetadataError> {
+        let _timer = self.store_latency.timer();
+        self.provider.store(document, version).await
     }
 }
