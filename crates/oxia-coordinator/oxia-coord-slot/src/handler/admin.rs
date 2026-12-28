@@ -19,7 +19,7 @@ use std::rc::Rc;
 use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::{Request, Response};
-use oxia_coord::rpc::CoordinationProvider;
+use oxia_coord_ctl::rpc::CoordinationProvider;
 use oxia_coord_metadata::MetadataProvider;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{

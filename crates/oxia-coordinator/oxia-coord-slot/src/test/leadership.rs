@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use oxia_coord::rpc::tests::FakeDataServers;
+use oxia_coord_ctl::rpc::tests::FakeDataServers;
 use oxia_coord_metadata::MemoryProvider;
 use oxia_error::coordinator_leader;
 use oxia_proto::io::oxia::proto::v1::{ClusterConfiguration, ClusterStatus};

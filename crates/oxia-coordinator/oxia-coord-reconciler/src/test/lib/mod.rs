@@ -11,6 +11,6 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-//! The clusters of oxia-coord's tests, each with its reconciler, as a coordinator that leads has them.
+//! The clusters of oxia-coord-ctl's tests, each with its reconciler, as a coordinator that leads has them.
 
 pub(crate) mod fixtures;

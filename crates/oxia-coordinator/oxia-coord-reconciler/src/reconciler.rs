@@ -20,8 +20,8 @@ use std::time::Duration;
 
 use oxia_async::{CancellationToken, Tasks};
 use oxia_backoff::backoff::new_back_off_with_initial_interval;
-use oxia_coord::cluster::Cluster;
-use oxia_coord::rpc::CoordinationProvider;
+use oxia_coord_ctl::cluster::Cluster;
+use oxia_coord_ctl::rpc::CoordinationProvider;
 use oxia_coord_metadata::error::MetadataError;
 use oxia_coord_metadata::{Metadata, MetadataProvider};
 use tracing::warn;

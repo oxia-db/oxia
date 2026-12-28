@@ -15,8 +15,8 @@
 use std::slice;
 
 use oxia_async::CancellationToken;
-use oxia_coord::cluster::ClusterPeriods;
-use oxia_coord::rpc::tests::FakeDataServers;
+use oxia_coord_ctl::cluster::ClusterPeriods;
+use oxia_coord_ctl::rpc::tests::FakeDataServers;
 use oxia_coord_reconciler::Reconciler;
 use oxia_proto::replication::Feature;
 

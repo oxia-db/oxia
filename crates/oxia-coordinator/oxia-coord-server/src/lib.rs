@@ -28,7 +28,7 @@
 //! ```
 //!
 //! The whole of it runs on one slot (`oxia-coord-slot`), a thread of grpc-compio's, with its two ports. Its
-//! worker `lead` waits for the leadership, and the cluster of `oxia-coord` exists only while the coordinator
+//! worker `lead` waits for the leadership, and the cluster of `oxia-coord-ctl` exists only while the coordinator
 //! leads.
 
 mod configured_provider;

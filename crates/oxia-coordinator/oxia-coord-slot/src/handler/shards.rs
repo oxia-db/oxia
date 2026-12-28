@@ -14,9 +14,9 @@
 
 //! The call on a shard.
 
-use oxia_coord::cluster::Cluster;
-use oxia_coord::error::CoordinatorError;
-use oxia_coord::rpc::CoordinationProvider;
+use oxia_coord_ctl::cluster::Cluster;
+use oxia_coord_ctl::error::CtlError;
+use oxia_coord_ctl::rpc::CoordinationProvider;
 use oxia_coord_metadata::MetadataProvider;
 use oxia_coord_metadata::error::MetadataError;
 use oxia_error::{Code, ProtocolError, Status};
@@ -39,16 +39,15 @@ pub(super) async fn split<P: MetadataProvider, C: CoordinationProvider>(
     } = request;
     info!(namespace, shard, split_point, "Received SplitShard request");
     let children = cluster.split_shard(namespace, *shard, *split_point).await;
-    let children =
-        children.map_err(|error| match error {
-            // The coordinator that leads next takes the call
-            CoordinatorError::ShardClosed
-            | CoordinatorError::MetadataFailed(
-                MetadataError::LeadershipLost | MetadataError::Closed,
-            ) => ProtocolError::NotInitialized.into(),
-            // As Go's, whose errors have no code
-            error => Status::new(Code::Unknown, error.to_string()),
-        })?;
+    let children = children.map_err(|error| match error {
+        // The coordinator that leads next takes the call
+        CtlError::ShardClosed
+        | CtlError::MetadataFailed(MetadataError::LeadershipLost | MetadataError::Closed) => {
+            ProtocolError::NotInitialized.into()
+        }
+        // As Go's, whose errors have no code
+        error => Status::new(Code::Unknown, error.to_string()),
+    })?;
     Ok(SplitShardResponse {
         left_child_shard: children.left,
         right_child_shard: children.right,

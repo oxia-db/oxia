@@ -17,8 +17,8 @@ use std::ops::Deref;
 use std::rc::Rc;
 
 use oxia_async::CancellationToken;
-use oxia_coord::cluster::tests::fixtures::{FaultyProvider, Fixture, Leader};
-use oxia_coord::rpc::tests::FakeDataServers;
+use oxia_coord_ctl::cluster::tests::fixtures::{FaultyProvider, Fixture, Leader};
+use oxia_coord_ctl::rpc::tests::FakeDataServers;
 use oxia_coord_metadata::Metadata;
 
 use crate::Reconciler;

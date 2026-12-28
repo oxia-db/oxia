@@ -16,7 +16,7 @@
 use std::collections::BTreeSet;
 
 use futures_util::future::join_all;
-use oxia_coord::rpc::CoordinationProvider;
+use oxia_coord_ctl::rpc::CoordinationProvider;
 use oxia_coord_metadata::error::MetadataError;
 use oxia_coord_metadata::{MetadataProvider, Outcome};
 use oxia_proto::io::oxia::proto::v1::{ClusterConfiguration, DataServer, DataServerState};

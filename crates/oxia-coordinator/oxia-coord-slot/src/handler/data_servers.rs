@@ -17,9 +17,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use oxia_coord::cluster::Cluster;
-use oxia_coord::error::CoordinatorError;
-use oxia_coord::rpc::CoordinationProvider;
+use oxia_coord_ctl::cluster::Cluster;
+use oxia_coord_ctl::error::CtlError;
+use oxia_coord_ctl::rpc::CoordinationProvider;
 use oxia_coord_metadata::{Metadata, MetadataProvider};
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
@@ -135,9 +135,7 @@ pub(super) async fn confirm_drained<P: MetadataProvider, C: CoordinationProvider
     let name = check_name(&request.data_server)?;
     match cluster.confirm_drained(name).await {
         Ok(()) => Ok(DrainedDataServerResponse::default()),
-        Err(CoordinatorError::MetadataFailed(error)) => {
-            Err(complain(ACTION, &subject(name), &error))
-        }
+        Err(CtlError::MetadataFailed(error)) => Err(complain(ACTION, &subject(name), &error)),
         Err(error) => Err(refuse(ACTION, &subject(name), error)),
     }
 }
