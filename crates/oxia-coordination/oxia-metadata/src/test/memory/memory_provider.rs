@@ -14,7 +14,10 @@
 
 use std::pin::pin;
 use std::rc::Rc;
+use std::thread;
+use std::time::Duration;
 
+use compio::runtime::Runtime;
 use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, DataServerIdentity, Namespace,
 };
@@ -170,4 +173,55 @@ async fn test_provider_close_ends_the_wait_for_the_leadership() {
     let (result, ()) = tokio::join!(standby.become_leader(), standby.close());
     assert!(matches!(result, Err(MetadataError::Closed)));
     assert_eq!(leader.leader().as_deref(), Some("leader"));
+}
+
+/// Each one, on a thread of its own, takes the leadership from the other as soon as that one has changed the
+/// configuration: none of them misses a change, or that it leads, or that it no longer does.
+#[test]
+fn test_provider_leadership_between_threads() {
+    let store = MemoryStore::new();
+    let threads = [("first", 0), ("second", 1)].map(|(name, turn)| {
+        let store = store.clone();
+        thread::spawn(move || {
+            let runtime = Runtime::new().unwrap();
+            let ended = oxia_rt::timeout(Duration::from_secs(60), take_turns(store, name, turn));
+            runtime.block_on(ended).unwrap();
+        })
+    });
+    for thread in threads {
+        thread.join().unwrap();
+    }
+}
+
+/// Makes every other one of the changes, those whose number is odd if `turn` is 1, else even.
+async fn take_turns(store: MemoryStore, name: &str, turn: u32) {
+    const CHANGES: u32 = 1_000;
+    let provider = MemoryProvider::new(&store, name);
+    loop {
+        let (mut config, version, changes) = loop {
+            let loaded = provider.load::<ClusterConfiguration>().await.unwrap();
+            let config = loaded.document;
+            let changes = config
+                .namespaces
+                .first()
+                .map_or(0, |n| n.initial_shard_count);
+            if changes == CHANGES || changes % 2 == turn {
+                break (config, loaded.version, changes);
+            }
+            provider.config_changed().await;
+        };
+        store.revoke_leadership();
+        if changes == CHANGES {
+            return;
+        }
+        provider.become_leader().await.unwrap();
+        assert_eq!(provider.leader().as_deref(), Some(name));
+        config.namespaces = vec![Namespace {
+            initial_shard_count: changes + 1,
+            ..Default::default()
+        }];
+        // Nobody else has stored it
+        provider.store(&config, &version).await.unwrap();
+        provider.leadership_lost().await;
+    }
 }

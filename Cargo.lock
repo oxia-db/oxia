@@ -2812,6 +2812,9 @@ dependencies = [
  "bytes",
  "compio",
  "compio-dst",
+ "compio-tls",
+ "cyper",
+ "futures-util",
  "getrandom 0.4.3",
  "http",
  "oxia-async",
@@ -2820,6 +2823,7 @@ dependencies = [
  "oxia-metrics",
  "oxia-proto",
  "oxia-rt",
+ "oxia-signal",
  "oxia-tls",
  "roble",
  "serde",
@@ -2828,6 +2832,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
