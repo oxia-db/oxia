@@ -214,7 +214,9 @@ async fn install<F: Fs>(factory: &Factory<F>, files: &[(String, Vec<u8>)]) -> Re
         }
         loader.finish().await?;
         let range = left_child();
-        factory.split_snapshot(NAMESPACE, 1, &range, 0).await?;
+        let mut child = factory.open_snapshot(NAMESPACE, 1, &loader).await?;
+        let split = child.keep_range(&range, 0).await;
+        split.and(child.close().await)?;
         loader.complete().await
     };
     let installed = installed.await;

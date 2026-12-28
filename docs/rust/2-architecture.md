@@ -835,7 +835,7 @@ bet on small shards.
   its tests run on disk; it empties the directories it removes, and takes an empty one for
   a missing one. So does the installation of a snapshot, whose tests run on a layer over
   the simulated filesystem that renames directories ([testing](5-testing.md) §2). The
-  snapshots that a previous run left of a shard are emptied before the shard first opens
+  snapshots that are left of a shard are emptied each time before the shard opens
   its store, and their directories stay, as does that of a snapshot that is closed. Those
   of a shard that never opens again stay, where Go removes all of them when it starts.
   Its `destroy` empties the directory of a store, which Go removes.

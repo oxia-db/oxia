@@ -26,7 +26,7 @@ use super::FactoryConfig;
 use crate::kvstore::{
     StoreEnv, has_install_mark, remove_all, remove_install_mark, sync_replacement,
 };
-use crate::{Database, Db, DbError, SnapshotLoader, SplitRange};
+use crate::{Db, DbError, SnapshotLoader};
 
 /// Opens the databases of the shards of a data slot, which share one block cache, and has their
 /// files.
@@ -89,7 +89,7 @@ impl<F: Fs> Factory<F> {
         }
         // The install can have stopped before the snapshot was in its place for good: a crash would
         // bring the former database back, without its log
-        let in_place = sync_replacement(fs, &self.staged_dir(shard), &dir).await;
+        let in_place = sync_replacement(fs, &self.snapshots_dir(shard), &dir).await;
         in_place.map_err(DbError::from)?;
         remove_log().await?;
         Ok(remove_install_mark(fs, &dir).await.map_err(DbError::from)?)
@@ -124,7 +124,7 @@ impl<F: Fs> Factory<F> {
     /// `NewSnapshotLoader`. The database can be open while the snapshot loads, but not as it
     /// [takes its place](SnapshotLoader::complete). The install is then to be
     /// [finished](Self::finish_install). The snapshot of a parent is to be
-    /// [split](Self::split_snapshot) first.
+    /// [split](Db::keep_range) first.
     ///
     /// # Errors
     ///
@@ -136,48 +136,40 @@ impl<F: Fs> Factory<F> {
         shard: i64,
     ) -> Result<SnapshotLoader<F>, DbError> {
         validate_namespace(namespace)?;
+        let n = self.snapshot_counter.get() + 1;
+        self.snapshot_counter.set(n);
+        let staged_dir = self.snapshots_dir(shard).join(format!("install-{n}"));
         SnapshotLoader::new(
             self.env.fs.clone(),
             &self.config.data_dir,
             self.dir(namespace, shard),
-            self.staged_dir(shard),
+            staged_dir,
         )
         .await
     }
 
-    /// Makes the snapshot that is loaded for `shard` of `namespace`, one of a parent, the one of its
-    /// split child of `range`: it keeps the records of the range. The child does it once the loader
-    /// has the snapshot [whole](SnapshotLoader::finish), and before the snapshot
-    /// [takes its place](SnapshotLoader::complete): so a member of the child never has the records
-    /// of the other one for its own, wherever this stops. `timestamp` is in milliseconds since the
-    /// epoch.
-    ///
-    /// If the term of the parent, which the snapshot records, pins
-    /// `FEATURE_SPLIT_DEFERRED_FILTER`, the child holds the other records until its leader proposes
-    /// the steps that delete them ([`is_split_pending`](crate::DatabaseReader::is_split_pending)).
-    /// Without it, this deletes them.
+    /// Opens the snapshot that `loader` has [whole](SnapshotLoader::finish), beside the database of `shard` of
+    /// `namespace`: for what it holds, and for a split child to
+    /// [keep its range](Db::keep_range) of the one of its parent. It has to be closed before the snapshot
+    /// takes the [place](SnapshotLoader::complete) of the database.
     ///
     /// # Errors
     ///
     /// Those of the store, and those of a record that is damaged. The snapshot is then of no use.
-    pub async fn split_snapshot(
+    pub async fn open_snapshot(
         &self,
         namespace: &str,
         shard: i64,
-        range: &SplitRange,
-        timestamp: u64,
-    ) -> Result<(), DbError> {
-        let staged = self.new_staged_kv(namespace, shard, self.staged_dir(shard));
-        let mut db = Db::in_store(staged.await?, self, namespace, shard).await?;
-        let split = db.keep_range(range, timestamp).await;
-        let closed = db.close().await;
-        split.and(closed)
+        loader: &SnapshotLoader<F>,
+    ) -> Result<Db<F>, DbError> {
+        let staged = self.new_staged_kv(namespace, shard, loader.staged_dir().to_owned());
+        Db::in_store(staged.await?, self, namespace, shard).await
     }
 
-    /// Removes the snapshots that a previous run of the server left of `shard`: the files of each,
-    /// those that it was installing too. Their directories stay, empty, as roble's filesystem
-    /// removes none; a snapshot takes one that holds no file. The shard calls it once, before it
-    /// opens its database. Go's factory removes those of every shard when it opens.
+    /// Removes the snapshots that are left of `shard`, as by a previous run of the server: the files of
+    /// each, those that it was installing too. Their directories stay, empty, as roble's filesystem
+    /// removes none; a snapshot takes one that holds no file. The shard calls it before it
+    /// opens its database, while nothing has one of them. Go's factory removes those of every shard when it opens.
     ///
     /// # Errors
     ///
@@ -202,12 +194,6 @@ impl<F: Fs> Factory<F> {
             .data_dir
             .join(KEYWORD_NAMESPACE_SNAPSHOTS)
             .join(format!("shard-{shard}"))
-    }
-
-    /// The directory of the snapshot being installed of a shard, until it takes the place of its
-    /// database.
-    pub(crate) fn staged_dir(&self, shard: i64) -> PathBuf {
-        self.snapshots_dir(shard).join("install")
     }
 }
 

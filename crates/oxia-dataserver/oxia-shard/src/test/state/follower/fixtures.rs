@@ -589,11 +589,16 @@ pub(super) fn split_test_range() -> Option<SplitRange> {
     })
 }
 
-/// Whether an install has a file of its snapshot on disk, beside the database.
+/// Whether one of the first installs of the server has a file of its snapshot on disk, beside the database.
 pub(super) async fn is_loading<F: Fs + 'static>(env: &Env<F>) -> bool {
-    let staged = format!("data/snapshots/shard-{SHARD}/install");
-    let files = env.fs.list(Path::new(&staged)).await;
-    files.is_ok_and(|files| !files.is_empty())
+    for n in 1..5 {
+        let staged = format!("data/snapshots/shard-{SHARD}/install-{n}");
+        let files = env.fs.list(Path::new(&staged)).await;
+        if files.is_ok_and(|files| !files.is_empty()) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Waits until an install [is loading](is_loading).

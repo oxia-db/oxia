@@ -592,7 +592,7 @@ async fn test_follower_controller_install_snapshot_keeps_the_database_on_disk() 
         let chunks = env.snapshot_chunks(1).await;
         for failing in [Op::List, Op::Mkdir, Op::Create, Op::SyncDir, Op::Rename] {
             env.fs.fail_when(move |op, path| {
-                op == failing && path.iter().any(|dir| dir == "install")
+                op == failing && path.to_string_lossy().contains("/install-")
             });
             env.install_snapshot(&fc, &chunks).await.unwrap_err();
             env.fs.heal();

@@ -114,7 +114,7 @@ pub trait Database {
     /// `range` is the hash range that the stream of the leader gives a split child, which observes
     /// its parent: the child applies the entry filtered to it. A child filters the entries of its
     /// parent all the same without one, as when it replays its log, by the range that the
-    /// [split](Factory::split_snapshot) of its snapshot recorded; and while it still holds the
+    /// [split](Db::keep_range) of its snapshot recorded; and while it still holds the
     /// records of the other child, it applies them whole, as the parent did.
     ///
     /// `response` is where the response of the write goes, for a client that waits for it: an empty
