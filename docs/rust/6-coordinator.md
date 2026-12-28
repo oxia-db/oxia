@@ -187,7 +187,7 @@ stored, which verifies every shard.
 
 ### 3.4 Behaviour
 
-What the ported tests define (D5). Three things worth knowing beforehand:
+What the ported tests define (D5). Some things worth knowing beforehand:
 
 - **The protocol is the one the data server tests already exercise** from the other
   side, and the one `tlaplus/OxiaReplication.tla` models: the election, the fencing of
@@ -200,6 +200,10 @@ What the ported tests define (D5). Three things worth knowing beforehand:
 - **Its periods are part of how a cluster behaves**: health every 2 s with three
   failures to declare a server down, 30 s for an RPC, a 100 ms grace after a quorum is
   fenced, a scheduler round every 30 s, 5 minutes for a split.
+- **A data server that restarts at once** can answer its next probe, and leads nothing any
+  more. So once it answers again after its health watch broke, or after a probe failed, each
+  shard that it leads asks it for its status, and elects if it doesn't lead the term that is
+  stored. Go's coordinator doesn't yet: the shard stays without a leader.
 - **A split takes Go's steps**, and either coordinator goes on with what the other one
   stored. The steps and what ends each of them are in the docs of
   `oxia-coordinator/src/shard/split`. Some things differ from Go, by design:

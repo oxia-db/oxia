@@ -143,6 +143,12 @@ impl<P: MetadataProvider, C: CoordinationProvider> DataServerListener for Cluste
         }
     }
 
+    fn maybe_restarted(&self, name: &str) {
+        for shard in self.shards.borrow().values() {
+            shard.data_server_maybe_restarted(name);
+        }
+    }
+
     fn features_discovered(&self, name: &str) {
         for shard in self.shards.borrow().values() {
             shard.features_discovered(name);
