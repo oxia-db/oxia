@@ -130,6 +130,64 @@ async fn test_controller_rpc_provider_calls_fail_on_invalid_target() {
     assert_invalid(&provider.watch_health(&node).await.unwrap_err());
 }
 
+/// The calls hold their gRPC futures on the heap: inline, each was 4 to 5.5 KB, and the futures of
+/// the elections and splits above them overflowed the 2 MiB stack of a thread as they were spawned.
+#[compio::test]
+async fn test_controller_rpc_provider_calls_are_small() {
+    const LIMIT: usize = 2048;
+    let provider = GrpcCoordinationProvider::new(None, "instance-0".to_owned());
+    let node = node_at(INVALID_TARGET.to_owned());
+    let (new_term, become_leader) = (NewTermRequest::default(), BecomeLeaderRequest::default());
+    let (add_follower, get_status) = (AddFollowerRequest::default(), GetStatusRequest::default());
+    let (delete_shard, handshake) = (DeleteShardRequest::default(), HandshakeRequest::default());
+    let remove_observer = RemoveObserverRequest::default();
+    let freeze_shard = FreezeShardRequest::default();
+
+    let sizes = [
+        (
+            "push_shard_assignments",
+            size_of_val(&provider.push_shard_assignments(&node)),
+        ),
+        (
+            "new_term",
+            size_of_val(&provider.new_term(&node, &new_term)),
+        ),
+        (
+            "become_leader",
+            size_of_val(&provider.become_leader(&node, &become_leader)),
+        ),
+        (
+            "add_follower",
+            size_of_val(&provider.add_follower(&node, &add_follower)),
+        ),
+        (
+            "get_status",
+            size_of_val(&provider.get_status(&node, &get_status)),
+        ),
+        (
+            "delete_shard",
+            size_of_val(&provider.delete_shard(&node, &delete_shard)),
+        ),
+        (
+            "handshake",
+            size_of_val(&provider.handshake(&node, &handshake)),
+        ),
+        (
+            "remove_observer",
+            size_of_val(&provider.remove_observer(&node, &remove_observer)),
+        ),
+        (
+            "freeze_shard",
+            size_of_val(&provider.freeze_shard(&node, &freeze_shard)),
+        ),
+        ("check_health", size_of_val(&provider.check_health(&node))),
+        ("watch_health", size_of_val(&provider.watch_health(&node))),
+    ];
+    for (call, size) in sizes {
+        assert!(size <= LIMIT, "the future of {call} takes {size} bytes");
+    }
+}
+
 #[compio::test]
 async fn test_controller_rpc_provider_handshake_falls_back_to_get_info() {
     let (server, fake, node) = start().await;

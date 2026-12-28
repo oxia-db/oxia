@@ -59,6 +59,10 @@ const HEALTH_WATCH: &str = "/grpc.health.v1.Health/Watch";
 
 /// The calls to the data servers over gRPC, as Go's `defaultControllerRPCProvider`: on one connection
 /// to each server, whatever the server says of its health, which is the coordinator's to judge.
+///
+/// The future of a call of grpc-compio is about 22 KB, and an election, a split or a task that awaits a
+/// call would hold it inline, then double it at each layer that takes a future and awaits it: so the
+/// calls are on the heap, and the futures above them stay small enough for the stack that moves them.
 #[derive(Debug)]
 pub struct GrpcCoordinationProvider {
     pool: ClientPool,
@@ -85,7 +89,8 @@ impl GrpcCoordinationProvider {
     ) -> Result<Res, CoordinatorError> {
         let client = self.pool.connect(&server.internal)?;
         let request = request.encode_to_bytes();
-        let response = client.invoke(method, request, HeaderMap::new(), timeout);
+        // On the heap, as the type says
+        let response = Box::pin(client.invoke(method, request, HeaderMap::new(), timeout));
         decode(&response.await?)
     }
 }
@@ -107,7 +112,8 @@ impl CoordinationProvider for GrpcCoordinationProvider {
         server: &DataServerIdentity,
     ) -> Result<GrpcAssignmentsStream, CoordinatorError> {
         let client = self.pool.connect(&server.internal)?;
-        let stream = client.open(PUSH_SHARD_ASSIGNMENTS, HeaderMap::new(), None);
+        // On the heap, as the type says
+        let stream = Box::pin(client.open(PUSH_SHARD_ASSIGNMENTS, HeaderMap::new(), None));
         Ok(GrpcAssignmentsStream {
             stream: stream.await?,
         })
@@ -208,9 +214,10 @@ impl CoordinationProvider for GrpcCoordinationProvider {
         server: &DataServerIdentity,
     ) -> Result<GrpcHealthWatch, CoordinatorError> {
         let client = self.pool.connect(&server.internal)?;
-        let stream = client.open(HEALTH_WATCH, HeaderMap::new(), None).await?;
+        // On the heap, as the type says
+        let stream = Box::pin(client.open(HEALTH_WATCH, HeaderMap::new(), None)).await?;
         let request = HealthCheckRequest::default();
-        stream.send_last_message(request.encode_to_bytes()).await?;
+        Box::pin(stream.send_last_message(request.encode_to_bytes())).await?;
         Ok(GrpcHealthWatch { stream })
     }
 
