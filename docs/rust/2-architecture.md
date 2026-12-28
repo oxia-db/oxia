@@ -465,6 +465,15 @@ member, or freezes the writes, in the same way: it changes the state of the quor
 Whoever attaches a follower first finds out with it where their logs match, and has it
 truncate its own.
 
+**A follower drops the entries that its leader doesn't have.** A member that led an earlier
+term and reached nobody can have entries that were never committed, at the offsets of
+entries that were. The leader looks at the last entry of the follower. If it doesn't have
+that one, it names its own last entry of the same term, or of an earlier one. The follower
+drops the entries after that offset, and those of a later term, and answers with its new
+last entry, which the leader looks at in the same way. At least one entry goes each time,
+so this ends. An entry that the leader has never goes, nor one that is committed: a term
+has one leader, and the terms never go down along a log.
+
 **A vote changes the state of the quorum directly** too, and commits what a majority then
 holds, if it is one of the term:
 

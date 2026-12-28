@@ -585,6 +585,14 @@ What the ported tests define (D5). The parts that no file or message shows:
   to end as the database closes, then ends those left, with `RESOURCE_UNAVAILABLE`: a
   long scan is cut too, which Go lets end. As it stops, it gives the calls left on each
   port 5 s more, once its shards are closed ([routing](3-routing.md) §8).
+- **A follower that truncates its log.** The leader names its own last entry of the term of
+  the follower's last one, or of an earlier term. A Go follower drops the entries after that
+  offset, whatever their terms, and answers with the leader's term. So it can keep an entry
+  that the leader doesn't have, or refuse an offset past its end, which fails the election
+  (#2537). A Rust follower drops those of a later term too, and answers with its last entry,
+  so that a Rust leader asks again if it doesn't have that one
+  ([architecture](2-architecture.md) §3.3). It takes both: a Go leader asks only once, and a
+  Go follower goes by the offset alone, whatever its leader is.
 - **The instance id.** `Handshake` binds a data server to a cluster by writing the id
   to the `MANIFEST`, answers `BOUND`, `ALREADY_BOUND` or `MISMATCH`, and the internal
   port refuses calls with another id. The Rust server refuses an id that isn't UTF-8,

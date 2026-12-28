@@ -55,6 +55,10 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
             ProtocolError::ResourceConflict,
         ),
         (
+            ShardError::FollowerDiverged { head_offset: 1 },
+            ProtocolError::ResourceConflict,
+        ),
+        (
             ShardError::StreamAlreadyOpen,
             ProtocolError::ResourceConflict,
         ),

@@ -19,6 +19,7 @@ use oxia_ds_shard::tests::{Env, NAMESPACE, Sd, simulate};
 use oxia_ds_shard::transport::GrpcReplicationProvider;
 use oxia_ds_shard::{Director, Leadership, ShardControl};
 use oxia_error::{Code, ProtocolError};
+use oxia_proto::replication::{Append, LogEntry};
 use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplicationServer;
 use oxia_rpc::headers::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
@@ -149,6 +150,64 @@ async fn test_internal_truncate() {
             Some(ProtocolError::InvalidTerm)
         );
         led.close().await;
+    })
+    .await;
+}
+
+/// The leader has another entry than the member at offset 1, of an earlier term. The member drops its own, and
+/// answers with the one before it, which has its own term: only the leader can tell if it has that entry too.
+#[compio::test]
+async fn test_internal_truncate_answers_with_the_last_entry() {
+    simulate(async |env| {
+        let head = |term, offset| EntryId {
+            term,
+            offset,
+            ..EntryId::default()
+        };
+        let shard = env.shard(1);
+        shard.open(None).await.unwrap();
+        shard.new_term(Some(2), None).await.unwrap();
+        let fields = [
+            (METADATA_NAMESPACE, NAMESPACE),
+            (METADATA_SHARD_ID, "1"),
+            (METADATA_TERM, "2"),
+        ];
+        let service = OxiaLogReplicationServer::new(service(&env));
+        let server = LocalServer::start(|mut server| server.add_service(service)).await;
+        let leader = server
+            .client()
+            .open(REPLICATE, headers(&fields), None)
+            .await;
+        let leader = leader.unwrap();
+        for (term, offset) in [(1, 0), (2, 1)] {
+            let entry = LogEntry {
+                term,
+                offset,
+                ..LogEntry::default()
+            };
+            let append = Append {
+                term: 2,
+                entry: entry.into(),
+                commit_offset: -1,
+                ..Append::default()
+            };
+            leader.send_message(append.encode_to_bytes()).await.unwrap();
+            assert!(leader.message().await.unwrap().is_some());
+        }
+        drop(leader);
+
+        shard.new_term(Some(3), None).await.unwrap();
+        let request = TruncateRequest {
+            namespace: NAMESPACE.into(),
+            shard: 1,
+            term: 3,
+            head_entry_id: head(1, 1).into(),
+            ..TruncateRequest::default()
+        };
+        let response = truncate(&env, &request).await.unwrap();
+        let response = TruncateResponse::decode_from_slice(&response).unwrap();
+        assert_eq!(*response.head_entry_id, head(1, 0));
+        shard.close().await;
     })
     .await;
 }

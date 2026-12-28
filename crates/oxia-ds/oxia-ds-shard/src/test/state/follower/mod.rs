@@ -21,3 +21,4 @@ mod snapshot;
 mod split;
 mod streams;
 mod term;
+mod truncate;

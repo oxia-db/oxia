@@ -398,18 +398,21 @@ pub trait ShardControl: ShardRole {
 /// [`ReplicationProvider`].
 #[enum_dispatch]
 pub trait ShardReplication {
-    /// Truncates the log after the offset of `head`, which the leader of `term` chose, as Go's `Truncate`,
-    /// and makes the fenced shard a follower. Returns the last entry left, or the invalid one. A leader
-    /// of the term steps down first.
+    /// Truncates the log for the leader of `term`, to `head`: its last entry that isn't of a later term
+    /// than the last one here. The shard drops the entries after that offset, as in Go's `Truncate`, and
+    /// also those of a later term than `head`, if that has a term. The leader has none of them. Returns
+    /// the last entry left, or the invalid one. A leader of the term steps down first.
+    ///
+    /// The fenced shard becomes a follower, unless the entry left is of an earlier term than `head`: the
+    /// leader may have another one there, and then truncates the shard again.
     ///
     /// # Errors
     ///
     /// - [`ShardError::StreamAlreadyOpen`]: a replication stream is open.
     /// - [`ShardError::RoleInvalid`]: the shard isn't fenced.
     /// - [`ShardError::TermInvalid`]: the term isn't the shard's.
-    /// - [`ShardError::TruncateBelowCommitOffset`]: the head is before the entries applied to the
-    ///   database.
-    /// - [`ShardError::ChangeFailed`]: the log failed.
+    /// - [`ShardError::TruncateBelowCommitOffset`]: that drops entries applied to the database.
+    /// - [`ShardError::ChangeFailed`]: the log failed, or ends before `head`.
     async fn truncate(&self, term: i64, head: EntryId) -> Result<EntryId, ShardError>;
 
     /// Serves the replication stream of the leader of the shard in `term`, as Go's `AppendEntries`: the shard
