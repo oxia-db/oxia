@@ -16,7 +16,7 @@
 //! a snapshot, or delete a database.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::{Future, poll_fn};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -35,6 +35,9 @@ use crate::DbError;
 /// synced. It replaces a directory that holds no file, for good: a crash that
 /// keeps the rename brings none of its files back.
 ///
+/// A crash loses a directory that was made, with all that it holds, until the one
+/// that holds it is synced. Those at the top, such as the one of the data, stay.
+///
 /// The files of a renamed directory stay where they are in the simulation,
 /// which is its place, as an inode is on disk.
 #[derive(Clone, Debug, Default)]
@@ -51,6 +54,8 @@ struct Names {
     made: usize,
     /// The renames that a crash undoes, the oldest first.
     undurable: Vec<Rename>,
+    /// The directories that were made, and whether a crash keeps the name of each.
+    dirs: BTreeMap<PathBuf, bool>,
 }
 
 /// The rename of a directory, with the places of its two names before it.
@@ -71,12 +76,33 @@ impl Names {
         renamed.unwrap_or_else(|| path.to_owned())
     }
 
-    fn rename(&mut self, from: &Path, to: &Path) {
-        let (from_place, to_place) = (self.place(from), self.place(to));
+    /// Leaves nothing under the name `path`.
+    fn vacate(&mut self, path: &Path) {
         self.made += 1;
         let missing = PathBuf::from(format!("missing-{}", self.made));
-        self.places.insert(from.to_owned(), missing);
+        self.places.insert(path.to_owned(), missing);
+    }
+
+    /// Loses the directories whose names aren't durable, with those in them.
+    fn lose_dirs(&mut self) {
+        let lost = self.dirs.iter().filter(|(_, is_durable)| !**is_durable);
+        let lost: Vec<_> = lost.map(|(dir, _)| dir.clone()).collect();
+        for dir in &lost {
+            self.places.retain(|path, _| !path.starts_with(dir));
+            self.dirs.retain(|path, _| !path.starts_with(dir));
+        }
+        for dir in &lost {
+            self.vacate(dir);
+        }
+    }
+
+    fn rename(&mut self, from: &Path, to: &Path) {
+        let (from_place, to_place) = (self.place(from), self.place(to));
+        self.vacate(from);
         self.places.insert(to.to_owned(), from_place.clone());
+        // Whether a crash keeps it is up to the rename from here on
+        self.dirs.remove(from);
+        self.dirs.insert(to.to_owned(), true);
         let holders = [from, to].map(|name| name.parent().unwrap().to_owned());
         self.undurable.push(Rename {
             from: (from.to_owned(), from_place),
@@ -128,12 +154,15 @@ impl DirFs {
     }
 
     /// Drops everything not made durable, as [`SimFs::crash`], and the renames
-    /// of directories too.
+    /// of directories, and those that were made, too.
     pub fn crash(&self) {
         let mut names = self.names.borrow_mut();
         while let Some(Rename { from, to, .. }) = names.undurable.pop() {
+            names.dirs.remove(&to.0);
+            names.dirs.insert(from.0.clone(), true);
             names.places.extend([from, to]);
         }
+        names.lose_dirs();
         self.sim.crash();
     }
 
@@ -184,13 +213,21 @@ impl Fs for DirFs {
     }
 
     async fn mkdir_all(&self, dir: &Path) -> roble::Result<()> {
-        self.sim.mkdir_all(&self.place(dir)).await
+        self.sim.mkdir_all(&self.place(dir)).await?;
+        let dirs = &mut self.names.borrow_mut().dirs;
+        for dir in dir.ancestors().filter(|dir| dir.components().count() > 1) {
+            dirs.entry(dir.to_owned()).or_insert(false);
+        }
+        Ok(())
     }
 
     async fn sync_dir(&self, dir: &Path) -> roble::Result<()> {
         self.sim.sync_dir(&self.place(dir)).await?;
-        let undurable = &mut self.names.borrow_mut().undurable;
-        undurable.retain_mut(|rename| {
+        let mut names = self.names.borrow_mut();
+        for (made, is_durable) in &mut names.dirs {
+            *is_durable |= made.parent() == Some(dir);
+        }
+        names.undurable.retain_mut(|rename| {
             rename.unsynced.retain(|holder| holder != dir);
             !rename.unsynced.is_empty()
         });
@@ -279,6 +316,29 @@ async fn test_dir_fs_crash_undoes_an_unsynced_rename() {
             assert_eq!(names(&fs, old).await, ["synced"], "{synced:?}");
             assert_eq!(names(&fs, new).await, ["replaced"], "{synced:?}");
         }
+    }
+}
+
+/// A crash loses a directory that was made, with the files that were synced in it,
+/// until each of those that hold it is synced.
+#[compio::test]
+async fn test_dir_fs_crash_loses_an_unsynced_directory() {
+    let dir = Path::new("a/b/c");
+    for synced in [&[][..], &["a"], &["a/b"], &["a", "a/b"]] {
+        let fs = DirFs::default();
+        fs.mkdir_all(dir).await.unwrap();
+        fs.create(&dir.join("file")).await.unwrap();
+        fs.sync_dir(dir).await.unwrap();
+        for holder in synced {
+            fs.sync_dir(Path::new(holder)).await.unwrap();
+        }
+        fs.crash();
+        let is_kept = synced == ["a", "a/b"];
+        assert_eq!(
+            names(&fs, dir).await.len(),
+            usize::from(is_kept),
+            "{synced:?}"
+        );
     }
 }
 
