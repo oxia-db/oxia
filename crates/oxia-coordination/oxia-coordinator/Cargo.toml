@@ -24,8 +24,11 @@ publish.workspace = true
 
 [dependencies]
 buffa.workspace = true
+futures-util = { workspace = true, features = ["std"] }
+getrandom.workspace = true
 http.workspace = true
 oxia-async.workspace = true
+oxia-backoff.workspace = true
 oxia-error.workspace = true
 oxia-lifecycle.workspace = true
 oxia-logging.workspace = true
@@ -41,7 +44,7 @@ oxia-yaml.workspace = true
 rustix = { workspace = true, features = ["system"] }
 serde.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync"], optional = true }
+tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
@@ -50,7 +53,6 @@ futures-util = { workspace = true, features = ["async-await-macro"] }
 grpc-compio.workspace = true
 oxia-auth.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
-tokio = { workspace = true, features = ["sync"] }
 
 # The macro of the tests. compio, or under `--cfg compio_sim` the same release with
 # compio-sim's hooks (compio-dst, whose library is still `compio`).
@@ -65,4 +67,4 @@ workspace = true
 
 [features]
 # The data servers that a test scripts, for the tests of the crates that build on this one
-test-util = ["dep:tokio"]
+test-util = []
