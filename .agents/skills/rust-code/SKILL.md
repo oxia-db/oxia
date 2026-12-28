@@ -61,7 +61,7 @@ each using only the ones above it ([docs/rust/implementation-plan.md](../../../d
   stands in for ([its README](../../../crates/oxia-test/oxia-sim/README.md)).
 
 The crates are grouped by component, and a grouping directory holds only crates or other groups:
-`crates/oxia-cli`; `crates/oxia-dataserver/` for the data server (`oxia-ds-server`), its configuration
+`crates/oxia-cli`; `crates/oxia-ds/` for the data server (`oxia-ds-server`), its configuration
 (`oxia-ds-config`), its slots (`oxia-ds-slot`), and its shards (`oxia-ds-shard`) with their storage (`oxia-ds-db`,
 `oxia-ds-key`); `crates/oxia-share/` for the libraries that the others share; and
 `crates/oxia-test/` for `oxia-integration`, `oxia-maelstrom`, `oxia-compat` and `oxia-sim`. A grouping directory never
@@ -85,7 +85,7 @@ it. A module without submodules stays `foo.rs`, with no `foo/` beside it: the te
 a module file sees its API at a glance, and a change of the implementation never touches the files that define the
 API. `just rust-module-files` checks it, and `just rust-lint` and CI run it.
 
-The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
+The crates of the data server (`crates/oxia-ds/`) go further (D52):
 - **Root**: `lib.rs`, with the traits of the crate that others use, one after the other, so that it shows the whole API;
   `error.rs`, with its only error type; and what the crate is about, with a file for each thing that is worth a name,
   e.g. `shard.rs`, `status.rs` and `log.rs` of `oxia-ds-shard`. A directory never repeats the name of its crate, and
