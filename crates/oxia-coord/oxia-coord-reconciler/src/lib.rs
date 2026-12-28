@@ -11,7 +11,24 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 //! The reconciler of the Oxia coordinator, as `oxiad/coordinator/reconciler` is in Go, beside its runtime: it
-//! brings the cluster in line with the configuration, as the coordinator starts to lead, then on each change of
-//! the configuration.
+//! brings the [`Cluster`](oxia_coord_ctl::cluster::Cluster) in line with the configuration, as the coordinator starts
+//! to lead, then on each change of the configuration.
+//!
+//! ```text
+//! the configuration            reconcile_changes: data servers join and drain
+//!   changed       ---------->  (`reconciler`, `data_servers`)
+//! ```
+//!
+//! What it adds or removes goes by the configuration that is stored, and waits while it can't be read: the last one
+//! that could be read may be older than what the leader before this one went by. A data server that it lacks may be
+//! a new one, not a removed one.
+
+mod data_servers;
+mod reconciler;
+
+pub use self::reconciler::Reconciler;
+
+#[cfg(test)]
+#[path = "test/lib/mod.rs"]
+mod tests;
