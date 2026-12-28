@@ -29,8 +29,7 @@ use http::HeaderValue;
 use oxia_metrics::gather;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
-use oxia_proto::services::health::health_client::HealthClient;
-use oxia_proto::services::{BytesCodec, find_call_type};
+use oxia_proto::services::{BytesCodec, MessageCodec, find_call_type};
 
 use super::*;
 use crate::tests::TestServer;
@@ -276,13 +275,15 @@ async fn test_client_pool_under_a_generated_client() {
 async fn test_generated_client_refuses_a_response_that_does_not_decode() {
     let server = start(&Fake::new()).await;
     let pool = ClientPool::new(None, None);
-    let client = HealthClient::new(pool.client(&target_of(&server)).unwrap());
+    let client = Grpc::new(pool.client(&target_of(&server)).unwrap());
     // Echoed, it is no response: the first field of that isn't a string
     let request = HealthCheckRequest {
         service: "a".to_owned(),
         ..HealthCheckRequest::default()
     };
-    let status = client.check(request).await.unwrap_err();
+    let codec = MessageCodec::<HealthCheckRequest, HealthCheckResponse>::default();
+    let echoed = client.unary(Request::new(request), ECHO, codec);
+    let status = echoed.await.unwrap_err();
     assert_eq!(status.code(), Code::Internal);
     let message = status.message();
     assert!(
