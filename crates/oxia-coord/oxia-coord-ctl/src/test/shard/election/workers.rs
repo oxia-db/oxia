@@ -28,6 +28,7 @@ fn catch_up(followers: &[&str]) -> CatchUp {
         offset: 10,
         followers: servers(followers),
         has_change: false,
+        has_quorum_caught_up: Rc::default(),
     }
 }
 
@@ -56,14 +57,18 @@ async fn test_election_ensure_ensemble_caught_up_retries_until_caught_up() {
     status.answer(Ok(get_status_response(2, ServingStatus::FOLLOWER, 10, 9)));
     status.answer(Ok(get_status_response(2, ServingStatus::FOLLOWER, 10, 10)));
 
-    controller.wait_for_catch_up(catch_up(&["s2"])).await;
+    let wait = catch_up(&["s2"]);
+    let has_quorum = Rc::clone(&wait.has_quorum_caught_up);
+    controller.wait_for_catch_up(wait).await;
+    assert!(has_quorum.get());
     assert_eq!(status.take_requests().len(), 4);
     assert!(cluster.shard().await.ensemble_caught_up);
     drop(turn);
     controller.close().await;
 }
 
-/// The wait goes on for a dead follower: the ensemble never has caught up.
+/// A majority of the ensemble, the leader included, has caught up without a dead follower, for which the wait
+/// goes on: the ensemble never has.
 #[compio::test]
 async fn test_election_ensure_ensemble_caught_up_waits_for_every_follower() {
     let cluster = Cluster::new(steady_shard(2, &["s1", "s2", "s3"])).await;
@@ -75,11 +80,14 @@ async fn test_election_ensure_ensemble_caught_up_waits_for_every_follower() {
     cluster.follows("s2", 2, 10);
     cluster.get("s3").hang();
 
+    let wait = catch_up(&["s2", "s3"]);
+    let has_quorum = Rc::clone(&wait.has_quorum_caught_up);
     let waiting = oxia_rt::timeout(
         Duration::from_millis(30),
-        controller.wait_for_catch_up(catch_up(&["s2", "s3"])),
+        controller.wait_for_catch_up(wait),
     );
     assert!(waiting.await.is_err());
+    assert!(has_quorum.get());
     assert_eq!(cluster.get("s3").get_status.take_requests().len(), 1);
     assert!(!cluster.shard().await.ensemble_caught_up);
     drop(turn);
@@ -98,11 +106,13 @@ async fn test_election_start_resets_ensemble_caught_up() {
     cluster.leads("s1");
     let mut turn = controller.turn().await.unwrap();
     controller.elect(&mut turn, None, None).await.unwrap();
+    let term = turn.term.as_ref().unwrap();
     assert!(!cluster.shard().await.ensemble_caught_up);
+    assert!(!term.has_quorum_caught_up());
 
     cluster.follows("s2", 3, 5);
     cluster.follows("s3", 3, 4);
-    cluster.get("s3").get_status.expect(SHARD, 0).await;
+    eventually(|| term.has_quorum_caught_up()).await;
     assert!(!cluster.shard().await.ensemble_caught_up);
 
     cluster.follows("s3", 3, 5);
@@ -135,6 +145,7 @@ async fn test_election_start_keeps_change_pending() {
             let shard = cluster
                 .wait_for(|shard| !shard.ensemble_change.is_set())
                 .await;
+            assert!(turn.term.as_ref().unwrap().has_quorum_caught_up());
             assert_eq!(names(&shard.ensemble), ["s1", "s3", "s4"]);
             assert_eq!(names(&shard.pending_delete_shard_nodes), ["s2"]);
             assert!(!shard.ensemble_caught_up, "s4 is dead");

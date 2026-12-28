@@ -29,6 +29,7 @@ use oxia_proto::io::oxia::proto::v1::{
     EnsembleChangeMetadata, NamespaceStatus, ShardMetadata, ShardStatus,
 };
 use oxia_proto::replication::{Feature, ServingStatus};
+use tokio::sync::Notify;
 use tracing::Level;
 use tracing::subscriber::DefaultGuard;
 
@@ -330,6 +331,11 @@ impl FakeOwner {
             .borrow_mut()
             .insert(name.to_owned(), supported);
     }
+
+    /// The coordinator has no data server of this name.
+    pub(crate) fn lacks(&self, name: &str) {
+        self.features.borrow_mut().insert(name.to_owned(), None);
+    }
 }
 
 impl ShardOwner for FakeOwner {
@@ -358,6 +364,8 @@ pub(crate) struct Faults {
     pub(crate) stores_before: Cell<usize>,
     /// Whether a store that fails is applied all the same.
     pub(crate) is_applied: Cell<bool>,
+    is_held: Cell<bool>,
+    released: Notify,
     /// Whether the configuration that is stored can't be read any more.
     pub(crate) is_config_invalid: Cell<bool>,
     /// Whether the coordinator doesn't hear that it lost the leadership, as while it is paused.
@@ -365,6 +373,16 @@ pub(crate) struct Faults {
 }
 
 impl Faults {
+    /// Has the stores wait until they are [released](Self::release_stores).
+    pub(crate) fn hold_stores(&self) {
+        self.is_held.set(true);
+    }
+
+    pub(crate) fn release_stores(&self) {
+        self.is_held.set(false);
+        self.released.notify_waiters();
+    }
+
     fn take(count: &Cell<usize>) -> bool {
         let left = count.get();
         count.set(left.saturating_sub(1));
@@ -372,7 +390,7 @@ impl Faults {
     }
 }
 
-/// The documents in memory, whose loads and stores can be made to fail.
+/// The documents in memory, whose loads and stores can be made to fail, or to wait.
 pub(crate) struct FaultyProvider {
     provider: MemoryProvider,
     faults: Rc<Faults>,
@@ -398,6 +416,9 @@ impl MetadataProvider for FaultyProvider {
         version: &Version,
     ) -> Result<Version, MetadataError> {
         let faults = &self.faults;
+        while faults.is_held.get() {
+            faults.released.notified().await;
+        }
         let is_failing = !Faults::take(&faults.stores_before) && Faults::take(&faults.stores);
         if is_failing && !faults.is_applied.get() {
             return Err(MetadataError::ProviderFailed("store failure".to_owned()));

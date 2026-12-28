@@ -15,7 +15,7 @@
 use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, DataServerState, EnsembleChangeMetadata, Namespace,
-    NamespaceStatus,
+    NamespaceStatus, SplitMetadata, SplitPhase,
 };
 use oxia_proto::replication::DeleteShardResponse;
 
@@ -165,6 +165,33 @@ async fn test_controller_run_elects_to_finish_pending_ensemble_change() {
     let controller = cluster.controller();
     cluster.expect_fence(&ENSEMBLE, 4).await;
     controller.close().await;
+}
+
+/// The parent of a split past the point of no return is never elected again, neither by the start nor by the
+/// rebalancing.
+#[compio::test]
+async fn test_new_controller_does_not_elect_finalizing_split_parent() {
+    let shard = ShardMetadata {
+        status: ShardStatus::Election.into(),
+        term: 6,
+        ensemble: servers(&ENSEMBLE),
+        split: SplitMetadata {
+            phase: SplitPhase::Finalize.into(),
+            child_shard_ids: vec![6, 7],
+            split_point: 500,
+            parent_term_at_bootstrap: 5,
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let cluster = Cluster::new(shard.clone()).await;
+    let controller = cluster.controller();
+    let error = controller.transfer_leader("s2").await.unwrap_err();
+    assert!(matches!(error, CtlError::ShardNotElectable(_)), "{error}");
+    controller.close().await;
+    assert_eq!(cluster.shard().await, shard);
+    assert!(ENSEMBLE.iter().all(|name| !cluster.is_fenced(name)));
 }
 
 /// A controller that starts once its shard is gone, as after a split that was given up, does nothing.
@@ -378,7 +405,7 @@ async fn test_controller_refresh_keeps_addresses_of_left_data_server() {
     assert_eq!(cluster.shard().await, moved_shard());
 }
 
-/// A controller that is closed drops the notices.
+/// A controller that is closed drops the notices, and fails the changes.
 #[compio::test]
 async fn test_controller_notifications_after_close_are_dropped() {
     let cluster = Cluster::new(steady_shard(2, &ENSEMBLE)).await;
@@ -388,12 +415,16 @@ async fn test_controller_notifications_after_close_are_dropped() {
     controller.data_server_failed("s1");
     controller.refresh();
     controller.delete();
+    let error = controller.transfer_leader("s2").await.unwrap_err();
+    assert!(matches!(error, CtlError::ShardClosed), "{error}");
+    let error = controller.change_ensemble("s1", "s4").await.unwrap_err();
+    assert!(matches!(error, CtlError::ShardClosed), "{error}");
     controller.close().await;
     assert_eq!(cluster.shard().await, steady_shard(2, &ENSEMBLE));
     assert!(ENSEMBLE.iter().all(|name| !cluster.is_fenced(name)));
 }
 
-/// The change that waits for its turn as the controller closes ends, and so does the one that runs, though the
+/// The changes that wait for their turn as the controller closes fail, and so does the one that runs, though the
 /// data servers don't answer.
 #[compio::test]
 async fn test_controller_close_fails_queued_actions() {
@@ -403,11 +434,22 @@ async fn test_controller_close_fails_queued_actions() {
     }
     let controller = cluster.controller();
     cluster.expect_fence(&ENSEMBLE, 2).await;
-    controller.data_server_failed("s1");
-    oxia_rt::yield_now().await;
-    let started = std::time::Instant::now();
-    controller.close().await;
-    assert!(started.elapsed() < Duration::from_secs(1));
+    let closed = async {
+        oxia_rt::yield_now().await;
+        let started = std::time::Instant::now();
+        controller.close().await;
+        assert!(started.elapsed() < Duration::from_secs(1));
+    };
+    let (transferred, changed, ()) = futures_util::join!(
+        controller.transfer_leader("s2"),
+        controller.change_ensemble("s1", "s4"),
+        closed
+    );
+    assert!(
+        matches!(transferred, Err(CtlError::ShardClosed)),
+        "{transferred:?}"
+    );
+    assert!(matches!(changed, Err(CtlError::ShardClosed)), "{changed:?}");
     assert_eq!(cluster.shard().await.term, 2);
 }
 
@@ -490,7 +532,7 @@ async fn test_controller_close_ends_the_verification() {
 
 /// A coordinator takes over while the configuration can't be read, with the last one that it has read. A member
 /// has got other addresses since, which the status has: neither an election nor a refresh takes it back to
-/// the old ones.
+/// the old ones, and no data server joins at old ones.
 #[compio::test]
 async fn test_new_controller_keeps_addresses_that_are_newer_than_its_configuration() {
     let cluster = Cluster::new(ShardMetadata {
@@ -520,6 +562,8 @@ async fn test_new_controller_keeps_addresses_that_are_newer_than_its_configurati
 
     controller.refresh();
     settled(&controller).await;
+    let error = controller.change_ensemble("s1", "s3").await.unwrap_err();
+    assert!(error.to_string().contains("load failure"), "{error}");
     assert_eq!(cluster.shard().await.term, 3);
     controller.close().await;
 }
