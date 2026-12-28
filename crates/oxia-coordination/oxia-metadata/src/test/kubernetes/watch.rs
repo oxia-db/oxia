@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use oxia_async::Tasks;
-use oxia_rt::spawn;
+use oxia_rt::{spawn, timeout};
 use serde_json::json;
 
 use super::*;

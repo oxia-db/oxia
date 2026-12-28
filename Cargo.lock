@@ -2820,7 +2820,6 @@ dependencies = [
  "oxia-rt",
  "oxia-signal",
  "oxia-tls",
- "oxia-yaml",
  "serde",
  "serde-saphyr",
  "serde_json",

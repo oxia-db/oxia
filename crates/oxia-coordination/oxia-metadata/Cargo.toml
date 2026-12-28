@@ -45,7 +45,6 @@ tracing.workspace = true
 cyper = { workspace = true, features = ["stream"] }
 futures-util.workspace = true
 getrandom.workspace = true
-oxia-yaml.workspace = true
 
 [target.'cfg(not(compio_sim))'.dev-dependencies]
 compio = { workspace = true, features = ["io", "macros", "net"] }

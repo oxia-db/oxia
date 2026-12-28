@@ -273,6 +273,18 @@ async fn test_provider_store_rejects_creating_existing_config_map() {
     close(provider, api).await;
 }
 
+/// An apply without a version would replace any document.
+#[compio::test]
+async fn test_provider_store_needs_a_version() {
+    let api = FakeApi::start().await;
+    api.put_config_map("config", data(1));
+    let provider = provider(&api, "coordinator-0");
+    let empty = Version::Stored(String::new());
+    assert_outdated(provider.store(&configuration(2), &empty).await);
+    require_servers(&provider, 1).await;
+    close(provider, api).await;
+}
+
 /// The API server creates a `ConfigMap` that an apply finds missing. The store has the whole document, so
 /// it brings back what was deleted.
 #[compio::test]

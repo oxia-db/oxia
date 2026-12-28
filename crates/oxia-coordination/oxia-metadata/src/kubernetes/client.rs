@@ -112,6 +112,7 @@ impl Client {
         let http = cyper::Client::builder()
             .use_rustls(Arc::new(tls))
             .build()
+            // coverage-ignore: it fails as it makes a TLS configuration, and has one
             .map_err(|error| failed("the client of the API server", &error))?;
         Ok(Self {
             http,
@@ -199,9 +200,7 @@ impl Client {
             ))
         };
         let what = call.what();
-        let response = timeout(REQUEST_TIMEOUT, self.send(call))
-            .await
-            .map_err(|error| failed(&what, &error))??;
+        let response = within(&what, REQUEST_TIMEOUT, self.send(call)).await?;
         if response.status() != StatusCode::OK {
             // What it says is of no more use than the status, and may take for ever
             return Err(MetadataError::ProviderFailed(format!(
@@ -251,13 +250,13 @@ impl Client {
     /// Sends `call`, and reads the answer to its end, within `limit`.
     async fn call(&self, call: Call<'_>, limit: Duration) -> Result<Answer, MetadataError> {
         let what = call.what();
-        let answered = timeout(limit, async {
+        let (status, body) = within(&what, limit, async {
             let response = self.send(call).await?;
             let status = response.status();
             let body = response.bytes().await;
             Ok((status, body.map_err(|error| failed(&what, &error))?))
-        });
-        let (status, body) = answered.await.map_err(|error| failed(&what, &error))??;
+        })
+        .await?;
         Ok(Answer { what, status, body })
     }
 
@@ -328,6 +327,17 @@ impl Answer {
         let stored: PartialObject = self.object()?;
         Ok(stored.metadata.resource_version)
     }
+}
+
+/// Waits for `answer`, what the request `what` waits for, for at most `limit`.
+pub(super) async fn within<T>(
+    what: &str,
+    limit: Duration,
+    answer: impl Future<Output = Result<T, MetadataError>>,
+) -> Result<T, MetadataError> {
+    timeout(limit, answer)
+        .await
+        .map_err(|error| failed(what, &error))?
 }
 
 /// The error of `what`, which failed with `error`, with the causes that hyper's errors leave out of their

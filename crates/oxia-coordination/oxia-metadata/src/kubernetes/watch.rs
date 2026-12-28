@@ -19,12 +19,12 @@ use std::rc::Rc;
 use futures_util::StreamExt;
 use oxia_async::CancellationToken;
 use oxia_backoff::backoff::new_back_off;
-use oxia_rt::{sleep, timeout};
+use oxia_rt::sleep;
 use tokio::select;
 use tokio::sync::Notify;
 use tracing::warn;
 
-use super::client::{Client, REQUEST_TIMEOUT, WATCH_DURATION, failed};
+use super::client::{Client, REQUEST_TIMEOUT, WATCH_DURATION, failed, within};
 use super::objects::WatchEvent;
 use crate::error::MetadataError;
 
@@ -61,13 +61,14 @@ impl ConfigMapWatch {
     /// that the watch failed.
     pub async fn next(&mut self) -> Result<Option<()>, MetadataError> {
         loop {
-            let chunk = timeout(WATCH_DURATION + REQUEST_TIMEOUT, self.response.next())
-                .await
-                .map_err(|error| failed(&self.what, &error))?;
-            let Some(chunk) = chunk else {
+            let (what, response) = (&self.what, &mut self.response);
+            let chunk = within(what, WATCH_DURATION + REQUEST_TIMEOUT, async {
+                let chunk = response.next().await.transpose();
+                chunk.map_err(|error| failed(what, &error))
+            });
+            let Some(chunk) = chunk.await? else {
                 return Ok(None);
             };
-            let chunk = chunk.map_err(|error| failed(&self.what, &error))?;
             self.received.extend_from_slice(&chunk);
             let Some(last) = self.received.iter().rposition(|byte| *byte == b'\n') else {
                 continue;

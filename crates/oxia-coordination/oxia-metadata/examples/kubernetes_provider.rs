@@ -56,7 +56,8 @@ mod kubernetes {
         let ctx = notify_context(&tasks).expect("the signals are caught");
         let config = KubernetesConfig {
             namespace,
-            ..KubernetesConfig::default()
+            status_name: "oxia-cluster-status".to_owned(),
+            config_name: "oxia-cluster-config".to_owned(),
         };
         let server = ApiServer::from_pod().expect("this is a pod");
         let provider =

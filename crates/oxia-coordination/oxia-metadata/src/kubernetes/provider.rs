@@ -80,12 +80,12 @@ impl KubernetesProvider {
         name: &str,
     ) -> Result<Self, MetadataError> {
         let client = Rc::new(Client::try_new(server, &config.namespace)?);
-        let (name, status_name) = (name.trim(), config.status_name_or_default());
+        let name = name.trim();
         let (tasks, config_changed) = (Tasks::new(ctx), Rc::new(Notify::new()));
         tasks.spawn(watch_config(
             tasks.ctx().clone(),
             Rc::clone(&client),
-            config.config_name_or_default().to_owned(),
+            config.config_name.clone(),
             Rc::clone(&config_changed),
         ));
         let leadership = CancellationToken::new();
@@ -93,18 +93,18 @@ impl KubernetesProvider {
         Ok(Self {
             election: Rc::new(Election::new(
                 Rc::clone(&client),
-                status_name,
+                &config.status_name,
                 name,
                 ELECTION_TIMES,
             )),
             client,
             configuration: StoredDocument {
-                config_map: config.config_name_or_default().to_owned(),
+                config_map: config.config_name.clone(),
                 key: "config.yaml",
                 known: Cell::new(false),
             },
             status: StoredDocument {
-                config_map: status_name.to_owned(),
+                config_map: config.status_name.clone(),
                 key: "status",
                 known: Cell::new(false),
             },
