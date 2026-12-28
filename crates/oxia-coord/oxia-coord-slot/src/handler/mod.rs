@@ -14,3 +14,7 @@
 
 //! What the coordinator serves on its ports: the admin API on the public one, from `management_server.go`,
 //! and the health on both.
+
+mod data_servers;
+mod error;
+mod namespaces;
