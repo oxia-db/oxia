@@ -36,6 +36,9 @@ const LIMIT: Duration = Duration::from_secs(300);
 
 const KEYS: usize = 4;
 
+/// How many points a seed takes: each costs seconds, and the seeds together take them all.
+const ROUNDS: usize = 2;
+
 /// The namespaces that come and go together.
 const NAMESPACES: [&str; 2] = ["left", "right"];
 
@@ -76,6 +79,14 @@ impl Point {
     }
 }
 
+/// The points of a deletion, in their order.
+const DELETION: [Point; 4] = [
+    Point::Deleting,
+    Point::CopyDeleted,
+    Point::ShardDeleted,
+    Point::NamespaceDeleted,
+];
+
 /// The ids of the shards of [`NAMESPACES`].
 fn shards_of(status: &ClusterStatus) -> BTreeSet<i64> {
     let namespaces = NAMESPACES.iter();
@@ -108,7 +119,7 @@ fn remove_namespaces(config: &mut ClusterConfiguration) {
         .retain(|namespace| is_kept(&namespace.name));
 }
 
-/// The coordinator dies at each point of the deletion of two namespaces, and the next one ends it.
+/// The coordinator dies at any point of the deletion of two namespaces, and the next one ends it.
 #[test]
 fn test_coordinator_dies_in_a_deletion() {
     scenario("test_coordinator_dies_in_a_deletion", || {
@@ -125,9 +136,9 @@ fn test_overtaken_deletion() {
     });
 }
 
-/// Makes two namespaces and deletes them, and the coordinator loses the leadership by one of `losses` at each point of
-/// the deletion. A data server can be down for a while then, and the namespaces can be there again before they are
-/// gone: with other shards than those that were being deleted.
+/// Makes two namespaces and deletes them, [`ROUNDS`] times, and the coordinator loses the leadership by one of `losses`
+/// at a point of the deletion. A data server can be down for a while then, and the namespaces can be there again before
+/// they are gone: with other shards than those that were being deleted.
 async fn delete_namespaces(losses: &[Loss]) -> Vec<String> {
     let cluster = Cluster::new(3, NonZeroUsize::MIN);
     cluster.start_all().await.expect("the servers start");
@@ -139,12 +150,8 @@ async fn delete_namespaces(losses: &[Loss]) -> Vec<String> {
     let workload = Workload::new(&cluster, DEFAULT_NAMESPACE, KEYS);
     let deletions = async {
         let mut lease = 0;
-        for point in [
-            Point::Deleting,
-            Point::CopyDeleted,
-            Point::ShardDeleted,
-            Point::NamespaceDeleted,
-        ] {
+        for _ in 0..ROUNDS {
+            let point = DELETION[below(DELETION.len() as u64) as usize];
             let leader = coordinators.wait_leader(lease, LIMIT).await?;
             coordinators.configure(add_namespaces).await;
             let made = coordinators.wait_status(LIMIT, "the namespaces", |status| {

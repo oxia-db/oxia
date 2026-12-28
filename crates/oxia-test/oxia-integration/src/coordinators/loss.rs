@@ -60,12 +60,12 @@ impl Coordinators<'_> {
             Loss::Paused => self.pause(leader),
             Loss::Misled => self.mislead(leader),
         }
-        self.wait_leader(lease, limit).await?;
+        let overtaken = self.wait_leader(lease, limit).await;
         sleep_up_to(OVERTAKEN).await;
         drop(hold);
         sleep_up_to(OVERTAKEN).await;
         self.reconnect(leader);
-        Ok(())
+        overtaken.map(drop)
     }
 }
 

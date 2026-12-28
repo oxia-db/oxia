@@ -16,7 +16,6 @@
 //! lease.
 
 use std::any::Any;
-use std::cell::Cell;
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,8 +49,6 @@ pub(super) struct RemoteDocuments {
     /// Never dropped: it would give up the leadership, and that of a coordinator that dies lasts until its lease
     /// expires, which the harness sees to.
     documents: ManuallyDrop<MemoryProvider>,
-    /// Whether it has the lease, as far as it knows: it can ask for it again.
-    leads: Cell<bool>,
     closed: CancellationToken,
 }
 
@@ -61,7 +58,6 @@ impl RemoteDocuments {
             coordinator,
             record,
             documents: ManuallyDrop::new(documents),
-            leads: Cell::new(false),
             closed: CancellationToken::new(),
         }
     }
@@ -139,13 +135,19 @@ impl MetadataProvider for RemoteDocuments {
                 () = self.closed.cancelled() => return Err(MetadataError::Closed),
                 () = self.wait_link(Link::reaches_documents) => {}
             }
+            // Or it asks again for the lease that it has
+            let is_new = tokio::select! {
+                biased;
+                () = self.documents.leadership_lost() => true,
+                () = std::future::ready(()) => false,
+            };
             tokio::select! {
                 biased;
                 () = self.closed.cancelled() => return Err(MetadataError::Closed),
                 () = self.wait_link(|link| !link.reaches_documents()) => {}
                 leads = self.documents.become_leader() => {
                     leads?;
-                    if !self.leads.replace(true) {
+                    if is_new {
                         self.record.change(|state| state.leases += 1);
                     }
                     return Ok(());
@@ -173,7 +175,6 @@ impl MetadataProvider for RemoteDocuments {
             () = told => {}
             () = expired => {}
         }
-        self.leads.set(false);
     }
 
     fn leader(&self) -> Option<String> {

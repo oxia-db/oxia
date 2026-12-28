@@ -33,6 +33,9 @@ const LIMIT: Duration = Duration::from_secs(300);
 
 const KEYS: usize = 4;
 
+/// How many points a seed takes: each costs seconds, and the seeds together take them all.
+const ROUNDS: usize = 2;
+
 /// The annotation of the configuration that confirms the drain of a data server, whose name is free from then on.
 const CONFIRMED: &str = "confirmed-drained-data-servers";
 
@@ -135,7 +138,7 @@ fn state_of(status: &ClusterStatus, name: &str) -> Option<DataServerState> {
     state.as_known()
 }
 
-/// The coordinator dies at each point of a change of the members of a shard, and the next one goes on from what it
+/// The coordinator dies at any point of a change of the members of a shard, and the next one goes on from what it
 /// stored.
 #[test]
 fn test_coordinator_dies_in_a_change_of_members() {
@@ -153,7 +156,7 @@ fn test_overtaken_change_of_members() {
     });
 }
 
-/// The coordinator dies at each point of the drain of a data server that left the configuration, and the next one
+/// The coordinator dies at any point of the drain of a data server that left the configuration, and the next one
 /// ends it.
 #[test]
 fn test_coordinator_dies_in_a_drain() {
@@ -170,9 +173,9 @@ fn test_overtaken_drain() {
     });
 }
 
-/// Has a data server take the place of another one for each of `points`, where the coordinator that leads loses the
-/// leadership by one of `losses`. One of the two data servers can die then: the one that joins is back later, and the
-/// one that leaves is drained without it.
+/// Has a data server take the place of another one, [`ROUNDS`] times. The coordinator that leads loses the leadership
+/// at one of `points`, by one of `losses`. One of the two data servers can die then: the one that joins is back later,
+/// and the one that leaves is drained without it.
 async fn replace_data_servers(points: &[Point], losses: &[Loss]) -> Vec<String> {
     let cluster = Cluster::new(4, NonZeroUsize::MIN);
     cluster.start_all().await.expect("the servers start");
@@ -188,7 +191,8 @@ async fn replace_data_servers(points: &[Point], losses: &[Loss]) -> Vec<String> 
     let workload = Workload::new(&cluster, DEFAULT_NAMESPACE, KEYS);
     let moves = async {
         let mut lease = 0;
-        for &point in points {
+        for _ in 0..ROUNDS {
+            let point = points[below(points.len() as u64) as usize];
             let leader = coordinators.wait_leader(lease, LIMIT).await?;
             let steady = coordinators.wait_status(LIMIT, "a leader of each shard", is_steady);
             steady.await?;
