@@ -23,7 +23,7 @@ use oxia_proto::replication::NewTermOptions;
 
 use crate::error::CoordinatorError;
 use crate::shard::ShardController;
-use crate::shard::ensemble::{has_left, is_same};
+use crate::shard::ensemble::is_same;
 
 #[cfg(test)]
 #[path = "../../test/shard/election/term.rs"]
@@ -114,7 +114,7 @@ pub(in crate::shard) fn registered(
     status: &ClusterStatus,
 ) -> DataServerIdentity {
     let name = member.name_or_default();
-    let data_server = config.data_server(name).filter(|_| !has_left(status, name));
+    let data_server = config.data_server(name).filter(|_| !status.has_left(name));
     let identity = data_server.and_then(|data_server| data_server.identity.into_option());
     identity.unwrap_or_else(|| member.clone())
 }

@@ -17,17 +17,24 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::future::Future;
 use std::rc::Rc;
 use std::time::Duration;
 
-use oxia_async::{CancellationToken, Tasks};
+use oxia_async::{CancellationToken, Publisher, Tasks, watch};
+use oxia_backoff::backoff::new_back_off_with_initial_interval;
 use oxia_metadata::{Metadata, MetadataProvider};
-use oxia_proto::io::oxia::proto::v1::DataServerStatus;
+use oxia_proto::io::oxia::proto::v1::ShardAssignments;
+use tokio::sync::Notify;
+use tracing::{info, warn};
 
 use crate::dataserver::{DataServerController, HealthCheckPolicy};
-use crate::error::CoordinatorError;
 use crate::rpc::CoordinationProvider;
 use crate::shard::{ShardController, ShardPeriods};
+
+#[cfg(test)]
+#[path = "../test/cluster/cluster.rs"]
+mod tests;
 
 /// How long the parts of a [`Cluster`] wait.
 #[derive(Clone, Copy, Debug)]
@@ -53,19 +60,29 @@ impl Default for ClusterPeriods {
 
 /// The shards and the data servers of the cluster, as Go's `Runtime`, for as long as this coordinator leads.
 ///
-/// It ends by its [`close`](Self::close), and not as its last handle is dropped.
+/// It ends by its [`close`](Self::close), and not as its last handle is dropped: its controllers have it.
 pub struct Cluster<P: MetadataProvider, C: CoordinationProvider> {
-    metadata: Rc<Metadata<P>>,
-    tasks: Tasks,
+    pub(super) metadata: Rc<Metadata<P>>,
+    pub(super) provider: Rc<C>,
+    pub(super) periods: ClusterPeriods,
+    pub(super) tasks: Tasks,
     /// By name. That of a data server that left stays until it is drained.
-    data_servers: RefCell<BTreeMap<String, Rc<DataServerController<P, C>>>>,
+    pub(super) data_servers: RefCell<BTreeMap<String, Rc<DataServerController<P, C>>>>,
     /// By the id of the shard.
-    shards: RefCell<BTreeMap<i64, Rc<ShardController<P, C>>>>,
+    pub(super) shards: RefCell<BTreeMap<i64, Rc<ShardController<P, C>>>>,
+    /// Those that the data servers get. None until the first ones are made: a data server that got empty ones
+    /// would refuse every client.
+    pub(super) assignments: Publisher<Rc<ShardAssignments>>,
+    /// Wakes `publish_assignments`, once for all the changes that come before it runs.
+    pub(super) assignments_changed: Notify,
 }
 
 impl<P: MetadataProvider, C: CoordinationProvider> fmt::Debug for Cluster<P, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Cluster").finish_non_exhaustive()
+        f.debug_struct("Cluster")
+            .field("data_servers", &self.data_servers)
+            .field("shards", &self.shards)
+            .finish_non_exhaustive()
     }
 }
 
@@ -76,49 +93,44 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
     #[must_use]
     pub fn new(
         ctx: CancellationToken,
-        _periods: ClusterPeriods,
+        periods: ClusterPeriods,
         metadata: Rc<Metadata<P>>,
-        _provider: Rc<C>,
+        provider: Rc<C>,
     ) -> Rc<Self> {
-        Rc::new(Cluster {
+        let cluster = Rc::new(Cluster {
             metadata,
+            provider,
+            periods,
             tasks: Tasks::new(ctx),
             data_servers: RefCell::default(),
             shards: RefCell::default(),
-        })
-    }
-
-    /// The data servers that the coordinator has a controller for, by name: whether each one runs or drains,
-    /// and the features that it supports, as Go's `ListLiveDataServerStatus`. One that is drained isn't here
-    /// any more.
-    #[must_use]
-    pub fn data_server_statuses(&self) -> BTreeMap<String, DataServerStatus> {
-        let data_servers = self.data_servers.borrow();
-        let statuses = data_servers.iter().map(|(name, controller)| {
-            let status = DataServerStatus {
-                state: controller.state().into(),
-                supported_features: controller.features(),
-                ..Default::default()
-            };
-            (name.clone(), status)
+            assignments: watch().0,
+            assignments_changed: Notify::new(),
         });
-        statuses.collect()
+        cluster.run(Rc::clone(&cluster).start());
+        cluster
     }
 
-    /// Forgets the data server `name`, which left and is drained, as Go's `DrainedDataServer`: its name is
-    /// free again.
-    ///
-    /// # Errors
-    ///
-    /// The configuration has the data server or can't be read, or the data server isn't drained or isn't
-    /// known, or the change can't be made.
-    pub async fn confirm_drained(self: &Rc<Self>, name: &str) -> Result<(), CoordinatorError> {
-        let config = self.metadata.current_config().await?;
-        if config.data_server(name).is_some() {
-            return Err(CoordinatorError::DataServerConfigured(name.to_owned()));
+    /// Runs `worker`, which ends where it waits once the cluster closes: what it has to store is with the
+    /// metadata by then, which stores it whether or not the worker waits for it.
+    fn run(&self, worker: impl Future<Output = ()> + 'static) {
+        let ctx = self.tasks.ctx().clone();
+        self.tasks.spawn(async move {
+            ctx.run_until_cancelled(worker).await;
+        });
+    }
+
+    async fn start(self: Rc<Self>) {
+        for wait in new_back_off_with_initial_interval(self.periods.retry) {
+            let Err(error) = self.start_controllers().await else {
+                break;
+            };
+            warn!(%error, retry_after = ?wait, "Failed to read the status of the cluster, retrying later");
+            oxia_rt::sleep(wait).await;
         }
-        let forgotten = self.metadata.delete_drained_data_server_status(name);
-        Ok(forgotten.await?)
+        self.run(Rc::clone(&self).publish_assignments());
+        self.run(Rc::clone(&self).reconcile_changes());
+        self.run(Rc::clone(&self).rebalance());
     }
 
     /// Ends the workers and the controllers, and waits until nothing of the cluster runs: no call to a data
@@ -136,5 +148,6 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
             controller.close().await;
         }
         self.tasks.close().await;
+        info!("Closed the cluster");
     }
 }

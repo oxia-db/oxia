@@ -104,6 +104,14 @@ async fn test_a_configuration_that_cannot_be_read_keeps_the_last_one() {
     assert_eq!(*metadata.config().await.unwrap(), config());
     // The reads don't try again each
     assert_eq!(faults.config_loads.get(), 1);
+    // What needs the stored one tries again, and hears that it can't be read
+    assert!(!metadata.is_config_current());
+    let error = metadata.current_config().await.unwrap_err();
+    assert!(
+        matches!(error, MetadataError::DocumentInvalid { .. }),
+        "{error}"
+    );
+    assert_eq!(faults.config_loads.get(), 2);
     // A change would replace what the operator wrote: it reads the stored one first, and is refused
     let error = metadata.create_namespace(namespace("b")).await.unwrap_err();
     assert!(
@@ -115,6 +123,9 @@ async fn test_a_configuration_that_cannot_be_read_keeps_the_last_one() {
     faults.load.take();
     put(&store, &config_with(&["a", "c"])).await;
     assert_eq!(*watch.next().await, config_with(&["a", "c"]));
+    assert!(metadata.is_config_current());
+    let current = metadata.current_config().await.unwrap();
+    assert_eq!(*current, config_with(&["a", "c"]));
     metadata.create_namespace(namespace("b")).await.unwrap();
     assert_eq!(
         *metadata.config().await.unwrap(),
@@ -168,6 +179,8 @@ async fn test_a_failed_store_loads_the_configuration_again() {
             // The reads have the last one
             assert_eq!(*metadata.config().await.unwrap(), config());
             faults.load.take();
+            // Nobody else has to change it for the coordinator to go on
+            assert_eq!(*metadata.current_config().await.unwrap(), config());
         }
         let expected = stored::<ClusterConfiguration>(&store).await.document;
         let namespaces: &[_] = if is_applied {
@@ -238,4 +251,25 @@ async fn test_metadata_create_namespace_rejects_invalid_configuration() {
     assert_eq!(faults.stores.get(), 0);
     assert_eq!(*metadata.config().await.unwrap(), config());
     metadata.close().await;
+}
+
+/// After a store that failed, the reads that come together load it once, also if that fails.
+#[compio::test]
+async fn test_reads_that_come_together_load_the_configuration_once() {
+    for fails in [false, true] {
+        let store = store_with(Some(config()), Some(status())).await;
+        let (metadata, faults) = leader(&store).await;
+        faults.fail_stores();
+        metadata.create_namespace(namespace("a")).await.unwrap_err();
+        faults.store.take();
+        if fails {
+            faults.fail_loads(DocumentKind::Configuration);
+        }
+        let (first, second) = tokio::join!(metadata.config(), metadata.config());
+        assert_eq!(*first.unwrap(), config());
+        assert_eq!(*second.unwrap(), config());
+        assert_eq!(faults.config_loads.get(), 1);
+        assert_eq!(metadata.is_config_current(), !fails);
+        metadata.close().await;
+    }
 }

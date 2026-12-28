@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use oxia_proto::io::oxia::proto::v1::DataServerMetadata;
+use oxia_proto::io::oxia::proto::v1::{DataServerMetadata, DataServerState};
 
 use super::*;
 use crate::metadata::Outcome;

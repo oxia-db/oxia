@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use oxia_proto::io::oxia::proto::v1::{
-    ClusterConfiguration, DataServer, DataServerIdentity, DataServerState, Namespace,
+    ClusterConfiguration, DataServer, DataServerIdentity, Namespace,
 };
 
 use super::Metadata;
@@ -109,14 +109,10 @@ impl<P: MetadataProvider> Metadata<P> {
         let name = data_server.identity.name_or_default().to_owned();
         // The name of a data server that left stays taken: shards could otherwise take it into their
         // ensembles while it drains, or once it is reported drained
-        if let Some(status) = self.status().await?.data_servers.get(&name)
-            && let Some(state) = status.state.as_known()
-            && matches!(
-                state,
-                DataServerState::DATA_SERVER_STATE_DRAINING
-                    | DataServerState::DATA_SERVER_STATE_DRAINED
-            )
-        {
+        let status = self.status().await?;
+        if status.has_left(&name) {
+            let state = status.data_servers[&name].state.as_known();
+            let state = state.unwrap_or_default();
             return Err(MetadataError::DataServerLeft { name, state });
         }
         self.change_config(move |config| {
