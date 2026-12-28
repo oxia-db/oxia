@@ -1,0 +1,65 @@
+# Copyright 2026 The Oxia Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Who the coordinators are, with the Role that the Helm chart gives them, and a
+# pod to run a Rust binary in.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oxia-coordinator
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: oxia-coordinator
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["*"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: oxia-coordinator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: oxia-coordinator
+subjects:
+  - kind: ServiceAccount
+    name: oxia-coordinator
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: rust
+spec:
+  serviceAccountName: oxia-coordinator
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: rust
+      image: oxia/oxia:chaos-rust-e7d92663
+      imagePullPolicy: Never
+      command: ["sleep", "infinity"]
+      resources:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {cpu: "1", memory: 256Mi}
+      volumeMounts:
+        - {name: work, mountPath: /work}
+  volumes:
+    - name: work
+      emptyDir: {}

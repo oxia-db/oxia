@@ -21,8 +21,13 @@
 
 mod document;
 pub mod error;
+/// Not in a simulated build, where nothing speaks HTTP to an API server.
+#[cfg(not(compio_sim))]
+mod kubernetes;
 
 pub use self::document::{Document, DocumentKind, Version, Versioned};
+#[cfg(not(compio_sim))]
+pub use self::kubernetes::{ApiServer, KubernetesConfig, KubernetesProvider};
 
 use self::error::MetadataError;
 
