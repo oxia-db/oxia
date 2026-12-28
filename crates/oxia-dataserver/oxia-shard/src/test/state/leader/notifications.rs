@@ -263,43 +263,28 @@ async fn test_leader_controller_notifications_end_with_the_database() {
     .await;
 }
 
-#[compio::test]
-async fn test_leader_controller_notifications_end_as_a_term_disables_them() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        let mut notifications = lc.notifications(None).await.unwrap();
-        notifications.next().await.unwrap();
-        let config = NewTermConfig::default();
-        lc.new_term(Some(2), Some(config)).await.unwrap();
-        let err = notifications.next().await.unwrap_err();
-        let disabled = matches!(
-            err,
-            ShardError::DatabaseFailed(DbError::NotificationsDisabled)
-        );
-        assert!(disabled, "{err}");
-        lc.close().await;
-    })
-    .await;
-}
-
+/// They end with the term, also if this member leads the next one: the client then goes on after the last
+/// offset that it got, and misses none. Go's go on by themselves.
 #[compio::test]
 async fn test_leader_controller_notifications_new_term() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
-        env.eventually(async || batches.borrow().len() == 1).await;
-        new_term(&lc, 2).await.unwrap();
-        become_leader(&lc, 2, 1, &[]).await.unwrap();
-        oxia_rt::sleep(Duration::from_secs(1)).await;
-        assert!(!subscription.is_finished());
-
         write(&lc, "a").await.unwrap();
         env.eventually(async || batches.borrow().len() == 2).await;
-        assert_eq!(
-            batches.borrow()[1].notifications[0].key.as_deref(),
-            Some(&b"a"[..])
-        );
-        drop(subscription);
+        new_term(&lc, 2).await.unwrap();
+        let err = subscription.join(&env).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        let last = batches.borrow()[1].offset;
+        assert_eq!(last, 0);
+
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        write(&lc, "b").await.unwrap();
+        let (_subscription, batches) = env.subscribe(&lc, Some(last));
+        env.eventually(async || batches.borrow().len() == 2).await;
+        let batch = batches.borrow()[1].clone();
+        assert_eq!(batch.offset, 1);
+        assert_eq!(batch.notifications[0].key.as_deref(), Some(&b"b"[..]));
         lc.close().await;
     })
     .await;

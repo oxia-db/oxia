@@ -290,9 +290,9 @@ others of its connection.
   `GracefulStop` waits for ever. grpc-compio bounds the close of the shards by the grace of the first server of
   their slot. So a server that has no port, and no grace, comes before the two ports.
 - **The shard goes away.** The streams of a client, `write_stream`, `notifications` and
-  `sequence_updates`, end by themselves as the shard follows another leader, or closes.
-  They go on across the terms that it leads, and one that ended doesn't go on as it leads
-  again. So a handler has nothing to look at but its stream. A write stream gets
+  `sequence_updates`, end by themselves with the term that the shard leads, also if it leads the next
+  one: the client opens them again, and goes on after the last offset that it got, where Go's server
+  has them go on across the terms that it leads. So a handler has nothing to look at but its stream. A write stream gets
   `ErrNodeIsNotLeader`, which clients retry, as `WriteStream` does today when the leader's
   context ends, also while its writes wait for a majority; one whose client leaves more
   than 1,024 responses unread hears it as the client reads on. The two others end once

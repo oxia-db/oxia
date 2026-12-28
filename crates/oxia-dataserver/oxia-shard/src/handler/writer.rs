@@ -19,7 +19,6 @@ use std::rc::Rc;
 
 use futures_util::future::OptionFuture;
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
-use oxia_async::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use roble::Fs;
 
@@ -46,9 +45,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for Shard<F,
         // The write that waits for room in the log stays in it, and the next request waits for that one
         let taken = requests.and_then(async |request| Ok(self.write(request).await?));
         let started = async move {
-            let streams = CancellationToken::clone(self.leader()?.reader.streams());
+            let term = self.leader()?.quorum.ctx().clone();
             // One future for the whole stream: each takes a lock
-            let ended = Box::pin(streams.cancelled_owned());
+            let ended = Box::pin(term.cancelled_owned());
             let state = (Box::pin(taken.fuse()), VecDeque::new(), ended);
             Ok(stream::try_unfold(
                 state,

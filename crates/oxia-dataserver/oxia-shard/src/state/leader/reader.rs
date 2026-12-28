@@ -15,7 +15,6 @@
 //! The reads of the clients from a leader.
 
 use std::mem;
-use std::rc::Rc;
 
 use buffa::Message;
 use oxia_async::CancellationToken;
@@ -41,8 +40,8 @@ pub(crate) struct LeaderReader<F: Fs> {
     committed: WatchedOffset,
     /// Whether the term has notifications.
     notifications_enabled: bool,
-    /// The context of the streams of the clients, which outlasts the term.
-    streams: Rc<CancellationToken>,
+    /// The context of the term: the streams of the clients end with it.
+    ctx: CancellationToken,
 }
 
 impl<F: Fs> LeaderReader<F> {
@@ -54,13 +53,8 @@ impl<F: Fs> LeaderReader<F> {
             db: db.clone(),
             committed: leader.quorum.committed.clone(),
             notifications_enabled: db.term().config.notifications_enabled,
-            streams: Rc::clone(&shard.inner.streams.borrow()),
+            ctx: leader.tasks.ctx().clone(),
         }
-    }
-
-    /// The context of the streams of the clients.
-    pub(crate) fn streams(&self) -> &Rc<CancellationToken> {
-        &self.streams
     }
 
     /// The statistics of the database.
@@ -110,7 +104,7 @@ impl<F: Fs + 'static> ShardReader for LeaderReader<F> {
             "Received get sequence updates request"
         );
         Ok(SequenceUpdates {
-            streams: Rc::clone(&self.streams),
+            ctx: self.ctx.clone(),
             updates: self.db.sequence_updates(key).await?,
         })
     }
@@ -136,7 +130,7 @@ impl<F: Fs + 'static> ShardReader for LeaderReader<F> {
         };
         Ok(Notifications {
             shard,
-            streams: Rc::clone(&self.streams),
+            ctx: self.ctx.clone(),
             first: (offset, confirmation.encode_to_vec()),
             is_confirmed: false,
             reader: self.db.notifications(offset),
@@ -145,11 +139,10 @@ impl<F: Fs + 'static> ShardReader for LeaderReader<F> {
     }
 }
 
-/// The last keys of a sequence, as a client gets them. They end as the shard follows another leader,
-/// or closes. They hold nothing of it while they wait for the next write.
+/// The last keys of a sequence, as a client gets them. They end with the term that the shard leads. They hold nothing of it while they wait for the next write.
 #[derive(Debug)]
 pub struct SequenceUpdates {
-    streams: Rc<CancellationToken>,
+    ctx: CancellationToken,
     updates: oxia_db::SequenceUpdates,
 }
 
@@ -157,21 +150,21 @@ impl SequenceUpdates {
     /// The last key of the sequence, once a write commits another, or none once they have ended.
     pub async fn next(&mut self) -> Option<&[u8]> {
         // Even if a write committed one
-        if self.streams.is_cancelled() {
+        if self.ctx.is_cancelled() {
             return None;
         }
-        let next = self.streams.run_until_cancelled(self.updates.next());
+        let next = self.ctx.run_until_cancelled(self.updates.next());
         next.await.flatten()
     }
 }
 
-/// The notifications of a shard, as a client gets them. They end as the shard follows another
-/// leader, or closes. They keep the database open through a read only, not while they wait for the
+/// The notifications of a shard, as a client gets them. They end with the term that the
+/// shard leads. They keep the database open through a read only, not while they wait for the
 /// next write.
 #[derive(Debug)]
 pub struct Notifications<F: Fs> {
     shard: i64,
-    streams: Rc<CancellationToken>,
+    ctx: CancellationToken,
     /// The batch that `next` gives first, with its offset.
     first: (i64, Vec<u8>),
     /// Whether it gave it.
@@ -191,7 +184,7 @@ impl<F: Fs> Notifications<F> {
     /// - Those of the database, as when a term disables the notifications.
     pub async fn next(&mut self) -> Result<(i64, &[u8]), ShardError> {
         // Even if there are more to give
-        if self.streams.is_cancelled() {
+        if self.ctx.is_cancelled() {
             return Err(ShardError::Closed);
         }
         if !mem::replace(&mut self.is_confirmed, true) {
@@ -199,7 +192,7 @@ impl<F: Fs> Notifications<F> {
             return Ok((*offset, batch));
         }
         if self.given == self.reader.batches().len() {
-            let next = self.streams.run_until_cancelled(self.reader.next());
+            let next = self.ctx.run_until_cancelled(self.reader.next());
             let batches = next.await.ok_or(ShardError::Closed)??;
             tracing::debug!(
                 shard = self.shard,
