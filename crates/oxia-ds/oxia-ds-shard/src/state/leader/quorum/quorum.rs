@@ -39,7 +39,6 @@ use crate::replication::ReplicationProvider;
 use crate::state::CommitOffset;
 use crate::state::apply_worker::PendingWrite;
 use crate::state::leader::quorum::Committed;
-use crate::state::now_millis;
 use crate::{LogConfig, Promise, Role, Shard};
 
 /// How many writes the quorum takes at most that aren't applied yet. Whoever makes one more waits:
@@ -290,7 +289,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             term: self.term,
             offset,
             value: value.at(shard.inner.id, offset),
-            timestamp: now_millis(),
+            timestamp: oxia_rt::now_millis(),
             ..LogEntry::default()
         };
         let (size, max) = (entry.encoded_len() as usize, self.max_entry_size);

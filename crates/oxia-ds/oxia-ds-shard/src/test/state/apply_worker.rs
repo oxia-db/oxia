@@ -36,7 +36,7 @@ use super::*;
 use crate::log::Log;
 use crate::log::tests::{NAMESPACE, SEGMENT_SIZE, append_all, log_config_with, run};
 use crate::replication::tests::FakeReplicationProvider;
-use crate::state::{CommitOffset, now_millis};
+use crate::state::CommitOffset;
 use crate::tests::files::{Files, close_files, open_in, open_on};
 
 /// How long the databases keep their notifications: they are trimmed as often as they can be, every
@@ -147,7 +147,7 @@ async fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
             // From the first reader on, the database caches the batches
             let _reader = cached.then(|| db.reader().notifications(INVALID_OFFSET));
             // The first fifty are of an hour ago, the others of an hour later
-            let now = now_millis();
+            let now = oxia_rt::now_millis();
             let entries = (0..100).map(|offset| {
                 let hour = 3_600_000;
                 entry(offset, if offset < 50 { now - hour } else { now + hour })

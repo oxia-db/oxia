@@ -17,12 +17,13 @@
 
 use std::cell::RefCell;
 use std::fmt;
+use std::io;
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Tasks};
 #[cfg(any(test, feature = "test-util"))]
 use oxia_ds_db::WeakDbReader;
-use oxia_ds_db::{Database, DatabaseReader, INVALID_TERM};
+use oxia_ds_db::{Database, DatabaseReader, Db, INVALID_TERM};
 use oxia_ds_key::compare::Encoder;
 use oxia_metrics::{
     LatencyHistogram, SyncGauge, Unit, UpDownCounter, labels_for_shard, new_latency_histogram,
@@ -32,14 +33,13 @@ use roble::Fs;
 use tokio::sync::Mutex;
 
 use crate::error::ShardError;
-#[cfg(any(test, feature = "test-util"))]
-use crate::log::Log;
+use crate::log::{Log, WatchedOffset};
 use crate::replication::ReplicationProvider;
 use crate::state::fenced::Fenced;
 use crate::state::follower::Follower;
 use crate::state::leader::Leader;
 use crate::state::notmember::NotMember;
-use crate::state::{ShardState, Storage};
+use crate::state::{CommitOffset, ShardState};
 use crate::{DirectorConfig, Role, ShardControl, ShardLifecycle};
 
 /// A shard of a [`Director`](crate::Director), on this server, beside its other members on theirs. It
@@ -100,6 +100,28 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     /// state.
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) files: RefCell<Option<(WeakDbReader<F>, Log)>>,
+}
+
+/// The log and the database of a shard, open, with what is committed. A state takes them apart, and gives them
+/// back as it closes: nothing works on them then, and the next state goes on with them. Who opens it closes and
+/// deletes it too, which is the shard: a state only gives it back.
+///
+/// The two belong together, whenever the process dies: a snapshot that takes the place of the database makes
+/// the log void as it does, and the next open removes that one first.
+pub(crate) struct Storage<F: Fs> {
+    pub(crate) log: Log,
+    pub(crate) db: Db<F>,
+    pub(crate) commit: CommitOffset,
+}
+
+impl<F: Fs> Storage<F> {
+    /// Closes the log, and the database, once every reader of it is dropped, such as those of the reads in
+    /// progress. Both close even if one fails to.
+    pub(crate) async fn close(self) -> Result<(), ShardError> {
+        let log = self.log.close().await;
+        self.db.close().await?;
+        log
+    }
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Clone for Shard<F, R> {
@@ -212,7 +234,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             let (databases, id) = (&self.inner.config.databases, self.inner.id);
             let removed = databases.remove_snapshots(id).await;
             removed.map_err(ShardError::SnapshotRemovalFailed)?;
-            let storage = Storage::open(self, key_sorting).await?;
+            let storage = self.open_storage(key_sorting).await?;
             tracing::info!(
                 namespace = self.inner.namespace,
                 shard = id,
@@ -228,6 +250,69 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         }
         let state = self.inner.state.borrow().clone();
         state.ok_or(ShardError::Closed)
+    }
+
+    /// Opens the database, with the key sorting `key_sorting`, or with its own
+    /// without one, then its log. They stay open from one state to the next: only a snapshot, or another key
+    /// sorting, replaces them, and only a failure has them open again.
+    ///
+    /// The database opens first, and closes last: the log opens after the last entry that the database
+    /// applied, so that its recovery discards only entries past that one, and has the database flushed
+    /// before it trims.
+    pub(crate) async fn open_storage(
+        &self,
+        key_sorting: Option<Encoder>,
+    ) -> Result<Storage<F>, ShardError> {
+        let ShardInner {
+            id,
+            namespace,
+            config,
+            ..
+        } = &*self.inner;
+        let (databases, log_config) = (&config.databases, &config.log_config);
+        let remove_log = async || {
+            tracing::info!(
+                namespace,
+                shard = id,
+                "Removing the wal of the replaced database"
+            );
+            let removed = Log::remove(log_config, namespace, *id).await;
+            removed.map_err(|error| error.change_failed("failed to delete WAL"))
+        };
+        let finished = databases.finish_install(namespace, *id, remove_log);
+        finished.await?;
+        let db = databases.open(namespace, *id, key_sorting).await?;
+        let applied = WatchedOffset::at(db.reader().applied_offset());
+        let commit = CommitOffset::at(applied.get());
+        // Weak: the database closes once its last reader is dropped, and whoever still has the log keeps
+        // this with it
+        let weak = db.reader().downgrade();
+        // The database keeps no log of its own: a crash loses what its memtables hold, which it applies
+        // again from this one. Once it has closed, it has nothing left to flush
+        let flush = async move || match weak.upgrade() {
+            Some(db) => db.flush().await.map_err(io::Error::other),
+            None => Ok(()),
+        };
+        let log = Log::open(
+            log_config,
+            &config.log_buffer,
+            namespace,
+            *id,
+            &applied,
+            commit.committed(),
+            flush,
+        );
+        match log.await {
+            Ok(log) => {
+                #[cfg(any(test, feature = "test-util"))]
+                (self.inner.files).replace(Some((db.reader().downgrade(), log.clone())));
+                Ok(Storage { log, db, commit })
+            }
+            Err(error) => {
+                let _ = db.close().await;
+                Err(error)
+            }
+        }
     }
 
     /// The shard is fenced in the term that the database of `storage` recorded, or no member without one. Its
@@ -260,7 +345,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     pub(crate) async fn recover(&self, heard: i64) {
         let (namespace, shard) = (&self.inner.namespace, self.inner.id);
         tracing::warn!(namespace, shard, "Recovering database after a failure");
-        match Storage::open(self, None).await {
+        match self.open_storage(None).await {
             Ok(mut storage) => {
                 storage.commit.hear(heard);
                 self.become_fenced(storage);

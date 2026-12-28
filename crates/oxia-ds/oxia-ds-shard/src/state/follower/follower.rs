@@ -25,11 +25,11 @@ use super::replication_receiver::{LeaderStream, ReplicationReceiver};
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
+use crate::shard::Storage;
 use crate::state::CommitOffset;
 use crate::state::apply_worker::{Applier, ApplyWorker};
 use crate::state::fenced::{fence, truncate};
 use crate::state::leader::become_leader;
-use crate::state::storage::Storage;
 use crate::{
     FencedHead, Leadership, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle,
     ShardReplication, ShardStatus, SplitRange,

@@ -24,8 +24,8 @@ use roble::Fs;
 use super::Follower;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::state::storage::Storage;
-use crate::state::{ShardState, now_millis};
+use crate::shard::Storage;
+use crate::state::ShardState;
 use crate::{Role, Shard, ShardControl, ShardLifecycle, SplitRange};
 
 /// A snapshot that is on disk, whole, beside the log and the database of the shard.
@@ -135,7 +135,7 @@ pub(crate) async fn load<F: Fs + 'static, R: ReplicationProvider + 'static>(
         let mut db =
             db.map_err(|error| ShardError::from(error).change_failed("failed to open snapshot"))?;
         let filtered = match &split {
-            Some(split) => db.keep_range(split, now_millis()).await,
+            Some(split) => db.keep_range(split, oxia_rt::now_millis()).await,
             None => Ok(()),
         };
         let applied_offset = db.reader().applied_offset();
@@ -216,7 +216,7 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
         completed.map_err(|error| {
             ShardError::from(error).change_failed("failed to complete snapshot")
         })?;
-        let opened = Storage::open(shard, None).await;
+        let opened = shard.open_storage(None).await;
         opened.map_err(|error| error.change_failed("failed to initialize database"))
     };
     let storage = match replaced.await {

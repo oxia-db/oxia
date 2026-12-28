@@ -32,11 +32,11 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
+use crate::shard::Storage;
+use crate::state::CommitOffset;
 use crate::state::apply_worker::{Applier, ApplyWorker};
 use crate::state::follower::{Follower, follow};
 use crate::state::leader::become_leader;
-use crate::state::storage::Storage;
-use crate::state::{CommitOffset, now_millis};
 use crate::{
     Leadership, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle, ShardReplication,
     ShardStatus, SplitRange,
@@ -223,7 +223,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
         let converted = async {
             // The open converts the database, once the two are closed. The log stays
             storage.close().await?;
-            Storage::open(shard, Some(key_sorting)).await
+            shard.open_storage(Some(key_sorting)).await
         };
         storage = match converted.await {
             Ok(converted) => converted,
@@ -239,7 +239,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
         number: term.expect("the shard numbers the term"),
         config: TermConfig::of_new_term(config),
     };
-    if let Err(error) = storage.db.set_term(&recorded, now_millis()).await {
+    if let Err(error) = storage.db.set_term(&recorded, oxia_rt::now_millis()).await {
         shard.become_fenced(storage);
         return Err(ShardError::from(error).change_failed("persistent term failed"));
     }

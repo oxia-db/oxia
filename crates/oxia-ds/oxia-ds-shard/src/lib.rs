@@ -81,11 +81,12 @@ use self::log::Log;
 use self::replication::ReplicationProvider;
 // The states, for `enum_dispatch`, which has them take the calls below: it writes its code where it finds the last
 // of the two, the traits and their enum. So the traits stay below the `mod` lines
+use self::shard::Storage;
+use self::state::ShardState;
 use self::state::fenced::Fenced;
 use self::state::follower::Follower;
 use self::state::leader::Leader;
 use self::state::notmember::NotMember;
-use self::state::{ShardState, Storage};
 
 /// The writes of the clients of a shard, which its leader takes in the order in which they come.
 pub trait ShardWriter {

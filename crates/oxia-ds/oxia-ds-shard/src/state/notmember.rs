@@ -23,8 +23,8 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
+use crate::shard::Storage;
 use crate::state::fence;
-use crate::state::storage::Storage;
 use crate::{
     FencedHead, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle, ShardReplication,
     ShardStatus, SplitRange,

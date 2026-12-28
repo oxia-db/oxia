@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use oxia_async::CancellationToken;
-use oxia_ds_db::feature;
+use oxia_ds_db::{Database, feature};
 use roble::Fs;
 
 use crate::error::ShardError;
@@ -181,8 +181,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
             // They can take a while to go, and are no member any more: a coordinator that asks meanwhile, as
             // it adds this member again, would take them for the new one, caught up
             shard.become_closed();
-            let deleted = storage.delete().await;
-            deleted.map_err(|error| error.change_failed("delete shard failed"))?;
+            // The log first, then the database, once its readers have ended, even if the log doesn't go
+            let log = storage.log.delete().await;
+            let db = storage.db.delete().await.map_err(ShardError::from);
+            db.and(log)
+                .map_err(|error| error.change_failed("delete shard failed"))?;
             shard.inner.tasks.ctx().cancel();
             Ok(())
         });

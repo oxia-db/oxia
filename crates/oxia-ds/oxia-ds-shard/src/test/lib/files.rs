@@ -32,11 +32,11 @@ use crate::log::tests::{
 };
 use crate::replication::ReplicationProvider;
 use crate::replication::tests::FakeReplicationProvider;
+use crate::state::CommitOffset;
 use crate::state::Storage;
 use crate::state::apply_worker::Applier;
 use crate::state::leader::Leader;
 use crate::state::leader::quorum::Quorum;
-use crate::state::{CommitOffset, now_millis};
 use crate::tests::new_shard;
 use crate::{DirectorConfig, LeaderCount, LogConfig, Shard, ShardLifecycle};
 
@@ -52,7 +52,7 @@ pub(crate) async fn record_term<F: Fs>(db: &mut Db<F>, term: i64) {
         number: term,
         config: TermConfig::of_new_term(None),
     };
-    db.set_term(&term, now_millis()).await.unwrap();
+    db.set_term(&term, oxia_rt::now_millis()).await.unwrap();
 }
 
 /// Those of `shard` in term 1, which no state has yet: a log in `log_config`, and a new database
@@ -103,7 +103,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         &self,
         key_sorting: Option<Encoder>,
     ) -> Result<OpenFiles<F>, ShardError> {
-        let Storage { log, db, commit } = Storage::open(self, key_sorting).await?;
+        let Storage { log, db, commit } = self.open_storage(key_sorting).await?;
         Ok((log, db, commit))
     }
 

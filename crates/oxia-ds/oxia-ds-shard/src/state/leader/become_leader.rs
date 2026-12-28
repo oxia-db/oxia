@@ -32,9 +32,9 @@ use super::{checksums, split_filter};
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
+use crate::shard::Storage;
 use crate::state::apply_worker::{Applier, ApplyWorker};
 use crate::state::leader::quorum::{FollowerHead, Proposal, ProposalWriter, Quorum};
-use crate::state::storage::Storage;
 use crate::{Shard, ShardLifecycle};
 
 /// The deletions of the ephemeral records whose session is gone that a new leader proposes
