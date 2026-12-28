@@ -59,26 +59,29 @@ async fn test_leader_hint_without_client() {
         let followed = env.shard(2);
         followed.open(None).await.unwrap();
 
-        let request = Bytes::from_static(b"\x08\x02");
         let calls = Calls::with_assignments(&env, assignments);
-        let (caller, end) = calls.open(&followed, "Read", request);
+        let request = Bytes::from_static(b"\x08\x02");
+        let (reading, end) = calls.open(&followed, "Read", request);
         serve(end).await;
-
-        let ToCaller::Close(status) = caller.next().await else {
-            panic!("the call got a response")
-        };
-        assert_eq!(
-            ProtocolError::from_status(&status),
-            Some(ProtocolError::NodeIsNotLeader)
-        );
-        let details = RpcStatus::decode_from_slice(status.details())
-            .unwrap()
-            .details;
-        let info = ErrorInfo::decode_from_slice(&details[0].value).unwrap();
-        let hint: HashMap<_, _> = info.metadata.into_iter().collect();
-        let expected = [("shard", "2"), ("leader", "leader:6648")]
-            .map(|(key, value)| (key.to_owned(), value.to_owned()));
-        assert_eq!(hint, HashMap::from(expected));
+        let (writing, served) = calls.write_stream(&followed).await;
+        for caller in [reading, writing] {
+            let ToCaller::Close(status) = caller.next().await else {
+                panic!("the call got a response")
+            };
+            assert_eq!(
+                ProtocolError::from_status(&status),
+                Some(ProtocolError::NodeIsNotLeader)
+            );
+            let details = RpcStatus::decode_from_slice(status.details())
+                .unwrap()
+                .details;
+            let info = ErrorInfo::decode_from_slice(&details[0].value).unwrap();
+            let hint: HashMap<_, _> = info.metadata.into_iter().collect();
+            let expected = [("shard", "2"), ("leader", "leader:6648")]
+                .map(|(key, value)| (key.to_owned(), value.to_owned()));
+            assert_eq!(hint, HashMap::from(expected));
+        }
+        drop(served);
         followed.close().await;
     })
     .await;

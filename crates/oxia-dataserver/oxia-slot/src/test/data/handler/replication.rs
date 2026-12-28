@@ -199,9 +199,9 @@ async fn test_internal_replication_calls_make_the_shard() {
                 };
                 let is_invalid = refused.message().contains("invalid path");
                 assert_eq!(is_invalid, !makes_it, "{method}: {refused}");
-                assert_eq!(env.director.get(1, None).is_ok(), makes_it, "{method}");
+                assert_eq!(env.director.get(1).is_ok(), makes_it, "{method}");
             }
-            env.director.get(1, None).unwrap().close().await;
+            env.director.get(1).unwrap().close().await;
             env.director.remove(1);
             env.director.assign(1);
         }

@@ -46,14 +46,13 @@ An error wraps those of the crates below. A call fails with a gRPC status: `Slot
 and `ShardError` give theirs, as Go's `IntoGrpcStatusError` does.
 
 - **The director only holds the shards.** A service gets the `Shard` of its call from
-  the director of its slot (`get`), and then calls the shard. A call of a client asks
-  for the leader's, and is refused at once if the shard has another role. One that
-  changes the shard asks for no role: it waits for the changes before it, and the shard
-  checks its role as it starts (§3.2). So the director has no copy of the calls of a
+  the director of its slot (`get`), whatever its role, and then calls the shard, which says itself, as the
+  call starts, whether it has the role for it. To a call that only a leader takes, a shard that isn't here
+  is one that doesn't lead (`get_leader`). So the director has no copy of the calls of a
   shard, and what a shard is made of, its changes (§3.2) and its state (§3.3), stays
-  inside it. What the director does itself is about which shards there are: it makes the
-  one that a call opens, in the namespace that this names (`get_or_create`), forgets one that was deleted (`remove`), and
-  closes them all, together (`close`).
+  inside it. What the director does itself is about which shards there are: it has an entry for each
+  that the slot has (`assign`), makes the shard of it that a call opens, in the namespace that this names
+  (`get_or_create`), forgets one that was deleted (`remove`), and closes them all, together (`close`).
 - **Every request goes to the shard**, and from there to the part that serves it. A
   shard that leads passes a write on to its quorum, which puts it in the log, and a read
   to its `LeaderReader`, which reads the database. Each part has the trait of what it does:

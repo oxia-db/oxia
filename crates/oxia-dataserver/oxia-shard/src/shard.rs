@@ -350,7 +350,9 @@ impl<F: Fs, R> Shard<F, R> {
         self.inner.waits.replace(next).cancel();
     }
 
-    pub(crate) fn role(&self) -> Role {
+    /// The role that the shard has now, `NotMember` once it is closed.
+    #[must_use]
+    pub fn role(&self) -> Role {
         match *self.inner.view.borrow() {
             View::Closed => Role::NotMember,
             View::Member { role, .. } => role,

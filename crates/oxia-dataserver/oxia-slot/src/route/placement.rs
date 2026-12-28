@@ -58,7 +58,7 @@ impl<C> ShardPlacement<C> {
 impl<D: ShardDirector + 'static> Placement for ShardPlacement<SlotContext<DataSlot<D>>> {
     fn lookup(&self, key: RouteKey) -> Lookup {
         let shard = key.get().cast_signed();
-        if self.slot_ctx.local().director.get(shard, None).is_ok() {
+        if self.slot_ctx.local().director.get(shard).is_ok() {
             return Lookup::Slot(self.slot_ctx.id());
         }
         let known = self.known_slots.borrow().get(&shard).copied();

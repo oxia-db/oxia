@@ -15,7 +15,7 @@
 //! The director of the shards of a data slot, from `shards_director.go`.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,7 +27,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::{DirectorConfig, Role, Shard, ShardDirector};
+use crate::{DirectorConfig, Shard, ShardDirector};
 
 /// The [`ShardDirector`] of a data slot, which owns it.
 ///
@@ -35,9 +35,8 @@ use crate::{DirectorConfig, Role, Shard, ShardDirector};
 /// wait.
 #[derive(Debug)]
 pub struct Director<F: Fs + 'static, R: ReplicationProvider + 'static> {
-    shards: RefCell<BTreeMap<i64, Shard<F, R>>>,
-    /// The shards that may be made here, until they are deleted.
-    assigned: RefCell<BTreeSet<i64>>,
+    /// The shards that the slot has, until they are deleted. None for one that no call has made yet.
+    shards: RefCell<BTreeMap<i64, Option<Shard<F, R>>>>,
     /// The context of the shards, cancelled by [`close`](ShardDirector::close), and as the director is
     /// dropped without it. It is no child of the server's, which would end the shards as soon as the
     /// server is cancelled: they close in their turn, once the health says that the server doesn't
@@ -62,7 +61,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
         };
         Director {
             shards: RefCell::default(),
-            assigned: RefCell::default(),
             ctx: CancellationToken::new(),
             config: Rc::new(config),
             leaders,
@@ -86,7 +84,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for Director<F, R> 
     /// would keep the shard among the leaders.
     fn drop(&mut self) {
         self.ctx.cancel();
-        for shard in self.shards.get_mut().values() {
+        for shard in self.shards.get_mut().values().flatten() {
             shard.become_closed();
         }
     }
@@ -95,32 +93,19 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for Director<F, R> 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Director<F, R> {
     type Shard = Shard<F, R>;
 
-    fn get(&self, id: i64, role: Option<Role>) -> Result<Shard<F, R>, ShardError> {
-        let shard = self.shards.borrow().get(&id).cloned();
-        let Some(shard) = shard else {
-            return Err(match role {
-                _ if self.ctx.is_cancelled() => ShardError::Closed,
-                Some(Role::Leader) => ShardError::NotLeader {
-                    role: Role::NotMember,
-                },
-                _ => ShardError::NotMember,
-            });
-        };
-        let current = shard.role();
-        if role.is_none_or(|role| role == current) {
-            return Ok(shard);
-        }
-        if shard.inner.tasks.is_closing() {
-            return Err(ShardError::Closed);
-        }
-        Err(match role {
-            Some(Role::Leader) => ShardError::NotLeader { role: current },
-            _ => ShardError::RoleInvalid { role: current },
+    fn get(&self, id: i64) -> Result<Shard<F, R>, ShardError> {
+        let shard = self.shards.borrow().get(&id).cloned().flatten();
+        shard.ok_or_else(|| {
+            if self.ctx.is_cancelled() {
+                ShardError::Closed
+            } else {
+                ShardError::NotMember
+            }
         })
     }
 
     fn assign(&self, id: i64) {
-        self.assigned.borrow_mut().insert(id);
+        self.shards.borrow_mut().entry(id).or_default();
     }
 
     fn get_or_create(&self, id: i64, namespace: &str) -> Result<Shard<F, R>, ShardError> {
@@ -128,7 +113,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
             return Err(ShardError::Closed);
         }
         let mut shards = self.shards.borrow_mut();
-        if let Some(shard) = shards.get(&id) {
+        let Some(place) = shards.get_mut(&id) else {
+            return Err(ShardError::NotMember);
+        };
+        if let Some(shard) = place {
             if namespace != shard.inner.namespace {
                 tracing::warn!(
                     namespace = shard.inner.namespace,
@@ -138,9 +126,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
                 );
             }
             return Ok(shard.clone());
-        }
-        if !self.assigned.borrow().contains(&id) {
-            return Err(ShardError::NotMember);
         }
         // A shard keeps its namespace: one that can't have files would never open them
         validate_namespace(namespace)?;
@@ -153,18 +138,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
             Rc::clone(&self.leaders_count),
             Rc::clone(&self.followers_count),
         );
-        shards.insert(id, shard.clone());
+        *place = Some(shard.clone());
         Ok(shard)
     }
 
     fn remove(&self, id: i64) {
         self.shards.borrow_mut().remove(&id);
-        self.assigned.borrow_mut().remove(&id);
     }
 
     async fn close(&self) {
         self.ctx.cancel();
-        let shards: Vec<_> = self.shards.borrow().values().cloned().collect();
+        let shards: Vec<_> = self.shards.borrow().values().flatten().cloned().collect();
         for shard in shards {
             shard.close().await;
         }
