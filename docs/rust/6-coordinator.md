@@ -198,7 +198,9 @@ What the ported tests define (D5). Some things worth knowing beforehand:
   and the order of the assignments within a namespace, follow the iteration order of a
   Go map. The Rust coordinator can't reproduce a random order and doesn't need to: any
   order was already possible. It picks a fixed one, which is what makes its runs
-  replay (D12).
+  replay (D12). For the leader, that goes by the id of the shard. After one that didn't get
+  to lead, it is the next of these members: that one may reach a member that the last one
+  didn't, and whose log it has to cut before it leads.
 - **Its periods are part of how a cluster behaves**: health every 2 s with three
   failures to declare a server down, 30 s for an RPC, a 100 ms grace after a quorum is
   fenced, a scheduler round every 30 s, 5 minutes for a split.
