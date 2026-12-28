@@ -111,7 +111,7 @@ pub enum CoordinatorError {
     #[error("the shard can't be elected: {0}")]
     ShardNotElectable(&'static str),
     /// An election, or a split, didn't fence a quorum of the members, for these reasons.
-    #[error("no quorum of the members was fenced: {}", join(.0))]
+    #[error("a quorum of the members wasn't fenced: {}", join(.0))]
     QuorumMissing(Vec<CoordinatorError>),
     /// The status is in a later term than that of the election: another coordinator has elected since.
     #[error("the shard is in the term {stored} by now, and not in the term {term} of the election")]

@@ -92,3 +92,7 @@ mod split;
 mod step;
 
 pub use self::split::SplitChildren;
+
+#[cfg(test)]
+#[path = "../../test/shard/split/mod.rs"]
+mod tests;

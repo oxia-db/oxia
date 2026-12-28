@@ -18,6 +18,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use oxia_async::Tasks;
+use oxia_metadata::error::MetadataError;
 use oxia_metadata::{MetadataProvider, Outcome};
 use oxia_proto::io::oxia::proto::v1::{
     DataServerIdentity, HashRange, ShardMetadata, ShardStatus, SplitMetadata, SplitPhase,
@@ -63,7 +64,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             let mut turn = controller.turn().await?;
             if turn.is_election_due {
                 // A leader that is stored may never have led
-                return Err(controller.not_splittable("its last election failed"));
+                return Err(controller.not_splittable("is not in steady state"));
             }
             // Before it takes the ids. The namespace may be deleted until it is stored
             let status = controller.metadata.status().await?;
@@ -155,7 +156,10 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         shard: Option<&'a ShardMetadata>,
         split_point: Option<u32>,
     ) -> Result<(&'a ShardMetadata, u32), CoordinatorError> {
-        let shard = shard.ok_or_else(|| self.not_splittable("not found"))?;
+        let shard = shard.ok_or_else(|| MetadataError::ShardMissing {
+            namespace: self.namespace.clone(),
+            id: self.shard,
+        })?;
         let HashRange { min, max, .. } = *shard.int32_hash_range;
         let reason = if shard.status_or_default() != ShardStatus::SteadyState {
             "is not in steady state"

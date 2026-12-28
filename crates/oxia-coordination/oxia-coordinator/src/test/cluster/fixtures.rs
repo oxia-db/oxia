@@ -50,6 +50,8 @@ const PERIODS: ClusterPeriods = ClusterPeriods {
         status_timeout: Duration::from_millis(100),
         catch_up: Duration::from_millis(1),
         fence_grace: Duration::from_millis(20),
+        split: Duration::from_secs(300),
+        split_round: Duration::from_secs(10),
     },
     health_check: HealthCheckPolicy {
         interval: Duration::from_millis(5),

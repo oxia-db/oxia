@@ -48,6 +48,12 @@ fn splitting_shard() -> ShardMetadata {
     }
 }
 
+/// The cluster of that shard, whose children are there too.
+async fn splitting_cluster() -> Cluster {
+    let children = [(6, new_shard(&["s4"])), (7, new_shard(&["s5"]))];
+    Cluster::with_shards([(SHARD, splitting_shard())].into_iter().chain(children)).await
+}
+
 #[compio::test]
 async fn test_controller_elect_leader_returns_new_leader() {
     let cluster = Cluster::new(new_shard(&["s1"])).await;
@@ -208,7 +214,7 @@ async fn test_controller_elect_leader_keeps_split_updates_while_fencing() {
         |shard| shard.split = None.into(),
     ];
     for update in updates {
-        let cluster = Cluster::new(splitting_shard()).await;
+        let cluster = splitting_cluster().await;
         let controller = cluster.steady_controller().await;
         let updated = async {
             cluster.expect_fence(&["s1", "s2", "s3"], 6).await;
@@ -232,7 +238,7 @@ async fn test_controller_elect_leader_keeps_split_updates_while_fencing() {
 /// The split is given up between two tries of an election: the next one starts from what is stored by then.
 #[compio::test]
 async fn test_controller_elect_leader_keeps_split_updates_between_attempts() {
-    let cluster = Cluster::new(splitting_shard()).await;
+    let cluster = splitting_cluster().await;
     let controller = cluster.steady_controller().await;
     for name in ["s1", "s2", "s3"] {
         cluster.misses_fence(name);

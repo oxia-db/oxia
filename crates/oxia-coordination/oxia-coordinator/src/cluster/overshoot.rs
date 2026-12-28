@@ -165,10 +165,12 @@ impl Sample {
         config: &AutoSplitConfig,
         now: Instant,
     ) -> Self {
-        let operations = stats.read_ops_total + stats.write_ops_total;
+        let operations = stats.read_ops_total.saturating_add(stats.write_ops_total);
         let throughput = match &last {
             // It counts from 0 again after a restart
-            Some(last) if last.leader == leader && last.operations <= operations => {
+            Some(last)
+                if last.leader == leader && last.operations <= operations && last.at < now =>
+            {
                 let elapsed = now.duration_since(last.at).as_secs_f64();
                 (operations - last.operations) as f64 / elapsed
             }
