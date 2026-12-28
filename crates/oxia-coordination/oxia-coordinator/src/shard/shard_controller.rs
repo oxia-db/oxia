@@ -23,7 +23,7 @@ use std::time::Duration;
 use oxia_async::{CancellationToken, Tasks};
 use oxia_metadata::error::MetadataError;
 use oxia_metadata::{Metadata, MetadataProvider};
-use oxia_proto::io::oxia::proto::v1::{DataServerIdentity, ShardMetadata, ShardStatus};
+use oxia_proto::io::oxia::proto::v1::{DataServerIdentity, ShardMetadata, ShardStatus, SplitPhase};
 use oxia_proto::replication::{GetStatusRequest, GetStatusResponse, ServingStatus};
 use tokio::sync::{Mutex, MutexGuard};
 use tracing::{info, warn};
@@ -56,6 +56,12 @@ pub struct ShardPeriods {
     pub catch_up: Duration,
     /// For the members that haven't answered yet once an election has fenced a quorum.
     pub fence_grace: Duration,
+    /// For a split to pass the point of no return, or it is given up, as Go's `DefaultSplitTimeout`. A
+    /// coordinator that takes over starts the count again.
+    pub split: Duration,
+    /// For the children of a split to catch up with what their parent has at one moment, and while it is
+    /// frozen, as Go's `DefaultCatchUpRoundTimeout`.
+    pub split_round: Duration,
 }
 
 impl Default for ShardPeriods {
@@ -66,6 +72,8 @@ impl Default for ShardPeriods {
             status_timeout: Duration::from_secs(3),
             catch_up: Duration::from_millis(100),
             fence_grace: Duration::from_millis(100),
+            split: Duration::from_secs(5 * 60),
+            split_round: Duration::from_secs(10),
         }
     }
 }
@@ -82,7 +90,7 @@ pub struct ShardController<P: MetadataProvider, C> {
     pub(super) provider: Rc<C>,
     pub(super) owner: Rc<dyn ShardOwner>,
     pub(super) metrics: ShardMetrics,
-    /// The changes, and the workers that aren't those of a term.
+    /// The changes, and the workers that aren't those of a term or of a split.
     pub(super) tasks: Tasks,
     turn: Mutex<Turn>,
     /// The data servers whose features were discovered since a task last looked at them.
@@ -101,6 +109,20 @@ pub(super) struct Turn {
     pub(super) required_features: Features,
     /// Whether the members may support features that the term doesn't pin.
     pub(super) is_features_check_due: bool,
+    /// The worker of the last split, which may have ended.
+    pub(super) split: Option<Tasks>,
+}
+
+impl Turn {
+    /// Ends the workers of the term and of the split, and waits until they have.
+    pub(super) async fn end_workers(&mut self) {
+        if let Some(split) = self.split.take() {
+            split.close().await;
+        }
+        if let Some(term) = self.term.take() {
+            term.close().await;
+        }
+    }
 }
 
 impl<P: MetadataProvider, C> fmt::Debug for ShardController<P, C> {
@@ -114,7 +136,7 @@ impl<P: MetadataProvider, C> fmt::Debug for ShardController<P, C> {
 
 impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
     /// The controller of `shard`, which `metadata` has in `namespace`. It elects a leader if the shard needs
-    /// one, or goes on with the deletion of the shard.
+    /// one, and goes on with the split of the shard, or with its deletion.
     #[must_use]
     pub fn new(
         ctx: CancellationToken,
@@ -149,11 +171,9 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
     /// starts from what is stored.
     pub async fn close(&self) {
         self.tasks.close().await;
-        // No change comes after this one
-        let term = self.turn.lock().await.term.take();
-        if let Some(term) = term {
-            term.close().await;
-        }
+        // Their contexts have ended with that of the tasks. No change comes after this one
+        let mut turn = self.turn.lock().await;
+        turn.end_workers().await;
     }
 
     /// `data_server` became unavailable: another leader is elected if it leads the shard, as Go's
@@ -217,10 +237,6 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             "Started the controller of the shard"
         );
         self.metrics.term.record(shard.term);
-        if turn.term.is_some() {
-            // A notice of the owner had its turn first, and elected a leader
-            return;
-        }
         if shard.status_or_default() == ShardStatus::Deleting {
             self.delete();
             return;
@@ -234,17 +250,25 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             return;
         }
         // Only an election finishes a change of the ensemble, or tells that the members have caught up: what
-        // the one of the last coordinator knew of it is lost
+        // the one of the last coordinator knew of it is lost. And only a new term stops the last coordinator, if
+        // it still runs, from emptying the members of the children of a split again
         let is_settled = shard.leader.is_set()
             && shard.status_or_default() == ShardStatus::SteadyState
             && !shard.ensemble_change.is_set()
-            && shard.ensemble_caught_up;
-        if is_settled && self.verify_ensemble(&shard).await {
-            // The addresses may have changed while no coordinator led
-            self.refresh();
-            return;
+            && shard.ensemble_caught_up
+            && !(shard.split.is_set() && shard.split.phase_or_default() == SplitPhase::Bootstrap);
+        // A notice of the owner may have had its turn first, and elected a leader
+        if turn.term.is_none() {
+            if is_settled && self.verify_ensemble(&shard).await {
+                // The addresses may have changed while no coordinator led
+                self.refresh();
+            } else {
+                let _ = self.elect(&mut turn, None, None).await;
+            }
         }
-        let _ = self.elect(&mut turn, None, None).await;
+        if shard.split.is_set() {
+            self.start_split(&mut turn);
+        }
     }
 
     /// Whether every member serves `shard` as it is stored, as Go's `verifyCurrentEnsemble`.

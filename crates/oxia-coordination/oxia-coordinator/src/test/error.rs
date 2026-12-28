@@ -65,7 +65,7 @@ fn test_error_quorum_missing() {
     let error = CoordinatorError::QuorumMissing(vec![unavailable, refused]);
     assert_eq!(
         error.to_string(),
-        "the election didn't fence a quorum of the members: the data server is unavailable: \
+        "no quorum of the members was fenced: the data server is unavailable: \
          connection refused; oxia: server not initialized yet"
     );
     assert!(error.is_not_initialized());

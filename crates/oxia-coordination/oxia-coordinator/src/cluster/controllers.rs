@@ -136,6 +136,11 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardOwner for Cluster<P, C> 
             self.tasks.spawn(async move { controller.close().await });
         }
     }
+
+    fn split_ended(self: Rc<Self>, namespace: &str, status: &NamespaceStatus) {
+        self.start_shards(namespace, status);
+        self.assignments_changed.notify_one();
+    }
 }
 
 impl<P: MetadataProvider, C: CoordinationProvider> DataServerListener for Cluster<P, C> {

@@ -29,7 +29,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::services::admin::oxia_admin_server::OxiaAdmin;
 
-use super::{data_servers, namespaces};
+use super::{data_servers, namespaces, shards};
 use crate::leadership::Leadership;
 use crate::rpc::CoordinationProvider;
 
@@ -145,11 +145,12 @@ impl<P: MetadataProvider, C: CoordinationProvider> OxiaAdmin for AdminService<P,
         Ok(Response::new(listed.encode_to_bytes()))
     }
 
-    async fn split_shard(&self, _: Request<SplitShardRequest>) -> Result<Response<Bytes>, Status> {
-        self.0.cluster().await?;
-        // TODO: with the splits of the shards (docs/rust/6-coordinator.md §7)
-        Err(Status::unimplemented(
-            "this coordinator can't split a shard yet",
-        ))
+    async fn split_shard(
+        &self,
+        request: Request<SplitShardRequest>,
+    ) -> Result<Response<Bytes>, Status> {
+        let cluster = self.0.cluster().await?;
+        let split = shards::split(&cluster, &request.into_inner()).await?;
+        Ok(Response::new(split.encode_to_bytes()))
     }
 }

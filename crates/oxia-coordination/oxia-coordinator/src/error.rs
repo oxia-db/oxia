@@ -110,8 +110,8 @@ pub enum CoordinatorError {
     /// No election of the shard is allowed, as Go's `ErrShardNotElectable`.
     #[error("the shard can't be elected: {0}")]
     ShardNotElectable(&'static str),
-    /// An election didn't fence a quorum of the members, for these reasons.
-    #[error("the election didn't fence a quorum of the members: {}", join(.0))]
+    /// An election, or a split, didn't fence a quorum of the members, for these reasons.
+    #[error("no quorum of the members was fenced: {}", join(.0))]
     QuorumMissing(Vec<CoordinatorError>),
     /// The status is in a later term than that of the election: another coordinator has elected since.
     #[error("the shard is in the term {stored} by now, and not in the term {term} of the election")]
@@ -134,6 +134,30 @@ pub enum CoordinatorError {
     /// The ensemble of the shard can't change now.
     #[error("the ensemble of the shard can't change yet: {0}")]
     ShardNotReady(&'static str),
+    /// The shard can't be split now.
+    #[error("shard {shard} {reason}")]
+    ShardNotSplittable {
+        /// The shard.
+        shard: i64,
+        /// Why, as Go's `validateSplitParent` says it.
+        reason: &'static str,
+    },
+    /// The shard can't be split after this hash: one of its halves would be empty.
+    #[error("split point {point} is outside shard's hash range [{min}, {max}]")]
+    SplitPointInvalid {
+        /// The hash.
+        point: u32,
+        /// The first hash of the shard.
+        min: u32,
+        /// The last one.
+        max: u32,
+    },
+    /// The split of the shard can't take its next step now.
+    #[error("the split of the shard can't go on yet: {0}")]
+    SplitNotReady(&'static str),
+    /// The shard has changed since a step of its split looked at it: the next one goes by what it is now.
+    #[error("the shard has changed since the split looked at it")]
+    SplitOutdated,
     /// The last change of the ensemble isn't finished.
     #[error("the change of the ensemble from {from:?} to {to:?} is still pending")]
     ChangePending {

@@ -20,6 +20,7 @@ mod data_servers;
 mod error;
 mod health;
 mod namespaces;
+mod shards;
 
 pub(crate) use self::admin::AdminService;
 pub(crate) use self::health::HealthService;

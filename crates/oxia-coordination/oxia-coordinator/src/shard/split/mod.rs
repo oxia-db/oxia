@@ -1,0 +1,94 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The split of the shard in two, as `controller/shard/shard_split_controller.go` is in Go. The controller of
+//! the parent drives it, and owns the two children until it ends: only then do they get controllers of their
+//! own.
+//!
+//! # The steps
+//!
+//! ```text
+//!   the children are stored beside the parent, without a leader (`split`)
+//!                          |
+//!                          v
+//!                    +-----------+  their members are emptied, and observe the leader of the parent:
+//!      +-----------> | Bootstrap |  it sends them a snapshot of its data, then its entries, of which
+//!      |             +-----------+  they keep those of their range (`bootstrap`)
+//!      |                   |
+//!  the parent        +-----------+  a majority of each child applies what the parent has committed
+//!  has a new    <----| CatchUp   |  (`catch_up`)
+//!  term              +-----------+
+//!      ^                   |
+//!      |             +-----------+  the parent is frozen, as it takes no more writes, and the same
+//!      +-------------| Cutover   |  majorities apply the last ones (`cut_over`)
+//!                    +-----------+
+//!                          |        the point of no return: the parent has a new term, without a leader
+//!                    +-----------+
+//!                    | Finalize  |  the parent is fenced in it (`complete`)
+//!                    +-----------+
+//!                          |
+//!                          v
+//!   the children are shards as any other, which need their first leader, and the parent is being deleted
+//! ```
+//!
+//! Before the point of no return, a split that takes more than 5 minutes, or whose child is gone, is given up
+//! (`abort`): the parent goes on alone, and the children are being deleted.
+//!
+//! A worker, `run_split`, takes the steps, each from what is stored: after a restart of the coordinator, the
+//! split goes on from there. A step that fails is tried again. What is stored is as Go's coordinator stores
+//! it, so that one can go on with the split of the other.
+//!
+//! # The terms
+//!
+//! The clients use the parent until the point of no return, and it can elect between any two steps. Its new
+//! term ends the streams to the children, so the split starts over: `parent_term_at_bootstrap` isn't the term
+//! of the parent any more. No step but the cutover holds the turn of the parent while it waits, and the
+//! cutover does so for 10 s at most. A step that an election overtakes stores nothing.
+//!
+//! The streams of the parent are of its term, and only open to a member that is in the same one. So the
+//! children take it at the bootstrap, and nobody leads them in it: their first election takes the next one. A
+//! coordinator that takes over in the middle of a bootstrap elects the parent first: the one before may still
+//! be emptying members, which refuse it in a new term.
+//!
+//! # The freeze
+//!
+//! The parent is only frozen once `Cutover` is stored, in the term that it has then. From the freeze to the
+//! point of no return is one turn, so that no election comes in between: its leader would take writes that the
+//! children never get. A frozen leader never takes writes again, whatever happens: the parent goes on in a new
+//! term, with a leader that isn't frozen. So a coordinator that doesn't lead any more can't end the freeze of
+//! the next one.
+//!
+//! - **The children are too slow, or the leader dies**: the parent elects, still in this turn. The leader is
+//!   asked for the freeze again each time that the children are looked at, so one that dies, or restarts and has
+//!   lost the freeze, ends the cutover at once.
+//! - **The coordinator dies**: the next one goes on with the cutover, or gives the split up, with an election.
+//! - **The store of the point of no return fails**: the parent stays frozen until the status can be read, as the
+//!   store may have been applied.
+//!
+//! # The end
+//!
+//! It is one store, so that the clients see the parent, or both children, and never a mix. Past the point of
+//! no return, a majority of each child has all of its data, so its first election, by its own controller, is
+//! one as any other.
+//!
+//! The deletion of the namespace ends a split too, at any step (`deletion`).
+
+mod bootstrap;
+mod catch_up;
+mod cutover;
+mod end;
+mod split;
+mod step;
+
+pub use self::split::SplitChildren;
