@@ -49,7 +49,7 @@ impl SnapshotStream {
 }
 
 /// Replaces the log and the database of the shard in `state` with the snapshot of `stream`, of the
-/// leader of `term`, or of one that doesn't say it. The shard then follows the leader, which gets
+/// leader of `term`. The shard then follows the leader, which gets
 /// the offset of the last entry that the snapshot holds. The member of a split child, whose range
 /// is that of `split`, takes only this range of the snapshot, which is of the parent.
 ///

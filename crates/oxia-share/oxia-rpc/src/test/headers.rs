@@ -39,10 +39,12 @@ fn test_read_header_int64() {
 
 #[test]
 fn test_read_term() {
-    assert_eq!(read_term(&pairs(&[(METADATA_TERM, "3")])), Ok(3));
+    let read_term = |fields: &[_]| read_header_int64(&pairs(fields), METADATA_TERM);
+    assert_eq!(read_term(&[(METADATA_TERM, "3")]), Ok(3));
 
-    // A request of a former version doesn't include the term
-    assert_eq!(read_term(&pairs(&[])), Ok(-1));
+    // Go's gives -1, for a leader before v0.9.0, which can't lead a member here
+    let missing = read_term(&[]).unwrap_err().to_string();
+    assert_eq!(missing, "Request must include 'term' metadata field");
 }
 
 #[test]
@@ -113,11 +115,15 @@ fn test_messages() {
             "invalid 'key' metadata field: cannot parse integer from empty string",
         ),
         (
-            read_term(&pairs(&[(METADATA_TERM, "x")])).map(drop),
+            read_header_int64(&pairs(&[(METADATA_TERM, "x")]), METADATA_TERM).map(drop),
             "invalid 'term' metadata field: invalid digit found in string",
         ),
         (
-            read_term(&pairs(&[(METADATA_TERM, "1"), (METADATA_TERM, "2")])).map(drop),
+            read_header_int64(
+                &pairs(&[(METADATA_TERM, "1"), (METADATA_TERM, "2")]),
+                METADATA_TERM,
+            )
+            .map(drop),
             "Request must include 'term' metadata field only once",
         ),
         (
@@ -228,7 +234,11 @@ fn test_numbers_are_decimal_digits() {
         let value = HeaderValue::from_bytes(input).unwrap();
 
         let metadata = HeaderMap::from_iter([(METADATA_TERM.parse().unwrap(), value.clone())]);
-        assert_eq!(read_term(&metadata).ok(), *int64, "{input:?}");
+        assert_eq!(
+            read_header_int64(&metadata, METADATA_TERM).ok(),
+            *int64,
+            "{input:?}"
+        );
 
         let metadata = HeaderMap::from_iter([
             (

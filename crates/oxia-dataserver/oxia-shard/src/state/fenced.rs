@@ -158,8 +158,6 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     let files = (log, db, commit);
     let head = head(shard, &files).await;
     let head = head.map_err(|error| error.change_failed("get head entry failed"));
-    // Last: a stream without a term that comes once the shard shows the new one is taken for one of its
-    // leader, which only calls once the coordinator has the answer
     let fenced = Fenced::new(shard, files);
     (Some(ShardState::Fenced(fenced)), head)
 }

@@ -166,10 +166,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         check_term(term, self.term())
     }
 
-    /// Checks that a stream or a snapshot of the leader of `term`, or of one that doesn't say it, is for
-    /// the shard: one without a term takes any.
+    /// Checks that a stream or a snapshot of the leader of `term` is for the shard: one without a term
+    /// takes any.
     pub(crate) fn check_stream_term(&self, term: i64) -> Result<(), ShardError> {
-        if term == INVALID_TERM || self.term() == INVALID_TERM {
+        if self.term() == INVALID_TERM {
             return Ok(());
         }
         self.check_term(term)
@@ -257,8 +257,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         }
     }
 
-    /// Takes the entries of `stream`, of the leader of `term`, or of one that doesn't say
-    /// it. The promise is kept once the stream ends.
+    /// Takes the entries of `stream`, of the leader of `term`. The promise is kept once the stream ends.
     pub(crate) async fn replicate(
         self,
         shard: &Shard<F, R>,
@@ -283,8 +282,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         }
     }
 
-    /// Replaces the log and the database with the snapshot of `stream`, of the leader of
-    /// `term`, or of one that doesn't say it.
+    /// Replaces the log and the database with the snapshot of `stream`, of the leader of `term`.
     pub(crate) async fn install_snapshot(
         self,
         shard: &Shard<F, R>,

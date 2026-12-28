@@ -15,7 +15,7 @@
 //! A shard that follows the leader of its term.
 
 use oxia_async::Promise;
-use oxia_db::{Database, DatabaseReader, DbReader, INVALID_TERM};
+use oxia_db::{Database, DatabaseReader, DbReader};
 use roble::Fs;
 
 use super::snapshot;
@@ -122,19 +122,10 @@ impl<F: Fs + 'static> Follower<F> {
         split: Option<SplitRange>,
         stream: Stream,
     ) -> Outcome<F, R, Promise<Result<(), ShardError>>> {
-        let is_streaming = self.is_streaming();
-        let refused = if term != INVALID_TERM {
-            check_term(term, self.reader().term().number)
-        } else if is_streaming {
-            // It may be of an earlier leader than the one whose stream is open
-            Err(ShardError::StreamAlreadyOpen)
-        } else {
-            Ok(())
-        };
-        if let Err(error) = refused {
+        if let Err(error) = check_term(term, self.reader().term().number) {
             return ShardState::Follower(self).refuse(error);
         }
-        if is_streaming {
+        if self.is_streaming() {
             tracing::warn!(
                 namespace = shard.inner.namespace,
                 shard = shard.inner.id,

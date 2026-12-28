@@ -241,6 +241,22 @@ async fn test_internal_send_snapshot_fails_in_the_follower() {
     .await;
 }
 
+/// A leader before v0.9.0 doesn't say its term: it can't lead a member here.
+#[compio::test]
+async fn test_internal_replicate_wants_the_term() {
+    for method in [REPLICATE, SEND_SNAPSHOT] {
+        simulate(async |env| {
+            env.shard(1);
+            let fields = [(METADATA_SHARD_ID, "1"), (METADATA_NAMESPACE, NAMESPACE)];
+            let status = stream_with(&env, method, &headers(&fields)).await;
+            assert_eq!(status.code(), Code::Unknown);
+            let message = "Request must include 'term' metadata field";
+            assert_eq!(status.message(), message);
+        })
+        .await;
+    }
+}
+
 /// The namespace of a replication stream is a header that comes once.
 #[compio::test]
 async fn test_internal_replicate_namespace_header() {

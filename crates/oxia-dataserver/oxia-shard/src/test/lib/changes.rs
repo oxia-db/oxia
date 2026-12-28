@@ -19,8 +19,8 @@ use std::fmt::Write;
 use std::pin::pin;
 
 use buffa::{EnumValue, Message};
+use oxia_db::INVALID_OFFSET;
 use oxia_db::tests::{poll_now, put, puts};
-use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{Append, LogEntry};
 use oxia_stream::LocalClient;
 
@@ -63,11 +63,9 @@ BecomeLeader 3         |role No    |role       |term       |term       |term    
 Truncate 1             |role No    |role       |term       |stream     |term       |stream     |role       |term
 Truncate 2             |role No    |role       |ok Fo2     |stream     |ok Fo2     |stream     |role       |ok Fo2
 Truncate 3             |role No    |role       |term       |stream     |term       |stream     |role       |term
-Replicate -            |member No  |member     |ok         |stream     |ok         |stream     |ok         |ok Fe2
 Replicate 1            |member No  |member     |term       |term       |term       |term       |term       |term
 Replicate 2            |member No  |member     |ok         |ok         |ok         |ok         |ok         |ok Fe2
 Replicate 3            |member No  |member     |term       |term       |term       |term       |term       |term
-InstallSnapshot -      |ok No      |ok         |ok         |stream     |ok         |stream     |ok         |ok Fe2
 InstallSnapshot 1      |ok No      |ok         |term       |stream     |term       |stream     |term       |term
 InstallSnapshot 2      |ok No      |ok         |ok         |stream     |ok         |stream     |ok         |ok Fe2
 InstallSnapshot 3      |ok No      |ok         |term       |stream     |term       |stream     |term       |term
@@ -181,10 +179,10 @@ fn reason(error: &ShardError, role: Role) -> &'static str {
     }
 }
 
-/// Asks `sd` for `change`, whose last word is its term, `-` without one.
+/// Asks `sd` for `change`, whose last word is its term.
 async fn ask(sd: &Sd, change: &str) -> Result<(), ShardError> {
     let (change, term) = change.rsplit_once(' ').unwrap();
-    let term = term.parse().unwrap_or(INVALID_TERM);
+    let term = term.parse().unwrap();
     match change {
         "NewTerm" => sd.new_term(Some(term), None).await.map(drop),
         "NewTerm, bad feature" => {

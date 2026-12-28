@@ -617,6 +617,7 @@ TestInternalSendSnapshotInvalidMetadata = { ported = "oxia_slot::data::handler::
 TestSetSplitHashRange = { ported = "oxia_slot::data::handler::replication::tests::test_set_split_hash_range" }
 TestReadHeader = { ported = "oxia_rpc::headers::tests::test_read_header" }
 TestReadHeaderInt64 = { ported = "oxia_rpc::headers::tests::test_read_header_int64" }
+# Go's gives -1 without the header, for a leader before v0.9.0. Here such a stream is refused
 TestReadTerm = { ported = "oxia_rpc::headers::tests::test_read_term" }
 TestReadHashRangeInvalidNumbers = { ported = "oxia_rpc::headers::tests::test_read_hash_range_invalid_numbers" }
 TestPublicHealthCheck = { ported = "oxia_server::dataserver::tests::standalone::test_standalone_start_leads_the_shards" }

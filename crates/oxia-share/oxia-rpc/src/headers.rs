@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The headers of a stream that the Go handlers read, as `readHeader`,
-//! `ReadHeaderInt64`, `readTerm` and the reads of the split hash ranges in
+//! `ReadHeaderInt64` and the reads of the split hash ranges in
 //! `internal_rpc_server.go`: a stream's first message may come late, or never,
 //! so its shard, its namespace and its term come in headers.
 //!
@@ -32,7 +32,7 @@ use crate::error::MetadataError;
 /// is for.
 pub const METADATA_INSTANCE_ID: &str = "instance-id";
 
-/// The header of the term of a replication stream.
+/// The header of the term of a replication stream, which a leader sends since v0.9.0.
 pub const METADATA_TERM: &str = "term";
 
 /// The header of the namespace of a stream.
@@ -72,16 +72,6 @@ pub fn read_header<'a>(
 pub fn read_header_int64(metadata: &HeaderMap, key: &'static str) -> Result<i64, MetadataError> {
     let value = read_header(metadata, key)?;
     parse(value).map_err(|source| MetadataError::Integer { key, source })
-}
-
-/// The term of a replication stream, as Go's `readTerm`: -1 when `metadata`
-/// has none, as from a leader of a version before the header, which the
-/// follower takes without checking it.
-pub fn read_term(metadata: &HeaderMap) -> Result<i64, MetadataError> {
-    if !metadata.contains_key(METADATA_TERM) {
-        return Ok(-1);
-    }
-    read_header_int64(metadata, METADATA_TERM)
 }
 
 /// The hash range that a split child keeps, as Go's `readSplitHashRange`:

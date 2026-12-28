@@ -162,43 +162,6 @@ async fn a_later_term_ends_the_waits_of_the_calls_before_it() {
     .await;
 }
 
-/// A stream or a snapshot of a leader that doesn't say its term is of an earlier term than the one
-/// that comes before its turn: it ends, rather than take a place in the later term, whose leader could
-/// then not truncate the log. One that has its turn before that term ends with the fence.
-#[compio::test]
-async fn a_later_term_ends_the_calls_without_a_term_around_it() {
-    simulate(async |env| {
-        let lc = uncommitted(&env).await;
-        let electing = elect(&env, &lc).await;
-        let (_deposed, requests, replies) = LocalClient::open(1);
-        let mut streaming = pin!(lc.append_entries(INVALID_TERM, None, requests, replies));
-        assert!(poll_now(streaming.as_mut()).is_pending());
-        let (_deposed, requests, replies) = LocalClient::open(1);
-        let mut installing = pin!(lc.install_snapshot(INVALID_TERM, None, requests, replies));
-        assert!(poll_now(installing.as_mut()).is_pending());
-        let mut fencing = pin!(new_term(&lc, 3));
-        assert!(poll_now(fencing.as_mut()).is_pending());
-        let (_deposed, requests, replies) = LocalClient::open(1);
-        let late_stream = lc.append_entries(INVALID_TERM, None, requests, replies);
-        let (_deposed, requests, replies) = LocalClient::open(1);
-        let late_install = lc.install_snapshot(INVALID_TERM, None, requests, replies);
-        let (streamed, installed, fenced, late_stream, late_install) =
-            tokio::join!(streaming, installing, fencing, late_stream, late_install);
-
-        fenced.unwrap();
-        electing.await.unwrap().unwrap_err();
-        let err = installed.unwrap_err();
-        assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
-        for ended in [streamed, late_stream, late_install] {
-            let err = ended.unwrap_err();
-            assert!(matches!(err, ShardError::StreamEnded), "{err}");
-        }
-        lc.truncate(3, 1).await.unwrap();
-        lc.close().await;
-    })
-    .await;
-}
-
 /// A change that the shard would refuse ends nothing: a new term that
 /// pins a feature that this binary doesn't support, and the deletion of an earlier term.
 #[compio::test]

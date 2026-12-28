@@ -294,11 +294,9 @@ process ends.
 `become_follower`, `become_leader_with`, `become_not_member`, or `become_closed` without the files.
 
 **What the terms order.** A leader calls this member only once the coordinator has had its answer to the
-new term, and each state refuses a call of an earlier term. Only a leader that doesn't say its term, as an
-old Go one, could be taken for another. So the shard compares what it shows as such a stream or snapshot
-comes, and as it has its turn: if its term is a later one, or it leads since, the stream is of an earlier
-leader, and ends. A term that the coordinator repeats, as its answer was lost, fences the shard again: a
-stream that the new leader opened meanwhile ends, and the leader opens the next one.
+new term, and each state refuses a call of another term. Every leader says its term, in the header of the stream
+and in each message ([compatibility](4-compatibility.md) §1). A term that the coordinator repeats, as its answer was
+lost, fences the shard again: a stream that the new leader opened meanwhile ends, and the leader opens the next one.
 
 **Who doesn't wait.** The clients and `GetStatus` wait for no change. Each state
 shows itself as it starts: its term and a reader of its log, and a leader what its
