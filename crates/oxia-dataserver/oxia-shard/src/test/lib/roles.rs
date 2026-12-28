@@ -15,12 +15,12 @@
 //! The tests of the calls that open a shard and move it from one role to the next, and of
 //! those that it serves in each.
 
-use std::pin::{Pin, pin};
+use std::pin::Pin;
 use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{TryStreamExt, stream};
 use oxia_db::tests::{CapturedLogs, poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
@@ -248,11 +248,11 @@ fn assert_ended(streams: [Stream<'_>; 3]) {
     );
 }
 
-/// The streams of the clients go on across the terms that the shard leads, and end as it follows
-/// another leader, which refuses those that come, as it closes, and as it is deleted. Those that ended
-/// don't go on as it leads again.
+/// The streams of the clients end with the term that the shard leads: by a new term, by another leader of
+/// the term, as it closes, and as it is deleted. It refuses those that come until it leads again, and
+/// those that ended don't go on then.
 #[compio::test]
-async fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_closes() {
+async fn it_ends_the_streams_of_the_clients_with_the_term() {
     simulate(async |env| {
         for (id, is_deleted) in [(1, false), (2, true)] {
             let sd = lead(&env, id, 1, None).await;
@@ -266,12 +266,22 @@ async fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_cl
             };
             let fenced = sd.new_term(Some(2), Some(config)).await;
             fenced.unwrap();
-            assert_wait(&mut before);
-            lead_again(&sd, 2).await.unwrap();
-            assert_wait(&mut before);
-
-            sd.truncate(2, INVALID_OFFSET).await.unwrap();
             assert_ended(before);
+            for refused in streams(&sd) {
+                let err = refused.await.unwrap_err();
+                let role = Role::Fenced;
+                assert!(
+                    matches!(err, ShardError::NotLeader { role: r } if r == role),
+                    "{err}"
+                );
+            }
+            lead_again(&sd, 2).await.unwrap();
+            assert_ended(unheard);
+
+            let mut led = streams(&sd);
+            assert_wait(&mut led);
+            sd.truncate(2, INVALID_OFFSET).await.unwrap();
+            assert_ended(led);
             for refused in streams(&sd) {
                 let err = refused.await.unwrap_err();
                 let role = Role::Follower;
@@ -284,7 +294,6 @@ async fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_cl
             // Those that come now go on until the shard closes, which doesn't wait for the streams
             // of a client that stops reading, as nothing runs them
             lead_again(&sd, 2).await.unwrap();
-            assert_ended(unheard);
             let mut after = streams(&sd);
             assert_wait(&mut after);
             let closing = async {
@@ -446,31 +455,6 @@ async fn lead_again(sd: &Sd, term: i64) -> Result<(), ShardError> {
         ..Leadership::default()
     };
     sd.become_leader(leadership).await
-}
-
-/// A stream of a client that is older than the files, which opened again after a failure, ends as well
-/// once another member leads.
-#[compio::test]
-async fn it_ends_a_stream_that_is_older_than_the_files() {
-    simulate(async |env| {
-        let sd = lead(&env, 1, 1, None).await;
-        let mut stream = pin!(sd.write_stream(stream::pending::<Result<_, ShardError>>()));
-        assert!(poll_now(pin!(stream.next())).is_pending());
-
-        env.fs.fail_at(1);
-        sd.delete(1).await.unwrap_err();
-        env.fs.stop_failing();
-        sd.new_term(Some(2), None).await.unwrap();
-        assert!(poll_now(pin!(stream.next())).is_pending());
-        sd.truncate(2, INVALID_OFFSET).await.unwrap();
-        let ended = poll_now(pin!(stream.next()));
-        assert!(
-            matches!(ended, Poll::Ready(Some(Err(ShardError::NotLeader { .. })))),
-            "{ended:?}"
-        );
-        sd.close().await;
-    })
-    .await;
 }
 
 /// A shard stays in the namespace of the call that made it. A call that names another one is logged,

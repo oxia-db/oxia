@@ -207,3 +207,30 @@ async fn it_takes_the_writes_up_to_the_limit() {
     })
     .await;
 }
+
+/// The term ends it after the responses to the writes that it applied, though the client reads them only
+/// then: it would make them again otherwise. It takes no more.
+#[compio::test]
+async fn it_answers_the_writes_that_the_term_applied_before_it_ends() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        let mut stream = pin!(sd.write_stream(writes(3).chain(stream::pending())));
+        assert!(poll_now(stream.next()).is_pending());
+        while sd.applied_offset().await < 2 {
+            oxia_rt::sleep(Duration::from_millis(1)).await;
+        }
+        sd.new_term(Some(2), None).await.unwrap();
+        for version in 0..3 {
+            let response = stream.next().await.unwrap().unwrap();
+            assert_eq!(response.puts[0].version.version_id, version);
+        }
+        let ended = stream.next().await;
+        assert!(
+            matches!(ended, Some(Err(ShardError::NotLeader { .. }))),
+            "{ended:?}"
+        );
+        assert!(stream.next().await.is_none());
+        sd.close().await;
+    })
+    .await;
+}
