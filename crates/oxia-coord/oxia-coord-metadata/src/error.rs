@@ -20,6 +20,9 @@ use crate::DocumentKind;
 /// The name of a variant is the thing, then what went wrong with it.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum MetadataError {
+    /// Someone else stored the document since it was loaded, as Go's `ErrMetaBadVersion`.
+    #[error("the {0:?} was stored by someone else")]
+    VersionOutdated(DocumentKind),
     /// What is stored isn't the document.
     #[error("the {kind:?} isn't valid: {reason}")]
     DocumentInvalid {
@@ -28,4 +31,13 @@ pub enum MetadataError {
         /// What is wrong with it.
         reason: String,
     },
+    /// The document was stored, and is gone: someone replaces it.
+    #[error("the {0:?} is gone, waiting for it to be restored")]
+    DocumentGone(DocumentKind),
+    /// The place where the documents are doesn't answer, or refuses.
+    #[error("{0}")]
+    ProviderFailed(String),
+    /// The metadata closes.
+    #[error("the metadata is closed")]
+    Closed,
 }
