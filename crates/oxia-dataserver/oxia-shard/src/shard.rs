@@ -35,12 +35,12 @@ use crate::error::ShardError;
 #[cfg(any(test, feature = "test-util"))]
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
-use crate::traits::ShardLifecycle;
 use crate::state::fenced::Fenced;
 use crate::state::follower::Follower;
 use crate::state::leader::Leader;
 use crate::state::notmember::NotMember;
 use crate::state::{ShardState, Storage};
+use crate::traits::ShardLifecycle;
 use crate::{DirectorConfig, Role, ShardControl};
 
 /// A shard of a [`Director`](crate::Director), on this server, beside its other members on theirs. It
@@ -53,7 +53,8 @@ use crate::{DirectorConfig, Role, ShardControl};
 /// [`add_follower`](crate::ShardControl::add_follower), which end with their call.
 ///
 /// Of them, only `become_leader` waits for another server: a snapshot
-/// [loads](crate::ShardReplication::install_snapshot) beside the others, and changes the shard once it is whole, and a follower joins beside them too.
+/// [loads](crate::ShardReplication::install_snapshot) beside the others, and changes the shard once it is
+/// whole, and a follower joins beside them too.
 ///
 /// Once it is [closed](Self::close), or [deleted](crate::ShardControl::delete), or once its director
 /// closes or is dropped, it refuses every call, with [`ShardError::Closed`].
@@ -167,24 +168,30 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// Closes the shard, as the server shuts down, and waits until its files are closed. One that fails
     /// to close is logged, and is closed all the same.
     ///
-    /// Closing it again does nothing: of two closes at once, the second returns before the files are closed.
-    /// Whoever closes a shard waits for the end of it: a close that is dropped halfway leaves the files open.
+    /// Closing it again does nothing, but waits for the first close. One that is dropped halfway, as the slot drops
+    /// its shutdown once its grace is over, leaves the rest to the next one, or has begun to close the files,
+    /// which goes on to its end.
     pub async fn close(&self) {
-        // The change that runs ends, and those that wait hear that the shard is closed
+        // The change that runs ends, and those that wait hear that the shard is closed. So does another close
+        // that has come to the files
         self.inner.tasks.close().await;
         self.close_loads().await;
-        let state = self.inner.state.borrow().clone();
-        let Some(state) = state else { return };
-        // It has closed already in another close, or as a change panicked
-        let Ok(storage) = state.close().await else {
-            return;
-        };
-        self.become_closed();
-        let shard = self.inner.id;
-        match storage.close().await {
-            Ok(()) => tracing::info!(shard, "Closed the shard"),
-            Err(error) => tracing::error!(shard, %error, "Closed the shard with error"),
-        }
+        let shard = self.clone();
+        let closed = self.inner.tasks.run(async move {
+            let state = shard.inner.state.borrow().clone();
+            let Some(state) = state else { return };
+            // It has closed already, as a change panicked
+            let Ok(storage) = state.close().await else {
+                return;
+            };
+            shard.become_closed();
+            let id = shard.inner.id;
+            match storage.close().await {
+                Ok(()) => tracing::info!(shard = id, "Closed the shard"),
+                Err(error) => tracing::error!(shard = id, %error, "Closed the shard with error"),
+            }
+        });
+        closed.await;
     }
 
     /// Ends the snapshots that load, and waits until each has removed its files, or is in its place. Those that come
