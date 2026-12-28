@@ -18,7 +18,7 @@ use oxia_proto::io::oxia::proto::v1::AntiAffinity;
 
 use super::*;
 use crate::cluster::tests::fixtures::{
-    Fixture, config, eventually, names, namespace, server, settle, shard, status,
+    Fixture, config, eventually, names, namespace, next, server, settle, shard, status,
     with_data_servers, zone,
 };
 
@@ -111,6 +111,8 @@ async fn test_namespace_reconciler_reconcile_namespace_removed_marks_deleting_an
     let status = fixture
         .wait_for(|status| status.namespaces.len() == 1)
         .await;
+    let mut published = leader.assignments.watch();
+    while next(&mut published).await.namespaces.len() > 1 {}
     assert_ne!(
         status.namespaces["ns-1"].shards[&0].status,
         ShardStatus::Deleting

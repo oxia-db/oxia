@@ -89,26 +89,29 @@ async fn test_scheduler_drains_a_removed_data_server() {
     leader.close().await;
 }
 
-/// Go's TestSchedulerRunsTheNextRoundRightAwayAfterItsActionsSucceed too: a round takes one shard to a data
-/// server, so that three take three rounds, and the interval is an hour.
+/// Go's TestSchedulerRunsTheNextRoundRightAwayAfterItsActionsSucceed too: a round takes one shard to a data server,
+/// so that the four that leave take two rounds, and the interval is an hour.
 #[compio::test]
 async fn test_scheduler_runs_a_round_on_a_change_of_the_configuration() {
     let names = ["s1", "s2", "s3"];
-    let shards = [1, 2, 3].map(|id| (id, shard(&["s1", "s2"])));
+    // Even, so that the rounds before the change move no replica
+    let ensembles = [["s1", "s2"], ["s2", "s3"], ["s3", "s1"]];
+    let shards = (1..=6).map(|id| (id, shard(&ensembles[id as usize % 3])));
     let fixture = Fixture::serving(
         &names,
-        config(&names, &[namespace("ns", 3, 2)]),
-        status(&[("ns", &shards)]),
+        config(&names, &[namespace("ns", 6, 2)]),
+        status(&[("ns", &shards.collect::<Vec<_>>())]),
     )
     .await;
     let leader = fixture.lead().await;
     eventually(|| leader.are_available(&names)).await;
     fixture.wait_for(is_settled).await;
+    settle().await;
     fixture.edit(|config| drop(config.servers.remove(0))).await;
     let status = fixture
         .wait_for(|status| status.data_servers["s1"].state == DRAINED)
         .await;
-    for id in [1, 2, 3] {
+    for id in 1..=6 {
         assert_eq!(ensemble(&status, id), ["s2", "s3"]);
     }
     leader.close().await;

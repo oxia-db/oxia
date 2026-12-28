@@ -16,7 +16,9 @@ use oxia_proto::io::oxia::proto::v1::{DataServerState, ShardMetadata, ShardStatu
 use oxia_proto::replication::Feature;
 
 use super::*;
-use crate::cluster::tests::fixtures::{Fixture, config, eventually, namespace, shard, status};
+use crate::cluster::tests::fixtures::{
+    Fixture, config, eventually, namespace, shard, status, with_data_servers,
+};
 
 /// The data servers are found, with their features, while the controllers of many shards start.
 #[compio::test]
@@ -48,11 +50,15 @@ async fn test_runtime_new_discovers_features_while_starting_shard_controllers() 
     leader.close().await;
 }
 
+const RUNNING: DataServerState = DataServerState::DATA_SERVER_STATE_RUNNING;
+const DRAINED: DataServerState = DataServerState::DATA_SERVER_STATE_DRAINED;
+
 /// Go's TestRuntimeNewFailsWithoutInstanceID and TestRuntimeNewFailsWithoutMetadata, whose process ends:
 /// here, the controllers start once the status can be read.
 #[compio::test]
 async fn test_new_starts_once_the_status_can_be_read() {
-    let fixture = Fixture::new(config(&["s1"], &[]), status(&[])).await;
+    let status = with_data_servers(status(&[]), &[("gone", RUNNING)]);
+    let fixture = Fixture::new(config(&["s1"], &[]), status).await;
     let metadata = fixture.standby("coordinator-0").await;
     metadata.become_leader().await.unwrap();
     // A store that fails leaves no snapshot of the status
@@ -63,6 +69,10 @@ async fn test_new_starts_once_the_status_can_be_read() {
     assert!(leader.states().is_empty());
     eventually(|| leader.are_available(&["s1"])).await;
     assert_eq!(fixture.server("s1").instance_ids()[0], b"instance");
+    // That of a data server that left meanwhile too, or it would never drain
+    fixture
+        .wait_for(|status| status.data_servers["gone"].state == DRAINED)
+        .await;
     leader.close().await;
 }
 
@@ -116,4 +126,21 @@ fn test_cluster_periods_default() {
     assert_eq!(periods.retry, Duration::from_secs(1));
     assert_eq!(periods.health_check, HealthCheckPolicy::default());
     assert_eq!(periods.shard.retry, Duration::from_secs(1));
+}
+
+/// Whatever the cluster does as it closes, nothing of it is left: such as a shard whose namespace was just stored,
+/// and whose controller starts at that moment.
+#[compio::test]
+async fn test_close_at_any_moment() {
+    for turns in 0..80 {
+        let configuration = config(&["s1", "s2"], &[namespace("default", 2, 1)]);
+        let status = with_data_servers(status(&[]), &[("gone", RUNNING)]);
+        let fixture = Fixture::serving(&["s1", "s2"], configuration, status).await;
+        let leader = fixture.lead().await;
+        for _ in 0..turns {
+            oxia_rt::yield_now().await;
+        }
+        // It checks what is left
+        leader.close().await;
+    }
 }

@@ -16,8 +16,8 @@ use oxia_proto::io::oxia::proto::v1::{DataServerIdentity, ShardMetadata};
 
 use super::*;
 use crate::cluster::tests::fixtures::{
-    Fixture, Leader, config, eventually, namespace, server, settle, shard, status, stored_states,
-    with_data_servers, zone,
+    Fixture, Leader, config, eventually, namespace, next, server, settle, shard, status,
+    stored_states, with_data_servers, zone,
 };
 
 const RUNNING: DataServerState = DataServerState::DATA_SERVER_STATE_RUNNING;
@@ -141,7 +141,11 @@ async fn test_data_server_reconciler_reconcile_rejects_removed_data_servers() {
     ];
     wait_for_states(&leader, &expected).await;
     fixture
-        .edit(|config| config.servers.push(server("leaving")))
+        .edit(|config| {
+            config.servers.push(server("leaving"));
+            let metadata = &mut config.server_metadata;
+            metadata.insert("leaving".to_owned(), zone("new"));
+        })
         .await;
     settle().await;
     wait_for_states(&leader, &expected).await;
@@ -150,6 +154,9 @@ async fn test_data_server_reconciler_reconcile_rejects_removed_data_servers() {
         .wait_for(|status| status.data_servers["leaving"].state == DRAINING)
         .await;
     assert_eq!(status.data_servers["drained"].state, DRAINED);
+    settle().await;
+    let stored = &fixture.status().await.data_servers["leaving"];
+    assert!(stored.metadata.labels.is_empty());
     leader.close().await;
 }
 
@@ -360,29 +367,60 @@ async fn test_runtime_drained_data_server_returns_metadata_errors() {
 async fn test_data_server_reconciler_reconcile_forgets_confirmed_drained_data_servers() {
     let status = with_data_servers(
         status(&[("ns", &[(0, shard(&["draining"]))])]),
-        &[("s1", RUNNING), ("gone", DRAINED), ("draining", DRAINING)],
+        &[
+            ("s1", RUNNING),
+            ("gone", DRAINED),
+            ("draining", DRAINING),
+            ("back", DRAINED),
+        ],
     );
-    let fixture = Fixture::new(config(&["s1"], &[namespace("ns", 1, 1)]), status).await;
+    let fixture = Fixture::new(config(&["s1", "back"], &[namespace("ns", 1, 1)]), status).await;
     let leader = fixture.lead().await;
-    leader.assignments.watch().next().await;
+    next(&mut leader.assignments.watch()).await;
     settle().await;
 
     fixture.faults.status_stores.set(2);
     fixture
         .edit(|config| {
-            let names = "gone, draining, s1, unknown".to_owned();
+            let names = "gone, draining, s1, back, unknown".to_owned();
             let key = "confirmed-drained-data-servers".to_owned();
             config.annotations.insert(key, names);
         })
         .await;
-    let status = fixture
+    fixture
         .wait_for(|status| !status.data_servers.contains_key("gone"))
         .await;
     assert_eq!(fixture.faults.status_stores.get(), 0);
     settle().await;
     assert_eq!(
-        stored_states(&status),
-        [("draining", DRAINING), ("s1", RUNNING)]
+        stored_states(&fixture.status().await),
+        [("back", DRAINED), ("draining", DRAINING), ("s1", RUNNING)]
     );
+    leader.close().await;
+}
+
+/// The shards of a data server that moves are elected again, so that their members and the clients get its new
+/// address.
+#[compio::test]
+async fn test_the_shards_of_a_data_server_that_moves_get_its_address() {
+    let configuration = config(&["s1"], &[namespace("ns", 1, 1)]);
+    let status = status(&[("ns", &[(0, shard(&["s1"]))])]);
+    let fixture = Fixture::serving(&["s1", "new"], configuration, status).await;
+    let leader = fixture.lead().await;
+    fixture
+        .wait_for(|status| {
+            let is_stored = status.data_servers.contains_key("s1");
+            is_stored && status.namespaces["ns"].shards[&0].ensemble_caught_up
+        })
+        .await;
+    fixture
+        .edit(|config| config.servers[0].internal = "new:8191".to_owned())
+        .await;
+    fixture
+        .wait_for(|status| {
+            let shard = &status.namespaces["ns"].shards[&0];
+            shard.ensemble[0].internal == "new:8191" && shard.leader.internal == "new:8191"
+        })
+        .await;
     leader.close().await;
 }
