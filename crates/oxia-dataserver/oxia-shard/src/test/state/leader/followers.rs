@@ -18,16 +18,17 @@ use oxia_error::Status as GrpcStatus;
 use oxia_proto::io::oxia::proto::v1::Status;
 use oxia_proto::replication::TruncateResponse;
 use oxia_rt::spawn;
+use std::pin::pin;
 use std::time::Duration;
 
 use crate::replication::tests::FakeReplicationProvider;
 use crate::{NewFollower, Role, ShardControl};
-use oxia_db::tests::{get_value, put, puts, write_entry};
+use oxia_db::tests::{get_value, poll_now, put, puts, write_entry};
 
 use super::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
 use super::requests::{
     add_follower, add_observer, become_leader_request, become_leader_with, follower_head, get,
-    head, new_term, new_term_with_features, read_all, write,
+    head, new_term, new_term_with_features, read_all, remove_observer, write,
 };
 use crate::error::ShardError;
 use crate::state::leader::quorum::NO_OP_VALUE;
@@ -639,4 +640,69 @@ async fn streams_ended(env: Env) -> Vec<String> {
     env.replication_provider.ended.borrow_mut().clear();
     lc.close().await;
     env.replication_provider.ended.take()
+}
+
+/// A follower that joins does so though its caller goes away: it truncates its log all the same, and would refuse
+/// to do it again in the term. The same call again waits for the first, and finds it attached.
+#[compio::test]
+async fn a_follower_joins_without_its_caller() {
+    simulate(async |env| {
+        let lc = leader_without_f2(&env).await;
+        let adding = add_follower(&lc, 2, "f2", (0, 5), None);
+        let added = oxia_rt::timeout(Duration::from_millis(20), adding).await;
+        added.expect_err("the follower answered");
+        let mut again = pin!(add_follower(&lc, 2, "f2", (0, 5), None));
+        let added = oxia_rt::timeout(Duration::from_millis(20), again.as_mut()).await;
+        added.expect_err("it doesn't wait for the first");
+
+        env.replication_provider.answer_truncates();
+        again.await.unwrap();
+        assert_eq!(env.replication_provider.truncates.borrow().len(), 1);
+        assert_eq!(lc.quorum().await.members(), ["f1", "f2"]);
+        lc.close().await;
+    })
+    .await;
+}
+
+/// An observer that is removed while it joins doesn't stay: the removal waits for that. Both end at once with
+/// the term.
+#[compio::test]
+async fn a_removal_waits_for_the_observer_that_joins() {
+    for ends in [false, true] {
+        simulate(async |env| {
+            let lc = leader_without_f2(&env).await;
+            let mut adding = pin!(add_observer(&lc, 2, "f2", (0, 5), Some(7)));
+            let mut removing = pin!(remove_observer(&lc, 2, "f2", 7));
+            let both = async { tokio::join!(biased; adding.as_mut(), removing.as_mut()) };
+            let both = oxia_rt::timeout(Duration::from_millis(20), both).await;
+            both.expect_err("the observer answered");
+            assert!(poll_now(removing.as_mut()).is_pending());
+            if ends {
+                let fenced = oxia_rt::timeout(Duration::from_secs(10), new_term(&lc, 3)).await;
+                fenced.expect("it waits for the observer").unwrap();
+                let err = adding.await.unwrap_err();
+                assert!(matches!(err, ShardError::Cancelled), "{err}");
+                let err = removing.await.unwrap_err();
+                assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+            } else {
+                env.replication_provider.answer_truncates();
+                adding.await.unwrap();
+                removing.await.unwrap();
+                assert_eq!(lc.quorum().await.members(), ["f1"]);
+            }
+            lc.close().await;
+        })
+        .await;
+    }
+}
+
+/// The leader of term 2, with `f1`, whose other members leave a truncation without an answer.
+async fn leader_without_f2(env: &Env) -> Lc {
+    let lc = env.leader(1).await;
+    write(&lc, "a").await.unwrap();
+    new_term(&lc, 2).await.unwrap();
+    let leadership = become_leader_request(2, 3, &[("f1", 1, 0)]);
+    become_leader_with(&lc, &leadership).await.unwrap();
+    env.replication_provider.block_truncate.set(true);
+    lc
 }

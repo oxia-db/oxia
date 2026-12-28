@@ -24,6 +24,7 @@ use oxia_proto::io::oxia::proto::v1::{DeleteRequest, WriteRequest};
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
 use oxia_proto::replication::Feature;
 use roble::Fs;
+use tokio::sync::Mutex;
 
 use super::leader::{Leader, LeaderInner, Running};
 use super::session::Sessions;
@@ -140,6 +141,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         log,
         quorum,
         sessions,
+        joins: Mutex::default(),
         is_frozen: Cell::default(),
         notifications_enabled: config.config.notifications_enabled,
         running: RefCell::new(Some(Running { worker, tasks })),

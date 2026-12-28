@@ -23,6 +23,7 @@ use oxia_db::{DatabaseReader, DbReader, feature};
 use oxia_proto::replication::Feature;
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
+use tokio::sync::Mutex;
 
 use super::quorum::Quorum;
 use super::session::Sessions;
@@ -60,6 +61,9 @@ pub(super) struct LeaderInner<F: Fs + 'static, R: ReplicationProvider + 'static>
     /// For the writes.
     pub(super) quorum: Rc<Quorum<F, R>>,
     pub(super) sessions: Sessions,
+    /// One member at a time joins, or is removed, in the order in which the calls came: a removal finds the
+    /// member that joins before it, and a call that is repeated finds it attached.
+    pub(super) joins: Mutex<()>,
     /// Whether the writes are frozen, for a split.
     pub(super) is_frozen: Cell<bool>,
     /// Whether the term has notifications.
@@ -188,7 +192,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<
     }
 
     async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
-        let (quorum, head, db) = (&self.inner.quorum, &new_follower.head, self.db()?);
+        let (quorum, head) = (&self.inner.quorum, &new_follower.head);
+        let joining = quorum.ctx().run_until_cancelled(self.inner.joins.lock());
+        let role = Role::Leader;
+        let _joining = joining.await.ok_or(ShardError::NotLeader { role })?;
+        let db = self.db()?;
         if let Some(supported) = &new_follower.features_supported {
             self.check_features(&db, &head.name, supported)?;
         }
@@ -210,10 +218,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<
         follower: &str,
         target_shard: i64,
     ) -> Result<(), ShardError> {
-        self.inner
-            .quorum
-            .remove_observer(follower, target_shard)
-            .await
+        let quorum = &self.inner.quorum;
+        let joining = quorum.ctx().run_until_cancelled(self.inner.joins.lock());
+        let role = Role::Leader;
+        let _joining = joining.await.ok_or(ShardError::NotLeader { role })?;
+        quorum.remove_observer(follower, target_shard).await
     }
 
     async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError> {

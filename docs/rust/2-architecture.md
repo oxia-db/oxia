@@ -339,7 +339,9 @@ little as can be holds up a change:
   sends nothing more holds up neither a later term, nor its own next snapshot. Its files stay until its
   connection ends, or until the shard is deleted or closes, which ends the snapshots that load, and waits
   until their files are gone.
-- **A follower that joins** is waited for by the call that attaches it, as long as the term lasts.
+- **A follower that joins** is waited for beside the changes, as long as the term lasts, and 30 s at most. One
+  member at a time joins, or is removed. A join goes on without its caller, as the follower truncates its log
+  all the same, and would refuse to do it again.
 - **An election** alone waits for its followers with the `control`: the shard gives its log and its database
   to the quorum meanwhile. It ends with its call, whose context it has, and with the shard. The coordinator gives
   a call 30 s, which the server keeps by itself, but for the election of a split child, which has no limit.

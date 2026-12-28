@@ -106,9 +106,23 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         led.await.unwrap_or(Err(ShardError::Closed))
     }
 
+    /// It goes on without its caller: the follower truncates its log all the same, and refuses to do it again in
+    /// the term. The term ends it, and so does the time that the follower has for its answer.
     async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
         let leader = self.leader(Some(new_follower.term))?;
-        leader.add_follower(new_follower).await
+        let caller = CancellationToken::new();
+        let _gone_with_the_call = caller.clone().drop_guard();
+        let (shard, term) = (self.inner.id, new_follower.term);
+        let added = self.inner.tasks.run(async move {
+            let added = leader.add_follower(new_follower).await;
+            if let Err(error) = &added
+                && caller.is_cancelled()
+            {
+                tracing::warn!(shard, term, %error, "AddFollower failed");
+            }
+            added
+        });
+        added.await.unwrap_or(Err(ShardError::Closed))
     }
 
     async fn remove_observer(
@@ -117,8 +131,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         follower: &str,
         target_shard: i64,
     ) -> Result<(), ShardError> {
-        let leader = self.leader(Some(term))?;
-        leader.remove_observer(term, follower, target_shard).await
+        let (leader, follower) = (self.leader(Some(term))?, follower.to_owned());
+        let removed = self
+            .inner
+            .tasks
+            .run(async move { leader.remove_observer(term, &follower, target_shard).await });
+        removed.await.unwrap_or(Err(ShardError::Closed))
     }
 
     async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError> {
