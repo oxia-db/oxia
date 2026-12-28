@@ -34,7 +34,7 @@ use crate::replication::tests::FakeReplicationProvider;
 use crate::tests::files::open_in;
 
 #[compio::test]
-async fn test_take_entries_duplicate_ack_only_synced() {
+async fn test_replication_receiver_duplicate_ack_only_synced() {
     simulate(async |env| {
         env.append_and_sync(0..3).await;
         let serving = env.serve().await;
@@ -57,7 +57,7 @@ async fn test_take_entries_duplicate_ack_only_synced() {
 /// An entry that the leader sends again while it is on its way to the disk gets its ack once it is
 /// there, and only one.
 #[compio::test]
-async fn test_take_entries_acks_an_entry_in_flight_once_it_is_durable() {
+async fn test_replication_receiver_acks_an_entry_in_flight_once_it_is_durable() {
     simulate(async |env| {
         for _ in 0..2 {
             env.add_request(append(0)).await;
@@ -74,7 +74,7 @@ async fn test_take_entries_acks_an_entry_in_flight_once_it_is_durable() {
 /// The acks that the call has no room for wait for it, and the close of the stream ends
 /// them.
 #[compio::test]
-async fn test_take_entries_close_ends_the_acks_that_wait_for_room() {
+async fn test_replication_receiver_close_ends_the_acks_that_wait_for_room() {
     simulate(async |env| {
         let count = 100;
         env.append_and_sync(0..count).await;
@@ -99,7 +99,7 @@ async fn test_take_entries_close_ends_the_acks_that_wait_for_room() {
 }
 
 #[compio::test]
-async fn test_take_entries_reject_gap_on_empty_wal() {
+async fn test_replication_receiver_reject_gap_on_empty_wal() {
     simulate(async |env| {
         let mut serving = env.serve().await;
         env.add_request(cumulative(5)).await;
@@ -124,7 +124,7 @@ async fn test_take_entries_reject_gap_on_empty_wal() {
 /// A member takes the commit offset of its leader up to what it holds, and remembers it all
 /// for the next election.
 #[compio::test]
-async fn test_take_entries_commit_offset_advertisement() {
+async fn test_replication_receiver_commit_offset_advertisement() {
     simulate(async |env| {
         env.append_and_sync(0..2).await;
         let serving = env.serve().await;
@@ -146,7 +146,7 @@ async fn test_take_entries_commit_offset_advertisement() {
 /// The first entry of a log is chained after the CRC that the leader sends with it: the
 /// member has neither the entry before it nor its CRC.
 #[compio::test]
-async fn test_take_entries_chains_the_first_entry_after_the_crc_of_the_leader() {
+async fn test_replication_receiver_chains_the_first_entry_after_the_crc_of_the_leader() {
     simulate(async |env| {
         env.reader.wal().reset(10, 0).await.unwrap();
         let serving = env.serve().await;
@@ -169,7 +169,7 @@ async fn test_take_entries_chains_the_first_entry_after_the_crc_of_the_leader() 
 }
 
 #[compio::test]
-async fn test_take_entries_ends_once_the_leader_has_sent_every_entry() {
+async fn test_replication_receiver_ends_once_the_leader_has_sent_every_entry() {
     simulate(async |env| {
         let mut serving = env.serve().await;
         env.caller.finish().await;
@@ -181,7 +181,7 @@ async fn test_take_entries_ends_once_the_leader_has_sent_every_entry() {
 }
 
 #[compio::test]
-async fn test_take_entries_fails_when_an_ack_fails() {
+async fn test_replication_receiver_fails_when_an_ack_fails() {
     for offset in [3, 1] {
         simulate(async move |mut env| {
             env.append_and_sync(0..3).await;
@@ -198,7 +198,7 @@ async fn test_take_entries_fails_when_an_ack_fails() {
 
 /// An append that fails ends the stream with its error, and acks nothing.
 #[compio::test]
-async fn test_take_entries_fails_when_an_append_fails() {
+async fn test_replication_receiver_fails_when_an_append_fails() {
     simulate(async |env| {
         env.append_and_sync(0..1).await;
         let mut serving = env.serve().await;
@@ -220,13 +220,13 @@ async fn test_take_entries_fails_when_an_append_fails() {
 #[compio::test]
 async fn the_entries_in_flight_after_one_that_fails_are_dropped() {
     simulate(async |env| {
-        let (mut leader, mut taking) = env.taking(1);
+        let (mut leader, mut task) = env.task(1);
         for offset in [1000, 1001] {
             // The log refuses any entry but the next one
-            let append = taking.log.append(&entry(offset));
-            taking.in_flight.push_back(InFlight { offset, append });
+            let append = task.log.append(&entry(offset));
+            task.in_flight.push_back(InFlight { offset, append });
         }
-        let commit = taking.take_entries(CancellationToken::new()).await;
+        let commit = task.run(CancellationToken::new()).await;
         assert!(leader.acks.recv().await.is_none());
         assert_eq!(env.reader.next_offset(), 0);
         env.log.replace(Some((env.reader.clone(), commit)));
@@ -258,7 +258,7 @@ async fn an_empty_log_that_fails_to_start_over_ends_the_stream() {
 /// where the member says it does, and the stream that takes its place acks those that the
 /// leader sends again.
 #[compio::test]
-async fn test_take_entries_close_waits_for_the_entries_in_flight() {
+async fn test_replication_receiver_close_waits_for_the_entries_in_flight() {
     simulate(async |env| {
         let serving = env.serve().await;
         for offset in 0..5 {
@@ -276,7 +276,7 @@ async fn test_take_entries_close_waits_for_the_entries_in_flight() {
 }
 
 #[compio::test]
-async fn test_take_entries_logs_requests_at_debug_level() {
+async fn test_replication_receiver_logs_requests_at_debug_level() {
     simulate(async move |env| {
         let logs = CapturedLogs::new(tracing::Level::DEBUG);
         let serving = env.serve().await;
@@ -287,7 +287,7 @@ async fn test_take_entries_logs_requests_at_debug_level() {
         env.add_request(advertisement(0)).await;
         env.eventually(|| env.committed.get() == 0).await;
         serving.close().await;
-        let logs = logs.lines("oxia_ds_shard::state::follower::take_entries");
+        let logs = logs.lines("oxia_ds_shard::state::follower::replication_receiver");
         for message in [
             "Add entry",
             "Ignoring duplicated entry",
@@ -300,7 +300,7 @@ async fn test_take_entries_logs_requests_at_debug_level() {
 }
 
 #[compio::test]
-async fn test_take_entries_rejects_another_term_and_undecodable_messages() {
+async fn test_replication_receiver_rejects_another_term_and_undecodable_messages() {
     simulate(async |env| {
         let mut serving = env.serve().await;
         env.add_request(Append {
@@ -411,10 +411,10 @@ async fn an_entry_that_comes_again_is_acknowledged_with_those_after_it() {
 #[compio::test]
 async fn the_future_of_the_worker_is_small() {
     simulate(async |env| {
-        let (_leader, taking) = env.taking(1);
+        let (_leader, task) = env.task(1);
         let ctx = CancellationToken::new();
         ctx.cancel();
-        let run = taking.take_entries(ctx);
+        let run = task.run(ctx);
         let size = size_of_val(&run);
         assert!(size <= 1536, "{size}");
         env.log.replace(Some((env.reader.clone(), run.await)));
@@ -440,7 +440,7 @@ struct Env {
 
 /// The stream of the call, served.
 struct Serving {
-    worker: EntriesWorker,
+    worker: ReplicationReceiver,
     ended: Promise<Result<(), ShardError>>,
     kept: Log,
     log: Rc<RefCell<Option<(Log, CommitOffset)>>>,
@@ -461,19 +461,19 @@ impl Serving {
 /// then, what the worker appends is in flight.
 struct Stepped {
     ctx: CancellationToken,
-    taking: Pin<Box<dyn Future<Output = CommitOffset>>>,
+    task: Pin<Box<dyn Future<Output = CommitOffset>>>,
 }
 
 impl Stepped {
     /// Runs the worker until it waits.
     fn run(&mut self) {
-        assert!(poll_now(self.taking.as_mut()).is_pending());
+        assert!(poll_now(self.task.as_mut()).is_pending());
     }
 
     /// Ends the worker, and gives back what is committed.
     async fn close(self) -> CommitOffset {
         self.ctx.cancel();
-        self.taking.await
+        self.task.await
     }
 }
 
@@ -504,7 +504,7 @@ impl Env {
         let (stream, ended) = LeaderStream::new(stream);
         let (ctx, shard) = (CancellationToken::new(), self.shard.clone());
         Serving {
-            worker: EntriesWorker::new(
+            worker: ReplicationReceiver::new(
                 ctx,
                 shard,
                 1,
@@ -520,13 +520,13 @@ impl Env {
     }
 
     /// What a worker has of a stream of the leader, which takes `room` acks before it reads one.
-    fn taking(&self, room: usize) -> (Leader, Taking<SimFs, FakeReplicationProvider>) {
+    fn task(&self, room: usize) -> (Leader, ReceiverTask<SimFs, FakeReplicationProvider>) {
         let (messages, requests) = mpsc::channel(AHEAD);
         let (replies, acks) = mpsc::channel(room);
         let (requests, replies) = (Requests::new(requests), Replies::new(replies));
         let (stream, _) = LeaderStream::new((requests, replies));
         let (log, commit) = self.log.take().unwrap();
-        let taking = Taking {
+        let task = ReceiverTask {
             shard: self.shard.clone(),
             term: 1,
             log,
@@ -537,14 +537,14 @@ impl Env {
             follows: Rc::clone(&self.follows),
             takes_cumulative_acks: false,
         };
-        (Leader { messages, acks }, taking)
+        (Leader { messages, acks }, task)
     }
 
     fn stepped(&self, room: usize) -> (Leader, Stepped) {
-        let (leader, taking) = self.taking(room);
+        let (leader, task) = self.task(room);
         let ctx = CancellationToken::new();
-        let taking = Box::pin(taking.take_entries(ctx.clone()));
-        (leader, Stepped { ctx, taking })
+        let task = Box::pin(task.run(ctx.clone()));
+        (leader, Stepped { ctx, task })
     }
 
     /// Lets the disk write the entries up to `offset`, while the worker doesn't run.

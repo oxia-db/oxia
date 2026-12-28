@@ -32,7 +32,7 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
-use crate::state::apply_committed::{ApplyWorker, Applying};
+use crate::state::apply_worker::{Applier, ApplyWorker};
 use crate::state::follower::{Follower, follow};
 use crate::state::leader::become_leader;
 use crate::state::storage::Storage;
@@ -74,8 +74,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
         let Storage { log, db, commit } = storage;
         let term = db.reader().term().number;
         let ctx = shard.inner.tasks.ctx().child_token();
-        let applying = Applying::new(shard, term, &log, commit.committed());
-        let worker = ApplyWorker::new(ctx, applying, db);
+        let applier = Applier::new(shard, term, &log, commit.committed());
+        let worker = ApplyWorker::new(ctx, applier, db);
         Fenced {
             shard: shard.clone(),
             term,

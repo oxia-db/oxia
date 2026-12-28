@@ -446,7 +446,7 @@ async fn test_follower_controller_state_applier_logs_at_debug_level() {
             .await;
         stream.end().await.unwrap();
         fc.close().await;
-        let logs = logs.lines("oxia_ds_shard::state::apply_committed");
+        let logs = logs.lines("oxia_ds_shard::state::apply_worker");
         let applied = "Applying a committed entry";
         assert!(logs.iter().any(|line| line.contains(applied)), "{logs:#?}");
     })

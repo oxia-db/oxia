@@ -28,9 +28,9 @@ use oxia_rt::yield_now;
 use roble::Fs;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
-use super::downstream::Downstream;
 use super::members::Member;
 use super::proposal::Value;
+use super::sender::Downstream;
 use super::settling::{InFlight, Settling};
 use super::votes::Votes;
 use super::{Proposal, ProposalWriter};
@@ -38,7 +38,7 @@ use crate::error::ShardError;
 use crate::log::{Log, WatchedOffset};
 use crate::replication::ReplicationProvider;
 use crate::state::CommitOffset;
-use crate::state::apply_committed::PendingWrite;
+use crate::state::apply_worker::PendingWrite;
 use crate::state::leader::quorum::Committed;
 use crate::state::now_millis;
 use crate::{LogConfig, Promise, Role, Shard};
@@ -64,7 +64,7 @@ pub(super) const MAX_APPENDS_IN_A_ROW: usize = 64;
 /// appends the entry of its proposal itself, without a queue. [`Settling`] waits for
 /// the disk.
 ///
-/// A proposal is answered by the [`ApplyWorker`](crate::state::apply_committed::ApplyWorker) of the
+/// A proposal is answered by the [`ApplyWorker`](crate::state::apply_worker::ApplyWorker) of the
 /// leader, which applies its entry once it is committed. The leader has the quorum, and ends it.
 pub(crate) struct Quorum<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(super) shard: Shard<F, R>,

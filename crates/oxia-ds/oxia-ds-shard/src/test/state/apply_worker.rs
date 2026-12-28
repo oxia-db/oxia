@@ -63,8 +63,8 @@ fn started(
     commit: &CommitOffset,
     db: Db<SimFs>,
 ) -> ApplyWorker<SimFs> {
-    let applying = Applying::new(shard, 1, log, commit.committed());
-    ApplyWorker::new(CancellationToken::new(), applying, db)
+    let applier = Applier::new(shard, 1, log, commit.committed());
+    ApplyWorker::new(CancellationToken::new(), applier, db)
 }
 
 /// The entry at `offset` that puts a key at the time `timestamp`.
@@ -195,7 +195,7 @@ async fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
         source: DecodeError::UnexpectedEof,
     };
     let expected = format!(
-        "WARN oxia_ds_shard::state::apply_committed: {failed} namespace=\"{NAMESPACE}\" shard=0 \
+        "WARN oxia_ds_shard::state::apply_worker: {failed} namespace=\"{NAMESPACE}\" shard=0 \
          error={error}"
     );
     let lines = logs.lines(failed);
@@ -226,7 +226,7 @@ async fn test_notifications_trimmer_goes_ahead_of_the_entries() {
             .unwrap();
     })
     .await;
-    let lines = logs.lines(" oxia_ds_shard::state::apply_committed: ");
+    let lines = logs.lines(" oxia_ds_shard::state::apply_worker: ");
     assert!(
         lines[0].contains("Failed to trim notifications"),
         "{lines:#?}"
@@ -269,7 +269,7 @@ async fn test_notifications_trimmer_close_waits_for_the_pass() {
         let (shard, (log, shard_db, commit)) = open(&dir).await;
         let ctx = CancellationToken::new();
         let mut task = pin!(
-            Applying::new(&shard, 1, &log, commit.committed()).apply_committed(ctx.clone(), db)
+            Applier::new(&shard, 1, &log, commit.committed()).apply_committed(ctx.clone(), db)
         );
         // The one of the trim writes its batch, and waits before it syncs it
         let ops = stores.fs.ops();
@@ -302,12 +302,12 @@ async fn an_entry_allocates_nothing_in_the_task() {
             let (shard, (log, shard_db, mut commit)) = open(&dir.join(in_task.to_string())).await;
             let entries = (0..20).map(|offset| entry(offset, 0));
             append_all(log.wal(), entries).await;
-            let mut applying = Applying::new(&shard, 1, &log, commit.committed());
+            let mut applier = Applier::new(&shard, 1, &log, commit.committed());
             // The first ones grow the buffers
             commit.commit(9);
             let allocated = if in_task {
                 let ctx = CancellationToken::new();
-                let mut task = pin!(applying.apply_committed(ctx.clone(), db));
+                let mut task = pin!(applier.apply_committed(ctx.clone(), db));
                 assert!(poll_now(task.as_mut()).is_pending());
                 assert_eq!(log.applied_offset(), 9);
                 commit.commit(19);
@@ -317,13 +317,13 @@ async fn an_entry_allocates_nothing_in_the_task() {
                 db = task.await;
                 allocated
             } else {
-                let applied = poll_now(applying.apply_up_to(&mut db, 9));
+                let applied = poll_now(applier.apply_up_to(&mut db, 9));
                 assert!(matches!(applied, Poll::Ready(Ok(()))));
                 commit.commit(19);
                 let (allocated, applied) =
-                    allocated_bytes(|| poll_now(applying.apply_up_to(&mut db, 19)));
+                    allocated_bytes(|| poll_now(applier.apply_up_to(&mut db, 19)));
                 assert!(matches!(applied, Poll::Ready(Ok(()))));
-                drop(applying);
+                drop(applier);
                 allocated
             };
             assert_eq!(log.applied_offset(), 19);

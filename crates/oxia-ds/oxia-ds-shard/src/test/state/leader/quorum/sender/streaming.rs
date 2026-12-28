@@ -352,11 +352,11 @@ async fn test_follower_cursor_does_not_send_an_entry_that_does_not_decode() {
         fc.close().await;
     })
     .await;
-    let logs = logs.lines("oxia_ds_shard::state::leader::quorum::downstream");
+    let logs = logs.lines("oxia_ds_shard::state::leader::quorum::sender");
     let message = "the entry at offset 0 of the log doesn't decode: ";
     let failed = logs.iter().find(|line| line.contains(message));
     let failed = failed.unwrap_or_else(|| panic!("{logs:#?}"));
-    let pushing = "WARN oxia_ds_shard::state::leader::quorum::downstream::sending: Error while pushing entries";
+    let pushing = "WARN oxia_ds_shard::state::leader::quorum::sender::replication_sender: Error while pushing entries";
     assert!(failed.contains(pushing), "{failed}");
 }
 

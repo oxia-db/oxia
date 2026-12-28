@@ -22,7 +22,7 @@ use oxia_rpc::headers::{
 };
 use roble::Fs;
 
-use super::sending::Sending;
+use super::replication_sender::ReplicationSender;
 use crate::replication::ReplicationProvider;
 
 /// What a leader sends the entries for.
@@ -61,14 +61,14 @@ pub(in crate::state::leader::quorum) struct Downstream {
 
 impl Downstream {
     /// Has a task send what `sending` has, in its context.
-    pub(in crate::state::leader::quorum) fn new<F, R>(sending: Sending<F, R>) -> Self
+    pub(in crate::state::leader::quorum) fn new<F, R>(sending: ReplicationSender<F, R>) -> Self
     where
         F: Fs + 'static,
         R: ReplicationProvider + 'static,
     {
         sending.ack_offset_gauge.record(sending.ack_offset.get());
         let tasks = Tasks::new(sending.ctx.clone());
-        tasks.spawn(sending.send_to_member());
+        tasks.spawn(sending.run());
         Downstream { tasks }
     }
 
@@ -112,5 +112,5 @@ pub(in crate::state::leader::quorum) fn split_metadata(
 }
 
 #[cfg(test)]
-#[path = "../../../../test/state/leader/quorum/downstream/downstream.rs"]
+#[path = "../../../../test/state/leader/quorum/sender/target.rs"]
 mod tests;

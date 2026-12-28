@@ -28,8 +28,8 @@ use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
 use super::Quorum;
-use super::downstream::{Downstream, Sending, SnapshotMetrics, Target, split_metadata};
 use super::quorum::State;
+use super::sender::{Downstream, ReplicationSender, SnapshotMetrics, Target, split_metadata};
 use super::votes::Voter;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
@@ -296,7 +296,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             Member::Follower(_) => shard.inner.id,
             Member::Observer { target_shard, .. } => *target_shard,
         };
-        place.insert(Downstream::new(Sending {
+        place.insert(Downstream::new(ReplicationSender {
             ctx: self.tasks.ctx().child_token(),
             shard: shard.clone(),
             term: self.term,

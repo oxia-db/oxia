@@ -31,8 +31,8 @@ use oxia_metrics::SyncGauge;
 use oxia_proto::replication::{Append, LogEntry, SnapshotChunk};
 use roble::Fs;
 
-use super::downstream::Target;
 use super::snapshot_metrics::SnapshotMetrics;
+use super::target::Target;
 use crate::Shard;
 use crate::error::ShardError;
 use crate::log::{Log, WatchedOffset, to_offset};
@@ -42,7 +42,7 @@ use crate::state::leader::quorum::Voter;
 
 /// What a [`Downstream`](super::Downstream) has: who gets the entries of the leader's log, and how far
 /// they are.
-pub(in crate::state::leader::quorum) struct Sending<
+pub(in crate::state::leader::quorum) struct ReplicationSender<
     F: Fs + 'static,
     R: ReplicationProvider + 'static,
 > {
@@ -67,9 +67,9 @@ pub(in crate::state::leader::quorum) struct Sending<
     pub(in crate::state::leader::quorum) metrics: SnapshotMetrics,
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> Sending<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReplicationSender<F, R> {
     /// Sends a stream after another, until it is cancelled.
-    pub(super) async fn send_to_member(self) {
+    pub(super) async fn run(self) {
         let (shard, term) = (&self.shard, self.term);
         let mut back_off = new_back_off();
         let mut needs_snapshot = false;

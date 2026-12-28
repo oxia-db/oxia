@@ -23,7 +23,7 @@
 //! term, or its `Leader`, which has the `Quorum`, and sends the entries to the other members with the
 //! calls of [`replication`]. The `Log` and the [database](oxia_ds_db) go from one state to the
 //! next, open (`log`), and one worker applies the one to the other in every state with a term
-//! (`apply_committed`).
+//! (`apply_worker`).
 //!
 //! There are two paths into a shard:
 //!

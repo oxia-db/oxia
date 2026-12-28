@@ -15,10 +15,10 @@
 use crate::Shard;
 use crate::log::tests::{TempDir, append_all, databases, log_config_with};
 use crate::log::{Log, WatchedOffset};
-use crate::state::leader::quorum::downstream::{
-    Downstream, Sending, SnapshotMetrics, Target, split_metadata,
-};
 use crate::state::leader::quorum::quorum::State;
+use crate::state::leader::quorum::sender::{
+    Downstream, ReplicationSender, SnapshotMetrics, Target, split_metadata,
+};
 use crate::state::leader::quorum::votes::{Voter, Votes};
 use crate::tests::files::{close_files, open_files};
 use fanwal::Log as Wal;
@@ -180,7 +180,7 @@ impl Env {
         static MEMBERS: AtomicUsize = AtomicUsize::new(0);
         let id = MEMBERS.fetch_add(1, Ordering::Relaxed).to_string();
         let labels = [KeyValue::new("id", id.clone())];
-        let downstream = Downstream::new(Sending {
+        let downstream = Downstream::new(ReplicationSender {
             ctx: CancellationToken::new(),
             shard: self.shard.clone(),
             term: 1,

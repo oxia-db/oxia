@@ -29,7 +29,7 @@ use super::session::Sessions;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
-use crate::state::apply_committed::ApplyWorker;
+use crate::state::apply_worker::ApplyWorker;
 use crate::state::fenced::{fence, truncate};
 use crate::state::follower::follow;
 use crate::state::storage::Storage;

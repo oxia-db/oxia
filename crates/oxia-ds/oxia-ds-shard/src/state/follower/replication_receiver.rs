@@ -38,7 +38,7 @@ use crate::state::CommitOffset;
 /// The worker of one stream of the leader: it appends the entries at the offsets that the leader gave
 /// them, acknowledges those that are durable, and moves the commit offset to what the leader committed.
 /// It alone appends to the log, and ends once no entry is on its way to the disk.
-pub(super) struct EntriesWorker {
+pub(super) struct ReplicationReceiver {
     tasks: Tasks,
     /// Whether the stream is open.
     is_open: Rc<Cell<bool>>,
@@ -46,7 +46,7 @@ pub(super) struct EntriesWorker {
     commit: Promise<CommitOffset>,
 }
 
-impl EntriesWorker {
+impl ReplicationReceiver {
     /// Has a task take the entries of `stream`, of the leader of `term`, in the context `ctx`.
     pub(super) fn new<F: Fs + 'static, R: ReplicationProvider + 'static>(
         ctx: CancellationToken,
@@ -59,7 +59,7 @@ impl EntriesWorker {
     ) -> Self {
         let tasks = Tasks::new(ctx);
         let is_open = Rc::new(Cell::new(true));
-        let taking = Taking {
+        let task = ReceiverTask {
             shard,
             term,
             log,
@@ -72,8 +72,8 @@ impl EntriesWorker {
         };
         let (give_back, given_back) = promise();
         let ctx = tasks.ctx().clone();
-        tasks.spawn(async move { give_back.resolve(taking.take_entries(ctx).await) });
-        EntriesWorker {
+        tasks.spawn(async move { give_back.resolve(task.run(ctx).await) });
+        ReplicationReceiver {
             tasks,
             is_open,
             commit: given_back,
@@ -96,7 +96,7 @@ impl EntriesWorker {
 }
 
 /// What the worker has.
-struct Taking<F: Fs + 'static, R: ReplicationProvider + 'static> {
+struct ReceiverTask<F: Fs + 'static, R: ReplicationProvider + 'static> {
     shard: Shard<F, R>,
     /// The term of the shard, which is that of the leader.
     term: i64,
@@ -119,28 +119,28 @@ struct InFlight {
     append: Append,
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> Taking<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReceiverTask<F, R> {
     /// Takes the entries of the stream until it ends, or until `ctx` is cancelled, which ends it. Returns
     /// what is committed once every entry in flight is durable, or dropped.
-    async fn take_entries(mut self, ctx: CancellationToken) -> CommitOffset {
+    async fn run(mut self, ctx: CancellationToken) -> CommitOffset {
         let mut cancelled = std::pin::pin!(ctx.cancelled());
         while let Some(stream) = &mut self.stream {
             tokio::select! {
                 biased;
                 () = &mut cancelled => self.end(Err(ShardError::StreamEnded)),
-                appended = next_appended(&mut self.in_flight) => self.on_appended(appended),
+                appended = next_appended(&mut self.in_flight) => self.on_durable(appended),
                 request = stream.next(self.takes_cumulative_acks) => self.on_request(request).await,
             }
         }
         while !self.in_flight.is_empty() {
             let appended = next_appended(&mut self.in_flight).await;
-            self.on_appended(appended);
+            self.on_durable(appended);
         }
         self.commit
     }
 
     /// The oldest entry in flight is durable, at this offset, or the log dropped it.
-    fn on_appended(&mut self, appended: Result<i64, ShardError>) {
+    fn on_durable(&mut self, appended: Result<i64, ShardError>) {
         match appended {
             Ok(first) => {
                 // With those after it that the same sync made durable
@@ -160,7 +160,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Taking<F, R> {
     /// The leader sent `request` on its stream, or nothing more, or it is gone.
     async fn on_request(&mut self, request: Result<Option<Bytes>, ShardError>) {
         let taken = match request {
-            Ok(Some(request)) => self.take(&request).await,
+            Ok(Some(request)) => self.append(&request).await,
             Ok(None) => return self.end(Ok(())),
             Err(error) => Err(error),
         };
@@ -180,7 +180,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Taking<F, R> {
 
     /// Takes the commit offset of `message`, and its entry, if it has one. An entry that the member
     /// holds already gets its ack again.
-    async fn take(&mut self, message: &[u8]) -> Result<(), ShardError> {
+    async fn append(&mut self, message: &[u8]) -> Result<(), ShardError> {
         let request = AppendView::decode_view(message).map_err(ShardError::MessageInvalid)?;
         let shard = self.shard.clone();
         let _timer = shard.inner.append_latency.timer();
@@ -373,5 +373,5 @@ async fn send_ack(
 }
 
 #[cfg(test)]
-#[path = "../../test/state/follower/take_entries.rs"]
+#[path = "../../test/state/follower/replication_receiver.rs"]
 mod tests;

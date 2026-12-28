@@ -18,7 +18,7 @@
 //!   [`Promise`] of each tells what the entry did, once it is applied;
 //! - it commits an entry once a [majority](majority()) of the members holds it, by their votes
 //!   (`votes`);
-//! - it has a [`Downstream`](downstream::Downstream) send the entries to each other member: to the
+//! - it has a [`Downstream`](sender::Downstream) send the entries to each other member: to the
 //!   followers, which vote, and to the observers, which don't (`members`), from the last entry that
 //!   the two logs have in common on (`agree`);
 //! - it [freezes](Quorum::freeze) the writes, for a split.
@@ -32,12 +32,12 @@
 //! reader of that one to each `Downstream`, which sends a snapshot of it to a member behind the log.
 
 mod agree;
-mod downstream;
 mod majority;
 mod members;
 mod promise;
 mod proposal;
 mod quorum;
+mod sender;
 mod settling;
 mod votes;
 
