@@ -16,14 +16,12 @@
 //! it have its state in turn, and what it shows to those who don't wait for them.
 
 use crate::state::State;
+use oxia_key::compare::Encoder;
 use std::cell::RefCell;
 use std::fmt;
-use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::rc::Rc;
-use std::sync::Arc;
 
-use futures_util::FutureExt;
-use oxia_async::{CancellationToken, Tasks, promise};
+use oxia_async::{CancellationToken, Tasks};
 use oxia_db::Database;
 #[cfg(any(test, feature = "test-util"))]
 use oxia_db::WeakDbReader;
@@ -32,13 +30,13 @@ use oxia_metrics::{
     new_sync_gauge,
 };
 use roble::Fs;
-use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::sync::Mutex;
 
 use crate::error::ShardError;
 use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
+use crate::state::ShardState;
 use crate::state::leader::Serving;
-use crate::state::{Outcome, ShardState};
 use crate::{DirectorConfig, LeaderCount, Role, ShardStatus};
 
 /// A shard of a [`Director`](crate::Director), on this server, beside its other members on theirs. It
@@ -75,12 +73,10 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     /// those of the parts: once it is cancelled, the shard is closed, or closes. It answers no call from then on:
     /// another member may lead it since, and what this one has is then old.
     pub(crate) tasks: Tasks,
-    /// One change at a time has it, in the order in which they came. The clients and the status never take it.
-    ///
-    /// Only [`turn`](Shard::turn) and [`close`](Shard::close) lock it, and no part of the shard waits for
-    /// either: they wait for the parts.
-    /// An `Arc`, for a guard that a task holds.
-    control: Arc<Mutex<()>>,
+    /// One change at a time has it, in the order in which they came: the calls of `handler::control` and
+    /// `handler::replication`. The clients and the status never take it, and nor do the parts of the shard,
+    /// which the changes wait for.
+    pub(crate) control: Mutex<()>,
     /// What the shard is now.
     pub(crate) state: RefCell<StatePlace<F, R>>,
     /// What the calls wait for another server in, which may be gone: an election and a new follower for the
@@ -208,7 +204,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             ),
             tasks,
             leaders,
-            control: Arc::default(),
+            control: Mutex::default(),
             state: RefCell::new(StatePlace::Closed),
             installs: RefCell::new(waits.child_token()),
             waits: RefCell::new(waits),
@@ -250,98 +246,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         }
     }
 
-    /// Waits until the changes that came before have ended, for a call that changes the shard, which then has
-    /// its state for as long as it holds what this returns. One whose caller goes away meanwhile never
-    /// starts.
-    ///
-    /// The turn is given to the call, whether that looks or not: whoever calls the shard polls the call to
-    /// its end, or drops it. One that does neither holds up the shard for ever.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::Closed`]: the shard closes, or is deleted.
-    pub(crate) async fn turn(&self) -> Result<OwnedMutexGuard<()>, ShardError> {
-        let ctx = self.inner.tasks.ctx();
-        let turn = ctx.run_until_cancelled(Arc::clone(&self.inner.control).lock_owned());
-        // The lock can be got though the context is cancelled already: the call would open the files of a shard
-        // that was deleted meanwhile, which nobody closes
-        let turn = turn.await.filter(|_| !ctx.is_cancelled());
-        turn.ok_or(ShardError::Closed)
-    }
-
-    /// Has the call `name`, in its `turn`, take the shard from its state to the next, by `make`.
-    ///
-    /// # Errors
-    ///
-    /// Those of `make`, and [`ShardError::Closed`]: the change panicked, or one before it failed, and
-    /// left the files closed, for the next call to open.
-    pub(crate) async fn with_state<T: 'static>(
-        &self,
-        turn: OwnedMutexGuard<()>,
-        name: &'static str,
-        term: i64,
-        make: impl AsyncFnOnce(ShardState<F, R>, &Shard<F, R>) -> Outcome<F, R, T> + 'static,
-    ) -> Result<T, ShardError> {
-        let changed = self.run(turn, name, term, async move |shard| {
-            let (next, result) = make(shard.take()?, shard).await;
-            shard.put(next.map_or(StatePlace::Closed, StatePlace::Open));
-            result
-        });
-        changed.await
-    }
-
-    /// Has the call `name`, in its `turn`, use the leader of the shard in `term`, by `make`. The files don't
-    /// open for it: the shard wouldn't lead.
-    ///
-    /// # Errors
-    ///
-    /// Those of `make`, and of [`State::leader_in`], and [`ShardError::Closed`]: `make` panicked.
-    pub(crate) async fn with_leader<T: 'static>(
-        &self,
-        turn: OwnedMutexGuard<()>,
-        name: &'static str,
-        term: i64,
-        make: impl AsyncFnOnce(Rc<Serving<F, R>>) -> Result<T, ShardError> + 'static,
-    ) -> Result<T, ShardError> {
-        let used = self.run(turn, name, term, async move |shard| {
-            let leader = match &*shard.inner.state.borrow() {
-                StatePlace::Open(state) => state.leader_in(term)?,
-                place => return Err(ShardError::NotLeader { role: place.role() }),
-            };
-            make(leader).await
-        });
-        used.await
-    }
-
-    /// Runs `make` on the place of the state in a task of the shard, to its end even if the caller goes away:
-    /// its failure is then logged, with `name` and `term`, as nobody else hears of it.
-    pub(crate) async fn run<T: 'static>(
-        &self,
-        turn: OwnedMutexGuard<()>,
-        name: &'static str,
-        term: i64,
-        make: impl AsyncFnOnce(&Self) -> Result<T, ShardError> + 'static,
-    ) -> Result<T, ShardError> {
-        let (shard, (answer, answered)) = (self.clone(), promise());
-        self.inner.tasks.spawn(async move {
-            // Apart: the task has room for the largest change otherwise, and to move it takes most of a stack
-            let made = AssertUnwindSafe(Box::pin(make(&shard))).catch_unwind();
-            let result = made.await.unwrap_or_else(|panic| {
-                // The files went with it
-                shard.put(StatePlace::Closed);
-                resume_unwind(panic)
-            });
-            if let Err(Err(error)) = answer.try_resolve(result) {
-                tracing::warn!(shard = shard.inner.id, term, %error, "{name} failed");
-            }
-            // Only now, so that the caller hears the answer before the next change has its turn
-            drop(turn);
-        });
-        answered.await.unwrap_or(Err(ShardError::Closed))
-    }
-}
-
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// Why a change whose context is cancelled waits for another server no longer: the shard
     /// closes, or no one wants the change any more.
     pub(crate) fn interrupted(&self) -> ShardError {
@@ -359,12 +263,25 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         self.inner.waits.replace(next).cancel();
     }
 
-    /// Takes the state for a change, which puts the next one in its place.
+    /// Takes the state for a change that has the control, which then [puts](Self::put) the next one in its
+    /// place. The files open first if they aren't open, the database with `key_sorting` if it is new.
     ///
     /// # Errors
     ///
-    /// [`ShardError::Closed`]: the files aren't open, or a change panicked.
-    fn take(&self) -> Result<ShardState<F, R>, ShardError> {
+    /// [`ShardError::Closed`]: the shard closes, or is deleted, or a change panicked; and those of the files.
+    pub(crate) async fn take(
+        &self,
+        key_sorting: Option<Encoder>,
+    ) -> Result<ShardState<F, R>, ShardError> {
+        // Whoever closes a shard doesn't look for files that open later
+        if self.inner.tasks.is_closing() {
+            return Err(ShardError::Closed);
+        }
+        let is_closed = matches!(&*self.inner.state.borrow(), StatePlace::Closed);
+        if is_closed {
+            let state = ShardState::open(self, key_sorting).await?;
+            self.put(StatePlace::Open(state));
+        }
         let changing = match &*self.inner.state.borrow() {
             StatePlace::Open(state) => StatePlace::Changing {
                 role: match state.role() {
@@ -398,6 +315,22 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             count.dec();
         }
         before
+    }
+
+    /// What the leader of the shard in `term` has, for a change that has the control, and that leaves the state
+    /// where it is. The files don't open for it: the shard wouldn't lead.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::Closed`]: the shard closes, or is deleted; and those of [`State::leader_in`].
+    pub(crate) fn leader_in(&self, term: i64) -> Result<Rc<Serving<F, R>>, ShardError> {
+        if self.inner.tasks.is_closing() {
+            return Err(ShardError::Closed);
+        }
+        match &*self.inner.state.borrow() {
+            StatePlace::Open(state) => state.leader_in(term),
+            place => Err(ShardError::NotLeader { role: place.role() }),
+        }
     }
 
     /// The term that the shard shows, or None if its files aren't open, and whether it leads.

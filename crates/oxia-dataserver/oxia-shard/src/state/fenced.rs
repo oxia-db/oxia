@@ -29,6 +29,7 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::log::{Log, LogReader};
 use crate::replication::ReplicationProvider;
+use crate::shard::StatePlace;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::follower::Follower;
 use crate::state::leader::become_leader;
@@ -118,10 +119,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> State<F, R> for Fenced<F
         let mut files = State::<F, R>::stop(self).await;
         let truncated = truncate(&mut files.0, shard, head_offset).await;
         if truncated.is_err() {
-            return (Some(ShardState::new(shard, files)), truncated);
+            return (StatePlace::Open(ShardState::new(shard, files)), truncated);
         }
         let follower = Follower::new(shard, files, None, true);
-        (Some(follower.into()), truncated)
+        (StatePlace::Open(follower.into()), truncated)
     }
 
     /// The first entry of the stream makes it a follower for the others.
@@ -138,7 +139,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> State<F, R> for Fenced<F
         let files = State::<F, R>::stop(self).await;
         let follower = Follower::new(shard, files, split, false);
         let (follower, ended) = follower.follow(shard, stream).await;
-        (Some(follower.into()), Ok(ended))
+        (StatePlace::Open(follower.into()), Ok(ended))
     }
 }
 
@@ -214,12 +215,15 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     };
     if let Err(error) = db.set_term(&recorded, now_millis()).await {
         let error = ShardError::from(error).change_failed("persistent term failed");
-        return (Some(ShardState::new(shard, (log, db, commit))), Err(error));
+        return (
+            StatePlace::Open(ShardState::new(shard, (log, db, commit))),
+            Err(error),
+        );
     }
     let files = (log, db, commit);
     let head = head(shard, &files).await;
     let head = head.map_err(|error| error.change_failed("get head entry failed"));
-    (Some(Fenced::new(shard, files).into()), head)
+    (StatePlace::Open(Fenced::new(shard, files).into()), head)
 }
 
 /// Drops the entries of `log`, of `shard`, after `head_offset`, the last one that it has

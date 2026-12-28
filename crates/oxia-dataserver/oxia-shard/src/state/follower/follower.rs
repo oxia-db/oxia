@@ -26,6 +26,7 @@ use super::take_entries::{EntriesWorker, LeaderStream};
 use crate::error::ShardError;
 use crate::log::{Log, LogReader};
 use crate::replication::ReplicationProvider;
+use crate::shard::StatePlace;
 use crate::state::Stream;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::fenced::truncate;
@@ -174,7 +175,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> State<F, R> for Follower
         let mut files = State::<F, R>::stop(self).await;
         let truncated = truncate(&mut files.0, shard, head_offset).await;
         let follower = Follower::new(shard, files, split, truncated.is_ok());
-        (Some(follower.into()), truncated)
+        (StatePlace::Open(follower.into()), truncated)
     }
 
     /// Takes the entries of `stream`, of the leader of `term`, in place of the one before. One that names
@@ -215,7 +216,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> State<F, R> for Follower
             Follower::new(shard, files, split, follows.get())
         };
         let (follower, ended) = follower.follow(shard, stream).await;
-        (Some(follower.into()), Ok(ended))
+        (StatePlace::Open(follower.into()), Ok(ended))
     }
 
     /// Replaces the log and the database with the snapshot of `stream`, in the range that it has if the

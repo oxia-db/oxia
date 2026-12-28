@@ -14,6 +14,7 @@
 
 //! The install of the snapshot of a leader, in place of the log and the database.
 
+use crate::shard::StatePlace;
 use crate::state::State;
 use crate::state::state::check_stream_term;
 use buffa::{Message, MessageView};
@@ -92,13 +93,13 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     }
     let first = match first_chunk(&state, &mut stream).await {
         Ok(Some(first)) => first,
-        Ok(None) => return (Some(state), Ok(())),
+        Ok(None) => return (StatePlace::Open(state), Ok(())),
         Err(error) => return state.refuse(error),
     };
     let files = state.stop().await;
     let loaded = match load(shard, split.as_ref(), &first, &mut stream).await {
         Ok(loaded) => loaded,
-        Err(error) => return (Some(ShardState::new(shard, files)), Err(error)),
+        Err(error) => return (StatePlace::Open(ShardState::new(shard, files)), Err(error)),
     };
     let heard = files.2.heard();
     let files = match replace(shard, files, loaded).await {
@@ -113,10 +114,10 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     };
     if stream.replies.send(response.encode_to_vec()).await.is_err() {
         let error = ShardError::StreamEnded.change_failed("failed to send snapshot response");
-        return (Some(ShardState::new(shard, files)), Err(error));
+        return (StatePlace::Open(ShardState::new(shard, files)), Err(error));
     }
     let follower = Follower::new(shard, files, split, true);
-    (Some(follower.into()), Ok(()))
+    (StatePlace::Open(follower.into()), Ok(()))
 }
 
 /// The first chunk of a snapshot, if the leader sends one: the shard, which is in `state`, stays

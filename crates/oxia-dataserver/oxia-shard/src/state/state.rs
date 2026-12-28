@@ -64,9 +64,9 @@ pub(crate) struct Stream {
     pub(crate) replies: Replies,
 }
 
-/// What a change of a shard gives back: the shard in its next state, or as it was if it
-/// refused the change, or none if its files are closed; and the answer to the call.
-pub(crate) type Outcome<F, R, T> = (Option<ShardState<F, R>>, Result<T, ShardError>);
+/// What a change of a shard gives back: what [takes the place](Shard::put) of the state, the next one, or the
+/// same if it refused the change, or none if the files are closed; and the answer to the call.
+pub(crate) type Outcome<F, R, T> = (StatePlace<F, R>, Result<T, ShardError>);
 
 /// What a state of a shard does with each change of the shard. It refuses one that it doesn't take, and stays
 /// as it is: nothing waits before that, so nobody sees the state missing meanwhile.
@@ -112,7 +112,7 @@ pub(crate) trait State<F: Fs + 'static, R: ReplicationProvider + 'static>:
 
     /// The state doesn't take a change, and stays as it is.
     fn refuse<T>(self, error: ShardError) -> Outcome<F, R, T> {
-        (Some(self.into()), Err(error))
+        (StatePlace::Open(self.into()), Err(error))
     }
 
     /// Fences the shard in `term`, with `config`, if the call has one, and returns where its log ends, for
@@ -209,7 +209,7 @@ pub(crate) trait State<F: Fs + 'static, R: ReplicationProvider + 'static>:
         if deleted.is_ok() {
             shard.inner.tasks.ctx().cancel();
         }
-        (None, deleted)
+        (StatePlace::Closed, deleted)
     }
 }
 
@@ -282,49 +282,30 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
     }
 
     /// The shard on what is on disk, after a failure closed its files: it goes on with them, and still
-    /// knows the commit offset that its leaders told it, `heard`. None if they don't open: the next call
+    /// knows the commit offset that its leaders told it, `heard`. Without them if they don't open: the next call
     /// that opens the shard tries again.
-    pub(crate) async fn recover(shard: &Shard<F, R>, heard: i64) -> Option<Self> {
+    pub(crate) async fn recover(shard: &Shard<F, R>, heard: i64) -> StatePlace<F, R> {
         let (namespace, id) = (&shard.inner.namespace, shard.inner.id);
         tracing::warn!(namespace, shard = id, "Recovering database after a failure");
         let opened = shard.open_files(None).await;
-        let opened = opened.inspect_err(|error| {
-            tracing::error!(
-                namespace,
-                shard = id,
-                %error,
-                "Failed to recover database, the shard is closed until its next call"
-            );
-        });
-        let (log, db, mut commit) = opened.ok()?;
+        let (log, db, mut commit) = match opened {
+            Ok(files) => files,
+            Err(error) => {
+                tracing::error!(
+                    namespace,
+                    shard = id,
+                    %error,
+                    "Failed to recover database, the shard is closed until its next call"
+                );
+                return StatePlace::Closed;
+            }
+        };
         commit.hear(heard);
-        Some(ShardState::new(shard, (log, db, commit)))
+        StatePlace::Open(ShardState::new(shard, (log, db, commit)))
     }
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
-    /// Opens the files if they aren't open, the database with `key_sorting` if it is new, in a turn of its own.
-    /// So a call that then waits for its turn knows the term of the shard as it comes, as in Go.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`turn`](Self::turn), and of the files.
-    pub(crate) async fn ensure_open(&self, key_sorting: Option<Encoder>) -> Result<(), ShardError> {
-        if !matches!(&*self.inner.state.borrow(), StatePlace::Closed) {
-            return Ok(());
-        }
-        let turn = self.turn().await?;
-        let opened = self.run(turn, "Open", INVALID_TERM, async move |shard| {
-            let is_closed = matches!(&*shard.inner.state.borrow(), StatePlace::Closed);
-            if is_closed {
-                let state = ShardState::open(shard, key_sorting).await?;
-                shard.put(StatePlace::Open(state));
-            }
-            Ok(())
-        });
-        opened.await
-    }
-
     /// Opens the database of the shard, in its namespace, with the key sorting `key_sorting`, or with its
     /// own without one, then its log. They stay open from one state to the next: only a snapshot, or
     /// another key sorting, replaces them, and only a failure has them open again.

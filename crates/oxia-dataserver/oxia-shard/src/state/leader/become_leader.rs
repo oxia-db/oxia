@@ -33,6 +33,7 @@ use crate::Shard;
 use crate::error::ShardError;
 use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
+use crate::shard::StatePlace;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::leader::quorum::{FollowerHead, Proposal, ProposalWriter, Quorum};
 use crate::state::state::check_term;
@@ -85,7 +86,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         Ok(head) => head,
         Err(error) => {
             let files = (log, db, commit);
-            return (Some(ShardState::new(shard, files)), Err(error));
+            return (StatePlace::Open(ShardState::new(shard, files)), Err(error));
         }
     };
     let (term, reader) = (db.reader().term().number, log.reader().clone());
@@ -114,7 +115,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         Err(error) => {
             let (log, commit) = quorum.close().await;
             let files = (log, db, commit);
-            return (Some(ShardState::new(shard, files)), Err(error));
+            return (StatePlace::Open(ShardState::new(shard, files)), Err(error));
         }
     };
     let StoredSessions {
@@ -141,7 +142,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     };
     if let Err(error) = leader.start(leadership, orphaned_records).await {
         let files = leader.close().await;
-        return (Some(ShardState::new(shard, files)), Err(error));
+        return (StatePlace::Open(ShardState::new(shard, files)), Err(error));
     }
     tracing::info!(
         namespace = shard.inner.namespace,
@@ -149,7 +150,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         term,
         "Started leading the shard"
     );
-    (Some(leader.into()), Ok(()))
+    (StatePlace::Open(leader.into()), Ok(()))
 }
 
 /// Commits `log`, once the followers of `leadership` are attached, and applies it to `db` with
