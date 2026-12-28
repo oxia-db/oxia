@@ -695,7 +695,7 @@ func TestStringsGolden(t *testing.T) {
 // Its own tests check that they are what it writes.
 func TestDocumentsFromRust(t *testing.T) {
 	dir := filepath.Join("..", "..", "..", "..",
-		"crates", "oxia-coordinator", "oxia-coord-metadata", "testdata", "document")
+		"crates", "oxia-coord", "oxia-coord-metadata", "testdata", "document")
 	for _, document := range goldenDocuments() {
 		data, err := os.ReadFile(filepath.Join(dir, document.name+".yaml"))
 		require.NoError(t, err)

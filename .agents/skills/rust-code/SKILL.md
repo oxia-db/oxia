@@ -56,7 +56,7 @@ each using only the ones above it ([docs/rust/implementation-plan.md](../../../d
   with the routing of the calls and their services, on the ports, and what changes the whole server; and `oxia-server`,
   the life of the server;
 - the coordinator: `oxia-coord-config`, its configuration; `oxia-coord-metadata`, its two documents and the providers
-  that keep them; `oxia-coord-balancer`, which places the shards and plans their moves; `oxia-coord`, the core: the
+  that keep them; `oxia-coord-balancer`, which places the shards and plans their moves; `oxia-coord-ctl`, the core: the
   cluster, its shards and data servers, and the calls to them; `oxia-coord-reconciler`, which applies the
   configuration to the cluster; `oxia-coord-slot`, the slot, its ports and what serves on them, with the
   leadership; and `oxia-coord-server`, the life of the coordinator;
@@ -68,8 +68,8 @@ each using only the ones above it ([docs/rust/implementation-plan.md](../../../d
 The crates are grouped by component, and a grouping directory holds only crates or other groups:
 `crates/oxia-cli`; `crates/oxia-dataserver/` for the data server (`oxia-server`), its configuration
 (`oxia-config`), its slots (`oxia-slot`), and its shards (`oxia-shard`) with their storage (`oxia-db`,
-`oxia-key`); `crates/oxia-coordinator/` for the coordinator (`oxia-coord-server`), its slot (`oxia-coord-slot`), its
-core (`oxia-coord`), its reconciler (`oxia-coord-reconciler`), its configuration (`oxia-coord-config`), its documents
+`oxia-key`); `crates/oxia-coord/` for the coordinator (`oxia-coord-server`), its slot (`oxia-coord-slot`), its
+core (`oxia-coord-ctl`), its reconciler (`oxia-coord-reconciler`), its configuration (`oxia-coord-config`), its documents
 (`oxia-coord-metadata`) and its planner (`oxia-coord-balancer`); `crates/oxia-share/` for the libraries that the others
 share; and `crates/oxia-test/` for `oxia-integration`, `oxia-maelstrom`, `oxia-compat` and `oxia-sim`. A grouping
 directory never has the name of a crate.

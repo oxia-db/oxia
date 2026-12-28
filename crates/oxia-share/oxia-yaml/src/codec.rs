@@ -55,7 +55,20 @@ mod tests;
 ///
 /// If the file can't be read, or isn't YAML of the options.
 pub fn read_yaml<T: DeserializeOwned + Default>(path: &Path) -> Result<T, CodecError> {
-    parse_yaml(path, &read_file(path)?)
+    let yaml = fs::read(path).map_err(|source| CodecError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
+    let mut options = serde_saphyr::Options::default();
+    options.legacy_octal_numbers = true;
+    // The reader skips the null documents, and yields none for an empty file
+    serde_saphyr::read_with_options(&mut yaml.as_slice(), options)
+        .next()
+        .unwrap_or_else(|| Ok(T::default()))
+        .map_err(|source| CodecError::Parse {
+            path: path.to_owned(),
+            source: Box::new(source),
+        })
 }
 
 /// The content of the file at `path`, for [`parse_yaml`].
