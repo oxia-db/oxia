@@ -100,5 +100,6 @@ mod pinned;
 mod term;
 mod workers;
 
+pub(super) use self::fence::majority;
 pub(super) use self::term::registered;
 pub(super) use self::workers::ElectedTerm;

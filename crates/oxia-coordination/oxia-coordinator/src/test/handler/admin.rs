@@ -87,8 +87,7 @@ async fn test_management_server_redirect_error() {
     }
 }
 
-/// Go's `TestManagementServerServesAfterShardSplitterReady` too: every call reaches the leader, which can't
-/// split a shard yet.
+/// Go's `TestManagementServerServesAfterShardSplitterReady` too: every call reaches the leader.
 #[compio::test]
 async fn test_management_server_serves_once_it_leads() {
     let fixture = with_coordinators(vec![]).await;
@@ -98,7 +97,7 @@ async fn test_management_server_serves_once_it_leads() {
     assert!(listed.namespaces.is_empty());
 
     let refusal = leader.call::<ListNamespacesResponse>("SplitShard", &request);
-    assert_eq!(refusal.await.unwrap_err().code(), Code::Unimplemented);
+    assert_eq!(refusal.await.unwrap_err().code(), Code::Unknown);
     leader.close().await.unwrap();
 }
 

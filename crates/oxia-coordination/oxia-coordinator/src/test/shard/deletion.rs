@@ -171,7 +171,7 @@ async fn test_controller_delete_deletes_the_children_of_its_split() {
     delete_from(&cluster, &["s1", "s2"]);
     let controller = cluster.controller();
     wait_for_deletion(&cluster).await;
-    assert_eq!(*cluster.owner.deleted.borrow(), [6, 7, SHARD]);
+    assert_eq!(*cluster.owner.deleted.borrow(), [SHARD]);
     assert_eq!(deletions(&cluster, "s2"), [(7, 1)]);
     assert_eq!(deletions(&cluster, "s1"), [(SHARD, 5)]);
     assert_eq!(cluster.find(7).await, None);

@@ -33,7 +33,7 @@ mod tests;
 
 /// What the members of a shard answered to its new term.
 #[derive(Debug, Default)]
-pub(super) struct Fence {
+pub(in crate::shard) struct Fence {
     /// Those that are fenced, in the order in which they answered.
     pub(super) members: Vec<FencedMember>,
     /// The features that they have enabled on the shard.
@@ -55,7 +55,7 @@ pub(super) struct FencedMember {
 impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
     /// Fences the members of `shard`, and the one that its pending change removes, with `request`. Once there
     /// is a [quorum](is_quorum) of them, the others get a little time more, to include all the healthy ones.
-    pub(super) async fn fence(
+    pub(in crate::shard) async fn fence(
         &self,
         request: &NewTermRequest,
         shard: &ShardMetadata,
@@ -141,6 +141,6 @@ fn is_quorum(shard: &ShardMetadata, fenced: &[FencedMember]) -> bool {
 
 /// The smallest number of the `size` members of an ensemble that overlaps any other majority, as Go's
 /// `Majority`.
-pub(super) fn majority(size: usize) -> usize {
+pub(in crate::shard) fn majority(size: usize) -> usize {
     size / 2 + 1
 }

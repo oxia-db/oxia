@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use oxia_metadata::{MetadataProvider, Outcome};
-use oxia_proto::io::oxia::proto::v1::DataServerIdentity;
+use oxia_proto::io::oxia::proto::v1::{DataServerIdentity, ShardMetadata};
 use oxia_proto::replication::DeleteShardRequest;
 use tracing::{info, warn};
 
@@ -54,42 +54,45 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
 
     async fn delete_shard(&self, turn: &mut Turn) -> Result<(), CoordinatorError> {
         info!(shard = self.shard, "Deleting the shard");
-        // It may still fence a member, which would create the shard there again
-        if let Some(term) = turn.term.take() {
-            term.close().await;
-        }
-        // The deletion of the namespace in the middle of a split: the parent goes last, as nothing else
-        // knows of the children
-        if let Some(parent) = self.stored(self.shard).await? {
-            for child in &parent.split.child_shard_ids {
-                self.delete_stored(*child).await?;
+        // They may still fence a member, which would create the shard there again
+        turn.end_workers().await;
+        // One that is gone was deleted by the last try, whose store was applied though it failed
+        if let Some(shard) = self.stored(self.shard).await? {
+            self.delete_copies(self.shard, &shard).await?;
+            // The namespace is deleted in the middle of a split. The children go once the leader of the parent
+            // doesn't stream to their members any more, which would create them there again. The status of the
+            // parent goes last, as nothing else knows of them
+            for &child in &shard.split.child_shard_ids {
+                if let Some(stored) = self.stored(child).await? {
+                    self.delete_copies(child, &stored).await?;
+                    let deleted = self.metadata.delete_shard_status(&self.namespace, child);
+                    deleted.await?;
+                }
             }
+            let deleted = self
+                .metadata
+                .delete_shard_status(&self.namespace, self.shard);
+            deleted.await?;
         }
-        self.delete_stored(self.shard).await
+        self.owner.shard_deleted(self.shard);
+        Ok(())
     }
 
-    /// Deletes the shard `id` from its data servers, then its status.
-    async fn delete_stored(&self, id: i64) -> Result<(), CoordinatorError> {
-        // One that is gone was deleted by the last try, whose store was applied though it failed
-        if let Some(shard) = self.stored(id).await? {
-            for member in &shard.ensemble {
-                self.delete_copy(id, member, shard.term).await?;
-            }
-            // These may be gone for good, and don't hold up the deletion
-            let left = shard.pending_delete_shard_nodes.iter();
-            let from = shard
-                .ensemble_change
-                .as_option()
-                .map(|change| &*change.from);
-            for data_server in left.chain(from) {
-                // It logs its error
-                let _ = self.delete_copy(id, data_server, shard.term).await;
-            }
-            self.metadata
-                .delete_shard_status(&self.namespace, id)
-                .await?;
+    /// Deletes `shard`, whose id is `id`, from its data servers.
+    async fn delete_copies(&self, id: i64, shard: &ShardMetadata) -> Result<(), CoordinatorError> {
+        for member in &shard.ensemble {
+            self.delete_copy(id, member, shard.term).await?;
         }
-        self.owner.shard_deleted(id);
+        // These may be gone for good, and don't hold up the deletion
+        let left = shard.pending_delete_shard_nodes.iter();
+        let from = shard
+            .ensemble_change
+            .as_option()
+            .map(|change| &*change.from);
+        for data_server in left.chain(from) {
+            // It logs its error
+            let _ = self.delete_copy(id, data_server, shard.term).await;
+        }
         Ok(())
     }
 
