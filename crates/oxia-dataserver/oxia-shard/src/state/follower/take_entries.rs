@@ -89,7 +89,7 @@ impl EntriesWorker {
     /// # Errors
     ///
     /// [`ShardError::Closed`]: it panicked, and nobody knows what became of the entries in flight.
-    pub(super) async fn stop(self) -> Result<CommitOffset, ShardError> {
+    pub(super) async fn close(self) -> Result<CommitOffset, ShardError> {
         self.tasks.close().await;
         self.commit.await.map_err(|_| ShardError::Closed)
     }

@@ -68,7 +68,7 @@ pub(super) async fn lead_with(env: &Env, features: &[Feature], replication_facto
         features_supported: features.iter().map(|f| (*f).into()).collect(),
         ..Leadership::default()
     };
-    let leading = led.become_leader(leadership);
+    let leading = led.lead(leadership);
     leading.await.unwrap();
     led
 }

@@ -60,11 +60,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
             if ctx.is_cancelled() {
                 return Err(ShardError::Cancelled);
             }
-            shard
-                .state(None)
-                .await?
-                .become_leader(&ctx, leadership)
-                .await
+            let state = shard.state(None).await?;
+            // Apart: the task has room for the election otherwise, the largest change, and to move it takes most
+            // of a stack without optimizations
+            Box::pin(state.become_leader(&ctx, leadership)).await
         });
         led.await.unwrap_or(Err(ShardError::Closed))
     }

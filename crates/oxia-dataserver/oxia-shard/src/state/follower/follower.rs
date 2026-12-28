@@ -13,6 +13,7 @@
 // limitations under the License.
 //! A shard that follows the leader of its term.
 
+use crate::state::ShardLifecycle;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -44,16 +45,16 @@ use crate::{
 /// dropped: so the next stream starts from where the log then ends.
 pub(crate) struct Follower<F: Fs + 'static, R: ReplicationProvider + 'static> {
     shard: Shard<F, R>,
-    pub(in crate::state) term: i64,
-    pub(in crate::state) log: Log,
+    term: i64,
+    log: Log,
     /// The range of the split child that the member observes the parent for, in this term.
-    pub(in crate::state) split: Option<SplitRange>,
+    pub(super) split: Option<SplitRange>,
     /// Whether it has something of its leader, and the others see it follow: a stream alone makes no
     /// follower, as in Go. Its first entry does, for which the worker of the stream has it too, or a
     /// truncation, or a snapshot.
     follows: Rc<Cell<bool>>,
-    /// None once it has stopped.
-    parts: RefCell<Option<(FollowerStream, ApplyWorker<F>)>>,
+    /// The stream, and what applies the entries. None once it has closed.
+    running: RefCell<Option<(FollowerStream, ApplyWorker<F>)>>,
 }
 
 /// Who moves what is committed of the log of a follower.
@@ -64,7 +65,7 @@ enum FollowerStream {
     Taken(EntriesWorker),
 }
 
-/// Has the shard of `storage`, whose state has stopped, follow the leader of `stream`, whose entries it takes,
+/// Has the shard of `storage`, whose state has closed, follow the leader of `stream`, whose entries it takes,
 /// and keep only what is in the range of `split`, if any, of what it applies. The others see it follow at once
 /// if it `follows` already. The promise is kept once the stream ends, with how it does, for the leader.
 pub(crate) fn follow<F: Fs + 'static, R: ReplicationProvider + 'static>(
@@ -80,7 +81,7 @@ pub(crate) fn follow<F: Fs + 'static, R: ReplicationProvider + 'static>(
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
-    /// The follower of `storage`, whose state has stopped: see [`follow`]. Without a `stream`, it waits for
+    /// The follower of `storage`, whose state has closed: see [`follow`]. Without a `stream`, it waits for
     /// one.
     pub(in crate::state) fn new(
         shard: &Shard<F, R>,
@@ -114,28 +115,38 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
             log,
             split,
             follows,
-            parts: RefCell::new(Some((stream, worker))),
+            running: RefCell::new(Some((stream, worker))),
         }
-    }
-
-    /// Ends the stream, if one is open, and waits for the entries in flight. The log then ends where the
-    /// member says it does.
-    pub(in crate::state) async fn stop(&self) -> Result<Storage<F>, ShardError> {
-        let parts = self.parts.take();
-        let (stream, worker) = parts.ok_or(ShardError::Closed)?;
-        let commit = match stream {
-            FollowerStream::None(commit) => Ok(commit),
-            FollowerStream::Taken(worker) => worker.stop().await,
-        };
-        let (log, db) = (self.log.clone(), worker.stop().await?);
-        let commit = commit?;
-        Ok(Storage { log, db, commit })
     }
 
     /// Whether a stream of the leader is open.
     pub(crate) fn is_streaming(&self) -> bool {
-        let parts = self.parts.borrow();
-        matches!(&*parts, Some((FollowerStream::Taken(worker), _)) if worker.is_streaming())
+        let running = self.running.borrow();
+        matches!(&*running, Some((FollowerStream::Taken(worker), _)) if worker.is_streaming())
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Follower<F, R> {
+    fn term(&self) -> i64 {
+        self.term
+    }
+
+    fn log(&self) -> &Log {
+        &self.log
+    }
+
+    /// Ends the stream, if one is open, and waits for the entries in flight. The log then ends where the
+    /// member says it does.
+    async fn close(&self) -> Result<Storage<F>, ShardError> {
+        let running = self.running.take();
+        let (stream, worker) = running.ok_or(ShardError::Closed)?;
+        let commit = match stream {
+            FollowerStream::None(commit) => Ok(commit),
+            FollowerStream::Taken(worker) => worker.close().await,
+        };
+        let (log, db) = (self.log.clone(), worker.close().await?);
+        let commit = commit?;
+        Ok(Storage { log, db, commit })
     }
 }
 
@@ -154,7 +165,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Followe
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
         let term = check_new_term(&self.shard, self.term, term, config.as_ref())?;
-        fence(&self.shard, self.stop().await?, term, config.as_ref()).await
+        fence(&self.shard, self.close().await?, term, config.as_ref()).await
     }
 
     async fn become_leader(
@@ -163,7 +174,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Followe
         leadership: Leadership,
     ) -> Result<(), ShardError> {
         check_term(leadership.term, self.term)?;
-        become_leader(ctx, &self.shard, self.stop().await?, &leadership).await
+        become_leader(ctx, &self.shard, self.close().await?, &leadership).await
     }
 
     async fn get_status(&self) -> Result<ShardStatus, ShardError> {
@@ -172,7 +183,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Followe
 
     async fn delete(&self, term: i64) -> Result<(), ShardError> {
         check_delete(&self.shard, self.term, term)?;
-        delete(&self.shard, self.stop().await?).await
+        delete(&self.shard, self.close().await?).await
     }
 }
 
@@ -187,7 +198,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fol
             return Err(ShardError::RoleInvalid { role });
         }
         check_term(term, self.term)?;
-        let storage = self.stop().await?;
+        let storage = self.close().await?;
         truncate(&self.shard, storage, self.split.clone(), head_offset).await
     }
 
@@ -214,7 +225,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fol
             );
         }
         check_stream_term(term, self.term)?;
-        let storage = self.stop().await?;
+        let storage = self.close().await?;
         let split = split.or_else(|| self.split.clone());
         // Once its stream has ended, whose first entry makes it a follower
         let follows = self.follows.get();

@@ -135,7 +135,7 @@ async fn lead_on_disk(director: &DiskDirector, term: i64) -> DiskShard {
         replication_factor: 1,
         ..Leadership::default()
     };
-    let leading = led.become_leader(leadership);
+    let leading = led.lead(leadership);
     leading.await.unwrap();
     led
 }

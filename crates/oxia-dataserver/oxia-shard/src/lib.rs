@@ -50,8 +50,6 @@ mod shard;
 mod state;
 mod status;
 
-use std::rc::Rc;
-
 use enum_dispatch::enum_dispatch;
 use futures_util::Stream;
 use oxia_async::CancellationToken;
@@ -80,12 +78,8 @@ pub use oxia_db::{INVALID_OFFSET, NewTermConfig, SplitRange, Stats};
 
 use self::error::ShardError;
 use self::replication::ReplicationProvider;
-// For `enum_dispatch`, which has the states of a shard implement the traits here
+// For `enum_dispatch`, which has it implement the traits here
 use self::state::ShardState;
-use self::state::fenced::Fenced;
-use self::state::follower::Follower;
-use self::state::leader::Leader;
-use self::state::notmember::NotMember;
 
 /// The writes of the clients of a shard, which its leader takes in the order in which they come.
 pub trait ShardWriter {

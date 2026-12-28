@@ -13,6 +13,7 @@
 // limitations under the License.
 //! A shard without a term, [`NotMember`].
 
+use crate::state::ShardLifecycle;
 use std::cell::Cell;
 
 use oxia_async::Promise;
@@ -34,8 +35,8 @@ use crate::{
 /// its files. Nothing works on them, and only a new term, a snapshot or its deletion changes it.
 pub(crate) struct NotMember<F: Fs + 'static, R: ReplicationProvider + 'static> {
     shard: Shard<F, R>,
-    pub(super) log: Log,
-    /// None once it has stopped.
+    log: Log,
+    /// None once it has closed.
     storage: Cell<Option<Storage<F>>>,
 }
 
@@ -47,8 +48,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> NotMember<F, R> {
             storage: Cell::new(Some(storage)),
         }
     }
+}
 
-    pub(super) fn stop(&self) -> Result<Storage<F>, ShardError> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for NotMember<F, R> {
+    fn term(&self) -> i64 {
+        INVALID_TERM
+    }
+
+    fn log(&self) -> &Log {
+        &self.log
+    }
+
+    async fn close(&self) -> Result<Storage<F>, ShardError> {
         self.storage.take().ok_or(ShardError::Closed)
     }
 }
@@ -64,7 +75,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for NotMemb
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
         let term = check_new_term(&self.shard, INVALID_TERM, term, config.as_ref())?;
-        fence(&self.shard, self.stop()?, term, config.as_ref()).await
+        fence(&self.shard, self.close().await?, term, config.as_ref()).await
     }
 
     async fn get_status(&self) -> Result<ShardStatus, ShardError> {
@@ -73,7 +84,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for NotMemb
 
     async fn delete(&self, term: i64) -> Result<(), ShardError> {
         check_delete(&self.shard, INVALID_TERM, term)?;
-        delete(&self.shard, self.stop()?).await
+        delete(&self.shard, self.close().await?).await
     }
 }
 

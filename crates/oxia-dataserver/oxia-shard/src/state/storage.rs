@@ -27,7 +27,7 @@ use crate::shard::ShardInner;
 use crate::state::CommitOffset;
 
 /// The log and the database of a shard, open, with what is committed. A state takes them apart, and gives them
-/// back as it stops: nothing works on them then, and the next state goes on with them.
+/// back as it closes: nothing works on them then, and the next state goes on with them.
 ///
 /// The two belong together, whenever the process dies: a snapshot that takes the place of the database makes
 /// the log void as it does, and the next open removes that one first.

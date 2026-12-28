@@ -15,6 +15,7 @@
 //! A shard on this server: what everyone holds of it, how it opens and closes its files, and where its
 //! state is, for the calls that change it and for those who don't wait for them.
 
+use crate::state::ShardLifecycle;
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
@@ -81,7 +82,7 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     /// The snapshots that load beside the state: what they wait for, a leader that may be gone, holds up no change.
     /// The deletion of the shard ends them, and the close. The context is a child of the one of `tasks`.
     pub(crate) loads: Tasks,
-    /// The state of the shard, or none if its files aren't open. One that a change has stopped stays here until
+    /// The state of the shard, or none if its files aren't open. One that a change has closed stays here until
     /// the change has the shard become the next one.
     pub(crate) state: RefCell<Option<Rc<ShardState<F, R>>>>,
     /// The latency of the writes of a leader, from the proposal to the answer.
@@ -174,8 +175,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         self.inner.loads.close().await;
         let state = self.inner.state.borrow().clone();
         let Some(state) = state else { return };
-        // It has stopped already in another close, or as a change panicked
-        let Ok(storage) = state.stop().await else {
+        // It has closed already in another close, or as a change panicked
+        let Ok(storage) = state.close().await else {
             return;
         };
         self.become_closed();
@@ -219,7 +220,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     }
 
     /// The shard is fenced in the term that the database of `storage` recorded, or no member without one. Its
-    /// state has stopped, or its files just opened.
+    /// state has closed, or its files just opened.
     pub(crate) fn become_fenced(&self, storage: Storage<F>) {
         let next = if storage.db.reader().term().number == INVALID_TERM {
             NotMember::new(self, storage).into()
@@ -233,8 +234,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         self.show(Some(follower.into()));
     }
 
-    pub(crate) fn become_leader(&self, leader: Leader<F, R>) {
-        self.show(Some(Rc::new(leader).into()));
+    pub(crate) fn become_leading(&self, leader: Leader<F, R>) {
+        self.show(Some(leader.into()));
     }
 
     /// The shard has no files open: the next change opens them, unless the shard is closed, or deleted.
@@ -283,7 +284,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// - [`ShardError::Closed`]: the shard is closed, or closes.
     /// - [`ShardError::TermInvalid`]: `term` isn't the one of the shard.
     /// - [`ShardError::NotLeader`]: the shard doesn't lead.
-    pub(crate) fn leader(&self, term: Option<i64>) -> Result<Rc<Leader<F, R>>, ShardError> {
+    pub(crate) fn leader(&self, term: Option<i64>) -> Result<Leader<F, R>, ShardError> {
         if self.inner.tasks.is_closing() {
             return Err(ShardError::Closed);
         }
@@ -296,9 +297,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             }
         }
         match state.as_deref() {
-            Some(ShardState::Leader(leader)) if leader.role() == Role::Leader => {
-                Ok(Rc::clone(leader))
-            }
+            Some(ShardState::Leader(leader)) if leader.role() == Role::Leader => Ok(leader.clone()),
             // With the role of the shard, which tells the client where to go
             state => Err(ShardError::NotLeader {
                 role: state.map_or(Role::NotMember, ShardControl::role),

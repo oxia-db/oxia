@@ -14,7 +14,6 @@
 //! What the clients write to a leader: their writes, and their sessions.
 
 use std::collections::VecDeque;
-use std::rc::Rc;
 
 use futures_util::future::OptionFuture;
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
@@ -38,21 +37,21 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         request: WriteRequest,
     ) -> Result<Promise<WriteResponse>, ShardError> {
         self.check_not_frozen()?;
-        let written = self.quorum.write(Proposal::Write(request)).await?;
+        let written = self.inner.quorum.write(Proposal::Write(request)).await?;
         Ok(written.response())
     }
 
     pub(crate) fn write_stream<E: From<ShardError>, S>(
-        self: Rc<Self>,
+        self,
         requests: S,
     ) -> impl Stream<Item = Result<WriteResponse, E>> + use<F, R, E, S>
     where
         S: Stream<Item = Result<WriteRequest, E>>,
     {
-        let term = self.quorum.ctx().clone();
+        let term = self.inner.quorum.ctx().clone();
         // The write that waits for room in the log stays in it, and the next request waits for that one
         let taken = requests.and_then(move |request| {
-            let leader = Rc::clone(&self);
+            let leader = self.clone();
             async move { Ok(leader.write(request).await?) }
         });
         // One future for the whole stream: each takes a lock
@@ -101,7 +100,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
     /// A client whose writes are frozen hears so at once: the answer of the quorum would come after those to
     /// its writes before it, which may wait for a majority until the term ends.
     fn check_not_frozen(&self) -> Result<(), ShardError> {
-        if self.is_frozen.get() {
+        if self.inner.is_frozen.get() {
             let role = Role::Leader;
             return Err(ShardError::NotLeader { role });
         }
@@ -112,16 +111,19 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardSession for Leader<F, R> {
     async fn create_session(&self, timeout_ms: u32, identity: &[u8]) -> Result<i64, ShardError> {
         self.check_not_frozen()?;
-        self.sessions.create_session(timeout_ms, identity).await
+        self.inner
+            .sessions
+            .create_session(timeout_ms, identity)
+            .await
     }
 
     async fn keep_alive(&self, session_id: i64) -> Result<(), ShardError> {
-        self.sessions.keep_alive(session_id)
+        self.inner.sessions.keep_alive(session_id)
     }
 
     async fn close_session(&self, session_id: i64) -> Result<(), ShardError> {
         self.check_not_frozen()?;
-        self.sessions.close_session(session_id).await
+        self.inner.sessions.close_session(session_id).await
     }
 }
 

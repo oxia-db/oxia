@@ -95,6 +95,10 @@ pub(super) struct FakeShard {
 }
 
 impl ShardControl for FakeShard {
+    fn role(&self) -> Role {
+        unimplemented!()
+    }
+
     async fn new_term(
         &self,
         _: Option<i64>,
@@ -104,7 +108,7 @@ impl ShardControl for FakeShard {
         self.head.borrow().clone().ok_or(ShardError::NotMember)
     }
 
-    async fn become_leader(&self, leadership: Leadership) -> Result<(), ShardError> {
+    async fn become_leader(&self, _: &CancellationToken, leadership: Leadership) -> Result<(), ShardError> {
         self.leadership.replace(Some(leadership));
         Ok(())
     }
@@ -196,17 +200,7 @@ impl ShardReplication for FakeShard {
         _: Option<SplitRange>,
         _: Requests,
         _: Replies,
-    ) -> Result<(), ShardError> {
-        unimplemented!()
-    }
-
-    async fn install_snapshot(
-        &self,
-        _: i64,
-        _: Option<SplitRange>,
-        _: Requests,
-        _: Replies,
-    ) -> Result<(), ShardError> {
+    ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
         unimplemented!()
     }
 }

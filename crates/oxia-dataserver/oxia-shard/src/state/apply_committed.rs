@@ -259,7 +259,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Applying<F, R> {
 }
 
 /// The worker of a state that applies the entries as they are committed. It has the database, which it
-/// alone changes, until it [stops](Self::stop).
+/// alone changes, until it [closes](Self::close).
 pub(crate) struct ApplyWorker<F: Fs> {
     /// For everyone who reads the database meanwhile.
     pub(crate) reader: DbReader<F>,
@@ -294,7 +294,7 @@ impl<F: Fs + 'static> ApplyWorker<F> {
     /// # Errors
     ///
     /// [`ShardError::Closed`]: it panicked, and the database went with it.
-    pub(crate) async fn stop(self) -> Result<Db<F>, ShardError> {
+    pub(crate) async fn close(self) -> Result<Db<F>, ShardError> {
         self.tasks.close().await;
         self.db.await.map_err(|_| ShardError::Closed)
     }

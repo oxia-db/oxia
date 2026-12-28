@@ -37,13 +37,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for Leader<F
         &self,
         request: &'request ReadRequestView<'request>,
     ) -> Result<Gets<'request, F>, ShardError> {
-        tracing::debug!(shard = self.shard.inner.id, "Received read request");
+        tracing::debug!(shard = self.inner.shard.inner.id, "Received read request");
         Ok(self.db()?.read(request))
     }
 
     async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<F>, ShardError> {
         tracing::debug!(
-            shard = self.shard.inner.id,
+            shard = self.inner.shard.inner.id,
             start_inclusive = %request.start_inclusive.escape_ascii(),
             end_exclusive = %request.end_exclusive.escape_ascii(),
             "Received list request"
@@ -56,7 +56,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for Leader<F
         request: &RangeScanRequestView<'_>,
     ) -> Result<Records<F>, ShardError> {
         tracing::debug!(
-            shard = self.shard.inner.id,
+            shard = self.inner.shard.inner.id,
             start_inclusive = %request.start_inclusive.escape_ascii(),
             end_exclusive = %request.end_exclusive.escape_ascii(),
             "Received range-scan request"
@@ -66,18 +66,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for Leader<F
 
     async fn sequence_updates(&self, key: &[u8]) -> Result<SequenceUpdates, ShardError> {
         tracing::debug!(
-            shard = self.shard.inner.id,
+            shard = self.inner.shard.inner.id,
             key = %key.escape_ascii(),
             "Received get sequence updates request"
         );
         Ok(SequenceUpdates {
-            ctx: self.quorum.ctx().clone(),
+            ctx: self.inner.quorum.ctx().clone(),
             updates: self.db()?.sequence_updates(key).await?,
         })
     }
 
     async fn notifications(&self, after: Option<i64>) -> Result<Notifications<F>, ShardError> {
-        if !self.notifications_enabled {
+        if !self.inner.notifications_enabled {
             return Err(ShardError::NotificationsNotEnabled);
         }
         let db = self.db()?;
@@ -86,9 +86,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for Leader<F
                 INVALID_OFFSET => offset,
                 trimmed => offset.max(trimmed),
             },
-            None => self.quorum.committed.get(),
+            None => self.inner.quorum.committed.get(),
         };
-        let shard = self.shard.inner.id;
+        let shard = self.inner.shard.inner.id;
         tracing::debug!(shard, offset, "Sending first dummy notification");
         // It tells the client that it gets those after `offset`
         let confirmation = NotificationBatch {
@@ -98,7 +98,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for Leader<F
         };
         Ok(Notifications {
             shard,
-            ctx: self.quorum.ctx().clone(),
+            ctx: self.inner.quorum.ctx().clone(),
             first: (offset, confirmation.encode_to_vec()),
             is_confirmed: false,
             reader: db.notifications(offset),

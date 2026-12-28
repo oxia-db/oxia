@@ -33,5 +33,5 @@ mod storage;
 
 pub(crate) use self::commit_offset::CommitOffset;
 pub(crate) use self::fenced::fence;
-pub(crate) use self::state::{ShardState, delete, now_millis};
+pub(crate) use self::state::{ShardLifecycle, ShardState, delete, now_millis};
 pub(crate) use self::storage::Storage;

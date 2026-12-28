@@ -20,6 +20,7 @@
 //! - it [drops](truncate) those that the leader of the term doesn't have,
 //!   when the leader asks.
 
+use crate::state::ShardLifecycle;
 use std::cell::Cell;
 
 use buffa::EnumValue;
@@ -62,14 +63,14 @@ pub struct FencedHead {
 /// it knows are committed.
 pub(crate) struct Fenced<F: Fs + 'static, R: ReplicationProvider + 'static> {
     shard: Shard<F, R>,
-    pub(super) term: i64,
-    pub(super) log: Log,
-    /// What applies the entries, and what is committed. None once it has stopped.
-    parts: Cell<Option<(ApplyWorker<F>, CommitOffset)>>,
+    term: i64,
+    log: Log,
+    /// What applies the entries, and what is committed. None once it has closed.
+    running: Cell<Option<(ApplyWorker<F>, CommitOffset)>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
-    /// The shard of `storage`, whose state has stopped, or that just opened.
+    /// The shard of `storage`, whose state has closed, or that just opened.
     pub(crate) fn new(shard: &Shard<F, R>, storage: Storage<F>) -> Self {
         let Storage { log, db, commit } = storage;
         let term = db.reader().term().number;
@@ -80,13 +81,23 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
             shard: shard.clone(),
             term,
             log,
-            parts: Cell::new(Some((worker, commit))),
+            running: Cell::new(Some((worker, commit))),
         }
     }
+}
 
-    pub(super) async fn stop(&self) -> Result<Storage<F>, ShardError> {
-        let (worker, commit) = self.parts.take().ok_or(ShardError::Closed)?;
-        let db = worker.stop().await?;
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Fenced<F, R> {
+    fn term(&self) -> i64 {
+        self.term
+    }
+
+    fn log(&self) -> &Log {
+        &self.log
+    }
+
+    async fn close(&self) -> Result<Storage<F>, ShardError> {
+        let (worker, commit) = self.running.take().ok_or(ShardError::Closed)?;
+        let db = worker.close().await?;
         let log = self.log.clone();
         Ok(Storage { log, db, commit })
     }
@@ -103,7 +114,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Fenced<
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
         let term = check_new_term(&self.shard, self.term, term, config.as_ref())?;
-        fence(&self.shard, self.stop().await?, term, config.as_ref()).await
+        fence(&self.shard, self.close().await?, term, config.as_ref()).await
     }
 
     async fn become_leader(
@@ -112,7 +123,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Fenced<
         leadership: Leadership,
     ) -> Result<(), ShardError> {
         check_term(leadership.term, self.term)?;
-        become_leader(ctx, &self.shard, self.stop().await?, &leadership).await
+        become_leader(ctx, &self.shard, self.close().await?, &leadership).await
     }
 
     async fn get_status(&self) -> Result<ShardStatus, ShardError> {
@@ -121,7 +132,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Fenced<
 
     async fn delete(&self, term: i64) -> Result<(), ShardError> {
         check_delete(&self.shard, self.term, term)?;
-        delete(&self.shard, self.stop().await?).await
+        delete(&self.shard, self.close().await?).await
     }
 }
 
@@ -129,7 +140,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fen
     /// It then follows the leader that asked.
     async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
         check_term(term, self.term)?;
-        truncate(&self.shard, self.stop().await?, None, head_offset).await
+        truncate(&self.shard, self.close().await?, None, head_offset).await
     }
 
     /// The first entry of the stream makes it a follower for the others.
@@ -141,7 +152,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fen
         replies: Replies,
     ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
         check_stream_term(term, self.term)?;
-        let storage = self.stop().await?;
+        let storage = self.close().await?;
         Ok(follow(
             &self.shard,
             storage,
@@ -185,7 +196,7 @@ async fn head<F: Fs + 'static, R: ReplicationProvider + 'static>(
     })
 }
 
-/// Fences the shard of `storage`, whose state has stopped, in `term`, with `config`, once they
+/// Fences the shard of `storage`, whose state has closed, in `term`, with `config`, once they
 /// are [checked](check_new_term).
 ///
 /// The database takes the key sorting of the term: one that a stream of the leader
@@ -229,7 +240,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     head.map_err(|error| error.change_failed("get head entry failed"))
 }
 
-/// Truncates the log of `storage`, of `shard`, whose state has stopped, as the leader of its term asks, and
+/// Truncates the log of `storage`, of `shard`, whose state has closed, as the leader of its term asks, and
 /// has the shard follow that leader, in the range of `split`. If that fails, the others see it fenced.
 pub(crate) async fn truncate<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: &Shard<F, R>,

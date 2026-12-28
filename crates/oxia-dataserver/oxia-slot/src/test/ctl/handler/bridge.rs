@@ -139,7 +139,7 @@ async fn test_ctl_slot_assigns_a_shard_away_from_the_leaders() {
                 replication_factor: 1,
                 ..Leadership::default()
             };
-            led.become_leader(leadership).await.unwrap();
+            led.lead(leadership).await.unwrap();
             assert_eq!(open(slot_ctx, 3).await, Some(1));
             // As much load, and fewer shards
             assert_eq!(open(slot_ctx, 4).await, Some(0));

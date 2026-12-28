@@ -11,8 +11,9 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-//! The leader of a shard: its parts, and the calls to it that change the shard, or that only it takes.
+//! The leader of a shard: what it has, and the calls to it that change the shard, or that only it takes.
 
+use crate::state::ShardLifecycle;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -44,29 +45,44 @@ use crate::{
 /// database.
 ///
 /// The calls of the clients have it, and go on with it while the shard changes: the quorum and the sessions
-/// refuse them once it has stopped, and it has no database to read any more. It doesn't keep that open: a call
+/// refuse them once it has closed, and it has no database to read any more. It doesn't keep that open: a call
 /// has a [reader](Self::db) of its own, for as long as it reads.
+///
+/// This is a handle, whose clones are the same leader. What runs in it has none: only parts, as the quorum.
 pub(crate) struct Leader<F: Fs + 'static, R: ReplicationProvider + 'static> {
+    pub(super) inner: Rc<LeaderInner<F, R>>,
+}
+
+/// What a leader has.
+pub(super) struct LeaderInner<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(super) shard: Shard<F, R>,
-    pub(in crate::state) term: i64,
-    pub(in crate::state) log: Log,
+    pub(super) term: i64,
+    pub(super) log: Log,
     /// For the writes.
-    pub(crate) quorum: Rc<Quorum<F, R>>,
-    pub(crate) sessions: Rc<Sessions>,
+    pub(super) quorum: Rc<Quorum<F, R>>,
+    pub(super) sessions: Sessions,
     /// Whether the writes are frozen, for a split.
     pub(super) is_frozen: Cell<bool>,
     /// Whether the term has notifications.
     pub(super) notifications_enabled: bool,
-    /// None once it has stopped.
-    pub(super) parts: RefCell<Option<LeaderParts<F>>>,
+    /// None once it has closed.
+    pub(super) running: RefCell<Option<Running<F>>>,
 }
 
-/// What a leader has until it stops.
-pub(super) struct LeaderParts<F: Fs> {
+/// What runs in a leader until it closes.
+pub(super) struct Running<F: Fs> {
     pub(super) worker: ApplyWorker<F>,
     /// Those that propose on their own: the records of the checksum, and the filter of a split
     /// child. Their context is the one of the leader, the parent of the others.
     pub(super) tasks: Tasks,
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Clone for Leader<F, R> {
+    fn clone(&self) -> Self {
+        Leader {
+            inner: Rc::clone(&self.inner),
+        }
+    }
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
@@ -75,35 +91,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
     ///
     /// # Errors
     ///
-    /// [`ShardError::NotLeader`]: the leader has stopped.
+    /// [`ShardError::NotLeader`]: the leader has closed.
     pub(crate) fn db(&self) -> Result<DbReader<F>, ShardError> {
-        let parts = self.parts.borrow();
+        let running = self.inner.running.borrow();
         let role = Role::Fenced;
-        let parts = parts.as_ref().ok_or(ShardError::NotLeader { role })?;
-        Ok(parts.worker.reader.clone())
-    }
-
-    /// Ends the parts of the leader, and gives the log and the database out of it. The clients that come
-    /// from now on hear that the shard doesn't lead. The proposals not applied yet fail, and are
-    /// left to the next leader.
-    pub(super) async fn close(&self) -> Result<Storage<F>, ShardError> {
-        let parts = self.parts.take();
-        let LeaderParts { worker, tasks } = parts.ok_or(ShardError::Closed)?;
-        tasks.ctx().cancel();
-        let commit = self.quorum.close().await;
-        let db = worker.stop().await;
-        // The proposals of the others are answered: they end
-        self.sessions.close().await;
-        tasks.close().await;
-        let (log, db, commit) = (self.log.clone(), db?, commit?);
-        Ok(Storage { log, db, commit })
-    }
-
-    /// Ends the leader as [`close`](Self::close) does. It forgets what the leaders before told it.
-    pub(in crate::state) async fn stop(&self) -> Result<Storage<F>, ShardError> {
-        let mut storage = self.close().await?;
-        storage.commit.forget_heard();
-        Ok(storage)
+        let running = running.as_ref().ok_or(ShardError::NotLeader { role })?;
+        Ok(running.worker.reader.clone())
     }
 
     /// Checks that `follower`, which supports the features `supported`, supports those that
@@ -123,10 +116,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
             return Ok(());
         }
         tracing::warn!(
-            namespace = self.shard.inner.namespace,
-            shard = self.shard.inner.id,
+            namespace = self.inner.shard.inner.namespace,
+            shard = self.inner.shard.inner.id,
             follower,
-            term = self.term,
+            term = self.inner.term,
             ?missing,
             "Rejecting follower: it does not support features required by the shard"
         );
@@ -137,12 +130,39 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
     }
 }
 
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Leader<F, R> {
+    fn term(&self) -> i64 {
+        self.inner.term
+    }
+
+    fn log(&self) -> &Log {
+        &self.inner.log
+    }
+
+    /// The clients that come from now on hear that the shard doesn't lead. The proposals not applied yet fail,
+    /// and are left to the next leader. It forgets what the leaders before told it: its own quorum committed
+    /// since.
+    async fn close(&self) -> Result<Storage<F>, ShardError> {
+        let running = self.inner.running.take();
+        let Running { worker, tasks } = running.ok_or(ShardError::Closed)?;
+        tasks.ctx().cancel();
+        let commit = self.inner.quorum.close().await;
+        let db = worker.close().await;
+        // The proposals of the others are answered: they end
+        self.inner.sessions.close().await;
+        tasks.close().await;
+        let (log, db, mut commit) = (self.inner.log.clone(), db?, commit?);
+        commit.forget_heard();
+        Ok(Storage { log, db, commit })
+    }
+}
+
 /// Of the coordinator's calls, those that only a leader takes don't wait for a change of the shard, which ends
 /// them with the term.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Rc<Leader<F, R>> {
-    /// It is fenced for the others from the moment it stops.
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<F, R> {
+    /// It is fenced for the others from the moment it closes.
     fn role(&self) -> Role {
-        if self.parts.borrow().is_some() {
+        if self.inner.running.borrow().is_some() {
             Role::Leader
         } else {
             Role::Fenced
@@ -155,16 +175,22 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Rc<Lead
         term: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
-        let term = check_new_term(&self.shard, self.term, term, config.as_ref())?;
-        if term == self.term {
+        let term = check_new_term(&self.inner.shard, self.inner.term, term, config.as_ref())?;
+        if term == self.inner.term {
             let role = Role::Leader;
             return Err(ShardError::RoleInvalid { role });
         }
-        fence(&self.shard, self.stop().await?, term, config.as_ref()).await
+        fence(
+            &self.inner.shard,
+            self.close().await?,
+            term,
+            config.as_ref(),
+        )
+        .await
     }
 
     async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
-        let (quorum, head, db) = (&self.quorum, &new_follower.head, self.db()?);
+        let (quorum, head, db) = (&self.inner.quorum, &new_follower.head, self.db()?);
         if let Some(supported) = &new_follower.features_supported {
             self.check_features(&db, &head.name, supported)?;
         }
@@ -186,22 +212,25 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Rc<Lead
         follower: &str,
         target_shard: i64,
     ) -> Result<(), ShardError> {
-        check_term(term, self.term)?;
-        self.quorum.remove_observer(follower, target_shard).await
+        check_term(term, self.inner.term)?;
+        self.inner
+            .quorum
+            .remove_observer(follower, target_shard)
+            .await
     }
 
     async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError> {
-        check_term(term, self.term)?;
+        check_term(term, self.inner.term)?;
         if frozen {
-            self.is_frozen.set(true);
+            self.inner.is_frozen.set(true);
         }
-        let head_offset = self.quorum.freeze(frozen).await?;
+        let head_offset = self.inner.quorum.freeze(frozen).await?;
         if !frozen {
-            self.is_frozen.set(false);
+            self.inner.is_frozen.set(false);
         }
         tracing::info!(
-            namespace = self.shard.inner.namespace,
-            shard = self.shard.inner.id,
+            namespace = self.inner.shard.inner.namespace,
+            shard = self.inner.shard.inner.id,
             frozen,
             term,
             head_offset,
@@ -212,29 +241,33 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Rc<Lead
 
     async fn get_status(&self) -> Result<ShardStatus, ShardError> {
         let Ok(db) = self.db() else {
-            return Ok(ShardStatus::of_member(self.role(), self.term, &self.log));
+            return Ok(ShardStatus::of_member(
+                self.role(),
+                self.inner.term,
+                &self.inner.log,
+            ));
         };
         Ok(ShardStatus {
-            term: self.term,
+            term: self.inner.term,
             role: Role::Leader,
-            head_offset: self.log.durable_offset(),
-            commit_offset: self.quorum.committed.get(),
+            head_offset: self.inner.log.durable_offset(),
+            commit_offset: self.inner.quorum.committed.get(),
             term_features: Some(db.term().config.features),
             stats: Some(db.stats().await),
         })
     }
 
     async fn delete(&self, term: i64) -> Result<(), ShardError> {
-        check_delete(&self.shard, self.term, term)?;
-        delete(&self.shard, self.stop().await?).await
+        check_delete(&self.inner.shard, self.inner.term, term)?;
+        delete(&self.inner.shard, self.close().await?).await
     }
 }
 
 /// It steps down for what another leader of its term asks.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Rc<Leader<F, R>> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Leader<F, R> {
     async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
-        check_term(term, self.term)?;
-        truncate(&self.shard, self.stop().await?, None, head_offset).await
+        check_term(term, self.inner.term)?;
+        truncate(&self.inner.shard, self.close().await?, None, head_offset).await
     }
 
     async fn append_entries(
@@ -244,10 +277,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Rc<
         requests: Requests,
         replies: Replies,
     ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
-        check_stream_term(term, self.term)?;
-        let storage = self.stop().await?;
+        check_stream_term(term, self.inner.term)?;
+        let storage = self.close().await?;
         Ok(follow(
-            &self.shard,
+            &self.inner.shard,
             storage,
             split,
             false,

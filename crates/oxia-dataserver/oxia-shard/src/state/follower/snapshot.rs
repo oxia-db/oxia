@@ -13,6 +13,7 @@
 // limitations under the License.
 //! The install of the snapshot of a leader, in place of the log and the database.
 
+use crate::state::ShardLifecycle;
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_async::CancellationToken;
@@ -62,17 +63,16 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
 ) -> Result<(), ShardError> {
     let ctx = shard.inner.loads.ctx();
     let came = shard.inner.state.borrow().clone();
-    let came = {
+    let (came, split) = {
         // The shard opens first: that removes every snapshot that it finds
         let control = ctx.run_until_cancelled(shard.inner.control.lock()).await;
         let _control = control.ok_or(ShardError::Closed)?;
         shard.check_same_leader(term, came.as_deref())?;
         let state = shard.state(None).await?;
         // Before the first chunk, which may never come: the leader of an earlier term may be gone
-        check_leader(&state, term)?;
-        state
+        let current = check_leader(&state, term)?.cloned();
+        (state, split.or(current))
     };
-    let split = split.or_else(|| came.split().cloned());
     tracing::info!(
         namespace = shard.inner.namespace,
         shard = shard.inner.id,
@@ -98,8 +98,8 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
         let state = shard.state(None).await?;
         shard.check_same_leader(term, Some(&came))?;
         check_leader(&state, term)?;
-        check_leader(&state, chunk_term)?;
-        check_snapshot(&state, &loaded).await?;
+        let split = check_leader(&state, chunk_term)?;
+        check_snapshot(&state, split, &loaded).await?;
         // The shard may have removed its files, as it opened again since
         let is_whole = loader.finish().await;
         is_whole.map_err(failed("failed to complete snapshot"))?;
@@ -177,18 +177,23 @@ async fn load<F: Fs + 'static, R: ReplicationProvider + 'static>(
 }
 
 /// Checks that `term`, of the leader of a snapshot, is the one of the shard, which is in `state`, and that no
-/// stream is open.
+/// stream is open. Returns the range of the split child that the member observes the parent for, if it does.
 fn check_leader<F: Fs + 'static, R: ReplicationProvider + 'static>(
     state: &ShardState<F, R>,
     term: i64,
-) -> Result<(), ShardError> {
-    if matches!(state, ShardState::Follower(follower) if follower.is_streaming()) {
-        return Err(ShardError::StreamAlreadyOpen);
-    }
-    check_stream_term(term, state.term())
+) -> Result<Option<&SplitRange>, ShardError> {
+    let split = match state {
+        ShardState::Follower(follower) if follower.is_streaming() => {
+            return Err(ShardError::StreamAlreadyOpen);
+        }
+        ShardState::Follower(follower) => follower.split.as_ref(),
+        _ => None,
+    };
+    check_stream_term(term, state.term())?;
+    Ok(split)
 }
 
-/// Checks that the shard, which is in `state`, loses nothing by the snapshot that is `loaded`, which can be
+/// Checks that the shard, which is in `state`, and has the range of `split`, if any, loses nothing by the snapshot that is `loaded`, which can be
 /// late: its leader gave up on it, and sent another since, or entries, which the member acknowledged. So the
 /// term alone doesn't tell.
 ///
@@ -196,13 +201,14 @@ fn check_leader<F: Fs + 'static, R: ReplicationProvider + 'static>(
 /// of the term of the leader, and applied nothing past it: the leader has counted on those.
 async fn check_snapshot<F: Fs + 'static, R: ReplicationProvider + 'static>(
     state: &ShardState<F, R>,
+    split: Option<&SplitRange>,
     loaded: &Loaded,
 ) -> Result<(), ShardError> {
     let (log, offset) = (state.log(), loaded.applied_offset);
     let last = log.last_entry_id().await?;
     let is_past = last.offset > offset && last.term == state.term();
     // A stream since, for a child of the parent: the snapshot has the records of the other child
-    let has_range = state.split().is_none() || state.split() == loaded.split.as_ref();
+    let has_range = split.is_none() || split == loaded.split.as_ref();
     if is_past || log.applied_offset() > offset || !has_range {
         return Err(ShardError::SnapshotOutdated { offset });
     }
@@ -222,7 +228,7 @@ async fn take_place<F: Fs + 'static, R: ReplicationProvider + 'static>(
     loader: &mut SnapshotLoader<F>,
     loaded: Loaded,
 ) -> Result<i64, ShardError> {
-    let storage = state.stop().await?;
+    let storage = state.close().await?;
     let heard = storage.commit.heard();
     let storage = match replace(shard, storage, loader).await {
         Ok(replaced) => replaced,

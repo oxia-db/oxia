@@ -14,6 +14,7 @@
 
 //! How a fenced shard becomes the leader of its term.
 
+use crate::state::ShardLifecycle;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -25,7 +26,7 @@ use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::leader::{Leader, LeaderParts};
+use super::leader::{Leader, LeaderInner, Running};
 use super::session::Sessions;
 use super::{checksums, split_filter};
 use crate::Shard;
@@ -53,7 +54,7 @@ pub struct Leadership {
     pub features_supported: Vec<EnumValue<Feature>>,
 }
 
-/// Has `shard`, whose state has stopped and left `storage`, lead its term, as Go's `BecomeLeader`: it
+/// Has `shard`, whose state has closed and left `storage`, lead its term, as Go's `BecomeLeader`: it
 /// attaches the followers of `leadership`, commits the entries of the earlier terms, applies
 /// those that its database doesn't hold, and serves the clients from then on. On a failure, the
 /// shard is fenced again. It waits for the followers as long as `ctx` lasts, as Go's with the
@@ -80,6 +81,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
             return Err(error);
         }
     };
+    let heard = storage.commit.heard();
     let Storage {
         log,
         mut db,
@@ -132,18 +134,24 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         sessions,
     );
     let worker = ApplyWorker::new(tasks.ctx().child_token(), applying, db);
-    let leader = Leader {
+    let leader = LeaderInner {
         shard: shard.clone(),
         term,
         log,
         quorum,
-        sessions: Rc::new(sessions),
+        sessions,
         is_frozen: Cell::default(),
         notifications_enabled: config.config.notifications_enabled,
-        parts: RefCell::new(Some(LeaderParts { worker, tasks })),
+        running: RefCell::new(Some(Running { worker, tasks })),
+    };
+    let leader = Leader {
+        inner: Rc::new(leader),
     };
     if let Err(error) = leader.start(leadership, orphaned_records).await {
-        shard.become_fenced(leader.close().await?);
+        let mut storage = leader.close().await?;
+        // It never led: it still knows what the leaders before told it
+        storage.commit.hear(heard);
+        shard.become_fenced(storage);
         return Err(error);
     }
     tracing::info!(
@@ -152,7 +160,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         term,
         "Started leading the shard"
     );
-    shard.become_leader(leader);
+    shard.become_leading(leader);
     Ok(())
 }
 
@@ -208,6 +216,8 @@ async fn commit_log<F: Fs + 'static, R: ReplicationProvider + 'static>(
         () = commit.wait(head_offset + 1) => Ok(()),
         // Ahead of the no-op, which a shard that closes drops too
         () = ctx.cancelled() => Err(ShardError::Cancelled),
+        // The shard closes
+        () = quorum.ctx().cancelled() => Err(ShardError::Closed),
         // Nothing applies it yet: the log dropped it
         dropped = no_op => dropped.map(drop),
     }
@@ -244,14 +254,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         leadership: &Leadership,
         orphaned_ephemerals: Vec<Vec<u8>>,
     ) -> Result<(), ShardError> {
-        let (quorum, db) = (&self.quorum, self.db()?);
-        let applied_offset = self.log.applied_offset();
+        let (quorum, db) = (&self.inner.quorum, self.db()?);
+        let applied_offset = self.inner.log.applied_offset();
         self.enable_features(&db, &leadership.features_supported)
             .await?;
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
-        let parts = self.parts.borrow();
-        let tasks = &parts.as_ref().ok_or(ShardError::Closed)?.tasks;
-        if let Some(interval) = self.shard.inner.config.checksum_interval {
+        let running = self.inner.running.borrow();
+        let tasks = &running.as_ref().ok_or(ShardError::Closed)?.tasks;
+        if let Some(interval) = self.inner.shard.inner.config.checksum_interval {
             let records = checksums::record_checksums(Rc::clone(quorum), db.clone(), interval);
             tasks.spawn(records);
         }
@@ -282,8 +292,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
             value: enable.into(),
             ..ControlRequest::default()
         };
-        let enabled = self.quorum.write(Proposal::Control(request)).await?;
-        self.quorum.durable(enabled).await
+        let enabled = self.inner.quorum.write(Proposal::Control(request)).await?;
+        self.inner.quorum.durable(enabled).await
     }
 
     /// Deletes the ephemeral records at `keys`, whose session is gone, in batches, without
@@ -293,7 +303,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         if keys.is_empty() {
             return;
         }
-        let (shard, term) = (&self.shard, self.term);
+        let (shard, term) = (&self.inner.shard, self.inner.term);
         tracing::info!(
             namespace = shard.inner.namespace,
             shard = shard.inner.id,
@@ -315,11 +325,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
                     deletes: deletes.collect(),
                     ..WriteRequest::default()
                 };
-                last = Some(self.quorum.propose(Proposal::Write(request)).await?);
+                last = Some(self.inner.quorum.propose(Proposal::Write(request)).await?);
             }
             if let Some(last) = last {
                 // The log drops it with any before it
-                self.quorum.durable(last).await?;
+                self.inner.quorum.durable(last).await?;
             }
             Ok::<_, ShardError>(())
         };
