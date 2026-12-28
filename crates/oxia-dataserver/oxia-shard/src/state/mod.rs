@@ -13,12 +13,13 @@
 // limitations under the License.
 
 //! The state of a shard, [`ShardState`], in the role that it has in its term: a
-//! [`NotMember`](notmember::NotMember) before its first term, [`Fenced`](fenced::Fenced) between two leaders, a [`Follower`](follower::Follower)
-//! of the leader of its term, or its [`Leader`](leader::Leader). `state` has what each change does to
-//! each of them, as a table.
+//! [`NotMember`](notmember::NotMember) before its first term, [`Fenced`](fenced::Fenced) between two
+//! leaders, a [`Follower`](follower::Follower) of the leader of its term, or its
+//! [`Leader`](leader::Leader). Each says what it does with each change of
+//! the shard, by the trait [`State`]. `state` has them all, as a table.
 //!
 //! In every state with a term, a worker [applies](apply_committed) what is committed. The
-//! [`Shard`](crate::Shard) has the state, and lends it to its changes, one at a time.
+//! [`Shard`](crate::Shard) has the state, and its changes take it, one at a time.
 
 pub(crate) mod apply_committed;
 mod commit_offset;

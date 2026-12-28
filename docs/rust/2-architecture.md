@@ -188,7 +188,7 @@ What the Go server shares across shards, and what becomes of it:
 | One cache of verified tokens, and one copy of each OIDC issuer's keys. | One of each per core: a core verifies the tokens of its own calls, and fetches an issuer's keys on the first token that needs them. |
 | One block cache. | One per core, each with a quota of the configured size, adjusted between the cores as they need it (§5). |
 | One snapshot counter, for the names under `snapshots`. | One per core, in its factory of databases: the path has the shard's id, and the counter outlives a database, so that one opened again never names a snapshot after one still held. |
-| One shards director, whose lock each shard's change of role takes. | One per core, for the shards it runs. The changes of a shard have its state in turn (§3.2). |
+| One shards director, whose lock each shard's change of role takes. | One per core, for the shards it runs. The changes of a shard run one at a time (§3.2). |
 | One assignment dispatcher, whose lock each call of a client takes. | One per core, over the version that they share ([routing](3-routing.md) §9). |
 | One checksum scheduler, which walks every leader. | None: each leader has a task of its own for it, which ends with its term (§3.3). |
 | One meter provider, set when the process starts. | The same: one for the process (§6). |
@@ -249,30 +249,29 @@ guarantees, each now by construction or by a single task:
 6. A follower acknowledges an entry only after syncing it, and applies only up to the
    commit offset the leader advertised.
 
-**The changes of a shard have its state in turn** (D53). In Go, a change of term or role
+**The changes of a shard run one at a time** (D53). In Go, a change of term or role
 holds the controller's write lock for as long as it takes, and every request checks the
 role under the read lock, so a request that arrives during the change waits and then sees
-the result. Here the lock is left for the changes alone: the clients don't take it. The
-state of a shard (§3.3) is in a fair mutex, which one change at a time holds, in the order
-in which they came, across all that it waits for: flushes, syncs and RPCs.
+the result. Here a lock is left for the changes alone, `control`, a fair mutex that holds nothing: one
+change at a time has it, in the order in which they came, across all that it waits for: flushes, syncs
+and RPCs. The clients don't take it.
 
 Each call of the coordinator, and of a leader on another server, is a method of the shard
-(`handler/control.rs`, `handler/replication.rs`), which does this itself, from top to bottom:
+(`handler/control.rs`, `handler/replication.rs`), which does this itself, from top to bottom, in a task of
+the shard, which goes on to its end also if the caller goes away:
 
-1. It opens the files, if they aren't open, in a turn of its own (`ensure_open`): it then knows the
-   term of the shard, as in Go. The calls that only a leader takes open nothing.
-2. It ends what the others wait for another server for, if the shard needs it more (`end_waits`, below).
-3. It waits for its turn, which is the lock of the state (`turn`). It waits in the call: one whose
-   caller goes away meanwhile never starts. It hears at once if the shard closes. The turn is given to a
-   call whether that looks or not, so whoever calls the shard polls the call to its end, or drops it.
-4. It takes the state by value and leaves the next one (`with_state`), or uses the leader
-   (`with_leader`). From here on, it runs in a task of the shard, to its end, even if the caller goes
-   away.
-5. The caller hears the answer, and only then has the next one its turn: so whoever hears it finds the
-   shard in its next state.
+1. It takes the `control`.
+2. It takes the state by value (`take`), for which the files open if they aren't open. `Changing` then
+   stands in its place. The calls that only a leader takes use what the leader has (`leader_in`),
+   leave the state where it is, and open nothing.
+3. It calls the state, whose method for the change gives back the next state and the answer. The trait
+   `State` has a method for each change. Each state implements those that it takes, in its own file, and
+   refuses the others by the default.
+4. It puts the next state in its place (`put`). So whoever hears the answer finds the shard in its next
+   state, or in a later one.
 
-One that panics leaves no state: the shard shows itself closed, and the next one opens the files again. A
-deletion leaves none either, and cancels the context of the shard, which then takes no call: a new term
+One that panics leaves `Changing`, and the shard refuses every other one: the process ends then. A
+deletion leaves no state, and cancels the context of the shard, which then takes no call: a new term
 that waits behind it hears so, and the coordinator, which repeats it, gets a new member, which is empty.
 
 What the director holds is the `Shard`, which has the trait of each caller. It is a handle, whose
@@ -280,33 +279,29 @@ clones are the same shard: the calls, the changes and the parts of the shard hol
 its namespace, its configuration, its tasks, what it shows, and its metrics.
 
 A shard ends by its close, or by its deletion. It doesn't end as its last holder goes. The close cancels
-its context, so that the changes that wait hear that the shard is closed, waits for the one that runs,
-closes the files, and takes down what the shard shows: a leader shows its quorum, which holds the
-shard, so the two would keep each other for ever. No part of a shard asks it for a change, or closes
-it: a change waits for the parts, which would wait for the change. A director that is dropped without
-its close, as its server panics, has its shards refuse their calls, and leaves their files open: the
-process ends.
-
-**What a shard shows** changes in one line of the state that begins: `become_fenced`,
-`become_follower`, `become_leader_with`, `become_not_member`, or `become_closed` without the files.
+its context, so that the changes that wait hear that the shard is closed, waits for all of them, and
+then stops the state and closes the files. The state has its place empty then: a leader has its quorum,
+which holds the shard, so the two would keep each other for ever. No part of a shard asks it for a
+change, or closes it: a change waits for the parts, which would wait for the change. A director that is
+dropped without its close, as its server panics, has its shards refuse their calls, and drops their
+states without closing the files: the process ends.
 
 **What the terms order.** A leader calls this member only once the coordinator has had its answer to the
 new term, and each state refuses a call of an earlier term. Only a leader that doesn't say its term, as an
 old Go one, could be taken for another. So the shard compares what it shows as such a stream or snapshot
-comes, and as it has its turn: if its term is a later one, or it leads since, the stream is of an earlier
+comes, and as it has the control: if its term is a later one, or it leads since, the stream is of an earlier
 leader, and ends. A term that the coordinator repeats, as its answer was lost, fences the shard again: a
 stream that the new leader opened meanwhile ends, and the leader opens the next one.
 
-**Who doesn't wait.** The clients and `GetStatus` wait for no change. Each state
-shows itself as it starts: its term and a reader of its log, and a leader what its
-clients need, which is its quorum, its sessions and a reader of its database. The shard
-passes the call of a client on to them, and the call then goes on without the shard: so a
-change doesn't wait for a long read, nor for a write that no majority holds yet. A leader
-shows itself last as it starts, and is fenced first as it stops: a client that comes
-while the shard changes hears at once that it doesn't lead, where Go's waits, and tries
-again. While the leader attaches a follower, its clients go on, and a change that is
-refused never interrupts them. A leader that freezes its writes, for a split, shows
-that too: it refuses them at once, and the reads go on.
+**Who doesn't wait.** The clients and `GetStatus` wait for no change: they look at the state of the
+shard itself, in a `RefCell` that is borrowed only for that. A leader has what its clients need, which is
+its quorum, its sessions and a reader of its database. The shard passes the call of a client on to
+them, and the call then goes on without the shard: so a change doesn't wait for a long read, nor for
+a write that no majority holds yet. A leader is there last as it starts, and is taken away first as it
+stops: a client that comes while the shard changes hears at once that it doesn't lead, where Go's
+waits, and tries again. While the leader attaches a follower, its clients go on. A change that is refused
+never interrupts them: the state is checked, and is back in its place, before anything else runs. A
+leader that freezes its writes, for a split, refuses them at once, and the reads go on.
 
 The status of a shard that changes is the one from before the change, as Go's follower
 gives it. Only a leader that ends says so at once, and a shard that is deleted, which has no
@@ -314,9 +309,9 @@ member here from then on. A coordinator that takes over gives each member 3 s to
 is in its place, and elects a new leader otherwise: a status that waited for the install of a
 snapshot would cost an election.
 
-**A state is set directly, and a turn is for the order.** A shard is on one thread, so a read
+**A state is set directly, and the control is for the order.** A shard is on one thread, so a read
 and a write don't conflict. What one part has to know of another is a state that is set
-directly, as what a shard shows. The turns are there for the order of the changes of the
+directly. The `control` is there for the order of the changes of the
 state, so that no transition is unexpected, and for nothing else. The limit is the `await`:
 the state can change at each of them. So what is looked at before one is looked at again after
 it, or it belongs to a change, and no `RefCell` is borrowed across one.
@@ -331,29 +326,31 @@ coroutine that waits, then calls a method. It is named for what it does, as `tak
 **What ends a change early.** A change can wait for another server: an election for its
 followers, a leader for one that joins, the install of a snapshot for its next chunk. That
 server may be gone, and its connection can seem alive for two and a half minutes, until its TCP
-keep-alives have gone unanswered (`oxia_rpc::grpc::TCP_KEEPALIVE_IDLE`). So they wait in a context of the shard (`waits`), or an install in a child of it
-(`installs`), which ends that wait and nothing else. A call that ends one puts the next one there, for
-those that come from then on. What can't be cut, such as a flush, runs to its end. These cancel it:
+keep-alives have gone unanswered (`oxia_rpc::grpc::TCP_KEEPALIVE_IDLE`). So each waits in a
+context of its own, which stands in `Changing` while the change has the state. What can't be cut, such
+as a flush, runs to its end. These cancel it:
 
-- **A later term** than the one that the shard shows. The member has to take part in the election.
-  An election, a new follower and an install that wait before it end as their turn comes. The
-  others have their turn, as in Go.
+- **A later term** than the one that the shard has. The member has to take part in the election.
 - **The deletion of the shard.** A split that starts over deletes members that may still
   be installing a snapshot.
-- **The next snapshot of the leader, or its next stream**, for the install of a snapshot alone: the
-  leader gave up on that one.
+- **The end of its call**, for an election and for a follower that joins, as in Go. The coordinator gives
+  them 30 s, which the server keeps by itself, but for the election of a split child, which has no limit.
 - **The close of the shard**, whose context is the parent of that of the change.
 
-A call that the shard would refuse cancels nothing: a new term
-that pins a feature that this binary doesn't support, or the deletion of an earlier term. A
-caller that goes away cancels nothing either, but for the coordinator's `BecomeLeader`, as
-in Go, whose leader waits for its followers with the context of the call.
+An install also ends once its leader has sent nothing for 10 s: the next stream or snapshot of a leader
+that gave up on that one waits for it.
 
-A member without a term can't tell a late call from the next one: a new term, a deletion or a
-snapshot of term 3 that comes while it installs the one of the leader of term 5 ends that install.
-It ends as if the call had come before the snapshot, and loses nothing: the member had nothing yet.
-After a late new term, the leader of term 5 is refused until the next election. In Go, the late call
-waits for the install, and is then refused.
+The first two reach the change that runs, and not those that wait before them, which have their turn, as
+in Go. If that is the next snapshot of the same leader, a new term waits for it: the coordinator
+gives up on its call after 30 s, and the next one ends that snapshot. A call that the shard would
+refuse cancels nothing: a new term that pins a feature that this binary doesn't support, or the
+deletion of an earlier term. The caller of another change cancels nothing as it goes away.
+
+A member without a term can't tell a late call from the next one: a new term or a deletion of term 3 that
+comes while it installs the snapshot of the leader of term 5 ends that install. It ends as if the call had
+come before the snapshot, and loses nothing: the member had nothing yet. After a late new term, the
+leader of term 5 is refused until the next election. In Go, the late call waits for the install, and
+is then refused.
 
 **What runs while an entry is applied.** An apply waits when it reads from disk, and a
 long one, such as a range delete over many records, also yields as it goes, so that the

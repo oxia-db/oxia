@@ -12,17 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A shard on this server: what everyone holds of it, how it starts and closes, how the calls that change
-//! it have its state in turn, and what it shows to those who don't wait for them.
+//! A shard on this server: what everyone holds of it, how it opens and closes its files, and where its
+//! state is, for the calls that change it and for those who don't wait for them.
 
 use std::cell::RefCell;
 use std::fmt;
+use std::io;
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Tasks};
-use oxia_db::Database;
 #[cfg(any(test, feature = "test-util"))]
 use oxia_db::WeakDbReader;
+use oxia_db::{Database, DatabaseReader};
 use oxia_key::compare::Encoder;
 use oxia_metrics::{
     LatencyHistogram, SyncGauge, Unit, UpDownCounter, labels_for_shard, new_latency_histogram,
@@ -32,11 +33,12 @@ use roble::Fs;
 use tokio::sync::Mutex;
 
 use crate::error::ShardError;
-use crate::log::LogReader;
+use crate::log::{Log, LogReader, WatchedOffset};
 use crate::replication::ReplicationProvider;
 use crate::state::ShardState;
 use crate::state::State;
 use crate::state::leader::Serving;
+use crate::state::{CommitOffset, OpenFiles};
 use crate::{DirectorConfig, LeaderCount, Role, ShardStatus};
 
 /// A shard of a [`Director`](crate::Director), on this server, beside its other members on theirs. It
@@ -44,13 +46,13 @@ use crate::{DirectorConfig, LeaderCount, Role, ShardStatus};
 /// change it.
 ///
 /// The calls of the coordinator and of the leaders of other servers open it, and move it from one
-/// state to the next, one at a time, in the order in which they come. A call whose caller goes away before
-/// its turn never starts, and one that has started goes on to its end, but for
-/// [`become_leader`](crate::ShardControl::become_leader), which ends with its caller.
+/// state to the next, one at a time, in the order in which they come. Each goes on to its end also if its
+/// caller goes away, but for [`become_leader`](crate::ShardControl::become_leader) and
+/// [`add_follower`](crate::ShardControl::add_follower), which end with their call.
 ///
 /// None waits for another server while a call waits that the shard needs more: a later
 /// [term](crate::ShardControl::new_term) and the [deletion](crate::ShardControl::delete) of the shard
-/// [end that wait](Self::interrupt) as they come. The calls that wait before them have their turn all the
+/// end that wait as they come. The calls that wait before them have their turn all the
 /// same.
 ///
 /// Once it is [closed](Self::close), or [deleted](crate::ShardControl::delete), or once its director
@@ -212,29 +214,80 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     }
 
     /// Closes the shard, as the server shuts down, and waits until its files are closed. One that fails
-    /// to close is logged, and is closed all the same. Closing it again does nothing.
+    /// to close is logged, and is closed all the same.
+    ///
+    /// Closing it again does nothing: of two closes at once, the second returns before the files are closed.
+    /// Whoever closes a shard waits for the end of it: a close that is dropped halfway leaves the files open.
     pub async fn close(&self) {
-        let (tasks, shard) = (&self.inner.tasks, self.clone());
         // The change that runs ends, and those that wait hear that the shard is closed
-        tasks.ctx().cancel();
-        // Behind the one that runs, and to its end, even if the caller goes away
-        tasks.spawn(async move { shard.close_files().await });
-        tasks.close().await;
+        self.inner.tasks.close().await;
+        if let StatePlace::Open(state) = self.put(StatePlace::Closed) {
+            state.close(self).await;
+        }
     }
 
-    /// Closes the files, if they are open, once every reader of the database is dropped, such as those of
-    /// the reads in progress. Both close even if one fails to, which nobody but the log hears of.
-    async fn close_files(&self) {
-        let _control = self.inner.control.lock().await;
-        let StatePlace::Open(state) = self.put(StatePlace::Closed) else {
-            return;
+    /// Opens the database of the shard, in its namespace, with the key sorting `key_sorting`, or with its
+    /// own without one, then its log. They stay open from one state to the next: only a snapshot, or
+    /// another key sorting, replaces them, and only a failure has them open again.
+    ///
+    /// The database opens first, and closes last: the log opens after the last entry that the database
+    /// applied, so that its recovery discards only entries past that one, and has the database flushed
+    /// before it trims.
+    ///
+    /// The two belong together, whenever the process dies: a snapshot that takes the place of the
+    /// database makes the log void as it does, and the next open removes that one first.
+    pub(crate) async fn open_files(
+        &self,
+        key_sorting: Option<Encoder>,
+    ) -> Result<OpenFiles<F>, ShardError> {
+        let ShardInner {
+            id,
+            namespace,
+            config,
+            ..
+        } = &*self.inner;
+        let (databases, log_config) = (&config.databases, &config.log_config);
+        let remove_log = async || {
+            tracing::info!(
+                namespace,
+                shard = id,
+                "Removing the wal of the replaced database"
+            );
+            let removed = Log::remove(log_config, namespace, *id).await;
+            removed.map_err(|error| error.change_failed("failed to delete WAL"))
         };
-        let (log, db, _) = state.stop().await;
-        let log = log.close().await;
-        match db.close().await.map_err(ShardError::from).and(log) {
-            Ok(()) => tracing::info!(shard = self.inner.id, "Closed the shard"),
+        let finished = databases.finish_install(namespace, *id, remove_log);
+        finished.await?;
+        let db = databases.open(namespace, *id, key_sorting).await?;
+        let applied = WatchedOffset::at(db.reader().applied_offset());
+        let commit = CommitOffset::at(applied.get());
+        // Weak: the database closes once its last reader is dropped, and whoever still reads the log keeps
+        // this with it
+        let weak = db.reader().downgrade();
+        // The database keeps no log of its own: a crash loses what its memtables hold, which it applies
+        // again from this one. Once it has closed, it has nothing left to flush
+        let flush = async move || match weak.upgrade() {
+            Some(db) => db.flush().await.map_err(io::Error::other),
+            None => Ok(()),
+        };
+        let log = Log::open(
+            log_config,
+            &config.log_buffer,
+            namespace,
+            *id,
+            &applied,
+            commit.committed(),
+            flush,
+        );
+        match log.await {
+            Ok(log) => {
+                #[cfg(any(test, feature = "test-util"))]
+                (self.inner.files).replace(Some((db.reader().downgrade(), log.reader().clone())));
+                Ok((log, db, commit))
+            }
             Err(error) => {
-                tracing::error!(shard = self.inner.id, %error, "Closed the shard with error");
+                let _ = db.close().await;
+                Err(error)
             }
         }
     }

@@ -22,11 +22,13 @@
 //! | [`ShardControl`](crate::ShardControl) (`control`) | the coordinator | in turn, but for the status |
 //! | [`ShardReplication`](crate::ShardReplication) (`replication`) | the leader of the shard, on another server | in turn |
 //!
-//! A call that changes the shard [opens](crate::Shard::ensure_open) its files, if they aren't open, and
-//! ends what others wait for another server for, if the shard needs it more. It then waits for its
-//! [turn](crate::Shard::turn), and takes the shard from its [state](crate::Shard::with_state) to the next,
-//! or uses its [leader](crate::Shard::with_leader), for which nothing opens. A direct one doesn't wait: it
-//! takes what the shard [shows](crate::shard::View), and goes on with that while the shard changes.
+//! A call that changes the shard says each of its steps itself, in a task of the shard, which goes on to its
+//! end also if the caller goes away. It takes the `control`, which orders the changes, then
+//! [takes](crate::Shard::take) the state, for which the files open if they aren't open, has it
+//! [change](crate::state::State), and [puts](crate::Shard::put) the next one in its place. A call that only
+//! a leader takes uses [what that has](crate::Shard::leader_in), and leaves the state where it is. A direct
+//! call doesn't wait: it takes what the leader [serves](crate::Shard::leader), and goes on with that while
+//! the shard changes.
 
 mod control;
 mod reader;

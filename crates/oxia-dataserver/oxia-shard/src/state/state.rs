@@ -29,7 +29,6 @@
 //! more than one reason to refuse a change, the order is Go's, as each function below has it. A change
 //! that fails leaves the shard fenced, or without its files, for the next one to open.
 
-use std::io;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -41,7 +40,7 @@ use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::log::{Log, LogReader, WatchedOffset};
+use crate::log::{Log, LogReader};
 use crate::replication::ReplicationProvider;
 use crate::shard::{ShardInner, StatePlace};
 use crate::state::CommitOffset;
@@ -281,6 +280,19 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         Ok(ShardState::new(shard, files))
     }
 
+    /// Stops the state, and closes the files, once every reader of the database is dropped, such as those of
+    /// the reads in progress. Both close even if one fails to, which nobody but the log hears of.
+    pub(crate) async fn close(self, shard: &Shard<F, R>) {
+        let (log, db, _) = self.stop().await;
+        let log = log.close().await;
+        match db.close().await.map_err(ShardError::from).and(log) {
+            Ok(()) => tracing::info!(shard = shard.inner.id, "Closed the shard"),
+            Err(error) => {
+                tracing::error!(shard = shard.inner.id, %error, "Closed the shard with error");
+            }
+        }
+    }
+
     /// The shard on what is on disk, after a failure closed its files: it goes on with them, and still
     /// knows the commit offset that its leaders told it, `heard`. Without them if they don't open: the next call
     /// that opens the shard tries again.
@@ -302,74 +314,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         };
         commit.hear(heard);
         StatePlace::Open(ShardState::new(shard, (log, db, commit)))
-    }
-}
-
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
-    /// Opens the database of the shard, in its namespace, with the key sorting `key_sorting`, or with its
-    /// own without one, then its log. They stay open from one state to the next: only a snapshot, or
-    /// another key sorting, replaces them, and only a failure has them open again.
-    ///
-    /// The database opens first, and closes last: the log opens after the last entry that the database
-    /// applied, so that its recovery discards only entries past that one, and has the database flushed
-    /// before it trims.
-    ///
-    /// The two belong together, whenever the process dies: a snapshot that takes the place of the
-    /// database makes the log void as it does, and the next open removes that one first.
-    pub(crate) async fn open_files(
-        &self,
-        key_sorting: Option<Encoder>,
-    ) -> Result<OpenFiles<F>, ShardError> {
-        let ShardInner {
-            id,
-            namespace,
-            config,
-            ..
-        } = &*self.inner;
-        let (databases, log_config) = (&config.databases, &config.log_config);
-        let remove_log = async || {
-            tracing::info!(
-                namespace,
-                shard = id,
-                "Removing the wal of the replaced database"
-            );
-            let removed = Log::remove(log_config, namespace, *id).await;
-            removed.map_err(|error| error.change_failed("failed to delete WAL"))
-        };
-        let finished = databases.finish_install(namespace, *id, remove_log);
-        finished.await?;
-        let db = databases.open(namespace, *id, key_sorting).await?;
-        let applied = WatchedOffset::at(db.reader().applied_offset());
-        let commit = CommitOffset::at(applied.get());
-        // Weak: the database closes once its last reader is dropped, and whoever still reads the log keeps
-        // this with it
-        let weak = db.reader().downgrade();
-        // The database keeps no log of its own: a crash loses what its memtables hold, which it applies
-        // again from this one. Once it has closed, it has nothing left to flush
-        let flush = async move || match weak.upgrade() {
-            Some(db) => db.flush().await.map_err(io::Error::other),
-            None => Ok(()),
-        };
-        let log = Log::open(
-            log_config,
-            &config.log_buffer,
-            namespace,
-            *id,
-            &applied,
-            commit.committed(),
-            flush,
-        );
-        match log.await {
-            Ok(log) => {
-                #[cfg(any(test, feature = "test-util"))]
-                (self.inner.files).replace(Some((db.reader().downgrade(), log.reader().clone())));
-                Ok((log, db, commit))
-            }
-            Err(error) => {
-                let _ = db.close().await;
-                Err(error)
-            }
-        }
     }
 }
 
