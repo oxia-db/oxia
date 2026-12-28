@@ -14,3 +14,13 @@
 
 //! What the coordinator that leads runs, as `oxiad/coordinator/runtime` is in Go, with the rounds of its
 //! `scheduler`.
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "what uses it comes in the next patches")
+)]
+mod assignments;
+
+#[cfg(test)]
+#[path = "../test/cluster/mod.rs"]
+mod tests;
