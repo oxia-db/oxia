@@ -38,7 +38,7 @@ const ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 const ASSIGNMENTS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long a client waits between two puts of a key, in milliseconds.
-const PAUSE_MILLIS: std::ops::Range<u64> = 10..200;
+const PAUSE_MILLIS: std::ops::Range<u64> = 50..500;
 
 /// How long the last reads may take to find the leader of their shard.
 const READ_LIMIT: Duration = Duration::from_secs(60);

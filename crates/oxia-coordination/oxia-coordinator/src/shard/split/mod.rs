@@ -64,6 +64,24 @@
 //! yet that it doesn't lead any more, and a member that it emptied late would have told of its data before. The
 //! members refuse it in a later term.
 //!
+//! # The members that have to be emptied
+//!
+//! In the first bootstrap, a majority of each child is enough: the children are new, so a member that is down has
+//! nothing. Once a bootstrap has begun, which the term of the children tells, it takes every member. One that
+//! keeps what it had in an earlier term of the parent can have entries that the parent never committed, in the
+//! place of others that it did:
+//!
+//! ```text
+//! the parent, term 4    .. 100 | 101 .. 110    the last ones only reach one member of the child, which dies
+//! the parent, term 5    .. 100 | 101 .. 105    other entries, which are committed
+//! the two others        a snapshot at 105, and an empty log, which has no term to compare
+//! the one that is back  ends at 110, in the term 4
+//! ```
+//!
+//! No election of the child could tell that this one is wrong: it ends last, and in the highest term that there
+//! is. So the split waits for that member. If it doesn't come back in time, the split is given up, which needs
+//! nothing of the children.
+//!
 //! # The freeze
 //!
 //! The parent is only frozen once `Cutover` is stored, in the term that it has then. From the freeze to the

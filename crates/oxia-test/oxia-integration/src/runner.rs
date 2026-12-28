@@ -161,13 +161,24 @@ where
 
     fn run(&self, sim: &mut Sim) -> Result<(), compio_sim::Error> {
         sim.block_on(async {
-            let _logs = tracing::subscriber::set_default(
-                tracing_subscriber::fmt()
-                    .without_time()
-                    .with_max_level(tracing::Level::TRACE)
-                    .with_writer(std::io::sink)
-                    .finish(),
-            );
+            let _logs = if compio_sim::outside_simulation(|| std::env::var("DEBUG_LOG").is_ok()) {
+                tracing::subscriber::set_default(
+                    tracing_subscriber::fmt()
+                        .with_timer(tracing_subscriber::fmt::time::uptime())
+                        .with_max_level(tracing::Level::INFO)
+                        .with_ansi(false)
+                        .with_writer(std::io::stderr)
+                        .finish(),
+                )
+            } else {
+                tracing::subscriber::set_default(
+                    tracing_subscriber::fmt()
+                        .without_time()
+                        .with_max_level(tracing::Level::TRACE)
+                        .with_writer(std::io::sink)
+                        .finish(),
+                )
+            };
             (self.0)().await;
         })
     }

@@ -41,6 +41,10 @@ pub trait DataServerListener {
     /// The data server is unavailable: the shards that it leads need another leader.
     fn became_unavailable(&self, name: &str);
 
+    /// The data server answers again, after its health watch broke or a probe failed: it may have restarted before
+    /// anything found out, and then it leads no shard any more.
+    fn maybe_restarted(&self, name: &str);
+
     /// A handshake said that the data server supports other features than those known before: it is the
     /// first one, or the data server runs another version since.
     fn features_discovered(&self, name: &str);

@@ -20,12 +20,14 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
+use compio_sim::net;
 use compio_sim::rand::{below, chance};
 use oxia_integration::{
-    Cluster, Coordinators, Hold, Method, Step, Workload, is_steady, namespace, scenario,
+    Cluster, Coordinator, Coordinators, Hold, Method, Step, Workload, is_steady, namespace,
+    scenario,
 };
 use oxia_proto::DEFAULT_NAMESPACE;
-use oxia_proto::io::oxia::proto::v1::{ClusterStatus, ShardMetadata};
+use oxia_proto::io::oxia::proto::v1::{ClusterStatus, ShardMetadata, ShardStatus};
 
 /// How long each thing that a scenario waits for may take: a lease of 15 s expires first, and a data server that is
 /// back is tried again after a minute at most.
@@ -346,13 +348,10 @@ async fn hold_start(
     })
 }
 
-async fn sleep_up_to(limit: Duration) {
-    oxia_rt::sleep(Duration::from_millis(below(limit.as_millis() as u64))).await;
-}
-
-/// The leading coordinator is paused as it stores the new term of a shard whose data servers are all healthy, and the
-/// store arrives once the next coordinator leads, which has changed nothing yet: it is as good as its own. The shard
-/// has no leader in the status from then on, and the next coordinator has to find out, and elect one.
+/// The leading coordinator loses sight of the leader of a shard, which all the others reach, and is paused as it stores
+/// the next term. The store arrives once the next coordinator leads, which has nothing to change: it must not go
+/// through. The status would have no leader for the shard from then on, and the next coordinator gives the clients what
+/// the status says as soon as it has changed anything.
 #[test]
 fn test_late_store_leaves_no_shard_without_a_leader() {
     scenario(
@@ -362,31 +361,38 @@ fn test_late_store_leaves_no_shard_without_a_leader() {
             cluster.start_all().await.expect("the servers start");
             let coordinators = Coordinators::new(&cluster, COORDINATORS).await;
             coordinators
-                .configure(|config| config.namespaces.push(namespace(DEFAULT_NAMESPACE, 3, 3)))
+                .configure(|config| config.namespaces.push(namespace(DEFAULT_NAMESPACE, 1, 3)))
                 .await;
             coordinators.start_all().await;
             let workload = Workload::new(&cluster, DEFAULT_NAMESPACE, KEYS);
             let late = async {
                 let leader = coordinators.wait_leader(0, LIMIT).await?;
                 workload.wait_for_puts(LIMIT).await?;
-                // One data server leads nothing once it is back: a leader moves there in the next round
-                let down = below(cluster.len() as u64) as usize;
-                cluster.kill(down);
-                workload.wait_for_puts(LIMIT).await?;
-                let hold = coordinators.hold(
-                    leader,
-                    |step| matches!(step, Step::Store(status) if !has_leaders(status)),
-                );
-                cluster.start(down).await.expect("the server starts again");
+                let status = coordinators.status().await;
+                let shards = &status.namespaces[DEFAULT_NAMESPACE].shards;
+                let (&shard, stored) = shards.first_key_value().expect("it has a shard");
+                let term = stored.term;
+                let hold =
+                    coordinators.hold(leader, move |step| Point::NewTerm.is_at(step, shard, term));
+                let unseen = cluster.machine(coordinators.number(&stored.leader));
+                net::partition(coordinators.machine(leader), unseen);
                 hold.reached(LIMIT).await?;
                 let lease = coordinators.leases();
                 coordinators.pause(leader);
                 coordinators.wait_leader(lease, LIMIT).await?;
-                // Less than the time to its first round, which changes the status
+                // Less than the time to its next round
                 sleep_up_to(Duration::from_secs(20)).await;
                 drop(hold);
                 coordinators.reconnect(leader);
-                // The next coordinator changes the status, and gets to see it
+                oxia_rt::sleep(Duration::from_secs(1)).await;
+                let status = coordinators.status().await;
+                let stored = shard_of(&status, shard).map(|shard| shard.term);
+                if stored != Some(term) {
+                    return Err(format!(
+                        "the late store went through: term {stored:?}, not {term}"
+                    ));
+                }
+                // The next coordinator changes the status, and gets to see what is there
                 coordinators
                     .configure(|config| config.namespaces.push(namespace("added", 1, 3)))
                     .await;
@@ -404,7 +410,79 @@ fn test_late_store_leaves_no_shard_without_a_leader() {
     );
 }
 
-fn has_leaders(status: &ClusterStatus) -> bool {
-    let mut shards = status.namespaces.values().flat_map(|n| n.shards.values());
-    shards.all(|shard| shard.leader.is_set())
+/// Someone else elects while the coordinator that leads has nothing to do, such as one of Go that hasn't heard that it
+/// lost the leadership: it stores a term, and may get as far as to have another leader. The coordinator that leads finds
+/// it out with its next change, whatever it is, and goes on from there.
+#[test]
+fn test_election_of_an_outsider_is_taken_over() {
+    scenario(
+        "test_election_of_an_outsider_is_taken_over",
+        || async move {
+            let cluster = Cluster::new(3, NonZeroUsize::MIN);
+            cluster.start_all().await.expect("the servers start");
+            let coordinators = Coordinators::new(&cluster, 1).await;
+            coordinators
+                .configure(|config| config.namespaces.push(namespace(DEFAULT_NAMESPACE, 1, 3)))
+                .await;
+            coordinators.start_all().await;
+            let workload = Workload::new(&cluster, DEFAULT_NAMESPACE, KEYS);
+            let elections = async {
+                for (round, is_done) in [false, true].into_iter().enumerate() {
+                    let steady = coordinators.wait_status(LIMIT, "a leader", is_steady);
+                    steady.await?;
+                    workload.wait_for_puts(LIMIT).await?;
+                    sleep_up_to(Duration::from_secs(10)).await;
+                    let status = coordinators.status().await;
+                    let shards = &status.namespaces[DEFAULT_NAMESPACE].shards;
+                    let (&shard, stored) = shards.first_key_value().expect("it has a shard");
+                    let leader = coordinators.number(&stored.leader);
+                    let mut elected = None;
+                    if is_done {
+                        let instance = &status.instance_id;
+                        let term = stored.term;
+                        let outsider =
+                            Coordinator::taking_over(&cluster, instance, shard, term, leader);
+                        let next = outsider.transfer((leader + 1) % cluster.len()).await;
+                        elected = Some(next.map_err(|status| status.to_string())?);
+                    }
+                    let elected = elected.map(|leader| coordinators.data_server(leader));
+                    coordinators
+                        .change_status(|status| {
+                            let namespace = status.namespaces.get_mut(DEFAULT_NAMESPACE);
+                            let shards = namespace.map(|namespace| &mut namespace.shards);
+                            let shard = shards.and_then(|shards| shards.get_mut(&shard));
+                            let shard = shard.expect("the shard is there");
+                            shard.term += 1;
+                            shard.ensemble_caught_up = false;
+                            shard.status = if is_done {
+                                ShardStatus::SteadyState.into()
+                            } else {
+                                ShardStatus::Election.into()
+                            };
+                            shard.leader = elected.into();
+                        })
+                        .await;
+                    sleep_up_to(Duration::from_secs(10)).await;
+                    let added = format!("added-{round}");
+                    coordinators
+                        .configure(|config| config.namespaces.push(namespace(&added, 1, 3)))
+                        .await;
+                    let added = coordinators.wait_status(LIMIT, "the namespace", |status| {
+                        status.namespaces.contains_key(&added)
+                    });
+                    added.await?;
+                    workload.wait_for_puts(LIMIT).await?;
+                }
+                Ok::<_, String>(())
+            };
+            let mut failures = Vec::new();
+            failures.extend(workload.during(elections).await.err());
+            failures.extend(coordinators.verify(&workload, LIMIT).await);
+            failures
+        },
+    );
+}
+
+async fn sleep_up_to(limit: Duration) {
+    oxia_rt::sleep(Duration::from_millis(below(limit.as_millis() as u64))).await;
 }
