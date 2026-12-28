@@ -13,6 +13,7 @@
 // limitations under the License.
 //! The error of the metadata.
 
+use oxia_proto::ConfigurationInvalid;
 use oxia_proto::io::oxia::proto::v1::DataServerState;
 
 use crate::DocumentKind;
@@ -47,12 +48,27 @@ pub enum MetadataError {
         "the cluster configuration is missing, but the cluster status has namespaces: restore the configuration"
     )]
     ConfigurationMissing,
+    /// A change would leave a configuration that can't be used.
+    #[error(transparent)]
+    ConfigurationInvalid(#[from] ConfigurationInvalid),
     /// There is a namespace of this name already.
     #[error("namespace {0:?} already exists")]
     NamespaceExists(String),
     /// There is no namespace of this name.
     #[error("namespace {0:?} not found")]
     NamespaceMissing(String),
+    /// A namespace has more replicas than there are data servers.
+    #[error(
+        "namespace {namespace:?} has replicationFactor={replication_factor} but only {data_servers} servers are configured"
+    )]
+    DataServersTooFew {
+        /// The namespace.
+        namespace: String,
+        /// How many replicas it has, or would have.
+        replication_factor: u32,
+        /// How many data servers the configuration has.
+        data_servers: usize,
+    },
     /// The namespace has no such shard.
     #[error("shard {id} of namespace {namespace:?} not found")]
     ShardMissing {
@@ -61,9 +77,39 @@ pub enum MetadataError {
         /// The id of the shard.
         id: i64,
     },
+    /// There is a data server of this name already.
+    #[error("data server {0:?} already exists")]
+    DataServerExists(String),
+    /// A data server of this name left, and its name is still taken.
+    #[error("data server {name:?} already exists: it is {state:?}")]
+    DataServerLeft {
+        /// The name of the data server.
+        name: String,
+        /// Whether it still drains.
+        state: DataServerState,
+    },
     /// There is no data server of this name.
     #[error("data server {0:?} not found")]
     DataServerMissing(String),
+    /// The data server is known by its internal address, which can't change.
+    #[error(
+        "data server {0:?} has no name: set one in the configuration before changing its internal address"
+    )]
+    DataServerUnnamed(String),
+    /// A namespace needs the data server for its replicas.
+    #[error(
+        "cannot delete data server {name:?} because namespace {namespace:?} replicationFactor={replication_factor} exceeds remaining data servers={remaining}"
+    )]
+    DataServerNeeded {
+        /// The name of the data server.
+        name: String,
+        /// The namespace.
+        namespace: String,
+        /// How many replicas it has.
+        replication_factor: u32,
+        /// How many data servers there would be.
+        remaining: usize,
+    },
     /// The status of a data server is removed once it is drained only.
     #[error("data server {name:?} is {state:?}")]
     DataServerNotDrained {

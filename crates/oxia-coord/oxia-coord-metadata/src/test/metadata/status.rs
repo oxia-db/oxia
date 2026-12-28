@@ -404,6 +404,32 @@ async fn test_a_version_conflict_fails_the_changes_that_wait() {
     metadata.close().await;
 }
 
+/// An operator who edits the configuration at the same time changes nothing for the cluster.
+#[compio::test]
+async fn test_metadata_config_version_conflict_keeps_the_leadership() {
+    let store = store_with(Some(config()), Some(status())).await;
+    let (metadata, faults) = leader(&store).await;
+    faults.hold_stores();
+    let mut changed = pin!(metadata.delete_namespace("default"));
+    tokio::select! {
+        biased;
+        _ = &mut changed => panic!("it isn't stored"),
+        () = settle() => {}
+    }
+    put(&store, &config()).await;
+    faults.release_stores();
+    let error = changed.await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            MetadataError::VersionOutdated(DocumentKind::Configuration)
+        ),
+        "{error}"
+    );
+    assert_eq!(metadata.allocate_shard_ids(1).await.unwrap(), 0);
+    metadata.close().await;
+}
+
 /// The leadership goes and comes back before a store ends: the documents are loaded only once it has, with
 /// the changes that waited for the next one.
 #[compio::test]

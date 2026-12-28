@@ -16,6 +16,7 @@
 //! a cache, and their changes.
 
 mod config;
+mod config_changes;
 mod instance_id;
 mod metadata;
 mod status;

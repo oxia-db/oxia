@@ -17,8 +17,8 @@ use std::rc::Rc;
 
 use oxia_async::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::{
-    ClusterConfiguration, ClusterStatus, DataServerIdentity, Namespace, NamespaceStatus,
-    ShardMetadata,
+    ClusterConfiguration, ClusterStatus, DataServer, DataServerIdentity, Namespace,
+    NamespaceStatus, ShardMetadata,
 };
 use tokio::sync::Notify;
 
@@ -217,6 +217,13 @@ pub(crate) fn identity(name: &str) -> DataServerIdentity {
         name: Some(name.to_owned()),
         public: format!("{name}:6648"),
         internal: format!("{name}:6649"),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn data_server(name: &str) -> DataServer {
+    DataServer {
+        identity: identity(name).into(),
         ..Default::default()
     }
 }
