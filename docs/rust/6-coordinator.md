@@ -509,6 +509,31 @@ or the reverse. Proposed: a shard keeps its slot until the process ends, whoever
 it, even once it is deleted, as a shard never moves (D11). The new mode is for the shards
 that open from then on.
 
+### 5.11 In a real cluster
+
+It ran on 2026-12-27 in kind, by the Helm chart 0.0.9 with the changes of §6.1: 3 data
+servers with a coordinator beside each, while clients wrote and read back. The same runs
+were made with Go's coordinators. No acknowledged write was lost, no shard had two leaders
+in one term, and the replicas were the same at the end. The machine was shared with other
+work, so the times say how large, and not how exact.
+
+| What happens | Rust | Go |
+|---|---|---|
+| The leading coordinator dies | Another one leads up to 18 s later, once the Lease has run out. No write waits, unless a data server fails meanwhile. | The same |
+| It is paused for longer than its Lease, then goes on | Another one leads. The old one stands by. | Another one leads. The process of the old one ends. |
+| It can't reach the API server for 30 s | The same | The same |
+| Its connections to the API server go silent, and new ones work | It loses the Lease after 12.0 s, and takes it again 8 ms later, on a new connection. | Its process ends. Another one leads 17.9 s after the cut. |
+| The configuration can't be read, and a data server dies | Its shards have other leaders after 0.7 s. | The coordinators end again and again, and its shards have no leader until the repair: 67.9 s in the run. |
+| The token of its service account is replaced | It goes on. | Not tried |
+| A data server dies, and is back before the coordinator looks | Its shards have leaders 64 ms after the coordinator looks again. | They have none until the coordinator is restarted: 93 s in the run. |
+| The coordinator dies in any phase of a split | The next one finishes it, of either language. | The same |
+| A data server is down for good during a split, and led the parent | The parent takes writes with another leader. The split is given up after 5 minutes. | Not tried |
+
+- **Go and Rust take over from each other**, by one Lease or one `flock`: in 12 takeovers
+  in Kubernetes and 24 on files, with elections on both sides, and in 16 in the middle of a
+  split.
+- **The same configuration of the process** did for both.
+
 ## 6. What is left
 
 ### 6.1 Of the coordinator
