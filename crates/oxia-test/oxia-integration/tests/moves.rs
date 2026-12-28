@@ -17,10 +17,11 @@
 
 #![cfg(compio_sim)]
 
+use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use compio_sim::rand::below;
+use compio_sim::rand::{below, chance};
 use oxia_integration::{
     Cluster, Coordinators, Loss, Method, Step, Workload, is_steady, namespace, scenario,
 };
@@ -170,6 +171,60 @@ fn test_coordinator_dies_in_a_drain() {
 fn test_overtaken_drain() {
     scenario("test_overtaken_drain", || {
         replace_data_servers(&DRAIN, &[Loss::Paused, Loss::Misled])
+    });
+}
+
+/// The data servers move to other addresses, one after the other, while clients write, and the coordinator can die on
+/// the way: the members of each shard and the coordinator know the new one in the end.
+#[test]
+fn test_data_servers_move_to_other_addresses() {
+    scenario("test_data_servers_move_to_other_addresses", || async move {
+        let cluster = Cluster::new(3, NonZeroUsize::MIN);
+        cluster.start_all().await.expect("the servers start");
+        let coordinators = Coordinators::new(&cluster, 2).await;
+        coordinators
+            .configure(|config| config.namespaces.push(namespace(DEFAULT_NAMESPACE, 2, 3)))
+            .await;
+        coordinators.start_all().await;
+        let workload = Workload::new(&cluster, DEFAULT_NAMESPACE, KEYS);
+        let moves = async {
+            let mut lease = 0;
+            for i in 0..cluster.len() {
+                let leader = coordinators.wait_leader(lease, LIMIT).await?;
+                let steady = coordinators.wait_status(LIMIT, "a leader of each shard", is_steady);
+                steady.await?;
+                workload.wait_for_puts(LIMIT).await?;
+
+                let machine = cluster.machine(i);
+                // The other one that its ports listen on
+                let old: SocketAddr = cluster.internal_address(i).parse().expect("an address");
+                let new = SocketAddr::new(machine.ip6().into(), old.port()).to_string();
+                coordinators
+                    .configure(|config| {
+                        let mut servers = config.servers.iter_mut();
+                        let server = servers.find(|s| s.name_or_default() == machine.name());
+                        server.expect("it is configured").internal.clone_from(&new);
+                    })
+                    .await;
+                if chance(0.5) {
+                    sleep_up_to(Duration::from_millis(100)).await;
+                    lease = coordinators.leases();
+                    coordinators.kill(leader);
+                    coordinators.start(leader).await;
+                }
+                let known = coordinators.wait_status(LIMIT, "the new address", |status| {
+                    let members = shards(status).flat_map(|(_, shard)| &shard.ensemble);
+                    let mut members = members.filter(|m| m.name_or_default() == machine.name());
+                    is_steady(status) && members.all(|member| member.internal == new)
+                });
+                known.await?;
+            }
+            workload.wait_for_puts(LIMIT).await
+        };
+        let mut failures = Vec::new();
+        failures.extend(workload.during(moves).await.err());
+        failures.extend(coordinators.verify(&workload, LIMIT).await);
+        failures
     });
 }
 

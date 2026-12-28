@@ -75,7 +75,7 @@ impl<'c> Workload<'c> {
     /// over the hashes: each of as many shards, or of half as many, has one.
     #[must_use]
     pub fn new(cluster: &'c Cluster, namespace: &str, keys: usize) -> Self {
-        let part_of = |name: &str| u64::from(xxh332(name.as_bytes())) * keys as u64 >> 32;
+        let part_of = |name: &str| (u64::from(xxh332(name.as_bytes())) * keys as u64) >> 32;
         let keys = (0..keys).map(|n| Key {
             name: (0..)
                 .map(|i| format!("key-{n}-{i}"))
