@@ -17,10 +17,12 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread;
 
+use buffa::Message;
 use clap::Parser;
 use compio::runtime::Runtime;
 use grpc_compio::server::{Call, Service};
 use oxia_error::{Code, Status};
+use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_rpc::tests::TestServer;
 use tokio::sync::oneshot;
 

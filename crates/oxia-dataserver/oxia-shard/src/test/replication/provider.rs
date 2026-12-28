@@ -26,6 +26,8 @@ use super::*;
 /// A target that isn't `host:port`, to fail making the connection.
 const INVALID_TARGET: &str = "%zz://invalid";
 
+const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
+
 #[compio::test]
 async fn test_replication_rpc_provider_get_replicate_stream_invalid_target() {
     let provider = GrpcReplicationProvider::new(None, String::new);
@@ -58,15 +60,10 @@ async fn test_replication_rpc_provider_truncate() {
         .into(),
         ..Default::default()
     };
-    let response = provider.truncate(&target(&server), &request).await.unwrap();
+    let response = provider.truncate(&target(&server), request).await.unwrap();
     let head = response.head_entry_id.as_option().unwrap();
     assert_eq!((head.term, head.offset), (2, 9));
-    // The same, through the trait of the leaders' calls
-    let response = ReplicationProvider::truncate(&*provider, &target(&server), &request)
-        .await
-        .unwrap();
-    assert_eq!(response.head_entry_id.offset, 9);
-    assert_eq!(fake.events(), [r#"truncate Some("instance-1")"#; 2]);
+    assert_eq!(fake.events(), [r#"truncate Some("instance-1")"#]);
     provider.close().await;
     server.close().await;
 }
@@ -81,7 +78,7 @@ async fn test_replication_rpc_provider_truncate_error() {
         ..Default::default()
     };
     let status = provider
-        .truncate(&target(&server), &request)
+        .truncate(&target(&server), request)
         .await
         .unwrap_err();
     assert_eq!(
@@ -116,7 +113,7 @@ async fn test_replication_rpc_provider_truncate_invalid_target() {
         term: 1,
         ..Default::default()
     };
-    assert!(provider.truncate(INVALID_TARGET, &request).await.is_err());
+    assert!(provider.truncate(INVALID_TARGET, request).await.is_err());
     provider.close().await;
 }
 
@@ -235,7 +232,7 @@ async fn test_replication_rpc_provider_calls_to_a_refused_port() {
         term: 1,
         ..Default::default()
     };
-    let status = provider.truncate(&refused, &request).await.unwrap_err();
+    let status = provider.truncate(&refused, request).await.unwrap_err();
     assert_eq!(status.code(), Code::Unavailable, "{status}");
     let stream = provider.get_replicate_stream(&refused, DEFAULT_NAMESPACE, 1, 1, &[]);
     assert!(stream.await.is_err());

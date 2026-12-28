@@ -84,15 +84,16 @@ pub trait ReplicateStreamProvider {
 /// interface, which [`GrpcReplicationProvider`] implements: the leader is generic
 /// over it. The followers take them with [`ShardReplication`](crate::ShardReplication).
 pub trait ReplicationProvider: ReplicateStreamProvider {
-    /// Calls `Truncate` on `follower` with `request`, as Go's `Truncate`.
+    /// Calls `Truncate` on `follower` with `request`, within 30 s, as Go's `Truncate`.
     ///
     /// # Errors
     ///
-    /// The status that the call ended with.
+    /// The status that the call ended with, such as the follower's, or `DeadlineExceeded` after
+    /// 30 s.
     fn truncate(
         &self,
         follower: &str,
-        request: &TruncateRequest,
+        request: TruncateRequest,
     ) -> impl Future<Output = Result<TruncateResponse, Status>>;
 
     /// Closes the provider, as Go's `Close`: the calls of its streams that

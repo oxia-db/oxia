@@ -276,13 +276,13 @@ impl ReplicationProvider for FakeReplicationProvider {
     async fn truncate(
         &self,
         follower: &str,
-        request: &TruncateRequest,
+        request: TruncateRequest,
     ) -> Result<TruncateResponse, Status> {
         self.truncates
             .borrow_mut()
             .push((follower.to_owned(), request.clone()));
         until(&self.changed, || (!self.block_truncate.get()).then_some(())).await;
-        (self.truncate.borrow_mut())(follower, request)
+        (self.truncate.borrow_mut())(follower, &request)
     }
 
     async fn close(&self) {

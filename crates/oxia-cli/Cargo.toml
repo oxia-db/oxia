@@ -39,10 +39,9 @@ oxia-logging.workspace = true
 oxia-yaml.workspace = true
 # The messages and the call of `health`
 buffa.workspace = true
-bytes.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
-http.workspace = true
+grpc-compio.workspace = true
 # The logger, whose level follows the configuration of --sconfig, and the metrics
 oxia-server.workspace = true
 oxia-config.workspace = true
@@ -75,7 +74,8 @@ compio-dst = { workspace = true, features = ["macros", "polling"] }
 tikv-jemallocator = { workspace = true, features = ["background_threads"] }
 
 [dev-dependencies]
-grpc-compio.workspace = true
+bytes.workspace = true
+http.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-error.workspace = true
 # The bug that the tests of `server` put in the logger

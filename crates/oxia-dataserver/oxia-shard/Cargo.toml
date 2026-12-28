@@ -27,6 +27,7 @@ buffa.workspace = true
 bytes.workspace = true
 fanwal.workspace = true
 futures-util.workspace = true
+grpc-compio.workspace = true
 http.workspace = true
 oxia-async.workspace = true
 oxia-backoff.workspace = true
@@ -46,7 +47,6 @@ tokio = { workspace = true, features = ["macros", "sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
-grpc-compio.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-db = { workspace = true, features = ["test-util"] }
 # The counter of the bytes that the tests of the data path allocate (D39)

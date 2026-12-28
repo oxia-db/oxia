@@ -19,11 +19,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use buffa::Message;
+use grpc_compio::Request;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_error::{Code, Status};
 use oxia_proto::replication::{
     Ack, Append, SnapshotChunk, SnapshotResponse, TruncateRequest, TruncateResponse,
 };
+use oxia_proto::services::decode_response;
+use oxia_proto::services::replication::oxia_log_replication_client::OxiaLogReplicationClient;
 use oxia_rpc::client::{ClientPool, ClientStream};
 use oxia_rpc::headers::{
     METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM,
@@ -37,9 +40,12 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
 const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
 const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
-const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
 
 /// The stream of a call whose requests are `Req`, and its responses `Res`.
+///
+/// Not a generated client's, which takes the requests as a stream: that would put a channel before
+/// each entry, and it returns only with the headers of the response, which Go's follower sends with
+/// its first ack. And a snapshot whose files can't be read would end as one that is complete.
 #[derive(Debug)]
 pub struct TypedStream<Req, Res> {
     stream: ClientStream,
@@ -47,25 +53,9 @@ pub struct TypedStream<Req, Res> {
 }
 
 impl<Req: Message, Res: Message> TypedStream<Req, Res> {
-    fn new(stream: ClientStream) -> Self {
-        TypedStream {
-            stream,
-            messages: PhantomData,
-        }
-    }
-
     async fn send_message(&self, request: &Req) -> Result<(), Status> {
         self.stream.send_message(request.encode_to_bytes()).await
     }
-}
-
-/// The message in `bytes`, or `Internal`, as grpc-go fails a message that
-/// doesn't decode.
-fn decode<M: Message>(bytes: &[u8]) -> Result<M, Status> {
-    M::decode_from_slice(bytes).map_err(|error| {
-        let message = format!("grpc: failed to unmarshal the received message: {error}");
-        Status::new(Code::Internal, message)
-    })
 }
 
 impl ReplicateClient for TypedStream<Append, Ack> {
@@ -75,7 +65,7 @@ impl ReplicateClient for TypedStream<Append, Ack> {
 
     async fn recv(&self) -> Result<Option<Ack>, Status> {
         let message = self.stream.message().await?;
-        message.map(|message| decode(&message)).transpose()
+        message.map(|message| decode_response(&message)).transpose()
     }
 }
 
@@ -86,7 +76,7 @@ impl SendSnapshotClient for TypedStream<SnapshotChunk, SnapshotResponse> {
 
     async fn close_and_recv(self) -> Result<SnapshotResponse, Status> {
         self.stream.close_send();
-        decode(&self.stream.single().await?)
+        decode_response(&self.stream.single().await?)
     }
 }
 
@@ -113,25 +103,6 @@ impl GrpcReplicationProvider {
         })
     }
 
-    /// Calls `Truncate` on `follower` with `request`, within 30 s, as Go's
-    /// `Truncate`.
-    ///
-    /// # Errors
-    ///
-    /// The status that the call ended with, such as the follower's, or
-    /// `DeadlineExceeded` after 30 s.
-    pub async fn truncate(
-        &self,
-        follower: &str,
-        request: &TruncateRequest,
-    ) -> Result<TruncateResponse, Status> {
-        let client = self.pool.connect(follower)?;
-        let request = request.encode_to_bytes();
-        let timeout = Some(RPC_TIMEOUT);
-        let response = client.invoke(TRUNCATE, request, HeaderMap::new(), timeout);
-        decode(&response.await?)
-    }
-
     /// Opens a stream of `method` to `follower`, with the headers of a shard.
     async fn open<Req: Message, Res: Message>(
         &self,
@@ -148,8 +119,10 @@ impl GrpcReplicationProvider {
                 .map_err(|_| Status::new(Code::Internal, format!("malformed metadata {name:?}")))?;
             headers.append(HeaderName::from_static(name), value);
         }
-        let stream = client.open(method, headers, None).await?;
-        Ok(TypedStream::new(stream))
+        Ok(TypedStream {
+            stream: client.open(method, headers, None).await?,
+            messages: PhantomData,
+        })
     }
 }
 
@@ -166,9 +139,12 @@ impl ReplicationProvider for GrpcReplicationProvider {
     async fn truncate(
         &self,
         follower: &str,
-        request: &TruncateRequest,
+        request: TruncateRequest,
     ) -> Result<TruncateResponse, Status> {
-        GrpcReplicationProvider::truncate(self, follower, request).await
+        let mut request = Request::new(request);
+        request.set_timeout(RPC_TIMEOUT);
+        let client = OxiaLogReplicationClient::new(self.pool.connect(follower)?);
+        Ok(client.truncate(request).await?.into_inner())
     }
 
     async fn close(&self) {

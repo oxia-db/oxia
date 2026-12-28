@@ -149,7 +149,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             .inner
             .config
             .replication_provider
-            .truncate(member, &request);
+            .truncate(member, request);
         let truncated = ctx.run_until_cancelled(truncated).await;
         let head = truncated.ok_or_else(|| shard.interrupted())??.head_entry_id;
         tracing::info!(
