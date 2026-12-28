@@ -178,14 +178,16 @@ async fn test_runtime_compute_new_assignments_retries_status_load_error() {
     let mut published = leader.assignments.watch();
     assert_eq!(leaders(&*published.next().await, "ns").len(), 2);
 
-    // A store that fails leaves no snapshot of the status
+    // A store that fails leaves no snapshot of the status, and the next loads fail
+    fixture.faults.status_loads.set(2);
     fixture.faults.status_stores.set(1);
     let stored = leader.metadata.allocate_shard_ids(1).await;
     stored.unwrap_err();
-    fixture.faults.status_loads.set(2);
     leader.assignments_changed.notify_one();
-    assert_eq!(leaders(&*published.next().await, "ns").len(), 2);
-    assert_eq!(fixture.faults.status_loads.get(), 0);
+    // Those of the passes that fail may come first
+    while fixture.faults.status_loads.get() > 0 {
+        assert_eq!(leaders(&*published.next().await, "ns").len(), 2);
+    }
     leader.close().await;
 }
 
