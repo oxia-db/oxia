@@ -270,8 +270,11 @@ the real compio. It appears in no test of theirs.
   above are built, the scenarios check each key with the `History` of their puts
   (acknowledged, refused or unknown) once the followers have caught up
   (`wait_caught_up`, `check_history`), and compare the records of the members, each of
-  which leads in turn (`check_members`). A nightly run also draws the shape of the cluster
-  from the seed.
+  which leads in turn (`check_members`). Those with real coordinators also check what these
+  did (`Coordinators::check`): a term of a shard is of one coordinator and has one leader,
+  nothing in the status goes back, no shard loses two members at once, and a data server is
+  drained only once each shard that had it has caught up without it. A nightly run also
+  draws the shape of the cluster from the seed.
 
   These scenarios hold the shard to what its design relies on:
 
