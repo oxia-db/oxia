@@ -435,7 +435,7 @@ impl TestServer {
         assert!(format!("{:?}", public.0).starts_with("GrpcServer { address: 127.0.0.1:"));
         let data = DataSlots::new(ctx, slot_config, shared, &bridge, public, internal);
         assert!(format!("{data:?}").starts_with("DataSlots { config: DataSlotConfig {"));
-        let (data, ctl) = (data.bootstrap(), ctl.bootstrap());
+        let ((data, _), ctl) = (data.bootstrap(), ctl.bootstrap());
         data.ready().await.unwrap();
         ctl.ready().await.unwrap();
         TestServer {

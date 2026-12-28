@@ -75,13 +75,14 @@ tikv-jemallocator = { workspace = true, features = ["background_threads"] }
 bytes.workspace = true
 http.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
+oxia-rt.workspace = true
 oxia-error.workspace = true
 # The bug that the tests of `server` put in the logger
 tracing-subscriber.workspace = true
 # The certificates of the TLS tests of `health`
 rcgen.workspace = true
-# The signals that the tests send to a server
-rustix.workspace = true
+# The signals that the tests send to a server, and its sockets
+rustix = { workspace = true, features = ["net"] }
 tokio = { workspace = true, features = ["macros", "sync"] }
 
 [lints]

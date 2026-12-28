@@ -162,7 +162,8 @@ async fn test_standalone_panics_when_a_slot_does() {
     let _failed = start(&client, GET_SHARD_ASSIGNMENTS, &[], &[b"\x0a\x01a"]).await;
     panicked.recv().await.unwrap();
     let panic = server.panicked().await;
-    assert!(panic.contains("slot data-0 panicked"), "{panic}");
+    let expected = "a data slot of the data server failed: ";
+    assert!(panic.starts_with(expected), "{panic}");
 }
 
 #[compio::test]

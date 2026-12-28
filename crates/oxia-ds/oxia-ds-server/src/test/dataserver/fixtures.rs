@@ -159,7 +159,10 @@ impl Running {
     pub(super) async fn panicked(self) -> String {
         let ended = oxia_rt::timeout(LIMIT, self.serving).await;
         match ended.expect("the server goes on") {
-            Err(JoinError::Panicked(panic)) => *panic.downcast::<String>().unwrap(),
+            Err(JoinError::Panicked(panic)) => match panic.downcast::<&str>() {
+                Ok(message) => (*message).to_owned(),
+                Err(panic) => *panic.downcast::<String>().unwrap(),
+            },
             ended => panic!("{ended:?}"),
         }
     }

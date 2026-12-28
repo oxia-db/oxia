@@ -2459,6 +2459,7 @@ dependencies = [
  "oxia-panic",
  "oxia-proto",
  "oxia-rpc",
+ "oxia-rt",
  "oxia-signal",
  "oxia-tls",
  "oxia-yaml",
