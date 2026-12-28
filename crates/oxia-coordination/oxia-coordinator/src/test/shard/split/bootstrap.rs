@@ -166,6 +166,47 @@ async fn test_split_controller_run_bootstrap_requires_a_majority_of_each_child()
     controller.close().await;
 }
 
+/// Once a bootstrap has begun, a member that can't be emptied may have entries of an earlier term, which the parent
+/// never committed: the split waits for it, and streams to nobody. The children say so in what is stored, also those
+/// of Go's coordinator, which start in the term 0, and after another coordinator took over.
+#[compio::test]
+async fn test_a_bootstrap_that_isnt_the_first_one_empties_every_member() {
+    for before in [0, TERM - 1, TERM] {
+        let (cluster, controller, mut split) = idle_in(SplitPhase::CatchUp).await;
+        for (_, child) in &mut split.children {
+            child.term = before;
+        }
+        cluster.store_split(&split).await;
+        // A bootstrap in this term is one of this coordinator
+        cluster.ends_observers("s1", 18);
+        cluster.empties(&["l1", "l2", "r1", "r2", "r3"]);
+        cluster.get("l3").fail(unreachable());
+        let error = controller.bootstrap(&split).await.unwrap_err();
+        assert!(
+            matches!(error, CoordinatorError::SplitNotReady(_)),
+            "{before}: {error}"
+        );
+        assert_eq!(cluster.calls_of("s1", "AddFollower"), Vec::<String>::new());
+        let split = cluster.split().await;
+        assert_eq!(split.parent.split.phase, SplitPhase::Bootstrap);
+
+        // One that has entries is as one that doesn't answer
+        cluster.get("l3").recover();
+        let l3 = cluster.get("l3");
+        l3.delete_shard.answer(Ok(Default::default()));
+        cluster.fences("l3", TERM - 1, 110);
+        cluster.empties(&["l1", "l2", "r1", "r2", "r3"]);
+        controller.bootstrap(&split).await.unwrap_err();
+        assert_eq!(cluster.calls_of("s1", "AddFollower"), Vec::<String>::new());
+
+        cluster.empties(&CHILDREN);
+        cluster.takes_observers("s1", 6);
+        controller.bootstrap(&split).await.unwrap();
+        assert_eq!(cluster.calls_of("s1", "AddFollower").len(), 6);
+        controller.close().await;
+    }
+}
+
 /// The members have the data of an earlier term of the parent: it is deleted in the new one, before the leader of
 /// the new term streams to them: Go's TestSplitController_BootstrapResetsChildMembersAfterParentElection.
 #[compio::test]

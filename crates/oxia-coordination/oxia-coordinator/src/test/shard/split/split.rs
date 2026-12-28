@@ -637,3 +637,33 @@ async fn test_a_split_stops_as_the_namespace_is_deleted() {
     assert!(!cluster.shard().await.split.is_set());
     controller.close().await;
 }
+
+/// The parent elects as a data server that has a child too dies: the split starts over, waits for it, and is given
+/// up without it. The parent goes on in the meantime, and never freezes.
+#[compio::test]
+async fn test_a_split_that_starts_over_without_a_member_is_given_up() {
+    let mut split = split_in(SplitPhase::CatchUp);
+    let metadata = split.parent.split.get_or_insert_default();
+    metadata.parent_term_at_bootstrap = TERM - 1;
+    for (_, child) in &mut split.children {
+        child.term = TERM - 1;
+    }
+    let mut cluster = cluster_of(&split).await;
+    cluster.periods.split = Duration::from_millis(100);
+    cluster.serves_parent();
+    cluster.get("l1").fail(unreachable());
+    for _ in 0..100 {
+        cluster.empties(&["l2", "l3", "r1", "r2", "r3"]);
+        cluster.ends_observers("s1", 6);
+    }
+    cluster.elects_parent();
+    let controller = cluster.controller();
+    let parent = cluster.wait_for_abort().await;
+    // The bootstrap had begun in the term of the parent
+    assert_eq!(parent.term, TERM + 1);
+    for name in PARENT {
+        assert_eq!(cluster.calls_of(name, "AddFollower"), Vec::<String>::new());
+        assert_eq!(cluster.calls_of(name, "FreezeShard"), Vec::<String>::new());
+    }
+    controller.close().await;
+}
