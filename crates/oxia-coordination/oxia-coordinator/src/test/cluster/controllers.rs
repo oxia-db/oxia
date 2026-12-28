@@ -96,9 +96,11 @@ async fn test_runtime_new_keeps_addresses_and_metadata_of_draining_data_server_a
         config.servers[0].internal = "new:8191".to_owned();
         config.server_metadata.insert("s1".to_owned(), zone("new"));
         let fixture = Fixture::new(config, status).await;
+        let metadata = fixture.standby("coordinator-0").await;
+        metadata.become_leader().await.unwrap();
         // Without a shard, its drain ends once it can be stored
         fixture.faults.status_stores.set(usize::MAX);
-        let leader = fixture.lead().await;
+        let leader = fixture.start(metadata);
         eventually(|| !leader.states().is_empty()).await;
         assert_eq!(address(&leader, "s1"), expected);
         fixture.faults.status_stores.set(0);
@@ -195,9 +197,12 @@ async fn test_runtime_became_unavailable_keeps_draining_node() {
 async fn test_runtime_became_drained_closes_draining_node() {
     let status = with_data_servers(status(&[]), &[("s1", DRAINING)]);
     let fixture = Fixture::new(config(&["s2"], &[]), status).await;
+    let metadata = fixture.standby("coordinator-0").await;
+    fixture.faults.is_config_broken.set(true);
+    metadata.become_leader().await.unwrap();
     // The drain waits until it can be stored
     fixture.faults.status_stores.set(usize::MAX);
-    let leader = fixture.lead_without_config().await;
+    let leader = fixture.start(metadata);
     eventually(|| !leader.states().is_empty()).await;
     let controller = Rc::clone(&leader.data_servers.borrow()["s1"]);
     fixture.faults.status_stores.set(0);
