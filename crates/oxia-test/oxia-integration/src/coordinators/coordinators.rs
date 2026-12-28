@@ -338,6 +338,22 @@ impl<'c> Coordinators<'c> {
         stored.expect("nobody else changed it");
     }
 
+    /// Makes `change` on the status that is stored, as a coordinator does that nobody knows of, such as one of Go that
+    /// hasn't heard that it lost the leadership: it loads the status right before.
+    ///
+    /// # Panics
+    ///
+    /// As [`config`](Self::config).
+    pub async fn change_status(&self, change: impl FnOnce(&mut ClusterStatus)) {
+        let loaded = self.operator.load::<ClusterStatus>().await;
+        let mut loaded = loaded.expect("a status");
+        change(&mut loaded.document);
+        let stored = self.operator.store(&loaded.document, &loaded.version).await;
+        stored.expect("nobody else changed it");
+        self.record
+            .change(|state| state.statuses.push(loaded.document));
+    }
+
     /// Breaks the configuration that is stored, which no coordinator can read any more, or repairs it.
     ///
     /// # Panics
