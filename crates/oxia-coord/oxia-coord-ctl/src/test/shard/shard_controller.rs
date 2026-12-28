@@ -220,6 +220,7 @@ async fn test_controller_run_stops_when_split_is_aborted() {
     cluster.periods.periodic_tasks = Duration::from_millis(2);
     let controller = cluster.controller();
     controller.data_server_failed("s1");
+    controller.data_server_maybe_restarted("s1");
     controller.refresh();
     settled(&controller).await;
     oxia_rt::sleep(4 * cluster.periods.periodic_tasks).await;

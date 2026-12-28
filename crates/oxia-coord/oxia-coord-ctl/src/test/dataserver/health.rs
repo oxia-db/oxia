@@ -62,6 +62,8 @@ async fn test_data_server_controller_health_ping_with_retries_tolerates_transien
         eventually(|| health.failing_checks() == 0).await;
         let checks = health.checks();
         eventually(|| health.checks() > checks).await;
+        // It may have restarted between two probes
+        assert_eq!(fixture.event().await, fixture.maybe_restarted());
     }
     assert_eq!(fixture.events(), []);
     assert!(controller.is_available());
@@ -136,7 +138,7 @@ async fn test_ping_health_counts_again_after_a_change() {
     eventually(|| health.failing_checks() == 0).await;
     let checks = health.checks();
     eventually(|| health.checks() > checks).await;
-    assert_eq!(fixture.events(), []);
+    assert_eq!(fixture.event().await, fixture.maybe_restarted());
     assert!(controller.is_available());
     closes(controller).await;
 }
@@ -196,6 +198,10 @@ async fn test_data_server_controller_verify_after_watch_failure_does_not_fence_a
     // Opened again once the data server is verified
     eventually(|| health.watches() == 2).await;
     assert_eq!(health.checks(), checks + 1);
+    // After the probe that answers, then after the watch that does
+    for _ in 0..2 {
+        assert_eq!(fixture.event().await, fixture.maybe_restarted());
+    }
     assert_eq!(fixture.events(), []);
     assert!(controller.is_available());
     closes(controller).await;
@@ -234,7 +240,8 @@ async fn test_data_server_controller_verify_after_watch_failure_tolerates_transp
     assert_tolerated(Status::cancelled("transport is closing")).await;
 }
 
-/// A probe that fails with `status` after the watch broke leaves the data server available.
+/// A probe that fails with `status` after the watch broke leaves the data server available. The owner hears that it may
+/// have restarted once the watch answers again.
 async fn assert_tolerated(status: Status) {
     let fixture = Fixture::new().await;
     let controller = fixture.start_available(SLOW_PING).await;
@@ -243,6 +250,7 @@ async fn assert_tolerated(status: Status) {
     health.send_to_watches(&Err(status));
     eventually(|| health.watches() == 2).await;
     assert_eq!(health.failing_checks(), 0);
+    assert_eq!(fixture.event().await, fixture.maybe_restarted());
     assert_eq!(fixture.events(), []);
     assert!(controller.is_available());
     closes(controller).await;

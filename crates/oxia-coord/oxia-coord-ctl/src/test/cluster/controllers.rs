@@ -191,6 +191,35 @@ async fn test_runtime_became_unavailable_keeps_draining_node() {
     leader.close().await;
 }
 
+/// A data server whose watch broke answers again, and may have restarted: each shard that it leads asks it, and elects,
+/// as it says that it leads none.
+#[compio::test]
+async fn test_runtime_maybe_restarted_notifies_the_shards() {
+    let status = status(&[("ns", &[(0, shard(&["s1"])), (1, shard(&["s1"]))])]);
+    let fixture = Fixture::serving(&["s1"], config(&["s1"], &[]), status).await;
+    let leader = fixture.lead_without_config().await;
+    let health = &fixture.server("s1").health;
+    eventually(|| leader.are_available(&["s1"]) && health.watches() > 0).await;
+    let elected = fixture
+        .wait_for(|status| {
+            let mut shards = status.namespaces["ns"].shards.values();
+            shards.all(|shard| shard.ensemble_caught_up)
+        })
+        .await;
+    let first = &elected.namespaces["ns"].shards;
+
+    health.send_to_watches(&Err(oxia_error::Status::internal("stream reset")));
+    fixture
+        .wait_for(|status| {
+            let mut shards = status.namespaces["ns"].shards.iter();
+            shards.all(|(id, shard)| {
+                shard.term > first[id].term && shard.status == ShardStatus::SteadyState
+            })
+        })
+        .await;
+    leader.close().await;
+}
+
 /// The controller of a data server goes once it is drained, and that of a shard once it is deleted. Go's
 /// TestRuntimeCloseWaitsForDrainedDataServerClose too: the cluster closes with nothing left of them.
 #[compio::test]

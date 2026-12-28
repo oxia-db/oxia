@@ -44,6 +44,7 @@ mod election;
 mod ensemble;
 mod features;
 mod metrics;
+mod restart;
 mod shard_controller;
 mod split;
 

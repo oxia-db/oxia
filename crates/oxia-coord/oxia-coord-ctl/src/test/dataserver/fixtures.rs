@@ -42,6 +42,7 @@ pub(crate) const POLICY: HealthCheckPolicy = HealthCheckPolicy {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Event {
     Unavailable(String),
+    MaybeRestarted(String),
     Drained(String),
 }
 
@@ -51,6 +52,11 @@ struct Owner(RefCell<Vec<Event>>);
 impl DataServerListener for Owner {
     fn became_unavailable(&self, name: &str) {
         let event = Event::Unavailable(name.to_owned());
+        self.0.borrow_mut().push(event);
+    }
+
+    fn maybe_restarted(&self, name: &str) {
+        let event = Event::MaybeRestarted(name.to_owned());
         self.0.borrow_mut().push(event);
     }
 
@@ -143,6 +149,10 @@ impl Fixture {
 
     pub(crate) fn unavailable(&self) -> Event {
         Event::Unavailable(self.identity.name_or_default().to_owned())
+    }
+
+    pub(crate) fn maybe_restarted(&self) -> Event {
+        Event::MaybeRestarted(self.identity.name_or_default().to_owned())
     }
 
     pub(crate) fn drained(&self) -> Event {
