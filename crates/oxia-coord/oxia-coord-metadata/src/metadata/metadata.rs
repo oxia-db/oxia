@@ -54,8 +54,8 @@ pub struct Metadata<P: MetadataProvider> {
     pub(super) status_turn: Mutex<()>,
 
     pub(super) config: RefCell<Config>,
-    /// The turn of those that load the configuration: what one read before never replaces what another read
-    /// after it.
+    /// The turn of those that load the configuration, or store it: what one read before another's store
+    /// never replaces it.
     pub(super) config_turn: Mutex<()>,
 
     load_latency: LatencyHistogram,

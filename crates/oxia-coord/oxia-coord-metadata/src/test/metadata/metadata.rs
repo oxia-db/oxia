@@ -259,8 +259,12 @@ async fn test_metadata_changes_after_leadership_loss_fail() {
     store.revoke_leadership();
     metadata.leadership_lost().await;
 
-    let error = metadata.allocate_shard_ids(1).await.unwrap_err();
-    assert!(matches!(error, MetadataError::LeadershipLost), "{error}");
+    for error in [
+        metadata.allocate_shard_ids(1).await.unwrap_err(),
+        metadata.delete_namespace("default").await.unwrap_err(),
+    ] {
+        assert!(matches!(error, MetadataError::LeadershipLost), "{error}");
+    }
     assert_eq!(faults.stores.get(), 0);
     // What it reads is what a standby answers with
     metadata.status().await.unwrap();
@@ -302,6 +306,7 @@ async fn test_metadata_gives_up_once_closed() {
             .delete_shard_status("default", 0)
             .await
             .unwrap_err(),
+        metadata.delete_namespace("default").await.unwrap_err(),
     ] {
         assert!(matches!(error, MetadataError::Closed), "{error}");
     }
