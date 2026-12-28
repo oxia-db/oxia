@@ -24,6 +24,7 @@ mod kv;
 mod range_scan;
 mod read_errors;
 mod snapshots;
+mod stops;
 mod write_batch;
 
 pub use self::dir_fs::DirFs;

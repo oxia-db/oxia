@@ -65,7 +65,8 @@ impl<F: Fs> Factory<F> {
     /// key encoding `key_sorting`, or with its own when that is `None`, as
     /// Go's `NewKV`. A store in another encoding is converted to it, and a
     /// conversion, or the installation of a snapshot, that stopped before it
-    /// did is finished or undone (`formats`).
+    /// did is finished or undone (`formats`). A store whose creation stopped is
+    /// made anew.
     ///
     /// # Errors
     ///
@@ -93,15 +94,21 @@ impl<F: Fs> Factory<F> {
             dir: dir.clone(),
             source,
         };
+        // Before anyone reads its marker, which can be empty
+        let removed = formats::remove_unfinished(&self.env.fs, &dir).await;
+        removed.map_err(failed)?;
         // Before a conversion, whose copy doesn't have the mark
         if has_install_mark(&self.env.fs, &dir).await.map_err(failed)? {
             return Err(DbError::UnfinishedInstall { dir });
         }
         let encoder = formats::key_encoder(&self.env.fs, &dir, key_sorting).await?;
         conversion.check_convert_db(encoder).await?;
+        // One that has files is never made again: without a marker of its MANIFEST, it has lost what it held
+        let exists = formats::holds_files(&self.env.fs, &dir).await;
+        let exists = exists.map_err(failed)?;
         let marked = formats::create_marker(&self.env.fs, &dir, encoder).await;
         marked.map_err(failed)?;
-        let mut options = Options::new().create_if_missing(true);
+        let mut options = Options::new().create_if_missing(!exists);
         if let Some(provider) = &self.config.meter_provider {
             // The labels of Go's `metric.LabelsForShard`
             options = options.meter_provider(&**provider).metric_attributes(&[

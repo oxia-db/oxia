@@ -315,8 +315,9 @@ async fn test_create_marker_leaves_up_to_date_marker_alone() {
 async fn test_kv_db_conversion_skips_unknown_marker() {
     simulate(async |factory, fs| {
         let dir = factory.dir(NAMESPACE, 0);
+        let made = factory.new_kv(NAMESPACE, 0, Some(Encoder::Natural)).await;
+        made.unwrap().close().await.unwrap();
         write_marker(&fs, &dir, b"unknown-format").await;
-
         let kv = factory
             .new_kv(NAMESPACE, 0, Some(Encoder::Natural))
             .await
@@ -337,7 +338,7 @@ async fn test_kv_db_conversion_fails_when_marker_is_unreadable() {
         write_marker(&fs, &factory.dir(NAMESPACE, 0), b"natural").await;
         // After the looks for the store, the mark of an install and the backup,
         // and the marker's open
-        fs.fail_at(6);
+        fs.fail_at(7);
         let err = factory
             .new_kv(NAMESPACE, 0, Some(Encoder::Natural))
             .await
@@ -723,13 +724,13 @@ fn test_get_key_encoder_without_directory() {
     });
 }
 
-/// Writes a marker that holds `name`, and syncs it.
+/// Writes a marker that holds `name`, beside a table: alone, it is what a creation that stopped leaves.
 async fn write_marker(fs: &SimFs, dir: &Path, name: &[u8]) {
-    fs.mkdir_all(dir).await.unwrap();
     let disk = fs.create(&dir.join(MARKER_FILE_NAME)).await.unwrap();
     let (written, _) = disk.write(WriteBuf::new(name.to_vec()), 0, ()).await;
     written.unwrap();
     disk.sync(()).await.unwrap();
+    fs.create(&dir.join("000004.sst")).await.unwrap();
 }
 
 fn db_path(factory: &Factory<FaultFs>) -> PathBuf {

@@ -297,6 +297,11 @@ converted when it opens: copied into `shard-<id>-tmp-<encoding>`, swapped in thr
 start. The Rust server does the same conversion, through the same directory names, so
 that either implementation finishes what the other left.
 
+That file is the first that a new store gets, and the `marker.manifest.*` of Pebble's the last. If the creation stops
+in between, by the death of the process or a crash, the next open of the Rust server removes what is there, and makes the
+store anew. It does so only if nothing is there but what a creation leaves: a store keeps no log of its own, so all that
+it held for good is in a table. A store that has other files, but no `marker.manifest.*`, is damaged, and is refused.
+
 A directory with no marker is in a third, older encoding: raw keys under a comparer of
 Oxia's own (`oxia-slash-spans`), which the Go server only opens to convert. roble
 refuses any comparer but Pebble's default, so the Rust server can't read such a store,

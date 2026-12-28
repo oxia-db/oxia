@@ -50,6 +50,16 @@ use crate::DbError;
 /// The file of the marker, in the store's directory.
 pub(super) const MARKER_FILE_NAME: &str = "oxia-key-encoding-format";
 
+/// What the creation of a store can leave as it stops: our marker, which comes first, and what roble writes before the
+/// marker of the MANIFEST, its last step.
+const UNFINISHED: [&str; 5] = [
+    MARKER_FILE_NAME,
+    "LOCK",
+    "MANIFEST-000001",
+    "000002.log",
+    "marker.format-version.000001.016",
+];
+
 /// The records that a conversion copies in one batch.
 const MAX_BATCH_COUNT: u32 = 1000;
 
@@ -393,6 +403,25 @@ async fn read_all<D: Disk>(disk: &D) -> roble::Result<Vec<u8>> {
         .await;
     read?;
     Ok(buf.into_vec())
+}
+
+/// Removes what is in `dir` if it is only what a creation that stopped left.
+///
+/// Nothing that the member confirmed is lost: the stores have no log of their own, in Go neither, so all of that is in
+/// a table, and there is none. A store that has one, but has lost the marker of its MANIFEST, stays, and is refused.
+pub(super) async fn remove_unfinished<F: Fs>(fs: &F, dir: &Path) -> roble::Result<()> {
+    let entries = match fs.list(dir).await {
+        Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    let mut names = entries.iter().map(|entry| &entry.name);
+    if entries.is_empty()
+        || !names.all(|name| UNFINISHED.iter().any(|left| name == Path::new(left)))
+    {
+        return Ok(());
+    }
+    tracing::info!(path = %dir.display(), "Removing a database whose creation stopped");
+    remove_all(fs, dir).await
 }
 
 /// Whether the directory `dir` holds anything, which it doesn't if it doesn't
