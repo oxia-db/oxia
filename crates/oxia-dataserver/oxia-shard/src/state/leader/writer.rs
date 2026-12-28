@@ -69,6 +69,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
                 if !is_waiting && taken.is_done() {
                     return Ok(None);
                 }
+                // A write that gives way to the other tasks as the term ends is in the log, but nobody hears of
+                // it: its response is lost
                 let takes = has_room && !taken.is_done() && !term.is_cancelled();
                 tokio::select! {
                     biased;
@@ -88,7 +90,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
                     }
                     () = &mut ended, if !is_waiting => return Err(not_leader()),
                     promise = taken.next(), if takes => match promise.transpose() {
-                        // It isn't in the log. Those before it are answered first
+                        // The quorum refused it. Those before it are answered first
                         Err(_) if term.is_cancelled() => {}
                         promise => promises.extend(promise?),
                     },
