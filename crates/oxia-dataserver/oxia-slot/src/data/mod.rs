@@ -32,4 +32,4 @@ mod slots;
 pub use self::config::DataSlotConfig;
 pub use self::data::DataSlot;
 pub use self::shared::SharedState;
-pub use self::slots::{DataSlots, GrpcServer};
+pub use self::slots::DataSlots;
