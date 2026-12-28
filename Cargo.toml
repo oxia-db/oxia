@@ -16,6 +16,13 @@
 [workspace]
 members = [
     "crates/oxia-cli",
+    "crates/oxia-coord/oxia-coord-balancer",
+    "crates/oxia-coord/oxia-coord-config",
+    "crates/oxia-coord/oxia-coord-ctl",
+    "crates/oxia-coord/oxia-coord-metadata",
+    "crates/oxia-coord/oxia-coord-reconciler",
+    "crates/oxia-coord/oxia-coord-server",
+    "crates/oxia-coord/oxia-coord-slot",
     "crates/oxia-dataserver/oxia-db",
     "crates/oxia-dataserver/oxia-key",
     "crates/oxia-dataserver/oxia-server",
@@ -154,6 +161,13 @@ oxia-async = { path = "crates/oxia-share/oxia-async" }
 oxia-auth = { path = "crates/oxia-share/oxia-auth" }
 oxia-backoff = { path = "crates/oxia-share/oxia-backoff" }
 oxia-banner = { path = "crates/oxia-share/oxia-banner" }
+oxia-coord-balancer = { path = "crates/oxia-coord/oxia-coord-balancer" }
+oxia-coord-config = { path = "crates/oxia-coord/oxia-coord-config" }
+oxia-coord-ctl = { path = "crates/oxia-coord/oxia-coord-ctl" }
+oxia-coord-metadata = { path = "crates/oxia-coord/oxia-coord-metadata" }
+oxia-coord-reconciler = { path = "crates/oxia-coord/oxia-coord-reconciler" }
+oxia-coord-server = { path = "crates/oxia-coord/oxia-coord-server" }
+oxia-coord-slot = { path = "crates/oxia-coord/oxia-coord-slot" }
 oxia-crc = { path = "crates/oxia-share/oxia-crc" }
 oxia-db = { path = "crates/oxia-dataserver/oxia-db" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }
