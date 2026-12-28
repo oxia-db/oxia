@@ -53,8 +53,7 @@ enum CutOff {
     DataServer,
 }
 
-/// The data server that leads a shard restarts before anything that asks whether it is well finds out: it answers
-/// again, and leads nothing any more (oxia#1895).
+/// The data server that leads a shard restarts before a probe finds out: it answers again, and leads nothing any more.
 #[test]
 fn test_data_server_restarts_at_once() {
     scenario("test_data_server_restarts_at_once", || async move {
