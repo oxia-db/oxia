@@ -43,6 +43,13 @@ pub(super) struct ElectionTimes {
     pub retry_period: Duration,
 }
 
+/// Go's, which are those that client-go advises.
+pub(super) const ELECTION_TIMES: ElectionTimes = ElectionTimes {
+    lease_seconds: 15,
+    renew_deadline: Duration::from_secs(10),
+    retry_period: Duration::from_secs(2),
+};
+
 /// client-go's `JitterFactor`.
 const JITTER_FACTOR: f64 = 1.2;
 
