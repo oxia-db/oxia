@@ -8,7 +8,7 @@ back. Everything here is a proposal except what D2, D6, D9, D10, D11, D44, D45, 
 D52 fix. What a hop costs was measured on two cores of a virtual machine, by a spike of
 phase 0 (§13).
 
-The code is in `oxia-slot` ([implementation plan](implementation-plan.md) §2): the
+The code is in `oxia-ds-slot` ([implementation plan](implementation-plan.md) §2): the
 shard of each call, and which slot runs it (`route`: §2, §3, §6); the gRPC servers of the ports
 (`data::slots`: §2) and the admission of a call (`admission`: §3, §7); the services, which run
 each call on its shard (`data::handler`: §8) and serve the requests with no shard (§9), those

@@ -45,24 +45,25 @@ fail with a warning, and the server goes on ([docs/rust/2-architecture.md](../..
 
 ## Crates
 
-The crates are small and named after their function; there is no `common` or `utils` crate. They form layers,
+The crates are small and named after their function; there is no `common` or `utils` crate. The data
+server's are `oxia-ds-*`. They form layers,
 each using only the ones above it ([docs/rust/implementation-plan.md](../../../docs/rust/implementation-plan.md) §2):
-- foundation: `oxia-rt`, `oxia-async`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-crc`, `oxia-backoff`, `oxia-yaml`,
-  `oxia-sharding`;
+- foundation: `oxia-rt`, `oxia-async`, `oxia-proto`, `oxia-error`, `oxia-ds-key`, `oxia-crc`, `oxia-backoff`,
+  `oxia-yaml`, `oxia-sharding`;
 - infrastructure: `oxia-lifecycle`, `oxia-net`, `oxia-panic`, `oxia-signal`, `oxia-file`, `oxia-tls`,
   `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`, `oxia-stream`, `oxia-banner`;
-- storage: `oxia-db`; the log is fanwal (crates.io), which `oxia-shard` opens;
-- the server: `oxia-config`, its configuration; `oxia-shard`, the shards of a slot; `oxia-slot`, the slots,
-  with the routing of the calls and their services, on the ports, and what changes the whole server; and `oxia-server`,
-  the life of the server; the binaries: `oxia-cli`, `oxia-maelstrom`;
+- storage: `oxia-ds-db`; the log is fanwal (crates.io), which `oxia-ds-shard` opens;
+- the server: `oxia-ds-config`, its configuration; `oxia-ds-shard`, the shards of a slot; `oxia-ds-slot`, the slots,
+  with the routing of the calls and their services, on the ports, and what changes the whole server; and
+  `oxia-ds-server`, the life of the server; the binaries: `oxia-cli`, `oxia-maelstrom`;
 - tests: `oxia-compat` (the ledger of the Go tests) and `oxia-integration` (the simulation). `oxia-sim`, outside the
   workspace, is a workaround for roble's file system in the simulated builds: its package is named `compio`, which it
   stands in for ([its README](../../../crates/oxia-test/oxia-sim/README.md)).
 
 The crates are grouped by component, and a grouping directory holds only crates or other groups:
-`crates/oxia-cli`; `crates/oxia-dataserver/` for the data server (`oxia-server`), its configuration
-(`oxia-config`), its slots (`oxia-slot`), and its shards (`oxia-shard`) with their storage (`oxia-db`,
-`oxia-key`); `crates/oxia-share/` for the libraries that the others share; and
+`crates/oxia-cli`; `crates/oxia-dataserver/` for the data server (`oxia-ds-server`), its configuration
+(`oxia-ds-config`), its slots (`oxia-ds-slot`), and its shards (`oxia-ds-shard`) with their storage (`oxia-ds-db`,
+`oxia-ds-key`); `crates/oxia-share/` for the libraries that the others share; and
 `crates/oxia-test/` for `oxia-integration`, `oxia-maelstrom`, `oxia-compat` and `oxia-sim`. A grouping directory never
 has the name of a crate.
 
@@ -87,7 +88,7 @@ API. `just rust-module-files` checks it, and `just rust-lint` and CI run it.
 The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
 - **Root**: `lib.rs`, with the traits of the crate that others use, one after the other, so that it shows the whole API;
   `error.rs`, with its only error type; and what the crate is about, with a file for each thing that is worth a name,
-  e.g. `shard.rs`, `status.rs` and `log.rs` of `oxia-shard`. A directory never repeats the name of its crate, and
+  e.g. `shard.rs`, `status.rs` and `log.rs` of `oxia-ds-shard`. A directory never repeats the name of its crate, and
   what is a line or two, or has one user, is with that user. A part that has files of its own is a directory, e.g.
   `state/`.
 - **Ownership**: a directory is inside the one of its owner, e.g. the quorum in `leader/`, as only a leader has one.
@@ -124,7 +125,7 @@ The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
 ## State and loops
 
 - **Only the shard is a state machine**: only the calls of the coordinator and of the leaders on other servers
-  change its state (`handler/` of `oxia-shard`), one at a time. The data path calls directly, and everything else is
+  change its state (`handler/` of `oxia-ds-shard`), one at a time. The data path calls directly, and everything else is
   called by its methods. What has to wait for the disk, the network or the clock is a worker: a coroutine that waits,
   then calls a method. It is named for what it does (`expire_sessions`, not `run_loop`), and gets no commands by a
   channel

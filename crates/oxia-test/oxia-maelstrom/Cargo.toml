@@ -38,10 +38,10 @@ buffa-types = { workspace = true, features = ["json"] }
 bytes.workspace = true
 grpc-compio.workspace = true
 http.workspace = true
-oxia-server.workspace = true
-oxia-config.workspace = true
-oxia-slot.workspace = true
-oxia-shard.workspace = true
+oxia-ds-server.workspace = true
+oxia-ds-config.workspace = true
+oxia-ds-slot.workspace = true
+oxia-ds-shard.workspace = true
 oxia-proto.workspace = true
 oxia-rt.workspace = true
 roble.workspace = true

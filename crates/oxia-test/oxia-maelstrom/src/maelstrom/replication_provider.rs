@@ -23,11 +23,11 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use oxia_error::{Code, Status};
-use oxia_proto::replication as pb;
-use oxia_shard::replication::{
+use oxia_ds_shard::replication::{
     ReplicateClient, ReplicateStreamProvider, ReplicationProvider, TypedStream,
 };
+use oxia_error::{Code, Status};
+use oxia_proto::replication as pb;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 

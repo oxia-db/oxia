@@ -20,7 +20,7 @@ use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 
-use oxia_server::error::SlotError;
+use oxia_ds_server::error::SlotError;
 
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 

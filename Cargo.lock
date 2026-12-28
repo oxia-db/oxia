@@ -2577,16 +2577,16 @@ dependencies = [
  "http",
  "oxia-async",
  "oxia-banner",
- "oxia-config",
+ "oxia-ds-config",
+ "oxia-ds-server",
+ "oxia-ds-slot",
  "oxia-error",
  "oxia-logging",
  "oxia-metrics",
  "oxia-panic",
  "oxia-proto",
  "oxia-rpc",
- "oxia-server",
  "oxia-signal",
- "oxia-slot",
  "oxia-tls",
  "oxia-yaml",
  "rcgen",
@@ -2610,12 +2610,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-config"
+name = "oxia-crc"
+version = "0.0.0-dev"
+dependencies = [
+ "crc-fast",
+ "oxia-rt",
+]
+
+[[package]]
+name = "oxia-ds-config"
 version = "0.0.0-dev"
 dependencies = [
  "num_cpus",
  "oxia-auth",
- "oxia-db",
+ "oxia-ds-db",
  "oxia-file",
  "oxia-logging",
  "oxia-metrics",
@@ -2629,15 +2637,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-crc"
-version = "0.0.0-dev"
-dependencies = [
- "crc-fast",
- "oxia-rt",
-]
-
-[[package]]
-name = "oxia-db"
+name = "oxia-ds-db"
 version = "0.0.0-dev"
 dependencies = [
  "base64 0.22.1",
@@ -2648,7 +2648,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry_sdk",
  "oxia-crc",
- "oxia-key",
+ "oxia-ds-key",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rt",
@@ -2659,6 +2659,129 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-ds-key"
+version = "0.0.0-dev"
+dependencies = [
+ "oxia-rt",
+ "thiserror",
+ "twox-hash",
+]
+
+[[package]]
+name = "oxia-ds-server"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "fanwal",
+ "grpc-compio",
+ "http",
+ "jsonwebtoken",
+ "oxia-async",
+ "oxia-auth",
+ "oxia-ds-config",
+ "oxia-ds-db",
+ "oxia-ds-key",
+ "oxia-ds-shard",
+ "oxia-ds-slot",
+ "oxia-error",
+ "oxia-lifecycle",
+ "oxia-metrics",
+ "oxia-net",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-tls",
+ "oxia-yaml",
+ "rcgen",
+ "roble",
+ "rustix",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-ds-shard"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "enum_dispatch",
+ "fanwal",
+ "futures-util",
+ "grpc-compio",
+ "http",
+ "oxia-async",
+ "oxia-backoff",
+ "oxia-crc",
+ "oxia-ds-db",
+ "oxia-ds-key",
+ "oxia-error",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-stream",
+ "oxia-tls",
+ "roble",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-ds-slot"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "compio-dst-tls",
+ "compio-tls",
+ "fanwal",
+ "futures-core",
+ "futures-util",
+ "grpc-compio",
+ "http",
+ "oxia-async",
+ "oxia-auth",
+ "oxia-ds-config",
+ "oxia-ds-db",
+ "oxia-ds-key",
+ "oxia-ds-shard",
+ "oxia-error",
+ "oxia-file",
+ "oxia-logging",
+ "oxia-metrics",
+ "oxia-net",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-sharding",
+ "oxia-stream",
+ "oxia-tls",
+ "oxia-yaml",
+ "protox",
+ "roble",
+ "serde",
+ "serde_json",
+ "socket2",
+ "thiserror",
+ "tokio",
  "tracing",
  "tracing-subscriber",
 ]
@@ -2703,29 +2826,20 @@ dependencies = [
  "http",
  "libc",
  "oxia-backoff",
- "oxia-config",
+ "oxia-ds-config",
+ "oxia-ds-key",
+ "oxia-ds-server",
+ "oxia-ds-shard",
  "oxia-error",
- "oxia-key",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
- "oxia-server",
- "oxia-shard",
  "quanta",
  "roble",
  "tokio",
  "tracing",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "oxia-key"
-version = "0.0.0-dev"
-dependencies = [
- "oxia-rt",
- "thiserror",
- "twox-hash",
 ]
 
 [[package]]
@@ -2756,15 +2870,15 @@ dependencies = [
  "grpc-compio",
  "http",
  "oxia-async",
- "oxia-config",
+ "oxia-ds-config",
+ "oxia-ds-server",
+ "oxia-ds-shard",
+ "oxia-ds-slot",
  "oxia-error",
  "oxia-panic",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
- "oxia-server",
- "oxia-shard",
- "oxia-slot",
  "protox",
  "roble",
  "serde",
@@ -2834,7 +2948,7 @@ dependencies = [
  "futures-util",
  "grpc-compio",
  "grpc-compio-build",
- "oxia-key",
+ "oxia-ds-key",
  "oxia-rt",
  "proc-macro2",
  "protox",
@@ -2875,76 +2989,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-server"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "bytes",
- "compio",
- "compio-dst",
- "fanwal",
- "grpc-compio",
- "http",
- "jsonwebtoken",
- "oxia-async",
- "oxia-auth",
- "oxia-config",
- "oxia-db",
- "oxia-error",
- "oxia-key",
- "oxia-lifecycle",
- "oxia-metrics",
- "oxia-net",
- "oxia-proto",
- "oxia-rpc",
- "oxia-rt",
- "oxia-shard",
- "oxia-slot",
- "oxia-tls",
- "oxia-yaml",
- "rcgen",
- "roble",
- "rustix",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "oxia-shard"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "bytes",
- "compio",
- "compio-dst",
- "enum_dispatch",
- "fanwal",
- "futures-util",
- "grpc-compio",
- "http",
- "oxia-async",
- "oxia-backoff",
- "oxia-crc",
- "oxia-db",
- "oxia-error",
- "oxia-key",
- "oxia-metrics",
- "oxia-proto",
- "oxia-rpc",
- "oxia-rt",
- "oxia-stream",
- "oxia-tls",
- "roble",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "oxia-sharding"
 version = "0.0.0-dev"
 dependencies = [
@@ -2961,50 +3005,6 @@ dependencies = [
  "oxia-rt",
  "rustix",
  "signal-hook",
-]
-
-[[package]]
-name = "oxia-slot"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "bytes",
- "compio",
- "compio-dst",
- "compio-dst-tls",
- "compio-tls",
- "fanwal",
- "futures-core",
- "futures-util",
- "grpc-compio",
- "http",
- "oxia-async",
- "oxia-auth",
- "oxia-config",
- "oxia-db",
- "oxia-error",
- "oxia-file",
- "oxia-key",
- "oxia-logging",
- "oxia-metrics",
- "oxia-net",
- "oxia-proto",
- "oxia-rpc",
- "oxia-rt",
- "oxia-shard",
- "oxia-sharding",
- "oxia-stream",
- "oxia-tls",
- "oxia-yaml",
- "protox",
- "roble",
- "serde",
- "serde_json",
- "socket2",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

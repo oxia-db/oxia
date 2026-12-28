@@ -47,9 +47,9 @@ the [README](README.md) §2.
 
 One Cargo workspace at the root of the repository, beside `go.work` (D7, D35), with its
 crates in `crates`, where no Go directory is, laid out by role: `crates/oxia-cli`;
-`crates/oxia-dataserver/`, with the data server (`oxia-server`), its configuration
-(`oxia-config`), its slots (`oxia-slot`), and its shards (`oxia-shard`) with
-their storage (`oxia-db`, `oxia-key`);
+`crates/oxia-dataserver/`, with the data server (`oxia-ds-server`), its configuration
+(`oxia-ds-config`), its slots (`oxia-ds-slot`), and its shards (`oxia-ds-shard`) with
+their storage (`oxia-ds-db`, `oxia-ds-key`);
 `crates/oxia-share/` for the libraries that the others share; and `crates/oxia-test/`
 for `oxia-integration`, `oxia-maelstrom`, `oxia-compat` and `oxia-sim`. It is where the workspace
 ends up once the Go code is gone:
@@ -59,14 +59,14 @@ ends up once the Go code is gone:
 | `oxia-proto` | The messages of `common/proto` and the server traits of the gRPC services, generated at build time, the table of gRPC methods, for each method where its shard is ([routing](3-routing.md) §3), and the namespace of a request that names none. | Yes |
 | `oxia-rt` | What Oxia adds to compio: a task that gives way to the others, and a timeout that a simulation replays (§3). Its `test-util` feature, which only the tests turn on, counts the bytes that a thread allocates, for the tests of the data path (D39). Shared with the Rust client (D36), and in this repository for now (D42). | Yes |
 | `oxia-async` | What the tasks of a component are made of: the promise of a value that another task gives, the watch of a value that changes, across threads, and the tasks that share a context and end together. A context is a `CancellationToken` of tokio-util, as Go's `context.Context`. | Yes |
-| `oxia-error`, `oxia-key`, `oxia-crc`, `oxia-backoff`, `oxia-yaml`, `oxia-sharding` | What everything uses, as `common` is in Go, in a crate per function: the statuses of the calls and the errors of the protocol; the keys (their encodings and order, hash, escaping and checks); the checksum of the database's batches; the backoff of the retries; the reading of the configuration files, the durations in them, and what fills their values that aren't set; how a namespace is divided into shards. `oxia-key`, which only the data server uses, is in `crates/oxia-dataserver/`. | Yes |
+| `oxia-error`, `oxia-ds-key`, `oxia-crc`, `oxia-backoff`, `oxia-yaml`, `oxia-sharding` | What everything uses, as `common` is in Go, in a crate per function: the statuses of the calls and the errors of the protocol; the keys (their encodings and order, hash, escaping and checks); the checksum of the database's batches; the backoff of the retries; the reading of the configuration files, the durations in them, and what fills their values that aren't set; how a namespace is divided into shards. `oxia-ds-key`, which only the data server uses, is in `crates/oxia-dataserver/`. | Yes |
 | `oxia-lifecycle`, `oxia-net`, `oxia-panic`, `oxia-signal`, `oxia-file`, `oxia-tls`, `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`, `oxia-stream`, `oxia-banner` | How a server starts and closes; the addresses that the servers listen on; the end of a binary on a panic; the signals that end them; the watch of a file that changes, the read of a file and its atomic replacement, over roble's filesystem, and whether two directories are the same; TLS; the logger of the servers, with its options; the metrics and `/metrics`, with their options; the authentication of the calls; the gRPC clients, with their pool and keep-alive, and the headers and the authority of a call; how the handler of a call runs on a server, and what it streams; the banner that the servers print. The admin client, which lives in this repository (D33), is proposed as a crate of its own ([the coordinator and the rest](6-coordinator.md) §6.2). | Yes |
-| fanwal | A shard's log ([architecture](2-architecture.md) §4), from crates.io. `oxia-shard` opens it. | Yes |
-| `oxia-db` | A shard's database on roble ([architecture](2-architecture.md) §5): how the entries of the log change it, the reads, with the secondary indexes, the sessions and the notifications that it stores, and the features that the shards negotiate. | Yes |
-| `oxia-shard` | The shards of a slot, which their director holds: the states of a shard, the quorum of a leader and what it sends its followers, the live sessions, and this member's copy of the shard, its log and its database. It knows nothing of the slots and of the coordinator: no message of the coordinator, which `just rust-shard-boundary` checks. | Yes |
-| `oxia-config` | The configuration of the data server: the keys of its file, their defaults and their checks, with the ports by default, and the shards that a server leads without a coordinator. A crate below those that start from it. | Yes |
-| `oxia-slot` | The slots of the data server and their messages: the gRPC servers of the two ports, grpc-compio's with Oxia's settings, the routing and the checks of the calls ([routing](3-routing.md)), the services, which have their logic, and what changes the whole server, on the ctl slot: the `MANIFEST`, the assignments of the shards, which the data slots watch, and the table of the shards ([routing](3-routing.md) §6). | Yes |
-| `oxia-server` | The data server: its life, from its configuration to the close of the slots, with the shards that it leads without a coordinator. A library that a host process embeds (D3). | Yes |
+| fanwal | A shard's log ([architecture](2-architecture.md) §4), from crates.io. `oxia-ds-shard` opens it. | Yes |
+| `oxia-ds-db` | A shard's database on roble ([architecture](2-architecture.md) §5): how the entries of the log change it, the reads, with the secondary indexes, the sessions and the notifications that it stores, and the features that the shards negotiate. | Yes |
+| `oxia-ds-shard` | The shards of a slot, which their director holds: the states of a shard, the quorum of a leader and what it sends its followers, the live sessions, and this member's copy of the shard, its log and its database. It knows nothing of the slots and of the coordinator: no message of the coordinator, which `just rust-shard-boundary` checks. | Yes |
+| `oxia-ds-config` | The configuration of the data server: the keys of its file, their defaults and their checks, with the ports by default, and the shards that a server leads without a coordinator. A crate below those that start from it. | Yes |
+| `oxia-ds-slot` | The slots of the data server and their messages: the gRPC servers of the two ports, grpc-compio's with Oxia's settings, the routing and the checks of the calls ([routing](3-routing.md)), the services, which have their logic, and what changes the whole server, on the ctl slot: the `MANIFEST`, the assignments of the shards, which the data slots watch, and the table of the shards ([routing](3-routing.md) §6). | Yes |
+| `oxia-ds-server` | The data server: its life, from its configuration to the close of the slots, with the shards that it leads without a coordinator. A library that a host process embeds (D3). | Yes |
 | `oxia-coordinator` | The coordinator: the two documents and their providers, the controllers, the scheduler, the management server ([the coordinator and the rest](6-coordinator.md)). A library too, so that a host can embed a whole cluster. | Yes |
 | `oxia-cli` | The `oxia-rs` binary (D14), with the commands that have been converted. | Yes |
 | `oxia-maelstrom` | The node that Maelstrom runs, as `oxiad/maelstrom` is today. | No |
@@ -98,10 +98,10 @@ and where a trait has the full name, its type has the short one, as `Database` a
 `Db`. What is at the root of each crate, and in each directory:
 
 ```
-oxia-server       DataServer: what it starts from, how it starts, and how it closes; and
+oxia-ds-server    DataServer: what it starts from, how it starts, and how it closes; and
                   DataServerError
 
-oxia-slot         the slots, which send each other messages; and SlotError
+oxia-ds-slot      the slots, which send each other messages; and SlotError
   route           which slot runs a call: where each method has its shard, and which slot has
                   that shard
   admission       what lets a call in, before its handler: the authority that it was sent to, on
@@ -121,14 +121,14 @@ oxia-slot         the slots, which send each other messages; and SlotError
                   server of each port
     handler       what they serve: a file per service of the protocol
 
-oxia-config
+oxia-ds-config
                   Config, its defaults and its checks; DataServerConfig, with the file that
                   it comes from; InitialShards; the small sections; and ConfigError
   server            the ports, and the cores that serve them
   storage           the logs, the databases and the notifications
   scheduler         the periodic tasks
 
-oxia-shard        ShardDirector, and a trait for each of the callers of a shard: ShardWriter,
+oxia-ds-shard     ShardDirector, and a trait for each of the callers of a shard: ShardWriter,
                   ShardReader, ShardSession, ShardControl and ShardReplication; ShardError; the
                   Director; and the shard: the Shard, with what it shows (status), and
                   the turns in which it changes
@@ -150,7 +150,7 @@ oxia-shard        ShardDirector, and a trait for each of the callers of a shard:
       session       the Sessions of the clients: the live ones, their records, and their expiry
   replication       how a shard reaches its other members: what its leader calls them with
 
-oxia-db           Database, DatabaseReader, DbError
+oxia-ds-db        Database, DatabaseReader, DbError
   db                the Db, which makes the changes, its DbReaders, and what it keeps
                     for itself, such as its term and its features
   factory           how the databases of a core open
@@ -162,7 +162,7 @@ oxia-db           Database, DatabaseReader, DbError
   split             what a split child does with the records of its parent
 ```
 
-`oxia-key` and `oxia-crc` are values and functions, and have no trait.
+`oxia-ds-key` and `oxia-crc` are values and functions, and have no trait.
 
 **The runtime is a crate of its own, shared** (D36). The tasks of a core depend on
 nothing but compio, and Oxia's servers are not their only user: the Rust client, which
@@ -435,7 +435,7 @@ for unknown fields. Of the two other libraries tried, prost drops unknown fields
 femtopb, which decodes without allocating, loses whether an optional field is set when
 its value is zero, and its generator didn't compile the map fields.
 
-**roble under Oxia's tests: they pass.** In `oxia-db`, `kvstore` is Go's package on
+**roble under Oxia's tests: they pass.** In `oxia-ds-db`, `kvstore` is Go's package on
 roble: the key encodings, the internal keys that reads leave out, the batches that read
 through their writes, and the marker of a store's key encoding. Its tests, ported, pass
 on roble's simulated filesystem, and the writes of the batches that the Go database
@@ -454,7 +454,7 @@ Go's names. Once warm, a get and a scan's seeks and steps allocate nothing, whet
 store records its metrics or not, but a get that reads past the internal keys on a snapshot. What roble allocates
 elsewhere, and what else it owes, is in [architecture](2-architecture.md) §5.
 
-**The bytes of a write: the same.** `oxia-db` applies the entries of the log, the writes
+**The bytes of a write: the same.** `oxia-ds-db` applies the entries of the log, the writes
 and the control requests, as the Go database does, with the shadow keys of the sessions
 and the entries of the secondary indexes beside the records. On the entries of Go's
 golden lists, with either key encoding and the features of each release, each batch
@@ -656,7 +656,7 @@ all at once: not too many things are done in parallel (D38).
 
 - Connections aware of the shard's core (D6, D10).
 - Moving a shard between cores (D11).
-- The end of `route/nasty_method.rs` in `oxia-slot`, which finds the shard in the messages,
+- The end of `route/nasty_method.rs` in `oxia-ds-slot`, which finds the shard in the messages,
   once the clients and the coordinator name it in the `shard-id` header of every request
   ([routing](3-routing.md) §3).
 - The change to the coordinator for clients aware of a shard's core (D10). By then the

@@ -16,12 +16,12 @@
 [workspace]
 members = [
     "crates/oxia-cli",
-    "crates/oxia-dataserver/oxia-db",
-    "crates/oxia-dataserver/oxia-key",
-    "crates/oxia-dataserver/oxia-server",
-    "crates/oxia-dataserver/oxia-config",
-    "crates/oxia-dataserver/oxia-shard",
-    "crates/oxia-dataserver/oxia-slot",
+    "crates/oxia-dataserver/oxia-ds-db",
+    "crates/oxia-dataserver/oxia-ds-key",
+    "crates/oxia-dataserver/oxia-ds-server",
+    "crates/oxia-dataserver/oxia-ds-config",
+    "crates/oxia-dataserver/oxia-ds-shard",
+    "crates/oxia-dataserver/oxia-ds-slot",
     "crates/oxia-share/oxia-async",
     "crates/oxia-share/oxia-auth",
     "crates/oxia-share/oxia-backoff",
@@ -157,10 +157,10 @@ oxia-auth = { path = "crates/oxia-share/oxia-auth" }
 oxia-backoff = { path = "crates/oxia-share/oxia-backoff" }
 oxia-banner = { path = "crates/oxia-share/oxia-banner" }
 oxia-crc = { path = "crates/oxia-share/oxia-crc" }
-oxia-db = { path = "crates/oxia-dataserver/oxia-db" }
+oxia-ds-db = { path = "crates/oxia-dataserver/oxia-ds-db" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }
 oxia-file = { path = "crates/oxia-share/oxia-file" }
-oxia-key = { path = "crates/oxia-dataserver/oxia-key" }
+oxia-ds-key = { path = "crates/oxia-dataserver/oxia-ds-key" }
 oxia-lifecycle = { path = "crates/oxia-share/oxia-lifecycle" }
 oxia-logging = { path = "crates/oxia-share/oxia-logging" }
 oxia-metrics = { path = "crates/oxia-share/oxia-metrics" }
@@ -169,10 +169,10 @@ oxia-panic = { path = "crates/oxia-share/oxia-panic" }
 oxia-proto = { path = "crates/oxia-share/oxia-proto" }
 oxia-rpc = { path = "crates/oxia-share/oxia-rpc" }
 oxia-rt = { path = "crates/oxia-share/oxia-rt" }
-oxia-server = { path = "crates/oxia-dataserver/oxia-server" }
-oxia-config = { path = "crates/oxia-dataserver/oxia-config" }
-oxia-shard = { path = "crates/oxia-dataserver/oxia-shard" }
-oxia-slot = { path = "crates/oxia-dataserver/oxia-slot" }
+oxia-ds-server = { path = "crates/oxia-dataserver/oxia-ds-server" }
+oxia-ds-config = { path = "crates/oxia-dataserver/oxia-ds-config" }
+oxia-ds-shard = { path = "crates/oxia-dataserver/oxia-ds-shard" }
+oxia-ds-slot = { path = "crates/oxia-dataserver/oxia-ds-slot" }
 oxia-sharding = { path = "crates/oxia-share/oxia-sharding" }
 oxia-signal = { path = "crates/oxia-share/oxia-signal" }
 oxia-stream = { path = "crates/oxia-share/oxia-stream" }

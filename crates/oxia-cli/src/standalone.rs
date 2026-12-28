@@ -21,9 +21,9 @@ use clap::error::ErrorKind;
 use clap::{ArgAction, Args};
 use oxia_async::{CancellationToken, Tasks};
 use oxia_banner::Banner;
-use oxia_config::{Config, DEFAULT_WAL_CACHE_SIZE_BYTES, InitialShards};
+use oxia_ds_config::{Config, DEFAULT_WAL_CACHE_SIZE_BYTES, InitialShards};
+use oxia_ds_server::{DataServer, Lifecycle};
 use oxia_proto::replication::KeySortingType;
-use oxia_server::{DataServer, Lifecycle};
 use oxia_signal::notify_context;
 use oxia_yaml::Duration;
 

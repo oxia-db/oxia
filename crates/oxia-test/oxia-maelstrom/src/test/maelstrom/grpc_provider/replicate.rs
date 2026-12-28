@@ -27,9 +27,9 @@ use crate::proto::replication::{
     BecomeLeaderRequest, GetStatusRequest, NewTermRequest, ServingStatus,
 };
 use oxia_async::CancellationToken;
-use oxia_config::Config;
-use oxia_shard::replication::ReplicationProviderFactory;
-use oxia_slot::Manifest;
+use oxia_ds_config::Config;
+use oxia_ds_shard::replication::ReplicationProviderFactory;
+use oxia_ds_slot::Manifest;
 use roble::FileFs;
 
 #[compio::test]

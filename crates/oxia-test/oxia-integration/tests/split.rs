@@ -30,13 +30,13 @@ use std::time::Duration;
 use compio_sim::fs::{CrashPoint, Disk, DiskFaults, DiskOp, OpFilter};
 use compio_sim::net::{self, Group};
 use compio_sim::rand::{below, chance};
+use oxia_ds_key::hash::xxh332;
 use oxia_error::Code;
 use oxia_integration::{
     Client, Cluster, Coordinator, DATABASE_DIR, History, Split, WAL_DIR, add_followers,
     check_history, check_members, install_dir, join, join_all, scenario, wait_caught_up,
     wait_until,
 };
-use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::GetResponse;
 
 const CORES: NonZeroUsize = NonZeroUsize::new(2).expect("2 is not 0");

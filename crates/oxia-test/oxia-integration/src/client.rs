@@ -17,6 +17,7 @@ use std::time::Duration;
 use buffa::Message;
 use bytes::Bytes;
 use http::HeaderMap;
+use oxia_ds_shard::DEFAULT_SEGMENT_SIZE;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CreateSessionRequest, CreateSessionResponse, GetRequest, GetResponse,
@@ -25,7 +26,6 @@ use oxia_proto::io::oxia::proto::v1::{
     WriteRequest, WriteResponse,
 };
 use oxia_rpc::client::{ClientPool, ClientStream};
-use oxia_shard::DEFAULT_SEGMENT_SIZE;
 
 use super::checks::wait_until;
 use super::cluster::Cluster;

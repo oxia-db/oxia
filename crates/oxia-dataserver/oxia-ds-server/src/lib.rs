@@ -1,0 +1,42 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The Oxia data server, as `oxiad/dataserver` is in Go: its life, from its configuration to its
+//! close. Its slots, with the gRPC servers of its ports and their services, are in `oxia-ds-slot`, its
+//! shards in `oxia-ds-shard`, and its configuration in `oxia-ds-config`.
+//!
+//! A [`DataServer`] is made in a context, from its configuration, and starts once it is told to. It is
+//! a member of a cluster, whose coordinator gives it its shards, unless it is given
+//! [its initial shards](DataServer::initial_shards), which it leads by itself. Its bootstrap lasts
+//! until its context is cancelled, and whoever runs it closes it then. It panics if a slot fails:
+//!
+//! ```no_run
+//! # use oxia_ds_server::error::DataServerError;
+//! # use oxia_ds_server::{CancellationToken, DataServer, Lifecycle};
+//! # use oxia_ds_config::Config;
+//! # async fn run(config: Config, ctx: CancellationToken) -> Result<(), DataServerError> {
+//! let mut server = DataServer::new(ctx, config);
+//! server.bootstrap().await?;
+//! server.close().await
+//! # }
+//! ```
+
+mod dataserver;
+pub mod error;
+
+pub use self::dataserver::DataServer;
+/// The context of a server, as Go's `context.Context`.
+pub use oxia_async::CancellationToken;
+/// How a server starts and closes.
+pub use oxia_lifecycle::Lifecycle;

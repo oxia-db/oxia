@@ -33,8 +33,8 @@ compio-dst = { workspace = true, features = ["fs"] }
 compio-sim.workspace = true
 http.workspace = true
 oxia-backoff.workspace = true
-oxia-server.workspace = true
-oxia-config.workspace = true
+oxia-ds-server.workspace = true
+oxia-ds-config.workspace = true
 oxia-error.workspace = true
 oxia-metrics.workspace = true
 oxia-proto.workspace = true
@@ -42,7 +42,7 @@ oxia-proto.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-rt.workspace = true
 # The size of a segment of the log, which the writes that have it trimmed fill
-oxia-shard.workspace = true
+oxia-ds-shard.workspace = true
 # Calibrated before the first seed, outside any simulation (`runner`): see
 # compio-sim's caveat on clock spins, which a calibration in a seed is.
 quanta = "0.13"
@@ -59,7 +59,7 @@ grpc-compio.workspace = true
 # The errors that the tests make the disk fail with
 libc.workspace = true
 # The hash of a key, which tells the child of a split that it goes to
-oxia-key.workspace = true
+oxia-ds-key.workspace = true
 
 [lints]
 workspace = true
