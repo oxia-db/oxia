@@ -16,7 +16,7 @@
 
 use std::rc::Rc;
 
-use oxia_async::CancellationToken;
+use oxia_async::{CancellationToken, Tasks};
 use oxia_db::feature;
 use roble::Fs;
 
@@ -156,8 +156,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
             // They can take a while to go, and are no member any more: a coordinator that asks meanwhile, as
             // it adds this member again, would take them for the new one, caught up
             shard.become_closed();
-            // The snapshots that load write nothing where the next shard of this id has its files
-            shard.close_loads().await;
+            // The snapshots that load write nothing where the next shard of this id has its files. Those that
+            // come later are of others, for a deletion that fails
+            let others = Rc::new(Tasks::new(shard.inner.tasks.ctx().child_token()));
+            let loads = shard.inner.loads.replace(others);
+            loads.close().await;
             let deleted = storage.delete().await;
             deleted.map_err(|error| error.change_failed("delete shard failed"))?;
             shard.inner.tasks.ctx().cancel();

@@ -391,6 +391,38 @@ async fn a_shard_that_closes_as_a_snapshot_takes_its_place_closes_its_files() {
     .await;
 }
 
+/// A close that is dropped while a snapshot takes its place leaves the rest to the next one.
+#[compio::test]
+async fn a_close_after_one_that_was_dropped_as_a_snapshot_takes_its_place_closes_the_files() {
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        env.append_uncommitted_entries(&fc, 2).await;
+        let chunks = chunks_after(&env, 1, 0..5).await;
+        // The database waits for it as it closes
+        let using = fc.db().await.unwrap();
+        let loading = Loading::start(&env, &fc, 1, 1, &chunks).await;
+        let mut finishing = pin!(loading.finish());
+        let taking = oxia_rt::timeout(Duration::from_millis(100), finishing.as_mut()).await;
+        taking.expect_err("it doesn't wait for the reader");
+        {
+            let mut closing = pin!(fc.close());
+            for _ in 0..5 {
+                assert!(poll_now(closing.as_mut()).is_pending());
+                oxia_rt::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        let mut closing = pin!(fc.close());
+        for _ in 0..5 {
+            assert!(poll_now(closing.as_mut()).is_pending(), "it returns early");
+            oxia_rt::sleep(Duration::from_millis(5)).await;
+        }
+        drop(using);
+        tokio::join!(closing, finishing).1.ok();
+        assert!(fc.inner.state.borrow().is_none(), "its files are open");
+    })
+    .await;
+}
+
 /// A member that got the range of a split child since doesn't take a snapshot that has all of the parent.
 #[compio::test]
 async fn a_snapshot_without_the_range_of_the_child_is_refused() {

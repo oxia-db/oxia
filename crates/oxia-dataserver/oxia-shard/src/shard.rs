@@ -82,7 +82,7 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     pub(crate) control: Mutex<()>,
     /// The snapshots that load beside the state: what they wait for, a leader that may be gone, holds up no change.
     /// The deletion of the shard ends them, and the close. The context is a child of the one of `tasks`.
-    pub(crate) loads: RefCell<Tasks>,
+    pub(crate) loads: RefCell<Rc<Tasks>>,
     /// The state of the shard, or none if its files aren't open. One that a change has closed stays here until
     /// the change has the shard become the next one.
     pub(crate) state: RefCell<Option<Rc<ShardState<F, R>>>>,
@@ -152,7 +152,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
                 "oxia_dataserver_wal_checksum_count",
                 "The current WAL checksum value",
             ),
-            loads: RefCell::new(Tasks::new(tasks.ctx().child_token())),
+            loads: RefCell::new(Rc::new(Tasks::new(tasks.ctx().child_token()))),
             tasks,
             role_counts,
             control: Mutex::default(),
@@ -176,7 +176,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         // The change that runs ends, and those that wait hear that the shard is closed. So does another close
         // that has come to the files
         self.inner.tasks.close().await;
-        self.close_loads().await;
+        // Where they are: the next close waits for the same ones
+        let loads = Rc::clone(&self.inner.loads.borrow());
+        loads.close().await;
         let shard = self.clone();
         let closed = self.inner.tasks.run(async move {
             let state = shard.inner.state.borrow().clone();
@@ -193,14 +195,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             }
         });
         closed.await;
-    }
-
-    /// Ends the snapshots that load, and waits until each has removed its files, or is in its place. Those that come
-    /// later are of others, for a deletion that fails.
-    pub(crate) async fn close_loads(&self) {
-        let ctx = self.inner.tasks.ctx().child_token();
-        let loads = self.inner.loads.replace(Tasks::new(ctx));
-        loads.close().await;
     }
 
     /// The control of the shard, for a change, once those that came before have ended.
