@@ -19,6 +19,7 @@
 //! A [`DataServerController`] has the state of one data server. It has no event loop: its workers wait for
 //! the data server or the clock, then change the state.
 
+mod assignments;
 mod data_server_controller;
 mod health;
 mod policy;

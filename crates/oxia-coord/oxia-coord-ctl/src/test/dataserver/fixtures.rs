@@ -16,8 +16,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use oxia_async::CancellationToken;
-use oxia_proto::io::oxia::proto::v1::DataServerIdentity;
+use oxia_async::{CancellationToken, Publisher, watch};
+use oxia_proto::io::oxia::proto::v1::{DataServerIdentity, ShardAssignments};
 use tracing::Level;
 use tracing::subscriber::DefaultGuard;
 
@@ -57,6 +57,7 @@ pub(crate) type Controller = DataServerController<FakeDataServers>;
 pub(crate) struct Fixture {
     pub(crate) identity: DataServerIdentity,
     pub(crate) server: Rc<FakeDataServer>,
+    pub(crate) assignments: Publisher<Rc<ShardAssignments>>,
     servers: Rc<FakeDataServers>,
     owner: Rc<Owner>,
     /// The output of a test that fails has the logs.
@@ -64,7 +65,7 @@ pub(crate) struct Fixture {
 }
 
 impl Fixture {
-    /// A data server that is healthy.
+    /// A data server that is healthy. There are no assignments yet.
     pub(crate) async fn new() -> Self {
         Self::of(identity("my-server")).await
     }
@@ -79,6 +80,7 @@ impl Fixture {
         Fixture {
             server: servers.get(&identity),
             identity,
+            assignments: watch().0,
             servers,
             owner: Rc::default(),
             _logs: tracing::subscriber::set_default(logs),
@@ -92,6 +94,7 @@ impl Fixture {
             self.identity.clone(),
             "test-instance".to_owned(),
             Rc::clone(&self.servers),
+            self.assignments.watch(),
             Rc::clone(&self.owner) as Rc<dyn DataServerListener>,
             policy,
         )
