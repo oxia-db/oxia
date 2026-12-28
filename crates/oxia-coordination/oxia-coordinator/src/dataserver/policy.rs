@@ -16,6 +16,15 @@
 
 use std::time::Duration;
 
+use oxia_backoff::backoff::new_back_off_with_initial_interval;
+
+#[cfg(test)]
+#[path = "../test/dataserver/policy.rs"]
+mod tests;
+
+/// How long the waits before the retries grow, on average, as Go's.
+const MAX_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+
 /// How the health of a data server is checked, as Go's `health.CheckPolicy`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HealthCheckPolicy {
@@ -25,8 +34,8 @@ pub struct HealthCheckPolicy {
     pub timeout: Duration,
     /// How many probes in a row fail before the data server is unavailable.
     pub failure_threshold: u32,
-    /// The first wait before a data server that is unavailable is probed again, and before its watch is
-    /// opened again. The next ones are longer.
+    /// The first wait, on average, before a data server that is unavailable is probed again, and before a
+    /// watch that broke is opened again. The next ones grow up to a minute.
     pub retry_interval: Duration,
 }
 
@@ -36,8 +45,17 @@ impl Default for HealthCheckPolicy {
             interval: Duration::from_secs(2),
             timeout: Duration::from_secs(5),
             failure_threshold: 3,
-            // From 5 s to 10 s with its random part, where Go's `SlowInitialInterval` gives 5 s to 15 s
-            retry_interval: Duration::from_secs(5),
+            retry_interval: Duration::from_secs(10),
         }
+    }
+}
+
+impl HealthCheckPolicy {
+    /// The waits before each retry, which never end. A data server that is back waits for them, so they are
+    /// as long as Go's on average: Go takes an interval, give or take a half, where the backoff adds up to
+    /// the whole of it.
+    pub(super) fn retry_waits(&self) -> impl Iterator<Item = Duration> + use<> {
+        let waits = new_back_off_with_initial_interval(self.retry_interval * 2 / 3);
+        waits.map(|wait| wait.min(MAX_RETRY_INTERVAL))
     }
 }

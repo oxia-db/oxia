@@ -51,6 +51,7 @@ futures-util = { workspace = true, features = ["async-await-macro"] }
 grpc-compio.workspace = true
 oxia-auth.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true
 
 # The macro of the tests. compio, or under `--cfg compio_sim` the same release with
 # compio-sim's hooks (compio-dst, whose library is still `compio`).

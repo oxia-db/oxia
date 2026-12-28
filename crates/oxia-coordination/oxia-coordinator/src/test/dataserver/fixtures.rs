@@ -21,6 +21,8 @@ use oxia_metadata::{MemoryProvider, MemoryStore, Metadata};
 use oxia_proto::io::oxia::proto::v1::{
     DataServerIdentity, DataServerState, NamespaceStatus, ShardAssignments, ShardMetadata,
 };
+use tracing::Level;
+use tracing::subscriber::DefaultGuard;
 
 use crate::dataserver::{DataServerController, DataServerListener, HealthCheckPolicy};
 use crate::rpc::tests::{FakeDataServer, FakeDataServers};
@@ -75,6 +77,8 @@ pub(crate) struct Fixture {
     pub(crate) assignments: Publisher<Rc<ShardAssignments>>,
     servers: Rc<FakeDataServers>,
     owner: Rc<Owner>,
+    /// The output of a test that fails has the logs.
+    _logs: DefaultGuard,
 }
 
 impl Fixture {
@@ -86,6 +90,10 @@ impl Fixture {
 
     /// The same, with the data server `identity`.
     pub(crate) async fn of(identity: DataServerIdentity) -> Self {
+        let logs = tracing_subscriber::fmt()
+            .with_max_level(Level::DEBUG)
+            .with_test_writer()
+            .finish();
         let servers = Rc::new(FakeDataServers::default());
         let store = MemoryStore::new();
         let provider = MemoryProvider::new(&store, "coordinator-0");
@@ -99,6 +107,7 @@ impl Fixture {
             assignments: watch().0,
             servers,
             owner: Rc::default(),
+            _logs: tracing::subscriber::set_default(logs),
         }
     }
 

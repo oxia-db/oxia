@@ -18,7 +18,6 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::time::Instant;
 
-use oxia_backoff::backoff::new_back_off_with_initial_interval;
 use oxia_metadata::MetadataProvider;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::io::oxia::proto::v1::DataServerState;
@@ -69,9 +68,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> DataServerController<P, C> {
                 },
                 Err(error) => error,
             };
-            let waits = back_off.get_or_insert_with(|| {
-                new_back_off_with_initial_interval(self.policy.retry_interval)
-            });
+            let waits = back_off.get_or_insert_with(|| self.policy.retry_waits());
             let retry_after = waits.next().unwrap_or_default();
             warn!(
                 data_server = self.name,
@@ -140,9 +137,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> DataServerController<P, C> {
                 continue;
             };
             self.become_unavailable(epoch, &reason);
-            let waits = back_off.get_or_insert_with(|| {
-                new_back_off_with_initial_interval(self.policy.retry_interval)
-            });
+            let waits = back_off.get_or_insert_with(|| self.policy.retry_waits());
             oxia_rt::sleep(waits.next().unwrap_or_default()).await;
         }
     }

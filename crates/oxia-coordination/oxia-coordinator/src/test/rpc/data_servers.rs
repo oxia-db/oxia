@@ -162,7 +162,7 @@ impl CoordinationProvider for FakeDataServers {
     ) -> Result<FakeHealthWatch, CoordinatorError> {
         let server = self.get(server);
         server.hang_if_told().await;
-        Ok(server.health.watch())
+        Ok(server.health.watch()?)
     }
 
     fn close(&self) {}

@@ -68,21 +68,24 @@ async fn test_data_server_controller_health_ping_with_retries_tolerates_transien
     closes(controller).await;
 }
 
-/// Without the watch, whatever says that a data server doesn't serve is the ping, at the first answer.
+/// Without a watch, the ping alone fails a data server that says that it doesn't serve, at the first answer.
+/// The watch is opened as soon as it can be.
 #[compio::test]
 async fn test_data_server_controller_health_ping_with_retries_fails_not_serving_data_server() {
     let fixture = Fixture::new().await;
-    let policy = HealthCheckPolicy {
-        failure_threshold: u32::MAX,
-        retry_interval: HOUR,
-        ..POLICY
-    };
-    let controller = fixture.start_available(policy).await;
     let health = &fixture.server.health;
-    let not_serving = Ok(ServingStatus::NOT_SERVING);
-    health.set_checks(not_serving);
+    health.refuse_watches(Some(Status::unavailable("watch not available")));
+    let controller = fixture.start(HealthCheckPolicy {
+        failure_threshold: u32::MAX,
+        ..POLICY
+    });
+    assert_eq!(fixture.event().await, fixture.discovered());
+    health.set_checks(Ok(ServingStatus::NOT_SERVING));
     assert_eq!(fixture.event().await, fixture.unavailable());
     assert!(!controller.is_available());
+
+    health.refuse_watches(None);
+    eventually(|| health.watches() == 1).await;
     closes(controller).await;
 }
 
@@ -266,6 +269,25 @@ async fn test_data_server_controller_become_unavailable_ignores_stale_epoch() {
     health.send_to_watches(&not_serving);
     settle().await;
     assert_eq!(fixture.events(), [fixture.unavailable()]);
+    closes(controller).await;
+}
+
+/// The data server was unavailable, and is available again, while its watch waited: what it says next is
+/// newer, and counts.
+#[compio::test]
+async fn test_watch_health_takes_an_answer_of_after_a_change() {
+    let fixture = Fixture::new().await;
+    let controller = fixture.start_available(SLOW_PING).await;
+    controller.become_unavailable(1, NOT_SERVING);
+    controller.set_available(true);
+    assert_eq!(fixture.events(), [fixture.unavailable()]);
+    settle().await;
+
+    let not_serving = Ok(ServingStatus::NOT_SERVING);
+    fixture.server.health.send_to_watches(&not_serving);
+    settle().await;
+    assert_eq!(fixture.events(), [fixture.unavailable()]);
+    assert!(!controller.is_available());
     closes(controller).await;
 }
 

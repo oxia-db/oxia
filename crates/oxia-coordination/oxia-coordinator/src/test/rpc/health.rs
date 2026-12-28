@@ -36,6 +36,8 @@ pub struct FakeHealth {
     checks: Cell<usize>,
     /// Cancelled while the checks are let through.
     checks_released: RefCell<CancellationToken>,
+    /// What the opening of a watch fails with.
+    watch_failure: RefCell<Option<Status>>,
     /// What each watch that was opened hasn't said yet.
     watches: RefCell<Vec<Statuses>>,
 }
@@ -49,6 +51,7 @@ impl FakeHealth {
             failing_checks: RefCell::default(),
             checks: Cell::default(),
             checks_released: RefCell::new(released),
+            watch_failure: RefCell::default(),
             watches: RefCell::default(),
         }
     }
@@ -100,6 +103,11 @@ impl FakeHealth {
         self.checks_released.borrow().cancel();
     }
 
+    /// Fails the opening of the watches that come next with `failure`, if any.
+    pub fn refuse_watches(&self, failure: Option<Status>) {
+        *self.watch_failure.borrow_mut() = failure;
+    }
+
     /// How many watches were opened.
     pub fn watches(&self) -> usize {
         self.watches.borrow().len()
@@ -127,11 +135,14 @@ impl FakeHealth {
         self.status.borrow().clone()
     }
 
-    pub(super) fn watch(&self) -> FakeHealthWatch {
+    pub(super) fn watch(&self) -> Result<FakeHealthWatch, Status> {
+        if let Some(failure) = &*self.watch_failure.borrow() {
+            return Err(failure.clone());
+        }
         let statuses = Rc::new(Queue::new());
         statuses.push(self.status.borrow().clone());
         self.watches.borrow_mut().push(Rc::clone(&statuses));
-        FakeHealthWatch { statuses }
+        Ok(FakeHealthWatch { statuses })
     }
 }
 

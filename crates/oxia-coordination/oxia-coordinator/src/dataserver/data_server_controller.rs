@@ -37,9 +37,9 @@ mod tests;
 
 /// What the coordinator knows of one data server, and does with it, as Go's `Controller` of a data server.
 ///
-/// It is unavailable until its first handshake. Its workers are [`watch_health`](Self::watch_health),
-/// [`ping_health`](Self::ping_health) and [`push_assignments`](Self::push_assignments), and
-/// [`finish_drain`](Self::finish_drain) once it [drains](Self::drain).
+/// It is unavailable until its first handshake. Its workers wait, each for one thing: `watch_health` for
+/// what the data server says of its health, `ping_health` for its next probe, `push_assignments` for the
+/// next assignments, and `finish_drain`, once it [drains](Self::drain), for the shards to leave.
 ///
 /// It ends by its [`close`](Self::close).
 pub struct DataServerController<P: MetadataProvider, C: CoordinationProvider> {

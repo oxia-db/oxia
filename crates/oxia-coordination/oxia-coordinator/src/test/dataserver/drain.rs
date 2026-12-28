@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::time::Duration;
+
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::io::oxia::proto::v1::{
     DataServerIdentity, EnsembleChangeMetadata, NamespaceStatus, ShardMetadata,
@@ -20,6 +22,7 @@ use oxia_proto::replication::Feature;
 
 use super::super::tests::{Fixture, POLICY, closes, eventually, identity};
 use super::*;
+use crate::dataserver::HealthCheckPolicy;
 
 const DRAINING: DataServerState = DataServerState::DATA_SERVER_STATE_DRAINING;
 const DRAINED: DataServerState = DataServerState::DATA_SERVER_STATE_DRAINED;
@@ -51,7 +54,7 @@ impl Fixture {
                 oxia_rt::sleep(POLICY.interval).await;
             }
         };
-        let stored = oxia_rt::timeout(std::time::Duration::from_secs(10), stored);
+        let stored = oxia_rt::timeout(Duration::from_secs(10), stored);
         stored.await.expect("the state is never stored");
     }
 }
@@ -113,6 +116,22 @@ async fn test_data_server_controller_drain_is_idempotent() {
     controller.drain();
     assert_eq!(controller.state(), DRAINED);
     oxia_rt::sleep(POLICY.interval * 5).await;
+    assert_eq!(fixture.events(), []);
+    closes(controller).await;
+}
+
+/// Even one that no shard has is stored as draining before it is drained: a shard could still get it until
+/// then.
+#[compio::test]
+async fn test_drain_stores_draining_first() {
+    let fixture = Fixture::new().await;
+    let policy = HealthCheckPolicy {
+        interval: Duration::from_secs(3600),
+        ..POLICY
+    };
+    let controller = fixture.start_available(policy).await;
+    controller.drain();
+    fixture.stored(DRAINING).await;
     assert_eq!(fixture.events(), []);
     closes(controller).await;
 }
