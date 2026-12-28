@@ -52,8 +52,8 @@ spec:
   terminationGracePeriodSeconds: 1
   containers:
     - name: coordinator
-      image: oxia/oxia:chaos-rust-e7d92663
-      imagePullPolicy: Never
+      image: oxia:latest
+      imagePullPolicy: IfNotPresent
       command: ["sleep", "infinity"]
       resources:
         requests: {cpu: 50m, memory: 64Mi}
@@ -73,8 +73,8 @@ spec:
   terminationGracePeriodSeconds: 1
   containers:
     - name: coordinator
-      image: oxia/oxia:chaos-rust-e7d92663
-      imagePullPolicy: Never
+      image: oxia:latest
+      imagePullPolicy: IfNotPresent
       command: ["sleep", "infinity"]
       resources:
         requests: {cpu: 50m, memory: 64Mi}
@@ -103,8 +103,8 @@ spec:
   terminationGracePeriodSeconds: 1
   containers:
     - name: server
-      image: oxia/oxia:chaos-rust-e7d92663
-      imagePullPolicy: Never
+      image: oxia:latest
+      imagePullPolicy: IfNotPresent
       command: ["oxia", "server", "--data-dir=/work/db", "--wal-dir=/work/wal"]
       resources:
         requests: {cpu: 50m, memory: 64Mi}

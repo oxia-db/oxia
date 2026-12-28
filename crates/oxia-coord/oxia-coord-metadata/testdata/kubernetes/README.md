@@ -2,10 +2,12 @@
 
 The unit tests run the provider against a fake API server. What it can't show is that a Go coordinator and
 the provider take the same Lease in turn, and read each other's documents. This does, in a cluster of
-[kind](https://kind.sigs.k8s.io), whose image of Oxia has both `oxia` and a shell:
+[kind](https://kind.sigs.k8s.io) with the name `oxia`, and with the image that `just docker` builds, which has
+both `oxia` and a shell:
 
 ```bash
-k="kubectl --context kind-dp -n oxia-coordinator"
+just docker && kind load docker-image oxia:latest --name oxia
+k="kubectl --context kind-oxia -n oxia-coordinator"
 $k create namespace oxia-coordinator
 $k apply -f coordinators.yaml   # the pods `go`, `rust` and `server`, which only sleep, but for the server
 
