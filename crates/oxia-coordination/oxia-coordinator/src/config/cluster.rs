@@ -22,9 +22,8 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ClusterConfig {
-    /// `configmap:<namespace>/<name>`, which `metadata.kubernetes.namespace` and
-    /// `metadata.kubernetes.configName` may not contradict. The path of a file is ignored, as Go
-    /// ignores it with the provider `configmap`.
+    /// The path of a file, or `configmap:<namespace>/<name>`, which the keys of the provider may not
+    /// contradict. The path of a file is ignored with the provider `configmap`, as Go ignores it.
     #[serde(deserialize_with = "null_as_default")]
     pub config_path: String,
 }

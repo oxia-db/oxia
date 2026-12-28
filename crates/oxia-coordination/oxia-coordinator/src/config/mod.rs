@@ -21,25 +21,31 @@
 //! A coordinator is given a [`CoordinatorConfig`]: a [`Config`], which never changes, or that of a
 //! file, which the coordinator follows.
 //!
-//! The deprecated keys that Go still takes are taken too: `server.admin`, `cluster.configPath` and
-//! `metadata.kubernetes.configMapName`. The providers `file` and `raft` aren't there yet, nor are their
-//! keys, which are ignored.
+//! The deprecated keys that Go still takes are taken too: `server.admin`, `cluster.configPath`,
+//! `metadata.file.path` and `metadata.kubernetes.configMapName`. The provider `raft` isn't there yet, nor are
+//! its keys, which are ignored.
 
 mod cluster;
 mod config;
 mod controller;
 mod coordinator;
+mod file;
 mod metadata;
 mod observability;
 mod server;
+mod watch;
 
 pub use self::cluster::ClusterConfig;
 pub use self::config::Config;
 pub use self::controller::ControllerConfig;
 pub use self::coordinator::{ConfigFile, CoordinatorConfig};
-pub use self::metadata::{KubernetesConfig, MetadataConfig, PROVIDER_CONFIGMAP, PROVIDER_MEMORY};
+pub use self::file::FileConfig;
+pub use self::metadata::{
+    KubernetesConfig, MetadataConfig, PROVIDER_CONFIGMAP, PROVIDER_FILE, PROVIDER_MEMORY,
+};
 pub use self::observability::ObservabilityConfig;
 pub use self::server::{DEFAULT_INTERNAL_PORT, DEFAULT_PUBLIC_PORT, ServerConfig};
+pub(crate) use self::watch::watch_config;
 
 #[cfg(test)]
 #[path = "../test/config/mod.rs"]
