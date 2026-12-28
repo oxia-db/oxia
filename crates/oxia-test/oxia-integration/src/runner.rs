@@ -45,6 +45,8 @@ const TIME_LIMIT: Duration = Duration::from_secs(24 * 3600);
 /// The logs of a seed are written to nowhere, at the trace level, so that the
 /// fields of every log of the servers are evaluated, as in a server that logs
 /// them. A test that sets a subscriber of its own in its body gets its logs.
+/// With `OXIA_SIM_LOG=1`, those from the info level up go to stderr, with the
+/// virtual time of each.
 ///
 /// The state that the process keeps for all its runs starts first, outside any
 /// seed, as the check of a seed's replay would not start it again
@@ -161,13 +163,25 @@ where
 
     fn run(&self, sim: &mut Sim) -> Result<(), compio_sim::Error> {
         sim.block_on(async {
-            let _logs = tracing::subscriber::set_default(
-                tracing_subscriber::fmt()
-                    .without_time()
-                    .with_max_level(tracing::Level::TRACE)
-                    .with_writer(std::io::sink)
-                    .finish(),
-            );
+            let is_logged = || std::env::var(format!("{ENV_PREFIX}_LOG")).is_ok();
+            let _logs = if compio_sim::outside_simulation(is_logged) {
+                tracing::subscriber::set_default(
+                    tracing_subscriber::fmt()
+                        .with_timer(tracing_subscriber::fmt::time::uptime())
+                        .with_max_level(tracing::Level::INFO)
+                        .with_ansi(false)
+                        .with_writer(std::io::stderr)
+                        .finish(),
+                )
+            } else {
+                tracing::subscriber::set_default(
+                    tracing_subscriber::fmt()
+                        .without_time()
+                        .with_max_level(tracing::Level::TRACE)
+                        .with_writer(std::io::sink)
+                        .finish(),
+                )
+            };
             (self.0)().await;
         })
     }
