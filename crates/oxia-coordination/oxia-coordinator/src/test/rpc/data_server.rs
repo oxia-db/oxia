@@ -23,8 +23,9 @@ use oxia_error::{ProtocolError, Status};
 use oxia_proto::replication::{
     AddFollowerRequest, AddFollowerResponse, BecomeLeaderRequest, BecomeLeaderResponse,
     DeleteShardRequest, DeleteShardResponse, EntryId, Feature, FreezeShardRequest,
-    FreezeShardResponse, GetStatusRequest, GetStatusResponse, HandshakeResponse, HandshakeStatus,
-    NewTermRequest, NewTermResponse, RemoveObserverRequest, RemoveObserverResponse, ServingStatus,
+    FreezeShardResponse, GetStatusRequest, GetStatusResponse, HandshakeRequest, HandshakeResponse,
+    HandshakeStatus, NewTermRequest, NewTermResponse, RemoveObserverRequest,
+    RemoveObserverResponse, ServingStatus,
 };
 
 use super::assignments::FakeAssignments;
@@ -122,7 +123,8 @@ pub struct FakeDataServer {
     calls: RefCell<Vec<String>>,
     enabled_features: RefCell<Vec<Feature>>,
     handshake: RefCell<Result<HandshakeResponse, Status>>,
-    handshakes: Cell<usize>,
+    /// The instance ids of the handshakes that came.
+    handshakes: RefCell<Vec<Vec<u8>>>,
     /// Cancelled while the handshakes are let through.
     handshakes_released: RefCell<CancellationToken>,
 }
@@ -146,7 +148,7 @@ impl FakeDataServer {
             calls: RefCell::default(),
             enabled_features: RefCell::default(),
             handshake: RefCell::new(Ok(HandshakeResponse::default())),
-            handshakes: Cell::default(),
+            handshakes: RefCell::default(),
             handshakes_released: RefCell::new(released),
         };
         // Those of the current version
@@ -199,7 +201,12 @@ impl FakeDataServer {
 
     /// How many handshakes came.
     pub fn handshakes(&self) -> usize {
-        self.handshakes.get()
+        self.handshakes.borrow().len()
+    }
+
+    /// The instance ids that the handshakes gave.
+    pub fn instance_ids(&self) -> Vec<Vec<u8>> {
+        self.handshakes.borrow().clone()
     }
 
     /// Holds the handshakes that come next, until they are [released](Self::release_handshakes).
@@ -248,8 +255,12 @@ impl FakeDataServer {
     }
 
     /// Answers a handshake, as it was set as the handshake came.
-    pub(super) async fn take_handshake(&self) -> Result<HandshakeResponse, Status> {
-        self.handshakes.set(self.handshakes.get() + 1);
+    pub(super) async fn take_handshake(
+        &self,
+        request: &HandshakeRequest,
+    ) -> Result<HandshakeResponse, Status> {
+        let instance_id = request.instance_id.clone();
+        self.handshakes.borrow_mut().push(instance_id);
         self.hang_if_told().await;
         let answer = self.handshake.borrow().clone();
         let released = self.handshakes_released.borrow().clone();

@@ -2636,6 +2636,7 @@ dependencies = [
  "http",
  "oxia-async",
  "oxia-auth",
+ "oxia-backoff",
  "oxia-error",
  "oxia-lifecycle",
  "oxia-logging",
