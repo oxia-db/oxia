@@ -159,6 +159,23 @@ async fn test_lead_again_after_a_status_that_someone_else_stored() {
     lead.await.unwrap();
 }
 
+/// Metadata that closes, as it does once the coordinator closes, ends the leadership at once, though its context
+/// hasn't ended: it isn't a failure to try again later.
+#[compio::test]
+async fn test_lead_ends_once_the_metadata_closes() {
+    let coordinator = Fixture::new().await;
+    // It fails, and waits before it tries again
+    coordinator.documents.is_config_invalid.set(true);
+    let lead = coordinator.lead();
+    oxia_rt::sleep(Duration::from_millis(50)).await;
+    assert_eq!(coordinator.leadership.metadata.leader(), None);
+
+    coordinator.leadership.metadata.close().await;
+    let ended = oxia_rt::timeout(Duration::from_secs(10), lead).await;
+    ended.expect("it tries again").unwrap();
+    assert!(!coordinator.ctx.is_cancelled());
+}
+
 /// The end of its context has a coordinator give up its leadership, and a standby stop its wait.
 #[compio::test]
 async fn test_lead_ends_with_its_context() {

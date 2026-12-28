@@ -23,11 +23,12 @@ use oxia_async::CancellationToken;
 use oxia_backoff::backoff::new_back_off;
 use oxia_coord::cluster::{Cluster, ClusterPeriods};
 use oxia_coord::rpc::CoordinationProvider;
+use oxia_coord_metadata::error::MetadataError;
 use oxia_coord_metadata::{Metadata, MetadataProvider};
 use oxia_coord_reconciler::Reconciler;
 use oxia_error::{LeaderHint, ProtocolError, Status};
 use oxia_metrics::{SyncGauge, Unit, new_sync_gauge};
-use tracing::warn;
+use tracing::{info, warn};
 
 #[cfg(test)]
 #[path = "test/leadership.rs"]
@@ -108,6 +109,11 @@ impl<P: MetadataProvider, C: CoordinationProvider> Leadership<P, C> {
                     }
                     let wait = back_off.next().unwrap_or_default();
                     ctx.run_until_cancelled(oxia_rt::sleep(wait)).await;
+                }
+                // As the coordinator closes: it isn't a failure, and there is nothing to try again
+                Err(MetadataError::Closed) => {
+                    info!("Stopped leading, as the metadata is closed");
+                    break;
                 }
                 Err(error) => {
                     let wait = back_off.next().unwrap_or_default();
