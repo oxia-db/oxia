@@ -14,3 +14,13 @@
 
 //! The provider on files, as Go's `metadata/provider/file`: a file for each document, and a lock on the one
 //! of the status, which the coordinator that leads holds.
+//!
+//! It is for a coordinator that runs without Kubernetes. A Go coordinator reads what it writes, and waits for
+//! the same lock.
+
+mod config;
+mod document_file;
+mod file_provider;
+
+pub use self::config::FileConfig;
+pub use self::file_provider::FileProvider;
