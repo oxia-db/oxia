@@ -184,10 +184,11 @@ async fn load<F: Fs + 'static, R: ReplicationProvider + 'static>(
         let finished = loader.finish().await;
         finished.map_err(failed("failed to complete snapshot"))?;
         if let Some(split) = split {
-            let now = now_millis();
-            let filtered =
-                databases.split_snapshot(&shard.inner.namespace, shard.inner.id, split, now);
-            let filtered = filtered.await;
+            let opened = databases.open_snapshot(&shard.inner.namespace, shard.inner.id, &loader);
+            let mut db = opened.await.map_err(failed("failed to open snapshot"))?;
+            let filtered = db.keep_range(split, now_millis()).await;
+            let closed = db.close().await;
+            let filtered = filtered.and(closed);
             filtered.map_err(failed("failed to filter snapshot for split"))?;
         }
         Ok(size)

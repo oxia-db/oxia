@@ -238,7 +238,7 @@ Everything a Go data server keeps, under its two directories:
 | `<db>/<namespace>/shard-<id>/` | The shard's Pebble store, and the file `oxia-key-encoding-format`. For a moment, as the Rust server installs a snapshot, the empty file `temporary.000000.dbtmp` too. | §2.1, §2.3. |
 | `<db>/<namespace>/shard-<id>-backup/`, `…-tmp-<encoding>/` | A store being converted to another key encoding. The backup is also the store that a snapshot replaces. | §2.1, §2.3. |
 | `<db>/snapshots/shard-<id>/snapshot-<n>/` | A checkpoint being sent to a follower. | §2.3. The files under `snapshots` are removed at start. |
-| `<db>/snapshots/shard-<id>/install/` | A snapshot being installed. | §2.3. The same. |
+| `<db>/snapshots/shard-<id>/install-<n>/` | A snapshot being installed. | §2.3. The same. |
 | `<wal>/<namespace>/shard-<id>/<base>.txnx`, `.idxx` | A segment of the shard's log and its index. | §2.2. |
 | `<wal>/<namespace>/shard-<id>/<base>.txn`, `.idx` | The same, in the older format. | §2.2. |
 
@@ -406,7 +406,7 @@ A follower too far behind receives the whole database (`SendSnapshot`).
 whole store on disk at every step, and makes each step durable before the next one
 relies on it:
 
-1. It writes the new files in `snapshots/shard-<id>/install`, and syncs them and their
+1. It writes the new files in `snapshots/shard-<id>/install-<n>`, and syncs them and their
    directory. It also syncs `<db>`, where the directory of the namespace may be new.
 2. It renames the old store to `shard-<id>-backup`, and syncs the namespace's
    directory.

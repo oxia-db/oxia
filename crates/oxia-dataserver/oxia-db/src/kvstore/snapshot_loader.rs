@@ -19,7 +19,9 @@ use std::{fmt, io};
 
 use roble::{Access, Disk, FileFs, Fs, WriteBuf};
 
-use super::formats::{holds_files, make_db_backup_path, remove_stale_backup, rename_durably};
+use super::formats::{
+    holds_files, make_db_backup_path, parent, remove_stale_backup, rename_durably,
+};
 use super::remove_all;
 use crate::DbError;
 
@@ -37,8 +39,8 @@ const INSTALL_MARK: &str = "temporary.000000.dbtmp";
 /// database of a shard, as Go's `pebbleSnapshotLoader`: the files of a checkpoint
 /// of the leader's, which roble and Pebble both open.
 ///
-/// It writes the files under `snapshots`, beside the database, which can be open
-/// meanwhile, and [`complete`](Self::complete) replaces the database with them,
+/// It writes the files in a directory of its own under `snapshots`, beside the
+/// database, which can be open meanwhile, and beside those of the other loaders, and [`complete`](Self::complete) replaces the database with them,
 /// once it is closed: a crash at any point leaves one of the two
 /// whole, which the next open of the shard finds (D22,
 /// `docs/rust/4-compatibility.md` §2.3). Once it completes, the snapshot is
@@ -153,18 +155,31 @@ impl<F: Fs> SnapshotLoader<F> {
         Ok(())
     }
 
+    /// Where the files are, until they take the place of the database.
+    pub(crate) fn staged_dir(&self) -> &Path {
+        &self.staged_dir
+    }
+
     /// Ends the files, once their last chunk is there: the snapshot is whole, and
     /// durable, beside the database. Who has to give up what it has for the
     /// snapshot calls it first.
     ///
     /// # Errors
     ///
-    /// - [`DbError::InconsistentSnapshot`]: the last file isn't finished.
+    /// - [`DbError::InconsistentSnapshot`]: the last file isn't finished, or the
+    ///   shard [removed](crate::Factory::remove_snapshots) the files meanwhile.
     /// - [`DbError::Store`]: the filesystem failed.
     pub async fn finish(&mut self) -> Result<(), DbError> {
         if self.file.is_some() {
             return Err(DbError::InconsistentSnapshot {
                 reason: "last file not finished",
+            });
+        }
+        // It is the first file, and nothing makes it again: without it, the others
+        // aren't whole
+        if !has_install_mark(&self.fs, &self.staged_dir).await? {
+            return Err(DbError::InconsistentSnapshot {
+                reason: "files removed",
             });
         }
         self.fs.sync_dir(&self.staged_dir).await?;
@@ -187,7 +202,7 @@ impl<F: Fs> SnapshotLoader<F> {
         // With no database in its place, a backup is the one of the shard, and
         // stays until the snapshot is there
         if holds_files(&self.fs, &self.dir).await? {
-            remove_stale_backup(&self.fs, &self.staged_dir, &self.dir).await?;
+            remove_stale_backup(&self.fs, parent(&self.staged_dir), &self.dir).await?;
             rename_durably(&self.fs, &self.dir, &backup).await?;
         }
         rename_durably(&self.fs, &self.staged_dir, &self.dir).await?;
