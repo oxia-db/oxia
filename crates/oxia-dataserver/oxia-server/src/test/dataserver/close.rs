@@ -24,7 +24,7 @@ use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
 use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
 use oxia_rt::spawn;
 use oxia_shard::MAX_WRITE_STREAM_PENDING_WRITES;
-use oxia_shard::replication::tests::FakeReplicationProvider;
+use oxia_shard::transport::tests::FakeReplicationProvider;
 
 use super::fixtures::{
     DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, are_free, assert_ready, bind, boot,

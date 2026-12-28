@@ -153,5 +153,5 @@ pub trait SendSnapshotClient {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "../test/replication/mod.rs"]
+#[path = "../test/transport/mod.rs"]
 pub mod tests;

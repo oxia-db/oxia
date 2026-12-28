@@ -31,8 +31,8 @@ use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::spawn;
-use oxia_shard::replication::InstanceIdSource;
-use oxia_shard::replication::tests::FakeReplicationProvider;
+use oxia_shard::transport::InstanceIdSource;
+use oxia_shard::transport::tests::FakeReplicationProvider;
 use oxia_tls::{ClientTlsConfig, TlsOptions};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 

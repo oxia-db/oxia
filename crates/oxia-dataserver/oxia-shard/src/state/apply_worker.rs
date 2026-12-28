@@ -32,8 +32,8 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use crate::Shard;
 use crate::error::ShardError;
 use crate::log::{Log, WatchedOffset, to_offset};
-use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::Committed;
+use crate::transport::ReplicationProvider;
 
 /// A write whose entry is in the log, and that waits to be applied. Dropped, whoever waits for it hears
 /// that it [wasn't](ShardError::EntryNotApplied): their [`Promise`](crate::Promise) says so.
@@ -66,7 +66,7 @@ impl PendingWrite {
 /// Applies the committed entries of the log of a shard to its database, one at a time and in the
 /// order of their offsets: for a new leader up to its last entry, before it serves its clients, and
 /// then in an [`ApplyWorker`]. Each state with a term makes its own.
-pub(crate) struct Applying<F: Fs + 'static, R: ReplicationProvider + 'static> {
+pub(crate) struct Applier<F: Fs + 'static, R: ReplicationProvider + 'static> {
     shard: Shard<F, R>,
     term: i64,
     log: Log,
@@ -82,7 +82,7 @@ pub(crate) struct Applying<F: Fs + 'static, R: ReplicationProvider + 'static> {
     cursor: Option<Cursor>,
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> Applying<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Applier<F, R> {
     /// Applies the entries of `log` that are `committed`, after the last one that was applied, in `term`.
     pub(crate) fn new(
         shard: &Shard<F, R>,
@@ -90,7 +90,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Applying<F, R> {
         log: &Log,
         committed: &WatchedOffset,
     ) -> Self {
-        Applying {
+        Applier {
             shard: shard.clone(),
             term,
             log: log.clone(),
@@ -269,17 +269,17 @@ pub(crate) struct ApplyWorker<F: Fs> {
 }
 
 impl<F: Fs + 'static> ApplyWorker<F> {
-    /// Has a task go on with `applying`, on `db`, in the context `ctx`.
+    /// Has a task go on with `applier`, on `db`, in the context `ctx`.
     pub(crate) fn new<R: ReplicationProvider + 'static>(
         ctx: CancellationToken,
-        applying: Applying<F, R>,
+        applier: Applier<F, R>,
         db: Db<F>,
     ) -> Self {
         let tasks = Tasks::new(ctx);
         let reader = db.reader().clone();
         let (give_back, given_back) = promise();
         let ctx = tasks.ctx().clone();
-        tasks.spawn(async move { give_back.resolve(applying.apply_committed(ctx, db).await) });
+        tasks.spawn(async move { give_back.resolve(applier.apply_committed(ctx, db).await) });
         ApplyWorker {
             reader,
             tasks,
@@ -306,5 +306,5 @@ fn next_offset<F: Fs>(db: &Db<F>) -> i64 {
 }
 
 #[cfg(test)]
-#[path = "../test/state/apply_committed.rs"]
+#[path = "../test/state/apply_worker.rs"]
 mod tests;

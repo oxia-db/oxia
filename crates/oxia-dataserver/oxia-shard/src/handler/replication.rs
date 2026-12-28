@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The calls of the leaders of other servers to a shard, what comes in from them: its
-//! [`ShardReplication`]. What a leader here sends to the other members is in [`crate::replication`].
+//! [`ShardReplication`]. What a leader here sends to the other members is in [`crate::transport`].
 
 use buffa::Message;
 use oxia_async::Promise;
@@ -22,8 +22,8 @@ use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::replication::ReplicationProvider;
 use crate::state::follower::snapshot;
+use crate::transport::ReplicationProvider;
 use crate::{Shard, ShardReplication, SplitRange};
 
 /// They change the shard as the calls of the coordinator do, each in a task of its own. A snapshot loads

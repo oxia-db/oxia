@@ -29,8 +29,8 @@ use tokio::sync::{Semaphore, mpsc};
 use super::quorum::State;
 use crate::Shard;
 use crate::error::ShardError;
-use crate::replication::ReplicationProvider;
-use crate::state::apply_committed::PendingWrite;
+use crate::state::apply_worker::PendingWrite;
+use crate::transport::ReplicationProvider;
 
 /// What is on its way to the disk, in the order of the log.
 pub(super) enum InFlight {

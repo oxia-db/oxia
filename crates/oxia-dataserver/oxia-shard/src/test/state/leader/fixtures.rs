@@ -14,9 +14,9 @@
 
 //! The shared fixtures of the leader's tests: the environment of a test, and its simulation.
 
-use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::Quorum;
 use crate::state::leader::session::Sessions;
+use crate::transport::ReplicationProvider;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -40,11 +40,11 @@ use crate::error::ShardError;
 use crate::log::tests::{
     TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
 };
-use crate::replication::tests::FakeReplicationProvider;
 use crate::state::leader::Leader;
 use crate::tests::files::Files;
 use crate::tests::files::Leading;
 use crate::tests::new_shard;
+use crate::transport::tests::FakeReplicationProvider;
 use crate::{DirectorConfig, LeaderCount, LogConfig, Shard};
 
 pub(crate) const NAMESPACE: &str = "default";

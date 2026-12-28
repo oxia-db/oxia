@@ -336,7 +336,7 @@ it, or it belongs to a change, and no `RefCell` is borrowed across one.
 on other servers change its state, each in its turn. The data path calls directly: the clients
 call the leader, and the entries of a stream go to its worker. Everything else is called by
 its methods too. What has to wait for the disk, the network or the clock is a worker: a
-coroutine that waits, then calls a method. It is named for what it does, as `take_entries` or
+coroutine that waits, then calls a method. It is named for what it does, as `replication_receiver` or
 `expire_sessions`, and gets no commands by a channel.
 
 **What waits for another server.** That server may be gone, and its connection can seem alive for two and a
@@ -404,8 +404,8 @@ Director          the shards of a data slot, by their id
 └─ Shard          a shard, whose changes have its state in turn, one of:
    ├─ NotMember   the Log and the database
    ├─ Fenced      the worker
-   ├─ Follower    the worker, and the EntriesWorker of a stream, which appends to the Log
-   └─ Leader      the worker, Quorum, which appends to the Log and has a Sending for each
+   ├─ Follower    the worker, and the ReplicationReceiver of a stream, which appends to the Log
+   └─ Leader      the worker, Quorum, which appends to the Log and has a ReplicationSender for each
                   other member, Sessions
 
 worker            ApplyWorker, which applies the Log to the database, and has that meanwhile
@@ -413,7 +413,7 @@ worker            ApplyWorker, which applies the Log to the database, and has th
 
 **One log, and one that appends to it.** On a leader, that is the quorum, and on a follower, the worker of a
 stream. Nobody appends to it in the other states. Everyone else reads it (§4), and who does follows it with a
-cursor of its own: a `Sending` sends its member what is on this server's disk, and the worker that applies
+cursor of its own: a `ReplicationSender` sends its member what is on this server's disk, and the worker that applies
 does so with what a majority holds. So a slow one only falls behind by itself.
 
 **One worker applies.** `ApplyWorker` waits for the commit offset, and applies the committed
@@ -436,9 +436,9 @@ What a state has beside its worker:
 
 | Part | Of | What it does |
 |---|---|---|
-| `EntriesWorker` | A follower | Takes the entries of one stream of the leader. It appends the entries at the offsets that the leader gave them, acknowledges those that are durable, and moves the quorum commit offset to what the leader committed. |
+| `ReplicationReceiver` | A follower | Takes the entries of one stream of the leader. It appends the entries at the offsets that the leader gave them, acknowledges those that are durable, and moves the quorum commit offset to what the leader committed. |
 | `Quorum` | A leader | Appends the proposals to the log until the term ends, counts the members that hold each entry, and moves the quorum commit offset once a majority does. |
-| `Sending` | The quorum of a leader, one for each other member | Sends the member the durable entries after its last ack, and a snapshot first to one behind the log. The acks of a follower are votes of the quorum; those of an observer, such as the member of a split child, are not. |
+| `ReplicationSender` | The quorum of a leader, one for each other member | Sends the member the durable entries after its last ack, and a snapshot first to one behind the log. The acks of a follower are votes of the quorum; those of an observer, such as the member of a split child, are not. |
 | `Sessions` | A leader | Creates the sessions of the clients during its term, keeps them alive, closes them, and expires those that are due. The sessions themselves are records of the database (§5), from which the next leader restores them. |
 
 A part closes in one way: it cancels its context, which ends those of its own parts too,
@@ -473,7 +473,7 @@ holds, if it is one of the term:
   has applied the entry. One that the log drops fails, with those after it. The writes in
   flight are with this worker: if it panics, they go with it, and their promises say that
   they weren't applied, as for one that the term ended before.
-- An ack is the vote of a follower, which the task of its `Sending` gives as it reads it.
+- An ack is the vote of a follower, which the task of its `ReplicationSender` gives as it reads it.
 
 Those that come together count once: the worker counts after it has taken every append that
 is settled, and a sender after it has read every ack that is there, as the last one

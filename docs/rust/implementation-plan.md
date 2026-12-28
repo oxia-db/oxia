@@ -139,16 +139,16 @@ oxia-shard        ShardDirector, and a trait for each of the callers of a shard:
                     session, control, replication
   state             the ShardState, what each change does in each state, and what several of them
                     do for one
-    apply_committed ApplyWorker, which applies the committed entries, in every state with a term
+    apply_worker    ApplyWorker, which applies the committed entries, in every state with a term
     fenced          Fenced
     follower        Follower, what takes the entries of a stream, and the install of a snapshot
     leader          Leader: how a member becomes it, the calls of the clients, and what it
                     does on its own
       quorum        the Quorum of the term, which appends to the log; the proposals; the votes of the members,
                     which commit; and the worker that waits for the disk
-        downstream  what the leader sends another member
+        sender      what the leader sends another member
       session       the Sessions of the clients: the live ones, their records, and their expiry
-  replication       how a shard reaches its other members: what its leader calls them with
+  transport         how a shard reaches its other members: what its leader calls them with
 
 oxia-db           Database, DatabaseReader, DbError
   db                the Db, which makes the changes, its DbReaders, and what it keeps

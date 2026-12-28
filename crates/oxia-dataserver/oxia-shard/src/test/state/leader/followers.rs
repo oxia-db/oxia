@@ -21,7 +21,7 @@ use oxia_rt::spawn;
 use std::pin::pin;
 use std::time::Duration;
 
-use crate::replication::tests::FakeReplicationProvider;
+use crate::transport::tests::FakeReplicationProvider;
 use crate::{NewFollower, Role, ShardControl};
 use oxia_db::tests::{get_value, poll_now, put, puts, write_entry};
 

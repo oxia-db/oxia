@@ -28,10 +28,10 @@ use oxia_error::Code;
 use oxia_proto::replication::KeySortingType;
 use oxia_shard::ShardControl;
 use oxia_shard::error::ShardError;
-use oxia_shard::replication::{
+use oxia_shard::tests::{NAMESPACE, TempDir};
+use oxia_shard::transport::{
     GrpcReplicationProvider, ReplicateStreamProvider, ReplicationProviderFactory,
 };
-use oxia_shard::tests::{NAMESPACE, TempDir};
 use roble::FileFs;
 use tokio::sync::{Barrier, oneshot};
 

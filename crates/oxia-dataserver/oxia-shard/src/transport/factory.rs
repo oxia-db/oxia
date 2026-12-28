@@ -23,7 +23,7 @@ use oxia_tls::ClientTlsConfig;
 use super::{GrpcReplicationProvider, InstanceIdSource};
 
 #[cfg(test)]
-#[path = "../test/replication/factory.rs"]
+#[path = "../test/transport/factory.rs"]
 mod tests;
 
 type NewReplicationProvider<R> =

@@ -18,7 +18,7 @@ use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, Rea
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::replication::ReplicationProvider;
+use crate::transport::ReplicationProvider;
 use crate::{Gets, Keys, Notifications, Records, SequenceUpdates, Shard, ShardReader};
 
 /// They go to the state that the shard has now, and go on with it while the shard changes.

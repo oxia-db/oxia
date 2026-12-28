@@ -15,8 +15,10 @@
 use crate::Shard;
 use crate::log::tests::{TempDir, append_all, databases, log_config_with};
 use crate::log::{Log, WatchedOffset};
-use crate::state::leader::quorum::downstream::{Sending, SnapshotMetrics, Target, split_metadata};
 use crate::state::leader::quorum::quorum::State;
+use crate::state::leader::quorum::sender::{
+    ReplicationSender, SnapshotMetrics, Target, split_metadata,
+};
 use crate::state::leader::quorum::votes::{Voter, Votes};
 use crate::tests::files::{close_files, open_files};
 use fanwal::Log as Wal;
@@ -37,7 +39,7 @@ use oxia_proto::replication::SnapshotChunk;
 use roble::Fs;
 use roble::sim::SimFs;
 
-use crate::replication::tests::{FakeReplicationProvider, SnapshotEvent};
+use crate::transport::tests::{FakeReplicationProvider, SnapshotEvent};
 use oxia_db::kvstore::tests::metric;
 use oxia_db::tests::write;
 use oxia_db::{Database, Db};
@@ -181,7 +183,7 @@ impl Env {
         let gauge = new_sync_gauge(ACK_OFFSET, "", Unit::NONE, &labels);
         gauge.record(ack_offset);
         let tasks = Tasks::new(CancellationToken::new());
-        let sender = Sending {
+        let sender = ReplicationSender {
             ctx: tasks.ctx().clone(),
             shard: self.shard.clone(),
             term: 1,
@@ -197,7 +199,7 @@ impl Env {
             ack_offset_gauge: gauge,
             acknowledged: Cell::default(),
         };
-        tasks.spawn(sender.send_to_member());
+        tasks.spawn(sender.run());
         Member { tasks, id }
     }
 

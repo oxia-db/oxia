@@ -33,7 +33,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::log::Log;
-use crate::replication::ReplicationProvider;
+use crate::transport::ReplicationProvider;
 use crate::{DirectorConfig, LeaderCount, Leadership, Shard, ShardLifecycle};
 use crate::{
     Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardReplication, ShardRole, ShardWriter,

@@ -21,15 +21,15 @@ use oxia_db::{Database, DatabaseReader};
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
-use super::take_entries::{EntriesWorker, LeaderStream};
+use super::replication_receiver::{LeaderStream, ReplicationReceiver};
 use crate::error::ShardError;
 use crate::log::Log;
-use crate::replication::ReplicationProvider;
 use crate::shard::Storage;
 use crate::state::CommitOffset;
-use crate::state::apply_committed::{ApplyWorker, Applying};
+use crate::state::apply_worker::{Applier, ApplyWorker};
 use crate::state::leader::become_leader;
 use crate::state::{check_new_term, check_term, fence, follow, truncate};
+use crate::transport::ReplicationProvider;
 use crate::{
     FencedHead, Leadership, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle, ShardReader,
     ShardReplication, ShardRole, ShardSession, ShardStatus, ShardWriter, SplitRange,
@@ -58,9 +58,9 @@ pub(crate) struct Follower<F: Fs + 'static, R: ReplicationProvider + 'static> {
 /// Who moves what is committed of the log of a follower.
 enum FollowerStream {
     /// Nobody: it has no stream.
-    None(CommitOffset),
+    Idle(CommitOffset),
     /// The worker of the stream.
-    Taken(EntriesWorker),
+    Streaming(ReplicationReceiver),
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
@@ -77,12 +77,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
         let term = db.reader().term().number;
         let ctx = shard.inner.tasks.ctx();
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
-        let applying = Applying::new(shard, term, &log, commit.committed());
-        let worker = ApplyWorker::new(ctx.child_token(), applying.filter(hash_range), db);
+        let applier = Applier::new(shard, term, &log, commit.committed());
+        let worker = ApplyWorker::new(ctx.child_token(), applier.filter(hash_range), db);
         let follows = Rc::new(Cell::new(follows));
         let stream = match stream {
-            None => FollowerStream::None(commit),
-            Some(stream) => FollowerStream::Taken(EntriesWorker::new(
+            None => FollowerStream::Idle(commit),
+            Some(stream) => FollowerStream::Streaming(ReplicationReceiver::new(
                 ctx.child_token(),
                 shard.clone(),
                 term,
@@ -105,7 +105,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
     /// Whether a stream of the leader is open.
     pub(crate) fn is_streaming(&self) -> bool {
         let running = self.running.borrow();
-        matches!(&*running, Some((FollowerStream::Taken(receiver), _)) if receiver.is_streaming())
+        matches!(&*running, Some((FollowerStream::Streaming(receiver), _)) if receiver.is_streaming())
     }
 }
 
@@ -138,8 +138,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Fo
         let running = self.running.take();
         let (stream, worker) = running.ok_or(ShardError::Closed)?;
         let commit = match stream {
-            FollowerStream::None(commit) => Ok(commit),
-            FollowerStream::Taken(receiver) => receiver.close().await,
+            FollowerStream::Idle(commit) => Ok(commit),
+            FollowerStream::Streaming(receiver) => receiver.close().await,
         };
         let (log, db) = (self.log.clone(), worker.close().await?);
         let commit = commit?;

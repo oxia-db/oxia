@@ -17,7 +17,7 @@
 //! - one at a time appends the entries to it: the quorum of a leader, or the worker of a follower's stream. A
 //!   change of the shard waits until that has ended, and nothing of it is in flight, before the next one
 //!   appends, or before it drops what the leader of a new term doesn't have. In the other states, nobody appends;
-//! - the others read it: the [worker](crate::state::apply_committed) that applies the entries, and the streams
+//! - the others read it: the [worker](crate::state::apply_worker) that applies the entries, and the streams
 //!   that send them to the other members. Each follows it with a [cursor](Log::cursor) of its own, so a slow
 //!   one only falls behind by itself.
 //!
@@ -328,7 +328,7 @@ fn shard_dir(config: &LogConfig, namespace: &str, shard: i64) -> Result<PathBuf,
 ///
 /// A log watches two of them, and one owner moves each: who has the
 /// [`CommitOffset`](crate::state::CommitOffset) moves the commit offset, and the
-/// [`ApplyWorker`](crate::state::apply_committed::ApplyWorker) the applied one.
+/// [`ApplyWorker`](crate::state::apply_worker::ApplyWorker) the applied one.
 #[derive(Clone, Debug)]
 pub(crate) struct WatchedOffset(CommitWatch);
 

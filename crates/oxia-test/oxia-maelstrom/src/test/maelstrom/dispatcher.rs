@@ -20,7 +20,7 @@ use oxia_error::Code;
 use oxia_proto::replication as pb;
 use oxia_rpc::tests::TestServer;
 use oxia_rt::spawn;
-use oxia_shard::replication::{ReplicateClient, ReplicateStreamProvider};
+use oxia_shard::transport::{ReplicateClient, ReplicateStreamProvider};
 use serde_json::{Value, json};
 
 use super::*;

@@ -35,10 +35,10 @@ use super::votes::Votes;
 use super::{Proposal, ProposalWriter};
 use crate::error::ShardError;
 use crate::log::{Log, WatchedOffset};
-use crate::replication::ReplicationProvider;
 use crate::state::CommitOffset;
-use crate::state::apply_committed::PendingWrite;
+use crate::state::apply_worker::PendingWrite;
 use crate::state::leader::quorum::Committed;
+use crate::transport::ReplicationProvider;
 use crate::{LogConfig, Promise, Role, Shard};
 
 /// How many writes the quorum takes at most that aren't applied yet. Whoever makes one more waits:
@@ -62,7 +62,7 @@ pub(super) const MAX_APPENDS_IN_A_ROW: usize = 64;
 /// appends the entry of its proposal itself, without a queue. [`Settling`] waits for
 /// the disk.
 ///
-/// A proposal is answered by the [`ApplyWorker`](crate::state::apply_committed::ApplyWorker) of the
+/// A proposal is answered by the [`ApplyWorker`](crate::state::apply_worker::ApplyWorker) of the
 /// leader, which applies its entry once it is committed. The leader has the quorum, and ends it.
 pub(crate) struct Quorum<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(super) shard: Shard<F, R>,

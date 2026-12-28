@@ -21,7 +21,7 @@ use compio_sim::machine::{self, Machine};
 use oxia_config::Config;
 use oxia_server::DataServer;
 use oxia_server::error::DataServerError;
-use oxia_shard::replication::ReplicationProviderFactory;
+use oxia_shard::transport::ReplicationProviderFactory;
 
 use crate::fs::SimFileFs;
 use crate::host::Host;
