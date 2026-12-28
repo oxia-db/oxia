@@ -12,11 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The deep run of the Rust workspace under compio-sim (docs/rust/5-testing.md),
-# as grpc-compio runs its own: 4,096 seeds per simulated test, in 8 shards of
-# 512, each seed twice to check that it replays (OXIA_SIM_CHECK_DETERMINISM in
-# the sim recipes). CI runs 8 per pull request and 64 per push to main
-# (rust.yaml). A failure prints its seed and `just sim-replay <seed> <test>`.
+# The deep run of the Rust workspace under compio-sim (docs/rust/5-testing.md):
+# 1,024 seeds per simulated test, other ones each night, in 8 shards of 128,
+# the first 16 of each twice to check that they replay. CI runs 8 per pull
+# request and 64 per push to main (rust.yaml). A failure prints its seed and
+# `just sim-replay <seed> <test>`.
+#
+# As many seeds as fit: one of every test takes these machines over 3 minutes
+# of a core, so a shard needs about 2 hours. A run over the limit loses the
+# tests that come last, every night the same ones.
 name: Simulation (nightly)
 
 on:
@@ -34,13 +38,13 @@ env:
 
 jobs:
   sim:
-    name: compio-sim, seeds ${{ matrix.first }}+512
+    name: compio-sim, shard ${{ matrix.shard }}
     runs-on: cncf-ubuntu-4-16-x86
     timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
-        first: [0, 512, 1024, 1536, 2048, 2560, 3072, 3584]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v6
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
@@ -51,8 +55,12 @@ jobs:
         with:
           workspaces: ". -> target/sim"
           # With the config of the simulated builds, which the action leaves out
-          shared-key: sim-nightly-${{ hashFiles('sim/config.toml') }}
+          shared-key: sim-nightly-${{ hashFiles('crates/oxia-test/oxia-sim/config.toml') }}
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest
-      - run: just sim-shard ${{ matrix.first }} 512
+      # A second attempt of a run has its number, and so its seeds
+      - env:
+          SHARD: ${{ matrix.shard }}
+          OXIA_SIM_CHECK_DETERMINISM_SEEDS: 16
+        run: just sim-shard $(((GITHUB_RUN_NUMBER * 8 + SHARD) * 128)) 128

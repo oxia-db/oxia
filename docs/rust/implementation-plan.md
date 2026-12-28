@@ -47,29 +47,37 @@ the [README](README.md) §2.
 
 One Cargo workspace at the root of the repository, beside `go.work` (D7, D35), with its
 crates in `crates`, where no Go directory is, laid out by role: `crates/oxia-cli`;
-`crates/oxia-dataserver/`, with the data server (`oxia-dataserver`), its control plane (`oxia-dscp`),
-what they share with the data plane (`oxia-dsapi`), and the crates of its data plane in
-`crates/oxia-dataserver/oxia-dsdp/` (`oxia-dsdp`, `oxia-wal`, `oxia-db`, `oxia-key`, `oxia-checksum`); `crates/oxia-share/` for the libraries that the others share;
-and `crates/oxia-test/` for `oxia-integration`, `oxia-maelstrom` and `oxia-compat`. It is
-where the workspace ends up once the Go code is gone:
+`crates/oxia-ds/`, with the data server (`oxia-ds-server`), its configuration
+(`oxia-ds-config`), its slots (`oxia-ds-slot`), and its shards (`oxia-ds-shard`) with
+their storage (`oxia-ds-db`);
+`crates/oxia-share/` for the libraries that the others share; and `crates/oxia-test/`
+for `oxia-integration`, `oxia-maelstrom`, `oxia-compat` and `oxia-sim`. It is where the workspace
+ends up once the Go code is gone:
 
 | Crate | Contents | Shipped |
 |---|---|---|
-| `oxia-proto` | The messages of `common/proto` and the server traits of the gRPC services, generated at build time, the table of gRPC methods, and for each method where its shard is ([routing](3-routing.md) §3). | Yes |
-| `oxia-rt` | Each core's clock, random numbers and tasks (§3), on compio in production and simulated on one thread in tests. Its `test-util` feature, which only the tests turn on, counts the bytes that a thread allocates, for the tests of the data path (D39). Shared with the Rust client (D36), and in this repository for now (D42). | Yes |
-| `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml` | What everything uses, as `common` is in Go, in a crate per function: the statuses of the calls and the errors of the protocol; the keys (their encodings and order, hash, escaping and checks); the checksum of the log's records and the database's batches; the backoff of the retries; the reading of the configuration files. `oxia-key` and `oxia-checksum`, which only the data plane uses, are in `crates/oxia-dataserver/oxia-dsdp/`. | Yes |
-| `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-http`, `oxia-metrics`, `oxia-auth`, `oxia-rpc` | TLS; the options of the servers; their logger; listening on TCP, the TCP and TLS streams, and HTTP/1.1; the metrics and `/metrics`; the authentication of the calls; gRPC over HTTP/2 on compio, both sides, with keep-alive and the frames of [routing](3-routing.md) §4. The admin client, which lives in this repository (D33), is proposed as a crate of its own ([the coordinator and the rest](6-coordinator.md) §6.2). | Yes |
-| `oxia-wal` | A shard's log ([architecture](2-architecture.md) §4). | Yes |
-| `oxia-db` | A shard's database on roble ([architecture](2-architecture.md) §5), with the features that the shards negotiate. | Yes |
-| `oxia-stream` | What a call is as the router passes it to a shard: the methods of the two ports, the stream between the router and the shard, and the queues between cores ([routing](3-routing.md) §3 to §5, §8). | Yes |
-| `oxia-dsapi` | What the two planes and their assembly share: the assignments of the shards, which each core keeps a copy of ([routing](3-routing.md) §9), the headers of a call, where it says which shard it is for (§3 there), the checks of its authority and of its instance id, how its handler runs, and the messages between the slots. | Yes |
-| `oxia-dsdp` | The data plane: shards with their leader and follower roles, sessions, secondary indexes, the quorum and the followers' cursors, replication, and the calls of the clients and of the leaders to a shard. It knows nothing of the coordinator and of the cores: no message of the coordinator, which `just rust-dsdp-boundary` checks. | Yes |
-| `oxia-dscp` | The control plane: the `MANIFEST` and `Handshake`, `PushShardAssignments`, health, `GetShardAssignments`, and the calls of the coordinator to a shard, which it makes on `oxia-dsdp`. | Yes |
-| `oxia-dataserver` | The data server, the assembly of the two planes: the options, the cores and their threads, the control thread and its table of the shards, the router of the two ports, and the standalone server. A library that a host process embeds (D3). | Yes |
-| `oxia-coordinator` | The coordinator: the two documents and their providers, the controllers, the scheduler, the management server ([the coordinator and the rest](6-coordinator.md)). A library too, so that a host can embed a whole cluster. | Yes |
+| `oxia-proto` | The messages of `common/proto` and the server traits of the gRPC services, generated at build time, the table of gRPC methods, for each method where its shard is ([routing](3-routing.md) §3), and the namespace of a request that names none. | Yes |
+| `oxia-rt` | What Oxia adds to compio: a task that gives way to the others, and a timeout that a simulation replays (§3). Its `test-util` feature, which only the tests turn on, counts the bytes that a thread allocates, for the tests of the data path (D39). Shared with the Rust client (D36), and in this repository for now (D42). | Yes |
+| `oxia-async` | What the tasks of a component are made of: the promise of a value that another task gives, the watch of a value that changes, across threads, and the tasks that share a context and end together. A context is a `CancellationToken` of tokio-util, as Go's `context.Context`. | Yes |
+| `oxia-error`, `oxia-key`, `oxia-crc`, `oxia-backoff`, `oxia-yaml`, `oxia-sharding` | What everything uses, as `common` is in Go, in a crate per function: the statuses of the calls and the errors of the protocol; the keys (their encodings and order, hash, escaping and checks); the checksum of the database's batches; the backoff of the retries; the reading of the configuration files, the durations in them, and what fills their values that aren't set; how a namespace is divided into shards. The data server and the coordinator share `oxia-key`: the order of the keys is in the messages between them. | Yes |
+| `oxia-lifecycle`, `oxia-net`, `oxia-panic`, `oxia-signal`, `oxia-file`, `oxia-tls`, `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`, `oxia-stream`, `oxia-banner` | How a server starts and closes; the addresses that the servers listen on; the end of a binary on a panic; the signals that end them; the watch of a file that changes, the read of a file and its atomic replacement, over roble's filesystem, and whether two directories are the same; TLS; the logger of the servers, with its options; the metrics and `/metrics`, with their options; the authentication of the calls; the gRPC clients, with their pool and keep-alive, the headers and the authority of a call, and what the server of a port is made from; how the handler of a call runs on a server, and what it streams; the banner that the servers print. The admin client, which lives in this repository (D33), is proposed as a crate of its own ([the coordinator and the rest](6-coordinator.md) §6.2). | Yes |
+| fanwal | A shard's log ([architecture](2-architecture.md) §4), from crates.io. `oxia-ds-shard` opens it. | Yes |
+| `oxia-ds-db` | A shard's database on roble ([architecture](2-architecture.md) §5): how the entries of the log change it, the reads, with the secondary indexes, the sessions and the notifications that it stores, and the features that the shards negotiate. | Yes |
+| `oxia-ds-shard` | The shards of a slot, which their director holds: the states of a shard, the quorum of a leader and what it sends its followers, the live sessions, and this member's copy of the shard, its log and its database. It knows nothing of the slots and of the coordinator: no message of the coordinator, which `just rust-shard-boundary` checks. | Yes |
+| `oxia-ds-config` | The configuration of the data server: the keys of its file, their defaults and their checks, with the ports by default, and the shards that a server leads without a coordinator. A crate below those that start from it. | Yes |
+| `oxia-ds-slot` | The slots of the data server and their messages: the gRPC servers of the two ports, grpc-compio's with Oxia's settings, the routing and the checks of the calls ([routing](3-routing.md)), the services, which have their logic, and what changes the whole server, on the ctl slot: the `MANIFEST`, the assignments of the shards, which the data slots watch, and the table of the shards ([routing](3-routing.md) §6). | Yes |
+| `oxia-ds-server` | The data server: its life, from its configuration to the close of the slots, with the shards that it leads without a coordinator. A library that a host process embeds (D3). | Yes |
+| `oxia-coord-metadata` | The two documents of the coordinator, their encoding, which is Go's, their snapshots and changes, and the providers that keep them: Kubernetes, files and memory ([the coordinator and the rest](6-coordinator.md) §5.4). | Yes |
+| `oxia-coord-balancer` | Where a new shard goes, and the moves that even the shards out. It is pure: a snapshot of the cluster in, a plan out. | Yes |
+| `oxia-coord-config` | The configuration of the coordinator: the keys of its file, their defaults and their checks. | Yes |
+| `oxia-coord-ctl` | The core of the coordinator: the cluster that it manages while it leads, with the controllers of the shards and of the data servers, and the calls to the data servers ([the coordinator and the rest](6-coordinator.md) §5). | Yes |
+| `oxia-coord-reconciler` | The reconciler of the coordinator, which applies the configuration to the cluster, as Go's `reconciler`. | Yes |
+| `oxia-coord-slot` | The slot of the coordinator: its two ports, the admin and health services, and the leadership. | Yes |
+| `oxia-coord-server` | The coordinator: its life, from its configuration to the close of its slot. A library too, so that a host can embed a whole cluster. | Yes |
 | `oxia-cli` | The `oxia-rs` binary (D14), with the commands that have been converted. | Yes |
 | `oxia-maelstrom` | The node that Maelstrom runs, as `oxiad/maelstrom` is today. | No |
 | `oxia-integration` | The end-to-end tests on compio-sim: the simulated cluster, its faults and its checkers ([testing](5-testing.md) §5). | No |
+| `oxia-sim` | A workaround for roble's file system in the simulated builds, outside the workspace: compio-dst under the name of compio, until roble takes compio-dst itself ([testing](5-testing.md) §5.1). | No |
 | `oxia-compat` | The ledger of the Go tests ([testing](5-testing.md) §2), checked by a test, and the tests of compatibility with Go across crates. | No |
 
 The crates follow the top of the Go tree (`common`, `oxiad/dataserver`,
@@ -84,14 +92,90 @@ one unit. There is no common crate: each crate is named after its function, and 
 crates form layers, each using only the ones above it (foundation, infrastructure,
 storage, the server, the binaries).
 
-**The runtime is a crate of its own, shared** (D36). Each core's clock, random numbers
-and tasks (§3), on compio in production and simulated on one thread in tests, depend on
-nothing but compio, and Oxia's servers are not their only user. The Rust client lives
-in another repository and needs the same seam for the end-to-end tests
-([testing](5-testing.md) §3), and any other project built this way on compio can use
-it. So the runtime is one crate, published on its own. It lives in this repository for
-now (D42), as `oxia-rt`, named as the other crates are. Until it is published, the
-Rust client takes it as a pinned commit of this repository.
+**The crates of the data server follow the ownership instead** (D52): a directory has
+what one owner has, as the quorum in `leader`, since only a leader has one. What several
+own is in the nearest directory that they share, as the log of a shard and its database,
+which every state has in its turn. So the path of a file says what it is a part of, and a
+change of one state of a shard stays in one directory. At the root of a crate are its docs
+and the traits that others use, in `lib.rs`, its one error, in `error.rs`, and what the crate
+is about, with a file for each thing: no directory has the name of its crate. The `mod.rs` of
+a directory says what it holds. A configuration is a `Config`, in a file apart from what is made of it,
+and where a trait has the full name, its type has the short one, as `Database` and
+`Db`. What is at the root of each crate, and in each directory:
+
+```
+oxia-ds-server    DataServer: what it starts from, how it starts, and how it closes; and
+                  DataServerError
+
+oxia-ds-slot      the slots, which send each other messages; and SlotError
+  route           which slot runs a call: where each method has its shard, and which slot has
+                  that shard
+  admission       what lets a call in, before its handler: the authority that it was sent to, on
+                  the public port, and the instance of the cluster that it comes from
+  assignments     a version of the assignments, with what the calls look up in it; what a slot
+                  has of the latest, and its clients that follow them
+  initial         what stands in for the coordinator of a server that has initial shards, on the
+                  ctl slot and on the data slots
+  ctl             the ctl slot, how it starts, and the changes of the whole server, with the
+                  table of the shards
+    config        how the server follows the file of its configuration
+    manifest      the MANIFEST, and its JSON
+    messages      what it is told, a file per message
+    handler       what it serves: the messages of the data slots, the calls for the whole
+                  server, and the health checks
+  data            the data slots, what they start from, and how they start, with the gRPC
+                  server of each port
+    handler       what they serve: a file per service of the protocol
+
+oxia-ds-config
+                  Config, its defaults and its checks; DataServerConfig, with the file that
+                  it comes from; InitialShards; the small sections; and ConfigError
+  server            the ports, and the cores that serve them
+  storage           the logs, the databases and the notifications
+  scheduler         the periodic tasks
+
+oxia-ds-shard     ShardDirector, and a trait for each of the callers of a shard: ShardWriter,
+                  ShardReader, ShardSession, ShardControl and ShardReplication; ShardError; the
+                  Director; and the shard: the Shard, with its status, how it opens and closes its
+                  files, the Storage, and how it goes from one state to the next
+  config            the configuration of the Director, and that of the logs
+  log               the Log, whose clones everyone has who reads or appends, and its offsets
+  handler           when the Shard has its state do a call, in a file for each trait of its
+                    callers, where the slots have one for each gRPC service: writer, reader,
+                    session, control, replication
+  state             the ShardState, what each change does in each state, and what several of them
+                    do for one
+    apply_worker    ApplyWorker, which applies the committed entries, in every state with a term
+    fenced          Fenced
+    follower        Follower, what takes the entries of a stream, and the install of a snapshot
+    leader          Leader: how a member becomes it, the calls of the clients, and what it
+                    does on its own
+      quorum        the Quorum of the term, which appends to the log; the proposals; the votes of the members,
+                    which commit; and the worker that waits for the disk
+        sender      what the leader sends another member
+      session       the Sessions of the clients: the live ones, their records, and their expiry
+  transport         how a shard reaches its other members: what its leader calls them with
+
+oxia-ds-db        Database, DatabaseReader, DbError
+  db                the Db, which makes the changes, its DbReaders, and what it keeps
+                    for itself, such as its term and its features
+  factory           how the databases of a core open
+  kvstore           the store, on roble
+  sec_indexes       the entries of the secondary indexes, and the reads through them
+  session           the records of the sessions, and the keys of their ephemeral records
+  notifications     the batches of the notifications, their readers and their trimmer
+  sequences         the keys of the sequences, and who waits for the next one
+  split             what a split child does with the records of its parent
+```
+
+`oxia-key` and `oxia-crc` are values and functions, and have no trait.
+
+**The runtime is a crate of its own, shared** (D36). The tasks of a core depend on
+nothing but compio, and Oxia's servers are not their only user: the Rust client, which
+lives in another repository, starts tasks too, and so does any other project built this
+way on compio. So the runtime is one crate, published on its own. It lives in this
+repository for now (D42), as `oxia-rt`, named as the other crates are. Until it is
+published, the Rust client takes it as a pinned commit of this repository.
 
 From roble it takes its edition (2024) and minimum Rust version, its compio
 version, its metrics stack (nanometer over OpenTelemetry, with the version nanometer
@@ -108,21 +192,27 @@ job that needs both, such as a cluster with Go and Rust nodes, builds both.
 
 ## 3. Seams
 
-Everything that a test replaces goes through an interface, from the start:
+Everything that a test replaces goes through an interface, from the start. For time and
+randomness, that is std and compio themselves: compio-sim simulates compio, and replaces
+libc's clocks and random numbers ([testing](5-testing.md) §5.1).
 
 | Seam | In production | In tests |
 |---|---|---|
-| Time | compio's timers, and the system's wall clock. | A virtual clock, which jumps to the next timer when every task waits. |
-| Randomness | Seeded from the OS. | One seed per run. |
+| Time | compio's timers, and std's clocks. | A virtual clock, which jumps to the next timer when every task waits. |
+| Randomness | The system's. | One seed per run. |
 | Network | HTTP/2 over TCP, and direct calls in process, both carrying the frames of [routing](3-routing.md) §4. | Connections in memory that carry the same frames, and that a test can delay, break and cut. |
-| Disk | Files on compio. roble takes its disk through its `Fs` trait, and the log through the same one. | roble's simulated filesystem, which fails or crashes at any single operation. |
+| Disk | Files on compio: the database's through roble's `Fs` trait, the log's through fanwal. | compio-sim's disk under both, which fails an operation, or loses, in a crash, what wasn't synced. The unit tests of the database run on roble's simulated filesystem, which fails or crashes at any single operation. |
 | Cores | One runtime per core. | Every core of every server, as tasks on one thread. |
-| Failpoints | Compiled out. | The named points of the Go code, with the same names ([testing](5-testing.md) §4). |
+| Failpoints | None. | None either: the paths that Go's force are reached through the disk, the network, the order of the tasks and the crashes ([testing](5-testing.md) §4). |
 
-Two rules follow. No code reads the clock, sleeps, spawns a task
-or draws a random number except through its core's runtime. And no core keeps its state
-in thread-locals: its state is passed to it, so that many cores share one thread in a
+Two rules follow. Code reads the clock with std, sleeps with compio's timers, and starts
+its tasks with compio's `spawn`, on its own thread (D50). And no core keeps its state in
+thread-locals: its state is passed to it, so that many cores share one thread in a
 simulation, and two servers share one process when embedded (D3).
+
+What several cores wait for wakes them in the order in which they came, never in a
+random one: otherwise a seed doesn't give the same run twice. That is why the watch of
+the assignments is Oxia's own ([architecture](2-architecture.md) §2).
 
 The clock matters for more than tests. Session expiry and the timestamps of records
 depend on it, and what the database writes must not depend on which node applied it
@@ -141,13 +231,13 @@ depend on it, and what the database writes must not depend on which node applied
 | 6. Production and the first release | Security, operations, packaging: `oxia` becomes the Rust binary (D14, D18). | A soak with failures, on a real cluster upgraded from the last Go release and downgraded back. The Go server code is removed. |
 
 **Where it stands** (2026-12-19). Phase 0 is done: its spikes are answered (§5). The
-data server of phases 1 to 3 is on `main`, each part with its ported tests: the `wal`
-and `db` modules, the `rpc` module with TLS, OIDC authentication, the client pool and
-the metrics endpoint, the leader and follower controllers with snapshots and splits,
-the shards director, the public and internal RPC servers, the checksum scheduler, and
-`Server::try_new`, as Go's `server.go` (PR #2093, PR #2099). `oxia-rs server` runs it under
-the Go coordinator (PR #2098), and `oxia-rs standalone` alone (PR #2114). Most of the
-three checkpoints are met. What is met, and what isn't:
+data server of phases 1 to 3 is on `main`, each part with its ported tests: the log and
+the database, the gRPC servers and clients with TLS, OIDC authentication, the client
+pool and the metrics endpoint, the leaders and the followers with snapshots and splits,
+the director of the shards, the services of the public and internal ports, the records
+of the checksums, and the life of the server, as Go's `server.go` (PR #2093, PR #2099).
+`oxia-rs server` runs it under the Go coordinator (PR #2098), and `oxia-rs standalone`
+alone (PR #2114). Most of the three checkpoints are met. What is met, and what isn't:
 
 - **Phase 1.** `oxia-rs standalone` takes the options of `oxia standalone` (PR #2114).
   A server is ready when the gRPC health service `oxia-readiness` serves (D32), which
@@ -191,17 +281,20 @@ three checkpoints are met. What is met, and what isn't:
   Go and half Rust, each switched to the other implementation on its own disk, one at
   a time under load, and back, and it passed on `main`. CI's mixed leg runs Go and Rust
   side by side, but no node there changes implementation.
+- **Phase 5.** The coordinator is on `main` with its rebalancing, its splits and three of
+  its providers, on Kubernetes, on files and in memory (D59), started before phase 4
+  (D60). `oxia-rs coordinator` runs it. Its raft provider, the commands and the backups
+  are left.
 
 Still open from these phases: a rolling upgrade and downgrade in CI; the clients'
 suites in CI; and the suites of `tests/`, none of them converted.
 
-Next are phase 4, the performance, phase 5, the coordinator and the rest, and phase 6,
-the first release.
+Next are phase 4, the performance, the rest of phase 5, and phase 6, the first release.
 
 Every milestone that adds code, once done:
 
 - has ported the tests of the Go files it replaces, and they pass;
-- tests its failure paths, with the failpoints and the simulated disk;
+- tests its failure paths, on the simulated disk and in the simulation;
 - on the data path, has tests that count the bytes it allocates (D39);
 - adds the metrics of what it builds, under the Go server's names;
 - leaves the documents describing the code.
@@ -211,7 +304,7 @@ Every milestone that adds code, once done:
 - The workspace, CI, and the shared runtime crate with its simulation (D36).
 - `oxia-proto`: the messages generated from `common/proto`, checked against messages
   that the Go code encoded.
-- The log's codec, in the `wal` module, against segment files that the Go server wrote.
+- The log's codec, against segment files that the Go server wrote.
 - The key encoding of `common/compare`, against the Go encoder.
 - A corpus of golden files, written by the Go server, for every file a data server
   keeps ([compatibility](4-compatibility.md) §2), with the harness that regenerates it.
@@ -223,9 +316,9 @@ code builds the same batch bytes as Go, for every feature set.
 
 ### Phase 1: standalone
 
-- The `rpc` module's server transport, and the router with one core, then several.
-- The `wal` module whole, and the `db` module on roble, with the tests of the Go
-  packages they replace.
+- The server's transport, and the router with one core, then several.
+- The log whole, and the database on roble, with the tests of the Go packages they
+  replace.
 - The leader role with no followers: writes, reads, scans, sessions, notifications,
   sequences, secondary indexes.
 - The standalone server, `oxia-rs standalone`, with the options that `oxia standalone`
@@ -272,6 +365,19 @@ with no error that a version upgrade wouldn't give.
   phase 0 again, on the benchmark's hardware and with more than two cores (§5).
 - The cache's budget moving between cores, in place of the even split of the first
   version ([architecture](2-architecture.md) §5).
+- One owner for the memory of the server, a memory controller, in two steps:
+  1. As the server starts, it takes the memory that the process may use, the limit of its
+     cgroup, else the memory of the machine, and gives a share to the buffer of the logs
+     and one to the caches of the databases. That is for what the configuration doesn't
+     set: a value that is set wins.
+  2. While the server runs, it moves memory between the two as the load changes, together
+     with the move between cores above.
+
+  What the shares are is open ([architecture](2-architecture.md) §7).
+
+  It also bounds the entries that wait for the disk, in bytes, for all the shards of a slot
+  together. The buffer of the logs doesn't count them, and the quorum of a shard only limits
+  how many writes there are, so a disk that is slow or stuck can take a lot of memory.
 - Memory per shard, and what the write and read paths still allocate (D39).
 - If the hop's cost calls for it: connections aware of the shard's core, first between
   Rust data servers (D45, [routing](3-routing.md) §12).
@@ -283,12 +389,12 @@ the runs are those of its published report ([goals](1-goals.md) §2).
 ### Phase 5: the coordinator and the rest
 
 Everything is in Rust when the first release is out (D18), so this comes before it.
-It comes after phases 1 to 4, and not beside them (D38). What it takes is in
+The coordinator came before phase 4 (D60). How it is built, and what is left, are in
 [the coordinator and the rest](6-coordinator.md).
 
-- The coordinator, with its metadata providers. The raft one is built on tikv's `raft`
-  library, over the Go node's files, with a gRPC protocol between coordinators (D19).
-  The ConfigMap one makes plain HTTP calls to Kubernetes, to start with (D29).
+- The coordinator, which is built, but for the raft provider. That one is built on tikv's
+  `raft` library, over the Go node's files, with a gRPC protocol between coordinators
+  (D19).
 - The command-line tools, on the Rust client and on an admin client that lives in this
   repository (D33). `oxia pebble` is removed (D31).
 - Backups, as far as the Go implementation has come by then (D34).
@@ -319,10 +425,10 @@ Each tests an assumption the design rests on, before a phase depends on it.
 |---|---|---|
 | A gRPC server on compio | Does HTTP/2 serve unary calls and streams in both directions on compio, with TLS, keep-alive and flow control that the router can drive, for the Java, Go and Rust clients? | hyper or `h2` directly; whether [routing](3-routing.md) stands as written. |
 | The hop | What does a request cost when it crosses cores, with idle cores and with loaded ones, against the same request served on the accepting core? First with two cores, as the benchmark's data servers have ([goals](1-goals.md) §2), then with more. | The queues of [routing](3-routing.md) §5; whether every core accepts; how soon §12 is wanted. |
-| The bytes of a write | For the same replicated writes, does Rust build the batch that Go builds, byte for byte, and the same stored values? | The protobuf encoder; how the `db` module builds a batch. |
+| The bytes of a write | For the same replicated writes, does Rust build the batch that Go builds, byte for byte, and the same stored values? | The protobuf encoder; how the database builds a batch. |
 | roble under Oxia's tests | Do the tests of the Go `kvstore` package, ported, pass on roble? | What roble still owes ([architecture](2-architecture.md) §5). |
 | The protobuf library | Which one decodes a request in place from the buffer it arrived in, and encodes a stored value exactly as the Go code does? | `oxia-proto`. |
-| The log without `mmap` | Do explicit writes and syncs on compio give what the Go log gets from a mapped file: the same files, the same durability, readers that see appended entries? | The `wal` module. |
+| The log without `mmap` | Do explicit writes and syncs on compio give what the Go log gets from a mapped file: the same files, the same durability, readers that see appended entries? | The log. |
 
 **The protobuf library: buffa (D41).** `oxia-proto` generates the messages at build
 time, from `common/proto` compiled by protox, so that no `protoc` is needed. The string
@@ -338,7 +444,7 @@ for unknown fields. Of the two other libraries tried, prost drops unknown fields
 femtopb, which decodes without allocating, loses whether an optional field is set when
 its value is zero, and its generator didn't compile the map fields.
 
-**roble under Oxia's tests: they pass.** `db::kvstore` is the Go `kvstore` package on
+**roble under Oxia's tests: they pass.** In `oxia-ds-db`, `kvstore` is Go's package on
 roble: the key encodings, the internal keys that reads leave out, the batches that read
 through their writes, and the marker of a store's key encoding. Its tests, ported, pass
 on roble's simulated filesystem, and the writes of the batches that the Go database
@@ -357,10 +463,9 @@ Go's names. Once warm, a get and a scan's seeks and steps allocate nothing, whet
 store records its metrics or not, but a get that reads past the internal keys on a snapshot. What roble allocates
 elsewhere, and what else it owes, is in [architecture](2-architecture.md) §5.
 
-**The bytes of a write: the same.** The `db` module applies the writes and the control
-requests as the Go database does, with the callback that keeps the shadow keys of the
-sessions and the entries of the secondary indexes in step with the records, and
-`controller::statemachine` applies the entries of the log to it. On the entries of Go's
+**The bytes of a write: the same.** `oxia-ds-db` applies the entries of the log, the writes
+and the control requests, as the Go database does, with the shadow keys of the sessions
+and the entries of the secondary indexes beside the records. On the entries of Go's
 golden lists, with either key encoding and the features of each release, each batch
 that roble commits is the one that the Go database commits, byte for byte, but for the
 sequence number that the commit gives it: its records, its notifications, and the
@@ -371,9 +476,9 @@ from the views of the request, and the notifications into a buffer that it reuse
 which the tracker of the notifications caches for the readers. What allocates is the
 decoding of the views (above), and the reads of a batch, which return their values in
 buffers of their own. A pass of the trimmer of the notifications deletes the batches
-past their retention, in a batch of its own, outside the checksum, while it holds the
-database as a write does: a task of the database runs one every tenth of the retention,
-within 500 ms and 5 minutes, from its open to its close. One range deletion that Go
+past their retention, in a batch of its own, outside the checksum. It has the database
+to itself, as a write does: the replica runs one every tenth of the retention, within
+500 ms and 5 minutes, between two entries that it applies. One range deletion that Go
 writes, roble refuses ([architecture](2-architecture.md) §5). The proposals of the
 leader are ported too, and the filters of a split child's data and notifications, and
 the database's side of the deferred split filter: its record, its steps, and the reads
@@ -383,19 +488,18 @@ statistics. So is the filter of a child seeded with a snapshot of its parent, wh
 deletes the records outside its hash range and filters the writes of the parent's
 entries ([compatibility](4-compatibility.md) §2.1).
 
-**The controllers.** The leader is ported: its life, with followers and observers, its
+**The shards.** The leader is ported: its life, with followers and observers, its
 writes, reads, sessions, notifications and sequence updates, the retry of an entry that
 fails to apply, its status, the freeze and the removal of observers of a split, and the
 deletion of a split child's records outside its hash range. Its cursors stream the log
 to each follower, and a snapshot to one behind the log. So is the follower: its life,
 its replication stream, which appends, syncs, acknowledges and applies the leader's
-entries, the install of a leader's snapshot, the conversion of its database to a new
-term's key sorting, and its checkpoints for backups. The shards director switches a
-shard between the two, on the core that runs it, and the public and internal RPC
-servers serve a shard's calls through it, but for the freeze and the removal of an
-observer, which the internal one doesn't route yet. Each core runs a checksum scheduler
-over its leaders. `oxia-rs server` and `oxia-rs standalone` run them (§4, where it
-stands).
+entries, the install of a leader's snapshot, and the conversion of its database to a new
+term's key sorting. A shard moves from one state to the
+next in place, as a call has it change ([architecture](2-architecture.md) §3), and the
+services of the public and internal ports get it from the director of their slot. Each
+leader has the members record the checksums of their databases. `oxia-rs server` and
+`oxia-rs standalone` run them (§4, where it stands).
 
 **A gRPC server on compio: `h2`, used directly (D44).** The spike served the public
 service, under both its names, and the health service, on compio 0.19.2, once through
@@ -421,16 +525,13 @@ neither library reads. Left for phase 1 is the router's credit: the spike kept a
 only in its own test methods, gave it all back at once after a pause, and never kept
 one while a message larger than the window arrived.
 
-The `rpc` module has grown on `h2` since: the server serves TLS and checks the token of
-each call with an authentication provider, such as the OIDC one, which is ported; the
-client makes unary calls and streams, with grpc-go's keep-alive, from a pool of
-connections that check their servers' health; and the replication's calls go through
-it, as Go's `ReplicationRpcProvider`. The metrics
-are served to Prometheus on `/metrics`, over HTTP or TLS. The client counts its gRPC calls,
-and the server those of a service that gives each method's type, under
-go-grpc-prometheus's names. The data server's services don't give theirs yet, so its
-calls aren't counted, nor exported at zero before the first one
-([compatibility](4-compatibility.md) §1, §4).
+The transport is grpc-compio's, on `h2` (D44): the server serves TLS and checks the
+token of each call with an authentication provider, such as the OIDC one, which is
+ported; the client makes unary calls and streams, with grpc-go's keep-alive, from a pool
+of connections that check their servers' health; and the replication's calls go through
+it, as Go's `ReplicationRpcProvider`. The metrics are served to Prometheus on
+`/metrics`, over HTTP or TLS. The client and the server count their gRPC calls under
+go-grpc-prometheus's names ([compatibility](4-compatibility.md) §1, §4).
 
 **The hop: one inbox per core, and connections aware of the core in phase 4 (D45).**
 The spike ran on compio 0.19.2, on a Linux virtual machine of 6 vCPUs on a Mac (aarch64,
@@ -479,7 +580,7 @@ spike didn't run more than two cores through gRPC, requests that reach the log a
 database, a shard hotter than the other, or the benchmark's hardware.
 
 **The log without `mmap`: the same files, the same durability, and more throughput
-once shards share a core.** `wal` has the two segments of the Go log, on roble's `Fs`:
+once shards share a core.** It has the two segments of the Go log, on roble's `Fs`:
 the one that the log appends to keeps the records it hasn't written yet in memory, and
 a flush writes them at their position and syncs the file, while appends and reads go
 on. It writes the segments of the Go log's golden test byte for byte, index files
@@ -487,7 +588,7 @@ included, and reads them, in both formats; its ported tests pass on the simulate
 filesystem, crashes included. Measured on one core, one flush in flight per shard,
 each shard with its segment, against the Go segment with `GOMAXPROCS=1`, on a VM of 16
 cores with ext4 on a virtio disk, the median of three runs of 5 seconds
-(`examples/segment_bench.rs`):
+(`oxia-wal`'s `examples/segment_bench.rs`, removed with the crate):
 
 | Shards, entry per flush | Go (`msync`) | Rust (`fsync`) | Rust (`fdatasync`) |
 |---|---|---|---|
@@ -503,10 +604,9 @@ With one shard, a flush is two operations where Go makes one `msync`, and costs 
 0.92x, with a p99 of 0.38 ms. The Rust runs take 1.6 to 2.7 times the CPU time per
 entry, nearly all of it in the kernel, where io_uring's workers run the syncs. The
 mapping's `msync` is an `fdatasync` of the range: a flush syncs with `fdatasync`,
-roble's `Disk::sync_data`, and whether it writes with `O_DSYNC` is an open
-question of the [architecture](2-architecture.md) §7. The log itself, its group of
-read-only segments, its readers, its trimmer and its factory came next: the `wal`
-module is whole, and records Go's `oxia_server_wal_*` metrics.
+roble's `Disk::sync_data`. The log of the data server is fanwal, which writes without
+`mmap` too, with direct I/O where the file system supports it
+([architecture](2-architecture.md) §4 and §7).
 
 **On a real disk**, the VM's syncs turn out to have been cheap: its disk sat on the
 host's write-back cache. The same benchmark, built from `main` after the spike merged,
@@ -541,8 +641,8 @@ and N runtimes against Go on N cores.
 What doesn't have to wait for something else, inside a phase. It is not a plan to do it
 all at once: not too many things are done in parallel (D38).
 
-- The `wal` and `db` modules need only the seams, not each other.
-- The `rpc` module and the router need neither.
+- The log and the database need only the seams, not each other.
+- The transport and the router need neither.
 - The golden corpus and the comparison tests can be written against the Go server alone,
   before the Rust code they will judge.
 - Porting tests can run ahead of the code they test, file by file: a ported test that
@@ -565,6 +665,9 @@ all at once: not too many things are done in parallel (D38).
 
 - Connections aware of the shard's core (D6, D10).
 - Moving a shard between cores (D11).
+- The end of `route/nasty_method.rs` in `oxia-ds-slot`, which finds the shard in the messages,
+  once the clients and the coordinator name it in the `shard-id` header of every request
+  ([routing](3-routing.md) §3).
 - The change to the coordinator for clients aware of a shard's core (D10). By then the
   coordinator is the Rust one.
 - The Go client SDK in a repository of its own, which could make sense in the long term

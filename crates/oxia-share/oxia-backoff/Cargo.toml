@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-backoff"
-description = "The backoff of the retries and the jitter of the periodic tasks, as Go's common/time"
+description = "The backoff of the retries, as Go's common/time"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -24,7 +24,7 @@ publish.workspace = true
 
 [dependencies]
 backon.workspace = true
-oxia-rt.workspace = true
+getrandom.workspace = true
 
 [lints]
 workspace = true

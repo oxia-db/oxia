@@ -4,6 +4,8 @@ bin/oxia-maelstrom
 .DS_Store
 **/*.toolbox
 data
+# Not a directory of data: the code of the data slots
+!crates/oxia-ds/oxia-ds-slot/src/**/data/
 vendor/
 zz_generated.deepcopy.go
 pkg/generated/

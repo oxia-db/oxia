@@ -31,14 +31,16 @@ use bytes::Bytes;
 use grpc_compio::Request;
 use grpc_compio::client::{Channel, Endpoint, GrpcService};
 use grpc_compio::metadata::MetadataMap;
+use http::HeaderMap;
 use http::uri::Authority;
-use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_error::{Code, Status};
-use oxia_http::tcp;
-use oxia_metrics::grpc::{self, MethodMetrics, RpcType};
+use oxia_metrics::grpc::GoMetrics;
 use oxia_tls::ClientTlsConfig;
 
-use crate::grpc::{MAX_GRPC_FRAME_SIZE, MAX_HEADER_LIST_SIZE};
+use crate::grpc::{
+    MAX_GRPC_FRAME_SIZE, MAX_HEADER_LIST_SIZE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL,
+    TCP_KEEPALIVE_RETRIES,
+};
 use crate::proxy;
 
 #[cfg(test)]
@@ -89,7 +91,9 @@ pub type HeadersOf = Rc<dyn Fn() -> Vec<(&'static str, String)>>;
 /// fail with `Unavailable` until the server is back, and while it says that it
 /// doesn't serve. A server without the health service counts as healthy. The
 /// watch carries none of the pool's headers and no token, so a port that
-/// requires a token refuses it, and with it the calls.
+/// requires a token refuses it, and with it the calls. A pool
+/// [without the checks](Self::without_health_checks) leaves the health to its
+/// user.
 ///
 /// Dropped, the pool closes, as with [`close`](Self::close).
 pub struct ClientPool {
@@ -98,6 +102,8 @@ pub struct ClientPool {
     channels: RefCell<BTreeMap<String, Channel>>,
     tls: Option<ClientTlsConfig>,
     headers: Option<HeadersOf>,
+    /// Whether a channel watches the health of its server.
+    checks_health: bool,
 }
 
 impl fmt::Debug for ClientPool {
@@ -117,23 +123,39 @@ impl ClientPool {
             channels: RefCell::default(),
             tls,
             headers,
+            checks_health: true,
         }
     }
 
-    /// The client of `target`: `host:port`, or `tls://host:port` for the
-    /// system's TLS without one of the pool's own.
+    /// The same pool, whose channels don't watch the health of their servers: a
+    /// call goes out whatever the server says of itself, for who decides whether
+    /// it is healthy, as the coordinator does.
+    #[must_use]
+    pub fn without_health_checks(mut self) -> Self {
+        self.checks_health = false;
+        self
+    }
+
+    /// The client of `target`, on the connection that the pool keeps to it: nothing is dialed here.
+    ///
+    /// The target is `host:port`, or `tls://host:port` for the system's TLS without one of the
+    /// pool's own.
     ///
     /// # Errors
     ///
     /// As [`build_endpoint`].
-    pub fn connect(&self, target: &str) -> Result<Client, Status> {
+    pub fn client(&self, target: &str) -> Result<Client, Status> {
         let mut channels = self.channels.borrow_mut();
         let channel = match channels.get(target) {
             Some(channel) => channel.clone(),
             None => {
                 let endpoint = build_endpoint(target, self.tls.clone())?;
-                // Only the channels with a list of addresses check the health
-                let channel = Channel::balance_list([endpoint.health_check_service("")]);
+                let channel = if self.checks_health {
+                    // Only the channels with a list of addresses check the health
+                    Channel::balance_list([endpoint.health_check_service("")])
+                } else {
+                    Channel::from_endpoint(endpoint)
+                };
                 channels.insert(target.to_owned(), channel.clone());
                 channel
             }
@@ -159,7 +181,8 @@ impl Drop for ClientPool {
     }
 }
 
-/// The client of a server, whose messages are those of the wire.
+/// The client of a server. Its own calls take the messages as they are on the wire, and a generated
+/// client goes on it for those of a service.
 #[derive(Clone)]
 pub struct Client {
     channel: Channel,
@@ -169,6 +192,25 @@ pub struct Client {
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Client").finish_non_exhaustive()
+    }
+}
+
+impl GrpcService for Client {
+    /// Opens a call with the headers of the pool. Its responses can be as long as Oxia's messages:
+    /// the limit of a generated client, 4 MiB by default, doesn't count.
+    async fn call(
+        &self,
+        path: &str,
+        mut request: Request<()>,
+        _max_response_size: usize,
+    ) -> Result<grpc_compio::client::ClientStream, Status> {
+        for (name, value) in self.headers.iter().flat_map(|headers| headers()) {
+            let value = value
+                .parse()
+                .map_err(|_| Status::new(Code::Internal, format!("malformed metadata {name:?}")))?;
+            request.metadata_mut().insert(name, value);
+        }
+        self.channel.call(path, request, MAX_GRPC_FRAME_SIZE).await
     }
 }
 
@@ -185,10 +227,6 @@ impl Client {
     /// Opens a call of `method`, `/<service>/<method>`, with `headers`, which
     /// fails with `DeadlineExceeded` if it hasn't completed within `timeout`.
     ///
-    /// Its metrics count it as a call of `rpc_type`, as Go's interceptor of the
-    /// streams does: its messages, and how it ends, once a receive gives its
-    /// end.
-    ///
     /// # Errors
     ///
     /// `Unavailable` when the server can't be dialed or doesn't serve,
@@ -197,22 +235,17 @@ impl Client {
     pub async fn open(
         &self,
         method: &str,
-        rpc_type: RpcType,
         headers: HeaderMap,
         timeout: Option<Duration>,
     ) -> Result<ClientStream, Status> {
-        let metrics = grpc::method_metrics(true, rpc_type, method);
-        metrics.started();
-        match self.open_stream(method, headers, timeout).await {
-            Ok(stream) => Ok(ClientStream {
-                stream,
-                metrics: Some(metrics),
-            }),
-            Err(status) => {
-                metrics.handled_with(status.code());
-                Err(status)
-            }
+        let mut request = Request::new(());
+        *request.metadata_mut() = MetadataMap::from_headers(headers);
+        if let Some(timeout) = timeout {
+            request.set_timeout(timeout);
         }
+        Ok(ClientStream {
+            stream: self.call(method, request, MAX_GRPC_FRAME_SIZE).await?,
+        })
     }
 
     /// Calls the unary `method` with `request`, as [`open`](Self::open), and
@@ -229,45 +262,9 @@ impl Client {
         headers: HeaderMap,
         timeout: Option<Duration>,
     ) -> Result<Bytes, Status> {
-        let metrics = grpc::method_metrics(true, RpcType::Unary, method);
-        metrics.started();
-        metrics.sent();
-        let response = async {
-            let stream = self.open_stream(method, headers, timeout).await?;
-            // The call is counted here, as a whole
-            let stream = ClientStream {
-                stream,
-                metrics: None,
-            };
-            stream.send_last_message(request).await?;
-            stream.single().await
-        };
-        let response = response.await;
-        if response.is_ok() {
-            metrics.received();
-        }
-        metrics.handled_with(response.as_ref().map_or_else(Status::code, |_| Code::Ok));
-        response
-    }
-
-    async fn open_stream(
-        &self,
-        method: &str,
-        mut headers: HeaderMap,
-        timeout: Option<Duration>,
-    ) -> Result<grpc_compio::client::ClientStream, Status> {
-        for (name, value) in self.headers.iter().flat_map(|headers| headers()) {
-            let value = HeaderValue::try_from(value)
-                .map_err(|_| Status::new(Code::Internal, format!("malformed metadata {name:?}")))?;
-            headers.insert(HeaderName::from_static(name), value);
-        }
-        let mut request = Request::new(());
-        *request.metadata_mut() = MetadataMap::from_headers(headers);
-        if let Some(timeout) = timeout {
-            request.set_timeout(timeout);
-        }
-        let opened = self.channel.call(method, request, MAX_GRPC_FRAME_SIZE);
-        opened.await
+        let stream = self.open(method, headers, timeout).await?;
+        stream.send_last_message(request).await?;
+        stream.single().await
     }
 }
 
@@ -276,9 +273,6 @@ impl Client {
 #[derive(Debug)]
 pub struct ClientStream {
     stream: grpc_compio::client::ClientStream,
-    /// The counters of the method, but for a call that [`Client::invoke`]
-    /// counts.
-    metrics: Option<Rc<MethodMetrics>>,
 }
 
 impl ClientStream {
@@ -290,11 +284,7 @@ impl ClientStream {
     /// `Ok` when the server ended it first; and `Internal` once the request
     /// has ended.
     pub async fn send_message(&self, message: Bytes) -> Result<(), Status> {
-        self.stream.send_message(message).await?;
-        if let Some(metrics) = &self.metrics {
-            metrics.sent();
-        }
-        Ok(())
+        self.stream.send_message(message).await
     }
 
     /// Sends `message`, and ends the request.
@@ -321,15 +311,7 @@ impl ClientStream {
     ///
     /// The status that the call ended with, when it isn't `Ok`.
     pub async fn message(&self) -> Result<Option<Bytes>, Status> {
-        let received = self.stream.message().await;
-        if let Some(metrics) = &self.metrics {
-            match &received {
-                Ok(Some(_)) => metrics.received(),
-                Ok(None) => metrics.handled_with(Code::Ok),
-                Err(status) => metrics.handled_with(status.code()),
-            }
-        }
-        received
+        self.stream.message().await
     }
 
     /// The one message of the response, whose call ends then.
@@ -394,7 +376,10 @@ pub fn build_endpoint(target: &str, tls: Option<ClientTlsConfig>) -> Result<Endp
                 Status::new(Code::Unavailable, message)
             })?;
     }
-    let endpoint = tcp::dial_with_go_keepalive(proxy::connect_as_go(endpoint))
+    let endpoint = proxy::connect_as_go(endpoint)
+        .tcp_keepalive(TCP_KEEPALIVE_IDLE)
+        .tcp_keepalive_interval(TCP_KEEPALIVE_INTERVAL)
+        .tcp_keepalive_retries(TCP_KEEPALIVE_RETRIES)
         .http2_keep_alive_interval(KEEP_ALIVE_TIME)
         .keep_alive_timeout(KEEP_ALIVE_TIMEOUT)
         .keep_alive_while_idle(true)
@@ -405,6 +390,7 @@ pub fn build_endpoint(target: &str, tls: Option<ClientTlsConfig>) -> Result<Endp
         .initial_connection_window_size(65_535)
         .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
         .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
+        .observer(GoMetrics::Client)
         .user_agent(USER_AGENT)
         .expect("checked: a header takes the user agent");
     Ok(endpoint)

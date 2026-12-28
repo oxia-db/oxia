@@ -15,9 +15,16 @@
 package planner
 
 import (
+	"bytes"
+	"encoding/json"
+	"flag"
 	"fmt"
 	"math"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -294,6 +301,32 @@ func TestPlannerPlaceOnlyPicksEligible(t *testing.T) {
 	assert.Equal(t, []string{"n1", "n2"}, ensemble)
 }
 
+// TestPlannerPlanGolden checks the plans of random clusters against the
+// committed file that the Rust port is tested with, so that the file can't
+// drift from what the planner does.
+func TestPlannerPlanGolden(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	var written bytes.Buffer
+	written.WriteString(goldenHeader)
+	for range 200 {
+		c := randomGoldenCluster(random)
+		c.setPlans()
+		line, err := json.Marshal(c)
+		require.NoError(t, err)
+		written.Write(append(line, '\n'))
+	}
+	path := filepath.Join("testdata", "plan.golden")
+	if *updateGolden {
+		require.NoError(t, os.MkdirAll("testdata", 0o755))
+		require.NoError(t, os.WriteFile(path, written.Bytes(), 0o600))
+	}
+
+	golden, err := os.ReadFile(path)
+
+	require.NoError(t, err)
+	assert.Equal(t, string(golden), written.String(), "%s is out of date, run this test with -update", path)
+}
+
 // Data servers join each zone: a plan moves a replica onto each of them.
 func BenchmarkPlannerPlan(b *testing.B) {
 	for _, size := range []struct {
@@ -448,4 +481,161 @@ func zonedCluster(zones, perZone, used, namespaces, shards int) *stats.ClusterSt
 		ns.Shards[int64(id)] = &stats.ShardStats{Ensemble: ensemble, Leader: ensemble[0]}
 	}
 	return s
+}
+
+var updateGolden = flag.Bool("update", false, "write testdata/plan.golden from the planner")
+
+const goldenHeader = `# The plans of random clusters, which the Rust port of the planner reads to check that it plans
+# the same (crates/oxia-coord/oxia-coord-balancer). Written by TestPlannerPlanGolden:
+#
+#   go test ./oxiad/coordinator/scheduler/planner -run TestPlannerPlanGolden -update
+#
+# A line is a cluster, as JSON: its data servers in order, its namespaces ns-0, ns-1 and so on, whose shards
+# have ids counted up from 0 and name the data servers by their index, the moves of each round until none is
+# left, each planned on what the moves before it leave, and the ensembles of a new shard of ns-0 with 1, 2
+# and 3 replicas, or null.
+
+`
+
+// goldenCluster is a cluster of the golden file, with its plans.
+type goldenCluster struct {
+	DataServers []goldenDataServer `json:"dataServers"`
+	Namespaces  []goldenNamespace  `json:"namespaces"`
+	Blocked     []string           `json:"blocked,omitempty"`
+	Rounds      [][]string         `json:"rounds"`
+	Ensembles   [][]string         `json:"ensembles"`
+}
+
+type goldenDataServer struct {
+	Name    string `json:"name"`
+	Zone    string `json:"zone,omitempty"`
+	Removed bool   `json:"removed,omitempty"`
+	Down    bool   `json:"down,omitempty"`
+}
+
+type goldenNamespace struct {
+	// OnePerZone is an anti-affinity on the zone.
+	OnePerZone bool          `json:"onePerZone,omitempty"`
+	Shards     []goldenShard `json:"shards"`
+}
+
+type goldenShard struct {
+	Ensemble     []int   `json:"ensemble"`
+	Leader       *int    `json:"leader,omitempty"`
+	Changing     bool    `json:"changing,omitempty"`
+	Splitting    bool    `json:"splitting,omitempty"`
+	Unsplittable bool    `json:"unsplittable,omitempty"`
+	Overshoot    float64 `json:"overshoot,omitempty"`
+}
+
+// randomGoldenCluster returns a cluster without its plans: up to 3 zones of up
+// to 4 data servers, and up to 3 namespaces of up to 12 shards. What holds a
+// shard back, or a data server, is rare, and absent from most clusters, so
+// that their rounds get to the transfers and the splits.
+func randomGoldenCluster(random *rand.Rand) goldenCluster {
+	oneIn := func(n int) bool { return random.IntN(n) == 0 }
+	removes, downs, unlabeled, changes, splits := oneIn(2), oneIn(4), oneIn(8), oneIn(8), oneIn(8)
+	c := goldenCluster{}
+	zones := 1 + random.IntN(3)
+	for zone := range zones {
+		for i := range 1 + random.IntN(4) {
+			dataServer := goldenDataServer{Name: fmt.Sprintf("z%d-%d", zone, i), Zone: fmt.Sprint(zone),
+				Removed: removes && oneIn(5), Down: downs && oneIn(8)}
+			if unlabeled && oneIn(4) {
+				dataServer.Zone = ""
+			}
+			c.DataServers = append(c.DataServers, dataServer)
+		}
+	}
+	for range 1 + random.IntN(3) {
+		ns := goldenNamespace{OnePerZone: oneIn(2), Shards: []goldenShard{}}
+		replicas := 1 + random.IntN(min(3, len(c.DataServers)))
+		if ns.OnePerZone {
+			replicas = min(replicas, zones)
+		}
+		for range random.IntN(13) {
+			shard := goldenShard{Changing: changes && oneIn(10), Splitting: splits && oneIn(10), Unsplittable: oneIn(4)}
+			for _, member := range random.Perm(len(c.DataServers)) {
+				sharesZone := slices.ContainsFunc(shard.Ensemble, func(other int) bool {
+					return c.DataServers[other].Zone == c.DataServers[member].Zone
+				})
+				if len(shard.Ensemble) < replicas && !(ns.OnePerZone && sharesZone) {
+					shard.Ensemble = append(shard.Ensemble, member)
+				}
+			}
+			if !oneIn(8) {
+				shard.Leader = &shard.Ensemble[random.IntN(len(shard.Ensemble))]
+			}
+			if oneIn(4) {
+				shard.Overshoot = []float64{0.9, 1.1, 2.302, 2.308}[random.IntN(4)]
+			}
+			ns.Shards = append(ns.Shards, shard)
+		}
+		c.Namespaces = append(c.Namespaces, ns)
+	}
+	return c
+}
+
+// newStats returns the snapshot of c.
+func (c *goldenCluster) newStats() *stats.ClusterStats {
+	s := cluster(0)
+	for _, dataServer := range c.DataServers {
+		added := &stats.DataServerStats{Removed: dataServer.Removed, Down: dataServer.Down,
+			DataServer: &proto.DataServer{Identity: &proto.DataServerIdentity{Internal: dataServer.Name}}}
+		if dataServer.Zone != "" {
+			added.Metadata = &proto.DataServerMetadata{Labels: map[string]string{"zone": dataServer.Zone}}
+		}
+		s.DataServers[dataServer.Name] = added
+	}
+	id := int64(0)
+	for i, ns := range c.Namespaces {
+		name := fmt.Sprintf("ns-%d", i)
+		s.Namespaces[name] = &stats.NamespaceStats{Shards: make(map[int64]*stats.ShardStats)}
+		if ns.OnePerZone {
+			s.Namespaces[name].AntiAffinities = []*proto.AntiAffinity{{Labels: []string{"zone"}}}
+		}
+		for _, shard := range ns.Shards {
+			added := addShard(s, name, id)
+			for _, member := range shard.Ensemble {
+				added.Ensemble = append(added.Ensemble, c.DataServers[member].Name)
+			}
+			if shard.Leader != nil {
+				added.Leader = c.DataServers[*shard.Leader].Name
+			}
+			added.Changing, added.Splitting = shard.Changing, shard.Splitting
+			added.Splittable, added.Overshoot = !shard.Unsplittable, shard.Overshoot
+			id++
+		}
+	}
+	return s
+}
+
+// setPlans fills in the plans of c.
+func (c *goldenCluster) setPlans() {
+	p, s := defaultPlanner(), c.newStats()
+	for replicas := 1; replicas <= 3; replicas++ {
+		ensemble, _ := p.Place(s, "ns-0", replicas, s.Namespaces["ns-0"].AntiAffinities, nil)
+		c.Ensembles = append(c.Ensembles, ensemble)
+	}
+	c.Rounds = [][]string{}
+	for {
+		ops, blocked := p.Plan(s)
+		if len(c.Rounds) == 0 {
+			for _, replica := range blocked {
+				reason, _, _ := strings.Cut(replica.Reason, ":")
+				c.Blocked = append(c.Blocked, fmt.Sprintf("%s %d %s %s", replica.Namespace, replica.Shard,
+					replica.DataServer, reason))
+			}
+		}
+		if len(ops) == 0 {
+			return
+		}
+		c.Rounds = append(c.Rounds, describe(ops))
+		for _, op := range ops {
+			apply(s, op)
+			if split, ok := op.(*action.SplitAction); ok {
+				s.GetShard(split.Shard).Overshoot = 0
+			}
+		}
+	}
 }

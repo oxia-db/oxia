@@ -33,7 +33,7 @@ const READ_ERRORS: &str = "oxia_server_kv_read_errors_count_total";
 fn test_leader_retries_the_apply_whose_cold_read_fails() {
     scenario(
         "test_leader_retries_the_apply_whose_cold_read_fails",
-        |_| async move {
+        || async move {
             let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);

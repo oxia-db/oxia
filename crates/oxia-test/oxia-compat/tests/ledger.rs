@@ -14,7 +14,7 @@
 
 //! The ledger names tests that exist: each `ported` path names a test function
 //! in the file of its module, so a move that changes a test's path has to
-//! update the ledger (CLAUDE.md, "Test paths").
+//! update the ledger (the rust-code skill, "Test paths").
 
 use std::collections::HashMap;
 use std::fs;
@@ -65,8 +65,7 @@ fn roots(crates: &Path) -> HashMap<String, PathBuf> {
 }
 
 /// The directories of the crates under `dir`, at any depth: a crate may be in a
-/// grouping directory of crates/ (oxia-dataserver, oxia-share, oxia-test, and
-/// oxia-dataserver/oxia-dsdp).
+/// grouping directory of crates/ (oxia-ds, oxia-share, oxia-test).
 fn crate_dirs(dir: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
@@ -115,7 +114,7 @@ fn names_a_test(crates: &Path, roots: &HashMap<String, PathBuf>, path: &str) -> 
 /// in a mod-rs file (lib.rs, main.rs, mod.rs, or a file loaded by `#[path]`)
 /// is beside it, in a directory named after a non-mod-rs file otherwise. The
 /// unit tests are reached this way, through the `#[path]` that puts them under
-/// src/test/ (CLAUDE.md, "Files and tests").
+/// src/test/ (the rust-code skill, "Files and tests").
 fn module_file(root_file: &Path, modules: &[&str]) -> Option<PathBuf> {
     let mut file = root_file.to_path_buf();
     let mut mod_rs = true;

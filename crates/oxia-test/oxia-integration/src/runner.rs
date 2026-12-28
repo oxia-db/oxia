@@ -16,7 +16,6 @@ use std::time::Duration;
 
 use compio_sim::runner::{Config, Test};
 use compio_sim::{Builder, Escapes, Sim};
-use oxia_rt::Runtime;
 
 #[cfg(test)]
 #[path = "test/runner.rs"]
@@ -31,7 +30,7 @@ mod tests;
 pub const ENV_PREFIX: &str = "OXIA_SIM";
 
 /// The calls of the real machine that a server makes as it starts, which a
-/// simulated test lets it make: the validation of its options stats its
+/// simulated test lets it make: the validation of its configuration stats its
 /// directories, as Go's does, through std, which compio-sim doesn't simulate.
 /// Any other call that goes around the simulation fails the seed.
 pub const REAL_CALLS: &[&str] = &["stat"];
@@ -39,14 +38,15 @@ pub const REAL_CALLS: &[&str] = &["stat"];
 const TIME_LIMIT: Duration = Duration::from_secs(24 * 3600);
 
 /// Runs the simulated test `name`, whose body is `body`, once per seed of the
-/// environment ([`ENV_PREFIX`]), on compio-sim, in virtual time from
-/// [`oxia_rt::start_date`], allowing the calls [`REAL_CALLS`]. A seed that
-/// fails prints the command that replays it, `just sim-replay <seed> <name>`,
-/// so `name` is the name of the test function.
+/// environment ([`ENV_PREFIX`]), on compio-sim, in virtual time, allowing the
+/// calls [`REAL_CALLS`]. A seed that fails prints the command that replays it,
+/// `just sim-replay <seed> <name>`, so `name` is the name of the test function.
 ///
 /// The logs of a seed are written to nowhere, at the trace level, so that the
 /// fields of every log of the servers are evaluated, as in a server that logs
 /// them. A test that sets a subscriber of its own in its body gets its logs.
+/// With `OXIA_SIM_LOG=1`, those from the info level up go to stderr, with the
+/// virtual time of each.
 ///
 /// The state that the process keeps for all its runs starts first, outside any
 /// seed, as the check of a seed's replay would not start it again
@@ -60,7 +60,7 @@ const TIME_LIMIT: Duration = Duration::from_secs(24 * 3600);
 /// failed and its replay command are printed.
 pub fn test<F, Fut>(name: &str, body: F)
 where
-    F: Fn(Runtime) -> Fut + Sync,
+    F: Fn() -> Fut + Sync,
     Fut: Future<Output = ()>,
 {
     run(name, config(), body);
@@ -74,7 +74,7 @@ where
 /// As [`test()`], and with the failed checks.
 pub fn scenario<F, Fut>(name: &str, body: F)
 where
-    F: Fn(Runtime) -> Fut + Sync,
+    F: Fn() -> Fut + Sync,
     Fut: Future<Output = Vec<String>>,
 {
     run_checked(name, config(), body);
@@ -91,7 +91,7 @@ where
 /// As [`scenario`].
 pub fn costly_scenario<F, Fut>(name: &str, body: F)
 where
-    F: Fn(Runtime) -> Fut + Sync,
+    F: Fn() -> Fut + Sync,
     Fut: Future<Output = Vec<String>>,
 {
     let var = |suffix: &str| std::env::var(format!("{ENV_PREFIX}_{suffix}")).ok();
@@ -114,7 +114,7 @@ fn config() -> Config {
 
 fn run<F, Fut>(name: &str, config: Config, body: F)
 where
-    F: Fn(Runtime) -> Fut + Sync,
+    F: Fn() -> Fut + Sync,
     Fut: Future<Output = ()>,
 {
     let _ = oxia_metrics::meter();
@@ -124,11 +124,13 @@ where
 
 fn run_checked<F, Fut>(name: &str, config: Config, body: F)
 where
-    F: Fn(Runtime) -> Fut + Sync,
+    F: Fn() -> Fut + Sync,
     Fut: Future<Output = Vec<String>>,
 {
-    run(name, config, |runtime| {
-        let checked = body(runtime);
+    run(name, config, || {
+        // On the heap: a debug build copies it from frame to frame on its way to the
+        // simulation, and a long scenario then takes the whole stack of its thread
+        let checked = Box::pin(body());
         async move {
             let failures = checked.await;
             assert!(failures.is_empty(), "{}", report(&failures));
@@ -149,29 +151,38 @@ struct Scenario<F>(F);
 
 impl<F, Fut> Test for Scenario<F>
 where
-    F: Fn(Runtime) -> Fut,
+    F: Fn() -> Fut,
     Fut: Future<Output = ()>,
 {
     fn configure(&self, builder: &mut Builder) {
         let escapes = REAL_CALLS
             .iter()
             .fold(Escapes::fail(), |escapes, call| escapes.allow(call));
-        builder
-            .time_limit(TIME_LIMIT)
-            .wall_clock(oxia_rt::start_date())
-            .escapes(escapes);
+        builder.time_limit(TIME_LIMIT).escapes(escapes);
     }
 
     fn run(&self, sim: &mut Sim) -> Result<(), compio_sim::Error> {
         sim.block_on(async {
-            let _logs = tracing::subscriber::set_default(
-                tracing_subscriber::fmt()
-                    .without_time()
-                    .with_max_level(tracing::Level::TRACE)
-                    .with_writer(std::io::sink)
-                    .finish(),
-            );
-            (self.0)(Runtime::compio()).await;
+            let is_logged = || std::env::var(format!("{ENV_PREFIX}_LOG")).is_ok();
+            let _logs = if compio_sim::outside_simulation(is_logged) {
+                tracing::subscriber::set_default(
+                    tracing_subscriber::fmt()
+                        .with_timer(tracing_subscriber::fmt::time::uptime())
+                        .with_max_level(tracing::Level::INFO)
+                        .with_ansi(false)
+                        .with_writer(std::io::stderr)
+                        .finish(),
+                )
+            } else {
+                tracing::subscriber::set_default(
+                    tracing_subscriber::fmt()
+                        .without_time()
+                        .with_max_level(tracing::Level::TRACE)
+                        .with_writer(std::io::sink)
+                        .finish(),
+                )
+            };
+            (self.0)().await;
         })
     }
 }

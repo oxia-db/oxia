@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::io;
 use std::sync::Arc;
 
 use compio_tls::rustls::SignatureScheme;
@@ -563,4 +564,41 @@ fn test_try_into_server_tls_conf_refuses_client_auth_without_system_roots() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}{stderr}");
     assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+}
+
+#[test]
+fn test_tls_options_merge() {
+    let options = |name: &str, set: bool| TlsOptions {
+        enabled: Some(set),
+        cert_file: format!("{name}-cert"),
+        key_file: format!("{name}-key"),
+        cipher_suites: vec![if set { 0x1301 } else { 0x1302 }],
+        min_version: if set { 0x0303 } else { 0x0304 },
+        max_version: if set { 0x0305 } else { 0x0306 },
+        trusted_ca_file: format!("{name}-ca"),
+        insecure_skip_verify: set,
+        server_name: format!("{name}-server"),
+        client_auth: set,
+    };
+    let set = options("set", true);
+
+    let mut merged = TlsOptions::default();
+    merged.merge(set.clone());
+    assert_eq!(merged, set);
+
+    merged.merge(options("other", false));
+    assert_eq!(merged, set);
+
+    let mut merged = TlsOptions {
+        enabled: Some(false),
+        cert_file: "cert".to_owned(),
+        ..TlsOptions::default()
+    };
+    merged.merge(set.clone());
+    let expected = TlsOptions {
+        enabled: Some(false),
+        cert_file: "cert".to_owned(),
+        ..set
+    };
+    assert_eq!(merged, expected);
 }

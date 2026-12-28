@@ -1,0 +1,241 @@
+namespaces:
+    key-0:
+        replicationFactor: 4294967294
+        shards:
+            9:
+                status: 3
+                term: 9223372036854775805
+                leader:
+                    name: name-0
+                    public: public-0
+                    internal: internal-0
+                ensemble:
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                removedNodes:
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                pendingDeleteShardNodes:
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                int32HashRange:
+                    min: 4294967294
+                    max: 4294967293
+                split:
+                    phase: 3
+                    parentShardId: 9223372036854775805
+                    childShardIds:
+                        - 9223372036854775804
+                        - 9223372036854775803
+                    splitPoint: 4294967291
+                    snapshotOffset: 9223372036854775802
+                    parentTermAtBootstrap: 9223372036854775801
+                    childLeadersAtBootstrap:
+                        9: value-0
+                        10: value-1
+                ensembleChange:
+                    from:
+                        name: name-0
+                        public: public-0
+                        internal: internal-0
+                    to:
+                        name: name-0
+                        public: public-0
+                        internal: internal-0
+                ensembleCaughtUp: true
+            10:
+                status: 3
+                term: 9223372036854775805
+                leader:
+                    name: name-0
+                    public: public-0
+                    internal: internal-0
+                ensemble:
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                removedNodes:
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                pendingDeleteShardNodes:
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                int32HashRange:
+                    min: 4294967294
+                    max: 4294967293
+                split:
+                    phase: 3
+                    parentShardId: 9223372036854775805
+                    childShardIds:
+                        - 9223372036854775804
+                        - 9223372036854775803
+                    splitPoint: 4294967291
+                    snapshotOffset: 9223372036854775802
+                    parentTermAtBootstrap: 9223372036854775801
+                    childLeadersAtBootstrap:
+                        9: value-0
+                        10: value-1
+                ensembleChange:
+                    from:
+                        name: name-0
+                        public: public-0
+                        internal: internal-0
+                    to:
+                        name: name-0
+                        public: public-0
+                        internal: internal-0
+                ensembleCaughtUp: true
+    key-1:
+        replicationFactor: 4294967294
+        shards:
+            9:
+                status: 3
+                term: 9223372036854775805
+                leader:
+                    name: name-0
+                    public: public-0
+                    internal: internal-0
+                ensemble:
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                removedNodes:
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                pendingDeleteShardNodes:
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                int32HashRange:
+                    min: 4294967294
+                    max: 4294967293
+                split:
+                    phase: 3
+                    parentShardId: 9223372036854775805
+                    childShardIds:
+                        - 9223372036854775804
+                        - 9223372036854775803
+                    splitPoint: 4294967291
+                    snapshotOffset: 9223372036854775802
+                    parentTermAtBootstrap: 9223372036854775801
+                    childLeadersAtBootstrap:
+                        9: value-0
+                        10: value-1
+                ensembleChange:
+                    from:
+                        name: name-0
+                        public: public-0
+                        internal: internal-0
+                    to:
+                        name: name-0
+                        public: public-0
+                        internal: internal-0
+                ensembleCaughtUp: true
+            10:
+                status: 3
+                term: 9223372036854775805
+                leader:
+                    name: name-0
+                    public: public-0
+                    internal: internal-0
+                ensemble:
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                removedNodes:
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                pendingDeleteShardNodes:
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                    - name: name-0
+                      public: public-0
+                      internal: internal-0
+                int32HashRange:
+                    min: 4294967294
+                    max: 4294967293
+                split:
+                    phase: 3
+                    parentShardId: 9223372036854775805
+                    childShardIds:
+                        - 9223372036854775804
+                        - 9223372036854775803
+                    splitPoint: 4294967291
+                    snapshotOffset: 9223372036854775802
+                    parentTermAtBootstrap: 9223372036854775801
+                    childLeadersAtBootstrap:
+                        9: value-0
+                        10: value-1
+                ensembleChange:
+                    from:
+                        name: name-0
+                        public: public-0
+                        internal: internal-0
+                    to:
+                        name: name-0
+                        public: public-0
+                        internal: internal-0
+                ensembleCaughtUp: true
+shardIdGenerator: 9223372036854775805
+serverIdx: 4294967292
+instanceId: instance_id-0
+dataServers:
+    key-0:
+        state: 4
+        supportedFeatures:
+            - 13
+            - 12
+        metadata:
+            labels:
+                key-0: value-0
+                key-1: value-1
+    key-1:
+        state: 4
+        supportedFeatures:
+            - 13
+            - 12
+        metadata:
+            labels:
+                key-0: value-0
+                key-1: value-1

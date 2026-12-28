@@ -14,6 +14,10 @@
 
 //! The logger of the servers, set up from their log options.
 
+mod error;
 mod logging;
+mod options;
 
+pub use self::error::UnknownLogLevel;
 pub use self::logging::{DEFAULT_LOG_LEVEL, configure_logger, parse_log_level, reconfigure_logger};
+pub use self::options::LogOptions;

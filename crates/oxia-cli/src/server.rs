@@ -14,20 +14,19 @@
 
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::time::Duration;
-use std::{fs, thread};
 
 use clap::{ArgAction, Args};
-use oxia_config::Duration as DurationFlag;
-use oxia_dataserver::option::{Options, OptionsError};
-use oxia_dataserver::server::Server;
+use oxia_async::{CancellationToken, Tasks};
+use oxia_banner::Banner;
+use oxia_ds_config::{Config, DEFAULT_WAL_CACHE_SIZE_BYTES, DataServerConfig};
+use oxia_ds_server::{DataServer, Lifecycle};
+use oxia_ds_slot::read_instance_id;
+use oxia_signal::notify_context;
 use oxia_tls::TlsOptions;
-use oxia_yaml as codec;
-use signal_hook::consts::{SIGINT, SIGTERM};
-use signal_hook::iterator::Signals;
-use tokio::sync::watch;
+use oxia_yaml::Duration as DurationFlag;
+use roble::FileFs;
 
-use crate::common::banner::{self, Field};
+use crate::common::open_files;
 use crate::common::tls_version::parse_tls_version;
 use crate::common::version::{self, Info};
 
@@ -59,6 +58,9 @@ pub(crate) struct Cmd {
     /// Retention time for the entries in the write-ahead-log
     #[arg(long, default_value = "1h")]
     wal_retention_time: DurationFlag,
+    /// Limit in bytes of the memory that all the write-ahead-logs of the server cache their entries in
+    #[arg(long, default_value_t = DEFAULT_WAL_CACHE_SIZE_BYTES)]
+    wal_cache_size_bytes: usize,
     /// Retention time for the db notifications to clients
     #[arg(long, default_value = "1h")]
     notifications_retention_time: DurationFlag,
@@ -148,73 +150,78 @@ pub(crate) struct Cmd {
 
 impl Cmd {
     /// Runs the data server until SIGINT or SIGTERM, once it has printed its
-    /// banner to the output that `banner` opens, if any.
-    pub(crate) fn exec<W: Write>(&self, banner: Option<impl FnOnce() -> W>) -> io::Result<()> {
-        // Checked before the banner, as Go does
-        let options = self.options().map_err(io::Error::other)?;
-        if let Some(out) = banner {
-            print_banner(&mut out(), &options);
+    /// banner to `out`, if any.
+    pub(crate) async fn exec(&self, out: Option<&mut impl Write>) -> io::Result<()> {
+        // Checked before the banner, as Go does. The server follows the file as it changes
+        let config = match &self.sconfig {
+            Some(path) => DataServerConfig::read(path, self.flags()),
+            None => self.flags().complete().map(DataServerConfig::from),
+        };
+        let config = config.map_err(io::Error::other)?;
+        if let Some(out) = out {
+            let config = config.config();
+            let (server, storage) = (&config.server, &config.storage);
+            let instance_id = match read_instance_id(&FileFs, &storage.database.dir).await {
+                Ok(Some(instance_id)) => instance_id,
+                Ok(None) => "unassigned".to_owned(),
+                Err(_) => "unknown".to_owned(),
+            };
+            let banner = Banner::new("DATASERVER", Info::current().version)
+                .field("InstanceID", instance_id)
+                .field("Public Endpoint", &server.public.bind_address)
+                .field("Internal Endpoint", &server.internal.bind_address)
+                .metrics(config.observability.metric.url().as_deref())
+                .pprof()
+                .field("WAL Dir", storage.wal.dir.display())
+                .field("Data Dir", storage.database.dir.display());
+            // As in Go, a banner that can't be written doesn't stop the server
+            let _ = write!(out, "{banner}");
         }
-        let (publish, options_watch) = watch::channel(options);
-        if let Some(path) = &self.sconfig {
-            watch_config(path.clone(), publish)?;
-        }
-        let signals = catch_signals()?;
+        let tasks = Tasks::new(CancellationToken::new());
+        let signalled = notify_context(&tasks)?;
         version::register_metric(&Info::current());
-        let server = Server::try_new_with_options_watch(options_watch).map_err(io::Error::other)?;
-        tracing::info!(
-            public_port = server.public_port(),
-            internal_port = server.internal_port(),
-            "Started the data server"
-        );
-        // A signal while it closes is caught too, and ignored, as Go's
-        // NotifyContext until the process returns
-        let _ = signals.recv();
-        tracing::info!("Shutting down the data server");
-        server.close().map_err(io::Error::other)
+        open_files::raise_limit();
+        let mut server = DataServer::new(signalled, config);
+        let served = async {
+            server.bootstrap().await.map_err(io::Error::other)?;
+            tracing::info!("Shutting down the data server");
+            server.close().await.map_err(io::Error::other)
+        };
+        let served = served.await;
+        tasks.close().await;
+        served
     }
 
-    /// The options of the flags and of the configuration file, which Go reads
-    /// over those of the flags: a flag counts where the file has no value.
-    fn options(&self) -> Result<Options, OptionsError> {
-        let mut options = self.flags();
-        if let Some(path) = &self.sconfig {
-            let flags = std::mem::replace(&mut options, codec::read_yaml(path)?);
-            fill_from_flags(&mut options, flags);
-        }
-        options.fill_defaults();
-        options.validate()?;
-        Ok(options)
-    }
-
-    fn flags(&self) -> Options {
-        let mut options = Options::default();
-        options
+    /// The configuration of the flags, which a file goes over.
+    fn flags(&self) -> Config {
+        let mut config = Config::default();
+        config
             .server
             .public
             .bind_address
             .clone_from(&self.public_addr);
-        options
+        config
             .server
             .internal
             .bind_address
             .clone_from(&self.internal_addr);
-        options
+        config
             .observability
             .metric
             .bind_address
             .clone_from(&self.metrics_addr);
-        options.storage.wal.dir.clone_from(&self.wal_dir);
-        options.storage.wal.sync = Some(self.wal_sync_data);
-        options.storage.wal.retention = self.wal_retention_time;
-        options.storage.notification.retention = self.notifications_retention_time;
-        options.storage.database.dir.clone_from(&self.data_dir);
-        options.storage.database.read_cache_size_mb = self.db_cache_size_mb;
-        options.server.cores = self.cores;
-        let auth = &mut options.server.public.auth;
+        config.storage.wal.dir.clone_from(&self.wal_dir);
+        config.storage.wal.sync = Some(self.wal_sync_data);
+        config.storage.wal.retention = self.wal_retention_time;
+        config.storage.wal.cache_size_bytes = self.wal_cache_size_bytes;
+        config.storage.notification.retention = self.notifications_retention_time;
+        config.storage.database.dir.clone_from(&self.data_dir);
+        config.storage.database.read_cache_size_mb = self.db_cache_size_mb;
+        config.server.cores = self.cores;
+        let auth = &mut config.server.public.auth;
         auth.provider.clone_from(&self.auth_provider_name);
         auth.provider_params.clone_from(&self.auth_provider_params);
-        options.server.public.tls = TlsOptions {
+        config.server.public.tls = TlsOptions {
             cert_file: self.tls_cert_file.clone(),
             key_file: self.tls_key_file.clone(),
             min_version: self.tls_min_version,
@@ -224,7 +231,7 @@ impl Cmd {
             client_auth: self.tls_client_auth,
             ..TlsOptions::default()
         };
-        options.server.internal.tls = TlsOptions {
+        config.server.internal.tls = TlsOptions {
             cert_file: self.internal_tls_cert_file.clone(),
             key_file: self.internal_tls_key_file.clone(),
             min_version: self.internal_tls_min_version,
@@ -234,7 +241,7 @@ impl Cmd {
             client_auth: self.internal_tls_client_auth,
             ..TlsOptions::default()
         };
-        options.replication.tls = TlsOptions {
+        config.replication.tls = TlsOptions {
             cert_file: self.peer_tls_cert_file.clone(),
             key_file: self.peer_tls_key_file.clone(),
             min_version: self.peer_tls_min_version,
@@ -244,134 +251,8 @@ impl Cmd {
             server_name: self.peer_tls_server_name.clone(),
             ..TlsOptions::default()
         };
-        options
+        config
     }
-}
-
-/// Gives `options`, which a configuration file set, the values of `flags` that
-/// the file left out. As for the defaults of the options, those are its zero
-/// values: a flag wins over a `false` of the file too, where Go keeps the
-/// `false`.
-fn fill_from_flags(options: &mut Options, flags: Options) {
-    let (public, internal) = (&mut options.server.public, &mut options.server.internal);
-    fill(&mut public.bind_address, flags.server.public.bind_address);
-    let auth = flags.server.public.auth;
-    fill(&mut public.auth.provider, auth.provider);
-    fill(&mut public.auth.provider_params, auth.provider_params);
-    fill_tls(&mut public.tls, flags.server.public.tls);
-    fill(
-        &mut internal.bind_address,
-        flags.server.internal.bind_address,
-    );
-    fill_tls(&mut internal.tls, flags.server.internal.tls);
-    fill(&mut options.server.cores, flags.server.cores);
-    fill_tls(&mut options.replication.tls, flags.replication.tls);
-    let (wal, database) = (&mut options.storage.wal, &mut options.storage.database);
-    fill(&mut wal.dir, flags.storage.wal.dir);
-    fill(&mut wal.sync, flags.storage.wal.sync);
-    fill(&mut wal.retention, flags.storage.wal.retention);
-    fill(&mut database.dir, flags.storage.database.dir);
-    fill(
-        &mut database.read_cache_size_mb,
-        flags.storage.database.read_cache_size_mb,
-    );
-    fill(
-        &mut options.storage.notification.retention,
-        flags.storage.notification.retention,
-    );
-    fill(
-        &mut options.observability.metric.bind_address,
-        flags.observability.metric.bind_address,
-    );
-}
-
-fn fill_tls(options: &mut TlsOptions, flags: TlsOptions) {
-    fill(&mut options.cert_file, flags.cert_file);
-    fill(&mut options.key_file, flags.key_file);
-    fill(&mut options.min_version, flags.min_version);
-    fill(&mut options.max_version, flags.max_version);
-    fill(&mut options.trusted_ca_file, flags.trusted_ca_file);
-    fill(
-        &mut options.insecure_skip_verify,
-        flags.insecure_skip_verify,
-    );
-    fill(&mut options.server_name, flags.server_name);
-    fill(&mut options.client_auth, flags.client_auth);
-}
-
-fn fill<T: Default + PartialEq>(option: &mut T, flag: T) {
-    if *option == T::default() {
-        *option = flag;
-    }
-}
-
-fn print_banner(out: &mut impl Write, options: &Options) {
-    let fields = vec![
-        Field::new("Component", "DATASERVER"),
-        banner::get_instance_id_field(&options.storage.database.dir),
-        Field::new("Public Endpoint", &options.server.public.bind_address),
-        Field::new("Internal Endpoint", &options.server.internal.bind_address),
-        banner::get_metrics_field(&options.observability.metric),
-        banner::get_pprof_field(),
-        Field::new("WAL Dir", options.storage.wal.dir.display().to_string()),
-        Field::new(
-            "Data Dir",
-            options.storage.database.dir.display().to_string(),
-        ),
-    ];
-    banner::print(out, Info::current().version, fields);
-}
-
-/// How often the configuration file is read for its changes.
-const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(1);
-
-/// Publishes the options of the configuration file at `path` each time it
-/// changes, as Go's watch of the file, on a thread of its own, until no one
-/// watches them: the options that fail to parse are left out, with a warning.
-/// Go is told of the changes of the file; the thread reads it every
-/// [`CONFIG_POLL_INTERVAL`] instead, for the changes of its content.
-fn watch_config(path: PathBuf, publish: watch::Sender<Options>) -> io::Result<()> {
-    let mut content = fs::read(&path).ok();
-    thread::Builder::new()
-        .name("oxia-sconfig".to_owned())
-        .spawn(move || {
-            while !publish.is_closed() {
-                thread::sleep(CONFIG_POLL_INTERVAL);
-                let read = fs::read(&path).ok();
-                if read == content {
-                    continue;
-                }
-                content = read;
-                let current = match Options::read(&path) {
-                    Ok(current) => current,
-                    Err(err) => {
-                        tracing::warn!(%err, "parse updated configuration file failed");
-                        continue;
-                    }
-                };
-                let previous = publish.borrow().clone();
-                tracing::info!(?previous, ?current, "configuration file has changed.");
-                publish.send_replace(current);
-            }
-        })?;
-    Ok(())
-}
-
-/// Catches SIGINT and SIGTERM from now until the process exits, on a thread
-/// of its own: each one sends on the returned channel. The handlers are
-/// installed before it returns, and only write to a pipe, which is safe
-/// whatever the thread that the signal interrupts is doing.
-pub(crate) fn catch_signals() -> io::Result<std::sync::mpsc::Receiver<()>> {
-    let mut caught = Signals::new([SIGINT, SIGTERM])?;
-    let (sender, signals) = std::sync::mpsc::channel();
-    thread::Builder::new()
-        .name("oxia-signals".to_owned())
-        .spawn(move || {
-            for _ in caught.forever() {
-                let _ = sender.send(());
-            }
-        })?;
-    Ok(signals)
 }
 
 #[cfg(test)]

@@ -14,13 +14,3 @@
 
 /// The longest message that a client or a server takes.
 pub const MAX_GRPC_FRAME_SIZE: usize = 256 * 1024 * 1024;
-
-/// The length of the prefix of a message: a byte that says how it is
-/// compressed, then its length, in four bytes, big-endian.
-pub const PREFIX_LEN: usize = 5;
-
-/// The largest message that a server sends: grpc-go's default, `MaxInt32`,
-/// which Oxia keeps, less the prefix, so that a message with its prefix fits
-/// in the most that h2 takes at once, `MaxInt32` bytes. No message of Oxia's
-/// comes near either.
-pub const MAX_SEND_MESSAGE_LEN: usize = i32::MAX as usize - PREFIX_LEN;

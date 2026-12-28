@@ -34,9 +34,6 @@ mod tests;
 /// The domain of the `ErrorInfo` of Oxia's errors.
 const DOMAIN: &str = "oxia.io";
 
-/// The reason that Go gives a gRPC status that a call passes on.
-const REASON_UNKNOWN: &str = "UNKNOWN";
-
 /// One of Oxia's protocol errors, as Go's `ErrXxx` of `common/constant`: the
 /// errors that a client tells apart, by the reason in the status of a call.
 /// Their text, and the code and the reason of their status, are Go's.
@@ -108,11 +105,23 @@ impl ProtocolError {
     /// `message`, as Go's `IntoGrpcStatusError` gives it: this error's code,
     /// and an `ErrorInfo` with its reason and the leader's hint, if any.
     pub fn status(self, message: impl Into<String>, leader_hint: Option<LeaderHint<'_>>) -> Status {
-        with_error_info(
-            Status::new(self.code(), message),
-            self.reason(),
-            leader_hint,
-        )
+        let mut info = ErrorInfo {
+            reason: self.reason().to_owned(),
+            domain: DOMAIN.to_owned(),
+            ..Default::default()
+        };
+        if let Some(LeaderHint { shard, leader }) = leader_hint
+            && !leader.is_empty()
+        {
+            info.metadata.insert("shard".to_owned(), shard.to_string());
+            info.metadata.insert("leader".to_owned(), leader.to_owned());
+        }
+        let detail = Any {
+            type_url: ErrorInfo::TYPE_URL.to_owned(),
+            value: info.encode_to_bytes(),
+            ..Default::default()
+        };
+        write_details(self.code(), &message.into(), vec![detail])
     }
 
     /// The error that `status` is, as Go's `FromGrpcError` reads it: the reason
@@ -183,41 +192,51 @@ pub struct LeaderHint<'a> {
     pub leader: &'a str,
 }
 
-/// `status` as Go's `IntoGrpcStatusError` gives a gRPC status that a call
-/// passes on, such as the error of a stream: with an `ErrorInfo` of the reason
-/// `UNKNOWN` after its details, unless its code is `Code::Ok`. The statuses of
-/// the server's own checks, such as of a request without a shard id, have no
-/// details: Go doesn't pass them through it.
-#[must_use]
-pub fn with_unknown_reason(status: Status) -> Status {
-    with_error_info(status, REASON_UNKNOWN, None)
+/// The key of the address of the coordinator that leads, in the metadata of an
+/// `ErrorInfo`: Go's `ErrorMetadataCoordinatorLeader`.
+const COORDINATOR_LEADER: &str = "coordinator-leader";
+
+/// The coordinator that leads, which the status of one that doesn't tells the
+/// client to go to, as Go's `WithCoordinatorLeaderHint`.
+#[derive(Debug, Clone, Copy)]
+pub struct CoordinatorLeaderHint<'a> {
+    /// Its address. The status carries no hint when it is empty, as when
+    /// nobody knows who leads.
+    pub leader: &'a str,
 }
 
-/// `status` with an `ErrorInfo` of Oxia's after its details, as Go's
-/// `withErrorInfoDetails` adds it: `reason`, and the leader's hint, if any.
-fn with_error_info(status: Status, reason: &str, leader_hint: Option<LeaderHint<'_>>) -> Status {
-    // grpc-go's WithDetails refuses to detail one
-    if status.code() == Code::Ok {
-        return status;
+impl CoordinatorLeaderHint<'_> {
+    /// The status of `error`, whose text is `message`, with this hint, as
+    /// [`ProtocolError::status`] gives one with the hint of a shard's leader.
+    pub fn status(self, error: ProtocolError, message: impl Into<String>) -> Status {
+        let mut info = ErrorInfo {
+            reason: error.reason().to_owned(),
+            domain: DOMAIN.to_owned(),
+            ..Default::default()
+        };
+        if !self.leader.is_empty() {
+            info.metadata
+                .insert(COORDINATOR_LEADER.to_owned(), self.leader.to_owned());
+        }
+        let detail = Any {
+            type_url: ErrorInfo::TYPE_URL.to_owned(),
+            value: info.encode_to_bytes(),
+            ..Default::default()
+        };
+        write_details(error.code(), &message.into(), vec![detail])
     }
-    let mut info = ErrorInfo {
-        reason: reason.to_owned(),
-        domain: DOMAIN.to_owned(),
-        ..Default::default()
-    };
-    if let Some(LeaderHint { shard, leader }) = leader_hint
-        && !leader.is_empty()
-    {
-        info.metadata.insert("shard".to_owned(), shard.to_string());
-        info.metadata.insert("leader".to_owned(), leader.to_owned());
-    }
-    let mut details = read_details(&status);
-    details.push(Any {
-        type_url: ErrorInfo::TYPE_URL.to_owned(),
-        value: info.encode_to_bytes(),
-        ..Default::default()
-    });
-    write_details(status.code(), status.message(), details)
+}
+
+/// The address of the coordinator that leads, if `status` names it, as Go's
+/// `GetCoordinatorLeaderHint` reads the [hint](CoordinatorLeaderHint) of one
+/// that doesn't.
+#[must_use]
+pub fn coordinator_leader(status: &Status) -> Option<String> {
+    let details = read_details(status);
+    let mut infos = details.iter().filter_map(error_info);
+    let mut info = infos.find(|info| info.domain == DOMAIN)?;
+    let leader = info.metadata.remove(COORDINATOR_LEADER)?;
+    (!leader.is_empty()).then_some(leader)
 }
 
 /// The details of `status`, from the `google.rpc.Status` of the same code that

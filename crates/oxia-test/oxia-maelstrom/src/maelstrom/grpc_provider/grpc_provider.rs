@@ -22,15 +22,16 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use buffa_types::google::protobuf::Int64Value;
-use oxia_dsapi::headers::METADATA_INSTANCE_ID;
+use oxia_async::{CancellationToken, Tasks};
 use oxia_error::{Status, code_name};
 use oxia_rpc::client::ClientPool;
-use oxia_rt::Runtime;
+use oxia_rpc::headers::METADATA_INSTANCE_ID;
 use serde::Serialize;
 
 use super::replicate::ReplicateServerStream;
+use crate::error::MessageError;
 use crate::maelstrom::messages::{
-    BaseMessageBody, Message, MessageError, MsgType, Output, OxiaMessage, OxiaProto,
+    BaseMessageBody, Message, MsgType, Output, OxiaMessage, OxiaProto,
 };
 use crate::proto::replication::{
     AddFollowerResponse, BecomeLeaderResponse, DeleteShardResponse, GetStatusResponse,
@@ -53,10 +54,11 @@ pub(super) const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
 
 /// The calls that the node of a data server serves, as Go's
 /// `maelstromGrpcProvider`, made to the data server at its two ports. It
-/// lives on the node's thread, whose runtime runs its calls.
+/// lives on the node's thread, whose runtime runs its calls, until the node
+/// [closes](Self::close) it.
 #[derive(Debug)]
 pub struct GrpcProvider<W> {
-    pub(super) runtime: Runtime,
+    tasks: Tasks,
     pub(super) output: Arc<Output<W>>,
     pub(super) pool: ClientPool,
     pub(super) internal: String,
@@ -70,11 +72,11 @@ pub struct GrpcProvider<W> {
 }
 
 impl<W: io::Write + 'static> GrpcProvider<W> {
-    /// The provider of the node that writes to `output`, whose data server
+    /// The provider, in the context `ctx`, of the node that writes to `output`, whose data server
     /// listens at `internal` and `public`, `host:port`, and is bound to the
     /// instance `instance_id`, which every call names.
     pub fn new(
-        runtime: &Runtime,
+        ctx: CancellationToken,
         output: Arc<Output<W>>,
         internal: &str,
         public: &str,
@@ -83,7 +85,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
         let instance_id = instance_id.to_owned();
         let headers = Rc::new(move || vec![(METADATA_INSTANCE_ID, instance_id.clone())]);
         Rc::new(GrpcProvider {
-            runtime: runtime.clone(),
+            tasks: Tasks::new(ctx),
             output,
             pool: ClientPool::new(None, Some(headers)),
             internal: internal.to_owned(),
@@ -91,6 +93,21 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
             replicate_streams: RefCell::default(),
             dead_streams: RefCell::default(),
         })
+    }
+
+    /// Runs `call`, a call to the data server, in the background, until it ends
+    /// or the provider closes: the data server may never answer. An answer is
+    /// written at once, so it is never cut in the middle.
+    pub(in crate::maelstrom) fn spawn(&self, call: impl Future<Output = ()> + 'static) {
+        let ctx = self.tasks.ctx().clone();
+        self.tasks.spawn(async move {
+            ctx.run_until_cancelled(call).await;
+        });
+    }
+
+    /// Ends the calls in the background, and waits for them.
+    pub async fn close(&self) {
+        self.tasks.close().await;
     }
 
     /// Serves `msg`, a call of the coordinator or of a leader that carries
@@ -108,27 +125,27 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
                 self.send_response(msg, MsgType::HealthCheckOk, &process);
             }
             (_, Some(OxiaProto::NewTermRequest(request))) => {
-                let response = self.call::<NewTermResponse>(internal, NEW_TERM, &request);
+                let response = self.call::<NewTermResponse>(internal, NEW_TERM, request);
                 self.reply(msg, MsgType::NewTermResponse, response.await);
             }
             (_, Some(OxiaProto::BecomeLeaderRequest(request))) => {
-                let response = self.call::<BecomeLeaderResponse>(internal, BECOME_LEADER, &request);
+                let response = self.call::<BecomeLeaderResponse>(internal, BECOME_LEADER, request);
                 self.reply(msg, MsgType::BecomeLeaderResponse, response.await);
             }
             (_, Some(OxiaProto::AddFollowerRequest(request))) => {
-                let response = self.call::<AddFollowerResponse>(internal, ADD_FOLLOWER, &request);
+                let response = self.call::<AddFollowerResponse>(internal, ADD_FOLLOWER, request);
                 self.reply(msg, MsgType::AddFollowerResponse, response.await);
             }
             (_, Some(OxiaProto::TruncateRequest(request))) => {
-                let response = self.call::<TruncateResponse>(internal, TRUNCATE, &request);
+                let response = self.call::<TruncateResponse>(internal, TRUNCATE, request);
                 self.reply(msg, MsgType::TruncateResponse, response.await);
             }
             (_, Some(OxiaProto::GetStatusRequest(request))) => {
-                let response = self.call::<GetStatusResponse>(internal, GET_STATUS, &request);
+                let response = self.call::<GetStatusResponse>(internal, GET_STATUS, request);
                 self.reply(msg, MsgType::GetStatusResponse, response.await);
             }
             (_, Some(OxiaProto::DeleteShardRequest(request))) => {
-                let response = self.call::<DeleteShardResponse>(internal, DELETE_SHARD, &request);
+                let response = self.call::<DeleteShardResponse>(internal, DELETE_SHARD, request);
                 self.reply(msg, MsgType::DeleteShardResponse, response.await);
             }
             (msg_type, _) => {

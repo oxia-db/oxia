@@ -26,7 +26,7 @@ use compio_sim::net::{self, Group};
 use oxia_integration::{
     Client, Cluster, Coordinator, History, check_history, scenario, wait_caught_up,
 };
-use oxia_rt::Runtime;
+use oxia_rt::spawn;
 
 /// The rounds of a scenario, each of `PUTS` puts to `KEYS` keys, then a fault.
 const ROUNDS: usize = 4;
@@ -42,14 +42,14 @@ const CATCH_UP: Duration = Duration::from_secs(120);
 /// none is applied twice or out of order, and the followers catch up.
 #[test]
 fn test_kv_survives_leader_crashes() {
-    scenario("test_kv_survives_leader_crashes", |runtime| async move {
+    scenario("test_kv_survives_leader_crashes", || async move {
         let cluster = started_cluster().await;
         let coordinator = Coordinator::new(&cluster);
         let client = Client::new(&cluster);
         let mut history = History::new();
         let mut leader = coordinator.elect_and_add_followers().await;
         for round in 0..ROUNDS {
-            put_round(&runtime, &client, leader, round, &mut history).await;
+            put_round(&client, leader, round, &mut history).await;
             cluster.crash(leader);
             cluster
                 .start(leader)
@@ -71,15 +71,15 @@ fn test_kv_survives_leader_crashes() {
     ignore = "the WAL and shard store directories are created without syncing their parent directory, so a crash can lose them; un-skip once Oxia syncs the parent after creating them (see #2255)"
 )]
 fn test_kv_survives_lost_responses() {
-    scenario("test_kv_survives_lost_responses", |runtime| async move {
+    scenario("test_kv_survives_lost_responses", || async move {
         let cluster = started_cluster().await;
         let coordinator = Coordinator::new(&cluster);
         let client = Client::new(&cluster);
         let mut history = History::new();
         let mut leader = coordinator.elect_and_add_followers().await;
         for round in 0..ROUNDS {
-            faulty_put_round(&runtime, &cluster, &client, leader, round, &mut history).await;
-            let crashed = usize::try_from(runtime.random_u64() % 3).expect("a server's index");
+            faulty_put_round(&cluster, &client, leader, round, &mut history).await;
+            let crashed = usize::try_from(compio_sim::rand::u64() % 3).expect("a server's index");
             cluster.crash(crashed);
             cluster
                 .start(crashed)
@@ -110,15 +110,9 @@ async fn started_cluster() -> Cluster {
 /// Puts `PUTS` values of round `round`, each to a random key of `KEYS`,
 /// through server `leader`, and records them in `history`. Each value is
 /// unique, so a read tells which put it sees.
-async fn put_round(
-    runtime: &Runtime,
-    client: &Client<'_>,
-    leader: usize,
-    round: usize,
-    history: &mut History,
-) {
+async fn put_round(client: &Client<'_>, leader: usize, round: usize, history: &mut History) {
     for n in 0..PUTS {
-        let key = format!("k{}", runtime.random_u64() % KEYS);
+        let key = format!("k{}", compio_sim::rand::u64() % KEYS);
         let value = format!("{round}-{n}");
         let result = client.write(leader, &key, value.as_bytes()).await;
         history.record(&key, value.as_bytes(), &result);
@@ -141,7 +135,6 @@ async fn check(
 }
 
 async fn faulty_put_round(
-    runtime: &Runtime,
     cluster: &Cluster,
     client: &Client<'_>,
     leader: usize,
@@ -150,14 +143,13 @@ async fn faulty_put_round(
 ) {
     let machine = cluster.machine(leader);
     for n in 0..PUTS {
-        let key = format!("k{}", runtime.random_u64() % KEYS);
+        let key = format!("k{}", compio_sim::rand::u64() % KEYS);
         let value = format!("{round}-{n}");
-        let fault = runtime.random_u64() % 4;
-        let after = Duration::from_millis(runtime.random_u64() % 5);
-        let injected = runtime.spawn({
-            let runtime = runtime.clone();
+        let fault = compio_sim::rand::u64() % 4;
+        let after = Duration::from_millis(compio_sim::rand::u64() % 5);
+        let injected = spawn({
             async move {
-                runtime.sleep(after).await;
+                oxia_rt::sleep(after).await;
                 match fault {
                     0 => net::reset(Group::outside(), machine),
                     1 => net::clog(Group::outside(), machine, Duration::from_secs(40)),
@@ -168,7 +160,7 @@ async fn faulty_put_round(
         });
         let result = client.write(leader, &key, value.as_bytes()).await;
         history.record(&key, value.as_bytes(), &result);
-        let _ = injected.await;
+        injected.await.expect("it ends");
         net::heal_all();
     }
 }

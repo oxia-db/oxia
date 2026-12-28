@@ -12,14 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::io;
 use std::sync::{Arc, OnceLock};
 
 use compio_tls::rustls;
 use compio_tls::rustls::crypto::{CryptoProvider, ring};
 use compio_tls::rustls::pki_types::CertificateDer;
+use compio_tls::rustls::server::WebPkiClientVerifier;
 use compio_tls::rustls::server::danger::ClientCertVerifier;
-use compio_tls::rustls::server::{VerifierBuilderError, WebPkiClientVerifier};
 use compio_tls::rustls::{
     ClientConfig, RootCertStore, ServerConfig, SupportedCipherSuite, SupportedProtocolVersion,
 };
@@ -27,17 +26,18 @@ use serde::Deserialize;
 
 use super::key_pair_files::KeyPairFiles;
 use super::skip_server_verification::SkipServerVerification;
-use oxia_yaml::null_as_default;
+use crate::error::TlsError;
+use oxia_yaml::{fill_unset, null_as_default};
 
 #[cfg(test)]
 #[path = "test/tls_options.rs"]
 mod tests;
 
 /// TLS 1.2, as Go's `tls.VersionTLS12`.
-pub const VERSION_TLS12: u16 = 0x0303;
+pub(crate) const VERSION_TLS12: u16 = 0x0303;
 
 /// TLS 1.3, as Go's `tls.VersionTLS13`.
-pub const VERSION_TLS13: u16 = 0x0304;
+pub(crate) const VERSION_TLS13: u16 = 0x0304;
 
 /// The protocol that gRPC negotiates with ALPN, which grpc-go's credentials
 /// add to the configurations of TLS.
@@ -81,66 +81,33 @@ pub struct TlsOptions {
     pub client_auth: bool,
 }
 
-/// Why the options of TLS make no configuration.
-#[derive(Debug, thiserror::Error)]
-pub enum TlsError {
-    /// A certificate is needed, and its path is empty: Go's
-    /// `ErrInvalidTLSCertFile`.
-    #[error("tls cert file path can not be empty")]
-    InvalidTlsCertFile,
-    /// A private key is needed, and its path is empty: Go's
-    /// `ErrInvalidTLSKeyFile`.
-    #[error("tls key file path can not be empty")]
-    InvalidTlsKeyFile,
-    /// The least version is below TLS 1.2.
-    #[error("minimum TLS version 0x{0:04x} is below TLS 1.2 (0x0303)")]
-    MinVersionBelowTls12(u16),
-    /// The greatest version is below the least.
-    #[error("maximum TLS version 0x{max:04x} is below minimum 0x{min:04x}")]
-    MaxVersionBelowMin {
-        /// The greatest version.
-        max: u16,
-        /// The least version.
-        min: u16,
-    },
-    /// No version between the least and the greatest is one that rustls
-    /// speaks, TLS 1.2 or 1.3. Go fails the handshakes instead.
-    #[error("no supported TLS version between 0x{min:04x} and 0x{max:04x}")]
-    UnsupportedVersions {
-        /// The least version.
-        min: u16,
-        /// The greatest version, or 0 for none.
-        max: u16,
-    },
-    /// A file couldn't be read.
-    #[error("open {path}: {source}")]
-    Read {
-        /// The path of the file.
-        path: String,
-        /// Why.
-        source: io::Error,
-    },
-    /// A certificate of the trusted authorities doesn't parse.
-    #[error("failed to parse certificate in {path}: {source}")]
-    ParseCertificate {
-        /// The path of the file.
-        path: String,
-        /// Why.
-        source: rustls::Error,
-    },
-    /// The file of the trusted authorities has no certificate.
-    #[error("no valid certificates found in {0}")]
-    NoCertificates(String),
-    /// The certificate and the private key don't make a pair, as Go's
-    /// `LoadX509KeyPair` refuses them.
-    #[error("tls: {0}")]
-    KeyPair(String),
-    /// rustls refuses the configuration.
-    #[error(transparent)]
-    Rustls(#[from] rustls::Error),
-    /// rustls refuses the verifier of the clients' certificates.
-    #[error(transparent)]
-    Verifier(#[from] VerifierBuilderError),
+impl TlsOptions {
+    /// Gives the options that aren't set the values of `other`, as
+    /// [`fill_unset`] does.
+    pub fn merge(&mut self, other: Self) {
+        let Self {
+            enabled,
+            cert_file,
+            key_file,
+            cipher_suites,
+            min_version,
+            max_version,
+            trusted_ca_file,
+            insecure_skip_verify,
+            server_name,
+            client_auth,
+        } = other;
+        fill_unset(&mut self.enabled, enabled);
+        fill_unset(&mut self.cert_file, cert_file);
+        fill_unset(&mut self.key_file, key_file);
+        fill_unset(&mut self.cipher_suites, cipher_suites);
+        fill_unset(&mut self.min_version, min_version);
+        fill_unset(&mut self.max_version, max_version);
+        fill_unset(&mut self.trusted_ca_file, trusted_ca_file);
+        fill_unset(&mut self.insecure_skip_verify, insecure_skip_verify);
+        fill_unset(&mut self.server_name, server_name);
+        fill_unset(&mut self.client_auth, client_auth);
+    }
 }
 
 /// The configuration of TLS of a client, as Go's `tls.Config` of a client:

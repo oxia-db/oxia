@@ -1,0 +1,67 @@
+namespaces:
+    - name: name-0
+      initialShardCount: 4294967293
+      replicationFactor: 4294967292
+      notificationsEnabled: true
+      keySorting: key_sorting-0
+      antiAffinities:
+        - labels:
+            - labels-0
+            - labels-1
+          mode: mode-0
+        - labels:
+            - labels-0
+            - labels-1
+          mode: mode-0
+    - name: name-0
+      initialShardCount: 4294967293
+      replicationFactor: 4294967292
+      notificationsEnabled: true
+      keySorting: key_sorting-0
+      antiAffinities:
+        - labels:
+            - labels-0
+            - labels-1
+          mode: mode-0
+        - labels:
+            - labels-0
+            - labels-1
+          mode: mode-0
+servers:
+    - name: name-0
+      public: public-0
+      internal: internal-0
+    - name: name-0
+      public: public-0
+      internal: internal-0
+allowExtraAuthorities:
+    - allow_extra_authorities-0
+    - allow_extra_authorities-1
+serverMetadata:
+    key-0:
+        labels:
+            key-0: value-0
+            key-1: value-1
+    key-1:
+        labels:
+            key-0: value-0
+            key-1: value-1
+loadBalancer:
+    scheduleInterval: schedule_interval-0
+    quarantineTime: quarantine_time-0
+coordinators:
+    - name: name-0
+      publicAddress: public_address-0
+    - name: name-0
+      publicAddress: public_address-0
+autoSplit:
+    enabled: true
+    maxShardSizeMb: 4294967293
+    maxThroughputOps: 4294967292
+    stabilizationPeriod: stabilization_period-0
+    cooldownPeriod: cooldown_period-0
+    maxShardsPerNamespace: 4294967289
+    collectionInterval: collection_interval-0
+annotations:
+    key-0: value-0
+    key-1: value-1

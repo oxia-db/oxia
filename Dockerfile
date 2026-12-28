@@ -19,13 +19,17 @@
 # digest from `docker buildx imagetools inspect <image>:<tag>`.
 ARG REGISTRY=docker.io
 
-# oxia-rs (D14), the Rust binary, beside oxia. Built for musl, which links it
-# statically, as alpine needs.
-FROM ${REGISTRY}/library/rust:1.100-alpine@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS oxia-rs
+# oxia-rs (D14), the Rust binary, beside oxia. Built for glibc and linked
+# statically, so that it runs on alpine: musl's memcpy and memcmp, which a store
+# calls for each key it compares or copies, made it up to 45% slower under load.
+# Since glibc 2.34 the lookups of names in files and DNS are part of libc, so a
+# static binary resolves names without glibc's NSS libraries.
+FROM ${REGISTRY}/library/rust:1.100-slim@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS oxia-rs
 
 # git, for the version that `oxia-rs version` prints (crates/oxia-cli/build.rs),
 # and make, which builds jemalloc, the allocator of oxia-rs
-RUN apk add --no-cache musl-dev git make
+RUN apt-get update && apt-get install -y --no-install-recommends git make gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src/oxia
 
@@ -33,8 +37,10 @@ COPY . .
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/oxia/target \
-    cargo build --profile image --locked --bin oxia-rs \
-    && cp target/image/oxia-rs /oxia-rs
+    target="$(uname -m)-unknown-linux-gnu" \
+    && RUSTFLAGS="-C target-feature=+crt-static" \
+       cargo build --profile image --locked --target "$target" --bin oxia-rs \
+    && cp "target/$target/image/oxia-rs" /oxia-rs
 
 FROM ${REGISTRY}/library/golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 

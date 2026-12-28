@@ -58,13 +58,13 @@ jobs:
           fetch-depth: 2
       # What the workspace builds or tests from: the tests read the golden
       # files and the test data of the Go code, the tests' ledger and the
-      # protos; cargo's, nextest's and the tools' configuration, and the
-      # simulated builds' (sim/); and the recipes that the jobs run.
+      # protos; cargo's, nextest's and the tools' configuration; and the
+      # recipes that the jobs run.
       - name: Check for changes of the Rust workspace
         id: diff
         run: |
           files=$(git diff --name-only HEAD^1 HEAD)
-          if [ -z "$files" ] || grep -qE '^(crates/|Cargo\.(toml|lock)$|\.cargo/|\.config/nextest\.toml$|rust-toolchain(\.toml)?$|[^/]*rustfmt\.toml$|[^/]*clippy\.toml$|common/proto/|justfile$|sim/|\.github/workflows/rust\.yaml$|\.github/scripts/rust/)|(^|/)testdata/' <<< "$files"; then
+          if [ -z "$files" ] || grep -qE '^(crates/|Cargo\.(toml|lock)$|\.cargo/|\.config/nextest\.toml$|rust-toolchain(\.toml)?$|[^/]*rustfmt\.toml$|[^/]*clippy\.toml$|common/proto/|justfile$|\.github/workflows/rust\.yaml$|\.github/scripts/rust/)|(^|/)testdata/' <<< "$files"; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else
             echo "The Rust workspace didn't change: skipping its jobs"
@@ -92,17 +92,20 @@ jobs:
           # keeps for the repository, so that others are deleted for it.
           save-if: ${{ github.event_name == 'push' }}
       - run: just rust-fmt-check
-      # lib.rs and mod.rs hold declarations only (CLAUDE.md, "Module files");
+      # lib.rs and mod.rs hold declarations only (the rust-code skill, "Module files");
       # rust-lint runs it too, this step names the failure
       - run: just rust-module-files
       # The size of the Rust files, and where their tests and test data are
-      # (CLAUDE.md, "Files and tests"); rust-lint runs it too, this step names
+      # (the rust-code skill, "Files and tests"); rust-lint runs it too, this step names
       # the failure
       - run: just rust-source-files
-      # The data plane names no message of the coordinator
+      # The shards name no message of the coordinator
       # (docs/rust/2-architecture.md §1); rust-lint runs it too, this step names
       # the failure
-      - run: just rust-dsdp-boundary
+      - run: just rust-shard-boundary
+      # No code detaches a task (the rust-code skill); rust-lint runs it too,
+      # this step names the failure
+      - run: just rust-detached-tasks
       # The tests' ledger has the Go tests of the baseline
       # (docs/rust/5-testing.md §2), a commit that the checkout doesn't have
       - run: git fetch --depth=1 origin "$(sed -n 's/^baseline = "\(.*\)"$/\1/p' Cargo.toml)"
@@ -177,15 +180,15 @@ jobs:
           workspaces: ". -> target/sim"
           # The config of the simulated builds sets how their dependencies are
           # compiled, and the action's own key leaves it out
-          key: ${{ hashFiles('sim/config.toml') }}
+          key: ${{ hashFiles('crates/oxia-test/oxia-sim/config.toml') }}
           save-if: ${{ github.event_name == 'push' }}
       # The tests that the simulated build skips only get fewer
       # (sim-ignore-allowlist.txt); sim-check runs it too, this step names
       # the failure
       - run: just rust-sim-ignores
       - run: just sim-check
-      # sim/Cargo.lock, the simulated builds' lockfile, is what `just sim-lock`
-      # makes from Cargo.lock (sim/README.md)
+      # The lockfile of the simulated builds is what `just sim-lock` makes from
+      # Cargo.lock (crates/oxia-test/oxia-sim/README.md)
       - run: just sim-lock-check
 
   sim-build:
@@ -202,7 +205,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target/sim"
-          key: ${{ hashFiles('sim/config.toml') }}
+          key: ${{ hashFiles('crates/oxia-test/oxia-sim/config.toml') }}
           save-if: ${{ github.event_name == 'push' }}
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
@@ -217,12 +220,14 @@ jobs:
   # The seed tiers (docs/rust/5-testing.md), for the tests of the `sim` profile
   # of .config/nextest.toml: a pull request runs 8 seeds per test, the first
   # twice to check that it replays; a push to main runs 64, 8 of them twice;
-  # the nightly run, 4,096. All in 8 shards. A failure prints its seed and
-  # `just sim-replay <seed> <test>`.
+  # the nightly run, 1,024, other ones each night. All in 8 shards. A failure
+  # prints its seed and `just sim-replay <seed> <test>`.
   #
-  # The shards of a pull request split the tests. Those of main split the seeds,
-  # 8 to each, as the nightly run's do: a test runs its seeds one after the
-  # other, so with all 64 in one shard, the slowest would hold back the run.
+  # The shards of a pull request split the tests, by `slice`: `count` starts
+  # again with the first shard for each binary, which gets the most then. Those
+  # of main split the seeds, 8 to each, as the nightly run's do: a test runs its
+  # seeds one after the other, so with all 64 in one shard, the slowest would
+  # hold back the run.
   sim:
     name: Simulation (compio-sim, ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: sim-build
@@ -253,10 +258,10 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
         run: |
-          partition=count:$SHARD/$SHARDS
+          partition=slice:$SHARD/$SHARDS
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             export OXIA_SIM_FIRST_SEED=$(((SHARD - 1) * 8))
-            partition=count:1/1
+            partition=slice:1/1
           fi
           just sim-nextest 8 1 --archive-file target/sim/sim-tests.tar.zst --workspace-remap . \
             --partition "$partition"
@@ -313,7 +318,7 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('sim/config.toml') }}
+          key: ${{ hashFiles('crates/oxia-test/oxia-sim/config.toml') }}
           save-if: ${{ github.event_name == 'push' }}
       - uses: taiki-e/install-action@v2
         with:

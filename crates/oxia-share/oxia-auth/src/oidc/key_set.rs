@@ -16,18 +16,19 @@
 //! `/.well-known/openid-configuration` (OpenID Connect Discovery 1.0), names
 //! its JWK set, which is fetched when a token needs a key that isn't known.
 
+use std::rc::Rc;
 use std::sync::{Arc, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jsonwebtoken::jwk::{Jwk, JwkSet};
-use oxia_rt::{Instant, Runtime};
+use oxia_async::Tasks;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::{Mutex, oneshot};
 
-use super::super::AuthError;
 use super::http::HttpClient;
 use super::verifier::{IdToken, IdTokenVerifier};
+use crate::error::AuthError;
 
 #[cfg(test)]
 #[path = "../test/oidc/key_set.rs"]
@@ -35,15 +36,15 @@ mod tests;
 
 /// The least time between two fetches of an issuer's keys, so that tokens
 /// with unknown key ids don't make the server fetch them over and over.
-pub const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 /// What the provider reads of an issuer's discovery document.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ProviderMetadata {
+pub(super) struct ProviderMetadata {
     /// The issuer, which must be the one that was asked for.
-    pub issuer: String,
+    issuer: String,
     /// The URL of the issuer's JWK set.
-    pub jwks_uri: String,
+    jwks_uri: String,
 }
 
 impl ProviderMetadata {
@@ -53,8 +54,7 @@ impl ProviderMetadata {
     ///
     /// The reason, as text, when the document can't be fetched or decoded,
     /// or names another issuer.
-    pub async fn discover(
-        runtime: &Runtime,
+    pub(super) async fn discover(
         client: &HttpClient,
         issuer: &str,
     ) -> Result<ProviderMetadata, String> {
@@ -62,7 +62,7 @@ impl ProviderMetadata {
             "{}/.well-known/openid-configuration",
             issuer.trim_end_matches('/')
         );
-        let metadata: ProviderMetadata = client.get_json(runtime, &url).await?;
+        let metadata: ProviderMetadata = client.get_json(&url).await?;
         if metadata.issuer != issuer {
             return Err(format!(
                 "the discovery document is of the issuer {:?}",
@@ -79,10 +79,14 @@ impl ProviderMetadata {
 /// key id that they don't have, at most once per [`MIN_REFRESH_INTERVAL`].
 /// One fetch runs at a time: the tokens that need one meanwhile wait for it.
 /// A fetch is a task of its own, as go-oidc's: a call that goes away, as one
-/// that its client resets, leaves it running, for the calls after it. It
-/// belongs to one core, which alone verifies with it.
+/// that its client resets, leaves it running, for the calls after it. The
+/// owner of the key set has it among its tasks, whose close ends it: the issuer
+/// may never answer. The key set belongs to one core, which alone verifies with
+/// it.
 #[derive(Debug)]
-pub struct RemoteKeySet {
+pub(super) struct RemoteKeySet {
+    tasks: Rc<Tasks>,
+    /// Runs the fetches.
     client: HttpClient,
     issuer: String,
     audiences: Vec<String>,
@@ -96,15 +100,20 @@ pub struct RemoteKeySet {
 
 impl RemoteKeySet {
     /// The verifier of the tokens of `metadata`'s issuer for one of
-    /// `audiences`, which fetches the keys with `client`.
-    #[must_use]
-    pub fn new(client: HttpClient, metadata: ProviderMetadata, audiences: &[String]) -> Self {
+    /// `audiences`, which fetches the keys with `client`, in `tasks`.
+    pub(super) fn new(
+        tasks: Rc<Tasks>,
+        client: HttpClient,
+        metadata: ProviderMetadata,
+        audiences: &[String],
+    ) -> Self {
         let verifier = IdTokenVerifier::from_jwk_set(
             &metadata.issuer,
             audiences,
             &JwkSet { keys: Vec::new() },
         );
         RemoteKeySet {
+            tasks,
             client,
             issuer: metadata.issuer,
             audiences: audiences.to_vec(),
@@ -120,12 +129,12 @@ impl RemoteKeySet {
     /// # Errors
     ///
     /// Those of [`IdTokenVerifier::verify`], and [`AuthError::Verify`] when
-    /// the keys can't be fetched.
-    pub async fn verify(&self, runtime: &Runtime, raw: &str) -> Result<IdToken, AuthError> {
+    /// the keys can't be fetched, or the tasks of the key set close first.
+    pub(super) async fn verify(&self, raw: &str) -> Result<IdToken, AuthError> {
         if let Ok(header) = jsonwebtoken::decode_header(raw) {
             let key_id = header.kid.as_deref();
             if !self.verifier().has_key(key_id) {
-                self.refresh(runtime, key_id).await?;
+                self.refresh(key_id).await?;
             }
         }
         self.verifier().verify(raw)
@@ -135,34 +144,35 @@ impl RemoteKeySet {
         self.verifier.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn refresh(&self, runtime: &Runtime, key_id: Option<&str>) -> Result<(), AuthError> {
+    async fn refresh(&self, key_id: Option<&str>) -> Result<(), AuthError> {
         let mut last_fetch = Arc::clone(&self.last_fetch).lock_owned().await;
-        let now = runtime.now();
+        let now = Instant::now();
         let recent = last_fetch.is_some_and(|last| now < last + MIN_REFRESH_INTERVAL);
         if recent || self.verifier().has_key(key_id) {
             return Ok(());
         }
         *last_fetch = Some(now);
         let (done, fetched) = oneshot::channel();
-        let fetch = self.fetch(runtime);
-        runtime
-            .spawn(async move {
-                let result = fetch.await;
-                drop(last_fetch);
-                let _ = done.send(result);
-            })
-            .detach();
+        let (ctx, fetch) = (self.tasks.ctx().clone(), self.fetch());
+        self.tasks.spawn(async move {
+            let result = ctx.run_until_cancelled(fetch).await;
+            drop(last_fetch);
+            let _ = done.send(result.unwrap_or_else(|| {
+                let closing = "oidc: fetching keys: the server is closing";
+                Err(AuthError::Verify(closing.to_owned()))
+            }));
+        });
         fetched.await.expect("the task of a fetch sends its result")
     }
 
     /// Fetches the keys, and puts the verifier of them in place.
-    fn fetch(&self, runtime: &Runtime) -> impl Future<Output = Result<(), AuthError>> + use<> {
-        let (runtime, client) = (runtime.clone(), self.client.clone());
+    fn fetch(&self) -> impl Future<Output = Result<(), AuthError>> + use<> {
+        let client = self.client.clone();
         let (issuer, audiences) = (self.issuer.clone(), self.audiences.clone());
         let (jwks_uri, verifier) = (self.jwks_uri.clone(), Arc::clone(&self.verifier));
         async move {
             let jwk_set: RawJwkSet = client
-                .get_json(&runtime, &jwks_uri)
+                .get_json(&jwks_uri)
                 .await
                 .map_err(|error| AuthError::Verify(format!("oidc: fetching keys: {error}")))?;
             let keys = jwk_set.keys.into_iter();

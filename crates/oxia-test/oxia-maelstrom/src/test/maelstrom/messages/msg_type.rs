@@ -45,20 +45,19 @@ fn test_msg_type_kinds() {
         assert_eq!(msg_type.to_string(), name);
         (
             msg_type.is_oxia_request(),
-            msg_type.is_oxia_response(),
             msg_type.is_oxia_stream_request(),
         )
     };
     for name in requests {
-        assert_eq!(kinds(name), (true, false, false), "{name}");
+        assert_eq!(kinds(name), (true, false), "{name}");
     }
     for name in responses {
-        assert_eq!(kinds(name), (false, true, false), "{name}");
+        assert_eq!(kinds(name), (false, false), "{name}");
     }
     for name in streams {
-        assert_eq!(kinds(name), (false, false, true), "{name}");
+        assert_eq!(kinds(name), (false, true), "{name}");
     }
     for name in others {
-        assert_eq!(kinds(name), (false, false, false), "{name}");
+        assert_eq!(kinds(name), (false, false), "{name}");
     }
 }

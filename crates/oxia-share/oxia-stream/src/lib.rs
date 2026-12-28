@@ -12,19 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The calls that the router of a data server passes to a shard
-//! ([routing](../../../../docs/rust/3-routing.md) §3, §4): the methods that each
-//! port serves ([`method`]), and the stream that the router and the shard pass
-//! the call's frames by ([`stream`]), between two cores through their inboxes
-//! ([`inbox`]), or on one.
+//! How the handler of a gRPC call runs, and how the messages of its client and its replies reach it.
 //!
-//! The router, the shards of the data plane and the control plane all use
-//! them: the shards read a call through its [`ShardEnd`](stream::ShardEnd),
-//! and know nothing of the cores.
+//! - A handler that only replies runs on the task of its call, and is dropped as the client goes
+//!   away ([`stream_replies`]). It sends its replies one at a time ([`TaskReplies`]), and what it
+//!   finds in [`Batches`].
+//! - One that has something left to do once its client is gone runs on a task of its own, to its end
+//!   ([`stream_apart`]). Two channels join it to the call: the [`Requests`] of the client, and the
+//!   [`Replies`]. Either tells it that the client is gone, with [`ClientGone`].
+//!
+//! Both give the call a [`ReplyStream`], which has the replies and then the status.
 
-pub mod inbox;
-pub mod method;
-pub mod stream;
+mod batches;
+mod channel;
+mod error;
+mod reply;
 
-// The allocator of the tests, whose counters `allocated_bytes` reads (D39)
-oxia_rt::test_global_allocator!();
+pub use self::batches::Batches;
+#[cfg(any(test, feature = "test-util"))]
+pub use self::channel::LocalClient;
+pub use self::channel::{Replies, Requests};
+pub use self::error::ClientGone;
+pub use self::reply::{REPLIES, ReplyStream, TaskReplies, stream_apart, stream_replies};

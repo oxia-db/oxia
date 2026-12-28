@@ -12,19 +12,40 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::time::Duration;
+//! What Oxia adds to compio, which runs its threads: the tasks of a thread, whose panics
+use std::future;
 
-use super::{Elapsed, Instant};
+use compio::time::sleep;
 
-#[test]
-fn test_instant_sub_is_zero_for_a_later_instant() {
-    let earlier = Instant::default();
-    let later = earlier + Duration::from_secs(1);
-    assert_eq!(later - earlier, Duration::from_secs(1));
-    assert_eq!(earlier - later, Duration::ZERO);
+#[cfg(not(target_env = "msvc"))]
+use crate::allocation::allocated_bytes;
+
+use super::*;
+
+const TICK: Duration = Duration::from_millis(10);
+
+#[compio::test]
+async fn test_timeout_ends_its_future_or_returns_its_output() {
+    assert_eq!(timeout(TICK, future::pending::<()>()).await, Err(Elapsed));
+    let late = async {
+        sleep(TICK).await;
+        7
+    };
+    assert_eq!(timeout(100 * TICK, late).await, Ok(7));
+    // At the deadline too
+    assert_eq!(timeout(Duration::ZERO, future::ready(7)).await, Ok(7));
 }
 
-#[test]
-fn test_elapsed_display() {
-    assert_eq!(Elapsed.to_string(), "deadline elapsed");
+/// A timeout whose future is ready at once allocates nothing (D39).
+#[compio::test]
+#[cfg(not(target_env = "msvc"))]
+async fn test_timeout_does_not_allocate() {
+    use std::task::{Context, Waker};
+    let (allocated, poll) = allocated_bytes(|| {
+        let mut timeout = pin!(timeout(TICK, future::ready(7)));
+        timeout
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+    });
+    assert_eq!((allocated, poll), (0, Poll::Ready(Ok(7))));
 }
