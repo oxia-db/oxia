@@ -23,5 +23,5 @@ Then stop the one that leads, and see the other take over, with the documents th
 | The one that leads | The other leads after |
 |---|---|
 | gets a SIGTERM, and gives the Lease up | 4.4 s at most |
-| gets a SIGKILL, or a SIGSTOP | 15 s to 19.4 s, once the Lease expired |
+| gets a SIGKILL, or a SIGSTOP | 15 s to 24 s: the Lease lasts 15 s from when the other saw it renewed, and it looks every 2 s to 4.4 s |
 | may no longer update the Lease, by the Role | the same, and it says itself that it lost after 12 s |
