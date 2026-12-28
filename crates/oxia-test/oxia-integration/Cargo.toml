@@ -38,7 +38,8 @@ oxia-config.workspace = true
 oxia-error.workspace = true
 oxia-metrics.workspace = true
 oxia-proto.workspace = true
-oxia-rpc.workspace = true
+# The calls of the tests: the whole crate is one of tests
+oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-rt.workspace = true
 # The size of a segment of the log, which the writes that have it trimmed fill
 oxia-shard.workspace = true
