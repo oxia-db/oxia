@@ -109,6 +109,7 @@ observability:
                 sync: Some(true),
                 retention: Duration::from_secs(2 * 60 * 60),
                 cache_size_bytes: 64,
+                segment_size: None,
             },
             database: DatabaseConfig {
                 dir: PathBuf::from("/tmp/db"),
@@ -281,6 +282,18 @@ fn test_config_read_wal_cache_size() {
     assert!(error.to_string().contains("line 3"), "{error}");
 }
 
+/// Only a test sets the size of the segments of the logs, in the code: a file that names it has no
+/// effect, as with any key that isn't one.
+#[test]
+fn test_config_read_ignores_a_wal_segment_size() {
+    let dir = TempDir::new("wal-segment-size");
+    for key in ["segmentSize", "segment_size", "segmentSizeBytes"] {
+        let path = dir.write(&format!("storage:\n  wal:\n    {key}: 1048576\n"));
+        let config = Config::read(&path, Config::default()).unwrap();
+        assert_eq!(config, defaults(), "{key}");
+    }
+}
+
 /// The durations, as Go reads them: a number needs its unit, and 0 is the
 /// default.
 #[test]
@@ -334,6 +347,7 @@ fn test_config_fill_defaults() {
                 sync: Some(true),
                 retention: Duration::from_secs(60 * 60),
                 cache_size_bytes: DEFAULT_WAL_CACHE_SIZE_BYTES,
+                segment_size: None,
             },
             database: DatabaseConfig {
                 dir: PathBuf::from("./data/db"),
@@ -474,6 +488,7 @@ fn every_key(name: &str, set: bool) -> Config {
                 sync: Some(set),
                 retention: duration(1),
                 cache_size_bytes: if set { 1 } else { 2 },
+                segment_size: Some(if set { 1 } else { 2 }),
             },
             database: DatabaseConfig {
                 dir: PathBuf::from(format!("{name}-db")),
