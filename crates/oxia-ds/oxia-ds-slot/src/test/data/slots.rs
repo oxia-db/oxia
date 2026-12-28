@@ -15,7 +15,8 @@
 //! The gRPC servers of the two ports, as the data slots start them, and what they count on of grpc-compio
 //! and of the logger, on a bare server.
 
-use std::net::Ipv4Addr;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpStream};
 use std::sync::Mutex;
 
 use bytes::Bytes;
@@ -124,6 +125,18 @@ async fn test_ports_need_a_known_authentication_provider() {
         ..AuthOptions::default()
     };
     TestServer::start_with(TlsOptions::default(), auth).await;
+}
+
+/// Each port keeps the connection of a client that cancels many calls before the server takes them up, as
+/// when their deadlines pass together: the client's other calls go on.
+#[compio::test]
+async fn test_each_port_takes_any_number_of_cancelled_calls() {
+    let server = TestServer::start(TlsOptions::default()).await;
+    for (port, path, _) in [CALLS[0], CALLS[2]] {
+        let address = server.data.local_addrs()[port as usize];
+        assert_eq!(cancel_calls(address, path, 2_000), None, "{port:?}");
+    }
+    server.close().await;
 }
 
 /// Each port takes a header longer than the 16 KiB that grpc-compio takes by default.
@@ -276,6 +289,66 @@ async fn test_a_server_counts_the_calls() {
         }
     }
     assert!(!gather().contains("grpc_method=\"Other\""));
+}
+
+/// Opens `calls` calls to `path` on a connection to `address`, cancels them in the same write, and pings:
+/// the error code of the GOAWAY that comes before the answer to the ping, if one does. The frames are
+/// written by hand, as a client of HTTP/2 doesn't send a call that it cancels at once.
+fn cancel_calls(address: SocketAddr, path: &str, calls: u32) -> Option<u32> {
+    const HEADERS: u8 = 0x1;
+    const RST_STREAM: u8 = 0x3;
+    const SETTINGS: u8 = 0x4;
+    const PING: u8 = 0x6;
+    const GOAWAY: u8 = 0x7;
+    const ACK: u8 = 0x1;
+    const END_HEADERS: u8 = 0x4;
+    const CANCEL: u32 = 0x8;
+
+    let mut headers = Vec::new();
+    for (name, value) in [
+        (":method", "POST"),
+        (":scheme", "http"),
+        (":path", path),
+        (":authority", "localhost"),
+        ("content-type", "application/grpc"),
+        ("te", "trailers"),
+    ] {
+        // A literal that isn't indexed (RFC 7541, 6.2.2), whose lengths fit in 7 bits
+        headers.push(0);
+        for text in [name, value] {
+            headers.push(u8::try_from(text.len()).unwrap());
+            headers.extend(text.as_bytes());
+        }
+    }
+    let frame = |kind: u8, flags: u8, stream: u32, payload: &[u8]| {
+        let length = u32::try_from(payload.len()).unwrap().to_be_bytes();
+        [&length[1..], &[kind, flags], &stream.to_be_bytes(), payload].concat()
+    };
+    let mut request = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+    request.extend(frame(SETTINGS, 0, 0, &[]));
+    for call in 0..calls {
+        let stream = 2 * call + 1;
+        request.extend(frame(HEADERS, END_HEADERS, stream, &headers));
+        request.extend(frame(RST_STREAM, 0, stream, &CANCEL.to_be_bytes()));
+    }
+    request.extend(frame(PING, 0, 0, &[0; 8]));
+
+    let mut connection = TcpStream::connect(address).unwrap();
+    let timeout = Some(Duration::from_secs(60));
+    connection.set_read_timeout(timeout).unwrap();
+    connection.write_all(&request).expect("it takes the calls");
+    loop {
+        let mut head = [0; 9];
+        connection.read_exact(&mut head).expect("it answers");
+        let length = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+        let mut payload = vec![0; usize::try_from(length).unwrap()];
+        connection.read_exact(&mut payload).expect("it answers");
+        match (head[3], head[4]) {
+            (GOAWAY, _) => return Some(u32::from_be_bytes(payload[4..8].try_into().unwrap())),
+            (PING, flags) if flags & ACK != 0 => return None,
+            _ => {}
+        }
+    }
 }
 
 /// The value of a counter of the calls to `method`, 0 without one.

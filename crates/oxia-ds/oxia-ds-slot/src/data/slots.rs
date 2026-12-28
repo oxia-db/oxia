@@ -86,6 +86,12 @@ const KEEP_ALIVE_MIN_TIME: Duration = Duration::from_secs(5);
 /// `defaultGrpcServerKeepPermitWithoutStream`. Oxia's clients ping while idle.
 const KEEP_ALIVE_PERMIT_WITHOUT_STREAM: bool = true;
 
+/// How many calls a client may cancel before the server takes them up: any number, as with grpc-go. Past
+/// `h2`'s default, 20, the server would close the connection under the client's other calls, e.g. when the
+/// deadlines of many calls pass while the slot is busy. That guards a limit on the calls open at once, and
+/// the server has none.
+const MAX_PENDING_ACCEPT_RESET_STREAMS: usize = usize::MAX;
+
 /// How long the calls that are left on a port that stops may take to end. Every shard is closed by
 /// then, and has ended its calls: what still runs only waits for its client, who may never take
 /// what is left. The port then cuts the call, where Go's `GracefulStop` waits for ever. A client
@@ -237,6 +243,7 @@ where
                         // The pings that Go's EnforcementPolicy allows
                         .http2_keepalive_min_interval(KEEP_ALIVE_MIN_TIME)
                         .http2_keepalive_permit_while_idle(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
+                        .http2_max_pending_accept_reset_streams(MAX_PENDING_ACCEPT_RESET_STREAMS)
                         .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
                         .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
                         // A panic stops the slot, as that of any of its tasks does: the shards of the
@@ -300,6 +307,7 @@ where
                         .handshake_timeout(HANDSHAKE_TIMEOUT)
                         .http2_keepalive_min_interval(KEEP_ALIVE_MIN_TIME)
                         .http2_keepalive_permit_while_idle(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
+                        .http2_max_pending_accept_reset_streams(MAX_PENDING_ACCEPT_RESET_STREAMS)
                         .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
                         .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
                         .handler_panics(HandlerPanics::Propagate)
