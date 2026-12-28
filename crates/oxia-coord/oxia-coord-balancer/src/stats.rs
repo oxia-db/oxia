@@ -17,7 +17,8 @@
 use std::collections::BTreeMap;
 
 use oxia_proto::io::oxia::proto::v1::{
-    ClusterConfiguration, ClusterStatus, DataServerIdentity, ShardMetadata, ShardStatus,
+    AntiAffinity, ClusterConfiguration, ClusterStatus, DataServerIdentity, ShardMetadata,
+    ShardStatus,
 };
 
 #[cfg(test)]
@@ -45,11 +46,15 @@ pub struct DataServerStats {
     pub labels: BTreeMap<String, String>,
     /// Whether it left the configuration, and its replicas have to move to others.
     pub is_removed: bool,
+    /// Whether it is down, so that no move that needs it is planned.
+    pub is_down: bool,
 }
 
 /// A namespace.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct NamespaceStats {
+    /// The anti-affinities that its shards keep.
+    pub anti_affinities: Vec<AntiAffinity>,
     /// Its shards, by id, without those being deleted.
     pub shards: BTreeMap<i64, ShardStats>,
 }
@@ -59,17 +64,29 @@ pub struct NamespaceStats {
 pub struct ShardStats {
     /// The data servers that have its replicas, by their index in [`ClusterStats::data_servers`].
     pub ensemble: Vec<usize>,
+    /// The one that leads it, if any does.
+    pub leader: Option<usize>,
+    /// Whether a change of its ensemble is under way.
+    pub is_changing: bool,
+    /// Whether it is part of a split.
+    pub is_splitting: bool,
 }
 
 /// A shard of a snapshot, and where it is.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ShardRef<'a> {
+    /// The index of its namespace, in the order of their names.
+    pub(crate) namespace_index: usize,
     pub(crate) namespace_name: &'a str,
+    pub(crate) namespace: &'a NamespaceStats,
+    pub(crate) id: i64,
     pub(crate) stats: &'a ShardStats,
 }
 
 impl ClusterStats {
     /// The snapshot of a cluster with this status and this configuration.
+    ///
+    /// What they don't say is for the caller to set: the data servers that are down.
     #[must_use]
     pub fn new(status: &ClusterStatus, configuration: &ClusterConfiguration) -> Self {
         let mut data_servers = BTreeMap::new();
@@ -103,6 +120,7 @@ impl ClusterStats {
                         identity: member.clone(),
                         labels: stored.map_or_default(|stored| stored.metadata.labels.clone()),
                         is_removed: true,
+                        is_down: false,
                     }
                 });
             }
@@ -111,16 +129,25 @@ impl ClusterStats {
 
         let mut namespaces = BTreeMap::new();
         for (name, status) in &status.namespaces {
-            let mut namespace = NamespaceStats::default();
+            let configured = configuration.namespace(name);
+            let mut namespace = NamespaceStats {
+                anti_affinities: configured.map_or_default(|of| of.anti_affinities.clone()),
+                ..Default::default()
+            };
             for (id, shard) in &status.shards {
                 if is_deleting(shard) {
                     continue;
                 }
                 let members = shard.ensemble.iter();
+                let leader = shard.leader.as_option();
                 let stats = ShardStats {
                     ensemble: members
                         .map(|member| indexes[member.name_or_default()])
                         .collect(),
+                    leader: leader
+                        .and_then(|leader| indexes.get(leader.name_or_default()).copied()),
+                    is_changing: shard.ensemble_change.is_set(),
+                    is_splitting: shard.split.is_set(),
                 };
                 namespace.shards.insert(*id, stats);
             }
@@ -140,12 +167,22 @@ impl ClusterStats {
 
     /// The shards, in the order of their namespaces and ids.
     pub(crate) fn shards(&self) -> impl Iterator<Item = ShardRef<'_>> {
-        let namespaces = self.namespaces.iter();
-        namespaces.flat_map(|(namespace_name, namespace)| {
-            namespace.shards.values().map(move |stats| ShardRef {
+        let namespaces = self.namespaces.iter().enumerate();
+        namespaces.flat_map(|(namespace_index, (namespace_name, namespace))| {
+            namespace.shards.iter().map(move |(id, stats)| ShardRef {
+                namespace_index,
                 namespace_name,
+                namespace,
+                id: *id,
                 stats,
             })
         })
+    }
+
+    /// The shards that can change now, in the same order: those that no change and no split holds. A
+    /// second change would race the first one, and a split reads the ensemble of its parent.
+    pub(crate) fn free_shards(&self) -> impl Iterator<Item = ShardRef<'_>> {
+        self.shards()
+            .filter(|shard| !shard.stats.is_changing && !shard.stats.is_splitting)
     }
 }

@@ -73,7 +73,10 @@ pub fn place(
     }
     let members = ensemble.iter().map(|&member| &stats.data_servers[member]);
     let identities = members.map(|member| member.identity.clone()).collect();
-    let placed = ShardStats { ensemble };
+    let placed = ShardStats {
+        ensemble,
+        ..Default::default()
+    };
     let namespace = stats.namespaces.entry(namespace.name.clone()).or_default();
     namespace.shards.insert(shard, placed);
     Ok(identities)

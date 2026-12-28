@@ -18,6 +18,18 @@
 //! The crate is pure: it reads a [`ClusterStats`], a snapshot of the cluster, and says what to do. It
 //! changes nothing in the cluster, and the same snapshot always has the same answer.
 //!
+//! # A plan
+//!
+//! [`plan`] gives the moves of a round, at most one of each shard and one onto each data server: a member
+//! of a shard is replaced with another data server.
+//!
+//! The moves are picked one after the other, each the best on the load that those before it leave. The
+//! best improves the first [`Tier`] the most, then the next one. A tier has a potential, the sum of the
+//! squares of the loads of its data servers, and a move improves it if it lowers that, without raising
+//! the potential of a tier before it. So the data servers end within one replica of each other, as far as
+//! the anti-affinities allow. And as no potential goes below zero, the rounds settle: a cluster whose plan
+//! has no moves is balanced.
+//!
 //! # A new shard
 //!
 //! [`place`] picks its ensemble, on the data servers with the fewest replicas.
@@ -29,6 +41,7 @@ mod plan;
 mod stats;
 
 pub use self::place::place;
+pub use self::plan::{Blocked, Change, Move, Obstacle, Plan, Tier, plan};
 pub use self::stats::{ClusterStats, DataServerStats, NamespaceStats, ShardStats};
 
 #[cfg(test)]
