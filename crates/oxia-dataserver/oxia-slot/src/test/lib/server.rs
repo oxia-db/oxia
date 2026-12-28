@@ -455,7 +455,7 @@ impl Service for Whereabouts {
                 }
                 _ => {}
             }
-            let shards = (0..10).filter(|&shard| director.get(shard, None).is_ok());
+            let shards = (0..10).filter(|&shard| director.get(shard).is_ok());
             let shards: Vec<_> = shards.collect();
             let mut answer = format!("slot {} runs {shards:?}", self.0.id().index());
             if let Some(called) = call.extensions_mut().get::<CalledAuthority>() {

@@ -28,7 +28,7 @@ use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use oxia_shard::error::ShardError;
 use oxia_shard::{
     FencedHead, Gets, Keys, Leadership, NewFollower, NewTermConfig, Notifications, Promise,
-    Records, Role, SequenceUpdates, ShardControl, ShardDirector, ShardReader, ShardReplication,
+    Records, SequenceUpdates, ShardControl, ShardDirector, ShardReader, ShardReplication,
     ShardSession, ShardStatus, ShardWriter, SplitRange,
 };
 use oxia_stream::{Replies, Requests};
@@ -69,7 +69,7 @@ pub(super) struct FakeDirector(FakeShard);
 impl ShardDirector for FakeDirector {
     type Shard = FakeShard;
 
-    fn get(&self, _: i64, _: Option<Role>) -> Result<FakeShard, ShardError> {
+    fn get(&self, _: i64) -> Result<FakeShard, ShardError> {
         Ok(self.0.clone())
     }
 

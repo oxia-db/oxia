@@ -26,7 +26,7 @@ async fn test_data_slot_leads_its_initial_shards() {
     simulate(async |env| {
         let director = &*env.director;
         let lead = |shards| lead_shards(director, shards, SHARDS);
-        let shard = |id| director.get(id, None).unwrap();
+        let shard = |id| director.get(id).unwrap();
         let term_of = async |id| shard(id).get_status().await.unwrap().term;
         lead(vec![1, 2]).await.unwrap();
         let term = term_of(1).await;
@@ -46,7 +46,7 @@ async fn test_data_slot_leads_its_initial_shards() {
         let message = error.to_string();
         assert!(message.starts_with("failed to lead shard 2: "), "{message}");
         assert_eq!(term_of(1).await, term + 2);
-        director.get(3, None).unwrap_err();
+        director.get(3).unwrap_err();
     })
     .await;
 }

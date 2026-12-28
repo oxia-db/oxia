@@ -395,7 +395,7 @@ async fn test_shards_director_open_with_an_invalid_namespace() {
         let err = director.get_or_create(1, INVALID_NAMESPACE).unwrap_err();
         assert!(matches!(err, ShardError::NamespaceInvalid(_)), "{err}");
         assert!(err.to_string().contains("invalid path"), "{err}");
-        let err = director.get(1, None).unwrap_err();
+        let err = director.get(1).unwrap_err();
         assert!(matches!(err, ShardError::NotMember), "{err}");
 
         let sd = director.get_or_create(1, NAMESPACE).unwrap();

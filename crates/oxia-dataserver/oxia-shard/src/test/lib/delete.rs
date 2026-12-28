@@ -144,7 +144,7 @@ async fn the_calls_that_wait_for_a_deletion_are_refused() {
         .await;
         drop(reading);
         deleting.await.unwrap();
-        let err = env.director.get(1, Some(Role::Leader)).unwrap_err();
+        let err = env.director.get(1).unwrap().reading().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         let err = fencing.await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
@@ -299,7 +299,7 @@ async fn test_shards_director_delete_shard_not_hosted_invalid_namespace() {
         env.director
             .get_or_create(1, INVALID_NAMESPACE)
             .unwrap_err();
-        let err = env.director.get(1, None).unwrap_err();
+        let err = env.director.get(1).unwrap_err();
         assert!(matches!(err, ShardError::NotMember), "{err}");
     })
     .await;

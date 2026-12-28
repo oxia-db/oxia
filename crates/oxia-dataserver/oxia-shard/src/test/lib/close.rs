@@ -22,7 +22,7 @@ use oxia_stream::LocalClient;
 
 use crate::director::tests::{follow_with_entry, lead, simulate};
 use crate::error::ShardError;
-use crate::{Role, ShardControl, ShardDirector, ShardReplication};
+use crate::{ShardControl, ShardDirector, ShardReplication};
 
 #[compio::test]
 async fn test_shards_director_get_or_create_follower_after_close() {
@@ -151,7 +151,7 @@ async fn a_shard_refuses_its_calls_as_its_director_is_dropped() {
         let sd = lead(&env, 1, 1, None).await;
         let leaders = sd.inner.leaders.clone();
         drop(sd);
-        let sd = env.director.get(1, Some(Role::Leader)).unwrap();
+        let sd = env.director.get(1).unwrap();
         let written = sd.write_and_wait(puts(vec![put("k", "v")]));
         written.await.unwrap();
         assert_eq!(leaders.get(), 1);
