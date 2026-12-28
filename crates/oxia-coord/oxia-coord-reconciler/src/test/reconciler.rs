@@ -128,8 +128,8 @@ async fn test_cluster_reconciler_reconcile_with_retries_retries_configuration_lo
     leader.close().await;
 }
 
-/// A coordinator that takes over with an older configuration than the one of the last leader doesn't take what is new for what was removed. Go's
-/// TestNamespaceReconcilerReconcileKeepsNamespaceOnConfigurationLoadError.
+/// A coordinator that takes over with an older configuration than the one of the last leader doesn't take what is new
+/// for what was removed. Go's TestNamespaceReconcilerReconcileKeepsNamespaceOnConfigurationLoadError.
 #[compio::test]
 async fn test_an_older_configuration_removes_nothing() {
     let names = ["s1", "s2", "s3", "s4"];

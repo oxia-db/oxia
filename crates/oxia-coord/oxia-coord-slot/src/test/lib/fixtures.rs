@@ -11,6 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
 use std::cell::RefCell;
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
@@ -115,8 +116,6 @@ impl Fixture {
         config
     }
 
-    /// The coordinator of `config`, in the context `ctx`, on the documents of the test, whose data servers are
-    /// scripted.
     /// Runs the slot of the coordinator of [`config`](Self::config), on the documents of the test, whose data
     /// servers are scripted, once its ports answer, whether it leads or not.
     pub async fn boot(&self) -> Running<BoxError> {

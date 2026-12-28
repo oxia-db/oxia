@@ -136,8 +136,8 @@ fn test_cluster_is_not_at_rest_while_the_documents_say_so() {
     );
 }
 
-/// Each member has to be in its role, in the term of the status, with every entry of the leader. A cluster that isn't at
-/// rest is checked no further: the elections of the last check would hide what went wrong.
+/// Each member has to be in its role, in the term of the status, with every entry of the leader. A cluster that isn't
+/// at rest is checked no further: the elections of the last check would hide what went wrong.
 #[test]
 fn test_cluster_is_at_rest_once_the_data_servers_agree() {
     crate::test(
@@ -201,7 +201,8 @@ fn test_cluster_is_at_rest_once_the_data_servers_agree() {
     );
 }
 
-/// A majority has the last entry, and one member doesn't: the shard takes writes, and isn't at rest until that one has it.
+/// A majority has the last entry, and one member doesn't: the shard takes writes, and isn't at rest until that one has
+/// it.
 #[test]
 fn test_cluster_is_not_at_rest_while_a_member_is_behind() {
     crate::test(
