@@ -232,36 +232,42 @@ async fn test_a_split_whose_store_fails() {
     }
 }
 
-/// A coordinator takes over in the middle of the split, in any phase. In the bootstrap, it elects the parent
-/// first: the coordinator before it may still be emptying members, which refuse it from then on. Go's
+/// A coordinator takes over in the middle of the split, in any phase. If a bootstrap has begun, it elects the
+/// parent first: the coordinator before it may still be emptying members, which refuse it from then on. Go's
 /// TestSplitController_ResumeFromBootstrap, TestSplitController_ResumeFromCatchUp,
 /// TestSplitController_ResumeFromFinalize and TestRuntimeRestartInProgressSplitsResumesPastPointOfNoReturn.
 #[compio::test]
 async fn test_split_controller_resumes_from_each_phase() {
-    for phase in PHASES {
-        let cluster = cluster_of(&split_in(phase)).await;
-        let mut term = TERM;
-        match phase {
-            SplitPhase::Bootstrap => {
-                cluster.elects_parent();
-                term += 1;
-            }
-            SplitPhase::Finalize => {}
-            _ => cluster.serves_parent(),
+    for (phase, has_begun, bootstrap_terms) in [
+        (SplitPhase::Bootstrap, false, &[TERM][..]),
+        (SplitPhase::Bootstrap, true, &[TERM + 1]),
+        (SplitPhase::CatchUp, true, &[]),
+        (SplitPhase::Cutover, true, &[]),
+        (SplitPhase::Finalize, true, &[]),
+    ] {
+        let mut split = split_in(phase);
+        for (_, child) in &mut split.children {
+            child.term = if has_begun { TERM } else { child.term };
+        }
+        let cluster = cluster_of(&split).await;
+        cluster.serves_parent();
+        if bootstrap_terms == [TERM + 1] {
+            cluster.elects_parent();
         }
         cluster.serves_split_from(phase);
         let controller = cluster.controller();
         cluster.wait_for_completion().await;
-        let bootstrapped = cluster.calls_of("l1", "NewTerm");
-        if phase == SplitPhase::Bootstrap {
-            assert_eq!(bootstrapped, ["shard=6 term=6"]);
-        } else {
-            assert_eq!(bootstrapped, Vec::<String>::new(), "{phase:?}");
-        }
+        let expected = bootstrap_terms
+            .iter()
+            .map(|term| format!("shard=6 term={term}"));
+        assert!(
+            cluster.calls_of("l1", "NewTerm").into_iter().eq(expected),
+            "{phase:?}"
+        );
         // The last term of the parent is that of the point of no return, and nobody leads in it
+        let last = bootstrap_terms.last().unwrap_or(&TERM) + 1;
         let fenced = cluster.calls_of("s1", "NewTerm");
-        let last = format!("shard=5 term={}", term + 1);
-        assert_eq!(fenced.last(), Some(&last), "{phase:?}");
+        assert_eq!(fenced.last(), Some(&format!("shard=5 term={last}")));
         controller.close().await;
     }
 }
@@ -332,15 +338,11 @@ async fn test_split_controller_times_out_and_aborts() {
         let mut cluster = cluster_of(&split_in(phase)).await;
         cluster.periods.split = Duration::from_millis(100);
         cluster.periods.split_round = Duration::from_millis(20);
-        if phase == SplitPhase::Bootstrap {
-            cluster.elects_parent();
-        } else {
-            cluster.serves_parent();
-            // The leader dies, and that of each child with it
-            cluster.get("l1").fail(unreachable());
-            cluster.get("r1").fail(unreachable());
-            cluster.answers_status("s1", TERM, ServingStatus::LEADER, 105);
-        }
+        cluster.serves_parent();
+        // The leader dies, and that of each child with it
+        cluster.get("l1").fail(unreachable());
+        cluster.get("r1").fail(unreachable());
+        cluster.answers_status("s1", TERM, ServingStatus::LEADER, 105);
         for _ in 0..20 {
             cluster.elects_parent();
         }
@@ -388,11 +390,12 @@ async fn test_a_split_without_one_of_its_children_is_given_up() {
     let mut split = split_in(SplitPhase::Bootstrap);
     split.children.remove(0);
     let cluster = cluster_of(&split).await;
-    cluster.elects_parent();
+    cluster.serves_parent();
     let controller = cluster.controller();
-    // The election of the start stores twice before
-    cluster.wait_for_leader("s3", TERM + 1).await;
-    cluster.wait_for_abort().await;
+
+    let parent = cluster.wait_for_abort().await;
+    // Nothing had begun: the parent goes on as it was
+    assert_eq!(parent.term, TERM);
     controller.close().await;
     assert_eq!(
         cluster.find(RIGHT).await.unwrap().status,
@@ -447,11 +450,7 @@ async fn test_a_close_leaves_the_split_as_it_is() {
     for phase in PHASES {
         let split = split_in(phase);
         let cluster = cluster_of(&split).await;
-        if phase == SplitPhase::Bootstrap {
-            cluster.elects_parent();
-        } else {
-            cluster.serves_parent();
-        }
+        cluster.serves_parent();
         let controller = cluster.controller();
         // What the step waits for last: in the cutover, it has the turn
         let asked = match phase {
@@ -479,13 +478,8 @@ async fn test_a_close_leaves_the_split_as_it_is() {
 async fn test_runtime_delete_namespace_during_split_deletes_children() {
     for phase in PHASES {
         let cluster = cluster_of(&split_in(phase)).await;
-        let mut child_term = TERM;
-        if phase == SplitPhase::Bootstrap {
-            cluster.elects_parent();
-            child_term += 1;
-        } else {
-            cluster.serves_parent();
-        }
+
+        cluster.serves_parent();
         let controller = cluster.controller();
         let asked = match phase {
             SplitPhase::Bootstrap => "l1",
@@ -513,7 +507,7 @@ async fn test_runtime_delete_namespace_during_split_deletes_children() {
         let status = cluster.metadata.status().await.unwrap();
         assert!(status.namespaces.is_empty(), "{phase:?}");
         for (id, members) in [(LEFT, LEFT_MEMBERS), (RIGHT, RIGHT_MEMBERS)] {
-            let expected = format!("DeleteShard shard={id} term={child_term}");
+            let expected = format!("DeleteShard shard={id} term={TERM}");
             for name in members {
                 assert_eq!(
                     cluster.get(name).calls().last(),
@@ -598,21 +592,18 @@ async fn test_a_split_goes_on_from_the_status_of_go() {
 
         let config = Default::default();
         let cluster = Cluster::with_documents(config, status).await;
-        if phase == SplitPhase::Bootstrap {
+        cluster.serves_parent();
+        // This one had begun, and may still empty members
+        let has_begun = name == "bootstrap";
+        if has_begun {
             cluster.elects_parent();
-        } else {
-            cluster.serves_parent();
         }
         cluster.serves_split_from(phase);
         let controller = cluster.controller();
         cluster.wait_for_completion().await;
         // The term that its first election here follows
         let child = cluster.find(LEFT).await.unwrap();
-        let expected = if phase == SplitPhase::Bootstrap {
-            TERM + 1
-        } else {
-            left
-        };
+        let expected = if has_begun { TERM + 1 } else { left.max(TERM) };
         assert_eq!(child.term, expected, "{name}");
         controller.close().await;
     }

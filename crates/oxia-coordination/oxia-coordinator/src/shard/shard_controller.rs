@@ -23,7 +23,7 @@ use std::time::Duration;
 use oxia_async::{CancellationToken, Tasks};
 use oxia_metadata::error::MetadataError;
 use oxia_metadata::{Metadata, MetadataProvider};
-use oxia_proto::io::oxia::proto::v1::{DataServerIdentity, ShardMetadata, ShardStatus, SplitPhase};
+use oxia_proto::io::oxia::proto::v1::{DataServerIdentity, ShardMetadata, ShardStatus};
 use oxia_proto::replication::{GetStatusRequest, GetStatusResponse, ServingStatus};
 use tokio::sync::{Mutex, MutexGuard};
 use tracing::{info, warn};
@@ -96,6 +96,8 @@ pub struct ShardController<P: MetadataProvider, C> {
     /// The data servers whose features were discovered since a task last looked at them.
     pub(super) discovered: RefCell<BTreeSet<String>>,
     pub(super) is_deleting: Cell<bool>,
+    /// The last term in which this controller began to empty the members of the children of its split.
+    pub(super) bootstrap_term: Cell<Option<i64>>,
 }
 
 /// What the changes of a shard leave for the next ones, beside what is stored. One at a time has it.
@@ -159,6 +161,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             turn: Mutex::default(),
             discovered: RefCell::default(),
             is_deleting: Cell::default(),
+            bootstrap_term: Cell::default(),
         });
         controller.tasks.spawn(Rc::clone(&controller).start());
         let periodic_tasks = Rc::clone(&controller).run_periodic_tasks();
@@ -250,13 +253,11 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             return;
         }
         // Only an election finishes a change of the ensemble, or tells that the members have caught up: what
-        // the one of the last coordinator knew of it is lost. And only a new term stops the last coordinator, if
-        // it still runs, from emptying the members of the children of a split again
+        // the one of the last coordinator knew of it is lost
         let is_settled = shard.leader.is_set()
             && shard.status_or_default() == ShardStatus::SteadyState
             && !shard.ensemble_change.is_set()
-            && shard.ensemble_caught_up
-            && !(shard.split.is_set() && shard.split.phase_or_default() == SplitPhase::Bootstrap);
+            && shard.ensemble_caught_up;
         // A notice of the owner may have had its turn first, and elected a leader
         if turn.term.is_none() {
             if is_settled && self.verify_ensemble(&shard).await {

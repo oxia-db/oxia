@@ -57,9 +57,12 @@
 //! cutover does so for 10 s at most. A step that an election overtakes stores nothing.
 //!
 //! The streams of the parent are of its term, and only open to a member that is in the same one. So the
-//! children take it at the bootstrap, and nobody leads them in it: their first election takes the next one. A
-//! coordinator that takes over in the middle of a bootstrap elects the parent first: the one before may still
-//! be emptying members, which refuse it in a new term.
+//! children take it at the bootstrap, and nobody leads them in it: their first election takes the next one.
+//!
+//! Only one coordinator empties members in a term, the one that stored it for the children. Another one that
+//! finds a bootstrap that has begun, and hasn't ended, elects the parent first: the last coordinator may not know
+//! yet that it doesn't lead any more, and a member that it emptied late would have told of its data before. The
+//! members refuse it in a later term.
 //!
 //! # The freeze
 //!

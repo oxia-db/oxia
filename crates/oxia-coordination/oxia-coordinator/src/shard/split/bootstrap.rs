@@ -37,13 +37,14 @@ mod tests;
 
 impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
     /// Empties the members of the children, and has the leader of the parent stream its data to them, as Go's
-    /// `runBootstrap`.
+    /// `runBootstrap`. It can be repeated, by the coordinator that began it in this term.
     pub(super) async fn bootstrap(&self, split: &Split) -> Result<(), CoordinatorError> {
         if split.parent.status_or_default() != ShardStatus::SteadyState {
             return Err(CoordinatorError::SplitNotReady("the parent has no leader"));
         }
-        // Before any call: a coordinator that doesn't lead any more ends here
+        // Before any call, as only one coordinator gets this far in a term
         let stored = self.store_step(split, Step::Bootstrap).await?;
+        self.bootstrap_term.set(Some(split.parent.term));
         // Those of an earlier try. A member that was emptied under its stream would go on in the middle
         self.remove_observers(split).await?;
         let split = stored;

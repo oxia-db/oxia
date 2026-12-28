@@ -70,7 +70,7 @@ pub(crate) fn split_in(phase: SplitPhase) -> Split {
     }
     let child = |members: &[&str], range: HashRange| ShardMetadata {
         status: ShardStatus::SteadyState.into(),
-        term: if is_observed { TERM } else { 0 },
+        term: if is_observed { TERM } else { -1 },
         leader: is_observed.then(|| server(members[0])).into(),
         ensemble: servers(members),
         int32_hash_range: range.into(),

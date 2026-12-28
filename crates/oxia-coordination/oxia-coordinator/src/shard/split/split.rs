@@ -115,6 +115,8 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
                     let child = ShardMetadata {
                         // As Go's, though it has no leader
                         status: ShardStatus::SteadyState.into(),
+                        // Before that of any parent: no bootstrap has begun
+                        term: -1,
                         ensemble,
                         int32_hash_range: HashRange {
                             min,
@@ -237,24 +239,26 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         let metadata = &split.parent.split;
         let phase = metadata.phase_or_default();
         let left = deadline.saturating_duration_since(Instant::now());
+        let term = split.parent.term;
         // The streams to the children ended with the term that they were opened in
-        let is_observed = metadata.parent_term_at_bootstrap == split.parent.term;
+        let is_observed = metadata.parent_term_at_bootstrap == term;
+        let has_begun = split.children.iter().any(|(_, child)| child.term == term);
         if phase == SplitPhase::Finalize {
             self.complete(&split).await?;
         } else if left.is_zero() || split.children.len() < metadata.child_shard_ids.len() {
             self.abort(&split).await?;
         } else if phase == SplitPhase::Cutover && is_observed {
-            // It is never cut: it would leave the parent frozen
             self.cut_over(&split).await?;
+        } else if phase == SplitPhase::CatchUp && is_observed {
+            let step = oxia_rt::timeout(left, self.catch_up(&split));
+            step.await.unwrap_or(Ok(()))?;
+        } else if has_begun && self.bootstrap_term.get() != Some(term) {
+            // Another coordinator has begun this bootstrap, and may still empty members, which refuse it in a new
+            // term. An election is never cut, as the parent would stay without a leader
+            self.elect(&mut *self.turn().await?, None, None).await?;
         } else {
-            let step = async {
-                if phase == SplitPhase::CatchUp && is_observed {
-                    self.catch_up(&split).await
-                } else {
-                    self.bootstrap(&split).await
-                }
-            };
-            oxia_rt::timeout(left, step).await.unwrap_or(Ok(()))?;
+            let step = oxia_rt::timeout(left, self.bootstrap(&split));
+            step.await.unwrap_or(Ok(()))?;
         }
         Ok(true)
     }
