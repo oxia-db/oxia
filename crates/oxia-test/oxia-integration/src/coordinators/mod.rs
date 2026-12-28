@@ -15,23 +15,18 @@
 //! The real coordinators of a simulated cluster, and what they are seen to do.
 //!
 //! [`Coordinators`] runs them, each as a process of its own, on documents that they share. They reach the
-//! documents and the data servers through the providers of this module, which are those of a real cluster, and record
-//! each step, so that the checks see all of them.
+//! documents and the data servers through the providers of this module, which are those of a real cluster with
+//! two things more: each step is recorded, so that the checks see all of them, and a test can hold one.
 
 mod checks;
 mod coordinators;
 mod data_servers;
 mod documents;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the tests that cut a coordinator off, or hold it, come in the next patches"
-    )
-)]
+mod loss;
 mod record;
 mod settled;
 
 pub use self::coordinators::{Coordinators, namespace};
+pub use self::loss::Loss;
 pub use self::record::{Call, Hold, Method, Step};
 pub use self::settled::is_steady;

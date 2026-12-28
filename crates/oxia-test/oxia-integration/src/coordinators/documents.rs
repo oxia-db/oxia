@@ -34,6 +34,9 @@ use super::record::{Link, Record, Step};
 #[path = "../test/coordinators/documents.rs"]
 mod tests;
 
+/// How long the leadership of a coordinator that is gone lasts, as the Lease of Kubernetes.
+pub(super) const LEASE: Duration = Duration::from_secs(15);
+
 /// How long a coordinator that can't renew its lease leads on, by its own clock: it stops before another one
 /// starts.
 const RENEW_DEADLINE: Duration = Duration::from_secs(12);
