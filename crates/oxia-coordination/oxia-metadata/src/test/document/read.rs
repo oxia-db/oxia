@@ -95,3 +95,17 @@ fn test_format_float() {
         assert_eq!(format_float(value), text);
     }
 }
+
+/// Zeros are what a crash of the machine may leave in the place of the rest of a file: they never end a
+/// document, wherever they begin, so that a beginning isn't taken for the whole. Go refuses them too.
+#[test]
+fn test_yaml_to_json_refuses_zeros() {
+    let yaml = "# comment\na: b\n'c': \"d\"\ne: 'f'\ng: [h, {i: 1}]\nj:\n  k: |\n    l\n  m: >-\n    n\no: &p q\nr: *p\ns:\n";
+    yaml_to_json(yaml).unwrap();
+    for cut in 0..=yaml.len() {
+        for zeros in ["\0", "\0\0\0\0\0\0\0\0", "\0\0\n", "\n\0"] {
+            let yaml = format!("{}{zeros}", &yaml[..cut]);
+            assert!(yaml_to_json(&yaml).is_err(), "{yaml:?}");
+        }
+    }
+}

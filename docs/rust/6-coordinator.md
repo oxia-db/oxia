@@ -126,14 +126,25 @@ A fourth, in memory, is for tests and Maelstrom.
 - **File.** Simple to match, and the lock is the same kind on both sides, an `flock`,
   so a Go and a Rust coordinator exclude each other on one directory. It is why a write
   can't put a new file in place by a rename: nobody would have locked that one. Go's plain
-  overwrite loses the document if the coordinator crashes in the middle. The Rust provider
-  writes and syncs a copy beside the file first, `cluster-status.json.new`, and removes it
-  once the file is written and synced. The next Rust coordinator that leads ends a write
-  that was cut, if the file has only the beginning of the copy. Go ignores the copy, so it
-  still finds the file empty if it takes over right after such a crash. The configuration is
-  written the same way, so the coordinator has to be able to write in its directory, and not
-  only the file. The version changes with the content, whoever wrote it, so a store never
-  writes over what an operator did since.
+  overwrite loses the document if a crash cuts it.
+  - **The copy.** The Rust provider writes and syncs a copy beside the file first,
+    `.cluster-status.json.storing`, and removes it once the file is written and synced. The
+    next Rust coordinator that leads finds a copy only if a store was cut. It writes the
+    file again from it if the file has only the beginning of the copy, or can't be read, as
+    with the zeros that some file systems leave after a crash of the machine. Any other
+    document is kept.
+  - **A Go coordinator doesn't look at the copy.** If it is the first to lead after a store
+    of a Rust one was cut, it finds what the crash left, as after a crash of a Go one: an
+    empty file, which it takes for a new cluster, or one that it can't read, on which it
+    stops, or a beginning that it takes for the whole. So after a crash, let a Rust
+    coordinator lead once before going back to Go, or, if there is a copy, put it in the
+    place of the file while no coordinator runs.
+  - **The configuration** is stored the same way, with `.cluster.yaml.storing`, so the
+    coordinator has to be able to write in its directory, and not only the file. If a store
+    is cut while an operator saves a configuration that can't be read, the coordinator goes
+    back to the one of that store.
+  - **The version** changes with the content, whoever wrote it, so a store never writes over
+    what an operator did since.
 - **ConfigMap.** The calls are few: get, create, apply and watch one ConfigMap, and get,
   create and update one Lease. The Rust coordinator makes them as plain HTTP calls, to
   start with (D29, §6.1). The Lease has to be taken and renewed by client-go's rules,
