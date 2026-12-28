@@ -206,9 +206,14 @@ impl<P: MetadataProvider, C: CoordinationProvider> DataServerController<P, C> {
         }
     }
 
-    /// Makes the data server unavailable, which failed at `epoch` for this `reason`, and tells the owner.
+    /// Makes the data server unavailable, which failed at `epoch` for this `reason`, and tells the owner, also if it was
+    /// unavailable before.
     fn become_unavailable(&self, epoch: u64, reason: &str) {
-        if epoch != self.epoch.get() || !self.is_available.get() {
+        if epoch != self.epoch.get() {
+            return;
+        }
+        if !self.is_available.get() {
+            self.listener.keeps_failing(&self.name);
             return;
         }
         warn!(

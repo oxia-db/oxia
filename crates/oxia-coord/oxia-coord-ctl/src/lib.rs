@@ -11,6 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
 //! The core of the Oxia coordinator, as `oxiad/coordinator` is in Go: the cluster that it manages while it
 //! leads, with a controller for each shard and for each data server, their elections and splits, the rounds
 //! that even out the shards, and the calls to the data servers.

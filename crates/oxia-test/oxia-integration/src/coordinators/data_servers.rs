@@ -31,6 +31,10 @@ use oxia_proto::replication::{
 
 use super::record::{Call, Method, Record, Step};
 
+#[cfg(test)]
+#[path = "../test/coordinators/data_servers.rs"]
+mod tests;
+
 /// The calls of one leadership of a coordinator, over gRPC, as in a real cluster.
 pub(super) struct RecordedCalls {
     coordinator: usize,

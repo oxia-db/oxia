@@ -17,7 +17,6 @@
 
 #![cfg(compio_sim)]
 
-use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use compio_sim::net::{self, Group};
@@ -58,7 +57,7 @@ enum CutOff {
 #[test]
 fn test_data_server_restarts_at_once() {
     scenario("test_data_server_restarts_at_once", || async move {
-        let cluster = Cluster::new(3, NonZeroUsize::MIN);
+        let cluster = Cluster::for_coordinators(3);
         let coordinators = start(&cluster).await;
         let workload = Workload::new(&cluster, DEFAULT_NAMESPACE, KEYS);
         let restarts = async {
@@ -88,7 +87,7 @@ fn test_data_server_restarts_at_once() {
 #[test]
 fn test_data_server_is_gone_for_a_while() {
     scenario("test_data_server_is_gone_for_a_while", || async move {
-        let cluster = Cluster::new(3, NonZeroUsize::MIN);
+        let cluster = Cluster::for_coordinators(3);
         let coordinators = start(&cluster).await;
         let workload = Workload::new(&cluster, DEFAULT_NAMESPACE, KEYS);
         let ends = async {
@@ -121,7 +120,7 @@ fn test_data_server_is_gone_for_a_while() {
 #[test]
 fn test_data_server_is_cut_off() {
     scenario("test_data_server_is_cut_off", || async move {
-        let cluster = Cluster::new(3, NonZeroUsize::MIN);
+        let cluster = Cluster::for_coordinators(3);
         let coordinators = start(&cluster).await;
         let workload = Workload::new(&cluster, DEFAULT_NAMESPACE, KEYS);
         let cuts = async {
@@ -158,7 +157,7 @@ fn test_data_server_is_cut_off() {
 #[test]
 fn test_next_leader_is_cut_off() {
     scenario("test_next_leader_is_cut_off", || async move {
-        let cluster = Cluster::new(3, NonZeroUsize::MIN);
+        let cluster = Cluster::for_coordinators(3);
         let coordinators = start(&cluster).await;
         let workload = Workload::new(&cluster, DEFAULT_NAMESPACE, KEYS);
         let cuts = async {
@@ -192,6 +191,17 @@ fn test_next_leader_is_cut_off() {
                     format!("server-{elected} is elected, cut off from {cut_off:?}: {failure}")
                 })?;
                 net::heal(cluster.machine(elected), others);
+                if matches!(cut_off, CutOff::Coordinator) {
+                    // The call to lead can still come through, and leave an entry of its term in the log. The leader of
+                    // the next term refuses such a member, and only one more election takes it in: oxia#2269
+                    sleep_up_to(Duration::from_secs(10)).await;
+                    for i in [leader, other] {
+                        cluster.kill(i);
+                        cluster.start(i).await.expect("the server starts again");
+                        let puts = workload.wait_for_puts(LIMIT).await;
+                        puts.map_err(|failure| format!("server-{i} restarted: {failure}"))?;
+                    }
+                }
             }
             Ok::<_, String>(())
         };
@@ -218,9 +228,10 @@ async fn leader_of_a_shard(
     coordinators: &Coordinators<'_>,
     workload: &Workload<'_>,
 ) -> Result<usize, String> {
+    workload.wait_for_puts(LIMIT).await?;
     let steady = coordinators.wait_status(LIMIT, "a leader of each shard", is_steady);
     steady.await?;
-    workload.wait_for_puts(LIMIT).await?;
+    // At once: the coordinator can move a leader after that, and none is stored meanwhile
     let status = coordinators.status().await;
     let shards = &status.namespaces[DEFAULT_NAMESPACE].shards;
     let shard = shards.values().nth(below(shards.len() as u64) as usize);

@@ -187,11 +187,67 @@ fn test_check_statuses_finds_what_goes_wrong_with_the_cluster() {
             ..status(None)
         }
     };
-    let state = failure(
-        with_state(DataServerState::DATA_SERVER_STATE_DRAINED),
-        with_state(DataServerState::DATA_SERVER_STATE_DRAINING),
-    );
+    let draining = with_state(DataServerState::DATA_SERVER_STATE_DRAINING);
+    let drained = with_state(DataServerState::DATA_SERVER_STATE_DRAINED);
+    let forward = check_statuses(&[draining.clone(), drained.clone()]);
+    assert_eq!(forward, Vec::<String>::new());
+    let state = failure(drained, draining);
     assert!(state.contains("the state of a"), "{state}");
+}
+
+/// A data server is drained once each shard that had it has caught up without it. That the shard elects again since, or
+/// is deleted, changes nothing.
+#[test]
+fn test_check_statuses_finds_a_data_server_that_is_drained_too_early() {
+    let with_state = |shard: ShardMetadata, state: DataServerState| {
+        let data_server = DataServerStatus {
+            state: state.into(),
+            ..DataServerStatus::default()
+        };
+        ClusterStatus {
+            data_servers: [("a".to_owned(), data_server)].into_iter().collect(),
+            ..status(Some(shard))
+        }
+    };
+    let caught_up = |term, ensemble: &[&str]| ShardMetadata {
+        ensemble_caught_up: true,
+        ..shard(term, Some("b"), ensemble)
+    };
+    let draining = DataServerState::DATA_SERVER_STATE_DRAINING;
+    let drained = DataServerState::DATA_SERVER_STATE_DRAINED;
+    let (old, new) = (["a", "b", "c"], ["b", "c", "d"]);
+    let left = [
+        with_state(caught_up(1, &old), draining),
+        with_state(shard(2, Some("b"), &new), draining),
+    ];
+    let in_time = [
+        with_state(caught_up(2, &new), draining),
+        with_state(shard(3, None, &new), drained),
+        with_state(shard(3, Some("c"), &new), drained),
+        with_state(
+            caught_up(3, &new),
+            DataServerState::DATA_SERVER_STATE_RUNNING,
+        ),
+        with_state(caught_up(3, &new), drained),
+    ];
+    // It can come back only once it is confirmed that it was drained, and gone for a while
+    let mut gone = in_time[1].clone();
+    gone.data_servers.clear();
+    let statuses = [&left[..], &in_time[..3], &[gone], &in_time[3..]].concat();
+    assert_eq!(check_statuses(&statuses), Vec::<String>::new());
+
+    let failure = "status 2: a is drained, and shard 3 hasn't caught up without it";
+    for early in [shard(2, Some("b"), &new), caught_up(2, &old)] {
+        let early = [&left[..], &[with_state(early, drained)]].concat();
+        assert_eq!(check_statuses(&early), [failure]);
+    }
+    let mut deleting = shard(2, None, &old);
+    deleting.status = ShardStatus::Deleting.into();
+    let deleted = [
+        with_state(caught_up(1, &old), draining),
+        with_state(deleting, drained),
+    ];
+    assert_eq!(check_statuses(&deleted), Vec::<String>::new());
 }
 
 /// A split, up to its two ends: its child is fenced in the terms of the parent, and the status changes who could

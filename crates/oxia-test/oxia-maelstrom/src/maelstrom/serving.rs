@@ -19,13 +19,14 @@ use std::io;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::time::Duration;
 
-use bytes::Bytes;
-use http::HeaderMap;
-use oxia_config::Config;
+use grpc_compio::Request;
+use oxia_ds_config::Config;
+use oxia_ds_server::{CancellationToken, DataServer, Lifecycle};
+use oxia_ds_shard::transport::{ReplicationProvider, ReplicationProviderFactory};
+use oxia_proto::grpc::health::v1::HealthCheckRequest;
+use oxia_proto::services::health::health_client::HealthClient;
 use oxia_rpc::client::ClientPool;
 use oxia_rt::{JoinHandle, sleep, spawn, timeout};
-use oxia_server::{CancellationToken, DataServer, Lifecycle};
-use oxia_shard::replication::{ReplicationProvider, ReplicationProviderFactory};
 use roble::FileFs;
 
 use crate::error::NodeError;
@@ -33,8 +34,6 @@ use crate::error::NodeError;
 #[cfg(test)]
 #[path = "../test/maelstrom/serving.rs"]
 mod tests;
-
-const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 
 /// How long a data server may take to answer, or to fail: far longer than any does.
 const START_LIMIT: Duration = Duration::from_secs(60);
@@ -182,8 +181,8 @@ fn is_address_in_use(error: &NodeError) -> bool {
 /// Whether the server on `address` answers a health check.
 async fn answers(address: &str) -> bool {
     let pool = ClientPool::new(None, None);
-    let client = pool.connect(address).expect("an address is a valid one");
-    let limit = Some(Duration::from_secs(1));
-    let checked = client.invoke(HEALTH_CHECK, Bytes::new(), HeaderMap::new(), limit);
-    checked.await.is_ok()
+    let client = pool.client(address).expect("an address is a valid one");
+    let mut request = Request::new(HealthCheckRequest::default());
+    request.set_timeout(Duration::from_secs(1));
+    HealthClient::new(client).check(request).await.is_ok()
 }

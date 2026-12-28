@@ -19,6 +19,7 @@ use oxia_coord_ctl::cluster::tests::fixtures::{
     Fixture, config, eventually, names, namespace, next, server, settle, shard, status,
     with_data_servers, zone,
 };
+use oxia_coord_metadata::Outcome;
 use oxia_proto::io::oxia::proto::v1::{AntiAffinity, ClusterStatus};
 
 use super::*;
@@ -378,5 +379,40 @@ async fn test_a_new_shard_has_no_leader() {
     let shard = &stored.namespaces["ns"].shards[&10];
     assert_eq!(shard.ensemble, [server("s1")]);
     assert!(!shard.leader.is_set());
+    leader.close().await;
+}
+
+/// Its only shard is deleted before the creation goes on: nothing is left to start.
+#[compio::test]
+async fn test_a_namespace_that_is_gone_as_soon_as_it_is_created() {
+    let fixture = Fixture::new(config(&["s1"], &[]), status(&[])).await;
+    let leader = lead(&fixture).await;
+    fixture
+        .wait_for(|status| !status.data_servers.is_empty())
+        .await;
+    settle().await;
+    let configured = config(&["s1"], &[namespace("ns", 1, 1)]);
+    let deletion = async {
+        let delete = || {
+            leader.metadata.patch_namespace_status("ns", |namespace| {
+                namespace.shards.clear();
+                Outcome::Changed(())
+            })
+        };
+        // It waits for the store of the ids, after which the creation goes on first
+        delete().await.unwrap_err();
+        // The namespace is being stored: this follows at once, before the creation goes on
+        delete().await.unwrap();
+    };
+    let (created, ()) = tokio::join!(
+        biased;
+        leader.reconciler.reconcile_namespaces(&configured),
+        deletion
+    );
+    assert!(created.unwrap());
+    assert!(leader.shard_ids().is_empty());
+    let status = fixture.status().await;
+    assert!(status.namespaces.is_empty());
+    assert_eq!(status.shard_id_generator, 11);
     leader.close().await;
 }

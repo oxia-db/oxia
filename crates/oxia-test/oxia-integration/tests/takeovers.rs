@@ -17,7 +17,6 @@
 
 #![cfg(compio_sim)]
 
-use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use compio_sim::net;
@@ -152,7 +151,7 @@ async fn wait_elected(
 #[test]
 fn test_coordinators_take_turns() {
     scenario("test_coordinators_take_turns", || async move {
-        let cluster = Cluster::new(3, NonZeroUsize::MIN);
+        let cluster = Cluster::for_coordinators(3);
         cluster.start_all().await.expect("the servers start");
         let coordinators = Coordinators::new(&cluster, COORDINATORS).await;
         coordinators
@@ -203,7 +202,7 @@ fn test_coordinators_take_turns() {
 #[test]
 fn test_coordinator_dies_in_an_election() {
     scenario("test_coordinator_dies_in_an_election", || async move {
-        let cluster = Cluster::new(3, NonZeroUsize::MIN);
+        let cluster = Cluster::for_coordinators(3);
         cluster.start_all().await.expect("the servers start");
         let coordinators = Coordinators::new(&cluster, COORDINATORS).await;
         coordinators
@@ -265,7 +264,7 @@ fn test_overtaken_election_makes_no_leader() {
 /// Holds an election at each of `points`, until another coordinator has taken over and elected, and lets it go on:
 /// paused until then, or for a while as if it still led.
 async fn overtake(points: [Point; 2]) -> Vec<String> {
-    let cluster = Cluster::new(3, NonZeroUsize::MIN);
+    let cluster = Cluster::for_coordinators(3);
     cluster.start_all().await.expect("the servers start");
     let coordinators = Coordinators::new(&cluster, COORDINATORS).await;
     coordinators
@@ -357,7 +356,7 @@ fn test_late_store_leaves_no_shard_without_a_leader() {
     scenario(
         "test_late_store_leaves_no_shard_without_a_leader",
         || async move {
-            let cluster = Cluster::new(3, NonZeroUsize::MIN);
+            let cluster = Cluster::for_coordinators(3);
             cluster.start_all().await.expect("the servers start");
             let coordinators = Coordinators::new(&cluster, COORDINATORS).await;
             coordinators
@@ -418,7 +417,7 @@ fn test_election_of_an_outsider_is_taken_over() {
     scenario(
         "test_election_of_an_outsider_is_taken_over",
         || async move {
-            let cluster = Cluster::new(3, NonZeroUsize::MIN);
+            let cluster = Cluster::for_coordinators(3);
             cluster.start_all().await.expect("the servers start");
             let coordinators = Coordinators::new(&cluster, 1).await;
             coordinators

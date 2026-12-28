@@ -19,6 +19,10 @@ use oxia_tls::TlsOptions;
 use oxia_yaml::{fill_unset, null_as_default};
 use serde::Deserialize;
 
+#[cfg(test)]
+#[path = "../test/server/config.rs"]
+mod tests;
+
 /// A gRPC port of a data server or of a coordinator, public or internal, as Go's `PublicServerOptions` and
 /// `InternalServerOptions`: its address, its authentication and its TLS.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

@@ -39,19 +39,18 @@ oxia-logging.workspace = true
 oxia-yaml.workspace = true
 # The messages and the call of `health`
 buffa.workspace = true
-bytes.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
-http.workspace = true
+grpc-compio.workspace = true
 # The logger, whose level follows the configuration of --sconfig, and the metrics
-oxia-server.workspace = true
-oxia-config.workspace = true
+oxia-ds-server.workspace = true
+oxia-ds-config.workspace = true
 # SIGINT and SIGTERM, which shut the servers down
 oxia-signal.workspace = true
 # The key sorting of --key-sorting, and the messages of the health service
 oxia-proto.workspace = true
 # The MANIFEST of the data server, whose instance id the banner shows
-oxia-slot.workspace = true
+oxia-ds-slot.workspace = true
 roble.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -75,15 +74,17 @@ compio-dst = { workspace = true, features = ["macros", "polling"] }
 tikv-jemallocator = { workspace = true, features = ["background_threads"] }
 
 [dev-dependencies]
-grpc-compio.workspace = true
+bytes.workspace = true
+http.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
+oxia-rt.workspace = true
 oxia-error.workspace = true
 # The bug that the tests of `server` put in the logger
 tracing-subscriber.workspace = true
 # The certificates of the TLS tests of `health`
 rcgen.workspace = true
-# The signals that the tests send to a server
-rustix.workspace = true
+# The signals that the tests send to a server, and its sockets
+rustix = { workspace = true, features = ["net"] }
 tokio = { workspace = true, features = ["macros", "sync"] }
 
 [lints]

@@ -206,6 +206,11 @@ What the ported tests define (D5). Some things worth knowing beforehand:
   more. So once it answers again after its health watch broke, or after a probe failed, each
   shard that it leads asks it for its status, and elects if it doesn't lead the term that is
   stored. Go's coordinator doesn't yet: the shard stays without a leader.
+- **A data server that is back can be elected before its next health check**, at most about a
+  minute later, and fail before that. So after each further check that fails, each shard that
+  it leads asks it, and elects if it doesn't answer that it leads. One that is only overloaded
+  answers, and keeps its shards. Go's coordinator doesn't yet: the shard stays without a
+  leader.
 - **A split takes Go's steps**, and either coordinator goes on with what the other one
   stored. The steps and what ends each of them are in the docs of
   `oxia-coord-ctl/src/shard/split`. Some things differ from Go, by design:
@@ -346,7 +351,11 @@ In `crates/oxia-coord/`:
 | `oxia-coord-slot` | The slot of the coordinator (§5.2), its two ports and what serves on them: the admin and health services, and the leadership, which makes the cluster and its reconciler while the coordinator leads, and closes the reconciler first. |
 | `oxia-coord-server` | `Coordinator`, from its configuration to the close of its slot, with the provider of the metadata that its configuration names. |
 
-The dependencies go one way: `oxia-coord-config`, `oxia-coord-metadata` and `oxia-coord-balancer` at the bottom, `oxia-coord-ctl` on them, `oxia-coord-reconciler` on `oxia-coord-ctl`, `oxia-coord-slot` on both, and `oxia-coord-server` on all, as `oxia-slot` and `oxia-server` are for the data server.
+The dependencies go one way. `oxia-coord-config`, `oxia-coord-metadata` and
+`oxia-coord-balancer` use none of the others. `oxia-coord-ctl` is on the last two, and
+`oxia-coord-reconciler` on `oxia-coord-ctl`. `oxia-coord-slot` is on both of these and on the
+configuration, and `oxia-coord-server` is on top, as `oxia-ds-slot` and `oxia-ds-server` are for the
+data server.
 
 `Coordinator` has the life of the data server's `DataServer`, by the same trait,
 `Lifecycle`: it is made from a context and a configuration, its `bootstrap` lasts until

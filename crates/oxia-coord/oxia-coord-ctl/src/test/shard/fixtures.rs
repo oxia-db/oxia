@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,8 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::replication::{Feature, ServingStatus};
 use tokio::sync::Notify;
+use tracing::Level;
+use tracing::subscriber::DefaultGuard;
 
 use crate::feature::Features;
 use crate::rpc::tests::{FakeDataServer, FakeDataServers, get_status_response, new_term_response};
@@ -50,6 +52,8 @@ pub(crate) struct Cluster {
     pub(crate) servers: Rc<FakeDataServers>,
     pub(crate) owner: Rc<FakeOwner>,
     pub(crate) periods: ShardPeriods,
+    /// The output of a test that fails has the logs.
+    _logs: DefaultGuard,
 }
 
 impl Cluster {
@@ -98,6 +102,10 @@ impl Cluster {
         };
         let metadata = Metadata::new(CancellationToken::new(), provider, "coordinator");
         metadata.become_leader().await.unwrap();
+        let logs = tracing_subscriber::fmt()
+            .with_max_level(Level::DEBUG)
+            .with_test_writer()
+            .finish();
         Cluster {
             store,
             metadata,
@@ -113,6 +121,7 @@ impl Cluster {
                 split: Duration::from_secs(300),
                 split_round: Duration::from_secs(10),
             },
+            _logs: tracing::subscriber::set_default(logs),
         }
     }
 
@@ -250,6 +259,12 @@ impl Cluster {
         status.namespaces.get(NAMESPACE)?.shards.get(&id).cloned()
     }
 
+    /// `name` fails its health checks from now on.
+    pub(crate) fn set_unavailable(&self, name: &str) {
+        let mut unavailable = self.owner.unavailable.borrow_mut();
+        unavailable.insert(name.to_owned());
+    }
+
     /// Changes [`SHARD`], as another part of the coordinator does.
     pub(crate) async fn change(&self, change: impl FnOnce(&mut ShardMetadata)) {
         let changed = self.metadata.patch_shard_status(NAMESPACE, SHARD, |shard| {
@@ -319,10 +334,12 @@ pub(crate) async fn settled(controller: &TestController) {
     drop(controller.turn().await);
 }
 
-/// The owner of a controller. Its data servers support no feature, unless a test says so.
+/// The owner of a controller. Its data servers support no feature, and are available, unless a test says so.
 #[derive(Default)]
 pub(crate) struct FakeOwner {
     features: RefCell<BTreeMap<String, Option<Features>>>,
+    /// The data servers that fail their health checks.
+    unavailable: RefCell<BTreeSet<String>>,
     pub(crate) elected: RefCell<Vec<i64>>,
     pub(crate) deleted: RefCell<Vec<i64>>,
     /// The shards that there were as a split ended.
@@ -347,6 +364,10 @@ impl ShardOwner for FakeOwner {
     fn supported_features(&self, data_server: &str) -> Option<Features> {
         let supported = self.features.borrow().get(data_server).cloned();
         supported.unwrap_or_else(|| Some(Features::new()))
+    }
+
+    fn is_available(&self, data_server: &str) -> bool {
+        !self.unavailable.borrow().contains(data_server)
     }
 
     fn leader_elected(&self, shard: i64) {

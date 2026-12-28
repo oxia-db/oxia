@@ -23,11 +23,11 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use oxia_error::{Code, Status};
-use oxia_proto::replication as pb;
-use oxia_shard::replication::{
+use oxia_ds_shard::transport::{
     ReplicateClient, ReplicateStreamProvider, ReplicationProvider, TypedStream,
 };
+use oxia_error::{Code, Status};
+use oxia_proto::replication as pb;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
@@ -219,9 +219,9 @@ impl<W: io::Write + Send + 'static> ReplicationProvider for CoreReplicationProvi
     async fn truncate(
         &self,
         follower: &str,
-        request: &pb::TruncateRequest,
+        request: pb::TruncateRequest,
     ) -> Result<pb::TruncateResponse, Status> {
-        let request: TruncateRequest = convert(request);
+        let request: TruncateRequest = convert(&request);
         let response = self
             .provider
             .rpc_request(follower, MsgType::TruncateRequest, &request);

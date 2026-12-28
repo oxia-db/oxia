@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
 use oxia_proto::io::oxia::proto::v1::{
-    ClusterStatus, DataServerIdentity, ShardMetadata, ShardStatus, SplitPhase,
+    ClusterStatus, DataServerIdentity, DataServerState, ShardMetadata, ShardStatus, SplitPhase,
 };
 
 use super::{Call, Method};
@@ -118,6 +118,43 @@ pub(super) fn check_statuses(statuses: &[ClusterStatus]) -> Vec<String> {
             .filter(|id| **id >= new.shard_id_generator)
         {
             fail(format!("shard {id} has an id that isn't given yet"));
+        }
+    }
+    failures.extend(check_drains(statuses));
+    failures
+}
+
+/// The data servers that were drained too early. Each shard that had one among its members has to have caught up
+/// without it by then: until it has, that data server may have the only copy of an entry.
+fn check_drains(statuses: &[ClusterStatus]) -> Vec<String> {
+    let mut failures = Vec::new();
+    // Each shard, with the data servers that it may need
+    let mut needed: BTreeSet<(i64, &str)> = BTreeSet::new();
+    let mut drained = BTreeSet::new();
+    for (version, status) in statuses.iter().enumerate() {
+        let shards = shards(status).filter(|(_, shard)| shard.status != ShardStatus::Deleting);
+        let shards: BTreeMap<_, _> = shards.collect();
+        needed.retain(|(id, _)| shards.contains_key(id));
+        for (&id, shard) in &shards {
+            let change = &shard.ensemble_change;
+            let changing = [change.from.as_option(), change.to.as_option()];
+            let members = shard.ensemble.iter().chain(changing.into_iter().flatten());
+            let members: BTreeSet<_> = members.map(DataServerIdentity::name_or_default).collect();
+            if shard.ensemble_caught_up {
+                needed.retain(|(of, name)| *of != id || members.contains(name));
+            }
+            needed.extend(members.into_iter().map(|name| (id, name)));
+        }
+        for (name, data_server) in &status.data_servers {
+            if data_server.state != DataServerState::DATA_SERVER_STATE_DRAINED {
+                // One that was drained can come back later
+                drained.remove(name);
+            } else if drained.insert(name) {
+                let early = needed.iter().filter(|(_, needed)| needed == name);
+                failures.extend(early.map(|(id, _)| {
+                    format!("status {version}: {name} is drained, and shard {id} hasn't caught up without it")
+                }));
+            }
         }
     }
     failures

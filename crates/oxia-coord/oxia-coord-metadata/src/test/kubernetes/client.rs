@@ -86,6 +86,32 @@ async fn test_client_reports_what_the_server_says() {
     api.close().await;
 }
 
+/// A `ConfigMap` is created once, and stored for the version that it has. The annotations go with the data, and what
+/// others added stays.
+#[compio::test]
+async fn test_client_stores_a_config_map_for_its_version() {
+    let api = FakeApi::start().await;
+    let client = client(&api);
+    let (by_a, by_b) = (json!({"by": "a"}), json!({"by": "b"}));
+    let created = client.create_config_map("config", &by_a, "key", "1");
+    let first = created.await.unwrap().unwrap();
+    let again = client.create_config_map("config", &by_b, "key", "2");
+    assert_eq!(again.await.unwrap(), None);
+
+    let applied = client.apply_config_map("config", &first, &by_b, "other", "2");
+    let second = applied.await.unwrap().unwrap();
+    assert_ne!(second, first);
+    let outdated = client.apply_config_map("config", &first, &by_a, "key", "3");
+    assert_eq!(outdated.await.unwrap(), None);
+
+    let stored = client.config_map("config").await.unwrap().unwrap();
+    assert_eq!(stored.metadata.resource_version, second);
+    assert_eq!((&*stored.data["key"], &*stored.data["other"]), ("1", "2"));
+    assert_eq!(api.config_map("config")["metadata"]["annotations"], by_b);
+    drop(client);
+    api.close().await;
+}
+
 #[compio::test]
 async fn test_client_limits_the_time_of_a_request() {
     let api = FakeApi::start().await;

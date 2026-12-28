@@ -28,6 +28,10 @@ use super::Coordinators;
 use super::checks::shards;
 use crate::{Client, Coordinator, Workload, check_members};
 
+#[cfg(test)]
+#[path = "../test/coordinators/settled.rs"]
+mod tests;
+
 /// How often [`Coordinators::wait_settled`] looks again.
 const SETTLE_POLL: Duration = Duration::from_millis(500);
 
@@ -225,7 +229,7 @@ impl Coordinators<'_> {
     /// The checks at the end of a scenario, once its faults are healed and every data server of the configuration
     /// runs: the cluster gets to [rest](Self::wait_settled) within `limit`, nothing went wrong
     /// [on the way](Self::check), each acknowledged write of `workload` is there, and the members of each shard hold
-    /// the [same](Self::check_replicas), if every data server has a replica of it. The coordinators are closed then.
+    /// the same (`check_replicas`), if every data server has a replica of it. The coordinators are closed then.
     ///
     /// Returns each failure.
     pub async fn verify(&self, workload: &Workload<'_>, limit: Duration) -> Vec<String> {

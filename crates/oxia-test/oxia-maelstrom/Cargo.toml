@@ -36,11 +36,12 @@ oxia-error.workspace = true
 buffa = { workspace = true, features = ["json"] }
 buffa-types = { workspace = true, features = ["json"] }
 bytes.workspace = true
+grpc-compio.workspace = true
 http.workspace = true
-oxia-server.workspace = true
-oxia-config.workspace = true
-oxia-slot.workspace = true
-oxia-shard.workspace = true
+oxia-ds-server.workspace = true
+oxia-ds-config.workspace = true
+oxia-ds-slot.workspace = true
+oxia-ds-shard.workspace = true
 oxia-proto.workspace = true
 oxia-rt.workspace = true
 roble.workspace = true
@@ -64,7 +65,6 @@ buffa-build.workspace = true
 protox.workspace = true
 
 [dev-dependencies]
-grpc-compio.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["io-util"] }
 

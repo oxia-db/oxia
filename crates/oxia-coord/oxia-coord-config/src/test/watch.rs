@@ -17,7 +17,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use oxia_logging::LogOptions;
+use oxia_logging::{LogOptions, configure_logger};
 use oxia_tls::tests::TempDir;
 use tracing::Level;
 
@@ -83,6 +83,36 @@ async fn test_watch_config() {
     let changes = lines.iter().filter(|line| line.contains("has changed."));
     assert_eq!(changes.count(), 2, "{lines:?}");
 
+    ctx.cancel();
+    following.await.unwrap();
+}
+
+/// The level of the logs is the process's, which follows the file. No other test takes this one.
+#[compio::test]
+async fn test_watch_config_sets_the_level_of_the_logs() {
+    configure_logger(Level::WARN, true);
+    let logs = CapturedLogs::new(Level::INFO);
+    let dir = TempDir::new("coordinator-watch-level");
+    let path = PathBuf::from(dir.path("coordinator.yaml"));
+    fs::write(&path, "metadata: { providerName: memory }\n").unwrap();
+    let config = CoordinatorConfig::read(&path, Config::default()).unwrap();
+    let level = "metadata: { providerName: memory }\nobservability: { log: { level: error } }\n";
+    fs::write(&path, level).unwrap();
+
+    let ctx = CancellationToken::new();
+    let file = config.file().unwrap().clone();
+    let following = watch_config(ctx.clone(), file, config.config().clone());
+    let following = oxia_rt::spawn(following);
+    let start = Instant::now();
+    let is_set = |line: &String| line.contains("reconfigured log options");
+    while !logs.lines().iter().any(is_set) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            logs.lines()
+        );
+        oxia_rt::sleep(Duration::from_millis(5)).await;
+    }
     ctx.cancel();
     following.await.unwrap();
 }

@@ -23,12 +23,11 @@ members = [
     "crates/oxia-coord/oxia-coord-reconciler",
     "crates/oxia-coord/oxia-coord-server",
     "crates/oxia-coord/oxia-coord-slot",
-    "crates/oxia-dataserver/oxia-db",
-    "crates/oxia-dataserver/oxia-key",
-    "crates/oxia-dataserver/oxia-server",
-    "crates/oxia-dataserver/oxia-config",
-    "crates/oxia-dataserver/oxia-shard",
-    "crates/oxia-dataserver/oxia-slot",
+    "crates/oxia-ds/oxia-ds-db",
+    "crates/oxia-ds/oxia-ds-server",
+    "crates/oxia-ds/oxia-ds-config",
+    "crates/oxia-ds/oxia-ds-shard",
+    "crates/oxia-ds/oxia-ds-slot",
     "crates/oxia-share/oxia-async",
     "crates/oxia-share/oxia-auth",
     "crates/oxia-share/oxia-backoff",
@@ -36,6 +35,7 @@ members = [
     "crates/oxia-share/oxia-crc",
     "crates/oxia-share/oxia-error",
     "crates/oxia-share/oxia-file",
+    "crates/oxia-share/oxia-key",
     "crates/oxia-share/oxia-lifecycle",
     "crates/oxia-share/oxia-logging",
     "crates/oxia-share/oxia-metrics",
@@ -105,6 +105,8 @@ compio-dst-tls = { version = "=0.10.0-dst.5", default-features = false, features
 # compio_sim` only. Each of its versions works with one compio-dst: the one
 # grpc-compio pins.
 compio-sim = { version = "0.4.12", default-features = false }
+# The enum of the states of a shard passes each call on to the state that it is in.
+enum_dispatch = "0.3"
 # The write-ahead log of the shards: one writer and many cursors on compio, in
 # the format of the Go WAL (`Format::V1`). It pins the compio-dst that
 # grpc-compio pins.
@@ -169,10 +171,10 @@ oxia-coord-reconciler = { path = "crates/oxia-coord/oxia-coord-reconciler" }
 oxia-coord-server = { path = "crates/oxia-coord/oxia-coord-server" }
 oxia-coord-slot = { path = "crates/oxia-coord/oxia-coord-slot" }
 oxia-crc = { path = "crates/oxia-share/oxia-crc" }
-oxia-db = { path = "crates/oxia-dataserver/oxia-db" }
+oxia-ds-db = { path = "crates/oxia-ds/oxia-ds-db" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }
 oxia-file = { path = "crates/oxia-share/oxia-file" }
-oxia-key = { path = "crates/oxia-dataserver/oxia-key" }
+oxia-key = { path = "crates/oxia-share/oxia-key" }
 oxia-lifecycle = { path = "crates/oxia-share/oxia-lifecycle" }
 oxia-logging = { path = "crates/oxia-share/oxia-logging" }
 oxia-metrics = { path = "crates/oxia-share/oxia-metrics" }
@@ -181,10 +183,10 @@ oxia-panic = { path = "crates/oxia-share/oxia-panic" }
 oxia-proto = { path = "crates/oxia-share/oxia-proto" }
 oxia-rpc = { path = "crates/oxia-share/oxia-rpc" }
 oxia-rt = { path = "crates/oxia-share/oxia-rt" }
-oxia-server = { path = "crates/oxia-dataserver/oxia-server" }
-oxia-config = { path = "crates/oxia-dataserver/oxia-config" }
-oxia-shard = { path = "crates/oxia-dataserver/oxia-shard" }
-oxia-slot = { path = "crates/oxia-dataserver/oxia-slot" }
+oxia-ds-server = { path = "crates/oxia-ds/oxia-ds-server" }
+oxia-ds-config = { path = "crates/oxia-ds/oxia-ds-config" }
+oxia-ds-shard = { path = "crates/oxia-ds/oxia-ds-shard" }
+oxia-ds-slot = { path = "crates/oxia-ds/oxia-ds-slot" }
 oxia-sharding = { path = "crates/oxia-share/oxia-sharding" }
 oxia-signal = { path = "crates/oxia-share/oxia-signal" }
 oxia-stream = { path = "crates/oxia-share/oxia-stream" }

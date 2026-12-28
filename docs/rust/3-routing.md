@@ -8,7 +8,7 @@ back. Everything here is a proposal except what D2, D6, D9, D10, D11, D44, D45, 
 D52 fix. What a hop costs was measured on two cores of a virtual machine, by a spike of
 phase 0 (§13).
 
-The code is in `oxia-slot` ([implementation plan](implementation-plan.md) §2): the
+The code is in `oxia-ds-slot` ([implementation plan](implementation-plan.md) §2): the
 shard of each call, and which slot runs it (`route`: §2, §3, §6); the gRPC servers of the ports
 (`data::slots`: §2) and the admission of a call (`admission`: §3, §7); the services, which run
 each call on its shard (`data::handler`: §8) and serve the requests with no shard (§9), those
@@ -200,7 +200,7 @@ by shard id behind a read-write lock.
   the server wasn't bound to its instance yet, can be let in by the time that it runs.
 - **Nothing persisted.** A shard's directories are its own, not a slot's, so placement
   starts afresh at every start, and the number of slots can change between two runs. The
-  shard removes the snapshots that a previous run left of it before it opens anything.
+  shard removes the snapshots that are left of it before it opens anything.
 - **Closing.** Each data slot refuses the cluster's calls for a shard once the context of
   the server ends, with `ErrResourceUnavailable` (§7), and then closes its shards, all
   together, which ends their calls, and refuses the clients'. The ctl slot takes no change
@@ -290,9 +290,9 @@ others of its connection.
   `GracefulStop` waits for ever. grpc-compio bounds the close of the shards by the grace of the first server of
   their slot. So a server that has no port, and no grace, comes before the two ports.
 - **The shard goes away.** The streams of a client, `write_stream`, `notifications` and
-  `sequence_updates`, end by themselves as the shard follows another leader, or closes.
-  They go on across the terms that it leads, and one that ended doesn't go on as it leads
-  again. So a handler has nothing to look at but its stream. A write stream gets
+  `sequence_updates`, end by themselves with the term that the shard leads, also if it leads the next
+  one: the client opens them again, and goes on after the last offset that it got, where Go's server
+  has them go on across the terms that it leads. So a handler has nothing to look at but its stream. A write stream gets
   `ErrNodeIsNotLeader`, which clients retry, as `WriteStream` does today when the leader's
   context ends, also while its writes wait for a majority; one whose client leaves more
   than 1,024 responses unread hears it as the client reads on. The two others end once

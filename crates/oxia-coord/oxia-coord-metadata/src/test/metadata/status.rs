@@ -13,6 +13,12 @@
 // limitations under the License.
 
 use std::pin::pin;
+use std::sync::{Arc, Mutex};
+
+use tracing::field::Field;
+use tracing::span::{Attributes, Id, Record};
+use tracing::subscriber::NoSubscriber;
+use tracing::{Dispatch, Event, Level, Subscriber};
 
 use super::*;
 use crate::DocumentKind;
@@ -300,6 +306,64 @@ async fn test_metadata_status_version_conflict_while_leading_fails() {
     metadata.become_leader().await.unwrap();
     assert_eq!(metadata.allocate_shard_ids(1).await.unwrap(), 5);
     metadata.close().await;
+}
+
+/// The errors that the thread of a test logs, by their messages.
+#[derive(Clone, Default)]
+struct LoggedErrors(Arc<Mutex<Vec<String>>>);
+
+impl Subscriber for LoggedErrors {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == Level::ERROR
+    }
+
+    fn event(&self, event: &Event<'_>) {
+        event.record(&mut |field: &Field, value: &dyn Debug| {
+            if field.name() == "message" {
+                self.0.lock().unwrap().push(format!("{value:?}"));
+            }
+        });
+    }
+
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+    fn enter(&self, _: &Id) {}
+    fn exit(&self, _: &Id) {}
+}
+
+/// Someone else stored the status, which nobody does but for a coordinator that doesn't know yet that it lost the
+/// leadership: the one that leads says so.
+#[compio::test]
+async fn test_a_version_conflict_while_leading_is_logged() {
+    let logged = LoggedErrors::default();
+    // tracing asks a subscriber once whether it wants a line, as long as it is the only one: another test,
+    // without any, could have the answer kept for this one
+    let _other = Dispatch::new(NoSubscriber::default());
+    let _logger = tracing::subscriber::set_default(logged.clone());
+    let store = store_with(Some(config()), Some(status())).await;
+    let (metadata, _) = leader(&store).await;
+    metadata.allocate_shard_ids(1).await.unwrap();
+    assert!(logged.0.lock().unwrap().is_empty());
+
+    put(&store, &status()).await;
+    metadata.allocate_shard_ids(1).await.unwrap_err();
+    assert_eq!(
+        *logged.0.lock().unwrap(),
+        ["Someone else stored the status while this coordinator leads: it takes it over again"]
+    );
+    metadata.close().await;
+}
+
+/// The task of a store is the only one that ends it. An end without a store does nothing.
+#[test]
+fn test_an_end_without_a_store_does_nothing() {
+    let mut state = Status::default();
+    state.end_store(Ok(Version::Stored("1".to_owned())));
+    assert!(state.stored.is_none() && state.storing.is_none() && state.next.is_none());
 }
 
 /// Another coordinator stored the status: the store that is under way is refused, and the changes that wait

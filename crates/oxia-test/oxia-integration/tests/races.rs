@@ -69,7 +69,10 @@ fn test_leader_fenced_while_it_applies_a_committed_put_acknowledges_it() {
                 (written, Instant::now())
             };
             let fence = async {
-                wait_for(|| disk.ops(&reads) > reads_before).await;
+                let is_reading = async || disk.ops(&reads) > reads_before;
+                let reading =
+                    wait_until(CATCH_UP, "the apply reads the database", is_reading).await;
+                reading.expect("the put applies");
                 let elected = coordinator.elect().await;
                 (elected, Instant::now())
             };
@@ -389,16 +392,12 @@ fn test_follower_whose_acks_are_held_back_catches_up_with_a_long_backlog() {
     );
 }
 
-async fn wait_for(done: impl Fn() -> bool) {
-    while !done() {
-        oxia_rt::sleep(Duration::from_millis(100)).await;
-    }
-}
-
+/// A snapshot that has taken its place makes its member a follower, also when its leader crashes before
+/// the answer reaches it.
 #[test]
-fn test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow() {
+fn test_follower_whose_leader_crashes_once_its_snapshot_installs_follows() {
     costly_scenario(
-        "test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow",
+        "test_follower_whose_leader_crashes_once_its_snapshot_installs_follows",
         || async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
             let cluster = Cluster::new(3, cores);
@@ -431,7 +430,9 @@ fn test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow()
             let opens_before = disk.ops(&opens);
             disk.pause_at(1, HOLD, opens.clone());
             let (added, ()) = join(coordinator.add_follower_with_retries(follower), async {
-                wait_for(|| disk.ops(&opens) > opens_before).await;
+                let opens_again = async || disk.ops(&opens) > opens_before;
+                let opened = wait_until(CATCH_UP, "the database opens again", opens_again).await;
+                opened.expect("the snapshot takes its place");
                 cluster.crash(leader);
             })
             .await;
@@ -444,11 +445,11 @@ fn test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow()
             match coordinator.check_status(follower).await {
                 Ok(status)
                     if status.term == coordinator.term()
-                        && status.status != ServingStatus::FOLLOWER
+                        && status.status == ServingStatus::FOLLOWER
                         && status.commit_offset >= head => {}
                 status => failures.push(format!(
-                    "the follower whose snapshot answer failed has {:?}, not the snapshot up to {head} \
-                     without following in term {}",
+                    "the follower whose snapshot answer failed has {:?}, and doesn't follow with the \
+                     snapshot up to {head} in term {}",
                     status.map(|status| (status.term, status.status, status.commit_offset)),
                     coordinator.term()
                 )),
@@ -466,6 +467,99 @@ fn test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow()
         },
     );
 }
+
+/// A member has all the entries from a snapshot, and none in its log. Its leader dies, and the only other member,
+/// which has the entries in its log, starts again: it has forgotten which are committed, leads the next term, and
+/// sends a snapshot that holds less than the member has. It can't commit without the member, whose acks it needs for
+/// entries that the member has applied. The shard has a leader again without the one that died, and loses nothing.
+#[test]
+fn test_member_with_more_than_the_snapshot_of_the_next_leader_has_it_lead() {
+    costly_scenario(
+        "test_member_with_more_than_the_snapshot_of_the_next_leader_has_it_lead",
+        || async move {
+            let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
+            let coordinator = Coordinator::new(&cluster);
+            let client = Client::new(&cluster);
+            let mut history = History::new();
+            let (first, next, member) = (0, 1, 2);
+            for i in [first, next] {
+                cluster.start(i).await.expect("a server starts");
+            }
+            let elected = coordinator.transfer(first).await;
+            assert_eq!(elected.expect("a majority runs"), first);
+            // Both trim their logs, or the member would get its entries on a stream
+            client.outgrow_segment(first, &mut history).await;
+            oxia_rt::sleep(TRIMS_OF_BOTH).await;
+            put_small(&client, first, 5, &mut history).await;
+
+            let snapshots = counter(SNAPSHOTS);
+            cluster.start(member).await.expect("the member starts");
+            coordinator
+                .add_follower_with_retries(member)
+                .await
+                .expect("the member follows");
+            let head = coordinator
+                .check_status(first)
+                .await
+                .expect("the leader answers")
+                .head_offset;
+            let mut failures = Vec::new();
+            let has_head = async || {
+                let status = coordinator.check_status(member).await;
+                status.is_ok_and(|status| status.commit_offset == head)
+            };
+            let sent = async || counter(SNAPSHOTS) > snapshots && has_head().await;
+            if let Err(late) = wait_until(CATCH_UP, "the snapshot of the first leader", sent).await
+            {
+                return vec![late];
+            }
+
+            // The database of the next leader loses what it applied since its last flush
+            cluster.kill(first);
+            cluster.kill(next);
+            cluster.start(next).await.expect("the next leader starts");
+            // Alone, it opens the shard, which tells what it knows, and no leader is elected
+            net::partition(cluster.machine(member), Group::outside());
+            let alone = coordinator.elect().await;
+            net::heal_all();
+            if let Ok(leader) = alone {
+                failures.push(format!("server {leader} leads without a majority"));
+            }
+            match coordinator.check_status(next).await {
+                Ok(status) if status.commit_offset < head => {}
+                status => failures.push(format!(
+                    "the next leader is at {:?}, and has forgotten nothing up to {head}",
+                    status.map(|status| status.commit_offset)
+                )),
+            }
+            let snapshots = counter(SNAPSHOTS);
+            let elected = oxia_rt::timeout(CATCH_UP, coordinator.elect_with_retries()).await;
+            let Ok(leader) = elected else {
+                failures.push(format!("no leader within {CATCH_UP:?}"));
+                return failures;
+            };
+            if leader != next || counter(SNAPSHOTS) == snapshots {
+                failures.push(format!("server {leader} leads, without a snapshot"));
+            }
+            let written = client.write(leader, "after", b"a").await;
+            history.record("after", b"a", &written);
+            failures.extend(written.err().map(|status| format!("the write: {status}")));
+            failures.extend(check_history(&client, &history, leader).await);
+
+            cluster.start(first).await.expect("the first leader starts");
+            let leader = coordinator.elect_and_add_followers().await;
+            if let Err(caught_up) = wait_caught_up(&cluster, &coordinator, CATCH_UP).await {
+                failures.extend(caught_up);
+            }
+            failures.extend(check_history(&client, &history, leader).await);
+            failures.extend(check_members(&cluster, &coordinator, &client, CATCH_UP).await);
+            failures
+        },
+    );
+}
+
+/// After the first trim, how long the logs of the others take to be trimmed too.
+const TRIMS_OF_BOTH: Duration = Duration::from_secs(60);
 
 #[test]
 fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
@@ -496,7 +590,9 @@ fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
                 .await
                 .expect("the crashed follower starts");
             // fanwal reads a chunk of 256 KiB at a time, which holds the entries
-            wait_for(|| disk.ops(&reads) > reads_before).await;
+            let reads_log = async || disk.ops(&reads) > reads_before;
+            let read = wait_until(CATCH_UP, "the follower reads its log", reads_log).await;
+            read.expect("the follower applies its entries");
             let head = lag_behind_trimmed_log(
                 &cluster,
                 &coordinator,
@@ -509,7 +605,9 @@ fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
             let snapshots = counter(SNAPSHOTS);
             let applying = disk.ops(&reads) - reads_before;
             net::heal_all();
-            wait_for(|| counter(SNAPSHOTS) > snapshots).await;
+            let is_sent = async || counter(SNAPSHOTS) > snapshots;
+            let sent = wait_until(CATCH_UP, "the snapshot of the leader", is_sent).await;
+            sent.expect("the follower needs a snapshot");
             disk.stop_failing();
 
             let mut failures = Vec::new();

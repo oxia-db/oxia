@@ -121,7 +121,7 @@ async fn test_maelstrom_replication_rpc_provider_truncate_forwards_to_follower()
             ));
         };
 
-        let response = answered(env.buffer.clone(), core.truncate("n3", &request), answer).await;
+        let response = answered(env.buffer.clone(), core.truncate("n3", request), answer).await;
 
         assert_eq!(response.unwrap().head_entry_id.offset, 9);
         assert!(env.provider.lock_requests().is_empty());
@@ -142,7 +142,7 @@ async fn test_maelstrom_replication_rpc_provider_truncate_returns_follower_error
 
         let response = answered(
             env.buffer.clone(),
-            core.truncate("n3", &pb::TruncateRequest::default()),
+            core.truncate("n3", pb::TruncateRequest::default()),
             answer,
         )
         .await;
@@ -169,7 +169,7 @@ async fn test_maelstrom_replication_rpc_provider_truncate_fails_on_an_unexpected
 
         let response = answered(
             env.buffer.clone(),
-            core.truncate("n3", &pb::TruncateRequest::default()),
+            core.truncate("n3", pb::TruncateRequest::default()),
             answer,
         )
         .await;

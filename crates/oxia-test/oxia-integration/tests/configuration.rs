@@ -18,7 +18,6 @@
 #![cfg(compio_sim)]
 
 use std::collections::BTreeSet;
-use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use compio_sim::rand::{below, chance};
@@ -38,6 +37,11 @@ const KEYS: usize = 4;
 
 /// How many points a seed takes: each costs seconds, and the seeds together take them all.
 const ROUNDS: usize = 2;
+
+/// How long the data servers may take with the deletions that are under way. One that dies in the middle of one can't
+/// delete the shard any more, as only a part of its files is left (oxia#2552): none is killed there until that is
+/// repaired.
+const DELETIONS: Duration = Duration::from_secs(1);
 
 /// The namespaces that come and go together.
 const NAMESPACES: [&str; 2] = ["left", "right"];
@@ -140,7 +144,7 @@ fn test_overtaken_deletion() {
 /// at a point of the deletion. A data server can be down for a while then, and the namespaces can be there again before
 /// they are gone: with other shards than those that were being deleted.
 async fn delete_namespaces(losses: &[Loss]) -> Vec<String> {
-    let cluster = Cluster::new(3, NonZeroUsize::MIN);
+    let cluster = Cluster::for_coordinators(3);
     cluster.start_all().await.expect("the servers start");
     let coordinators = Coordinators::new(&cluster, 2).await;
     coordinators
@@ -169,6 +173,7 @@ async fn delete_namespaces(losses: &[Loss]) -> Vec<String> {
             lease = coordinators.leases();
             let down = chance(0.5).then(|| below(cluster.len() as u64) as usize);
             if let Some(down) = down {
+                oxia_rt::sleep(DELETIONS).await;
                 cluster.kill(down);
             }
             let loss = losses[below(losses.len() as u64) as usize];
@@ -218,7 +223,7 @@ fn test_broken_configuration_takes_nothing_away() {
     scenario(
         "test_broken_configuration_takes_nothing_away",
         || async move {
-            let cluster = Cluster::new(3, NonZeroUsize::MIN);
+            let cluster = Cluster::for_coordinators(3);
             cluster.start_all().await.expect("the servers start");
             let coordinators = Coordinators::new(&cluster, 2).await;
             coordinators

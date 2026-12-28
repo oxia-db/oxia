@@ -31,8 +31,8 @@ use bytes::Bytes;
 use grpc_compio::Request;
 use grpc_compio::client::{Channel, Endpoint, GrpcService};
 use grpc_compio::metadata::MetadataMap;
+use http::HeaderMap;
 use http::uri::Authority;
-use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_error::{Code, Status};
 use oxia_metrics::grpc::GoMetrics;
 use oxia_tls::ClientTlsConfig;
@@ -136,13 +136,15 @@ impl ClientPool {
         self
     }
 
-    /// The client of `target`: `host:port`, or `tls://host:port` for the
-    /// system's TLS without one of the pool's own.
+    /// The client of `target`, on the connection that the pool keeps to it: nothing is dialed here.
+    ///
+    /// The target is `host:port`, or `tls://host:port` for the system's TLS without one of the
+    /// pool's own.
     ///
     /// # Errors
     ///
     /// As [`build_endpoint`].
-    pub fn connect(&self, target: &str) -> Result<Client, Status> {
+    pub fn client(&self, target: &str) -> Result<Client, Status> {
         let mut channels = self.channels.borrow_mut();
         let channel = match channels.get(target) {
             Some(channel) => channel.clone(),
@@ -179,7 +181,8 @@ impl Drop for ClientPool {
     }
 }
 
-/// The client of a server, whose messages are those of the wire.
+/// The client of a server. Its own calls take the messages as they are on the wire, and a generated
+/// client goes on it for those of a service.
 #[derive(Clone)]
 pub struct Client {
     channel: Channel,
@@ -189,6 +192,25 @@ pub struct Client {
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Client").finish_non_exhaustive()
+    }
+}
+
+impl GrpcService for Client {
+    /// Opens a call with the headers of the pool. Its responses can be as long as Oxia's messages:
+    /// the limit of a generated client, 4 MiB by default, doesn't count.
+    async fn call(
+        &self,
+        path: &str,
+        mut request: Request<()>,
+        _max_response_size: usize,
+    ) -> Result<grpc_compio::client::ClientStream, Status> {
+        for (name, value) in self.headers.iter().flat_map(|headers| headers()) {
+            let value = value
+                .parse()
+                .map_err(|_| Status::new(Code::Internal, format!("malformed metadata {name:?}")))?;
+            request.metadata_mut().insert(name, value);
+        }
+        self.channel.call(path, request, MAX_GRPC_FRAME_SIZE).await
     }
 }
 
@@ -213,22 +235,16 @@ impl Client {
     pub async fn open(
         &self,
         method: &str,
-        mut headers: HeaderMap,
+        headers: HeaderMap,
         timeout: Option<Duration>,
     ) -> Result<ClientStream, Status> {
-        for (name, value) in self.headers.iter().flat_map(|headers| headers()) {
-            let value = HeaderValue::try_from(value)
-                .map_err(|_| Status::new(Code::Internal, format!("malformed metadata {name:?}")))?;
-            headers.insert(HeaderName::from_static(name), value);
-        }
         let mut request = Request::new(());
         *request.metadata_mut() = MetadataMap::from_headers(headers);
         if let Some(timeout) = timeout {
             request.set_timeout(timeout);
         }
-        let opened = self.channel.call(method, request, MAX_GRPC_FRAME_SIZE);
         Ok(ClientStream {
-            stream: opened.await?,
+            stream: self.call(method, request, MAX_GRPC_FRAME_SIZE).await?,
         })
     }
 

@@ -213,3 +213,15 @@ fn test_election_new_term_refuses_a_change_of_another_ensemble() {
     };
     assert!(is_refused(&pending, Some(&change("s1", "s4")), changed));
 }
+
+/// A change that can be made isn't stored with the term, but with the leader: an election that fails before
+/// leaves the ensemble as it was.
+#[test]
+fn test_election_new_term_does_not_store_the_change() {
+    let mut shard = steady_shard(2, &["s1", "s2", "s3"]);
+    let (config, status) = (config(&[]), ClusterStatus::default());
+    start_term(&mut shard, Some(&change("s1", "s4")), &config, &status).unwrap();
+    assert_eq!(shard.term, 3);
+    assert_eq!(shard.ensemble, servers(&["s1", "s2", "s3"]));
+    assert!(!shard.ensemble_change.is_set());
+}

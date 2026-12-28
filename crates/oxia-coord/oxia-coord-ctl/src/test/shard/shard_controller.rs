@@ -519,6 +519,15 @@ fn test_jitter() {
     assert_eq!(ShardPeriods::default().periodic_tasks, interval);
 }
 
+#[test]
+fn test_shard_periods_default() {
+    let periods = ShardPeriods::default();
+    assert_eq!(periods.retry, Duration::from_secs(1));
+    assert_eq!(periods.status_timeout, Duration::from_secs(3));
+    assert_eq!(periods.catch_up, Duration::from_millis(100));
+    assert_eq!(periods.fence_grace, Duration::from_millis(100));
+}
+
 #[compio::test]
 async fn test_controller_debug() {
     let cluster = Cluster::with_shards([]).await;

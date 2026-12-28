@@ -20,6 +20,10 @@ use compio_sim::rand::below;
 
 use super::{Coordinators, Hold};
 
+#[cfg(test)]
+#[path = "../test/coordinators/loss.rs"]
+mod tests;
+
 /// What happens to a coordinator that leads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Loss {

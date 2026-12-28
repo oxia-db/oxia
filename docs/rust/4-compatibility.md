@@ -34,7 +34,7 @@ There is no reflection service.
 | Keep-alive | Pings accepted no more often than every 5 s, and without an open stream. The clients ping every 10 s, with a timeout of 3 s. |
 | Size of a response | `Read` and `List`: up to 2 MiB each. `RangeScan`: 1,000 records or 2 MiB. |
 | Writes in flight on a `WriteStream` | 1,024. |
-| Request headers | `shard-id`, `namespace`, `term`, `instance-id`, and the four split headers (`split-hash-range-min`, `-max`, `split-parent-hash-range-min`, `-max`). |
+| Request headers | `shard-id`, `namespace`, `term`, `instance-id`, and the four split headers (`split-hash-range-min`, `-max`, `split-parent-hash-range-min`, `-max`). A Rust member wants the `term` of a replication stream, which the leaders send since v0.9.0: one before that can't lead it. They have the same term in each `Append` and each `SnapshotChunk`, where the parent of a split has its own. |
 | TLS | TLS 1.2 at least; the key pair is read again at each handshake; client certificates optional, verified when given a CA, or required. |
 | Authentication | A bearer token in `authorization`, verified against the OIDC issuers configured. Any failure is `UNAUTHENTICATED`. |
 | Instance id, internal port | Every call but `Handshake`, and `Check` and `Watch` of the health service, carries `instance-id`, compared with the `MANIFEST` (§2). |
@@ -238,7 +238,7 @@ Everything a Go data server keeps, under its two directories:
 | `<db>/<namespace>/shard-<id>/` | The shard's Pebble store, and the file `oxia-key-encoding-format`. For a moment, as the Rust server installs a snapshot, the empty file `temporary.000000.dbtmp` too. | §2.1, §2.3. |
 | `<db>/<namespace>/shard-<id>-backup/`, `…-tmp-<encoding>/` | A store being converted to another key encoding. The backup is also the store that a snapshot replaces. | §2.1, §2.3. |
 | `<db>/snapshots/shard-<id>/snapshot-<n>/` | A checkpoint being sent to a follower. | §2.3. The files under `snapshots` are removed at start. |
-| `<db>/snapshots/shard-<id>/install/` | A snapshot being installed. | §2.3. The same. |
+| `<db>/snapshots/shard-<id>/install-<n>/` | A snapshot being installed. | §2.3. The same. |
 | `<wal>/<namespace>/shard-<id>/<base>.txnx`, `.idxx` | A segment of the shard's log and its index. | §2.2. |
 | `<wal>/<namespace>/shard-<id>/<base>.txn`, `.idx` | The same, in the older format. | §2.2. |
 
@@ -401,12 +401,19 @@ A follower too far behind receives the whole database (`SendSnapshot`).
   a process that dies in between comes back with the commit offset of the snapshot, and
   the records of the other child too. The split, which waits for that offset, can then
   complete before the parent has sent its snapshot again, and the child keeps them.
+- **Refused** by a leader, if the snapshot is of its own term. So a shard splits onto a Rust
+  server only under a coordinator of v0.18.0 or later: those of v0.17.0 and v0.17.1 elect
+  a leader of the empty child first, then send that leader the snapshot of the parent in
+  the same term.
+- **Not installed** by a member that has all of it already, and nothing that the leader may
+  not have: from this leader, whose acks were lost, or as it has applied all that it has. It
+  answers the offset of the snapshot, and the leader sends the entries after it again.
 
 **The installation is made safe against a crash** (D22). In both servers, it keeps one
 whole store on disk at every step, and makes each step durable before the next one
 relies on it:
 
-1. It writes the new files in `snapshots/shard-<id>/install`, and syncs them and their
+1. It writes the new files in `snapshots/shard-<id>/install-<n>`, and syncs them and their
    directory. It also syncs `<db>`, where the directory of the namespace may be new.
 2. It renames the old store to `shard-<id>-backup`, and syncs the namespace's
    directory.
@@ -454,7 +461,7 @@ member holds, and later its writes fail. So a Rust server that was killed, or lo
 starts once more before its node goes back to the Go server (§5).
 
 **An installation that ends before the snapshot is in its place**, as its leader is
-gone, as a later term cuts it (D53), or as it fails, leaves the follower all that it
+gone, as the shard has gone on meanwhile (D53), or as it fails, leaves the follower all that it
 had: its store, its log, and the commit offset that its leader told it. The next
 election counts on them. A member that answered with less than it acknowledged could
 have the coordinator elect a leader without an entry that is committed: of the Go

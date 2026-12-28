@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::Cell;
+
 use oxia_proto::io::oxia::proto::v1::{ClusterConfiguration, ClusterStatus};
 use oxia_rt::spawn;
 
@@ -121,6 +123,27 @@ async fn test_metadata_wait_to_become_leader_stops_when_leadership_lost() {
     faults.before_load.take();
     metadata.become_leader().await.unwrap();
     assert_eq!(faults.stores.get(), 1);
+    metadata.close().await;
+}
+
+/// A coordinator that closes while it loads the status stores nothing either.
+#[compio::test]
+async fn test_metadata_become_leader_stops_when_it_closes() {
+    let store = MemoryStore::new();
+    let (metadata, faults) = standby(&store);
+    let (ctx, loads) = (metadata.tasks.ctx().clone(), Cell::new(0));
+    let before_load = Box::new(move || {
+        loads.set(loads.get() + 1);
+        // The configuration comes first
+        if loads.get() == 2 {
+            ctx.cancel();
+        }
+    });
+    faults.before_load.replace(Some(before_load));
+
+    let error = metadata.become_leader().await.unwrap_err();
+    assert!(matches!(error, MetadataError::Closed), "{error}");
+    assert_eq!(faults.stores.get(), 0);
     metadata.close().await;
 }
 

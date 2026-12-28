@@ -170,6 +170,12 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardOwner for Cluster<P, C> 
         controller.map(|controller| controller.features())
     }
 
+    fn is_available(&self, data_server: &str) -> bool {
+        let data_servers = self.data_servers.borrow();
+        let controller = data_servers.get(data_server);
+        controller.is_some_and(|controller| controller.is_available())
+    }
+
     fn leader_elected(&self, _shard: i64) {
         self.assignments_changed.notify_one();
     }
@@ -192,6 +198,12 @@ impl<P: MetadataProvider, C: CoordinationProvider> DataServerListener for Cluste
     fn became_unavailable(&self, name: &str) {
         for shard in self.shards.borrow().values() {
             shard.data_server_failed(name);
+        }
+    }
+
+    fn keeps_failing(&self, name: &str) {
+        for shard in self.shards.borrow().values() {
+            shard.data_server_keeps_failing(name);
         }
     }
 

@@ -221,3 +221,21 @@ async fn test_scheduler_holds_the_splits_during_the_cooldown_of_a_split() {
     assert_eq!(fixture.status().await.namespaces["ns"].shards.len(), 3);
     leader.close().await;
 }
+
+/// The splits come last: the leaders are only asked how big their shards are in a round that has nothing else to move.
+#[compio::test]
+async fn test_a_round_moves_the_replicas_before_it_splits() {
+    let shards = [(1, shard(&["s1", "s2"]))];
+    let names = ["s1", "s2", "s3"];
+    let (fixture, leader, mut configured) = idle(&names, &shards, &["s2", "s3"]).await;
+    configured.auto_split.get_or_insert_default().enabled = true;
+    let has_asked = || !format!("{:?}", leader.overshoots.borrow()).contains("sampled: None");
+    assert!(leader.run_round(&configured).await);
+    assert_eq!(ensemble(&fixture.status().await, 1), ["s2", "s3"]);
+    assert!(!has_asked());
+
+    fixture.wait_for(is_settled).await;
+    assert!(!leader.run_round(&configured).await);
+    assert!(has_asked());
+    leader.close().await;
+}

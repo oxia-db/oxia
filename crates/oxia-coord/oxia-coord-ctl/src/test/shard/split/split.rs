@@ -423,8 +423,8 @@ async fn test_split_controller_run_stops_when_split_is_removed() {
 }
 
 /// The status can't be read: the split waits, and isn't taken for one that has ended. Go's
-/// TestSplitController_FinalizeReturnsShardStatusLoadError, TestSplitControllerDriveStateMachineReturnsShardStatusLoadError
-/// and TestSplitController_RetriesFailedStatusWrite.
+/// TestSplitController_FinalizeReturnsShardStatusLoadError,
+/// TestSplitControllerDriveStateMachineReturnsShardStatusLoadError and TestSplitController_RetriesFailedStatusWrite.
 #[compio::test]
 async fn test_split_controller_retries_failed_status_write() {
     let (cluster, controller, _) = idle_in(SplitPhase::Finalize).await;
@@ -662,5 +662,19 @@ async fn test_a_split_that_starts_over_without_a_member_is_given_up() {
         assert_eq!(cluster.calls_of(name, "AddFollower"), Vec::<String>::new());
         assert_eq!(cluster.calls_of(name, "FreezeShard"), Vec::<String>::new());
     }
+    controller.close().await;
+}
+
+/// The worker looks at a split whose namespace is being deleted, before the deletion ends the worker: the children are
+/// the deletion's, also once the time for the split is over.
+#[compio::test]
+async fn test_a_step_leaves_a_split_that_is_being_deleted() {
+    let (cluster, controller, _) = idle_in(SplitPhase::CatchUp).await;
+    let deleted = cluster.metadata.delete_namespace_status(NAMESPACE);
+    deleted.await.unwrap();
+    let split = cluster.split().await;
+    assert!(!controller.take_step(Instant::now()).await.unwrap());
+    assert!(cluster.owner.ended.borrow().is_empty());
+    assert_eq!(cluster.split().await, split);
     controller.close().await;
 }

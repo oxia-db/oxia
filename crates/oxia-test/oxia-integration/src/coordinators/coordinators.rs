@@ -25,11 +25,11 @@ use oxia_coord_ctl::rpc::GrpcCoordinationProvider;
 use oxia_coord_metadata::{Document, MemoryProvider, MemoryStore, MetadataProvider};
 use oxia_coord_server::Coordinator;
 use oxia_coord_server::error::ServerError;
+use oxia_ds_server::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, Coordinator as CoordinatorIdentity, DataServerIdentity,
     Namespace,
 };
-use oxia_server::CancellationToken;
 
 use super::checks::{check_calls, check_statuses, last_terms};
 use super::data_servers::RecordedCalls;
@@ -295,8 +295,8 @@ impl<'c> Coordinators<'c> {
             .wait(|state| state.leases > last && self.leader().is_some());
         let leads = oxia_rt::timeout(limit, leads).await;
         leads.map_err(|_| format!("no coordinator takes over within {limit:?}"))?;
-        self.leader()
-            .ok_or_else(|| "the coordinator lost its lease at once".to_owned())
+        let leader = self.leader();
+        leader.ok_or_else(|| "the coordinator lost its lease at once".to_owned())
     }
 
     /// The configuration that is stored.
@@ -393,12 +393,6 @@ impl<'c> Coordinators<'c> {
         let mut failures = check_calls(&state.calls, &last_terms);
         failures.extend(check_statuses(&state.statuses));
         failures
-    }
-
-    /// Every status that was stored, in their order.
-    #[must_use]
-    pub fn statuses(&self) -> Vec<ClusterStatus> {
-        self.record.lock().statuses.clone()
     }
 
     /// Every call that changes a shard, in the order in which the coordinators made them.

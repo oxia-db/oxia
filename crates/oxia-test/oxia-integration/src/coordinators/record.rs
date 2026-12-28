@@ -21,6 +21,10 @@ use std::time::Duration;
 use oxia_proto::io::oxia::proto::v1::ClusterStatus;
 use tokio::sync::Notify;
 
+#[cfg(test)]
+#[path = "../test/coordinators/record.rs"]
+mod tests;
+
 /// A step of a coordinator, seen from the outside: a store of the status, or a call to a data server for a
 /// shard. A coordinator that dies between two of them leaves the work of the first one only.
 #[derive(Clone, Copy, Debug)]

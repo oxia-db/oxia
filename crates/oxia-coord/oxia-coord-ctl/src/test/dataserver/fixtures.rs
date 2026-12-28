@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -48,27 +48,35 @@ pub(crate) enum Event {
 }
 
 #[derive(Default)]
-struct Owner(RefCell<Vec<Event>>);
+struct Owner {
+    events: RefCell<Vec<Event>>,
+    /// How often the data server failed while it was unavailable. It is told for each check, so it isn't an event.
+    failures: Cell<usize>,
+}
 
 impl DataServerListener for Owner {
     fn became_unavailable(&self, name: &str) {
         let event = Event::Unavailable(name.to_owned());
-        self.0.borrow_mut().push(event);
+        self.events.borrow_mut().push(event);
+    }
+
+    fn keeps_failing(&self, _name: &str) {
+        self.failures.set(self.failures.get() + 1);
     }
 
     fn maybe_restarted(&self, name: &str) {
         let event = Event::MaybeRestarted(name.to_owned());
-        self.0.borrow_mut().push(event);
+        self.events.borrow_mut().push(event);
     }
 
     fn features_discovered(&self, name: &str) {
         let event = Event::FeaturesDiscovered(name.to_owned());
-        self.0.borrow_mut().push(event);
+        self.events.borrow_mut().push(event);
     }
 
     fn became_drained(&self, name: &str) {
         let event = Event::Drained(name.to_owned());
-        self.0.borrow_mut().push(event);
+        self.events.borrow_mut().push(event);
     }
 }
 
@@ -144,13 +152,18 @@ impl Fixture {
 
     /// What the controller told its owner since the last call.
     pub(crate) fn events(&self) -> Vec<Event> {
-        self.owner.0.take()
+        self.owner.events.take()
+    }
+
+    /// How often the controller told its owner that the data server keeps failing.
+    pub(crate) fn failures(&self) -> usize {
+        self.owner.failures.get()
     }
 
     /// Waits for what the controller tells its owner next.
     pub(crate) async fn event(&self) -> Event {
-        eventually(|| !self.owner.0.borrow().is_empty()).await;
-        self.owner.0.borrow_mut().remove(0)
+        eventually(|| !self.owner.events.borrow().is_empty()).await;
+        self.owner.events.borrow_mut().remove(0)
     }
 
     pub(crate) fn unavailable(&self) -> Event {

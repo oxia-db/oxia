@@ -220,12 +220,14 @@ jobs:
   # The seed tiers (docs/rust/5-testing.md), for the tests of the `sim` profile
   # of .config/nextest.toml: a pull request runs 8 seeds per test, the first
   # twice to check that it replays; a push to main runs 64, 8 of them twice;
-  # the nightly run, 4,096. All in 8 shards. A failure prints its seed and
-  # `just sim-replay <seed> <test>`.
+  # the nightly run, 1,024, other ones each night. All in 8 shards. A failure
+  # prints its seed and `just sim-replay <seed> <test>`.
   #
-  # The shards of a pull request split the tests. Those of main split the seeds,
-  # 8 to each, as the nightly run's do: a test runs its seeds one after the
-  # other, so with all 64 in one shard, the slowest would hold back the run.
+  # The shards of a pull request split the tests, by `slice`: `count` starts
+  # again with the first shard for each binary, which gets the most then. Those
+  # of main split the seeds, 8 to each, as the nightly run's do: a test runs its
+  # seeds one after the other, so with all 64 in one shard, the slowest would
+  # hold back the run.
   sim:
     name: Simulation (compio-sim, ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: sim-build
@@ -256,10 +258,10 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
         run: |
-          partition=count:$SHARD/$SHARDS
+          partition=slice:$SHARD/$SHARDS
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             export OXIA_SIM_FIRST_SEED=$(((SHARD - 1) * 8))
-            partition=count:1/1
+            partition=slice:1/1
           fi
           just sim-nextest 8 1 --archive-file target/sim/sim-tests.tar.zst --workspace-remap . \
             --partition "$partition"

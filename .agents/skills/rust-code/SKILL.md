@@ -45,16 +45,17 @@ fail with a warning, and the server goes on ([docs/rust/2-architecture.md](../..
 
 ## Crates
 
-The crates are small and named after their function; there is no `common` or `utils` crate. They form layers,
+The crates are small and named after their function; there is no `common` or `utils` crate. The data
+server's are `oxia-ds-*`. They form layers,
 each using only the ones above it ([docs/rust/implementation-plan.md](../../../docs/rust/implementation-plan.md) §2):
-- foundation: `oxia-rt`, `oxia-async`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-crc`, `oxia-backoff`, `oxia-yaml`,
-  `oxia-sharding`;
+- foundation: `oxia-rt`, `oxia-async`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-crc`, `oxia-backoff`,
+  `oxia-yaml`, `oxia-sharding`;
 - infrastructure: `oxia-lifecycle`, `oxia-net`, `oxia-panic`, `oxia-signal`, `oxia-file`, `oxia-tls`,
   `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`, `oxia-stream`, `oxia-banner`;
-- storage: `oxia-db`; the log is fanwal (crates.io), which `oxia-shard` opens;
-- the server: `oxia-config`, its configuration; `oxia-shard`, the shards of a slot; `oxia-slot`, the slots,
-  with the routing of the calls and their services, on the ports, and what changes the whole server; and `oxia-server`,
-  the life of the server;
+- storage: `oxia-ds-db`; the log is fanwal (crates.io), which `oxia-ds-shard` opens;
+- the server: `oxia-ds-config`, its configuration; `oxia-ds-shard`, the shards of a slot; `oxia-ds-slot`, the slots,
+  with the routing of the calls and their services, on the ports, and what changes the whole server; and
+  `oxia-ds-server`, the life of the server;
 - the coordinator: `oxia-coord-config`, its configuration; `oxia-coord-metadata`, its two documents and the providers
   that keep them; `oxia-coord-balancer`, which places the shards and plans their moves; `oxia-coord-ctl`, the core: the
   cluster, its shards and data servers, and the calls to them; `oxia-coord-reconciler`, which applies the
@@ -66,9 +67,9 @@ each using only the ones above it ([docs/rust/implementation-plan.md](../../../d
   stands in for ([its README](../../../crates/oxia-test/oxia-sim/README.md)).
 
 The crates are grouped by component, and a grouping directory holds only crates or other groups:
-`crates/oxia-cli`; `crates/oxia-dataserver/` for the data server (`oxia-server`), its configuration
-(`oxia-config`), its slots (`oxia-slot`), and its shards (`oxia-shard`) with their storage (`oxia-db`,
-`oxia-key`); `crates/oxia-coord/` for the coordinator (`oxia-coord-server`), its slot (`oxia-coord-slot`), its
+`crates/oxia-cli`; `crates/oxia-ds/` for the data server (`oxia-ds-server`), its configuration
+(`oxia-ds-config`), its slots (`oxia-ds-slot`), and its shards (`oxia-ds-shard`) with their storage
+(`oxia-ds-db`); `crates/oxia-coord/` for the coordinator (`oxia-coord-server`), its slot (`oxia-coord-slot`), its
 core (`oxia-coord-ctl`), its reconciler (`oxia-coord-reconciler`), its configuration (`oxia-coord-config`), its documents
 (`oxia-coord-metadata`) and its planner (`oxia-coord-balancer`); `crates/oxia-share/` for the libraries that the others
 share; and `crates/oxia-test/` for `oxia-integration`, `oxia-maelstrom`, `oxia-compat` and `oxia-sim`. A grouping
@@ -92,19 +93,19 @@ it. A module without submodules stays `foo.rs`, with no `foo/` beside it: the te
 a module file sees its API at a glance, and a change of the implementation never touches the files that define the
 API. `just rust-module-files` checks it, and `just rust-lint` and CI run it.
 
-The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
+The crates of the data server (`crates/oxia-ds/`) go further (D52):
 - **Root**: `lib.rs`, with the traits of the crate that others use, one after the other, so that it shows the whole API;
   `error.rs`, with its only error type; and what the crate is about, with a file for each thing that is worth a name,
-  e.g. `shard.rs`, `status.rs` and `log.rs` of `oxia-shard`. A directory never repeats the name of its crate, and
+  e.g. `shard.rs`, `status.rs` and `log.rs` of `oxia-ds-shard`. A directory never repeats the name of its crate, and
   what is a line or two, or has one user, is with that user. A part that has files of its own is a directory, e.g.
   `state/`.
 - **Ownership**: a directory is inside the one of its owner, e.g. the quorum in `leader/`, as only a leader has one.
-  What several own is in the nearest directory that they share.
+  What several own is in the nearest directory that they share. Who opens something closes and deletes it too.
 - **Names**: the directory of a type is its name in lower case, without a `_`, e.g. `leader/` and `follower/`.
 - **Traits**: a trait is for what several types implement, or for what another crate calls:
   then the trait has the full name and the type a short one, e.g. `Database` and `Db`. Without a trait, the docs
   of the `mod.rs` say what its main type does. The `impl`s are in the files of the types, and a trait that is private
-  to the crate is with its module.
+  to the crate is with its module, or in `lib.rs` after the others that the same type has.
 - **Configuration**: it is in a file of its own, e.g. `config.rs`, apart from what is made of it. Its type is a
   `Config`, e.g. `DataSlotConfig`, never `Options`.
 
@@ -132,7 +133,7 @@ The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
 ## State and loops
 
 - **Only the shard is a state machine**: only the calls of the coordinator and of the leaders on other servers
-  change its state (`handler/` of `oxia-shard`), one at a time. The data path calls directly, and everything else is
+  change its state (`handler/` of `oxia-ds-shard`), one at a time. The data path calls directly, and everything else is
   called by its methods. What has to wait for the disk, the network or the clock is a worker: a coroutine that waits,
   then calls a method. It is named for what it does (`expire_sessions`, not `run_loop`), and gets no commands by a
   channel
@@ -144,7 +145,8 @@ Each file stays small enough to read whole, and the tests stay apart from the co
 
 - **Size**: a code file has at most 500 lines, and a test file at most 800, counted as `wc -l` counts them,
   license header and docs included. A test file is a file under `src/test/`, or a Cargo integration test under
-  `crates/<crate>/tests/`.
+  `crates/<crate>/tests/`. The `src/lib.rs` of a crate has no limit: it holds declarations only, which
+  `just rust-module-files` checks, so its length is the docs of the API. A `mod.rs` has the limit of a code file.
 - **Split by responsibility**: a module over the limit gets a submodule per responsibility (e.g. `read.rs`,
   `write.rs`, `sessions.rs`), not per so many lines. The module still ports its Go file: the mapping holds per
   module, and the tests keep their Go names.

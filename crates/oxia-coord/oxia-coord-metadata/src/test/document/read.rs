@@ -80,6 +80,27 @@ fn test_yaml_to_json_merges() {
     }
 }
 
+/// What the parser doesn't give for any text is an error all the same: something else than a node where one
+/// starts, and nothing before the document is complete.
+#[test]
+fn test_reader_refuses_what_is_not_a_node() {
+    let mut reader = Reader {
+        events: Parser::new_from_str("a"),
+        anchors: HashMap::new(),
+        aliased_bytes: 0,
+    };
+    let start = reader.next_event().unwrap();
+    assert_eq!(
+        reader.read_node(start).unwrap_err(),
+        "StreamStart isn't a node"
+    );
+    while !matches!(reader.next_event().unwrap(), Event::StreamEnd { .. }) {}
+    assert_eq!(
+        reader.next_event().unwrap_err(),
+        "the document isn't complete"
+    );
+}
+
 /// As Go's `strconv.FormatFloat(value, 'g', -1, 32)`, which makes the keys of floats.
 #[test]
 fn test_format_float() {

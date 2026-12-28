@@ -12,14 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_proto::io::oxia::proto::v1::{ShardMetadata, ShardStatus, SplitMetadata};
-use oxia_proto::replication::Feature;
+use oxia_proto::grpc::health::v1::health_check_response::ServingStatus as Health;
+use oxia_proto::io::oxia::proto::v1::{ClusterStatus, ShardMetadata, ShardStatus, SplitMetadata};
+use oxia_proto::replication::{Feature, ServingStatus};
 
 use super::*;
 use crate::cluster::tests::fixtures::{
     Fixture, Leader, config, eventually, namespace, server, settle, shard, status,
     with_data_servers, zone,
 };
+use crate::rpc::tests::{get_status_response, new_term_response};
 
 const RUNNING: DataServerState = DataServerState::DATA_SERVER_STATE_RUNNING;
 const DRAINING: DataServerState = DataServerState::DATA_SERVER_STATE_DRAINING;
@@ -191,6 +193,82 @@ async fn test_runtime_became_unavailable_keeps_draining_node() {
     leader.close().await;
 }
 
+/// A data server that is back can be elected before its next health check, and fail before that: the shard gets
+/// another leader. Go's cluster leaves it without one.
+#[compio::test]
+async fn test_a_leader_that_fails_before_it_is_available_again_is_replaced() {
+    let names = ["s1", "s2", "s3"];
+    let status = status(&[("ns", &[(0, shard(&names))])]);
+    let fixture = Fixture::serving(&names, config(&names, &[]), status).await;
+    let leader = fixture.lead_without_config().await;
+    eventually(|| leader.are_available(&names)).await;
+    let leads = async |name: &str| {
+        let elected = |status: &ClusterStatus| {
+            let shard = &status.namespaces["ns"].shards[&0];
+            shard.status == ShardStatus::SteadyState && shard.leader.name_or_default() == name
+        };
+        fixture.wait_for(elected).await
+    };
+    let gone = oxia_error::Status::unavailable("gone");
+    let (first, second) = (fixture.server("s1"), fixture.server("s2"));
+
+    // No check finds that s2 is back, while it answers the calls for the shard
+    second.health.set(Err(gone.clone()));
+    eventually(|| !leader.are_available(&["s2"])).await;
+    first.fail(gone.clone());
+    first.health.set(Err(gone.clone()));
+    leads("s2").await;
+
+    first.recover();
+    first.health.set(Ok(Health::SERVING));
+    second.fail(gone);
+    leads("s1").await;
+    leader.close().await;
+}
+
+/// A leader whose health checks fail while it answers the other calls, as one that is overloaded: there is an election
+/// as it becomes unavailable, which chooses it again for its last entry, and none after that.
+#[compio::test]
+async fn test_a_leader_whose_checks_fail_while_it_answers_is_elected_once() {
+    let names = ["s1", "s2", "s3"];
+    let stored = status(&[("ns", &[(0, shard(&names))])]);
+    let fixture = Fixture::serving(&names[1..], config(&names, &[]), stored).await;
+    let server = fixture.server("s1");
+    // Asked as the coordinator starts, it says that it doesn't lead: the election is of the term 2
+    let answer = get_status_response(0, ServingStatus::FENCED, 0, 5);
+    server.get_status.answer(Ok(answer));
+    for _ in 0..500 {
+        server.new_term.answer(Ok(new_term_response(0, 5)));
+        server.become_leader.answer(Ok(Default::default()));
+        let answer = get_status_response(3, ServingStatus::LEADER, 5, 5);
+        server.get_status.answer(Ok(answer));
+    }
+    let leader = fixture.lead_without_config().await;
+    eventually(|| leader.are_available(&names)).await;
+    let leads = async |term: i64| {
+        let elected = |status: &ClusterStatus| {
+            let shard = &status.namespaces["ns"].shards[&0];
+            shard.status == ShardStatus::SteadyState && shard.term == term
+        };
+        let status = fixture.wait_for(elected).await;
+        let shard = &status.namespaces["ns"].shards[&0];
+        assert_eq!(shard.leader.name_or_default(), "s1");
+    };
+    leads(2).await;
+
+    server
+        .health
+        .set(Err(oxia_error::Status::unavailable("busy")));
+    leads(3).await;
+    server.get_status.take_requests();
+    let checks = server.health.checks();
+    eventually(|| server.health.checks() >= checks + 8).await;
+    settle().await;
+    assert!(server.get_status.take_requests().len() >= 4);
+    leads(3).await;
+    leader.close().await;
+}
+
 /// A data server whose watch broke answers again, and may have restarted: each shard that it leads asks it, and elects,
 /// as it says that it leads none.
 #[compio::test]
@@ -296,5 +374,106 @@ async fn test_runtime_shard_deleted_ignored_after_close() {
     leader.cluster.close().await;
     leader.shard_deleted(0);
     leader.became_drained("s1");
+    leader.close().await;
+}
+
+/// A data server that joins gets a controller, and keeps it while its addresses stay the same: one that has others
+/// gets another controller.
+#[compio::test]
+async fn test_start_data_server_replaces_the_controller_of_another_address() {
+    let fixture = Fixture::new(config(&[], &[]), status(&[])).await;
+    let leader = fixture.lead().await;
+    // It waits for the start, and doesn't once that is over
+    assert!(leader.started().await);
+    assert!(leader.started().await);
+    leader.start_data_server(&server("s1"), "instance");
+    let first = Rc::clone(&leader.data_servers.borrow()["s1"]);
+    leader.start_data_server(&server("s1"), "instance");
+    assert!(Rc::ptr_eq(&first, &leader.data_servers.borrow()["s1"]));
+
+    let moved = DataServerIdentity {
+        internal: "moved:8191".to_owned(),
+        ..server("s1")
+    };
+    leader.start_data_server(&moved, "instance");
+    assert_eq!(address(&leader, "s1"), "moved:8191");
+    // The first one closes
+    eventually(|| Rc::strong_count(&first) == 1).await;
+    drop(first);
+    leader.close().await;
+}
+
+/// A data server that leaves drains, and one that has no controller, such as one that is drained, stays so.
+#[compio::test]
+async fn test_drain_data_server() {
+    let fixture = Fixture::new(
+        config(&["s1"], &[]),
+        status(&[("ns", &[(0, shard(&["s1"]))])]),
+    )
+    .await;
+    let leader = fixture.lead().await;
+    assert!(leader.started().await);
+    leader.drain_data_server("s1");
+    leader.drain_data_server("gone");
+    assert_eq!(leader.states(), [("s1".to_owned(), DRAINING)]);
+    leader.close().await;
+}
+
+/// Each shard that has a data server whose address changed elects, with the new one.
+#[compio::test]
+async fn test_config_changed_refreshes_the_shards() {
+    let shards = [(0, shard(&["s1"])), (1, shard(&["s1"]))];
+    let fixture = Fixture::serving(
+        &["s1"],
+        config(&["s1"], &[namespace("ns", 2, 1)]),
+        status(&[("ns", &shards)]),
+    )
+    .await;
+    let leader = fixture.lead().await;
+    let are_at = |status: &ClusterStatus, public: &str| {
+        let mut shards = status.namespaces["ns"].shards.values();
+        shards.all(|shard| shard.term > 1 && shard.leader.public == public)
+    };
+    fixture.wait_for(|status| are_at(status, "s1:9091")).await;
+    fixture
+        .edit(|config| config.servers[0].public = "moved:9091".to_owned())
+        .await;
+    // As the reconciler does once it has read the configuration
+    leader.metadata.current_config().await.unwrap();
+    leader.config_changed();
+    fixture
+        .wait_for(|status| are_at(status, "moved:9091"))
+        .await;
+    leader.close().await;
+}
+
+/// The shards of a namespace that is being deleted are deleted by their controllers. The children of a split have none:
+/// that of their parent has them.
+#[compio::test]
+async fn test_delete_namespace_deletes_its_shards() {
+    let part_of_split = |children: &[i64]| ShardMetadata {
+        split: SplitMetadata {
+            parent_shard_id: 1,
+            child_shard_ids: children.to_vec(),
+            ..Default::default()
+        }
+        .into(),
+        ..shard(&["s1"])
+    };
+    let shards = [
+        (0, shard(&["s1"])),
+        (1, part_of_split(&[2])),
+        (2, part_of_split(&[])),
+    ];
+    let fixture = Fixture::serving(&["s1"], config(&["s1"], &[]), status(&[("ns", &shards)])).await;
+    let leader = fixture.lead().await;
+    assert!(leader.started().await);
+    // As the reconciler does
+    leader.metadata.delete_namespace_status("ns").await.unwrap();
+    leader.delete_namespace(&fixture.status().await.namespaces["ns"]);
+    fixture
+        .wait_for(|status| status.namespaces.is_empty())
+        .await;
+    eventually(|| leader.shard_ids().is_empty()).await;
     leader.close().await;
 }

@@ -14,8 +14,8 @@
 
 //! Generates the messages of `common/proto`, and of the files under
 //! `googleapis` and `grpc-proto`, with buffa, compiled by protox, so that
-//! building needs no `protoc`; and the traits of the services that the data
-//! server serves, with grpc-compio's generator.
+//! building needs no `protoc`; and with grpc-compio's generator, the traits of the
+//! services that the data server serves, and the clients of those that it calls.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -27,7 +27,7 @@ use proc_macro2::TokenStream;
 use protox::prost::Message;
 use protox::prost_reflect::prost_types::field_descriptor_proto::Type;
 use protox::prost_reflect::prost_types::{
-    DescriptorProto, FileDescriptorProto, ServiceDescriptorProto,
+    DescriptorProto, FileDescriptorProto, MethodDescriptorProto, ServiceDescriptorProto,
 };
 use quote::quote;
 
@@ -52,6 +52,13 @@ const SERVICES: [(&str, &str); 6] = [
     ("replication.OxiaCoordination", "replication"),
     ("replication.OxiaLogReplication", "replication"),
     ("grpc.health.v1.Health", "health"),
+];
+
+/// The methods that a [client](generate_services) is generated for, by their service: those that
+/// the leaders of the shards and the command line call.
+const CALLED: [(&str, &[&str]); 2] = [
+    ("replication.OxiaLogReplication", &["Truncate"]),
+    ("grpc.health.v1.Health", &["Check"]),
 ];
 
 /// The service whose methods two types of the data server share out: each answers `Unimplemented`
@@ -145,7 +152,8 @@ fn main() {
 
 /// The server side of [`SERVICES`]: a trait for each, whose requests are
 /// decoded, but for those of [`RAW`], and whose responses are the bytes that go
-/// on the wire: the handlers encode some of them as they read them.
+/// on the wire: the handlers encode some of them as they read them. And the client side of the
+/// methods of [`CALLED`], whose messages are owned.
 fn generate_services(files: &[FileDescriptorProto]) -> String {
     let mut code = String::from("use ::grpc_compio::service::CallType;");
     let mut methods = String::new();
@@ -157,15 +165,28 @@ fn generate_services(files: &[FileDescriptorProto]) -> String {
                 let mut services = file.service.iter();
                 let service = services
                     .find(|service| format!("{}.{}", file.package(), service.name()) == *name)?;
-                Some(ServiceOf::new(file.package(), service))
+                Some((file.package(), service))
             });
-            let service = service.unwrap_or_else(|| panic!("no service {name}"));
+            let (package, service) = service.unwrap_or_else(|| panic!("no service {name}"));
+            let is_admin = service.name() == "OxiaAdmin";
+            let served = service.method.iter();
+            let served = served.map(|method| MethodOf::served(method, is_admin));
+            let served = served.collect();
             let generated = CodeGenBuilder::new()
                 .generate_default_stubs(*name == SPLIT)
-                .generate_server(&service, "super");
+                .generate_server(&ServiceOf::new(package, service, served), "super");
             write!(code, "{generated}").expect("a String takes it");
-            for method in &service.methods {
-                let kind = match (method.client_streaming, method.server_streaming) {
+            for (_, called) in CALLED.iter().filter(|(of, _)| of == name) {
+                let methods = service.method.iter();
+                let called = methods.filter(|method| called.contains(&method.name()));
+                let called = called.map(MethodOf::called).collect();
+                let generated = CodeGenBuilder::new()
+                    .build_transport(false)
+                    .generate_client(&ServiceOf::new(package, service, called), "super");
+                write!(code, "{generated}").expect("a String takes it");
+            }
+            for method in &service.method {
+                let kind = match (method.client_streaming(), method.server_streaming()) {
                     (false, false) => "Unary",
                     (true, false) => "ClientStreaming",
                     (false, true) => "ServerStreaming",
@@ -174,7 +195,7 @@ fn generate_services(files: &[FileDescriptorProto]) -> String {
                 write!(
                     methods,
                     "(\"/{name}/{}\", CallType::{kind}),",
-                    method.identifier
+                    method.name()
                 )
                 .expect("a String takes it");
             }
@@ -197,19 +218,11 @@ struct ServiceOf {
 }
 
 impl ServiceOf {
-    fn new(package: &str, service: &ServiceDescriptorProto) -> Self {
-        let methods = service.method.iter().map(|method| MethodOf {
-            name: snake_case(method.name()),
-            identifier: method.name().to_owned(),
-            input: method.input_type().to_owned(),
-            client_streaming: method.client_streaming(),
-            server_streaming: method.server_streaming(),
-            is_admin: service.name() == "OxiaAdmin",
-        });
+    fn new(package: &str, service: &ServiceDescriptorProto, methods: Vec<MethodOf>) -> Self {
         ServiceOf {
             package: package.to_owned(),
             name: service.name().to_owned(),
-            methods: methods.collect(),
+            methods,
         }
     }
 }
@@ -243,12 +256,59 @@ impl grpc_compio_build::Service for ServiceOf {
 struct MethodOf {
     name: String,
     identifier: String,
-    /// The full name of its request, as `.replication.NewTermRequest`.
-    input: String,
+    codec: &'static str,
+    request: TokenStream,
+    response: TokenStream,
     client_streaming: bool,
     server_streaming: bool,
-    /// Of the admin service: its handlers keep most of what their requests have, and get them owned.
-    is_admin: bool,
+}
+
+impl MethodOf {
+    /// `method` as the server has it. The handlers of the admin service (`is_admin`) keep most of what their
+    /// requests have, and get them owned.
+    fn served(method: &MethodDescriptorProto, is_admin: bool) -> Self {
+        let bytes = quote!(::bytes::Bytes);
+        if RAW.contains(&method.input_type()) {
+            return MethodOf::new(method, "crate::services::BytesCodec", bytes.clone(), bytes);
+        }
+        let message = path_of(method.input_type());
+        let request = if is_admin || OWNED.contains(&method.input_type()) {
+            message
+        } else {
+            quote!(crate::services::RequestView<#message>)
+        };
+        MethodOf::new(method, "crate::services::RequestCodec", request, bytes)
+    }
+
+    /// `method` as its client has it.
+    fn called(method: &MethodDescriptorProto) -> Self {
+        let request = path_of(method.input_type());
+        let response = path_of(method.output_type());
+        MethodOf::new(method, "crate::services::MessageCodec", request, response)
+    }
+
+    fn new(
+        method: &MethodDescriptorProto,
+        codec: &'static str,
+        request: TokenStream,
+        response: TokenStream,
+    ) -> Self {
+        MethodOf {
+            name: snake_case(method.name()),
+            identifier: method.name().to_owned(),
+            codec,
+            request,
+            response,
+            client_streaming: method.client_streaming(),
+            server_streaming: method.server_streaming(),
+        }
+    }
+}
+
+/// The path of the message `name`, such as `.replication.NewTermRequest`.
+fn path_of(name: &str) -> TokenStream {
+    let path = format!("crate{}", name.replace('.', "::"));
+    path.parse().expect("the path of a message")
 }
 
 impl grpc_compio_build::Method for MethodOf {
@@ -263,11 +323,7 @@ impl grpc_compio_build::Method for MethodOf {
     }
 
     fn codec_path(&self) -> &'static str {
-        if RAW.contains(&&*self.input) {
-            "crate::services::BytesCodec"
-        } else {
-            "crate::services::RequestCodec"
-        }
+        self.codec
     }
 
     fn client_streaming(&self) -> bool {
@@ -283,18 +339,7 @@ impl grpc_compio_build::Method for MethodOf {
     }
 
     fn request_response_name(&self, _: &str, _: bool) -> (TokenStream, TokenStream) {
-        let bytes = quote!(::bytes::Bytes);
-        if RAW.contains(&&*self.input) {
-            return (bytes.clone(), bytes);
-        }
-        let message = format!("crate{}", self.input.replace('.', "::"));
-        let message: TokenStream = message.parse().expect("the path of a message");
-        let request = if OWNED.contains(&&*self.input) || self.is_admin {
-            message
-        } else {
-            quote!(crate::services::RequestView<#message>)
-        };
-        (request, bytes)
+        (self.request.clone(), self.response.clone())
     }
 }
 

@@ -48,7 +48,8 @@ async fn test_split_controller_parent_fencing_partial_failure() {
 }
 
 /// Nothing changes until a majority of the parent is fenced, and it can be tried again: a leader could still serve
-/// the clients. Go's TestSplitController_FinalizeRetriesAfterFailure and TestSplitControllerRunFinalizeReturnsDetachError.
+/// the clients. Go's TestSplitController_FinalizeRetriesAfterFailure and
+/// TestSplitControllerRunFinalizeReturnsDetachError.
 #[compio::test]
 async fn test_split_controller_finalize_retries_after_failure() {
     let (cluster, controller, split) = idle_in(SplitPhase::Finalize).await;
@@ -160,5 +161,41 @@ async fn test_split_controller_abort_returns_status_errors() {
     let left = cluster.find(LEFT).await.unwrap();
     assert_eq!(left.status, ShardStatus::Deleting);
     assert_eq!(cluster.find(RIGHT).await, None);
+    controller.close().await;
+}
+
+/// The workers of the last term of the parent end first: the one that brings a late member in would have the last
+/// leader go on.
+#[compio::test]
+async fn test_the_end_of_a_split_ends_the_workers_of_the_parent() {
+    let (cluster, controller, _) = idle_in(SplitPhase::Cutover).await;
+    cluster.misses_fence("s1");
+    cluster.fences("s2", TERM, 107);
+    cluster.fences("s3", TERM, 106);
+    cluster.leads("s2");
+    controller.data_server_failed("s1");
+    cluster.wait_for_leader("s2", TERM + 1).await;
+    // The worker asks s1 again and again
+    for _ in 0..100 {
+        cluster.misses_fence("s1");
+    }
+    eventually(|| cluster.calls_of("s1", "NewTerm").len() > 2).await;
+
+    cluster
+        .change(|parent| {
+            parent.split.get_or_insert_default().phase = SplitPhase::Finalize.into();
+            parent.term += 1;
+            parent.leader = None.into();
+            parent.status = ShardStatus::Election.into();
+        })
+        .await;
+    cluster.fences("s2", TERM + 1, 107);
+    cluster.fences("s3", TERM + 1, 107);
+    controller.complete(&cluster.split().await).await.unwrap();
+    assert_eq!(cluster.shard().await.status, ShardStatus::Deleting);
+    let last = format!("shard=5 term={}", TERM + 2);
+    assert_eq!(cluster.calls_of("s1", "NewTerm").last(), Some(&last));
+    oxia_rt::sleep(10 * cluster.periods.retry).await;
+    assert_eq!(cluster.calls_of("s1", "NewTerm").last(), Some(&last));
     controller.close().await;
 }

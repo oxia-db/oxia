@@ -1,0 +1,82 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! What a leader sends the entries to another member for.
+
+use oxia_proto::io::oxia::proto::v1::Int32HashRange;
+use oxia_rpc::headers::{
+    METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
+    METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
+};
+
+/// What a leader sends the entries for.
+#[derive(Debug)]
+pub(in crate::state::leader::quorum) enum Target {
+    /// A follower of the shard.
+    Follower {
+        /// Whether it gets the advances of the commit offset once it has every
+        /// entry, as the term pins `FEATURE_COMMIT_ADVERTISEMENT`.
+        advertise_commit: bool,
+    },
+    /// A member of another shard that observes this one, such as a split child. It
+    /// always gets the advances of the commit offset. One that holds no entry is seeded
+    /// with a snapshot that holds one.
+    Observer {
+        /// The headers of the streams to the member of a split child.
+        split_metadata: Vec<(&'static str, String)>,
+    },
+}
+
+impl Target {
+    pub(in crate::state::leader::quorum) fn is_observer(&self) -> bool {
+        matches!(self, Target::Observer { .. })
+    }
+}
+
+/// The headers of the streams of a split observer, as Go's `withSplitMetadata`:
+/// the hash range of the child, and the one of the parent if known. None for
+/// any other observer.
+pub(in crate::state::leader::quorum) fn split_metadata(
+    split_hash_range: Option<&Int32HashRange>,
+    split_parent_hash_range: Option<&Int32HashRange>,
+) -> Vec<(&'static str, String)> {
+    let Some(range) = split_hash_range else {
+        return Vec::new();
+    };
+    let mut metadata = vec![
+        (
+            METADATA_SPLIT_HASH_RANGE_MIN,
+            range.min_hash_inclusive.to_string(),
+        ),
+        (
+            METADATA_SPLIT_HASH_RANGE_MAX,
+            range.max_hash_inclusive.to_string(),
+        ),
+    ];
+    if let Some(parent) = split_parent_hash_range {
+        metadata.push((
+            METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
+            parent.min_hash_inclusive.to_string(),
+        ));
+        metadata.push((
+            METADATA_SPLIT_PARENT_HASH_RANGE_MAX,
+            parent.max_hash_inclusive.to_string(),
+        ));
+    }
+    metadata
+}
+
+#[cfg(test)]
+#[path = "../../../../test/state/leader/quorum/sender/target.rs"]
+mod tests;

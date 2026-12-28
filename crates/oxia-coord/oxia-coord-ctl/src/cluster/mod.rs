@@ -11,6 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
 //! What the coordinator that leads runs, as `oxiad/coordinator/runtime` is in Go, with the rounds of its
 //! `scheduler`. Its reconciler, which applies the configuration, is `oxia-coord-reconciler`, as Go's
 //! `reconciler` is beside its runtime: it calls the public methods of the [`Cluster`].

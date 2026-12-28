@@ -125,27 +125,27 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
                 self.send_response(msg, MsgType::HealthCheckOk, &process);
             }
             (_, Some(OxiaProto::NewTermRequest(request))) => {
-                let response = self.call::<NewTermResponse>(internal, NEW_TERM, &request);
+                let response = self.call::<NewTermResponse>(internal, NEW_TERM, request);
                 self.reply(msg, MsgType::NewTermResponse, response.await);
             }
             (_, Some(OxiaProto::BecomeLeaderRequest(request))) => {
-                let response = self.call::<BecomeLeaderResponse>(internal, BECOME_LEADER, &request);
+                let response = self.call::<BecomeLeaderResponse>(internal, BECOME_LEADER, request);
                 self.reply(msg, MsgType::BecomeLeaderResponse, response.await);
             }
             (_, Some(OxiaProto::AddFollowerRequest(request))) => {
-                let response = self.call::<AddFollowerResponse>(internal, ADD_FOLLOWER, &request);
+                let response = self.call::<AddFollowerResponse>(internal, ADD_FOLLOWER, request);
                 self.reply(msg, MsgType::AddFollowerResponse, response.await);
             }
             (_, Some(OxiaProto::TruncateRequest(request))) => {
-                let response = self.call::<TruncateResponse>(internal, TRUNCATE, &request);
+                let response = self.call::<TruncateResponse>(internal, TRUNCATE, request);
                 self.reply(msg, MsgType::TruncateResponse, response.await);
             }
             (_, Some(OxiaProto::GetStatusRequest(request))) => {
-                let response = self.call::<GetStatusResponse>(internal, GET_STATUS, &request);
+                let response = self.call::<GetStatusResponse>(internal, GET_STATUS, request);
                 self.reply(msg, MsgType::GetStatusResponse, response.await);
             }
             (_, Some(OxiaProto::DeleteShardRequest(request))) => {
-                let response = self.call::<DeleteShardResponse>(internal, DELETE_SHARD, &request);
+                let response = self.call::<DeleteShardResponse>(internal, DELETE_SHARD, request);
                 self.reply(msg, MsgType::DeleteShardResponse, response.await);
             }
             (msg_type, _) => {

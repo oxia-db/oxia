@@ -11,6 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
 //! The Oxia coordinator, as `oxiad/coordinator` is in Go.
 //!
 //! A [`Coordinator`] is made in a context, from its [configuration](oxia_coord_config), and starts once it is

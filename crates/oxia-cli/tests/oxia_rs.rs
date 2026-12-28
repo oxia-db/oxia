@@ -18,13 +18,12 @@
 
 use std::process::{Command, Output};
 
-/// The start of the line that a server logs once it is ready, up to the port of the clients.
 #[cfg(target_os = "linux")]
-const PUBLIC_PORT: &str = r#"Started Grpc server grpc_server="public" bind_address=127.0.0.1:"#;
+use fixtures::*;
 
-/// The one that follows it, of a data server, up to the port of the cluster.
 #[cfg(target_os = "linux")]
-const INTERNAL_PORT: &str = r#"Started Grpc server grpc_server="internal" bind_address=127.0.0.1:"#;
+#[path = "oxia_rs/fixtures.rs"]
+mod fixtures;
 
 fn oxia_rs(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_oxia-rs"))
@@ -401,6 +400,45 @@ async fn test_standalone_names_the_client_of_a_call() {
     assert_names_the_client(&server.stop("TERM"), &lines);
 }
 
+/// A server whose port breaks ends its process as a panic does, without waiting for its other slots, which
+/// give their calls 5 s to end: here one that watches the health. The log says why.
+#[cfg(target_os = "linux")]
+#[compio::test]
+async fn test_servers_exit_as_soon_as_a_port_breaks() {
+    use std::time::{Duration, Instant};
+
+    for command in ["server", "standalone"] {
+        let dir = TempDir::new(&format!("{command}-port"));
+        let (wal, data) = (dir.path("wal"), dir.path("db"));
+        let mut args = vec![command, "-p", "127.0.0.1:0", "-m", "127.0.0.1:0"];
+        args.extend(["--wal-dir", &wal, "--data-dir", &data]);
+        if command == "server" {
+            args.extend(["-i", "127.0.0.1:0"]);
+        }
+        let mut server = RunningServer::start(&args);
+        server.wait_for(PUBLIC_PORT);
+        let port = server.public_port();
+        let watch = oxia_rt::timeout(Duration::from_secs(60), watch_health(port)).await;
+        let _watch = watch.expect("the server answers the watch");
+
+        stop_listening(&server.child, port);
+        let broken = Instant::now();
+        let status = loop {
+            if let Some(status) = server.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                broken.elapsed() < Duration::from_secs(4),
+                "{command} goes on"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(status.code(), Some(1), "{command}");
+        server.wait_for("a slot failed: every slot stops slot=\"data-");
+        server.wait_for("a data slot of the data server failed");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn test_standalone_returns_its_errors() {
@@ -625,140 +663,6 @@ fn test_standalone_prints_no_banner_with_json_logs() {
     server.wait_for("Started Grpc server");
     let logs = server.stop("TERM");
     assert_no_banner(&logs);
-}
-
-/// The banner is in `output`, with `fields` and the version, aligned as Go
-/// aligns them.
-#[cfg(target_os = "linux")]
-fn assert_banner(output: &str, fields: &[(&str, &str)]) {
-    assert!(output.starts_with("\n      ⣼⣦⡀   ⣀⣀⣀⣀⣀⣀"), "{output}");
-    let build = stdout(&oxia_rs(&["version"]));
-    let version = build
-        .lines()
-        .next()
-        .unwrap()
-        .strip_prefix("oxia-rs version ");
-    let version = ("Version", version.unwrap());
-    let width = fields.iter().map(|(name, _)| name.len()).max().unwrap();
-    for (name, value) in fields.iter().chain([&version]) {
-        let line = format!("    {name:<width$}  {value}");
-        assert!(
-            output.lines().any(|l| l.ends_with(&line)),
-            "no {line:?} in {output}"
-        );
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn assert_no_banner(output: &str) {
-    assert!(
-        !output.contains("Component") && !output.contains('⣿'),
-        "{output}"
-    );
-}
-
-/// Calls `method` of the server on `port` with `message`, as the coordinator of
-/// the instance `a` does, whatever the server answers.
-#[cfg(target_os = "linux")]
-async fn call(port: u16, method: &str, message: &'static [u8]) {
-    use http::{HeaderMap, HeaderName, HeaderValue};
-    use oxia_rpc::client::{Client, build_endpoint};
-
-    let instance = (
-        HeaderName::from_static("instance-id"),
-        HeaderValue::from_static("a"),
-    );
-    let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), None).unwrap();
-    let client = Client::new(endpoint.connect_lazy());
-    let headers = HeaderMap::from_iter([instance]);
-    let _ = client.invoke(method, message.into(), headers, None).await;
-}
-
-/// Checks that each of the `lines` of `logs` has the address of the client, and
-/// that none is in the span of a call.
-#[cfg(target_os = "linux")]
-fn assert_names_the_client(logs: &str, lines: &[&str]) {
-    for line in lines {
-        let line = format!("{line} peer=127.0.0.1:");
-        assert!(logs.contains(&line), "no {line:?} in {logs}");
-    }
-    assert!(!logs.contains("grpc.server"), "{logs}");
-}
-
-/// A process of `oxia-rs`, whose output is collected as it comes.
-#[cfg(target_os = "linux")]
-struct RunningServer {
-    child: std::process::Child,
-    output: std::sync::Arc<std::sync::Mutex<String>>,
-}
-
-#[cfg(target_os = "linux")]
-impl RunningServer {
-    fn start(args: &[&str]) -> RunningServer {
-        use std::io::Read;
-        use std::process::Stdio;
-
-        let mut child = Command::new(env!("CARGO_BIN_EXE_oxia-rs"))
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let output = std::sync::Arc::<std::sync::Mutex<String>>::default();
-        let readers: [Box<dyn Read + Send>; 2] = [
-            Box::new(child.stdout.take().unwrap()),
-            Box::new(child.stderr.take().unwrap()),
-        ];
-        for mut reader in readers {
-            let output = std::sync::Arc::clone(&output);
-            std::thread::spawn(move || {
-                let mut buffer = [0; 4096];
-                while let Ok(read @ 1..) = reader.read(&mut buffer) {
-                    let text = String::from_utf8_lossy(&buffer[..read]);
-                    output.lock().unwrap().push_str(&text);
-                }
-            });
-        }
-        RunningServer { child, output }
-    }
-
-    /// Waits for `text` in the output of the process.
-    fn wait_for(&self, text: &str) {
-        for _ in 0..600 {
-            if self.output.lock().unwrap().contains(text) {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        panic!("no {text:?} in {}", self.output.lock().unwrap());
-    }
-
-    fn public_port(&self) -> u16 {
-        self.port(PUBLIC_PORT)
-    }
-
-    fn internal_port(&self) -> u16 {
-        self.port(INTERNAL_PORT)
-    }
-
-    /// The port of the address that the output has after `line`.
-    fn port(&self, line: &str) -> u16 {
-        let output = self.output.lock().unwrap();
-        let (_, rest) = output.split_once(line).unwrap();
-        let digits = rest.split(|c: char| !c.is_ascii_digit()).next().unwrap();
-        digits.parse().unwrap()
-    }
-
-    /// Sends `signal` to the process, which must exit 0: its output.
-    fn stop(mut self, signal: &str) -> String {
-        let pid = self.child.id().to_string();
-        let killed = Command::new("kill").args(["-s", signal, &pid]).status();
-        assert!(killed.unwrap().success());
-        let status = self.child.wait().unwrap();
-        let output = self.output.lock().unwrap().clone();
-        assert!(status.success(), "{status}: {output}");
-        output
-    }
 }
 
 /// A directory of the test's, removed after it.

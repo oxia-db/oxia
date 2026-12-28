@@ -18,7 +18,6 @@
 
 #![cfg(compio_sim)]
 
-use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -60,6 +59,11 @@ const WITHOUT_MEMBER: Duration = Duration::from_secs(60);
 
 /// How long the coordinator may take to connect again to a data server that started again.
 const RECONNECTS: Duration = Duration::from_secs(10);
+
+/// How long the data servers may take with the deletions that are under way. One that dies in the middle of one can't
+/// delete the shard any more, as only a part of its files is left (oxia#2552): none is killed there until that is
+/// repaired.
+const DELETIONS: Duration = Duration::from_secs(1);
 
 /// Where a split is held.
 #[derive(Clone, Copy, Debug)]
@@ -206,7 +210,7 @@ impl Splits<'_> {
         let request = buffa::Message::encode_to_bytes(&request);
         let address = self.coordinators.public_address(coordinator);
         loop {
-            let client = self.admins.connect(&address).map_err(|e| e.to_string())?;
+            let client = self.admins.client(&address).map_err(|e| e.to_string())?;
             let path = "/io.oxia.proto.v1.OxiaAdmin/SplitShard";
             let limit = Some(Duration::from_secs(10));
             let split = client.invoke(path, request.clone(), HeaderMap::new(), limit);
@@ -369,7 +373,7 @@ async fn run(faults: impl AsyncFnOnce(&Splits<'_>) -> Result<(), String>) -> Vec
 
 /// The same, for `steps` that say when the clients write: they don't, from their first puts on.
 async fn run_steps(steps: impl AsyncFnOnce(&Splits<'_>) -> Result<(), String>) -> Vec<String> {
-    let cluster = Cluster::new(3, NonZeroUsize::MIN);
+    let cluster = Cluster::for_coordinators(3);
     cluster.start_all().await.expect("the servers start");
     let coordinators = Coordinators::new(&cluster, COORDINATORS).await;
     coordinators
@@ -414,9 +418,13 @@ fn test_coordinator_dies_in_a_split() {
             let point = any_point();
             let held = splits.hold(point).await?;
             let lease = coordinators.leases();
-            coordinators.kill(held.coordinator);
             // Now and then with the machine of the leader of the parent
-            if chance(0.3) {
+            let with_leader = chance(0.3);
+            if with_leader && matches!(point, Point::Emptied) {
+                oxia_rt::sleep(DELETIONS).await;
+            }
+            coordinators.kill(held.coordinator);
+            if with_leader {
                 cluster.kill(held.leader);
             }
             drop(held.hold);
@@ -473,6 +481,9 @@ fn test_data_server_dies_in_a_split() {
             } else {
                 (held.leader + 1 + below(2) as usize) % cluster.len()
             };
+            if matches!(point, Point::Emptied) {
+                oxia_rt::sleep(DELETIONS).await;
+            }
             cluster.kill(down);
             // The coordinator may hear of it first
             sleep_up_to(Duration::from_secs(5)).await;

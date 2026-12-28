@@ -44,6 +44,10 @@ use oxia_rpc::server::GrpcServer;
 use crate::handler::{AdminService, HealthService};
 use crate::leadership::Leadership;
 
+#[cfg(test)]
+#[path = "test/slot.rs"]
+mod tests;
+
 /// Makes the provider of the metadata, on the slot.
 pub type NewMetadataProvider<P> =
     dyn Fn(CancellationToken, &MetadataConfig) -> Result<P, MetadataError> + Send + Sync;

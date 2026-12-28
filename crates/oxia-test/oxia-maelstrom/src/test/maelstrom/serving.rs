@@ -16,7 +16,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 
 use grpc_compio::transport;
-use oxia_server::error::DataServerError;
+use oxia_ds_server::error::DataServerError;
 
 use super::*;
 

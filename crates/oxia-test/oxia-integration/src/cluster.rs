@@ -18,10 +18,10 @@ use std::path::PathBuf;
 
 use compio_sim::fs::Disk;
 use compio_sim::machine::{self, Machine};
-use oxia_config::Config;
-use oxia_server::DataServer;
-use oxia_server::error::DataServerError;
-use oxia_shard::replication::ReplicationProviderFactory;
+use oxia_ds_config::Config;
+use oxia_ds_server::DataServer;
+use oxia_ds_server::error::DataServerError;
+use oxia_ds_shard::transport::ReplicationProviderFactory;
 
 use crate::fs::SimFileFs;
 use crate::host::Host;
@@ -40,11 +40,11 @@ pub const DATABASE_DIR: &str = "/oxia/db";
 /// The directory of the WAL of a server, on the disk of its machine.
 pub const WAL_DIR: &str = "/oxia/wal";
 
-/// Where a server puts the files of a snapshot that it installs for `shard`, on
-/// the disk of its machine, until it has them all.
+/// Where a server puts the files of the snapshots that it installs for `shard`, on
+/// the disk of its machine, until it has them all: each in a directory of its own there.
 #[must_use]
 pub fn install_dir(shard: i64) -> PathBuf {
-    format!("{DATABASE_DIR}/snapshots/shard-{shard}/install").into()
+    format!("{DATABASE_DIR}/snapshots/shard-{shard}").into()
 }
 
 /// A cluster of data servers in a simulation of compio-sim's, whose every
@@ -109,6 +109,22 @@ impl Cluster {
         }
     }
 
+    /// A cluster for the real [`Coordinators`](crate::Coordinators): `servers` stopped servers of one core each, whose
+    /// logs have segments of 1 MiB, and not 64.
+    ///
+    /// The simulated disk copies a whole segment at each sync, so a scenario whose clients write all the time takes a
+    /// tenth of the time, and of the memory. None of its values can be as large as a segment.
+    ///
+    /// # Panics
+    ///
+    /// Outside a simulation of compio-sim's.
+    #[must_use]
+    pub fn for_coordinators(servers: usize) -> Cluster {
+        Cluster::with_config(servers, NonZeroUsize::MIN, |config| {
+            config.storage.wal.segment_size = Some(1024 * 1024);
+        })
+    }
+
     /// How many servers the cluster has.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -165,7 +181,7 @@ impl Cluster {
     ///
     /// # Errors
     ///
-    /// As [`Lifecycle::bootstrap`](oxia_server::Lifecycle::bootstrap), whose
+    /// As [`Lifecycle::bootstrap`](oxia_ds_server::Lifecycle::bootstrap), whose
     /// process then ends.
     ///
     /// # Panics

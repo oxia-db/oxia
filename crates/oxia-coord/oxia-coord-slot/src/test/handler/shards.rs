@@ -12,15 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::rc::Rc;
+
+use oxia_async::CancellationToken;
+use oxia_coord_ctl::cluster::ClusterPeriods;
 use oxia_coord_ctl::rpc::tests::{FakeDataServers, get_status_response};
-use oxia_coord_metadata::MemoryProvider;
+use oxia_coord_metadata::{MemoryProvider, Metadata};
 use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, HashRange, NamespaceStatus, ShardMetadata, ShardStatus,
 };
 use oxia_proto::replication::ServingStatus;
 
 use super::*;
-use crate::tests::fixtures::{Fixture, boot, data_server, data_servers, namespace, serve};
+use crate::tests::fixtures::{Fixture, NAME, boot, data_server, data_servers, namespace, serve};
 
 /// The configuration and the status of a cluster with the shard 1 of the namespace `ns-1`.
 fn cluster() -> (ClusterConfiguration, ClusterStatus) {
@@ -123,4 +127,25 @@ async fn test_management_server_split_shard_at_a_hash() {
     let error = again.await.unwrap_err();
     assert_eq!(error.message(), "shard 1 already has an active split");
     leader.close().await.unwrap();
+}
+
+/// A split that comes as the coordinator stops to lead is for the one that leads next.
+#[compio::test]
+async fn test_management_server_split_shard_of_a_cluster_that_closes() {
+    let (config, status) = cluster();
+    let fixture = Fixture::with(config, status).await;
+    let provider = MemoryProvider::new(&fixture.store, NAME);
+    let metadata = Metadata::new(CancellationToken::new(), provider, NAME);
+    metadata.become_leader().await.unwrap();
+    let cluster = Cluster::new(
+        CancellationToken::new(),
+        ClusterPeriods::default(),
+        Rc::clone(&metadata),
+        Rc::new(FakeDataServers::default()),
+    );
+    cluster.close().await;
+    let refused = split(&cluster, &request("ns-1", 1, None)).await;
+    let error = ProtocolError::from_status(&refused.unwrap_err());
+    assert_eq!(error, Some(ProtocolError::NotInitialized));
+    metadata.close().await;
 }

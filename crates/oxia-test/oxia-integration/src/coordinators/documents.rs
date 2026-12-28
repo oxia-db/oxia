@@ -25,10 +25,14 @@ use oxia_coord_metadata::error::MetadataError;
 use oxia_coord_metadata::{
     Document, DocumentKind, MemoryProvider, MetadataProvider, Version, Versioned,
 };
+use oxia_ds_server::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::ClusterStatus;
-use oxia_server::CancellationToken;
 
 use super::record::{Link, Record, Step};
+
+#[cfg(test)]
+#[path = "../test/coordinators/documents.rs"]
+mod tests;
 
 /// How long the leadership of a coordinator that is gone lasts, as the Lease of Kubernetes.
 pub(super) const LEASE: Duration = Duration::from_secs(15);

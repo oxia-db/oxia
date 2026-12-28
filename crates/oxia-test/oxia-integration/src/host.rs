@@ -23,9 +23,9 @@ use bytes::Bytes;
 use compio_sim::machine::{self, Datacenter, Machine};
 use compio_sim::process::{self, Process};
 use http::HeaderMap;
+use oxia_ds_server::{CancellationToken, Lifecycle};
 use oxia_rpc::client::ClientPool;
 use oxia_rt::{sleep, spawn, timeout};
-use oxia_server::{CancellationToken, Lifecycle};
 use tokio::sync::oneshot;
 
 const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
@@ -160,7 +160,7 @@ async fn serve(addresses: &[String]) -> bool {
     let pool = ClientPool::new(None, None);
     let timeout = Some(Duration::from_secs(1));
     for address in addresses {
-        let client = pool.connect(address).expect("an address is a valid one");
+        let client = pool.client(address).expect("an address is a valid one");
         let checked = client.invoke(HEALTH_CHECK, Bytes::new(), HeaderMap::new(), timeout);
         if checked.await.is_err() {
             return false;

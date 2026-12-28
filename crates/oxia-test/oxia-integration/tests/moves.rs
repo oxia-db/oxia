@@ -18,7 +18,6 @@
 #![cfg(compio_sim)]
 
 use std::net::SocketAddr;
-use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use compio_sim::rand::{below, chance};
@@ -36,6 +35,11 @@ const KEYS: usize = 4;
 
 /// How many points a seed takes: each costs seconds, and the seeds together take them all.
 const ROUNDS: usize = 2;
+
+/// How long the data servers may take to make the shards that they get, and to delete those that they had. One that dies
+/// in the middle of it can't open the shard any more (oxia#2631), nor delete it (oxia#2552): none is killed there until
+/// both are repaired.
+const FILES: Duration = Duration::from_secs(1);
 
 /// The annotation of the configuration that confirms the drain of a data server, whose name is free from then on.
 const CONFIRMED: &str = "confirmed-drained-data-servers";
@@ -179,7 +183,7 @@ fn test_overtaken_drain() {
 #[test]
 fn test_data_servers_move_to_other_addresses() {
     scenario("test_data_servers_move_to_other_addresses", || async move {
-        let cluster = Cluster::new(3, NonZeroUsize::MIN);
+        let cluster = Cluster::for_coordinators(3);
         cluster.start_all().await.expect("the servers start");
         let coordinators = Coordinators::new(&cluster, 2).await;
         coordinators
@@ -232,7 +236,7 @@ fn test_data_servers_move_to_other_addresses() {
 /// at one of `points`, by one of `losses`. One of the two data servers can die then: the one that joins is back later,
 /// and the one that leaves is drained without it.
 async fn replace_data_servers(points: &[Point], losses: &[Loss]) -> Vec<String> {
-    let cluster = Cluster::new(4, NonZeroUsize::MIN);
+    let cluster = Cluster::for_coordinators(4);
     cluster.start_all().await.expect("the servers start");
     let coordinators = Coordinators::new(&cluster, 2).await;
     let mut spare = 3;
@@ -275,6 +279,7 @@ async fn replace_data_servers(points: &[Point], losses: &[Loss]) -> Vec<String> 
             lease = coordinators.leases();
             let down = [Some(joins), Some(leaves), None][below(3) as usize];
             if let Some(down) = down {
+                oxia_rt::sleep(FILES).await;
                 cluster.kill(down);
             }
             let loss = losses[below(losses.len() as u64) as usize];

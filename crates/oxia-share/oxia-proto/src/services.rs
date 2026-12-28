@@ -14,7 +14,8 @@
 
 //! The services that the data server serves, generated at build time by
 //! grpc-compio's generator: a trait to implement for each, and the server that
-//! passes it the calls.
+//! passes it the calls. And the clients of the methods that Oxia calls itself, whose messages are
+//! owned ([`MessageCodec`]).
 //!
 //! The handlers get their requests decoded ([`RequestCodec`]), most of them as a
 //! [`RequestView`], but for those of the streams of the replication, which the
@@ -189,6 +190,63 @@ impl<T: FromWire> Decoder for RequestCodec<T> {
             Status::internal(format!("error decoding the request message: {error}"))
         })
     }
+}
+
+/// The codec of a client, whose requests are `Req`, and its responses `Res`.
+#[derive(Debug)]
+pub struct MessageCodec<Req, Res>(PhantomData<fn(Req) -> Res>);
+
+impl<Req, Res> Default for MessageCodec<Req, Res> {
+    fn default() -> Self {
+        MessageCodec(PhantomData)
+    }
+}
+
+impl<Req: Message + 'static, Res: Message + 'static> Codec for MessageCodec<Req, Res> {
+    type Encode = Req;
+    type Decode = Res;
+    type Encoder = MessageCodec<Req, Res>;
+    type Decoder = MessageCodec<Req, Res>;
+
+    fn encoder(&mut self) -> MessageCodec<Req, Res> {
+        MessageCodec::default()
+    }
+
+    fn decoder(&mut self) -> MessageCodec<Req, Res> {
+        MessageCodec::default()
+    }
+}
+
+impl<Req: Message, Res> Encoder for MessageCodec<Req, Res> {
+    type Item = Req;
+    type Error = Status;
+
+    fn encode(&mut self, request: Req, buf: &mut EncodeBuf<'_>) -> Result<(), Status> {
+        buf.put(request.encode_to_bytes());
+        Ok(())
+    }
+}
+
+impl<Req, Res: Message> Decoder for MessageCodec<Req, Res> {
+    type Item = Res;
+    type Error = Status;
+
+    fn decode(&mut self, buf: &mut DecodeBuf<'_>) -> Result<Option<Res>, Status> {
+        decode_response(&buf.copy_to_bytes(buf.remaining())).map(Some)
+    }
+}
+
+/// The response in `bytes`.
+///
+/// # Errors
+///
+/// `Internal`, as grpc-go fails a response that doesn't decode.
+pub fn decode_response<M: Message>(bytes: &[u8]) -> Result<M, Status> {
+    M::decode_from_slice(bytes).map_err(|error| {
+        Status::internal(format!(
+            "grpc: failed to unmarshal the received message: {error}"
+        ))
+    })
 }
 
 /// The clients that know `OxiaClient` by its former name get the same service.

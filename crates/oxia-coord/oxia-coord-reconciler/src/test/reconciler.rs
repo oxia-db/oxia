@@ -128,8 +128,8 @@ async fn test_cluster_reconciler_reconcile_with_retries_retries_configuration_lo
     leader.close().await;
 }
 
-/// A coordinator that takes over with an older configuration than the one of the last leader doesn't take what is new for what was removed. Go's
-/// TestNamespaceReconcilerReconcileKeepsNamespaceOnConfigurationLoadError.
+/// A coordinator that takes over with an older configuration than the one of the last leader doesn't take what is new
+/// for what was removed. Go's TestNamespaceReconcilerReconcileKeepsNamespaceOnConfigurationLoadError.
 #[compio::test]
 async fn test_an_older_configuration_removes_nothing() {
     let names = ["s1", "s2", "s3", "s4"];
@@ -351,5 +351,37 @@ async fn test_a_namespace_is_deleted_in_the_middle_of_a_split() {
         .wait_for(|status| status.namespaces.is_empty())
         .await;
     eventually(|| leader.shard_ids().is_empty()).await;
+    leader.close().await;
+}
+
+/// The worker of a cluster that closes before its controllers have started ends by itself: there is nothing to
+/// apply the configuration to.
+#[compio::test]
+async fn test_reconcile_changes_ends_with_a_cluster_that_never_starts() {
+    let fixture = Fixture::new(config(&["s1"], &[]), status(&[])).await;
+    let metadata = fixture.standby("coordinator-0").await;
+    metadata.become_leader().await.unwrap();
+    // A store that fails leaves no snapshot of the status, which can't be read again
+    fixture.faults.status_stores.set(1);
+    metadata.allocate_shard_ids(1).await.unwrap_err();
+    fixture.faults.status_loads.set(usize::MAX);
+    let leader = start(&fixture, metadata);
+    settle().await;
+    assert_eq!(Rc::strong_count(&leader.reconciler), 2);
+    leader.cluster.close().await;
+    eventually(|| Rc::strong_count(&leader.reconciler) == 1).await;
+    assert!(leader.states().is_empty());
+    leader.close().await;
+}
+
+#[compio::test]
+async fn test_reconciler_debug() {
+    let fixture = Fixture::new(config(&["s1"], &[]), status(&[])).await;
+    let leader = lead(&fixture).await;
+    let debug = format!("{:?}", leader.reconciler);
+    assert!(
+        debug.starts_with("Reconciler { cluster: Cluster {"),
+        "{debug}"
+    );
     leader.close().await;
 }

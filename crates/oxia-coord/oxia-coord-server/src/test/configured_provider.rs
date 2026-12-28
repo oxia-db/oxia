@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_proto::io::oxia::proto::v1::ClusterStatus;
+use oxia_proto::io::oxia::proto::v1::{ClusterConfiguration, ClusterStatus};
+use oxia_tls::tests::TempDir;
 
 use super::*;
 use crate::tests::fixtures::NAME;
@@ -53,7 +54,7 @@ async fn test_configured_provider_in_memory() {
 #[cfg(not(compio_sim))]
 #[compio::test]
 async fn test_configured_provider_on_kubernetes() {
-    use oxia_tls::tests::{Authority, TempDir};
+    use oxia_tls::tests::Authority;
 
     let dir = TempDir::new("configured-provider");
     let server = ApiServer {
@@ -85,4 +86,46 @@ async fn test_configured_provider_on_kubernetes() {
     let (led, ()) = tokio::join!(provider.become_leader(), async { ctx.cancel() });
     assert!(matches!(led, Err(MetadataError::Closed)), "{led:?}");
     provider.close().await;
+}
+
+/// Each call goes to the provider that the configuration names, which keeps the files that it names.
+#[compio::test]
+async fn test_configured_provider_in_files() {
+    let dir = TempDir::new("configured-provider-files");
+    for provider_name in [PROVIDER_FILE, PROVIDER_MEMORY] {
+        let mut config = MetadataConfig {
+            name: NAME.to_owned(),
+            provider_name: provider_name.to_owned(),
+            ..MetadataConfig::default()
+        };
+        config.file.dir = dir.path("").into();
+        config.file.status_name = "status.json".into();
+        config.file.config_name = "cluster.yaml".into();
+        let provider = ConfiguredProvider::try_new(CancellationToken::new(), &config).unwrap();
+        provider.become_leader().await.unwrap();
+        assert_eq!(provider.leader().as_deref(), Some(NAME));
+        let config = ClusterConfiguration::default();
+        let (stored, ()) = tokio::join!(
+            provider.store(&config, &Version::Missing),
+            provider.config_changed()
+        );
+        let loaded = provider.load::<ClusterConfiguration>().await.unwrap();
+        assert_eq!((loaded.document, loaded.version), (config, stored.unwrap()));
+        provider.close().await;
+        provider.leadership_lost().await;
+    }
+    for name in ["status.json", "cluster.yaml"] {
+        assert!(std::fs::exists(dir.path(name)).unwrap(), "{name}");
+    }
+}
+
+#[cfg(not(compio_sim))]
+#[test]
+fn test_configured_provider_outside_of_a_pod() {
+    let config = MetadataConfig {
+        provider_name: PROVIDER_CONFIGMAP.to_owned(),
+        ..MetadataConfig::default()
+    };
+    let error = ConfiguredProvider::try_new(CancellationToken::new(), &config).unwrap_err();
+    assert!(error.to_string().contains("no Kubernetes here"), "{error}");
 }

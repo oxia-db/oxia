@@ -82,7 +82,7 @@ How each thing a Go test relies on converts:
 | Fakes of the director, dispatcher and controllers | The real ones, on a disk of the test's: a service gets its shard from a director, as in a server. Only the other servers are fakes: the followers of a leader, behind `ReplicationProvider`. |
 | `MockedClock`, and waits in real time | A unit test runs on compio and its real clock (D48). Logic that depends on time takes the time as an argument, or is a function of durations, and is tested as such; a loop is tested by its effect, with a short interval, never by asserting an exact time or that something hasn't happened yet. A test that needs an exact deadline, or a fixed timeout too long to wait out, is a scenario of the simulation (§5), in virtual time. |
 | A Pebble store and a log in a temporary directory | roble and the log on roble's simulated filesystem, or on a temporary directory where the test is about real files. |
-| `errorfs`, the crashable filesystem, `os.Chmod` | The simulated filesystem, which fails any single operation and crashes on command. It renames files only: a test that renames directories, as the installation of a snapshot does, runs on `DirFs`, a layer over it in the tests of `oxia-db`. |
+| `errorfs`, the crashable filesystem, `os.Chmod` | The simulated filesystem, which fails any single operation and crashes on command. It renames files only: a test that renames directories, as the installation of a snapshot does, runs on `DirFs`, a layer over it in the tests of `oxia-ds-db`. |
 | Failpoints | The same names (§4). |
 | A server on `localhost:0` | The same, on compio, on a task of its own, and on ports that the test picks: it waits until their health service answers. |
 | Unexported constructors and struct literals in white-box tests | Tests inside the module they test. |
@@ -143,7 +143,8 @@ Go client and the Go servers in theirs. They are not run from Go against a Rust 
   between the two shows there.
 
 **Maelstrom with both** needs a launcher that Maelstrom runs for every node, and that
-starts the Go node or the Rust node by the node's id.
+starts the Go node or the Rust node by the node's id. Go's adapter of Maelstrom sends its
+streams without the term of the leader, so no Go node can lead a Rust one there until it does.
 
 ## 4. Failpoints
 
@@ -273,8 +274,11 @@ the real compio. It appears in no test of theirs.
   above are built, the scenarios check each key with the `History` of their puts
   (acknowledged, refused or unknown) once the followers have caught up
   (`wait_caught_up`, `check_history`), and compare the records of the members, each of
-  which leads in turn (`check_members`). A nightly run also draws the shape of the cluster
-  from the seed.
+  which leads in turn (`check_members`). Those with real coordinators also check what these
+  did (`Coordinators::check`): a term of a shard is of one coordinator and has one leader,
+  nothing in the status goes back, no shard loses two members at once, and a data server is
+  drained only once each shard that had it has caught up without it. A nightly run also
+  draws the shape of the cluster from the seed.
 
   These scenarios hold the shard to what its design relies on:
 
@@ -300,7 +304,7 @@ the real compio. It appears in no test of theirs.
   | The data servers move to other addresses, one after the other, and a coordinator dies on the way | The members of each shard get the new ones, by an election, and no acknowledged write is lost | `tests/moves.rs` |
   | A coordinator dies or is overtaken as it deletes namespaces, which can be made again meanwhile | They are gone, no deleted shard comes back, and those made again have other shards | `tests/configuration.rs` |
   | Nobody can read the configuration any more, and the coordinator dies | Nothing is taken away, the shards still get a leader, and all goes on once it is repaired | `tests/configuration.rs` |
-  | A data server restarts at once, closes, dies, loses power, or is cut off | Another one leads its shards, or itself again, and it catches up once it is back | `tests/failures.rs` |
+  | A data server restarts at once, closes, dies, or is cut off | Another one leads its shards, or itself again, and it catches up once it is back | `tests/failures.rs` |
   | The data server that is elected is cut off before it hears that it leads | The shard takes writes as soon as a majority of its members is reached | `tests/failures.rs` |
   | A member of a child has the first entries of the parent in its log, and the others only a snapshot, as the child elects its first leader | The one that is behind doesn't lead, and gets the rest | `tests/coordinator_splits.rs` |
   | The same, and that leader dies before the member has caught up | The third one leads, and no acknowledged write is lost | `tests/coordinator_splits.rs` |
@@ -326,14 +330,16 @@ the real compio. It appears in no test of theirs.
   `OXIA_SIM_LOG=1`, the replay writes the logs of the servers, with the virtual time.
 - `just sim-nextest [seeds] [checked]` runs them as CI does, on cargo-nextest, a process
   per test, and `just sim-archive` builds them once into an archive that nextest runs in
-  shards (`--archive-file .. --partition count:k/n`). `just sim-check` runs clippy on
+  shards (`--archive-file .. --partition slice:k/n`). `just sim-check` runs clippy on
   the simulated build.
 - **Seed tiers.** The seeds grow with the distance from a change: a pull request runs a
   few per scenario (the first checked to replay), a push to main more, and the nightly
-  run thousands, in 8 shards each (`rust.yaml`, `sim-nightly.yaml`). A pull request's
-  shards split the scenarios, and the others' the seeds: each runs every scenario, on a
-  range of seeds. A scenario that costs more runs fewer, so that a shard of a pull
-  request stays within minutes.
+  run a thousand, other ones each night, in 8 shards each (`rust.yaml`,
+  `sim-nightly.yaml`). A pull request's shards split the scenarios, and the others' the
+  seeds: each runs every scenario, on a range of seeds. A scenario that costs more runs
+  fewer, so that a shard of a pull request stays within minutes, and the nightly run has
+  as many seeds as fit in its hours: one that is cut off loses the same scenarios every
+  night.
 - CI's required check is `Simulation (compio-sim)`: it passes when the simulated lint,
   the build and every shard passed.
 
