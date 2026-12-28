@@ -113,6 +113,9 @@ const GO_LEADER_HINT: &str = "CAoSGG94aWE6IG5vZGUgaXMgbm90IGxlYWRlchpsCih0eXBlLm
 /// As `GO_LEADER_HINT`, with `WithLeaderHint(-7, "l")`.
 const GO_LEADER_HINT_OF_A_NEGATIVE_SHARD: &str = "CAoSGG94aWE6IG5vZGUgaXMgbm90IGxlYWRlchpjCih0eXBlLmdvb2dsZWFwaXMuY29tL2dvb2dsZS5ycGMuRXJyb3JJbmZvEjcKEk5PREVfSVNfTk9UX0xFQURFUhIHb3hpYS5pbxoLCgVzaGFyZBICLTcaCwoGbGVhZGVyEgFs";
 
+/// As `GO_LEADER_HINT`, with `WithCoordinatorLeaderHint("coordinator:6651")`.
+const GO_COORDINATOR_LEADER_HINT: &str = "CAoSGG94aWE6IG5vZGUgaXMgbm90IGxlYWRlchpxCih0eXBlLmdvb2dsZWFwaXMuY29tL2dvb2dsZS5ycGMuRXJyb3JJbmZvEkUKEk5PREVfSVNfTk9UX0xFQURFUhIHb3hpYS5pbxomChJjb29yZGluYXRvci1sZWFkZXISEGNvb3JkaW5hdG9yOjY2NTE";
+
 /// As `GO_LEADER_HINT`, of `errors.Wrapf(ErrInvalidSessionTimeout,
 /// "timeoutMs=%d", 1000)`.
 const GO_WRAPPED: &str = "CAMSLXRpbWVvdXRNcz0xMDAwOiBveGlhOiBpbnZhbGlkIHNlc3Npb24gdGltZW91dBpOCih0eXBlLmdvb2dsZWFwaXMuY29tL2dvb2dsZS5ycGMuRXJyb3JJbmZvEiIKF0lOVkFMSURfU0VTU0lPTl9USU1FT1VUEgdveGlhLmlv";
@@ -169,7 +172,7 @@ fn test_status_with_leader_hint() {
         (1, "leader:6648", GO_LEADER_HINT),
         (-7, "l", GO_LEADER_HINT_OF_A_NEGATIVE_SHARD),
     ] {
-        let hint = LeaderHint { shard, leader };
+        let hint = LeaderHint::Shard { shard, leader };
         let status = ProtocolError::NodeIsNotLeader
             .status(ProtocolError::NodeIsNotLeader.to_string(), Some(hint));
         assert_eq!(
@@ -185,17 +188,52 @@ fn test_status_with_leader_hint() {
 }
 
 #[test]
-fn test_status_with_an_empty_leader_hint() {
-    let hint = LeaderHint {
-        shard: 1,
-        leader: "",
+fn test_status_with_coordinator_leader_hint() {
+    let hint = LeaderHint::Coordinator {
+        leader: "coordinator:6651",
     };
     let status = ProtocolError::NodeIsNotLeader
         .status(ProtocolError::NodeIsNotLeader.to_string(), Some(hint));
     assert_eq!(
-        format!("{status:?}"),
-        format!("{:?}", Status::from(ProtocolError::NodeIsNotLeader))
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::NodeIsNotLeader)
     );
+    assert_eq!(
+        coordinator_leader(&status).as_deref(),
+        Some("coordinator:6651")
+    );
+    assert_eq!(
+        encode_details(&status).as_deref(),
+        Some(GO_COORDINATOR_LEADER_HINT)
+    );
+    // The leader of a shard isn't the one of the coordinators
+    let hint = LeaderHint::Shard {
+        shard: 1,
+        leader: "leader:6648",
+    };
+    let status = ProtocolError::NodeIsNotLeader.status("", Some(hint));
+    assert_eq!(coordinator_leader(&status), None);
+    assert_eq!(coordinator_leader(&Status::new(Code::Unknown, "")), None);
+}
+
+/// A status whose leader isn't known has no hint: that of a shard, or of the coordinators.
+#[test]
+fn test_status_with_an_empty_leader_hint() {
+    for hint in [
+        LeaderHint::Shard {
+            shard: 1,
+            leader: "",
+        },
+        LeaderHint::Coordinator { leader: "" },
+    ] {
+        let status = ProtocolError::NodeIsNotLeader
+            .status(ProtocolError::NodeIsNotLeader.to_string(), Some(hint));
+        assert_eq!(
+            format!("{status:?}"),
+            format!("{:?}", Status::from(ProtocolError::NodeIsNotLeader))
+        );
+        assert_eq!(coordinator_leader(&status), None);
+    }
 }
 
 #[test]
