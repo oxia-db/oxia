@@ -20,7 +20,7 @@ use std::collections::btree_map::Entry;
 use std::rc::Rc;
 
 use buffa::EnumValue;
-use oxia_async::CancellationToken;
+use oxia_async::{CancellationToken, Tasks};
 use oxia_ds_db::{DatabaseReader, DbReader};
 use oxia_metrics::{KeyValue, SyncGauge, Unit, new_sync_gauge};
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
@@ -29,7 +29,7 @@ use roble::Fs;
 
 use super::Quorum;
 use super::quorum::State;
-use super::sender::{Downstream, ReplicationSender, SnapshotMetrics, Target, split_metadata};
+use super::sender::{ReplicationSender, SnapshotMetrics, Target, split_metadata};
 use super::votes::Voter;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
@@ -115,7 +115,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let shard = &self.shard;
         let (name, head) = (&follower.name, &follower.head_entry_id);
         let member = Member::Follower(name.clone());
-        if self.state()?.downstreams.contains_key(&member) {
+        if self.state()?.senders.contains_key(&member) {
             return Ok(());
         }
         let agreed = self.agree(ctx, name, shard.inner.id, head, follower.commit_offset);
@@ -167,7 +167,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     pub(crate) async fn has_room_for(&self, name: &str) -> Result<bool, ShardError> {
         let state = self.state()?;
         let member = Member::Follower(name.to_owned());
-        Ok(!state.votes.is_full() || state.downstreams.contains_key(&member))
+        Ok(!state.votes.is_full() || state.senders.contains_key(&member))
     }
 
     /// Attaches `member`, which observes the shard for `observer`, once its log ends
@@ -192,7 +192,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             name: name.clone(),
             target_shard,
         };
-        if self.state()?.downstreams.contains_key(&member) {
+        if self.state()?.senders.contains_key(&member) {
             return Ok(());
         }
         // The commit offset of an observer is of the shard that it observes for, not of
@@ -248,7 +248,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             name: name.to_owned(),
             target_shard,
         };
-        let detached = self.state()?.downstreams.remove(&member);
+        let detached = self.state()?.senders.remove(&member);
         let Some(observer) = detached else {
             return Ok(());
         };
@@ -277,10 +277,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         db: &DbReader<F>,
     ) -> Result<(), ShardError> {
         let mut state = self.state()?;
-        let State {
-            votes, downstreams, ..
-        } = &mut *state;
-        let Entry::Vacant(place) = downstreams.entry(member) else {
+        let State { votes, senders, .. } = &mut *state;
+        let Entry::Vacant(place) = senders.entry(member) else {
             return Ok(());
         };
         let voter = match place.key() {
@@ -296,8 +294,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             Member::Follower(_) => shard.inner.id,
             Member::Observer { target_shard, .. } => *target_shard,
         };
-        place.insert(Downstream::new(ReplicationSender {
-            ctx: self.tasks.ctx().child_token(),
+        gauge.record(ack_offset);
+        let tasks = Tasks::new(self.tasks.ctx().child_token());
+        let sender = ReplicationSender {
+            ctx: tasks.ctx().clone(),
             shard: shard.clone(),
             term: self.term,
             log: self.log.clone(),
@@ -311,7 +311,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             ack_offset_gauge: gauge,
             acknowledged: Cell::default(),
             metrics: SnapshotMetrics::new(is_observer, namespace, target_shard, name),
-        }));
+        };
+        tasks.spawn(sender.run());
+        place.insert(tasks);
         state.count();
         Ok(())
     }

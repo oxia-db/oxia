@@ -87,13 +87,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Settling<F, R> {
         }
         // The writes that wait for room are in no log: the clients hear that the shard doesn't lead
         self.room.close();
-        let downstreams = {
+        let senders = {
             let mut state = self.state.borrow_mut();
             state.waiting.clear();
-            mem::take(&mut state.downstreams)
+            mem::take(&mut state.senders)
         };
-        for downstream in downstreams.into_values() {
-            downstream.close().await;
+        for sender in senders.into_values() {
+            sender.close().await;
         }
         self.in_flight.close();
         while let Some((oldest, appended)) =

@@ -22,7 +22,7 @@ mod target;
 
 pub(super) use self::replication_sender::ReplicationSender;
 pub(super) use self::snapshot_metrics::SnapshotMetrics;
-pub(super) use self::target::{Downstream, Target, split_metadata};
+pub(super) use self::target::{Target, split_metadata};
 
 #[cfg(test)]
 #[path = "../../../../test/state/leader/quorum/sender/mod.rs"]

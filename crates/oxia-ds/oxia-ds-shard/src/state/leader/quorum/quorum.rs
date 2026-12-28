@@ -30,7 +30,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use super::members::Member;
 use super::proposal::Value;
-use super::sender::Downstream;
 use super::settling::{InFlight, Settling};
 use super::votes::Votes;
 use super::{Proposal, ProposalWriter};
@@ -104,8 +103,8 @@ pub(super) struct State {
     is_frozen: bool,
     /// Who waits for a majority to hold an entry, with its offset.
     pub(super) waiting: Vec<(i64, Resolver<()>)>,
-    /// The members that get the entries.
-    pub(super) downstreams: BTreeMap<Member, Downstream>,
+    /// The members that get the entries, with the task of the sender of each.
+    pub(super) senders: BTreeMap<Member, Tasks>,
     head_offset_gauge: SyncGauge,
     commit_offset_gauge: SyncGauge,
 }
@@ -126,7 +125,7 @@ impl State {
             settled_commit: None,
             is_frozen: false,
             waiting: Vec::new(),
-            downstreams: BTreeMap::new(),
+            senders: BTreeMap::new(),
             head_offset_gauge: gauge("oxia_server_leader_head_offset", "The current head offset"),
             commit_offset_gauge: gauge(
                 "oxia_server_leader_commit_offset",

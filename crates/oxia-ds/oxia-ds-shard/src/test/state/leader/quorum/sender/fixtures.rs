@@ -17,12 +17,12 @@ use crate::log::tests::{TempDir, append_all, databases, log_config_with};
 use crate::log::{Log, WatchedOffset};
 use crate::state::leader::quorum::quorum::State;
 use crate::state::leader::quorum::sender::{
-    Downstream, ReplicationSender, SnapshotMetrics, Target, split_metadata,
+    ReplicationSender, SnapshotMetrics, Target, split_metadata,
 };
 use crate::state::leader::quorum::votes::{Voter, Votes};
 use crate::tests::files::{close_files, open_files};
 use fanwal::Log as Wal;
-use oxia_async::CancellationToken;
+use oxia_async::{CancellationToken, Tasks};
 use oxia_metrics::{KeyValue, Unit, labels_for_shard, new_sync_gauge};
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::Append;
@@ -94,7 +94,7 @@ impl Counted {
 
 /// A member that the leader sends the entries to, and what it acknowledged.
 pub(super) struct Member {
-    downstream: Downstream,
+    tasks: Tasks,
     id: String,
 }
 
@@ -107,12 +107,12 @@ impl Member {
     }
 
     pub(super) async fn close(self) {
-        self.downstream.close().await;
+        self.tasks.close().await;
     }
 
     /// Closes it, and tells whether its gauge is still there.
     pub(super) async fn close_and_look(self) -> bool {
-        self.downstream.close().await;
+        self.tasks.close().await;
         metric(ACK_OFFSET, &[&format!("id=\"{}\"", self.id)]).is_some()
     }
 }
@@ -180,8 +180,11 @@ impl Env {
         static MEMBERS: AtomicUsize = AtomicUsize::new(0);
         let id = MEMBERS.fetch_add(1, Ordering::Relaxed).to_string();
         let labels = [KeyValue::new("id", id.clone())];
-        let downstream = Downstream::new(ReplicationSender {
-            ctx: CancellationToken::new(),
+        let gauge = new_sync_gauge(ACK_OFFSET, "", Unit::NONE, &labels);
+        gauge.record(ack_offset);
+        let tasks = Tasks::new(CancellationToken::new());
+        let sender = ReplicationSender {
+            ctx: tasks.ctx().clone(),
             shard: self.shard.clone(),
             term: 1,
             log: self.reader.clone(),
@@ -193,10 +196,11 @@ impl Env {
             voter,
             target_shard: SHARD,
             ack_offset: Cell::new(ack_offset),
-            ack_offset_gauge: new_sync_gauge(ACK_OFFSET, "", Unit::NONE, &labels),
+            ack_offset_gauge: gauge,
             acknowledged: Cell::default(),
-        });
-        Member { downstream, id }
+        };
+        tasks.spawn(sender.run());
+        Member { tasks, id }
     }
 
     pub(super) async fn next_snapshot(&mut self) -> Vec<SnapshotChunk> {

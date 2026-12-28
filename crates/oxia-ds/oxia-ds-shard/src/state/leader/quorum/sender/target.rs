@@ -12,18 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A member that a leader sends the entries to.
+//! What a leader sends the entries to another member for.
 
-use oxia_async::Tasks;
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_rpc::headers::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
 };
-use roble::Fs;
-
-use super::replication_sender::ReplicationSender;
-use crate::replication::ReplicationProvider;
 
 /// What a leader sends the entries for.
 #[derive(Debug)]
@@ -46,35 +41,6 @@ pub(in crate::state::leader::quorum) enum Target {
 impl Target {
     pub(in crate::state::leader::quorum) fn is_observer(&self) -> bool {
         matches!(self, Target::Observer { .. })
-    }
-}
-
-/// Leader → another member: sends it the durable entries of the log after its last
-/// ack, a stream after another until it closes. A member that needs entries that the
-/// log trimmed gets a snapshot first.
-///
-/// Closed, it cancels the stream, and removes the files of a snapshot that it sends.
-#[derive(Debug)]
-pub(in crate::state::leader::quorum) struct Downstream {
-    tasks: Tasks,
-}
-
-impl Downstream {
-    /// Has a task send what `sending` has, in its context.
-    pub(in crate::state::leader::quorum) fn new<F, R>(sending: ReplicationSender<F, R>) -> Self
-    where
-        F: Fs + 'static,
-        R: ReplicationProvider + 'static,
-    {
-        sending.ack_offset_gauge.record(sending.ack_offset.get());
-        let tasks = Tasks::new(sending.ctx.clone());
-        tasks.spawn(sending.run());
-        Downstream { tasks }
-    }
-
-    /// Ends the stream, and waits until the files of a snapshot that it sends are gone.
-    pub(in crate::state::leader::quorum) async fn close(self) {
-        self.tasks.close().await;
     }
 }
 
