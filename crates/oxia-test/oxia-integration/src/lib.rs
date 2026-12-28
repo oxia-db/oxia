@@ -45,6 +45,8 @@ mod metrics;
 mod runner;
 #[cfg(compio_sim)]
 mod split;
+#[cfg(compio_sim)]
+mod workload;
 
 #[cfg(compio_sim)]
 pub use checks::{add_followers, check_history, check_members, wait_caught_up, wait_until};
@@ -64,3 +66,5 @@ pub use metrics::counter;
 pub use runner::{COSTLY_SHARE, ENV_PREFIX, REAL_CALLS, costly_scenario, scenario, test};
 #[cfg(compio_sim)]
 pub use split::Split;
+#[cfg(compio_sim)]
+pub use workload::Workload;
