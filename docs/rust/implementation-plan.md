@@ -67,7 +67,9 @@ ends up once the Go code is gone:
 | `oxia-config` | The configuration of the data server: the keys of its file, their defaults and their checks, with the ports by default, and the shards that a server leads without a coordinator. A crate below those that start from it. | Yes |
 | `oxia-slot` | The slots of the data server and their messages: the gRPC servers of the two ports, grpc-compio's with Oxia's settings, the routing and the checks of the calls ([routing](3-routing.md)), the services, which have their logic, and what changes the whole server, on the ctl slot: the `MANIFEST`, the assignments of the shards, which the data slots watch, and the table of the shards ([routing](3-routing.md) §6). | Yes |
 | `oxia-server` | The data server: its life, from its configuration to the close of the slots, with the shards that it leads without a coordinator. A library that a host process embeds (D3). | Yes |
-| `oxia-coordinator` | The coordinator: the two documents and their providers, the controllers, the scheduler, the management server ([the coordinator and the rest](6-coordinator.md)). A library too, so that a host can embed a whole cluster. | Yes |
+| `oxia-metadata` | The two documents of the coordinator, their encoding, which is Go's, their snapshots and changes, and the providers that keep them: Kubernetes, files and memory ([the coordinator and the rest](6-coordinator.md) §5.4). | Yes |
+| `oxia-scheduler` | Where a new shard goes, and the moves that even the shards out. It is pure: a snapshot of the cluster in, a plan out. | Yes |
+| `oxia-coordinator` | The coordinator: its life, its configuration and its ports, the cluster that it manages while it leads, with the controllers of the shards and of the data servers, and the admin service ([the coordinator and the rest](6-coordinator.md) §5). A library too, so that a host can embed a whole cluster. | Yes |
 | `oxia-cli` | The `oxia-rs` binary (D14), with the commands that have been converted. | Yes |
 | `oxia-maelstrom` | The node that Maelstrom runs, as `oxiad/maelstrom` is today. | No |
 | `oxia-integration` | The end-to-end tests on compio-sim: the simulated cluster, its faults and its checkers ([testing](5-testing.md) §5). | No |
@@ -274,12 +276,15 @@ alone (PR #2114). Most of the three checkpoints are met. What is met, and what i
   Go and half Rust, each switched to the other implementation on its own disk, one at
   a time under load, and back, and it passed on `main`. CI's mixed leg runs Go and Rust
   side by side, but no node there changes implementation.
+- **Phase 5.** The coordinator is on `main` with its rebalancing, its splits and three of
+  its providers, on Kubernetes, on files and in memory (D59), started before phase 4
+  (D60). `oxia-rs coordinator` runs it. Its raft provider, the commands and the backups
+  are left.
 
 Still open from these phases: a rolling upgrade and downgrade in CI; the clients'
 suites in CI; and the suites of `tests/`, none of them converted.
 
-Next are phase 4, the performance, phase 5, the coordinator and the rest, and phase 6,
-the first release.
+Next are phase 4, the performance, the rest of phase 5, and phase 6, the first release.
 
 Every milestone that adds code, once done:
 
@@ -379,12 +384,12 @@ the runs are those of its published report ([goals](1-goals.md) §2).
 ### Phase 5: the coordinator and the rest
 
 Everything is in Rust when the first release is out (D18), so this comes before it.
-It comes after phases 1 to 4, and not beside them (D38). What it takes is in
+The coordinator came before phase 4 (D60). How it is built, and what is left, are in
 [the coordinator and the rest](6-coordinator.md).
 
-- The coordinator, with its metadata providers. The raft one is built on tikv's `raft`
-  library, over the Go node's files, with a gRPC protocol between coordinators (D19).
-  The ConfigMap one makes plain HTTP calls to Kubernetes, to start with (D29).
+- The coordinator, which is built, but for the raft provider. That one is built on tikv's
+  `raft` library, over the Go node's files, with a gRPC protocol between coordinators
+  (D19).
 - The command-line tools, on the Rust client and on an admin client that lives in this
   repository (D33). `oxia pebble` is removed (D31).
 - Backups, as far as the Go implementation has come by then (D34).

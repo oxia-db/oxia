@@ -189,7 +189,7 @@ by shard id behind a read-write lock.
   gather on one slot. The load counts for the shards that come later.
 - **Later, the coordinator can assign the slots**, once it is in Rust: it sees the load of
   all servers, and picks the leaders. It is a proposal
-  ([the coordinator](6-coordinator.md) §5.1).
+  ([the coordinator](6-coordinator.md) §5.10).
 - **Only a call of the server's own instance has a shard assigned, or made**: the slot that
   asks checks it first, and the token of the call is checked before that.
 - **Making.** The ctl slot tells no slot that a shard is its own. The slot that the call
