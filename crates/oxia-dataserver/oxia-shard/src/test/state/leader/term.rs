@@ -15,9 +15,8 @@
 //! The tests of the changes of term and of role.
 
 use crate::log::tests::entry_at;
-use crate::state::ShardState;
-use crate::{Leadership, NewTermConfig, Role, ShardControl, ShardWriter};
-use oxia_async::CancellationToken;
+use crate::tests::files::close_files;
+use crate::{Leadership, NewTermConfig, Role, ShardControl, ShardRole, ShardWriter};
 use oxia_proto::io::oxia::proto::v1::Status;
 
 use oxia_db::tests::{
@@ -36,7 +35,6 @@ use super::requests::{
 };
 use crate::error::ShardError;
 use crate::state::leader::quorum::NO_OP_VALUE;
-use crate::tests::files::close_files;
 use buffa::{EnumValue, MessageView};
 use oxia_db::{Database, DatabaseReader, DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{Feature, LogEntryView};
@@ -610,11 +608,8 @@ async fn test_leader_controller_become_leader_fails_when_the_features_cant_be_en
         let (shard, (log, db, mut commit)) = env.open_files().await;
         commit.hear(5);
         let wal = log.wal().clone();
-        let (state, fenced) = ShardState::new(&shard, (log, db, commit))
-            .new_term(&shard, Some(1), None)
-            .await;
-        assert_eq!(fenced.unwrap().commit_offset, 5);
-        let state = state.unwrap();
+        shard.begin((log, db, commit));
+        assert_eq!(new_term(&shard, 1).await.unwrap().commit_offset, 5);
         wal.close().await.unwrap();
 
         let features = [Feature::FEATURE_DB_CHECKSUM];
@@ -622,17 +617,12 @@ async fn test_leader_controller_become_leader_fails_when_the_features_cant_be_en
             features_supported: features.map(EnumValue::from).to_vec(),
             ..become_leader_request(1, 1, &[])
         };
-        let (state, led) = state
-            .become_leader(&shard, &CancellationToken::new(), &leadership)
-            .await;
+        let led = become_leader_with(&shard, &leadership).await;
         let err = led.unwrap_err();
         assert!(matches!(err, ShardError::LogFailed(_)), "{err}");
-        let state = state.unwrap();
-        let term = state.term();
-        assert_eq!((shard.role(), term), (Role::Fenced, 1));
-        let (state, fenced) = state.new_term(&shard, Some(2), None).await;
-        assert_eq!(fenced.unwrap().commit_offset, 5);
-        let (log, db, _) = state.unwrap().stop().await;
+        assert_eq!((shard.role(), shard.term().await), (Role::Fenced, 1));
+        assert_eq!(new_term(&shard, 2).await.unwrap().commit_offset, 5);
+        let (log, db, _) = shard.close_state().await;
         let _ = close_files(log, db).await;
     })
     .await;

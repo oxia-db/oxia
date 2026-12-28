@@ -15,11 +15,18 @@
 use std::future::poll_fn;
 use std::pin::pin;
 use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use compio::time::sleep_until;
 
 use crate::error::Elapsed;
+
+/// The time of the system in milliseconds since the Unix epoch, as what is written to the disk has it.
+#[must_use]
+pub fn now_millis() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |now| now.as_millis() as u64)
+}
 
 /// Runs `future` for at most `duration` from now. If it hasn't finished by then,
 /// it is dropped, and the result is [`Elapsed`].

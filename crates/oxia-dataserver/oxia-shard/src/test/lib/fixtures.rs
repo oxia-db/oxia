@@ -17,28 +17,40 @@
 use std::rc::Rc;
 
 use fanwal::Log as Wal;
+use futures_util::stream::LocalBoxStream;
+use futures_util::{Stream, TryStreamExt, stream};
 use oxia_async::CancellationToken;
 use oxia_db::{DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM, Snapshot};
 use oxia_key::compare::Encoder;
-use oxia_metrics::{Unit, new_up_down_counter};
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, GetSequenceUpdatesRequestView, ListRequestView,
     NotificationsRequestView, RangeScanRequestView, ReadRequestView, Status, WriteRequest,
     WriteResponse,
 };
 use oxia_proto::replication::Feature;
+use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
-use crate::state::leader::quorum::Quorum;
-use crate::state::leader::session::Sessions;
-use crate::{DirectorConfig, LeaderCount, Shard};
-use crate::{Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardWriter};
+use crate::{DirectorConfig, LeaderCount, Leadership, Shard, ShardLifecycle};
+use crate::{
+    Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardReplication, ShardRole, ShardWriter,
+    SplitRange,
+};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
+    /// The responses to `requests`, or the error that the shard refuses them with.
+    pub fn write_each<'a, E: From<ShardError> + 'a>(
+        &'a self,
+        requests: impl Stream<Item = Result<WriteRequest, E>> + 'a,
+    ) -> LocalBoxStream<'a, Result<WriteResponse, E>> {
+        let written = async move { self.write_stream(requests).await };
+        Box::pin(stream::once(written).try_flatten())
+    }
+
     pub async fn read_each(
         &self,
         request: &ReadRequestView<'_>,
@@ -123,11 +135,35 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         self.inner.id
     }
 
-    /// Waits for the changes asked for before, with one that every shard refuses, and that opens none.
-    /// Returns whether the files of the shard are open.
+    /// Waits for the changes asked for before, and opens nothing. Returns whether the files of the shard are open.
     pub(crate) async fn settle(&self) -> bool {
-        let _ = self.remove_observer(i64::MIN, "", 0).await;
-        self.status().is_ok()
+        // As the changes do, whose tasks have it in the order in which they started
+        let shard = self.clone();
+        let settled = self
+            .inner
+            .tasks
+            .run(async move { drop(shard.inner.control.lock().await) });
+        let _ = settled.await;
+        self.inner.state.borrow().is_some()
+    }
+
+    /// Leads as the slot has it: no longer than this call lasts.
+    pub async fn lead(&self, leadership: Leadership) -> Result<(), ShardError> {
+        let ctx = CancellationToken::new();
+        let _ends_with_the_call = ctx.clone().drop_guard();
+        self.become_leader(&ctx, leadership).await
+    }
+
+    /// Serves the stream of a leader until it ends, with how it does.
+    pub async fn append_until_end(
+        &self,
+        term: i64,
+        split: Option<SplitRange>,
+        requests: Requests,
+        replies: Replies,
+    ) -> Result<(), ShardError> {
+        let started = self.append_entries(term, split, requests, replies).await?;
+        started.await.unwrap_or(Err(ShardError::StreamEnded))
     }
 
     /// The database and the log.
@@ -161,7 +197,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
 
     pub async fn term(&self) -> i64 {
         self.settle().await;
-        (self.status()).map_or(INVALID_TERM, |status| status.term)
+        self.inner
+            .state
+            .borrow()
+            .as_ref()
+            .map_or(INVALID_TERM, |state| state.term())
     }
 
     /// A reader of the database, which the shard then waits for as it closes it.
@@ -194,18 +234,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         db.is_some_and(|db| db.features().contains(feature))
     }
 
-    /// The quorum of the term that the shard leads.
-    pub(crate) async fn quorum(&self) -> Rc<Quorum<F, R>> {
-        self.settle().await;
-        Rc::clone(&self.leader().expect("the shard leads").quorum)
-    }
-
-    /// The sessions of the term that the shard leads.
-    pub(crate) async fn leading_sessions(&self) -> Rc<Sessions> {
-        self.settle().await;
-        Rc::clone(&self.leader().expect("the shard leads").sessions)
-    }
-
     pub(crate) async fn flush_db(&self) {
         self.db().await.unwrap().flush().await.unwrap();
     }
@@ -234,19 +262,19 @@ pub(crate) fn new_shard<F: Fs + 'static, R: ReplicationProvider + 'static>(
     namespace: &str,
     config: DirectorConfig<F, R>,
 ) -> Shard<F, R> {
-    let count = Rc::new(new_up_down_counter("unused", "", Unit::NONE, &[]));
-    Shard::new(
-        CancellationToken::new(),
-        id,
-        namespace,
-        Rc::new(config),
-        LeaderCount::default(),
-        Rc::clone(&count),
-        count,
-    )
+    Shard::new(CancellationToken::new(), id, namespace, Rc::new(config))
 }
 
 /// Counts one more shard among the `leaders` of a slot, until what this returns is dropped.
 pub fn count_leader(leaders: &LeaderCount) -> impl Sized + use<> {
-    leaders.count_one()
+    struct Leads(LeaderCount);
+
+    impl Drop for Leads {
+        fn drop(&mut self) {
+            self.0.add(-1);
+        }
+    }
+
+    leaders.add(1);
+    Leads(leaders.clone())
 }

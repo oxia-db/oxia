@@ -28,7 +28,6 @@ use oxia_rt::yield_now;
 use roble::Fs;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
-use super::downstream::Downstream;
 use super::members::Member;
 use super::proposal::Value;
 use super::settling::{InFlight, Settling};
@@ -36,12 +35,10 @@ use super::votes::Votes;
 use super::{Proposal, ProposalWriter};
 use crate::error::ShardError;
 use crate::log::{Log, WatchedOffset};
-use crate::replication::ReplicateStreamProvider;
+use crate::replication::ReplicationProvider;
 use crate::state::CommitOffset;
 use crate::state::apply_committed::PendingWrite;
 use crate::state::leader::quorum::Committed;
-use crate::state::now_millis;
-
 use crate::{LogConfig, Promise, Role, Shard};
 
 /// How many writes the quorum takes at most that aren't applied yet. Whoever makes one more waits:
@@ -61,13 +58,13 @@ pub(in crate::state::leader) const MAX_UNAPPLIED_WRITES: usize = 4096;
 /// a client can have many writes ready, and nothing makes it wait.
 pub(super) const MAX_APPENDS_IN_A_ROW: usize = 64;
 
-/// The quorum of the term that this member leads. While the term lasts, it alone appends
-/// to the log: a call appends the entry of its proposal itself, without a queue. [`Settling`] waits for
+/// The quorum of the term that this member leads. While the term lasts, it alone appends to the log: a call
+/// appends the entry of its proposal itself, without a queue. [`Settling`] waits for
 /// the disk.
 ///
 /// A proposal is answered by the [`ApplyWorker`](crate::state::apply_committed::ApplyWorker) of the
 /// leader, which applies its entry once it is committed. The leader has the quorum, and ends it.
-pub(crate) struct Quorum<F: Fs, R> {
+pub(crate) struct Quorum<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(super) shard: Shard<F, R>,
     pub(super) term: i64,
     /// The log. Nothing of the quorum is on its way there once it has [closed](Self::close).
@@ -105,8 +102,8 @@ pub(super) struct State {
     is_frozen: bool,
     /// Who waits for a majority to hold an entry, with its offset.
     pub(super) waiting: Vec<(i64, Resolver<()>)>,
-    /// The members that get the entries.
-    pub(super) downstreams: BTreeMap<Member, Downstream>,
+    /// The members that get the entries, with the task of the sender of each.
+    pub(super) senders: BTreeMap<Member, Tasks>,
     head_offset_gauge: SyncGauge,
     commit_offset_gauge: SyncGauge,
 }
@@ -127,7 +124,7 @@ impl State {
             settled_commit: None,
             is_frozen: false,
             waiting: Vec::new(),
-            downstreams: BTreeMap::new(),
+            senders: BTreeMap::new(),
             head_offset_gauge: gauge("oxia_server_leader_head_offset", "The current head offset"),
             commit_offset_gauge: gauge(
                 "oxia_server_leader_commit_offset",
@@ -155,7 +152,7 @@ impl State {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// Leads `term`, whose entries it writes to `log`, in an ensemble of `replication_factor`
     /// members, none of which gets its entries yet. `leader_head` is where the log ends. It comes
     /// with its writes that are durable, for the worker that applies them to finish.
@@ -228,7 +225,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// The shard whose writes it takes.
     pub(crate) fn shard(&self) -> &Shard<F, R> {
         &self.shard
@@ -292,7 +289,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             term: self.term,
             offset,
             value: value.at(shard.inner.id, offset),
-            timestamp: now_millis(),
+            timestamp: oxia_rt::now_millis(),
             ..LogEntry::default()
         };
         let (size, max) = (entry.encoded_len() as usize, self.max_entry_size);
@@ -371,6 +368,19 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         self.settle().await
     }
 
+    /// Checks that it takes writes. A client whose writes are frozen hears so at once: the answer of the append
+    /// would come after those to its writes before it, which may wait for a majority until the term ends.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`]: the term ended, or the quorum is frozen.
+    pub(crate) fn check_not_frozen(&self) -> Result<(), ShardError> {
+        if self.state()?.is_frozen {
+            return Err(NOT_LEADER);
+        }
+        Ok(())
+    }
+
     /// Waits until a majority of the members holds the entry at `offset`.
     ///
     /// # Errors
@@ -389,20 +399,20 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     }
 
     /// Ends the term: takes no more proposals, stops sending the entries, and waits for those in
-    /// flight: the log then ends where the member says it does. Returns what is committed of it. It is
-    /// only closed once.
+    /// flight: the log then ends where the member says it does. Returns what is committed of it. It is only
+    /// closed once.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// If its task panicked: nobody knows then what became of the entries in flight.
-    pub(crate) async fn close(&self) -> CommitOffset {
+    /// [`ShardError::Closed`]: its task panicked, and nobody knows what became of the entries in flight.
+    pub(crate) async fn close(&self) -> Result<CommitOffset, ShardError> {
         self.tasks.close().await;
         let commit = self.state.borrow_mut().settled_commit.take();
-        commit.expect("the task that settles the log panicked")
+        commit.ok_or(ShardError::Closed)
     }
 }
 
-impl<F: Fs + 'static, R: 'static> ProposalWriter for Quorum<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ProposalWriter for Quorum<F, R> {
     /// Appends the entry of `proposal`, once there is room among the writes that aren't applied
     /// yet, and sends it to the followers once it is durable. The promise is what its apply does.
     /// On an error, the entry is in no log.
@@ -413,6 +423,7 @@ impl<F: Fs + 'static, R: 'static> ProposalWriter for Quorum<F, R> {
     /// - [`ShardError::EntryTooLarge`]: the entry doesn't fit in a segment of the log.
     async fn write(&self, proposal: Proposal) -> Result<Promise<Committed>, ShardError> {
         let proposed_at = Instant::now();
+        self.check_not_frozen()?;
         let room = Arc::clone(&self.room).acquire_owned().await;
         let room = room.map_err(|_| NOT_LEADER)?;
         let committed = self.append(proposal.into_value(), proposed_at, Some(room))?;

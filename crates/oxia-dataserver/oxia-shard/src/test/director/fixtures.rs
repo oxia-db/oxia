@@ -49,7 +49,7 @@ pub(crate) async fn follow_with_entry(sd: &Sd) {
     let replicating = {
         let sd = sd.clone();
         spawn(async move {
-            let ended = sd.append_entries(1, None, requests, replies);
+            let ended = sd.append_until_end(1, None, requests, replies);
             ended.await
         })
     };
@@ -82,7 +82,7 @@ pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Enco
         replication_factor: 1,
         ..Leadership::default()
     };
-    sd.become_leader(leadership).await.unwrap();
+    sd.lead(leadership).await.unwrap();
     sd
 }
 
@@ -146,8 +146,9 @@ pub fn new_director<F: Fs>(
         log_buffer: log_buffer(),
         replication_provider: GrpcReplicationProvider::new(None, String::new),
         checksum_interval: None,
+        leaders: LeaderCount::default(),
     };
-    let director = Director::new(config, LeaderCount::default());
+    let director = Director::new(config);
     for id in 0..ASSIGNED {
         director.assign(id);
     }
@@ -157,7 +158,7 @@ pub fn new_director<F: Fs>(
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
     /// How many shards the slot says to lead.
     pub(crate) fn leaders(&self) -> usize {
-        self.leaders.get()
+        self.config.leaders.get()
     }
 
     pub fn databases(&self) -> &Factory<F> {

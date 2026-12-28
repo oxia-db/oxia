@@ -87,7 +87,7 @@ pub(crate) async fn become_leader_with<F: Fs + 'static>(
     lc: &Lc<F>,
     leadership: &Leadership,
 ) -> Result<(), ShardError> {
-    lc.become_leader(leadership.clone()).await
+    lc.lead(leadership.clone()).await
 }
 
 /// Makes `call`, and gives up on it while it waits for a follower: its caller goes away.

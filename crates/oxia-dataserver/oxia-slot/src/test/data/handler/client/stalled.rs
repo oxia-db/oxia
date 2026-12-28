@@ -33,7 +33,8 @@ use oxia_shard::error::ShardError;
 use oxia_shard::replication::GrpcReplicationProvider;
 use oxia_shard::tests::{new_director, simulate};
 use oxia_shard::{
-    Director, Leadership, NewTermConfig, Role, Shard, ShardControl, ShardDirector, ShardReplication,
+    Director, Leadership, NewTermConfig, Role, Shard, ShardControl, ShardDirector,
+    ShardReplication, ShardRole,
 };
 use oxia_stream::{LocalClient, ReplyStream};
 
@@ -49,7 +50,7 @@ type DiskShard = Shard<FaultFs, GrpcReplicationProvider>;
 /// Why a shard closes its database.
 #[derive(Clone, Copy, Debug)]
 enum Close {
-    /// The snapshot of another leader takes its place.
+    /// The snapshot of the leader of the next term takes its place.
     Snapshot,
     /// A new term sorts its keys in another way.
     Conversion,
@@ -74,13 +75,14 @@ impl Close {
     async fn run(self, led: &DiskShard, term: i64) -> Result<(), ShardError> {
         match self {
             Close::Snapshot => {
-                let chunks = snapshot_of(led, term).await;
+                led.new_term(Some(term + 1), None).await?;
+                let chunks = snapshot_of(led, term + 1).await;
                 let (client, requests, replies) = LocalClient::open(chunks.len() + 1);
                 for chunk in chunks {
                     client.send(chunk).await;
                 }
                 client.finish().await;
-                let installed = led.install_snapshot(term, None, requests, replies);
+                let installed = led.install_snapshot(term + 1, None, requests, replies);
                 installed.await
             }
             Close::Conversion => {
@@ -135,7 +137,7 @@ async fn lead_on_disk(director: &DiskDirector, term: i64) -> DiskShard {
         replication_factor: 1,
         ..Leadership::default()
     };
-    let leading = led.become_leader(leadership);
+    let leading = led.lead(leadership);
     leading.await.unwrap();
     led
 }

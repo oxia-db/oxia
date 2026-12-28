@@ -15,6 +15,7 @@
 //! The files that the tests of a shard's parts run on, its log and its database, and how the two open and
 //! close together. The tests of the states have what becomes of them.
 
+use std::ops::Deref;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
@@ -30,11 +31,19 @@ use crate::log::Log;
 use crate::log::tests::{
     NAMESPACE, SEGMENT_SIZE, append_all, databases, log_buffer, log_config_with, run,
 };
+use crate::replication::ReplicationProvider;
 use crate::replication::tests::FakeReplicationProvider;
+use crate::shard::Storage;
+use crate::state::CommitOffset;
+use crate::state::ShardState;
 use crate::state::apply_committed::Applying;
-use crate::state::{CommitOffset, OpenFiles, now_millis};
+use crate::state::leader::Leader;
+use crate::state::leader::quorum::Quorum;
 use crate::tests::new_shard;
-use crate::{DirectorConfig, LogConfig, Shard};
+use crate::{DirectorConfig, LeaderCount, LogConfig, Role, Shard, ShardLifecycle, ShardRole};
+
+/// The log, the database and what is committed, which a test takes apart.
+pub(crate) type OpenFiles<F> = (Log, Db<F>, CommitOffset);
 
 /// What a state has of a shard.
 pub(crate) type Files = (Shard<SimFs, FakeReplicationProvider>, OpenFiles<SimFs>);
@@ -45,7 +54,7 @@ pub(crate) async fn record_term<F: Fs>(db: &mut Db<F>, term: i64) {
         number: term,
         config: TermConfig::of_new_term(None),
     };
-    db.set_term(&term, now_millis()).await.unwrap();
+    db.set_term(&term, oxia_rt::now_millis()).await.unwrap();
 }
 
 /// Those of `shard` in term 1, which no state has yet: a log in `log_config`, and a new database
@@ -73,6 +82,7 @@ pub(crate) async fn open_on(
         log_buffer: log_buffer(),
         replication_provider,
         checksum_interval: None,
+        leaders: LeaderCount::default(),
     };
     let shard = new_shard(id, NAMESPACE, config);
     let key_sorting = Some(Encoder::Hierarchical);
@@ -86,6 +96,63 @@ pub(crate) async fn open_on(
 pub(crate) async fn open_in(dir: &Path, shard: i64) -> Files {
     let log_config = log_config_with(dir, SEGMENT_SIZE);
     open_files(SimFs::new(), log_config, Rc::default(), shard).await
+}
+
+/// What the tests of the parts of a shard do with it.
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
+    /// The log, the database and what is committed, for a test of a state of its own.
+    pub(crate) async fn open_files(
+        &self,
+        key_sorting: Option<Encoder>,
+    ) -> Result<OpenFiles<F>, ShardError> {
+        let Storage { log, db, commit } = self.open_storage(key_sorting).await?;
+        Ok((log, db, commit))
+    }
+
+    /// Has the shard, whose files aren't open, go on with these.
+    pub(crate) fn begin(&self, (log, db, commit): OpenFiles<F>) {
+        self.become_fenced(Storage { log, db, commit });
+    }
+
+    /// Closes the state of the shard, and takes the files out of it. The shard is of no use then.
+    pub(crate) async fn close_state(&self) -> OpenFiles<F> {
+        let state = self.state(None).await.unwrap();
+        let Storage { log, db, commit } = state.close().await.unwrap();
+        (log, db, commit)
+    }
+
+    /// The quorum of the term that the shard leads.
+    pub(crate) async fn quorum(&self) -> Rc<Quorum<F, R>> {
+        self.settle().await;
+        Rc::clone(self.leader().quorum())
+    }
+
+    /// The leader of the term that the shard leads.
+    pub(crate) async fn leading(&self) -> Leading<F, R> {
+        self.settle().await;
+        self.leader()
+    }
+
+    /// The leader that the shard is now.
+    pub(crate) fn leader(&self) -> Leading<F, R> {
+        let state = self.current().unwrap();
+        assert_eq!(state.role(), Role::Leader);
+        Leading(state)
+    }
+}
+
+/// A state that leads.
+pub(crate) struct Leading<F: Fs + 'static, R: ReplicationProvider + 'static>(Rc<ShardState<F, R>>);
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Deref for Leading<F, R> {
+    type Target = Leader<F, R>;
+
+    fn deref(&self) -> &Leader<F, R> {
+        match &*self.0 {
+            ShardState::Leader(leader) => leader,
+            _ => unreachable!("it was checked"),
+        }
+    }
 }
 
 /// Closes the log, then the database, as a shard does.

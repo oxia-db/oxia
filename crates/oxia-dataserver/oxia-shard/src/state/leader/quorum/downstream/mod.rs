@@ -20,7 +20,7 @@ mod downstream;
 mod sending;
 mod snapshot_metrics;
 
-pub(super) use self::downstream::{Downstream, Target, split_metadata};
+pub(super) use self::downstream::{Target, split_metadata};
 pub(super) use self::sending::Sending;
 pub(super) use self::snapshot_metrics::SnapshotMetrics;
 

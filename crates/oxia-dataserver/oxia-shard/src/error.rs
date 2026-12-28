@@ -165,6 +165,16 @@ pub enum ShardError {
     /// not applied the committed one yet. The leader sends another.
     #[error("the snapshot sent to the split child holds no entry of the parent")]
     SnapshotWithoutEntry,
+    /// A snapshot is late: while it loaded, the member applied more, or acknowledged entries of the term after
+    /// it, which it must not lose. Or the member leads that term itself.
+    #[error(
+        "the member has gone past the snapshot, which ends at {offset}: {}",
+        ProtocolError::ResourceConflict
+    )]
+    SnapshotOutdated {
+        /// The offset of the last entry that the snapshot holds.
+        offset: i64,
+    },
     /// A call to a follower failed.
     #[error("{0}")]
     FollowerCallFailed(#[from] Status),
@@ -311,6 +321,7 @@ impl ShardError {
             | ShardError::FollowerFeaturesMissing { .. } => ProtocolError::UnsupportedFeatures,
             ShardError::FollowerAhead { .. }
             | ShardError::TruncateBelowCommitOffset { .. }
+            | ShardError::SnapshotOutdated { .. }
             | ShardError::StreamAlreadyOpen => ProtocolError::ResourceConflict,
             ShardError::NotificationsNotEnabled => ProtocolError::NotificationsNotEnabled,
             ShardError::SessionTimeoutInvalid { .. } => ProtocolError::InvalidSessionTimeout,

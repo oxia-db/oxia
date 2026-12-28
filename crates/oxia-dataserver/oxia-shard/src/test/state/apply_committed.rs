@@ -34,7 +34,7 @@ use super::*;
 use crate::log::Log;
 use crate::log::tests::{NAMESPACE, SEGMENT_SIZE, append_all, log_config_with, run};
 use crate::replication::tests::FakeReplicationProvider;
-use crate::state::{CommitOffset, now_millis};
+use crate::state::CommitOffset;
 use crate::tests::files::{Files, close_files, open_in, open_on};
 
 /// How long the databases keep their notifications: they are trimmed as often as they can be, every
@@ -101,7 +101,7 @@ async fn a_worker_goes_on_after_the_one_before() {
         let worker = started(&shard, &log, &commit, db);
         commit.commit(1);
         eventually(|| worker.reader.applied_offset() == 1).await;
-        let db = worker.stop().await;
+        let db = worker.close().await.unwrap();
 
         commit.commit(3);
         oxia_rt::sleep(Duration::from_millis(50)).await;
@@ -109,7 +109,7 @@ async fn a_worker_goes_on_after_the_one_before() {
 
         let worker = started(&shard, &log, &commit, db);
         eventually(|| worker.reader.applied_offset() == 3).await;
-        let db = worker.stop().await;
+        let db = worker.close().await.unwrap();
         assert_eq!(log.applied_offset(), 3);
         close_files(log, db).await.unwrap();
     })
@@ -126,7 +126,7 @@ async fn a_worker_that_stopped_has_no_handle_on_the_database() {
             let worker = started(&shard, &log, &commit, db);
             let handles = format!("{:?}", worker.reader);
             assert_eq!(handles, "DbReader { handles: 2, .. }");
-            db = worker.stop().await;
+            db = worker.close().await.unwrap();
             let handles = format!("{:?}", db.reader());
             assert_eq!(handles, "DbReader { handles: 1, .. }");
         }
@@ -145,7 +145,7 @@ async fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
             // From the first reader on, the database caches the batches
             let _reader = cached.then(|| db.reader().notifications(INVALID_OFFSET));
             // The first fifty are of an hour ago, the others of an hour later
-            let now = now_millis();
+            let now = oxia_rt::now_millis();
             let entries = (0..100).map(|offset| {
                 let hour = 3_600_000;
                 entry(offset, if offset < 50 { now - hour } else { now + hour })
@@ -158,7 +158,9 @@ async fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
             let kept = kept.next().await.unwrap();
             let offsets: Vec<_> = kept.iter().map(|(offset, _)| offset).collect();
             assert_eq!(offsets, Vec::from_iter(50..100), "cached: {cached}");
-            close_files(log, worker.stop().await).await.unwrap();
+            close_files(log, worker.close().await.unwrap())
+                .await
+                .unwrap();
         })
         .await;
     }
@@ -181,7 +183,9 @@ async fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
         // The next one trims the batch, once it decodes
         put_raw(&worker.reader, &batch_key(0), &batch(0)).await;
         eventually(|| worker.reader.trimmed_notifications_offset() == 1).await;
-        close_files(log, worker.stop().await).await.unwrap();
+        close_files(log, worker.close().await.unwrap())
+            .await
+            .unwrap();
     })
     .await;
     let error = DbError::CorruptedRecord {
@@ -215,7 +219,9 @@ async fn test_notifications_trimmer_goes_ahead_of_the_entries() {
 
         let worker = started(&shard, &log, &commit, db);
         eventually(|| worker.reader.applied_offset() == 99).await;
-        close_files(log, worker.stop().await).await.unwrap();
+        close_files(log, worker.close().await.unwrap())
+            .await
+            .unwrap();
     })
     .await;
     let lines = logs.lines(" oxia_shard::state::apply_committed: ");
@@ -240,7 +246,9 @@ async fn test_notifications_trimmer_goes_on_while_an_entry_fails() {
         let worker = started(&shard, &log, &commit, db);
         eventually(|| worker.reader.trimmed_notifications_offset() == 0).await;
         assert_eq!(worker.reader.applied_offset(), 0);
-        close_files(log, worker.stop().await).await.unwrap();
+        close_files(log, worker.close().await.unwrap())
+            .await
+            .unwrap();
     })
     .await;
 }

@@ -15,27 +15,27 @@
 //! The calls of the leaders of other servers to a shard, what comes in from them: its
 //! [`ShardReplication`]. What a leader here sends to the other members is in [`crate::replication`].
 
-use oxia_async::CancellationToken;
+use buffa::Message;
+use oxia_async::Promise;
+use oxia_proto::replication::SnapshotResponse;
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
-use tokio::sync::OwnedMutexGuard;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::shard::StatePlace;
-use crate::state::Stream;
-use crate::state::follower::snapshot::SnapshotStream;
+use crate::state::follower::snapshot;
 use crate::{Shard, ShardReplication, SplitRange};
 
-/// They change the shard, in their turn.
+/// They change the shard as the calls of the coordinator do, each in a task of its own. A snapshot loads
+/// beside them, and has the control only as it takes its place.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Shard<F, R> {
     async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
-        self.ensure_open(None).await?;
-        let turn = self.turn().await?;
-        let truncated = self.with_state(turn, "Truncate", term, async move |state, shard| {
-            state.truncate(shard, term, head_offset).await
+        let shard = self.clone();
+        let truncated = self.inner.tasks.run(async move {
+            let _control = shard.inner.control.lock().await;
+            shard.state(None).await?.truncate(term, head_offset).await
         });
-        truncated.await
+        truncated.await.unwrap_or(Err(ShardError::Closed))
     }
 
     async fn append_entries(
@@ -44,15 +44,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         split: Option<SplitRange>,
         requests: Requests,
         replies: Replies,
-    ) -> Result<(), ShardError> {
-        let (_, turn) = self.leader_turn(term).await?;
-        let stream = Stream { requests, replies };
-        let started = self.with_state(turn, "Replicate", term, async move |state, shard| {
-            state.replicate(shard, term, split, stream).await
+    ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
+        let shard = self.clone();
+        let started = self.inner.tasks.run(async move {
+            let _control = shard.inner.control.lock().await;
+            shard
+                .state(None)
+                .await?
+                .append_entries(term, split, requests, replies)
+                .await
         });
-        // The follower serves it, while the shard takes other calls
-        let ended = started.await?;
-        ended.await.unwrap_or(Err(ShardError::StreamEnded))
+        started.await.unwrap_or(Err(ShardError::Closed))
     }
 
     async fn install_snapshot(
@@ -62,46 +64,31 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        let (ctx, turn) = self.leader_turn(term).await?;
-        // A leader that steps down for it would do so for nothing
-        if ctx.is_cancelled() {
-            return Err(
-                ShardError::StreamEnded.change_failed("failed to read first snapshot chunk")
-            );
-        }
-        let stream = SnapshotStream {
-            ctx,
-            requests,
-            replies,
-        };
-        let installed = self.with_state(turn, "SendSnapshot", term, async move |state, shard| {
-            state.install_snapshot(shard, term, split, stream).await
+        let shard = self.clone();
+        let installed = self.inner.tasks.run(async move {
+            // Without the control, as its leader can take its time, or be gone
+            let loaded = snapshot::load(&shard, term, split, requests).await?;
+            let Some(mut loaded) = loaded else {
+                return Ok(());
+            };
+            let swapped = async {
+                let _control = shard.inner.control.lock().await;
+                let state = shard.state(None).await?;
+                snapshot::swap(&shard, &state, term, &mut loaded).await
+            };
+            let swapped = swapped.await;
+            // With the files that it wrote, unless they are the database now
+            let _ = loaded.loader.close().await;
+            let response = SnapshotResponse {
+                ack_offset: swapped?,
+                ..SnapshotResponse::default()
+            };
+            let replied = replies.send(response.encode_to_vec());
+            match shard.inner.tasks.ctx().run_until_cancelled(replied).await {
+                Some(Ok(())) => Ok(()),
+                _ => Err(ShardError::StreamEnded.change_failed("failed to send snapshot response")),
+            }
         });
-        installed.await
-    }
-}
-
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
-    /// The [turn](Self::turn) of a stream or a snapshot of the leader of `term`, and what an install of it
-    /// waits for that leader in.
-    ///
-    /// The leader gave up on the snapshot that the shard installs, whose connection may be dead, which the
-    /// server only notices after two and a half minutes, as its TCP keep-alives go unanswered: this ends
-    /// it, unless it is of an earlier leader.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`ensure_open`](Self::ensure_open) and of [`turn`](Self::turn).
-    async fn leader_turn(
-        &self,
-        term: i64,
-    ) -> Result<(CancellationToken, OwnedMutexGuard<StatePlace<F, R>>), ShardError> {
-        self.ensure_open(None).await?;
-        if Some(term) >= self.shown_term() {
-            let next = self.inner.waits.borrow().child_token();
-            self.inner.installs.replace(next).cancel();
-        }
-        let ctx = self.inner.installs.borrow().child_token();
-        Ok((ctx, self.turn().await?))
+        installed.await.unwrap_or(Err(ShardError::Closed))
     }
 }

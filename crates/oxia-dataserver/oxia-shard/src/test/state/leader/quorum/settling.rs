@@ -742,7 +742,7 @@ impl Term {
         self.quorum.tasks.ctx().cancel();
         self.settling.await;
         let log = self.quorum.log.clone();
-        self.quorum.close().await;
+        self.quorum.close().await.unwrap();
         // The test may have closed the log
         let _ = close_files(log, self.db).await;
         self.reader

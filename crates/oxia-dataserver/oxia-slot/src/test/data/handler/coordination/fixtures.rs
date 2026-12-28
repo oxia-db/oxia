@@ -119,7 +119,7 @@ impl<R: ReplicationProvider + 'static> Env<R> {
             replication_factor: 1,
             ..Leadership::default()
         };
-        shard.become_leader(leadership).await.unwrap();
+        shard.lead(leadership).await.unwrap();
         shard
     }
 

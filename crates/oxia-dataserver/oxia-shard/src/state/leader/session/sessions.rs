@@ -30,6 +30,7 @@ use super::live::LiveSessions;
 use super::records::Records;
 use super::session::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT};
 use crate::error::ShardError;
+use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::ProposalWriter;
 use crate::{Role, Shard};
 
@@ -55,13 +56,15 @@ pub(super) struct State {
 impl Sessions {
     /// The sessions of the term that `quorum` leads, in the context `ctx`: those that are
     /// `stored` in the database of `shard` are live again, from now on.
-    pub(crate) fn new<F: Fs, R, W>(
+    pub(crate) fn new<F, R, W>(
         ctx: CancellationToken,
         shard: &Shard<F, R>,
         quorum: Rc<W>,
         stored: BTreeMap<i64, StoredSession>,
     ) -> Self
     where
+        F: Fs + 'static,
+        R: ReplicationProvider + 'static,
         W: ProposalWriter + 'static,
     {
         let mut live = LiveSessions::new(&labels_for_shard(&shard.inner.namespace, shard.inner.id));

@@ -828,7 +828,7 @@ TestQuorumAckTrackerAckBeyondHead = { ported = "oxia_shard::state::leader::quoru
 TestQuorumAckTrackerRF3 = { ported = "oxia_shard::state::leader::quorum::votes::tests::test_quorum_ack_tracker_commits_with_a_majority" }
 TestQuorumAckTrackerRF5 = { ported = "oxia_shard::state::leader::quorum::votes::tests::test_quorum_ack_tracker_commits_with_a_majority" }
 TestQuorumAckTrackerMaxCursors = { ported = "oxia_shard::state::leader::quorum::votes::tests::a_follower_joins_only_where_there_is_room_and_with_entries_of_the_leader" }
-TestQuorumAckTracker_WaitForHeadOffset = { not_applicable = "A Downstream waits for the entries with a cursor of the log, which waits at its durable end: oxia_shard::state::leader::quorum::downstream::tests::streaming::test_follower_cursor checks that the follower gets an entry once it is there." }
+TestQuorumAckTracker_WaitForHeadOffset = { not_applicable = "A Sending waits for the entries with a cursor of the log, which waits at its durable end: oxia_shard::state::leader::quorum::downstream::tests::streaming::test_follower_cursor checks that the follower gets an entry once it is there." }
 TestQuorumAckTracker_WaitForCommitOffset = { not_applicable = "The Rust tasks wait for the commit offset with a subscription to fanwal's CommitWatch, which fanwal tests, and end with their context. oxia_shard::state::leader::quorum::votes::tests checks that the acks move the watch." }
 TestQuorumAckTracker_AddingCursors_RF3 = { ported = "oxia_shard::state::leader::quorum::votes::tests::test_quorum_ack_tracker_adding_cursors" }
 TestQuorumAckTracker_AddingCursors_RF5 = { ported = "oxia_shard::state::leader::quorum::votes::tests::test_quorum_ack_tracker_adding_cursors" }
@@ -840,7 +840,7 @@ TestQuorumAckTracker_CloseWaitsForInFlightCallback = { ported = "oxia-test/oxia-
 TestQuorumAckTracker_CumulativeAck = { ported = "oxia_shard::state::leader::quorum::votes::tests::test_quorum_ack_tracker_cumulative_ack" }
 TestQuorumAckTracker_CumulativeAckQuorum = { ported = "oxia_shard::state::leader::quorum::votes::tests::test_quorum_ack_tracker_cumulative_ack_quorum" }
 TestQuorumAckTracker_WaitForHeadOffsetOrCommitAdvance = { ported = "oxia_shard::state::leader::quorum::downstream::tests::streaming::test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it" }
-TestCursorAckerAckAfterTrackerClose = { not_applicable = "The Downstreams of a term, which take the acks, close before its votes go: oxia_shard::state::leader::quorum::downstream::tests::streaming::test_follower_cursor_close_cancels_the_stream checks that no stream is left." }
+TestCursorAckerAckAfterTrackerClose = { not_applicable = "The senders of a term, which take the acks, close before its votes go: oxia_shard::state::leader::quorum::downstream::tests::streaming::test_follower_cursor_close_cancels_the_stream checks that no stream is left." }
 TestQuorumAckTrackerWaitForCommitOffsetCanceled = { not_applicable = "The Rust tasks wait for the commit offset with a subscription to fanwal's CommitWatch, which fanwal tests, and end with their context." }
 TestSessionDeleteShadowKeysReadFailure = { ported = "oxia_db::session::write::tests::test_session_delete_shadow_keys_read_failure" }
 TestSecondaryIndexGetReadFailure = { ported = "oxia_db::sec_indexes::tests::reads::test_secondary_index_reads_fail_on_read_error" }

@@ -32,8 +32,8 @@ use roble::Fs;
 use crate::Shard;
 use crate::error::ShardError;
 use crate::log::Log;
+use crate::replication::ReplicationProvider;
 use crate::state::CommitOffset;
-use crate::state::Stream;
 
 /// The worker of one stream of the leader: it appends the entries at the offsets that the leader gave
 /// them, acknowledges those that are durable, and moves the commit offset to what the leader committed.
@@ -48,13 +48,14 @@ pub(super) struct EntriesWorker {
 
 impl EntriesWorker {
     /// Has a task take the entries of `stream`, of the leader of `term`, in the context `ctx`.
-    pub(super) fn new<F: Fs + 'static, R: 'static>(
+    pub(super) fn new<F: Fs + 'static, R: ReplicationProvider + 'static>(
         ctx: CancellationToken,
         shard: Shard<F, R>,
         term: i64,
         log: Log,
         commit: CommitOffset,
         stream: LeaderStream,
+        follows: Rc<Cell<bool>>,
     ) -> Self {
         let tasks = Tasks::new(ctx);
         let is_open = Rc::new(Cell::new(true));
@@ -66,6 +67,7 @@ impl EntriesWorker {
             in_flight: VecDeque::new(),
             stream: Some(stream),
             is_open: Rc::clone(&is_open),
+            follows,
             takes_cumulative_acks: false,
         };
         let (give_back, given_back) = promise();
@@ -84,19 +86,17 @@ impl EntriesWorker {
 
     /// Ends the stream, if it is open, and waits for the entries in flight.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// If it panicked: nobody knows then what became of the entries in flight.
-    pub(super) async fn stop(self) -> CommitOffset {
+    /// [`ShardError::Closed`]: it panicked, and nobody knows what became of the entries in flight.
+    pub(super) async fn close(self) -> Result<CommitOffset, ShardError> {
         self.tasks.close().await;
-        self.commit
-            .await
-            .expect("the task that takes the entries panicked")
+        self.commit.await.map_err(|_| ShardError::Closed)
     }
 }
 
 /// What the worker has.
-struct Taking<F: Fs, R> {
+struct Taking<F: Fs + 'static, R: ReplicationProvider + 'static> {
     shard: Shard<F, R>,
     /// The term of the shard, which is that of the leader.
     term: i64,
@@ -107,6 +107,8 @@ struct Taking<F: Fs, R> {
     /// None once it has ended.
     stream: Option<LeaderStream>,
     is_open: Rc<Cell<bool>>,
+    /// Whether the others see the shard follow its leader: from the first entry on.
+    follows: Rc<Cell<bool>>,
     /// Whether the leader takes an ack for the entries before it too, as its messages say.
     takes_cumulative_acks: bool,
 }
@@ -117,7 +119,7 @@ struct InFlight {
     append: Append,
 }
 
-impl<F: Fs + 'static, R: 'static> Taking<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Taking<F, R> {
     /// Takes the entries of the stream until it ends, or until `ctx` is cancelled, which ends it. Returns
     /// what is committed once every entry in flight is durable, or dropped.
     async fn take_entries(mut self, ctx: CancellationToken) -> CommitOffset {
@@ -204,7 +206,7 @@ impl<F: Fs + 'static, R: 'static> Taking<F, R> {
             offset = entry.offset,
             "Add entry"
         );
-        shard.become_follower();
+        self.follows.set(true);
 
         let next = self.log.next_offset();
         if entry.offset < next {
@@ -283,7 +285,7 @@ async fn next_appended(in_flight: &mut VecDeque<InFlight>) -> Result<i64, ShardE
 }
 
 /// A stream of the leader.
-pub(super) struct LeaderStream {
+pub(in crate::state) struct LeaderStream {
     requests: Requests,
     replies: Replies,
     /// The entries that are durable here, and whose acks wait for the leader to take them.
@@ -294,8 +296,9 @@ pub(super) struct LeaderStream {
 
 impl LeaderStream {
     /// `stream`, and the promise that is kept once it ends, with how it does.
-    pub(super) fn new(stream: Stream) -> (Self, Promise<Result<(), ShardError>>) {
-        let Stream { requests, replies } = stream;
+    pub(in crate::state) fn new(
+        (requests, replies): (Requests, Replies),
+    ) -> (Self, Promise<Result<(), ShardError>>) {
         let (ended, end) = promise();
         let stream = LeaderStream {
             requests,

@@ -19,7 +19,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// then the observers with the shard that they observe for.
     pub(crate) fn members(&self) -> Vec<String> {
         let state = self.state().unwrap();
-        let names = state.downstreams.keys().map(|member| match member {
+        let names = state.senders.keys().map(|member| match member {
             Member::Follower(name) => name.clone(),
             Member::Observer { name, target_shard } => format!("{name}:{target_shard}"),
         });

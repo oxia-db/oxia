@@ -18,11 +18,10 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 
-use oxia_async::CancellationToken;
+use oxia_async::{CancellationToken, Tasks};
 use oxia_key::validation::validate_namespace;
-use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use roble::Fs;
 
 use crate::error::ShardError;
@@ -37,66 +36,61 @@ use crate::{DirectorConfig, Shard, ShardDirector};
 pub struct Director<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// The shards that the slot has, until they are deleted. None for one that no call has made yet.
     shards: RefCell<BTreeMap<i64, Option<Shard<F, R>>>>,
-    /// The context of the shards, cancelled by [`close`](ShardDirector::close), and as the director is
-    /// dropped without it. It is no child of the server's, which would end the shards as soon as the
-    /// server is cancelled: they close in their turn, once the health says that the server doesn't
-    /// serve.
-    ctx: CancellationToken,
+    /// The closes of the shards. The context is the parent of theirs, and no child of the server's, as the shards
+    /// close last.
+    tasks: Tasks,
     config: Rc<DirectorConfig<F, R>>,
-    /// Counts the shards that lead, for whoever has a clone of it.
-    leaders: LeaderCount,
-    /// How many shards lead, and how many follow, which the slots add up, as Go's director counts those
-    /// of the server. Each shard counts itself there.
-    leaders_count: Rc<UpDownCounter>,
-    followers_count: Rc<UpDownCounter>,
+}
+
+/// How many shards of a data slot lead now. The clones share the count, which any thread can read, as the ctl
+/// slot does to place a new shard: the metrics only go out.
+#[derive(Debug, Clone, Default)]
+pub struct LeaderCount(Arc<AtomicI64>);
+
+impl LeaderCount {
+    /// The number of shards that lead.
+    #[must_use]
+    pub fn get(&self) -> usize {
+        // Relaxed: it guards no other data
+        usize::try_from(self.0.load(Ordering::Relaxed)).unwrap_or(0)
+    }
+
+    /// Adds `change`, which may be negative.
+    pub(crate) fn add(&self, change: i64) {
+        self.0.fetch_add(change, Ordering::Relaxed);
+    }
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
-    /// The director of a data slot, without any shard yet. Those that lead count in `leaders`.
+    /// The director of a data slot, without any shard yet.
     #[must_use]
-    pub fn new(config: DirectorConfig<F, R>, leaders: LeaderCount) -> Self {
-        let counter = |name, description| {
-            let counter = new_up_down_counter(name, description, Unit::NONE, &[]);
-            Rc::new(counter)
-        };
+    pub fn new(config: DirectorConfig<F, R>) -> Self {
         Director {
             shards: RefCell::default(),
-            ctx: CancellationToken::new(),
+            tasks: Tasks::new(CancellationToken::new()),
             config: Rc::new(config),
-            leaders,
-            leaders_count: counter(
-                "oxia_server_leaders_count",
-                "The number of leader controller in a dataserver",
-            ),
-            followers_count: counter(
-                "oxia_server_followers_count",
-                "The number of follower controller in a dataserver",
-            ),
         }
     }
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for Director<F, R> {
-    /// The shards refuse their calls, if the director didn't close, as when its server panics. Nobody
-    /// closes their files, as only [`Shard::close`] does: the process ends then.
-    ///
-    /// What a leader serves its clients with has a handle on the quorum, which has one on the shard: it
-    /// would keep the shard among the leaders.
+    /// A server that is dropped without its close, as by a panic or a simulated crash, gives back its
+    /// files and its memory: its shards would stay, and with them the runtime that their files keep.
     fn drop(&mut self) {
-        self.ctx.cancel();
         for shard in self.shards.get_mut().values().flatten() {
-            shard.become_closed();
+            shard.abandon();
         }
     }
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Director<F, R> {
+    type Fs = F;
     type Shard = Shard<F, R>;
 
     fn get(&self, id: i64) -> Result<Shard<F, R>, ShardError> {
         let shard = self.shards.borrow().get(&id).cloned().flatten();
         shard.ok_or_else(|| {
-            if self.ctx.is_cancelled() {
+            if self.tasks.is_closing() {
                 ShardError::Closed
             } else {
                 ShardError::NotMember
@@ -109,7 +103,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
     }
 
     fn get_or_create(&self, id: i64, namespace: &str) -> Result<Shard<F, R>, ShardError> {
-        if self.ctx.is_cancelled() {
+        if self.tasks.is_closing() {
             return Err(ShardError::Closed);
         }
         let mut shards = self.shards.borrow_mut();
@@ -130,13 +124,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
         // A shard keeps its namespace: one that can't have files would never open them
         validate_namespace(namespace)?;
         let shard = Shard::new(
-            self.ctx.child_token(),
+            self.tasks.ctx().child_token(),
             id,
             namespace,
             Rc::clone(&self.config),
-            self.leaders.clone(),
-            Rc::clone(&self.leaders_count),
-            Rc::clone(&self.followers_count),
         );
         *place = Some(shard.clone());
         Ok(shard)
@@ -147,43 +138,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
     }
 
     async fn close(&self) {
-        self.ctx.cancel();
-        let shards: Vec<_> = self.shards.borrow().values().flatten().cloned().collect();
-        for shard in shards {
-            shard.close().await;
+        for shard in self.shards.borrow().values().flatten() {
+            let shard = shard.clone();
+            self.tasks.spawn(async move { shard.close().await });
         }
+        // This cancels the context before the first of them runs: every shard refuses its calls by then
+        self.tasks.close().await;
         self.config.replication_provider.close().await;
-    }
-}
-
-/// How many shards of a data slot lead now. The clones share the count, which any thread can read:
-/// the metrics only go out.
-#[derive(Debug, Clone, Default)]
-pub struct LeaderCount(Arc<AtomicUsize>);
-
-impl LeaderCount {
-    /// The number of shards that lead.
-    #[must_use]
-    pub fn get(&self) -> usize {
-        // Relaxed: it guards no other data
-        self.0.load(Ordering::Relaxed)
-    }
-
-    /// Counts one more shard, until what this returns is dropped.
-    pub(crate) fn count_one(&self) -> CountedLeader {
-        self.0.fetch_add(1, Ordering::Relaxed);
-        CountedLeader(self.clone())
-    }
-}
-
-/// Has a shard count among the leaders of its slot until it is dropped, so that the count is right
-/// however the shard stops leading.
-pub(crate) struct CountedLeader(LeaderCount);
-
-impl Drop for CountedLeader {
-    fn drop(&mut self) {
-        let LeaderCount(count) = &self.0;
-        count.fetch_sub(1, Ordering::Relaxed);
     }
 }
 

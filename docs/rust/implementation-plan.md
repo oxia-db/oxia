@@ -130,20 +130,21 @@ oxia-config
 
 oxia-shard        ShardDirector, and a trait for each of the callers of a shard: ShardWriter,
                   ShardReader, ShardSession, ShardControl and ShardReplication; ShardError; the
-                  Director; and the shard: the Shard, with what it shows (status), and
-                  the turns in which it changes
+                  Director; and the shard: the Shard, with its status, how it opens and closes its
+                  files, the Storage, and how it goes from one state to the next
   config            the configuration of the Director, and that of the logs
   log               the Log, whose clones everyone has who reads or appends, and its offsets
-  handler           what the Shard does with each call, in a file for each trait of its
+  handler           when the Shard has its state do a call, in a file for each trait of its
                     callers, where the slots have one for each gRPC service: writer, reader,
                     session, control, replication
-  state             the ShardState, and what each change does to it
+  state             the ShardState, what each change does in each state, and what several of them
+                    do for one
     apply_committed ApplyWorker, which applies the committed entries, in every state with a term
-    fenced          Fenced, and how a shard is fenced in a new term
+    fenced          Fenced
     follower        Follower, what takes the entries of a stream, and the install of a snapshot
-    leader          Leader: how a member becomes it, the reads of the clients, and what it
+    leader          Leader: how a member becomes it, the calls of the clients, and what it
                     does on its own
-      quorum        the Quorum of the term, which has the log; the proposals; the votes of the members,
+      quorum        the Quorum of the term, which appends to the log; the proposals; the votes of the members,
                     which commit; and the worker that waits for the disk
         downstream  what the leader sends another member
       session       the Sessions of the clients: the live ones, their records, and their expiry

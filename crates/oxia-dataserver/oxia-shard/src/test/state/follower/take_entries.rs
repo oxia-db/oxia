@@ -27,7 +27,6 @@ use roble::sim::SimFs;
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::Role;
 use crate::log::Log;
 use crate::log::WatchedOffset;
 use crate::log::tests::{TempDir, append_all, entry_at};
@@ -134,7 +133,7 @@ async fn test_take_entries_commit_offset_advertisement() {
             env.eventually(|| env.committed.get() == committed).await;
         }
         // An advertisement alone makes no follower
-        assert_ne!(env.shard.role(), Role::Follower);
+        assert!(!env.follows.get());
         serving.close().await;
         assert_eq!(env.committed.get(), 1);
         let heard_offset = env.log.borrow().as_ref().unwrap().1.heard();
@@ -159,7 +158,7 @@ async fn test_take_entries_chains_the_first_entry_after_the_crc_of_the_leader() 
             env.add_request(request).await;
             assert_eq!(env.get_response().await, offset);
         }
-        assert_eq!(env.shard.role(), Role::Follower);
+        assert!(env.follows.get());
         let first = entry_at(env.reader.wal(), 10).await;
         assert_eq!(first.meta().previous_checksum, Some(1234));
         let second = entry_at(env.reader.wal(), 11).await;
@@ -434,7 +433,9 @@ struct Env {
     reader: Log,
     committed: WatchedOffset,
     caller: Rc<LocalClient>,
-    end: RefCell<Option<Stream>>,
+    end: RefCell<Option<(Requests, Replies)>>,
+    /// Whether the shard follows its leader.
+    follows: Rc<Cell<bool>>,
 }
 
 /// The stream of the call, served.
@@ -451,7 +452,7 @@ impl Serving {
     }
 
     async fn close(self) {
-        let commit = self.worker.stop().await;
+        let commit = self.worker.close().await.unwrap();
         self.log.replace(Some((self.kept, commit)));
     }
 }
@@ -503,7 +504,15 @@ impl Env {
         let (stream, ended) = LeaderStream::new(stream);
         let (ctx, shard) = (CancellationToken::new(), self.shard.clone());
         Serving {
-            worker: EntriesWorker::new(ctx, shard, 1, log, commit, stream),
+            worker: EntriesWorker::new(
+                ctx,
+                shard,
+                1,
+                log,
+                commit,
+                stream,
+                Rc::clone(&self.follows),
+            ),
             ended,
             kept: self.reader.clone(),
             log: Rc::clone(&self.log),
@@ -515,7 +524,7 @@ impl Env {
         let (messages, requests) = mpsc::channel(AHEAD);
         let (replies, acks) = mpsc::channel(room);
         let (requests, replies) = (Requests::new(requests), Replies::new(replies));
-        let (stream, _) = LeaderStream::new(Stream { requests, replies });
+        let (stream, _) = LeaderStream::new((requests, replies));
         let (log, commit) = self.log.take().unwrap();
         let taking = Taking {
             shard: self.shard.clone(),
@@ -525,6 +534,7 @@ impl Env {
             in_flight: VecDeque::new(),
             stream: Some(stream),
             is_open: Rc::default(),
+            follows: Rc::clone(&self.follows),
             takes_cumulative_acks: false,
         };
         (Leader { messages, acks }, taking)
@@ -621,7 +631,6 @@ async fn simulate(test: impl AsyncFnOnce(Env)) {
     let wal_dir = TempDir::new("take-entries");
     let (shard, files) = open_in(&wal_dir.0, 0).await;
     let (reader, committed) = (files.0.clone(), files.2.committed().clone());
-    shard.become_fenced(1, reader.clone());
     let (log, db, commit) = files;
     let log = Rc::new(RefCell::new(Some((log, commit))));
     let (caller, requests, replies) = LocalClient::open(AHEAD);
@@ -630,8 +639,9 @@ async fn simulate(test: impl AsyncFnOnce(Env)) {
         log: Rc::clone(&log),
         reader,
         committed,
+        follows: Rc::default(),
         caller: Rc::new(caller),
-        end: RefCell::new(Some(Stream { requests, replies })),
+        end: RefCell::new(Some((requests, replies))),
     })
     .await;
     let (log, _) = log.take().expect("the test closed its worker");

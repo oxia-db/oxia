@@ -320,7 +320,7 @@ async fn lead(env: &Env, id: i64, term: i64) -> Sd {
         replication_factor: 1,
         ..Leadership::default()
     };
-    led.become_leader(leadership).await.unwrap();
+    led.lead(leadership).await.unwrap();
     led
 }
 

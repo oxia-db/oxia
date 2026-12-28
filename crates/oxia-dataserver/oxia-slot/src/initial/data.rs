@@ -108,5 +108,6 @@ async fn lead_shard(
         followers: Vec::new(),
         features_supported: FEATURES.iter().map(|&feature| feature.into()).collect(),
     };
-    shard.become_leader(leadership).await
+    let ctx = CancellationToken::new();
+    shard.become_leader(&ctx, leadership).await
 }

@@ -29,6 +29,7 @@ use tokio::sync::{Semaphore, mpsc};
 use super::quorum::State;
 use crate::Shard;
 use crate::error::ShardError;
+use crate::replication::ReplicationProvider;
 use crate::state::apply_committed::PendingWrite;
 
 /// What is on its way to the disk, in the order of the log.
@@ -45,7 +46,7 @@ pub(super) enum InFlight {
 /// it has the log settled.
 ///
 /// It has the writes in flight, which go with it if it panics: whoever waits for them hears so at once.
-pub(super) struct Settling<F: Fs, R> {
+pub(super) struct Settling<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// Its context, which ends with the term.
     pub(super) ctx: CancellationToken,
     pub(super) shard: Shard<F, R>,
@@ -62,7 +63,7 @@ pub(super) struct Settling<F: Fs, R> {
     pub(super) to_apply: mpsc::UnboundedSender<PendingWrite>,
 }
 
-impl<F: Fs + 'static, R: 'static> Settling<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Settling<F, R> {
     /// Waits for the appends until the context is cancelled. The term then ends, and the log is
     /// settled once every entry in flight is durable, or dropped.
     pub(super) async fn settle_appends(mut self) {
@@ -86,13 +87,13 @@ impl<F: Fs + 'static, R: 'static> Settling<F, R> {
         }
         // The writes that wait for room are in no log: the clients hear that the shard doesn't lead
         self.room.close();
-        let downstreams = {
+        let senders = {
             let mut state = self.state.borrow_mut();
             state.waiting.clear();
-            mem::take(&mut state.downstreams)
+            mem::take(&mut state.senders)
         };
-        for downstream in downstreams.into_values() {
-            downstream.close().await;
+        for sender in senders.into_values() {
+            sender.close().await;
         }
         self.in_flight.close();
         while let Some((oldest, appended)) =

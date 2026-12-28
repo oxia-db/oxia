@@ -119,7 +119,7 @@ async fn an_election_fails_with_the_error_of_its_own_entry() {
                 features_supported: vec![Feature::FEATURE_DB_CHECKSUM.into()],
                 ..become_leader_request(2, 2, &[("f1", 1, 9)])
             };
-            let mut electing = pin!(sd.become_leader(leadership));
+            let mut electing = pin!(sd.lead(leadership));
             let truncates = &env.replication_provider.truncates;
             while truncates.borrow().is_empty() {
                 assert!(poll_now(electing.as_mut()).is_pending());
@@ -199,7 +199,7 @@ async fn lead<F: Fs + 'static, R: ReplicationProvider + 'static>(
         replication_factor,
         ..Leadership::default()
     };
-    sd.become_leader(leadership).await
+    sd.lead(leadership).await
 }
 
 /// Leaves a write of `key` in the log of `sd`, of term 2, whose leader has no majority.
