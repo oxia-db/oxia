@@ -17,7 +17,7 @@
 
 use buffa::Message;
 use oxia_async::Promise;
-use oxia_proto::replication::SnapshotResponse;
+use oxia_proto::replication::{EntryId, SnapshotResponse};
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
@@ -29,11 +29,11 @@ use crate::{Shard, ShardReplication, SplitRange};
 /// They change the shard as the calls of the coordinator do, each in a task of its own. A snapshot loads
 /// beside them, and has the control only as it takes its place.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Shard<F, R> {
-    async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
+    async fn truncate(&self, term: i64, head: EntryId) -> Result<EntryId, ShardError> {
         let shard = self.clone();
         let truncated = self.inner.tasks.run(async move {
             let _control = shard.inner.control.lock().await;
-            shard.state(None).await?.truncate(term, head_offset).await
+            shard.state(None).await?.truncate(term, head).await
         });
         truncated.await.unwrap_or(Err(ShardError::Closed))
     }

@@ -223,7 +223,7 @@ async fn a_snapshot_that_is_late_does_not_drop_entries_of_an_earlier_term() {
                 env.install_snapshot(&fc, &chunks).await.unwrap();
             }
             if since == "truncation" {
-                assert_eq!(fc.truncate(2, 7).await.unwrap(), 7);
+                assert_eq!(fc.truncate_after(2, 7).await.unwrap(), 7);
             } else {
                 let stream = env.append_entries(&fc, 2);
                 for offset in 5..8 {
@@ -255,7 +255,7 @@ async fn a_snapshot_that_comes_late_does_not_drop_entries_of_an_earlier_term() {
             let fc = env.replicating_follower().await;
             env.append_uncommitted_entries(&fc, 9).await;
             new_term(&fc, 2).await.unwrap();
-            assert_eq!(fc.truncate(2, 7).await.unwrap(), 7);
+            assert_eq!(fc.truncate_after(2, 7).await.unwrap(), 7);
             for _ in 0..fences {
                 new_term(&fc, 2).await.unwrap();
             }

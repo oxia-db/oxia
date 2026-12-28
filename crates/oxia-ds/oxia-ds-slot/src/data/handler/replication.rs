@@ -74,17 +74,17 @@ impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
         tracing::info!(%namespace, shard, term, "Received Truncate request");
         let truncated = async {
             let follower = self.director.get_or_create(shard, &namespace)?;
-            let head_offset = request.head_entry_id.offset;
-            follower.truncate(term, head_offset).await
+            let head = EntryId {
+                term: request.head_entry_id.term,
+                offset: request.head_entry_id.offset,
+                ..EntryId::default()
+            };
+            follower.truncate(term, head).await
         };
-        let offset = truncated.await.inspect_err(|error| {
+        let last = truncated.await.inspect_err(|error| {
             tracing::warn!(shard, term, %error, "Truncate failed");
         })?;
-        let head_entry_id = EntryId {
-            term,
-            offset,
-            ..EntryId::default()
-        };
+        let head_entry_id = EntryId { term, ..last };
         let response = TruncateResponse {
             head_entry_id: head_entry_id.into(),
             ..TruncateResponse::default()

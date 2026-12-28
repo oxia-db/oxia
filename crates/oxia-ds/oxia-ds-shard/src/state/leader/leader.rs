@@ -19,7 +19,7 @@ use std::rc::Rc;
 use buffa::EnumValue;
 use oxia_async::{CancellationToken, Promise, Tasks};
 use oxia_ds_db::{DatabaseReader, DbReader, feature};
-use oxia_proto::replication::Feature;
+use oxia_proto::replication::{EntryId, Feature};
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 use tokio::sync::{Mutex, MutexGuard};
@@ -250,9 +250,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<
 
 /// It steps down for what another leader of its term asks.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Leader<F, R> {
-    async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
+    async fn truncate(&self, term: i64, head: EntryId) -> Result<EntryId, ShardError> {
         check_term(term, self.term)?;
-        truncate(&self.shard, self.close().await?, None, head_offset).await
+        truncate(&self.shard, self.close().await?, None, &head).await
     }
 
     async fn append_entries(

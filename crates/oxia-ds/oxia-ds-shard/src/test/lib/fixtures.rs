@@ -33,6 +33,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::log::Log;
+use crate::log::tests::entry_id;
 use crate::transport::ReplicationProvider;
 use crate::{DirectorConfig, LeaderCount, Leadership, Shard, ShardLifecycle};
 use crate::{
@@ -188,6 +189,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             ShardError::TermInvalid { current, .. } => Ok(current),
             error => Err(error),
         }
+    }
+
+    /// Has the leader of `term` truncate the log after `offset`, whatever the terms of its entries. Returns
+    /// the offset of the last one left.
+    pub async fn truncate_after(&self, term: i64, offset: i64) -> Result<i64, ShardError> {
+        let last = self.truncate(term, entry_id(INVALID_TERM, offset)).await?;
+        Ok(last.offset)
     }
 
     pub async fn settled_role(&self) -> Role {

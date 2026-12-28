@@ -247,7 +247,7 @@ async fn a_snapshot_that_never_comes_holds_up_no_change() {
             last.finish().await;
             let second = lc.install_snapshot(1, None, requests, replies);
             second.await.unwrap();
-            lc.truncate(1, INVALID_OFFSET).await.unwrap();
+            lc.truncate_after(1, INVALID_OFFSET).await.unwrap();
             assert_eq!(new_term(&lc, 2).await.unwrap().term, 2);
         };
         let others = oxia_rt::timeout(Duration::from_secs(10), others).await;

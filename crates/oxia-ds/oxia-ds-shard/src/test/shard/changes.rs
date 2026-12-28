@@ -90,7 +90,7 @@ async fn the_calls_that_wait_for_files_that_do_not_open_try_again() {
         env.fs.fail_at(1);
         let mut leading = pin!(lc.lead(become_leader_request(1, 1, &[])));
         assert!(poll_now(leading.as_mut()).is_pending());
-        let mut truncating = pin!(lc.truncate(1, 0));
+        let mut truncating = pin!(lc.truncate_after(1, 0));
         assert!(poll_now(truncating.as_mut()).is_pending());
         let err = leading.await.unwrap_err();
         assert!(err.to_string().contains("simulated failure"), "{err}");
@@ -129,7 +129,7 @@ async fn a_change_goes_on_without_its_caller() {
         }
         drop(deleting);
         drop(reading);
-        let err = lc.truncate(3, 0).await.unwrap_err();
+        let err = lc.truncate_after(3, 0).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         assert_eq!(env.open().await.term().await, INVALID_TERM);
     })
@@ -148,7 +148,7 @@ async fn a_change_that_is_refused_does_not_interrupt_the_clients() {
                 new_term(&lc, 1).await.map(drop),
                 new_term(&lc, 2).await.map(drop),
                 become_leader(&lc, 2, 1, &[]).await,
-                lc.truncate(1, 0).await.map(drop),
+                lc.truncate_after(1, 0).await.map(drop),
                 freeze(&lc, 1, true).await.map(drop),
                 lc.remove_observer(3, "observer", 1).await,
                 lc.delete(1).await,
@@ -392,7 +392,7 @@ async fn a_call_hears_why_the_files_of_the_shard_do_not_open() {
             lc.open(None).await.map(drop),
             lc.new_term(Some(1), None).await.map(drop),
             lc.lead(become_leader_request(1, 1, &[])).await,
-            lc.truncate(1, 0).await.map(drop),
+            lc.truncate_after(1, 0).await.map(drop),
             replicated,
             installed,
             lc.delete(1).await,
@@ -544,7 +544,7 @@ async fn a_truncation_whose_leader_is_gone_cuts_nothing_under_a_stream() {
         let (_leader, requests, replies) = LocalClient::open(1);
         let mut streaming = pin!(lc.append_until_end(2, None, requests, replies));
         assert!(poll_now(streaming.as_mut()).is_pending());
-        assert!(poll_now(pin!(lc.truncate(2, 0))).is_pending());
+        assert!(poll_now(pin!(lc.truncate_after(2, 0))).is_pending());
         commit(&env);
         electing.await.unwrap().unwrap();
 

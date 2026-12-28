@@ -41,6 +41,7 @@ use oxia_async::Promise;
 use oxia_ds_db::{
     Database, DatabaseReader, INVALID_OFFSET, NewTermConfig, SplitRange, Term, TermConfig, feature,
 };
+use oxia_proto::replication::EntryId;
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
@@ -198,9 +199,9 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     Ok(head)
 }
 
-/// Drops the entries of the log of `storage`, of `shard`, whose state has closed, after `head_offset`, the last one
-/// that it has in common with the leader of its term, and has the shard follow that leader, in the range of
-/// `split`. Returns the offset of the last entry left. If it fails, the others see the shard fenced.
+/// Drops the entries of the log of `storage`, of `shard`, whose state has closed, after the offset of `head`, the
+/// last one that it has in common with the leader of its term, and has the shard follow that leader, in the range of
+/// `split`. Returns the last entry left, or the invalid one. If it fails, the others see the shard fenced.
 ///
 /// # Errors
 ///
@@ -208,14 +209,16 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
 ///   applied.
 /// - [`ShardError::ChangeFailed`]: the log failed, or refused to drop an entry that a
 ///   majority committed.
+/// - Those of [`Log::entry_id`](crate::log::Log::entry_id).
 pub(crate) async fn truncate<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: &Shard<F, R>,
     storage: Storage<F>,
     split: Option<SplitRange>,
-    head_offset: i64,
-) -> Result<i64, ShardError> {
+    head: &EntryId,
+) -> Result<EntryId, ShardError> {
     let log = &storage.log;
     let truncated = async {
+        let head_offset = head.offset;
         let commit_offset = log.applied_offset();
         if head_offset < commit_offset {
             return Err(ShardError::TruncateBelowCommitOffset {
@@ -225,7 +228,7 @@ pub(crate) async fn truncate<F: Fs + 'static, R: ReplicationProvider + 'static>(
         }
         let last_offset = log.last_offset();
         if last_offset == INVALID_OFFSET {
-            return Ok(INVALID_OFFSET);
+            return log.last_entry_id().await;
         }
         let truncated = log.truncate(head_offset).await;
         if let Err(fanwal::Error::BelowCommit { commit }) = &truncated {
@@ -242,7 +245,7 @@ pub(crate) async fn truncate<F: Fs + 'static, R: ReplicationProvider + 'static>(
                 "failed to truncate wal. truncate-offset: {head_offset} - wal-last-offset: {last_offset}"
             ))
         })?;
-        Ok(log.last_offset())
+        log.last_entry_id().await
     };
     let truncated = truncated.await;
     let follows = truncated.is_ok();

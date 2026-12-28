@@ -23,7 +23,7 @@ use oxia_stream::LocalClient;
 
 use crate::director::tests::simulate;
 use crate::error::ShardError;
-use crate::{Role, ShardControl, ShardReplication};
+use crate::{Role, ShardControl};
 
 /// A new term that the shard refuses, and one that is repeated, as its answer was lost, end no stream
 /// that waits: it can be of the leader of the term.
@@ -42,7 +42,7 @@ async fn a_term_that_does_not_rise_ends_no_stream() {
             assert_eq!(fencing.await.is_ok(), term == 2);
             // It has its turn now, which it takes as it is polled
             assert!(poll_now(stream.as_mut()).is_pending());
-            let err = sd.truncate(2, INVALID_OFFSET).await.unwrap_err();
+            let err = sd.truncate_after(2, INVALID_OFFSET).await.unwrap_err();
             assert!(matches!(err, ShardError::StreamAlreadyOpen), "{err}");
             assert!(poll_now(stream.as_mut()).is_pending());
             sd.close().await;
@@ -58,7 +58,7 @@ async fn the_coordinator_waits_for_a_leader_that_came_before() {
     simulate(async |env| {
         let sd = env.shard(1);
         sd.new_term(Some(2), None).await.unwrap();
-        let mut truncating = pin!(sd.truncate(2, INVALID_OFFSET));
+        let mut truncating = pin!(sd.truncate_after(2, INVALID_OFFSET));
         assert!(poll_now(truncating.as_mut()).is_pending());
         let mut fencing = pin!(sd.new_term(Some(2), None));
         assert!(poll_now(fencing.as_mut()).is_pending());
@@ -80,7 +80,7 @@ async fn the_change_that_opens_the_files_hears_why_they_do_not_open() {
     simulate(async |env| {
         let sd = env.shard(1);
         env.fs.fail_at(1);
-        let mut truncating = pin!(sd.truncate(1, INVALID_OFFSET));
+        let mut truncating = pin!(sd.truncate_after(1, INVALID_OFFSET));
         assert!(poll_now(truncating.as_mut()).is_pending());
         // The open is under way
         oxia_rt::yield_now().await;
@@ -101,7 +101,7 @@ async fn a_change_has_its_turn_before_a_later_term_that_fails() {
     simulate(async |env| {
         let sd = env.shard(1);
         sd.new_term(Some(1), None).await.unwrap();
-        let mut truncating = pin!(sd.truncate(1, INVALID_OFFSET));
+        let mut truncating = pin!(sd.truncate_after(1, INVALID_OFFSET));
         assert!(poll_now(truncating.as_mut()).is_pending());
         let mut fencing = pin!(sd.new_term(Some(2), None));
         // Nothing of the truncation of an empty log needs this disk
@@ -115,7 +115,7 @@ async fn a_change_has_its_turn_before_a_later_term_that_fails() {
             (sd.settled_role().await, sd.term().await),
             (Role::Fenced, 1)
         );
-        sd.truncate(1, INVALID_OFFSET).await.unwrap();
+        sd.truncate_after(1, INVALID_OFFSET).await.unwrap();
         sd.close().await;
     })
     .await;

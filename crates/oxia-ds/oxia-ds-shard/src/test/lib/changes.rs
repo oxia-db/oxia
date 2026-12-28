@@ -195,7 +195,7 @@ async fn ask(sd: &Sd, change: &str) -> Result<(), ShardError> {
         }
         "BecomeLeader" => lead(sd, term).await,
         "Truncate" => {
-            let truncated = sd.truncate(term, INVALID_OFFSET);
+            let truncated = sd.truncate_after(term, INVALID_OFFSET);
             truncated.await.map(drop)
         }
         "Replicate" => {
@@ -284,7 +284,7 @@ async fn a_leader_whose_truncation_is_refused_has_stepped_down() {
         let shard = Started::new(&env, "leader").await;
         let write = puts(vec![put("a", "v")]);
         shard.sd.write_and_wait(write).await.unwrap();
-        let truncated = shard.sd.truncate(2, INVALID_OFFSET).await;
+        let truncated = shard.sd.truncate_after(2, INVALID_OFFSET).await;
         let err = truncated.unwrap_err();
         assert!(
             matches!(err, ShardError::TruncateBelowCommitOffset { .. }),

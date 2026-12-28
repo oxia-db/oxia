@@ -490,7 +490,7 @@ pub(super) async fn truncate<F: Fs + 'static>(
     term: i64,
     head_offset: i64,
 ) -> Result<i64, ShardError> {
-    fc.truncate(term, head_offset).await
+    fc.truncate_after(term, head_offset).await
 }
 
 pub(super) async fn get_status<F: Fs + 'static>(fc: &Fc<F>) -> Result<ShardStatus, ShardError> {
@@ -500,7 +500,7 @@ pub(super) async fn get_status<F: Fs + 'static>(fc: &Fc<F>) -> Result<ShardStatu
 /// Whether a stream of the leader is open.
 pub(super) async fn is_streaming<F: Fs + 'static>(fc: &Fc<F>) -> bool {
     // It refuses this for the stream first
-    let refused = fc.truncate(i64::MIN, 0).await;
+    let refused = fc.truncate_after(i64::MIN, 0).await;
     matches!(refused, Err(ShardError::StreamAlreadyOpen))
 }
 

@@ -18,6 +18,7 @@ use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise};
 use oxia_ds_db::{Database, DatabaseReader};
+use oxia_proto::replication::EntryId;
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
@@ -178,7 +179,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Followe
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Follower<F, R> {
     /// It keeps the range that it has. No stream may be open, and nothing of its leader may be here yet.
-    async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
+    async fn truncate(&self, term: i64, head: EntryId) -> Result<EntryId, ShardError> {
         if self.is_streaming() {
             return Err(ShardError::StreamAlreadyOpen);
         }
@@ -188,7 +189,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fol
         }
         check_term(term, self.term)?;
         let storage = self.close().await?;
-        truncate(&self.shard, storage, self.split.clone(), head_offset).await
+        truncate(&self.shard, storage, self.split.clone(), &head).await
     }
 
     /// The stream takes the place of the one before, which ends first. One that names no range keeps the one

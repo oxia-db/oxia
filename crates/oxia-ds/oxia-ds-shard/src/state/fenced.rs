@@ -146,9 +146,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Fenced<
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fenced<F, R> {
     /// It then follows the leader that asked.
-    async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
+    async fn truncate(&self, term: i64, head: EntryId) -> Result<EntryId, ShardError> {
         check_term(term, self.term)?;
-        truncate(&self.shard, self.close().await?, None, head_offset).await
+        truncate(&self.shard, self.close().await?, None, &head).await
     }
 
     /// The first entry of the stream makes it a follower for the others.

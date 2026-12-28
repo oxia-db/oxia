@@ -23,7 +23,7 @@ use oxia_key::compare::Encoder;
 
 use crate::director::tests::{follow_with_entry, lead, simulate};
 use crate::error::ShardError;
-use crate::{NewTermConfig, ShardControl, ShardDirector, ShardReplication};
+use crate::{NewTermConfig, ShardControl, ShardDirector};
 
 #[compio::test]
 async fn test_shards_director_get_or_create_follower_after_close() {
@@ -33,7 +33,7 @@ async fn test_shards_director_get_or_create_follower_after_close() {
 
         let err = sd.new_term(Some(1), None).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-        let err = sd.truncate(1, 0).await.unwrap_err();
+        let err = sd.truncate_after(1, 0).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
     })
     .await;

@@ -51,7 +51,7 @@ async fn a_state_refuses_the_calls_that_it_does_not_take() {
             }
             match expected {
                 Role::Follower => {
-                    sd.truncate(1, INVALID_OFFSET).await.unwrap();
+                    sd.truncate_after(1, INVALID_OFFSET).await.unwrap();
                 }
                 Role::Leader => {
                     let leadership = Leadership {
