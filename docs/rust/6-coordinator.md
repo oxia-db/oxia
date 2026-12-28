@@ -152,8 +152,11 @@ A fourth, in memory, is for tests and Maelstrom.
   are active during an upgrade.
 - **Raft.** This is the hard one, and §4 is about it.
 
-A coordinator that loses its Lease or its raft leadership exits, so that it can't act
-on stale state. The Rust one does the same.
+A Go coordinator that loses its Lease or its raft leadership exits, so that it can't act
+on stale state, and so does one that can't read a document. The Rust one goes on as a
+standby: it ends the elections and the calls of what it managed, then waits for the
+leadership again, and a document that can't be read is tried again until someone repairs
+it. Its ports, its health and its metrics serve meanwhile.
 
 ### 3.3 The wire
 
