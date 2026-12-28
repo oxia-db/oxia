@@ -15,3 +15,5 @@
 //! What the tests of the coordinator share.
 
 pub mod fixtures;
+#[cfg(test)]
+pub(crate) mod gated_provider;
