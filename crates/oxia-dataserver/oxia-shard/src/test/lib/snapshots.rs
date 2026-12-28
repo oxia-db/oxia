@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the snapshots that a previous run left of a shard.
+//! The tests of the snapshots that are left of a shard, as by a previous run.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -20,17 +20,18 @@ use std::rc::Rc;
 
 use oxia_db::kvstore::tests::{FaultFs, Op, TempDir};
 use oxia_error::Status;
+use oxia_key::compare::Encoder;
 
 use crate::director::tests::{NAMESPACE, closing_well, new_director};
 use crate::error::ShardError;
 use crate::replication::GrpcReplicationProvider;
-use crate::{Director, Leadership, Shard, ShardControl, ShardDirector};
+use crate::{Director, Leadership, NewTermConfig, Shard, ShardControl, ShardDirector};
 
 /// A shard removes the snapshots that a previous run left of it, and of no
 /// other shard, before it first opens, and leaves those that it makes later as it
 /// goes from one state to the next.
 #[compio::test]
-async fn test_shards_director_removes_its_old_snapshots_once() {
+async fn test_shards_director_removes_its_old_snapshots() {
     on_disk("old-snapshots", async |director, _, dir| {
         let own = old_snapshot(dir, 1);
         let other = old_snapshot(dir, 2);
@@ -49,6 +50,31 @@ async fn test_shards_director_removes_its_old_snapshots_once() {
         }
         assert_eq!(files(&other), ["a"]);
         snapshot.close().await.unwrap();
+        sd.close().await;
+    })
+    .await;
+}
+
+/// So does a shard whose files a failure closed, as the next call opens them again.
+#[compio::test]
+async fn a_shard_that_opens_again_removes_the_snapshots_that_are_left() {
+    on_disk("snapshots-again", async |director, fs, dir| {
+        let sd = director.get_or_create(1, NAMESPACE).unwrap();
+        sd.new_term(Some(1), None).await.unwrap();
+        // The conversion of the database closes it, and then nothing opens it
+        fs.fail_when(|op, _| op == Op::Lock);
+        let config = NewTermConfig {
+            key_sorting: Some(Encoder::Natural),
+            ..NewTermConfig::default()
+        };
+        sd.new_term(Some(2), Some(config)).await.unwrap_err();
+        fs.heal();
+        let err = sd.get_status().await.unwrap_err();
+        assert!(matches!(err, ShardError::NotMember), "{err}");
+
+        let left = old_snapshot(dir, 1);
+        sd.new_term(Some(2), None).await.unwrap();
+        assert!(files(&left).is_empty());
         sd.close().await;
     })
     .await;

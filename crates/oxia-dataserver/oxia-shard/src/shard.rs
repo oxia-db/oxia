@@ -15,7 +15,7 @@
 //! A shard on this server: what everyone holds of it, how it starts and closes, how the calls that change
 //! it have its state in turn, and what it shows to those who don't wait for them.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::rc::Rc;
@@ -88,8 +88,6 @@ pub(crate) struct ShardInner<F: Fs, R> {
     pub(crate) waits: RefCell<CancellationToken>,
     /// The part of `waits` that the snapshots have, which the next stream of their leader ends too.
     pub(crate) installs: RefCell<CancellationToken>,
-    /// Whether the files opened once.
-    pub(crate) has_opened: Cell<bool>,
     /// What the shard shows. A change of it leaves the one from before until its next state begins. A
     /// leader is the exception: it takes its own down before anything else as it stops, for its
     /// clients, and for a coordinator that checks that the shard has one.
@@ -204,7 +202,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             state: Arc::default(),
             installs: RefCell::new(waits.child_token()),
             waits: RefCell::new(waits),
-            has_opened: Cell::default(),
             leaders_count,
             followers_count,
             #[cfg(any(test, feature = "test-util"))]

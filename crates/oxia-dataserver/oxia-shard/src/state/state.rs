@@ -100,8 +100,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         }
     }
 
-    /// Opens the files of the shard, the database with `key_sorting` if it is new. The snapshots that a previous
-    /// run left go first, unless the files opened in this one, which has its own.
+    /// Opens the files of the shard, the database with `key_sorting` if it is new. The snapshots that are left of
+    /// it go first: nothing has one while the files are closed, neither a leader that sends it nor an install.
     pub(crate) async fn open(
         shard: &Shard<F, R>,
         key_sorting: Option<Encoder>,
@@ -110,15 +110,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
             id,
             namespace,
             config,
-            has_opened,
             ..
         } = &*shard.inner;
-        if !has_opened.get() {
-            let removed = config.databases.remove_snapshots(*id).await;
-            removed.map_err(ShardError::SnapshotRemovalFailed)?;
-        }
+        let removed = config.databases.remove_snapshots(*id).await;
+        removed.map_err(ShardError::SnapshotRemovalFailed)?;
         let files = shard.open_files(key_sorting).await?;
-        has_opened.set(true);
         let (_, db, commit) = &files;
         tracing::info!(
             namespace,

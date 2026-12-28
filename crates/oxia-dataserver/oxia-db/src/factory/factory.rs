@@ -174,10 +174,10 @@ impl<F: Fs> Factory<F> {
         split.and(closed)
     }
 
-    /// Removes the snapshots that a previous run of the server left of `shard`: the files of each,
-    /// those that it was installing too. Their directories stay, empty, as roble's filesystem
-    /// removes none; a snapshot takes one that holds no file. The shard calls it once, before it
-    /// opens its database. Go's factory removes those of every shard when it opens.
+    /// Removes the snapshots that are left of `shard`, as by a previous run of the server: the files of
+    /// each, those that it was installing too. Their directories stay, empty, as roble's filesystem
+    /// removes none; a snapshot takes one that holds no file. The shard calls it before it
+    /// opens its database, while nothing has one of them. Go's factory removes those of every shard when it opens.
     ///
     /// # Errors
     ///
