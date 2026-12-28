@@ -2808,6 +2808,7 @@ dependencies = [
  "buffa",
  "bytes",
  "compio",
+ "compio-dst",
  "compio-tls",
  "cyper",
  "futures-util",

@@ -234,11 +234,6 @@ async fn test_provider_reports_metadata_size() {
         api.config_map("status")["data"].as_object().unwrap().len(),
         1
     );
-    let metrics = gather();
-    for latency in ["get", "store"] {
-        let name = format!("oxia_coordinator_metadata_{latency}_latency_seconds_count");
-        assert!(metrics.contains(&name), "{metrics}");
-    }
     close(provider, api).await;
 }
 
@@ -396,13 +391,31 @@ async fn test_provider_close_gives_up_the_lease() {
     assert_eq!(leader.leader(), None);
     assert_eq!(api.lease("status")["spec"]["holderIdentity"], "");
 
-    // One that got the Lease as it closed gives it up too
-    assert!(matches!(
-        leader.become_leader().await,
-        Err(MetadataError::Closed)
-    ));
-    assert_eq!(api.lease("status")["spec"]["holderIdentity"], "");
+    // It never touches the Lease again
+    let looked = api.requests(GET_LEASE);
+    let again = leader.become_leader().await;
+    assert!(matches!(again, Err(MetadataError::Closed)));
+    assert_eq!(api.requests(GET_LEASE), looked);
     close(leader, api).await;
+}
+
+#[compio::test]
+async fn test_provider_gives_up_a_lease_that_it_gets_as_it_closes() {
+    let api = FakeApi::start().await;
+    let provider = provider(&api, "coordinator-0");
+    let ctx = provider.tasks.ctx().clone();
+    api.fail(move |request| {
+        if request.starts_with("POST") {
+            ctx.cancel();
+        }
+        None
+    });
+    let led = provider.become_leader().await;
+    assert!(matches!(led, Err(MetadataError::Closed)));
+    let lease = api.lease("status");
+    assert_eq!(lease["spec"]["holderIdentity"], "", "{lease}");
+    assert_eq!(provider.leader(), None);
+    close(provider, api).await;
 }
 
 /// The name of a coordinator that was started again is in the Lease before it leads.

@@ -98,18 +98,16 @@ impl Election {
     ///
     /// `ctx` ended.
     pub async fn acquire_lease(&self, ctx: &CancellationToken) -> Result<(), MetadataError> {
-        loop {
+        while !ctx.is_cancelled() {
             match self.try_acquire().await {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
                 Err(error) => warn!(%error, "Can't take the lease, trying again"),
             }
-            select! {
-                biased;
-                () = ctx.cancelled() => return Err(MetadataError::Closed),
-                () = sleep(jittered(self.times.retry_period, random_ratio())) => {}
-            }
+            let wait = jittered(self.times.retry_period, random_ratio());
+            ctx.run_until_cancelled(sleep(wait)).await;
         }
+        Err(MetadataError::Closed)
     }
 
     /// The worker that renews the Lease, which this coordinator holds. It ends once another one holds it,

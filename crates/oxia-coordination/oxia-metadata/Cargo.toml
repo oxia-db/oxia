@@ -25,6 +25,7 @@ publish.workspace = true
 [dependencies]
 buffa = { workspace = true, features = ["json"] }
 bytes.workspace = true
+getrandom.workspace = true
 http.workspace = true
 oxia-async.workspace = true
 oxia-backoff.workspace = true
@@ -44,14 +45,19 @@ tracing.workspace = true
 [target.'cfg(not(compio_sim))'.dependencies]
 cyper = { workspace = true, features = ["stream"] }
 futures-util.workspace = true
-getrandom.workspace = true
 
+# The macro of the tests. compio, or under `--cfg compio_sim` the same release with
+# compio-sim's hooks (compio-dst, whose library is still `compio`). The rest is for the
+# tests and the example of the provider on Kubernetes.
 [target.'cfg(not(compio_sim))'.dev-dependencies]
 compio = { workspace = true, features = ["io", "macros", "net"] }
 compio-tls.workspace = true
 oxia-signal.workspace = true
 oxia-tls = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
+
+[target.'cfg(compio_sim)'.dev-dependencies]
+compio-dst = { workspace = true, features = ["macros"] }
 
 [lints]
 workspace = true

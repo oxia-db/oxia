@@ -18,7 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Tasks};
-use oxia_metrics::{LatencyHistogram, SyncGauge, Unit, new_latency_histogram, new_sync_gauge};
+use oxia_metrics::{SyncGauge, Unit, new_sync_gauge};
 use tokio::sync::Notify;
 use tracing::info;
 
@@ -52,8 +52,6 @@ pub struct KubernetesProvider {
     leadership: RefCell<CancellationToken>,
     /// The watch of the configuration, and the renewal of the Lease while this coordinator leads.
     tasks: Tasks,
-    get_latency: LatencyHistogram,
-    store_latency: LatencyHistogram,
     status_size: SyncGauge,
 }
 
@@ -112,16 +110,6 @@ impl KubernetesProvider {
             name: name.to_owned(),
             leadership: RefCell::new(leadership),
             tasks,
-            get_latency: new_latency_histogram(
-                "oxia_coordinator_metadata_get_latency",
-                "Latency for reading coordinator metadata",
-                &[],
-            ),
-            store_latency: new_latency_histogram(
-                "oxia_coordinator_metadata_store_latency",
-                "Latency for storing coordinator metadata",
-                &[],
-            ),
             status_size: new_sync_gauge(
                 "oxia_coordinator_metadata_size",
                 "The size of the coordinator metadata",
@@ -150,7 +138,6 @@ impl KubernetesProvider {
 
 impl MetadataProvider for KubernetesProvider {
     async fn load<D: Document>(&self) -> Result<Versioned<D>, MetadataError> {
-        let _timer = self.get_latency.timer();
         let stored = self.stored_document(D::KIND);
         let loaded = self.client.config_map(&stored.config_map).await?;
         let found = loaded.and_then(|mut config_map| {
@@ -181,7 +168,6 @@ impl MetadataProvider for KubernetesProvider {
         document: &D,
         version: &Version,
     ) -> Result<Version, MetadataError> {
-        let _timer = self.store_latency.timer();
         let StoredDocument {
             config_map, key, ..
         } = self.stored_document(D::KIND);
