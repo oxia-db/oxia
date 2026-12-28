@@ -19,6 +19,7 @@ use oxia_proto::io::oxia::proto::v1::DataServerIdentity;
 use super::blocked::{Blocked, blocked_replicas};
 use super::leaders::transfer_leaders;
 use super::replicas::replace_replicas;
+use super::split::split_shard;
 use crate::ClusterStats;
 
 #[cfg(test)]
@@ -64,6 +65,8 @@ pub enum Change {
         /// The member to lead it.
         to: DataServerIdentity,
     },
+    /// It is split in two at the middle of its hash range. The two are placed as new shards.
+    Split,
 }
 
 /// The objectives of a plan, the first one first, as Go's package `tier`.
@@ -79,6 +82,8 @@ pub enum Tier {
     NamespaceLeaders,
     /// The leaders of all the namespaces together are even.
     TotalLeaders,
+    /// No shard is over its split threshold.
+    Overshoot,
 }
 
 /// Plans a round on `stats`, as Go's `Plan`. The moves of the round before have ended, so `stats` shows
@@ -89,6 +94,9 @@ pub fn plan(stats: &ClusterStats) -> Plan {
     // A replica that moves may take the leader along
     if moves.is_empty() && !stats.shards().any(|shard| shard.stats.is_changing) {
         moves = transfer_leaders(stats);
+        if moves.is_empty() {
+            moves.extend(split_shard(stats));
+        }
     }
     Plan {
         moves,

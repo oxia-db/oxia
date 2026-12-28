@@ -25,7 +25,9 @@
 //!
 //! 1. the replicas: a member of a shard is replaced with another data server;
 //! 2. the leaders, once no replica moves: a leader is one of the replicas, and replacing one runs an
-//!    election, which may move the leader.
+//!    election, which may move the leader;
+//! 3. a split, once no leader moves: it places new replicas, and elects their leaders. The cluster splits
+//!    one shard at a time.
 //!
 //! The moves are picked one after the other, each the best on the load that those before it leave. The
 //! best improves the first [`Tier`] the most, then the next one. A tier has a potential, the sum of the

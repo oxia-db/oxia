@@ -21,6 +21,7 @@ mod leaders;
 mod load;
 mod plan;
 mod replicas;
+mod split;
 
 pub use self::blocked::{Blocked, Obstacle};
 pub use self::plan::{Change, Move, Plan, Tier, plan};

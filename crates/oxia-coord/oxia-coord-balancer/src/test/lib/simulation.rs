@@ -160,6 +160,7 @@ impl Simulation {
                     shard.leader = others[self.random.below(others.len())].clone().into();
                 }
             }
+            Change::Split => panic!("no shard is over its threshold"),
         }
         let zones = shard.ensemble.iter().map(|member| {
             let stored = &self.status.data_servers[member.name.as_ref().unwrap()];
