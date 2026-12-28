@@ -12,10 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The errors of the authority and of the headers of a call.
+//! The errors of the authority and of the headers of a call, and of the server of a port.
 
 mod authority;
 mod headers;
+mod server;
 
 pub use self::authority::{AuthorityError, Problem};
 pub use self::headers::MetadataError;
+pub use self::server::GrpcServerError;
