@@ -54,6 +54,9 @@ pub enum CtlError {
     /// No election of the shard is allowed, as Go's `ErrShardNotElectable`.
     #[error("the shard can't be elected: {0}")]
     ShardNotElectable(&'static str),
+    /// An election, or a split, didn't fence a quorum of the members, for these reasons.
+    #[error("a quorum of the members wasn't fenced: {}", join(.0))]
+    QuorumMissing(Vec<CtlError>),
     /// The status is in a later term than that of the election: another coordinator has elected since.
     #[error("the shard is in the term {stored} by now, and not in the term {term} of the election")]
     TermOutdated {
@@ -135,6 +138,11 @@ pub enum CtlError {
     },
 }
 
+fn join(errors: &[CtlError]) -> String {
+    let errors: Vec<_> = errors.iter().map(ToString::to_string).collect();
+    errors.join("; ")
+}
+
 /// The error of a call that ended with a status, as Go's `FromGrpcError` finds the errors of the
 /// protocol.
 impl From<Status> for CtlError {
@@ -147,6 +155,17 @@ impl From<Status> for CtlError {
             Code::Cancelled => CtlError::CallCancelled,
             Code::Unavailable => CtlError::DataServerUnavailable(status),
             _ => CtlError::CallFailed(status),
+        }
+    }
+}
+
+impl CtlError {
+    /// Whether a data server refused a call as it waits for its handshake, which comes soon.
+    pub(crate) fn is_not_initialized(&self) -> bool {
+        match self {
+            CtlError::CallRefused(error) => *error == ProtocolError::NotInitialized,
+            CtlError::QuorumMissing(errors) => errors.iter().any(Self::is_not_initialized),
+            _ => false,
         }
     }
 }

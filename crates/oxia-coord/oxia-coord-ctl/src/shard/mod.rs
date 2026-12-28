@@ -25,6 +25,18 @@ mod election;
     expect(dead_code, reason = "what uses it comes in the next patches")
 )]
 mod ensemble;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "what uses it comes in the next patches")
+)]
+mod metrics;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "what uses it comes in the next patches")
+)]
+mod shard_controller;
+
+use self::shard_controller::ShardController;
 
 #[cfg(test)]
 #[path = "../test/shard/mod.rs"]

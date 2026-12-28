@@ -12,8 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::time::Duration;
+
+use oxia_error::ProtocolError;
+use oxia_proto::replication::Feature;
+
 use super::*;
 use crate::shard::tests::fixtures::*;
+
+fn new_term(term: i64) -> NewTermRequest {
+    NewTermRequest {
+        shard: SHARD,
+        term,
+        ..Default::default()
+    }
+}
 
 /// A shard with these members, whose pending change replaces `from` with `to`.
 fn changing_shard(ensemble: &[&str], from: &str, to: &str) -> ShardMetadata {
@@ -21,6 +34,17 @@ fn changing_shard(ensemble: &[&str], from: &str, to: &str) -> ShardMetadata {
         ensemble_change: change(from, to).into(),
         ..new_shard(ensemble)
     }
+}
+
+/// The offset of the head entry of each member that is fenced, in the order of their names.
+fn heads(fence: &Fence) -> Vec<(&str, i64)> {
+    let heads = fence
+        .members
+        .iter()
+        .map(|m| (m.server.name_or_default(), m.head.offset));
+    let mut heads: Vec<_> = heads.collect();
+    heads.sort_unstable();
+    heads
 }
 
 /// Whether `fenced` are enough.
@@ -31,6 +55,86 @@ fn is_fenced(shard: &ShardMetadata, fenced: &[&str]) -> bool {
         commit_offset: None,
     });
     is_quorum(shard, &fenced.collect::<Vec<_>>())
+}
+
+/// The fence has the head entries of the members, and of the one that the pending change removes, and the
+/// features that they have enabled.
+#[compio::test]
+async fn test_election_fence_quorum_returns_head_entries() {
+    let cluster = Cluster::new();
+    let controller = cluster.controller();
+    cluster.fences_with("s1", 1, 100, &[Feature::FEATURE_DB_CHECKSUM]);
+    cluster.fences("s2", 1, 95);
+    cluster.misses_fence("s3");
+    cluster.fences("s4", 1, 101);
+
+    let shard = changing_shard(&["s1", "s2", "s3"], "s4", "s3");
+    let fence = controller.fence(&new_term(2), &shard).await.unwrap();
+    assert_eq!(heads(&fence), [("s1", 100), ("s2", 95), ("s4", 101)]);
+    assert_eq!(fence.enabled_features, [Feature::FEATURE_DB_CHECKSUM]);
+    cluster.expect_fence(&["s1", "s2", "s3", "s4"], 2).await;
+}
+
+#[compio::test]
+async fn test_election_fence_quorum_fails_without_quorum() {
+    let cluster = Cluster::new();
+    let controller = cluster.controller();
+    cluster.fences("s1", 1, 0);
+    cluster.misses_fence("s2");
+    let refused = ProtocolError::NotInitialized;
+    cluster.get("s3").new_term.answer(Err(refused.into()));
+
+    let shard = new_shard(&["s1", "s2", "s3"]);
+    let error = controller.fence(&new_term(2), &shard).await.unwrap_err();
+    assert!(error.is_not_initialized());
+    let error = error.to_string();
+    assert!(error.contains("a quorum of the members"), "{error}");
+    assert!(error.contains("unreachable"), "{error}");
+}
+
+/// A majority of the fenced data servers that has a single member of the ensemble isn't enough: the
+/// election waits for another member, longer than its grace.
+#[compio::test]
+async fn test_election_fence_quorum_waits_for_ensemble_majority() {
+    let cluster = Cluster::new();
+    let controller = cluster.controller();
+    cluster.fences("s1", 1, 0);
+    cluster.fences("s4", 1, 0);
+    let late = async {
+        cluster.expect_fence(&["s2"], 2).await;
+        oxia_rt::sleep(2 * cluster.periods.fence_grace).await;
+        cluster.fences("s2", 1, 0);
+    };
+
+    let (request, shard) = (new_term(2), changing_shard(&["s1", "s2"], "s4", "s2"));
+    let (fence, ()) = futures_util::join!(controller.fence(&request, &shard), late);
+    assert_eq!(heads(&fence.unwrap()), [("s1", 0), ("s2", 0), ("s4", 0)]);
+}
+
+/// Once a quorum is fenced, the election waits a little for the others, and goes on without those that don't
+/// answer in time.
+#[compio::test]
+async fn test_election_fence_quorum_waits_for_grace_period() {
+    let mut cluster = Cluster::new();
+    cluster.periods.fence_grace = Duration::from_millis(100);
+    let controller = cluster.controller();
+    for name in ["s1", "s2", "s3", "s4"] {
+        cluster.fences(name, 1, 0);
+    }
+    // The one that the change removes answers during the grace, with a feature that it has enabled
+    let late = async {
+        cluster.expect_fence(&["s6"], 2).await;
+        oxia_rt::sleep(Duration::from_millis(1)).await;
+        cluster.fences_with("s6", 1, 0, &[Feature::FEATURE_DB_CHECKSUM]);
+    };
+
+    let shard = changing_shard(&["s1", "s2", "s3", "s4", "s5"], "s6", "s5");
+    let request = new_term(2);
+    let (fence, ()) = futures_util::join!(controller.fence(&request, &shard), late);
+    let fence = fence.unwrap();
+    let expected = [("s1", 0), ("s2", 0), ("s3", 0), ("s4", 0), ("s6", 0)];
+    assert_eq!(heads(&fence), expected);
+    assert_eq!(fence.enabled_features, [Feature::FEATURE_DB_CHECKSUM]);
 }
 
 /// With the member that the change removes, a majority of the ensemble must still be fenced.
