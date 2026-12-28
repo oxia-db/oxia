@@ -31,7 +31,7 @@ use oxia_tls::tests::{Authority, TempDir};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use crate::kubernetes::ApiServer;
+use crate::kubernetes::{ApiServer, KubernetesConfig};
 
 /// The namespace of the tests.
 pub(in crate::kubernetes) const NAMESPACE: &str = "ns";
@@ -183,6 +183,15 @@ impl FakeApi {
     pub fn send_event(&self, name: &str, line: Option<&str>) {
         let path = format!("{CONFIG_MAPS}/{name}");
         self.state.add_event(path, line.map(str::to_owned));
+    }
+}
+
+/// The configuration of the tests.
+pub(in crate::kubernetes) fn config() -> KubernetesConfig {
+    KubernetesConfig {
+        namespace: NAMESPACE.to_owned(),
+        status_name: "status".to_owned(),
+        config_name: "config".to_owned(),
     }
 }
 
