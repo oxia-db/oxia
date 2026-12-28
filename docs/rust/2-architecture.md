@@ -577,18 +577,28 @@ It refuses the snapshot if
 - it isn't of the term of the shard;
 - a stream of the leader is open;
 - it leads the term itself;
-- the member applied more than the snapshot holds, or its log goes past the snapshot and has changed hands since the
-  snapshot came;
+- the member applied more than the snapshot holds, and has entries of an earlier leader after that, which its leader
+  never sends such a snapshot for, unless it is late, or its log goes
+  past the snapshot and has changed hands since the snapshot came;
 - the member got the range of a split child since, and the snapshot has all of the parent;
 - its files are gone, as the shard opened again since, which removes every snapshot that it finds.
 
-**A member that has more than the snapshot from this very leader keeps it.** That is so if its last entry is of the
-term, or if it has followed the leader of the term, also if the coordinator has fenced it again in that term since:
-the leader sends the entries of earlier terms too, so their term doesn't tell. It answers the offset of the snapshot,
-as if it had installed it. The leader may have lost its acks: it sends the entries after the snapshot again, and gets
-the acks for them, which a majority can need. Refused, it would send one snapshot after another until it has applied
-more. A member of a split child does refuse it, as the install records its range. Entries past the snapshot that the
-leader doesn't count on were there before the term, and go.
+**A member that has more than the snapshot, and nothing that the leader may not have, keeps it.** That is so
+
+- if its last entry is of the term, or if it has followed the leader of the term, also if the coordinator has fenced
+  it again in that term since: the leader sends the entries of earlier terms too, so their term doesn't tell;
+- if it has applied all that it has, as after a snapshot of an earlier leader, whose log is empty: what is applied is
+  committed, so each later leader has it. A new one may not know yet that it is committed, and then sends a snapshot
+  that ends before it.
+
+It answers the offset of the snapshot, as if it had installed it. The leader sends the entries after the snapshot
+again, and gets the acks for them, which a majority can need: the leader may have lost those that it got, or have only
+this member to commit with. Refused, it would send one snapshot after another until it has applied more. A member of a
+split child does refuse it, as the install records its range. Entries past the snapshot that the leader doesn't count
+on were there before the term, and go.
+
+A member without a term installs the snapshot, whatever it has: it takes no stream before it has a term. It has
+applied nothing, though, as the term is on disk before the first entry, and a snapshot brings that of its leader.
 
 A split counts on it too. The members of its children
 start from snapshots of the parent, and the split goes on without the parent once they say

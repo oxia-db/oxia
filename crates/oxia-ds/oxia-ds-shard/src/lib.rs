@@ -294,9 +294,9 @@ pub trait ShardControl: ShardRole {
     /// followers, once it truncates the follower's log where it diverges from its own, commits the
     /// entries of its log, applies those that its database doesn't hold, and serves the clients
     /// from then on. The shard stays fenced on a failure. It waits for the followers no longer than `ctx`
-    /// lasts, as Go's: its caller cancels that as it goes away, for the calls that wait behind this one. A later
-    /// [term](Self::new_term), or the [deletion](Self::delete) of one, ends it too once it has
-    /// begun.
+    /// lasts, as Go's: its caller cancels that as it goes away, for the calls that wait behind this one: a later
+    /// [term](Self::new_term) and the [deletion](Self::delete) of the shard wait for it. The close of the shard
+    /// ends it too.
     ///
     /// # Errors
     ///
@@ -391,7 +391,7 @@ pub trait ShardControl: ShardRole {
 }
 
 /// What the leader of a shard, on another server, calls this member with: a fenced shard, or a
-/// follower. A leader of the same term steps down for it.
+/// follower. A leader of the same term steps down for a stream or a truncation, and refuses a snapshot.
 ///
 /// It is what a follower takes from its leader. What a leader calls its followers with is a
 /// [`ReplicationProvider`].
@@ -443,6 +443,9 @@ pub trait ShardReplication {
     /// snapshot, and makes the shard a follower. Until then, the shard goes on as it was, and takes other calls;
     /// if it fails after that, the shard is fenced with the database that is on disk, whole.
     /// `split` is as for [`append_entries`](Self::append_entries).
+    ///
+    /// A member that has more than the snapshot, and nothing that the leader may not have, keeps it, and answers
+    /// the offset of the snapshot too.
     ///
     /// The shard loads the snapshot itself, beside its state, and none of the states implements this: they
     /// refuse it.

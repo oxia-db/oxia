@@ -31,6 +31,7 @@ use roble::Fs;
 
 use super::fixtures::*;
 use crate::error::ShardError;
+use crate::log::tests::entry_at;
 use crate::{Leadership, Role, ShardControl, ShardDirector, ShardReplication, ShardRole};
 
 /// A snapshot under way, whose leader has sent its first chunk, and has the others.
@@ -286,6 +287,99 @@ async fn a_leader_that_lost_the_acks_goes_on_from_its_snapshot() {
             assert_eq!(stream.get_response().await, offset);
         }
         stream.end().await.unwrap();
+        fc.close().await;
+    })
+    .await;
+}
+
+/// A new leader that doesn't know that the last entry is committed sends a snapshot without it to a member that has
+/// it from a snapshot of the leader before. It then sends the entry, and needs the ack: a majority can need it.
+#[compio::test]
+async fn a_leader_that_knows_less_to_be_committed_goes_on_from_its_snapshot() {
+    for opens_again in [false, true] {
+        simulate(async |env| {
+            let mut fc = env.open().await;
+            new_term(&fc, 1).await.unwrap();
+            // The leader of the next term sends it. Its files are of this one, as those of `more` come after them
+            let mut less = chunks_after(&env, 1, 0..4).await;
+            for chunk in &mut less {
+                chunk.term = 2;
+            }
+            let more = chunks_after(&env, 1, 4..5).await;
+            env.install_snapshot(&fc, &more).await.unwrap();
+            if opens_again {
+                fc.close().await;
+                fc = env.open().await;
+            }
+            assert_eq!(head(&new_term(&fc, 2).await.unwrap()), (INVALID_TERM, 4));
+            assert_held(&env, &fc, 2, &less, 3).await;
+            assert_eq!(fc.applied_offset().await, 4);
+
+            let stream = env.append_entries(&fc, 2);
+            for (offset, previous_crc) in [(4, 1233), (5, 1234)] {
+                let mut append = add_request(2, offset, &[("a", "v")], 3);
+                append.entry.get_or_insert_default().term = 1;
+                append.previous_entry_crc = Some(previous_crc);
+                stream.add_request(append).await;
+                assert_eq!(stream.get_response().await, offset);
+            }
+            stream
+                .add_request(add_request(2, 6, &[("a", "6")], 6))
+                .await;
+            assert_eq!(stream.get_response().await, 6);
+            env.eventually(async || fc.applied_offset().await == 6)
+                .await;
+            let log = fc.wal().await;
+            let first = entry_at(&log, 5).await;
+            assert_eq!(first.meta().previous_checksum, Some(1234));
+            let next = entry_at(&log, 6).await;
+            assert_eq!(next.meta().previous_checksum, first.meta().checksum);
+            assert_eq!(read_value(&fc, "key-4").await.as_deref(), Some("value-4"));
+            assert_eq!(read_value(&fc, "a").await.as_deref(), Some("6"));
+            stream.end().await.unwrap();
+            fc.close().await;
+        })
+        .await;
+    }
+}
+
+/// A member that has entries of an earlier leader after what it applied refuses a snapshot that holds less than
+/// that: the leader may not have them.
+#[compio::test]
+async fn a_snapshot_is_refused_with_entries_of_an_earlier_term_after_the_applied_ones() {
+    simulate(async |env| {
+        env.write_log(1, 0..8).await;
+        env.write_db(1, 0..5).await;
+        let fc = env.open().await;
+        assert_eq!(head(&new_term(&fc, 2).await.unwrap()), (1, 7));
+        let chunks = chunks_after(&env, 2, 0..3).await;
+        assert_outdated(env.install_snapshot(&fc, &chunks).await, 2);
+        let status = get_status(&fc).await.unwrap();
+        assert_eq!((status.head_offset, status.commit_offset), (7, 4));
+        fc.close().await;
+    })
+    .await;
+}
+
+/// A member without a term takes any snapshot, also with more in its database, which no member has: it would
+/// refuse the stream of the leader until it has a term.
+#[compio::test]
+async fn a_member_without_a_term_takes_a_snapshot_that_holds_less() {
+    simulate(async |env| {
+        let mut db = env.open_db().await;
+        for offset in 0..5 {
+            apply(&mut db, &entry(1, offset)).await;
+        }
+        db.close().await.unwrap();
+        let fc = env.open().await;
+        assert_eq!((fc.role(), fc.applied_offset().await), (Role::NotMember, 4));
+        let chunks = chunks_after(&env, 1, 0..3).await;
+        env.install_snapshot(&fc, &chunks).await.unwrap();
+        assert_eq!(
+            (fc.settled_role().await, fc.term().await),
+            (Role::Follower, 1)
+        );
+        assert_eq!(fc.applied_offset().await, 2);
         fc.close().await;
     })
     .await;

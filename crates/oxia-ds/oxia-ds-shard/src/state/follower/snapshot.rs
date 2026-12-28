@@ -162,15 +162,16 @@ pub(crate) async fn load<F: Fs + 'static, R: ReplicationProvider + 'static>(
 
 /// Puts the snapshot that is `loaded`, of the leader of `term`, in the place of the log and of the database of
 /// `shard`, which is in `state`, for the change that has the control. The shard then follows the leader. Returns
-/// the offset of the snapshot, for the leader to go on from, also if the shard holds more of this leader's already,
-/// and stays as it is. After a failure, the shard goes on, fenced, with what is on disk, all
+/// the offset of the snapshot, for the leader to go on from, also if the shard holds more already, of this leader or
+/// applied, and stays as it is. After a failure, the shard goes on, fenced, with what is on disk, all
 /// that it had or the snapshot, and with the commit offset that its leaders told it.
 ///
 /// # Errors
 ///
 /// - [`ShardError::TermInvalid`]: the leader isn't the one of the term of the shard any more.
 /// - [`ShardError::StreamAlreadyOpen`]: a stream of the leader is open.
-/// - [`ShardError::SnapshotOutdated`]: the shard has gone past the snapshot, or leads the term.
+/// - [`ShardError::SnapshotOutdated`]: the shard has gone past the snapshot, with entries that the leader may not
+///   have, or leads the term.
 /// - [`ShardError::ChangeFailed`]: the database, the files of the snapshot, or the new log failed.
 pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: &Shard<F, R>,
@@ -185,20 +186,27 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
     // The leader counts on what the member applied, and on what it acknowledged in the term, which can be entries
     // of an earlier one too. So the member keeps the entries past the snapshot if the last is of the term, if it
     // has followed the leader, as it then has nothing else, or if the shard has changed since. Others are of before the
-    // term, and may go
+    // term, and may go.
+    //
+    // What a member without a term has counts for nobody, and it takes no stream: it needs the snapshot, whatever
+    // that holds. No such member has applied anything, as the term is on disk before the first entry
     let (log, offset) = (state.log(), loaded.applied_offset);
     let last = log.last_entry_id().await?;
     // A stream since, for a child of the parent: the snapshot has the records of the other child
     let has_range = split.is_none() || split == loaded.split.as_ref();
     // A term has one leader: this one doesn't give way to a snapshot
     let leads = matches!(&**state, ShardState::Leader(_));
-    let is_applied = log.applied_offset() > offset;
-    let is_past = last.offset > offset || is_applied;
+    let has_term = state.term() != INVALID_TERM;
+    let is_applied = has_term && log.applied_offset() > offset;
+    let is_past = has_term && last.offset > offset || is_applied;
     let is_of_leader = last.term == state.term() || state.has_followed();
-    if !leads && is_past && is_of_leader && loaded.split.is_none() {
-        // It has all of the snapshot already, from this leader, who didn't get its acks: refused, it would send
-        // another until it has applied more, which may take this very member. So the answer is that of an install.
-        // It says nothing of the entries past the snapshot, which the leader sends again, and gets the acks of
+    // Then all of it is committed, and the leader has it, though it may not know yet that it is committed
+    let is_all_applied = last.offset <= log.applied_offset();
+    if !leads && is_past && (is_of_leader || is_all_applied) && loaded.split.is_none() {
+        // It has all of the snapshot already, and nothing that the leader doesn't have. Refused, the leader would
+        // send another until it has applied more, which may take this very member. So the answer is that of an
+        // install. It says nothing of the entries past the snapshot, which the leader sends again, and gets the
+        // acks of
         //
         // Not for a split child, whose range the install records
         tracing::info!(
@@ -213,6 +221,9 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
     }
     let has_changed = !Rc::ptr_eq(state, &loaded.came);
     let keeps_entries = last.offset > offset && (is_of_leader || has_changed);
+    // A member whose log goes on past what it applied never needs a snapshot that holds less than that. What it
+    // applied is committed, so the leader has it, and sends a snapshot without a truncation before only once it
+    // has trimmed or applied that itself (`Quorum::agree`): that snapshot holds it too. One that holds less is late
     if leads || keeps_entries || is_applied || !has_range {
         return Err(ShardError::SnapshotOutdated { offset });
     }
