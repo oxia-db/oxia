@@ -26,5 +26,13 @@ publish.workspace = true
 oxia-proto.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[[bench]]
+name = "plan"
+harness = false
+
 [lints]
 workspace = true

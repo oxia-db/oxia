@@ -2911,6 +2911,8 @@ name = "oxia-scheduler"
 version = "0.0.0-dev"
 dependencies = [
  "oxia-proto",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 
