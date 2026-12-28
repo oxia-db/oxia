@@ -18,7 +18,8 @@
 #
 # - a code file has at most 500 lines, and a test file at most 800: a file
 #   under crates/*/src/test/, or a Cargo integration test under
-#   crates/*/tests/;
+#   crates/*/tests/. The src/lib.rs of a crate has no limit: it holds
+#   declarations only (module-files.sh), so its length is the docs of the API;
 # - the tests are in test files: a code file has no #[test];
 # - crates/*/src holds .rs files only: test data goes in crates/*/testdata.
 #
@@ -93,7 +94,8 @@ LC_ALL=C awk \
   -v oversized="$oversized" -v inline="$inline" \
   -v new_oversized="$work/oversized" -v new_inline="$work/inline" '
 function is_test(f) { return f ~ /^crates\/(oxia-ds\/|oxia-share\/|oxia-test\/)?[^\/]+\/(src\/test|tests)\// }
-function limit(f) { return is_test(f) ? test_limit : code_limit }
+function is_root(f) { return f ~ /^crates\/(oxia-ds\/|oxia-share\/|oxia-test\/)?[^\/]+\/src\/lib\.rs$/ }
+function limit(f) { return is_test(f) ? test_limit : is_root(f) ? lines[f] : code_limit }
 function entry(line) { return line !~ /^[[:space:]]*(#|$)/ }
 function fail(msg) { print msg > "/dev/stderr"; status = 1 }
 # The entries of a list are sorted by path, once each, so that changes to

@@ -239,10 +239,11 @@ rust-module-files:
 
 alias module-files := rust-module-files
 
-# A code file has at most 500 lines and a test file at most 800, the tests are
-# in test files, and crates/*/src holds .rs files only (the rust-code skill, "Files and
-# tests"): no build needed. --update lowers the numbers of the files that
-# predate the limits, in .github/scripts/rust/file-size-allowlist.txt.
+# A code file has at most 500 lines, but for the lib.rs of a crate, and a test
+# file at most 800, the tests are in test files, and crates/*/src holds .rs files
+# only (the rust-code skill, "Files and tests"): no build needed. --update lowers
+# the numbers of the files that predate the limits, in
+# .github/scripts/rust/file-size-allowlist.txt.
 
 # Check the size and the layout of the Rust files
 rust-source-files *args:
