@@ -21,10 +21,12 @@
 
 mod document;
 pub mod error;
+mod file;
 mod memory;
 mod metadata;
 
 pub use self::document::{Document, DocumentKind, Version, Versioned};
+pub use self::file::{FileConfig, FileProvider};
 pub use self::memory::{MemoryProvider, MemoryStore};
 pub use self::metadata::{Metadata, Outcome};
 
