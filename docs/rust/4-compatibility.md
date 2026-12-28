@@ -80,8 +80,7 @@ stops the server, which logs it. Where it differs:
   as in Go. But once the server has started, a program that binds the port with
   `SO_REUSEPORT`, as the same user on Linux, can take some of its connections, where
   Go's socket refuses the bind.
-- The port is a number: Go takes the name of a service too, such as `http`, and a sign.
-  An IPv6 address with a zone isn't taken.
+- The port is a number: Go takes the name of a service too, such as `http`.
 - grpc-go's 120 s are one limit for the TLS handshake and the start of HTTP/2, the client's
   preface and its first frame. Here each of the two has 120 s.
 - A data server closes a connection whose client sends nothing for the first 5 s, where Go
