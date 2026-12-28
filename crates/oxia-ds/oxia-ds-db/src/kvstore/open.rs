@@ -37,6 +37,11 @@ use crate::{DbError, Factory};
 
 const L0_COMPACTION_THRESHOLD: u64 = 2;
 
+/// How many entries a compaction, or a flush, of a store merges before it hands its data slot
+/// back. At roble's default, 4,096, one slice took 4 to 8 ms on a busy server, which the
+/// clients of all the shards of the slot waited for.
+const COMPACTION_UNIT: u64 = 512;
+
 /// What the stores of a slot run on: a filesystem, and the thread of the slot,
 /// which runs their tasks, such as their flushes and compactions.
 #[derive(Clone, Debug)]
@@ -144,7 +149,8 @@ impl<F: Fs> Factory<F> {
         let options = options
             .caches(self.caches.clone())
             .wal(self.wal)
-            .l0_compaction_threshold(L0_COMPACTION_THRESHOLD);
+            .l0_compaction_threshold(L0_COMPACTION_THRESHOLD)
+            .compaction_unit(COMPACTION_UNIT);
         let labels = labels_for_shard(namespace, shard);
         match roble::open_with(&self.env, &dir, options).await {
             Ok(db) => Ok(Kv {
