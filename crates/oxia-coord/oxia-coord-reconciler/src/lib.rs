@@ -16,15 +16,16 @@
 //! to lead, then on each change of the configuration.
 //!
 //! ```text
-//! the configuration            reconcile_changes: data servers join and drain
-//!   changed       ---------->  (`reconciler`, `data_servers`)
+//! the configuration            reconcile_changes: data servers join and drain, namespaces come and go
+//!   changed       ---------->  (`reconciler`, `data_servers`, `namespaces`)
 //! ```
 //!
 //! What it adds or removes goes by the configuration that is stored, and waits while it can't be read: the last one
-//! that could be read may be older than what the leader before this one went by. A data server that it lacks may be
-//! a new one, not a removed one.
+//! that could be read may be older than what the leader before this one went by. A namespace that it lacks may be
+//! a new one, not a deleted one.
 
 mod data_servers;
+mod namespaces;
 mod reconciler;
 
 pub use self::reconciler::Reconciler;
