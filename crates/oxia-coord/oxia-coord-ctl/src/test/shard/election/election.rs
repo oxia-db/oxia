@@ -14,6 +14,7 @@
 
 use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::{DataServerState, SplitMetadata, SplitPhase};
+use oxia_proto::replication::DeleteShardResponse;
 
 use super::*;
 use crate::shard::tests::fixtures::*;
@@ -366,6 +367,62 @@ async fn test_election_store_leader_keeps_the_leader_of_another_coordinator() {
     controller.close().await;
     assert_eq!(other.shard().await, shard);
     assert!(paused.get("s2").become_leader.take_requests().is_empty());
+}
+
+/// The deletion of the namespace comes at each step of an election: the shard is deleted from its members, the
+/// status goes, and no later term brings it back.
+#[compio::test]
+async fn test_election_gives_way_to_the_deletion_of_the_shard() {
+    const STEPS: [&str; 4] = ["before", "fence", "become leader", "elected"];
+    for (step, name) in STEPS.iter().enumerate() {
+        let cluster = Cluster::new(new_shard(&["s1", "s2"])).await;
+        let leader = cluster.get("s1");
+        let held = controller_held_at(&cluster, step).await;
+        cluster
+            .metadata
+            .delete_namespace_status(NAMESPACE)
+            .await
+            .unwrap();
+        held.delete();
+        for name in ["s1", "s2"] {
+            let deleted = Ok(DeleteShardResponse::default());
+            cluster.get(name).delete_shard.answer(deleted);
+        }
+        // The election goes on, and s1 is ahead
+        cluster.fences("s1", 1, 1);
+        cluster.fences("s2", 1, 0);
+        cluster.leads("s1");
+        eventually(|| *cluster.owner.deleted.borrow() == [SHARD]).await;
+        assert_eq!(cluster.find(SHARD).await, None, "{name}");
+        let last = leader.calls().last().cloned().unwrap();
+        assert!(last.starts_with("DeleteShard"), "{name}: {last}");
+        // A late notice starts nothing
+        held.data_server_failed("s1");
+        held.refresh();
+        settled(&held).await;
+        assert_eq!(leader.calls().last(), Some(&last), "{name}");
+        held.close().await;
+    }
+}
+
+/// A controller whose first election waits at `step`.
+async fn controller_held_at(cluster: &Cluster, step: usize) -> Rc<TestController> {
+    let controller = cluster.controller();
+    if step == 0 {
+        return controller;
+    }
+    cluster.expect_fence(&["s1", "s2"], 2).await;
+    if step == 1 {
+        return controller;
+    }
+    cluster.fences("s1", 1, 0);
+    cluster.fences("s2", 1, -1);
+    cluster.expect_leader("s1", 2, &["s2"]).await;
+    if step == 3 {
+        cluster.leads("s1");
+        eventually(|| !cluster.owner.elected.borrow().is_empty()).await;
+    }
+    controller
 }
 
 /// A data server refuses the fence as it waits for its handshake: the election is tried again, and says so

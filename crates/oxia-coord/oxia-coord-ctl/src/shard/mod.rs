@@ -20,15 +20,15 @@
 //! came, and each looks at the status as it is by then. The shards don't wait for each other:
 //!
 //! ```text
-//! the owner: a data server failed,
-//!   or has another address
-//!              |
-//!              v
+//! the owner: a data server failed,                                      deletion of
+//!   or has another address                                              the namespace
+//!              |                                                            |
+//!              v                                                            v
 //!            the turn, one change of the shard at a time (`shard_controller`)
-//!              |
-//!              v
-//!            the election (`election`)
-//!              |
+//!              |                                                            |
+//!              v                                                            v
+//!            the election (`election`)                                  `deletion`, of its copies,
+//!              |                                                        then of its status
 //!              v
 //!            the workers of the term: they add the late members, and wait until the members have caught up
 //! ```
@@ -36,6 +36,7 @@
 //! What waits longer than its change is a worker, which the controller tracks: those of a term end with the
 //! next one.
 
+mod deletion;
 mod election;
 mod ensemble;
 mod features;
@@ -63,6 +64,10 @@ pub trait ShardOwner {
 
     /// A leader was elected for `shard`, and is stored: the assignments change.
     fn leader_elected(&self, shard: i64);
+
+    /// `shard` is deleted, and its status too, with the children of its split, if any: the assignments change,
+    /// and its controller has nothing left to do.
+    fn shard_deleted(&self, shard: i64);
 }
 
 #[cfg(test)]

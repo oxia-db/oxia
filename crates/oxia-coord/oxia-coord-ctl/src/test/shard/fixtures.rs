@@ -112,6 +112,7 @@ impl Cluster {
             servers,
             owner: Rc::default(),
             periods: ShardPeriods {
+                periodic_tasks: Duration::from_secs(60),
                 retry: Duration::from_millis(5),
                 status_timeout: Duration::from_secs(3),
                 catch_up: Duration::from_millis(1),
@@ -318,6 +319,7 @@ pub(crate) async fn settled(controller: &TestController) {
 pub(crate) struct FakeOwner {
     features: RefCell<BTreeMap<String, Option<Features>>>,
     pub(crate) elected: RefCell<Vec<i64>>,
+    pub(crate) deleted: RefCell<Vec<i64>>,
 }
 
 impl FakeOwner {
@@ -338,6 +340,10 @@ impl ShardOwner for FakeOwner {
     fn leader_elected(&self, shard: i64) {
         self.elected.borrow_mut().push(shard);
     }
+
+    fn shard_deleted(&self, shard: i64) {
+        self.deleted.borrow_mut().push(shard);
+    }
 }
 
 /// What a [`FaultyProvider`] does instead of its provider.
@@ -349,6 +355,8 @@ pub(crate) struct Faults {
     pub(crate) stores: Cell<usize>,
     /// How many stores work before those that fail.
     pub(crate) stores_before: Cell<usize>,
+    /// Whether a store that fails is applied all the same.
+    pub(crate) is_applied: Cell<bool>,
     /// Whether the configuration that is stored can't be read any more.
     pub(crate) is_config_invalid: Cell<bool>,
     /// Whether the coordinator doesn't hear that it lost the leadership, as while it is paused.
@@ -389,10 +397,15 @@ impl MetadataProvider for FaultyProvider {
         version: &Version,
     ) -> Result<Version, MetadataError> {
         let faults = &self.faults;
-        if !Faults::take(&faults.stores_before) && Faults::take(&faults.stores) {
+        let is_failing = !Faults::take(&faults.stores_before) && Faults::take(&faults.stores);
+        if is_failing && !faults.is_applied.get() {
             return Err(MetadataError::ProviderFailed("store failure".to_owned()));
         }
-        self.provider.store(document, version).await
+        let stored = self.provider.store(document, version).await;
+        if is_failing {
+            return Err(MetadataError::ProviderFailed("lost answer".to_owned()));
+        }
+        stored
     }
 
     async fn config_changed(&self) {

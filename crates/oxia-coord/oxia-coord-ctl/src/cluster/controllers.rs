@@ -105,6 +105,17 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
         self.assignments_changed.notify_one();
     }
 
+    /// Has the controllers of the shards of `namespace`, which is being deleted, delete them, as Go's
+    /// `DeleteNamespace` does once it is stored. It can be repeated.
+    pub fn delete_namespace(&self, namespace: &NamespaceStatus) {
+        for id in namespace.shards.keys() {
+            // The children of a split have none: that of their parent deletes them
+            if let Some(controller) = self.shards.borrow().get(id) {
+                controller.delete();
+            }
+        }
+    }
+
     /// Starts the controller of the data server `identity`, in place of the one that it has, if any.
     fn replace_data_server(
         self: &Rc<Self>,
@@ -161,6 +172,14 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardOwner for Cluster<P, C> 
 
     fn leader_elected(&self, _shard: i64) {
         self.assignments_changed.notify_one();
+    }
+
+    fn shard_deleted(&self, shard: i64) {
+        self.assignments_changed.notify_one();
+        // None once the cluster closes, which closes it
+        if let Some(controller) = self.shards.borrow_mut().remove(&shard) {
+            self.tasks.spawn(async move { controller.close().await });
+        }
     }
 }
 
