@@ -224,7 +224,7 @@ impl<'c> Calls<'c> {
                 .collect(),
             ..ShardAssignments::default()
         };
-        let client = self.pool.connect(&self.cluster.internal_address(i))?;
+        let client = self.pool.client(&self.cluster.internal_address(i))?;
         let method = "/replication.OxiaCoordination/PushShardAssignments";
         let timeout = Some(RPC_TIMEOUT);
         let stream = client.open(method, HeaderMap::new(), timeout);
@@ -254,7 +254,7 @@ impl<'c> Calls<'c> {
         method: &str,
         request: &impl Message,
     ) -> Result<Bytes, Status> {
-        let client = self.pool.connect(&self.cluster.internal_address(i))?;
+        let client = self.pool.client(&self.cluster.internal_address(i))?;
         let method = format!("/replication.OxiaCoordination/{method}");
         let request = request.encode_to_bytes();
         client

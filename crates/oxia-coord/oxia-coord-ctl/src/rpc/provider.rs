@@ -87,7 +87,7 @@ impl GrpcCoordinationProvider {
         request: &Req,
         timeout: Option<Duration>,
     ) -> Result<Res, CtlError> {
-        let client = self.pool.connect(&server.internal)?;
+        let client = self.pool.client(&server.internal)?;
         let request = request.encode_to_bytes();
         // On the heap, as the type says
         let response = Box::pin(client.invoke(method, request, HeaderMap::new(), timeout));
@@ -111,7 +111,7 @@ impl CoordinationProvider for GrpcCoordinationProvider {
         &self,
         server: &DataServerIdentity,
     ) -> Result<GrpcAssignmentsStream, CtlError> {
-        let client = self.pool.connect(&server.internal)?;
+        let client = self.pool.client(&server.internal)?;
         // On the heap, as the type says
         let stream = Box::pin(client.open(PUSH_SHARD_ASSIGNMENTS, HeaderMap::new(), None));
         Ok(GrpcAssignmentsStream {
@@ -207,7 +207,7 @@ impl CoordinationProvider for GrpcCoordinationProvider {
     }
 
     async fn watch_health(&self, server: &DataServerIdentity) -> Result<GrpcHealthWatch, CtlError> {
-        let client = self.pool.connect(&server.internal)?;
+        let client = self.pool.client(&server.internal)?;
         // On the heap, as the type says
         let stream = Box::pin(client.open(HEALTH_WATCH, HeaderMap::new(), None)).await?;
         let request = HealthCheckRequest::default();

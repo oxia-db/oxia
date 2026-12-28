@@ -112,7 +112,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
         stream: &ReplicateServerStream,
         mut requests: mpsc::Receiver<Append>,
     ) -> Result<(), String> {
-        let client = self.pool.connect(&self.internal).map_err(status_text)?;
+        let client = self.pool.client(&self.internal).map_err(status_text)?;
         let mut headers = HeaderMap::new();
         headers.insert(METADATA_SHARD_ID, HeaderValue::from_static("0"));
         headers.insert(

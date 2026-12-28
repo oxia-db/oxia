@@ -233,7 +233,7 @@ impl<'c> Workload<'c> {
             ..ShardAssignmentsRequest::default()
         };
         let answer = async {
-            let client = self.pool.connect(&self.cluster.public_address(server))?;
+            let client = self.pool.client(&self.cluster.public_address(server))?;
             let stream = client.open(ASSIGNMENTS, HeaderMap::new(), None).await?;
             stream.send_last_message(request.encode_to_bytes()).await?;
             stream.message().await

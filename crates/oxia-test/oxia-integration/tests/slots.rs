@@ -50,7 +50,7 @@ const SLOTS: usize = 4;
 async fn call(cluster: &Cluster, method: &str, request: &impl Message) -> Result<Vec<u8>, Status> {
     let instance = || vec![(METADATA_INSTANCE_ID, INSTANCE.to_owned())];
     let pool = ClientPool::new(None, Some(Rc::new(instance)));
-    let client = pool.connect(&cluster.internal_address(0))?;
+    let client = pool.client(&cluster.internal_address(0))?;
     let method = format!("/replication.OxiaCoordination/{method}");
     let request = request.encode_to_bytes();
     let timeout = Some(Duration::from_secs(30));
@@ -459,7 +459,7 @@ async fn call_public(
     request: &impl Message,
 ) -> Result<Vec<u8>, Status> {
     let pool = ClientPool::new(None, None);
-    let client = pool.connect(&cluster.public_address(0))?;
+    let client = pool.client(&cluster.public_address(0))?;
     let method = format!("{PUBLIC}/{method}");
     let request = request.encode_to_bytes();
     let answer = client

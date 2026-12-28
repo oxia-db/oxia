@@ -136,7 +136,7 @@ fn test_cluster_start_refuses_a_server_that_runs() {
 
 async fn health(address: &str) -> Result<(), Status> {
     let pool = ClientPool::new(None, None);
-    let client = pool.connect(address)?;
+    let client = pool.client(address)?;
     let timeout = Some(Duration::from_secs(30));
     let response = client
         .invoke(HEALTH_CHECK, Bytes::new(), HeaderMap::new(), timeout)
@@ -156,7 +156,7 @@ fn test_cluster_fails_with_a_server_that_panics() {
         let cluster = Cluster::new(1, NonZeroUsize::MIN);
         cluster.start(0).await.unwrap();
         let pool = ClientPool::new(None, None);
-        let client = pool.connect(&cluster.internal_address(0)).unwrap();
+        let client = pool.client(&cluster.internal_address(0)).unwrap();
         let handshake = "/replication.OxiaCoordination/Handshake";
         let message = Bytes::from_static(b"\x0a\x09cluster-a");
         let _ = client
