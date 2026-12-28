@@ -13,11 +13,13 @@
 // limitations under the License.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use oxia_coord_metadata::Outcome;
 use oxia_proto::io::oxia::proto::v1::{
     HashRange, ShardMetadata, ShardStatus, SplitMetadata, SplitPhase,
 };
+use oxia_proto::replication::FreezeShardResponse;
 
 use crate::rpc::tests::new_term_response;
 use crate::shard::split::step::{Split, split_of};
@@ -96,10 +98,19 @@ pub(crate) fn hash_range(min: u32, max: u32) -> HashRange {
     }
 }
 
-/// The cluster of [`split_in`], with a controller of the parent that does nothing by itself, for a test to
-/// call a step of.
+/// As [`idle_with_round`], with a round that no test waits for.
 pub(crate) async fn idle_in(phase: SplitPhase) -> (Cluster, Rc<TestController>, Split) {
-    let cluster = Cluster::with_shards([]).await;
+    idle_with_round(phase, Duration::from_secs(10)).await
+}
+
+/// The cluster of [`split_in`], with a controller of the parent that does nothing by itself, for a test to
+/// call a step of, whose rounds last for `round`.
+pub(crate) async fn idle_with_round(
+    phase: SplitPhase,
+    round: Duration,
+) -> (Cluster, Rc<TestController>, Split) {
+    let mut cluster = Cluster::with_shards([]).await;
+    cluster.periods.split_round = round;
     // It finds no shard as it starts
     let controller = cluster.controller();
     settled(&controller).await;
@@ -148,6 +159,23 @@ impl Cluster {
         for _ in 0..count {
             let ended = Ok(Default::default());
             self.get(leader).remove_observer.answer(ended);
+        }
+    }
+
+    /// `leader` is frozen by the next call, after the entry `offset`.
+    pub(crate) fn freezes(&self, leader: &str, offset: i64) {
+        self.get(leader)
+            .freeze_shard
+            .answer(Ok(FreezeShardResponse {
+                head_offset: offset,
+                ..Default::default()
+            }));
+    }
+
+    /// Each of `names` says that it has applied the entries up to `offset`, once.
+    pub(crate) fn apply(&self, names: &[&str], offset: i64) {
+        for name in names {
+            self.follows(name, TERM, offset);
         }
     }
 
