@@ -384,6 +384,14 @@ fn test_late_store_leaves_no_shard_without_a_leader() {
                 sleep_up_to(Duration::from_secs(20)).await;
                 drop(hold);
                 coordinators.reconnect(leader);
+                oxia_rt::sleep(Duration::from_secs(1)).await;
+                let status = coordinators.status().await;
+                let stored = shard_of(&status, shard).map(|shard| shard.term);
+                if stored != Some(term) {
+                    return Err(format!(
+                        "the late store went through: term {stored:?}, not {term}"
+                    ));
+                }
                 // The next coordinator changes the status, and gets to see what is there
                 coordinators
                     .configure(|config| config.namespaces.push(namespace("added", 1, 3)))
