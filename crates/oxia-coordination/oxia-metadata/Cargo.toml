@@ -23,7 +23,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-buffa.workspace = true
+buffa = { workspace = true, features = ["json"] }
 bytes.workspace = true
 http.workspace = true
 oxia-async.workspace = true
