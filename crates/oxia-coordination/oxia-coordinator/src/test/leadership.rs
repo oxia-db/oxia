@@ -15,13 +15,13 @@
 use std::time::Duration;
 
 use oxia_error::coordinator_leader;
-use oxia_metadata::{MemoryProvider, MemoryStore, Version};
+use oxia_metadata::MemoryProvider;
 use oxia_proto::io::oxia::proto::v1::{ClusterConfiguration, ClusterStatus};
 use oxia_rt::{JoinHandle, spawn};
 
 use super::*;
 use crate::rpc::tests::FakeDataServers;
-use crate::tests::fixtures::{NAME, coordinator, data_servers, eventually};
+use crate::tests::fixtures::{self, NAME, coordinator, data_servers, eventually};
 use crate::tests::gated_provider::{Gate, GatedProvider};
 
 const OTHER: &str = "coordinator-1";
@@ -54,8 +54,8 @@ async fn test_leadership_lost_while_the_documents_are_loaded() {
     let lead = coordinator.lead();
     eventually(|| coordinator.documents.loads.get() == 1).await;
 
-    coordinator.store.revoke_leadership();
-    let other = MemoryProvider::new(&coordinator.store, OTHER);
+    coordinator.shared.store.revoke_leadership();
+    let other = MemoryProvider::new(&coordinator.shared.store, OTHER);
     other.become_leader().await.unwrap();
     coordinator.documents.release();
     let refusal = coordinator.leadership.cluster().await.unwrap_err();
@@ -85,8 +85,8 @@ async fn test_lead_again_after_a_lost_leadership() {
     eventually(|| !first.data_server_statuses().is_empty()).await;
     coordinator.former.replace(Some(Rc::clone(&first)));
 
-    let other = MemoryProvider::new(&coordinator.store, OTHER);
-    coordinator.store.revoke_leadership();
+    let other = MemoryProvider::new(&coordinator.shared.store, OTHER);
+    coordinator.shared.store.revoke_leadership();
     other.become_leader().await.unwrap();
     eventually(|| !coordinator.leads()).await;
     assert_eq!(coordinator.refusal().await, ProtocolError::NodeIsNotLeader);
@@ -107,7 +107,7 @@ async fn test_lead_ends_with_its_context() {
     let leader = Fixture::new().await;
     let leading = leader.lead();
     eventually(|| leader.leads()).await;
-    let standby = Fixture::on(&leader.store);
+    let standby = Fixture::on(&leader.shared);
     let waiting = standby.lead();
     oxia_rt::sleep(Duration::from_millis(5)).await;
 
@@ -118,7 +118,7 @@ async fn test_lead_ends_with_its_context() {
     leader.ctx.cancel();
     leading.await.unwrap();
     assert!(!leader.leads());
-    let next = MemoryProvider::new(&leader.store, OTHER);
+    let next = MemoryProvider::new(&leader.shared.store, OTHER);
     assert_eq!(next.leader(), None);
     next.become_leader().await.unwrap();
 }
@@ -128,7 +128,8 @@ type Former = Rc<RefCell<Option<Rc<Cluster<GatedProvider, FakeDataServers>>>>>;
 /// A coordinator whose status a test can keep from being read, without its ports.
 struct Fixture {
     ctx: CancellationToken,
-    store: MemoryStore,
+    /// One coordinator at a time leads in the process of the tests, which has one gauge that says so.
+    shared: Rc<fixtures::Fixture>,
     documents: Rc<Gate>,
     leadership: Rc<Leadership<GatedProvider, FakeDataServers>>,
     /// The instance ids of the clusters that it has led.
@@ -139,8 +140,6 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let store = MemoryStore::new();
-        let documents = MemoryProvider::new(&store, "test");
         let config = ClusterConfiguration {
             coordinators: vec![coordinator(NAME), coordinator(OTHER)],
             ..data_servers(1)
@@ -149,17 +148,15 @@ impl Fixture {
             instance_id: "cluster-a".to_owned(),
             ..Default::default()
         };
-        documents.store(&config, &Version::Missing).await.unwrap();
-        documents.store(&status, &Version::Missing).await.unwrap();
-        Self::on(&store)
+        Self::on(&Rc::new(fixtures::Fixture::with(config, status).await))
     }
 
-    /// Another coordinator, on the documents of `store`.
-    fn on(store: &MemoryStore) -> Self {
+    /// Another coordinator, on the same documents.
+    fn on(shared: &Rc<fixtures::Fixture>) -> Self {
         let ctx = CancellationToken::new();
         let documents = Rc::new(Gate::default());
         let provider = GatedProvider {
-            provider: MemoryProvider::new(store, NAME),
+            provider: MemoryProvider::new(&shared.store, NAME),
             gate: Rc::clone(&documents),
         };
         let metadata = Metadata::new(ctx.child_token(), provider, NAME);
@@ -175,7 +172,7 @@ impl Fixture {
         };
         Fixture {
             leadership: Rc::new(Leadership::new(NAME, metadata, new_provider)),
-            store: store.clone(),
+            shared: Rc::clone(shared),
             ctx,
             documents,
             led,

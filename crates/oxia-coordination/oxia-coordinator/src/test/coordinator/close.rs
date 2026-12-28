@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use oxia_metadata::error::MetadataError;
 use oxia_metadata::{Document, MemoryProvider, MetadataProvider, Version, Versioned};
 
 use crate::rpc::tests::FakeDataServers;
-use crate::tests::fixtures::{Fixture, boot, is_free};
+use crate::tests::fixtures::{Fixture, boot, eventually, is_free};
 use crate::{CancellationToken, Coordinator, Lifecycle};
 
 /// It frees its ports, and gives up its leadership, without waiting for the next leader to find out.
@@ -72,11 +72,7 @@ async fn test_coordinator_drop_closes() {
     let coordinator = coordinator.await;
     let ctx = coordinator.ctx.clone();
     drop(coordinator);
-    let start = Instant::now();
-    while !is_free(&config.server.public.bind_address) {
-        assert!(start.elapsed() < Duration::from_secs(30));
-        oxia_rt::sleep(Duration::from_millis(1)).await;
-    }
+    eventually(|| is_free(&config.server.public.bind_address)).await;
     assert!(!ctx.is_cancelled());
 }
 

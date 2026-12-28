@@ -14,7 +14,8 @@
 
 use std::cell::RefCell;
 use std::io;
-use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::process;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -51,7 +52,7 @@ pub(crate) const NAME: &str = "coordinator-0";
 /// time has, so that one that a test frees stays free.
 pub(crate) struct Fixture {
     pub(crate) store: MemoryStore,
-    /// The UDP ports of the numbers that the test has picked, which only one process can have.
+    /// The UDP ports of the numbers that the test has picked, which only one test can have.
     kept: RefCell<Vec<UdpSocket>>,
     _turn: MutexGuard<'static, ()>,
 }
@@ -88,16 +89,20 @@ impl Fixture {
         provider.load().await.unwrap().document
     }
 
-    /// An address of 127.0.0.1 that nobody has, for a server that starts later.
+    /// An address of 127.0.0.1 that nobody has, for a server that starts later. Its port is below those that a
+    /// system gives its clients, of this process or of another: one could have it before the server otherwise.
     pub(crate) fn free_address(&self) -> String {
-        loop {
-            let picked = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-            let address = picked.local_addr().unwrap();
-            if let Ok(kept) = UdpSocket::bind(address) {
+        let ports = (10_000..15_000).cycle();
+        for port in ports.skip(process::id() as usize % 5_000) {
+            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            if let Ok(kept) = UdpSocket::bind(address)
+                && TcpListener::bind(address).is_ok()
+            {
                 self.kept.borrow_mut().push(kept);
                 return address.to_string();
             }
         }
+        unreachable!("the ports have no end")
     }
 
     /// The configuration of the coordinator [`NAME`], on free ports, without metrics.
@@ -214,7 +219,11 @@ pub(crate) async fn boot<P: MetadataProvider, C: CoordinationProvider>(
                 Err(refused) if refused.code() == Code::Unauthenticated => break,
                 Err(_) => {}
             }
-            assert!(!serving.is_finished(), "it doesn't start");
+            assert!(
+                !serving.is_finished(),
+                "it doesn't start: {:?}",
+                serving.await
+            );
             assert!(start.elapsed() < LIMIT, "it doesn't answer");
             oxia_rt::sleep(Duration::from_millis(1)).await;
         }
