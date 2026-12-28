@@ -128,5 +128,5 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardSession for Leader<
 }
 
 #[cfg(test)]
-#[path = "../../test/handler/writer.rs"]
+#[path = "../../test/state/leader/writer.rs"]
 mod tests;

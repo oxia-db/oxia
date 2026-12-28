@@ -29,7 +29,7 @@
 //! more than one reason to refuse a change, the order is Go's, as each function below has it. A change
 //! that fails leaves the shard fenced, or without its files, for the next one to open.
 //!
-//! A state changes the shard itself: it closes, which gives it the [`Storage`], and whoever has that has the
+//! A state changes the shard itself: it closes, which gives it the [`Storage`](crate::state::Storage), and whoever has that has the
 //! shard [become](crate::Shard::become_fenced) the next state, also if the change fails. Until then the others
 //! still see the one that has closed, which tells its term and how far its log is.
 

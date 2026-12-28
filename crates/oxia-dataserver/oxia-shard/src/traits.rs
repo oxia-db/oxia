@@ -54,7 +54,7 @@ pub trait ShardWriter {
     async fn write(&self, request: WriteRequest) -> Result<Promise<WriteResponse>, ShardError>;
 
     /// The responses to the writes of `requests`, in their order: it takes them one after the other,
-    /// and up to [`MAX_WRITE_STREAM_PENDING_WRITES`] of them before the first has its response. It
+    /// and up to [`MAX_WRITE_STREAM_PENDING_WRITES`](crate::MAX_WRITE_STREAM_PENDING_WRITES) of them before the first has its response. It
     /// does so only while it is polled.
     ///
     /// It ends after the last response, or with the first error: of `requests`, or of a write, as

@@ -454,7 +454,7 @@ member holds, and later its writes fail. So a Rust server that was killed, or lo
 starts once more before its node goes back to the Go server (§5).
 
 **An installation that ends before the snapshot is in its place**, as its leader is
-gone, as a later term cuts it (D53), or as it fails, leaves the follower all that it
+gone, as the shard has gone on meanwhile (D53), or as it fails, leaves the follower all that it
 had: its store, its log, and the commit offset that its leader told it. The next
 election counts on them. A member that answered with less than it acknowledged could
 have the coordinator elect a leader without an entry that is committed: of the Go

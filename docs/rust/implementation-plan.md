@@ -137,13 +137,14 @@ oxia-shard        ShardDirector, and a trait for each of the callers of a shard:
   handler           what the Shard does with each call, in a file for each trait of its
                     callers, where the slots have one for each gRPC service: writer, reader,
                     session, control, replication
-  state             the ShardState, and what each change does to it
+  state             the ShardState, and what each change does to it; its Storage, the log and the
+                    database, which go from one state to the next
     apply_committed ApplyWorker, which applies the committed entries, in every state with a term
     fenced          Fenced, and how a shard is fenced in a new term
     follower        Follower, what takes the entries of a stream, and the install of a snapshot
-    leader          Leader: how a member becomes it, the reads of the clients, and what it
+    leader          Leader: how a member becomes it, the calls of the clients, and what it
                     does on its own
-      quorum        the Quorum of the term, which has the log; the proposals; the votes of the members,
+      quorum        the Quorum of the term, which appends to the log; the proposals; the votes of the members,
                     which commit; and the worker that waits for the disk
         downstream  what the leader sends another member
       session       the Sessions of the clients: the live ones, their records, and their expiry

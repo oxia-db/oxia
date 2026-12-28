@@ -14,7 +14,7 @@
 
 //! The shards of a data slot, as `oxiad/dataserver` has those of the server in Go. A
 //! [`ShardDirector`] holds them, by their id: a call gets its [`Shard`] there, and then calls it,
-//! with the trait of who calls. The arguments and the results, such as [`Leadership`] and
+//! with the trait of who calls (`traits`). The arguments and the results, such as [`Leadership`] and
 //! [`FencedHead`], are of the crate: the data server decodes the calls into them, and encodes the
 //! results into the responses.
 //!
@@ -27,7 +27,7 @@
 //!
 //! There are two paths into a shard:
 //!
-//! - the clients read and write directly, by what the leader shows (`shard`), and wait for no change.
+//! - the clients read and write directly, by the leader that the shard has, and wait for no change.
 //!   Neither does the status;
 //! - the coordinator, and the leaders on other servers, change the shard. The changes have its state one
 //!   at a time, in the order in which they came. `state` has what each does in each state, as a table.
