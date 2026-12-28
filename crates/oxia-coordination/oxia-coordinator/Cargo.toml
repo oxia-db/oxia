@@ -44,7 +44,7 @@ oxia-yaml.workspace = true
 rustix = { workspace = true, features = ["system"] }
 serde.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["macros", "sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
@@ -53,6 +53,7 @@ futures-util = { workspace = true, features = ["async-await-macro"] }
 grpc-compio.workspace = true
 oxia-auth.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true
 
 # The macro of the tests. compio, or under `--cfg compio_sim` the same release with
 # compio-sim's hooks (compio-dst, whose library is still `compio`).
