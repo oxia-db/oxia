@@ -1,0 +1,80 @@
+# Copyright 2026 The Oxia Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[package]
+name = "oxia-coordinator"
+description = "The Oxia coordinator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+buffa.workspace = true
+bytes.workspace = true
+futures-util = { workspace = true, features = ["std"] }
+getrandom.workspace = true
+grpc-compio.workspace = true
+http.workspace = true
+oxia-async.workspace = true
+oxia-auth.workspace = true
+oxia-backoff.workspace = true
+oxia-error.workspace = true
+oxia-file.workspace = true
+oxia-key.workspace = true
+oxia-lifecycle.workspace = true
+oxia-logging.workspace = true
+oxia-coord-metadata.workspace = true
+oxia-metrics.workspace = true
+oxia-net.workspace = true
+oxia-proto.workspace = true
+oxia-rpc.workspace = true
+oxia-rt.workspace = true
+oxia-coord-balancer.workspace = true
+oxia-sharding.workspace = true
+oxia-stream.workspace = true
+oxia-tls.workspace = true
+oxia-yaml.workspace = true
+# The name of the host
+rustix = { workspace = true, features = ["system"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "sync"] }
+tracing.workspace = true
+
+[dev-dependencies]
+futures-util = { workspace = true, features = ["async-await-macro"] }
+jsonwebtoken.workspace = true
+oxia-rpc = { workspace = true, features = ["test-util"] }
+oxia-tls = { workspace = true, features = ["test-util"] }
+rcgen.workspace = true
+tracing-subscriber.workspace = true
+
+# The macro of the tests. compio, or under `--cfg compio_sim` the same release with
+# compio-sim's hooks (compio-dst, whose library is still `compio`).
+[target.'cfg(not(compio_sim))'.dev-dependencies]
+compio = { workspace = true, features = ["macros"] }
+
+[target.'cfg(compio_sim)'.dev-dependencies]
+compio-dst = { workspace = true, features = ["macros"] }
+
+[lints]
+workspace = true
+
+[features]
+# The data servers that a test scripts, for the tests of the crates that build on this one
+test-util = []

@@ -2498,6 +2498,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-coord-balancer"
+version = "0.0.0-dev"
+dependencies = [
+ "oxia-proto",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "oxia-coord-metadata"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "compio-tls",
+ "cyper",
+ "futures-util",
+ "getrandom 0.4.3",
+ "http",
+ "oxia-async",
+ "oxia-backoff",
+ "oxia-file",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rt",
+ "oxia-signal",
+ "oxia-tls",
+ "roble",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "oxia-coordinator"
 version = "0.0.0-dev"
 dependencies = [
@@ -2513,18 +2554,18 @@ dependencies = [
  "oxia-async",
  "oxia-auth",
  "oxia-backoff",
+ "oxia-coord-balancer",
+ "oxia-coord-metadata",
  "oxia-error",
  "oxia-file",
  "oxia-key",
  "oxia-lifecycle",
  "oxia-logging",
- "oxia-metadata",
  "oxia-metrics",
  "oxia-net",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
- "oxia-scheduler",
  "oxia-sharding",
  "oxia-stream",
  "oxia-tls",
@@ -2616,10 +2657,10 @@ dependencies = [
  "oxia-async",
  "oxia-backoff",
  "oxia-config",
+ "oxia-coord-metadata",
  "oxia-coordinator",
  "oxia-error",
  "oxia-key",
- "oxia-metadata",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
@@ -2682,37 +2723,6 @@ dependencies = [
  "protox",
  "roble",
  "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "oxia-metadata"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "bytes",
- "compio",
- "compio-dst",
- "compio-tls",
- "cyper",
- "futures-util",
- "getrandom 0.4.3",
- "http",
- "oxia-async",
- "oxia-backoff",
- "oxia-file",
- "oxia-metrics",
- "oxia-proto",
- "oxia-rt",
- "oxia-signal",
- "oxia-tls",
- "roble",
- "serde",
- "serde-saphyr",
  "serde_json",
  "thiserror",
  "tokio",
@@ -2824,16 +2834,6 @@ dependencies = [
  "thiserror",
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
-]
-
-[[package]]
-name = "oxia-scheduler"
-version = "0.0.0-dev"
-dependencies = [
- "oxia-proto",
- "serde",
- "serde_json",
- "thiserror",
 ]
 
 [[package]]

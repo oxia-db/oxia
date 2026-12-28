@@ -142,7 +142,7 @@ fn test_coordinator_refuses_deprecated_flags() {
 fn test_coordinator_of_the_helm_chart() {
     let file = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../oxia-coordination/oxia-coordinator/testdata/config/helm.yaml"
+        "/../oxia-coordinator/oxia-coordinator/testdata/config/helm.yaml"
     );
     let cmd = parse(&["--sconfig", file]);
 

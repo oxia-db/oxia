@@ -16,9 +16,9 @@
 [workspace]
 members = [
     "crates/oxia-cli",
-    "crates/oxia-coordination/oxia-coordinator",
-    "crates/oxia-coordination/oxia-metadata",
-    "crates/oxia-coordination/oxia-scheduler",
+    "crates/oxia-coordinator/oxia-coordinator",
+    "crates/oxia-coordinator/oxia-coord-metadata",
+    "crates/oxia-coordinator/oxia-coord-balancer",
     "crates/oxia-dataserver/oxia-db",
     "crates/oxia-dataserver/oxia-key",
     "crates/oxia-dataserver/oxia-server",
@@ -160,9 +160,9 @@ oxia-banner = { path = "crates/oxia-share/oxia-banner" }
 oxia-crc = { path = "crates/oxia-share/oxia-crc" }
 oxia-db = { path = "crates/oxia-dataserver/oxia-db" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }
-oxia-coordinator = { path = "crates/oxia-coordination/oxia-coordinator" }
-oxia-metadata = { path = "crates/oxia-coordination/oxia-metadata" }
-oxia-scheduler = { path = "crates/oxia-coordination/oxia-scheduler" }
+oxia-coordinator = { path = "crates/oxia-coordinator/oxia-coordinator" }
+oxia-coord-metadata = { path = "crates/oxia-coordinator/oxia-coord-metadata" }
+oxia-coord-balancer = { path = "crates/oxia-coordinator/oxia-coord-balancer" }
 oxia-file = { path = "crates/oxia-share/oxia-file" }
 oxia-key = { path = "crates/oxia-dataserver/oxia-key" }
 oxia-lifecycle = { path = "crates/oxia-share/oxia-lifecycle" }

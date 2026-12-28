@@ -657,7 +657,7 @@ func TestEncodeClusterStatusJSONCompatibility(t *testing.T) {
 var updateGolden = flag.Bool("update", false, "write the golden files of the documents")
 
 // TestDocumentsGolden checks the documents as Go writes them, against the
-// committed ones that the Rust port is tested with (oxia-metadata), so that the
+// committed ones that the Rust port is tested with (oxia-coord-metadata), so that the
 // files can't drift from what the Go code does. The JSON beside each says what
 // it holds. Regenerate them with:
 //
@@ -695,7 +695,7 @@ func TestStringsGolden(t *testing.T) {
 // Its own tests check that they are what it writes.
 func TestDocumentsFromRust(t *testing.T) {
 	dir := filepath.Join("..", "..", "..", "..",
-		"crates", "oxia-coordination", "oxia-metadata", "testdata", "document")
+		"crates", "oxia-coordinator", "oxia-coord-metadata", "testdata", "document")
 	for _, document := range goldenDocuments() {
 		data, err := os.ReadFile(filepath.Join(dir, document.name+".yaml"))
 		require.NoError(t, err)

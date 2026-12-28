@@ -96,7 +96,7 @@ What follows for the Rust coordinator:
 - **An enum value one side doesn't know** is kept by the file and ConfigMap encodings,
   which store its number, and becomes zero through raft's, which stores its name.
 
-**How `oxia-metadata` does it.**
+**How `oxia-coord-metadata` does it.**
 
 - **It reads** the events of serde-saphyr's parser, and resolves the scalars itself, by
   Go's rules: serde-saphyr's own are close, but take `12e4567` for an infinite float,
@@ -108,7 +108,7 @@ What follows for the Rust coordinator:
 - **Golden files** hold both sides to each other. Go's codec tests write what Go writes,
   and what Go reads from some 280 documents, in `oxiad/common/metadata/codec/testdata`.
   The Rust tests read those, and write their own in
-  `crates/oxia-coordination/oxia-metadata/testdata/document`, which Go's
+  `crates/oxia-coordinator/oxia-coord-metadata/testdata/document`, which Go's
   `TestDocumentsFromRust` reads.
 - **What Go accepts and it doesn't read the same**, none of which a coordinator writes: a
   `!!binary` scalar is refused, and so is a `-` alone inside `{}`; `0b-1` is a string;
@@ -334,12 +334,12 @@ a gRPC service (D19):
 
 ### 5.1 The crates
 
-In `crates/oxia-coordination/`:
+In `crates/oxia-coordinator/`:
 
 | Crate | What it has |
 |---|---|
-| `oxia-metadata` | The two documents, their encoding (§3.1), `Metadata`, which reads and changes them, and the providers that keep them, behind the trait `MetadataProvider`: files, Kubernetes and memory. |
-| `oxia-scheduler` | Where a new shard goes, and which moves even the shards out. It is pure: it reads a snapshot of the cluster, and says what to do. |
+| `oxia-coord-metadata` | The two documents, their encoding (§3.1), `Metadata`, which reads and changes them, and the providers that keep them, behind the trait `MetadataProvider`: files, Kubernetes and memory. |
+| `oxia-coord-balancer` | Where a new shard goes, and which moves even the shards out. It is pure: it reads a snapshot of the cluster, and says what to do. |
 | `oxia-coordinator` | The rest: `Coordinator`, its configuration and its ports, the cluster that it manages while it leads, with a controller for each shard and for each data server, and the admin service. |
 
 `Coordinator` has the life of the data server's `DataServer`, by the same trait,

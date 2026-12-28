@@ -21,8 +21,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use compio_sim::rand::below;
-use oxia_metadata::error::MetadataError;
-use oxia_metadata::{Document, DocumentKind, MemoryProvider, MetadataProvider, Version, Versioned};
+use oxia_coord_metadata::error::MetadataError;
+use oxia_coord_metadata::{Document, DocumentKind, MemoryProvider, MetadataProvider, Version, Versioned};
 use oxia_proto::io::oxia::proto::v1::ClusterStatus;
 use oxia_server::CancellationToken;
 
@@ -41,7 +41,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a request, or its answer, is under way at most, in microseconds.
 const LATENCY_MICROS: u64 = 5_000;
 
-/// The documents of a [`MemoryStore`](oxia_metadata::MemoryStore), for one coordinator, which reaches them over
+/// The documents of a [`MemoryStore`](oxia_coord_metadata::MemoryStore), for one coordinator, which reaches them over
 /// a network. A store that is applied can fail all the same, if its answer is lost.
 pub(super) struct RemoteDocuments {
     coordinator: usize,

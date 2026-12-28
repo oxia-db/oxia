@@ -24,7 +24,7 @@ use oxia_coordinator::Coordinator;
 use oxia_coordinator::config::Config;
 use oxia_coordinator::error::CoordinatorError;
 use oxia_coordinator::rpc::GrpcCoordinationProvider;
-use oxia_metadata::{Document, MemoryProvider, MemoryStore, MetadataProvider};
+use oxia_coord_metadata::{Document, MemoryProvider, MemoryStore, MetadataProvider};
 use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, Coordinator as CoordinatorIdentity, DataServerIdentity,
     Namespace,

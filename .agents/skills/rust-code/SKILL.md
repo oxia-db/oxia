@@ -55,7 +55,7 @@ each using only the ones above it ([docs/rust/implementation-plan.md](../../../d
 - the server: `oxia-config`, its configuration; `oxia-shard`, the shards of a slot; `oxia-slot`, the slots,
   with the routing of the calls and their services, on the ports, and what changes the whole server; and `oxia-server`,
   the life of the server;
-- the coordinator: `oxia-metadata`, its two documents and the providers that keep them; `oxia-scheduler`, which places the
+- the coordinator: `oxia-coord-metadata`, its two documents and the providers that keep them; `oxia-coord-balancer`, which places the
   shards and plans their moves; and `oxia-coordinator`, the rest;
 - the binaries: `oxia-cli`, `oxia-maelstrom`;
 - tests: `oxia-compat` (the ledger of the Go tests) and `oxia-integration` (the simulation). `oxia-sim`, outside the
@@ -65,8 +65,8 @@ each using only the ones above it ([docs/rust/implementation-plan.md](../../../d
 The crates are grouped by component, and a grouping directory holds only crates or other groups:
 `crates/oxia-cli`; `crates/oxia-dataserver/` for the data server (`oxia-server`), its configuration
 (`oxia-config`), its slots (`oxia-slot`), and its shards (`oxia-shard`) with their storage (`oxia-db`,
-`oxia-key`); `crates/oxia-coordination/` for the coordinator (`oxia-coordinator`), its documents (`oxia-metadata`) and its
-planner (`oxia-scheduler`); `crates/oxia-share/` for the libraries that the others share; and
+`oxia-key`); `crates/oxia-coordinator/` for the coordinator (`oxia-coordinator`), its documents (`oxia-coord-metadata`) and its
+planner (`oxia-coord-balancer`); `crates/oxia-share/` for the libraries that the others share; and
 `crates/oxia-test/` for `oxia-integration`, `oxia-maelstrom`, `oxia-compat` and `oxia-sim`. A grouping directory never
 has the name of a crate.
 
