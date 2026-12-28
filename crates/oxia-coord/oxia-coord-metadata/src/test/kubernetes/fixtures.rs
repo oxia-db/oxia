@@ -18,12 +18,14 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use compio::BufResult;
 use compio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use compio::net::{TcpListener, TcpStream};
 use compio_tls::{TlsAcceptor, TlsStream};
 use oxia_async::{CancellationToken, Tasks};
+use oxia_rt::{sleep, timeout};
 use oxia_tls::TlsOptions;
 use oxia_tls::tests::{Authority, TempDir};
 use serde_json::{Value, json};
@@ -33,6 +35,7 @@ use crate::kubernetes::ApiServer;
 /// The namespace of the tests.
 pub(in crate::kubernetes) const NAMESPACE: &str = "ns";
 const CONFIG_MAPS: &str = "/api/v1/namespaces/ns/configmaps";
+const LEASES: &str = "/apis/coordination.k8s.io/v1/namespaces/ns/leases";
 
 /// The fake, on a port of its own.
 pub(in crate::kubernetes) struct FakeApi {
@@ -144,6 +147,32 @@ impl FakeApi {
     pub fn config_map(&self, name: &str) -> Value {
         self.state.get(&format!("{CONFIG_MAPS}/{name}"))
     }
+
+    /// Stores a Lease, with `spec`.
+    pub fn put_lease(&self, name: &str, spec: Value) {
+        let object = json!({"metadata": {"name": name, "labels": {"app": "oxia"}}, "spec": spec});
+        self.state.put(&format!("{LEASES}/{name}"), object);
+    }
+
+    /// Deletes a Lease.
+    pub fn delete_lease(&self, name: &str) {
+        self.state.delete(&format!("{LEASES}/{name}"));
+    }
+
+    /// The Lease `name`, or null.
+    pub fn lease(&self, name: &str) -> Value {
+        self.state.get(&format!("{LEASES}/{name}"))
+    }
+}
+
+/// Waits until `condition` holds.
+pub(in crate::kubernetes) async fn eventually(condition: impl Fn() -> bool) {
+    let waited = timeout(Duration::from_secs(10), async {
+        while !condition() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    });
+    waited.await.expect("the condition holds within 10 s");
 }
 
 impl State {
@@ -159,6 +188,10 @@ impl State {
             .borrow_mut()
             .insert(path.to_owned(), object.clone());
         object
+    }
+
+    fn delete(&self, path: &str) {
+        self.objects.borrow_mut().remove(path).unwrap();
     }
 
     /// Answers `request` as the API server does: a status and a body.
@@ -187,7 +220,7 @@ impl State {
             }
             // An apply creates the object that is missing, whatever its version
             "PATCH" if stored.is_null() => (201, self.put(&request.path, request.body.clone())),
-            "PATCH" if outdated => return refused(409, "the object has been modified"),
+            "PATCH" | "PUT" if outdated => return refused(409, "the object has been modified"),
             "PATCH" => {
                 assert_eq!(request.query, "fieldManager=oxia-coordinator&force=true");
                 assert!(
@@ -207,6 +240,8 @@ impl State {
                     (200, self.put(&request.path, object))
                 }
             }
+            "PUT" if stored.is_null() => return refused(404, "not found"),
+            "PUT" => (200, self.put(&request.path, request.body.clone())),
             method => panic!("no {method} is expected"),
         };
         // As PartialObjectMetadata

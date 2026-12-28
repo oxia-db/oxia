@@ -75,10 +75,10 @@ async fn test_client_reports_what_the_server_says() {
 
     // Something in front of the API server
     api.fail(|_| Some(Fault::Answer(502, "<html>")));
-    let error = text(client.config_map("config").await);
+    let error = text(client.lease("status").await);
     assert!(error.contains("502 Bad Gateway"), "{error}");
     api.fail(|_| Some(Fault::Answer(200, "<html>")));
-    let error = text(client.config_map("config").await);
+    let error = text(client.lease("status").await);
     assert!(error.contains("expected value"), "{error}");
     drop(client);
     api.close().await;
@@ -115,13 +115,13 @@ async fn test_client_limits_the_time_of_a_request() {
     let api = FakeApi::start().await;
     let client = client(&api);
     api.fail(|_| Some(Fault::Hang));
-    let call = Call::get(client.config_maps.clone());
+    let call = Call::get(client.leases.clone());
     let answered = client.call(call, Duration::from_millis(50)).await;
     assert!(answered.is_err_and(|error| error.to_string().contains("GET https://")));
 
     // The next one has a connection of its own
     api.heal();
-    assert!(client.config_map("config").await.unwrap().is_none());
+    assert!(client.lease("status").await.unwrap().is_none());
     drop(client);
     api.close().await;
 }
@@ -131,9 +131,9 @@ async fn test_client_survives_a_cut_connection() {
     let api = FakeApi::start().await;
     let client = client(&api);
     api.fail(|_| Some(Fault::Cut));
-    text(client.config_map("config").await);
+    text(client.lease("status").await);
     api.heal();
-    assert!(client.config_map("config").await.unwrap().is_none());
+    assert!(client.lease("status").await.unwrap().is_none());
     drop(client);
     api.close().await;
 }

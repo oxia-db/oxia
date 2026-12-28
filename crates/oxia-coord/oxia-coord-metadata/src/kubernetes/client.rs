@@ -29,6 +29,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::api_server::ApiServer;
+use super::lease::Lease;
 use super::objects::{ConfigMap, PartialObject, Status};
 use crate::error::MetadataError;
 
@@ -42,18 +43,24 @@ const FIELD_MANAGER: &str = "oxia-coordinator";
 /// How long a request may take, as Go's `k8sRequestTimeout`.
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a request for the Lease may take: half of the time that its holder has to renew it, as in
+/// client-go's `resourcelock.NewFromKubeconfig`, so that one that hangs leaves time for another.
+const LEASE_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
 const JSON: &str = "application/json";
 
 /// Asks for the metadata of the object alone: a document may have a megabyte, which its writer knows.
 const JSON_METADATA: &str = "application/json;as=PartialObjectMetadata;g=meta.k8s.io;v=v1";
 
-/// A client of the API server, for the `ConfigMap`s of a namespace.
+/// A client of the API server, for the `ConfigMap`s and the Leases of a namespace.
 #[derive(Debug)]
 pub(super) struct Client {
     http: cyper::Client,
     token_file: PathBuf,
     /// The URL of the `ConfigMap`s.
     config_maps: String,
+    /// The URL of the Leases.
+    leases: String,
 }
 
 /// A request.
@@ -106,6 +113,7 @@ impl Client {
             http,
             token_file,
             config_maps: format!("{address}/api/v1/namespaces/{namespace}/configmaps"),
+            leases: format!("{address}/apis/coordination.k8s.io/v1/namespaces/{namespace}/leases"),
         })
     }
 
@@ -178,6 +186,42 @@ impl Client {
             StatusCode::CONFLICT | StatusCode::NOT_FOUND => Ok(None),
             _ => answer.stored_version().map(Some),
         }
+    }
+
+    /// The Lease `name`, or `None` if there is none.
+    pub async fn lease(&self, name: &str) -> Result<Option<Lease>, MetadataError> {
+        let call = Call::get(format!("{}/{name}", self.leases));
+        self.call(call, LEASE_REQUEST_TIMEOUT)
+            .await?
+            .object_if_any()
+    }
+
+    /// Creates `lease`, and returns it as it is stored.
+    ///
+    /// # Errors
+    ///
+    /// There is one already, among others.
+    pub async fn create_lease(&self, lease: &Lease) -> Result<Lease, MetadataError> {
+        let call = Call {
+            method: Method::POST,
+            body: json!(lease).to_string(),
+            ..Call::get(self.leases.clone())
+        };
+        self.call(call, LEASE_REQUEST_TIMEOUT).await?.object()
+    }
+
+    /// Stores `lease` as the Lease `name`, and returns it as it is stored.
+    ///
+    /// # Errors
+    ///
+    /// Someone else changed the Lease since `lease` was read, among others.
+    pub async fn update_lease(&self, name: &str, lease: &Lease) -> Result<Lease, MetadataError> {
+        let call = Call {
+            method: Method::PUT,
+            body: json!(lease).to_string(),
+            ..Call::get(format!("{}/{name}", self.leases))
+        };
+        self.call(call, LEASE_REQUEST_TIMEOUT).await?.object()
     }
 
     /// Sends `call`, and reads the answer to its end, within `limit`.
