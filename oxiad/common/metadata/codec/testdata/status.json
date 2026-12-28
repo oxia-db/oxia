@@ -1,0 +1,353 @@
+{
+ "dataServers": {
+  "key-0": {
+   "metadata": {
+    "labels": {
+     "key-0": "value-0",
+     "key-1": "value-1"
+    }
+   },
+   "state": "DATA_SERVER_STATE_DRAINED",
+   "supportedFeatures": [
+    "FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION",
+    "FEATURE_RANGE_END_INCLUSIVE"
+   ]
+  },
+  "key-1": {
+   "metadata": {
+    "labels": {
+     "key-0": "value-0",
+     "key-1": "value-1"
+    }
+   },
+   "state": "DATA_SERVER_STATE_DRAINED",
+   "supportedFeatures": [
+    "FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION",
+    "FEATURE_RANGE_END_INCLUSIVE"
+   ]
+  }
+ },
+ "instanceId": "instance_id-0",
+ "namespaces": {
+  "key-0": {
+   "replicationFactor": 4294967294,
+   "shards": {
+    "10": {
+     "ensemble": [
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      },
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      }
+     ],
+     "ensembleCaughtUp": true,
+     "ensembleChange": {
+      "from": {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      },
+      "to": {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      }
+     },
+     "int32HashRange": {
+      "max": 4294967293,
+      "min": 4294967294
+     },
+     "leader": {
+      "internal": "internal-0",
+      "name": "name-0",
+      "public": "public-0"
+     },
+     "pendingDeleteShardNodes": [
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      },
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      }
+     ],
+     "removedNodes": [
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      },
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      }
+     ],
+     "split": {
+      "childLeadersAtBootstrap": {
+       "10": "value-1",
+       "9": "value-0"
+      },
+      "childShardIds": [
+       "9223372036854775804",
+       "9223372036854775803"
+      ],
+      "parentShardId": "9223372036854775805",
+      "parentTermAtBootstrap": "9223372036854775801",
+      "phase": "Finalize",
+      "snapshotOffset": "9223372036854775802",
+      "splitPoint": 4294967291
+     },
+     "status": "Deleting",
+     "term": "9223372036854775805"
+    },
+    "9": {
+     "ensemble": [
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      },
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      }
+     ],
+     "ensembleCaughtUp": true,
+     "ensembleChange": {
+      "from": {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      },
+      "to": {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      }
+     },
+     "int32HashRange": {
+      "max": 4294967293,
+      "min": 4294967294
+     },
+     "leader": {
+      "internal": "internal-0",
+      "name": "name-0",
+      "public": "public-0"
+     },
+     "pendingDeleteShardNodes": [
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      },
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      }
+     ],
+     "removedNodes": [
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      },
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      }
+     ],
+     "split": {
+      "childLeadersAtBootstrap": {
+       "10": "value-1",
+       "9": "value-0"
+      },
+      "childShardIds": [
+       "9223372036854775804",
+       "9223372036854775803"
+      ],
+      "parentShardId": "9223372036854775805",
+      "parentTermAtBootstrap": "9223372036854775801",
+      "phase": "Finalize",
+      "snapshotOffset": "9223372036854775802",
+      "splitPoint": 4294967291
+     },
+     "status": "Deleting",
+     "term": "9223372036854775805"
+    }
+   }
+  },
+  "key-1": {
+   "replicationFactor": 4294967294,
+   "shards": {
+    "10": {
+     "ensemble": [
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      },
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      }
+     ],
+     "ensembleCaughtUp": true,
+     "ensembleChange": {
+      "from": {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      },
+      "to": {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      }
+     },
+     "int32HashRange": {
+      "max": 4294967293,
+      "min": 4294967294
+     },
+     "leader": {
+      "internal": "internal-0",
+      "name": "name-0",
+      "public": "public-0"
+     },
+     "pendingDeleteShardNodes": [
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      },
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      }
+     ],
+     "removedNodes": [
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      },
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      }
+     ],
+     "split": {
+      "childLeadersAtBootstrap": {
+       "10": "value-1",
+       "9": "value-0"
+      },
+      "childShardIds": [
+       "9223372036854775804",
+       "9223372036854775803"
+      ],
+      "parentShardId": "9223372036854775805",
+      "parentTermAtBootstrap": "9223372036854775801",
+      "phase": "Finalize",
+      "snapshotOffset": "9223372036854775802",
+      "splitPoint": 4294967291
+     },
+     "status": "Deleting",
+     "term": "9223372036854775805"
+    },
+    "9": {
+     "ensemble": [
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      },
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      }
+     ],
+     "ensembleCaughtUp": true,
+     "ensembleChange": {
+      "from": {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      },
+      "to": {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      }
+     },
+     "int32HashRange": {
+      "max": 4294967293,
+      "min": 4294967294
+     },
+     "leader": {
+      "internal": "internal-0",
+      "name": "name-0",
+      "public": "public-0"
+     },
+     "pendingDeleteShardNodes": [
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      },
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      }
+     ],
+     "removedNodes": [
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      },
+      {
+       "internal": "internal-0",
+       "name": "name-0",
+       "public": "public-0"
+      }
+     ],
+     "split": {
+      "childLeadersAtBootstrap": {
+       "10": "value-1",
+       "9": "value-0"
+      },
+      "childShardIds": [
+       "9223372036854775804",
+       "9223372036854775803"
+      ],
+      "parentShardId": "9223372036854775805",
+      "parentTermAtBootstrap": "9223372036854775801",
+      "phase": "Finalize",
+      "snapshotOffset": "9223372036854775802",
+      "splitPoint": 4294967291
+     },
+     "status": "Deleting",
+     "term": "9223372036854775805"
+    }
+   }
+  }
+ },
+ "serverIdx": 4294967292,
+ "shardIdGenerator": "9223372036854775805"
+}
