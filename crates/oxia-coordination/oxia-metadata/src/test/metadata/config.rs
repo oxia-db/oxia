@@ -104,16 +104,7 @@ async fn test_a_configuration_that_cannot_be_read_keeps_the_last_one() {
     assert_eq!(*metadata.config().await.unwrap(), config());
     // The reads don't try again each
     assert_eq!(faults.config_loads.get(), 1);
-    // A change would replace what the operator wrote
-    let error = metadata.create_namespace(namespace("b")).await.unwrap_err();
-    assert!(
-        matches!(
-            error,
-            MetadataError::VersionOutdated(DocumentKind::Configuration)
-        ),
-        "{error}"
-    );
-    // Neither does it when it is read again, which fails
+    // A change would replace what the operator wrote: it reads the stored one first, and is refused
     let error = metadata.create_namespace(namespace("b")).await.unwrap_err();
     assert!(
         matches!(error, MetadataError::DocumentInvalid { .. }),
