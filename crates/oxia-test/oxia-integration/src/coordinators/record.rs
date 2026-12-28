@@ -25,14 +25,18 @@ use tokio::sync::Notify;
 #[path = "../test/coordinators/record.rs"]
 mod tests;
 
-/// A step of a coordinator, seen from the outside: a store of the status. A coordinator that dies between two of them
-/// leaves the work of the first one only.
+/// A step of a coordinator, seen from the outside: a store of the status, or a call to a data server for a
+/// shard. A coordinator that dies between two of them leaves the work of the first one only.
 #[derive(Clone, Copy, Debug)]
 pub enum Step<'a> {
     /// It is about to store this status.
     Store(&'a ClusterStatus),
     /// This status is stored, which the coordinator hasn't heard yet.
     Stored(&'a ClusterStatus),
+    /// It is about to make this call.
+    Call(&'a Call),
+    /// The data server did what this call asked for, which the coordinator hasn't heard yet.
+    Answered(&'a Call),
 }
 
 /// A call of a coordinator to a data server, for a shard in a term.
@@ -62,6 +66,8 @@ pub enum Method {
     DeleteShard,
     RemoveObserver,
     FreezeShard,
+    /// It changes nothing, and isn't among the recorded ones.
+    GetStatus,
 }
 
 /// How a coordinator reaches what is outside of it.
@@ -99,8 +105,11 @@ pub(super) struct State {
     pub(super) is_config_broken: bool,
     /// How many times a coordinator got the lease.
     pub(super) leases: usize,
+    /// Every call that changes a shard, in the order in which they were made.
+    pub(super) calls: Vec<Call>,
     /// Every status that was stored, in their order.
     pub(super) statuses: Vec<ClusterStatus>,
+    leaderships: usize,
     holds: Vec<HeldStep>,
     last_hold: u64,
 }
@@ -147,11 +156,23 @@ impl Record {
         }
     }
 
+    /// The number of a leadership that begins.
+    pub(super) fn start_leadership(&self) -> usize {
+        self.change(|state| {
+            state.leaderships += 1;
+            state.leaderships
+        })
+    }
+
     /// Records a step of the coordinator `coordinator`, which waits here if a test [holds](Hold) it.
     pub(super) async fn step(&self, coordinator: usize, step: Step<'_>) {
         let held = self.change(|state| {
-            if let Step::Stored(status) = step {
-                state.statuses.push(status.clone());
+            match step {
+                Step::Stored(status) => state.statuses.push(status.clone()),
+                Step::Call(call) if call.method != Method::GetStatus => {
+                    state.calls.push(call.clone());
+                }
+                _ => {}
             }
             let mut holds = state.holds.iter_mut();
             let hold = holds.find(|hold| {

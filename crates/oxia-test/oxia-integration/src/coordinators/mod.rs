@@ -26,6 +26,14 @@ mod checks;
     not(test),
     expect(
         dead_code,
+        reason = "the coordinators that call the data servers so come in the next patches"
+    )
+)]
+mod data_servers;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
         reason = "the coordinators that reach their documents so come in the next patches"
     )
 )]
