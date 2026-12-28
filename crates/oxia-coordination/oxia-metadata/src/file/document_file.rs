@@ -15,6 +15,7 @@
 //! The file of a document.
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::str;
 
@@ -48,12 +49,14 @@ pub(super) struct DocumentFile<F: Fs> {
 
 impl<F: Fs> DocumentFile<F> {
     pub(super) fn new(fs: F, path: PathBuf) -> Self {
-        let mut copy_path = path.clone().into_os_string();
-        copy_path.push(".new");
+        // Not a name that an operator gives to a file, such as the next configuration
+        let mut copy_name = OsString::from(".");
+        copy_name.push(path.file_name().unwrap_or_default());
+        copy_name.push(".storing");
         DocumentFile {
             fs,
+            copy_path: path.with_file_name(copy_name),
             path,
-            copy_path: copy_path.into(),
             content: RefCell::default(),
             version: Cell::new(0),
         }
@@ -65,15 +68,10 @@ impl<F: Fs> DocumentFile<F> {
 
     pub(super) async fn load<D: Document>(&self) -> Result<Versioned<D>, MetadataError> {
         let (content, version) = self.read(D::KIND).await?;
-        if version == Version::Missing {
-            let document = D::default();
-            return Ok(Versioned { document, version });
-        }
-        let yaml = str::from_utf8(&content).map_err(|error| MetadataError::DocumentInvalid {
-            kind: D::KIND,
-            reason: error.to_string(),
-        })?;
-        let document = D::from_yaml(yaml)?;
+        let document = match version {
+            Version::Missing => D::default(),
+            Version::Stored(_) => parse(&content)?,
+        };
         Ok(Versioned { document, version })
     }
 
@@ -98,15 +96,17 @@ impl<F: Fs> DocumentFile<F> {
 
     /// Ends the store that a crash, or an error, cut in the middle, if there is one. Only the coordinator that
     /// leads can: the store of another one may be under way.
-    pub(super) async fn recover(&self) -> Result<(), MetadataError> {
+    pub(super) async fn recover<D: Document>(&self) -> Result<(), MetadataError> {
         let recovered = async {
             let Some(copy) = read_file(&self.fs, &self.copy_path).await? else {
                 return Ok(());
             };
             let content = read_file(&self.fs, &self.path).await?.unwrap_or_default();
-            // Else the store didn't begin to write the file, or wrote it whole, or a Go coordinator or an
-            // operator wrote it since
-            if content.len() < copy.len() && copy.starts_with(&content) {
+            // A store that was cut leaves the beginning of the copy, which may be a document too. After a
+            // crash of the machine, there may be zeros in the place of what the disk didn't get. Any other
+            // document is from before the store, or from a Go coordinator or an operator since
+            let is_beginning = content.len() < copy.len() && copy.starts_with(&content);
+            if is_beginning || parse::<D>(&content).is_err() {
                 self.overwrite(copy).await?;
             }
             self.fs.remove(&self.copy_path).await
@@ -155,4 +155,13 @@ impl<F: Fs> DocumentFile<F> {
     fn failed(&self, error: &roble::Error) -> MetadataError {
         MetadataError::ProviderFailed(format!("{}: {error}", self.path.display()))
     }
+}
+
+/// The document that `content` is.
+fn parse<D: Document>(content: &[u8]) -> Result<D, MetadataError> {
+    let yaml = str::from_utf8(content).map_err(|error| MetadataError::DocumentInvalid {
+        kind: D::KIND,
+        reason: error.to_string(),
+    })?;
+    D::from_yaml(yaml)
 }

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::io::ErrorKind;
+use std::path::PathBuf;
 
 use oxia_auth::AuthOptions;
 use oxia_logging::LogOptions;
@@ -23,11 +24,10 @@ use oxia_yaml::CodecError;
 
 use super::super::tests::read;
 use super::*;
-use crate::config::KubernetesConfig;
+use crate::config::{FileConfig, KubernetesConfig};
 
-/// The case of Go's `TestCoordinator_ConfigurationLoading`, in `cmd/coordinator`, with the provider that
-/// there is: every key that the file sets, and the defaults of the others. The keys of the other
-/// providers are ignored.
+/// The case of Go's `TestCoordinator_ConfigurationLoading`, in `cmd/coordinator`: every key that the
+/// file sets, and the defaults of the others. The keys of `raft` are ignored.
 #[test]
 fn test_config_read() {
     let yaml = r#"
@@ -105,6 +105,11 @@ observability:
         metadata: MetadataConfig {
             name: "coordinator-0".to_owned(),
             provider_name: "configmap".to_owned(),
+            file: FileConfig {
+                dir: PathBuf::new(),
+                status_name: "/data/cluster-status.json".into(),
+                config_name: "cluster.yaml".into(),
+            },
             kubernetes: KubernetesConfig {
                 namespace: "oxia-system".to_owned(),
                 status_name: "cluster-status".to_owned(),
@@ -294,6 +299,11 @@ fn every_key(name: &str, set: bool) -> Config {
         metadata: MetadataConfig {
             name: format!("{name}-name"),
             provider_name: format!("{name}-provider"),
+            file: FileConfig {
+                dir: format!("{name}-dir").into(),
+                status_name: format!("{name}-status").into(),
+                config_name: format!("{name}-config").into(),
+            },
             kubernetes: KubernetesConfig {
                 namespace: format!("{name}-namespace"),
                 status_name: format!("{name}-status"),

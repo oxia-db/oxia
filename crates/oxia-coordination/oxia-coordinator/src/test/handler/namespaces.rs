@@ -53,8 +53,9 @@ async fn test_management_server_list_and_get_namespaces() {
     let fixture = Fixture::with(config.clone(), ClusterStatus::default()).await;
     let coordinator = fixture.lead().await;
 
-    let listed = coordinator.call("ListNamespaces", &ClusterStatus::default());
-    let listed: ListNamespacesResponse = listed.await.unwrap();
+    let request = ClusterStatus::default();
+    let listed: ListNamespacesResponse =
+        coordinator.call("ListNamespaces", &request).await.unwrap();
     let listed = listed.namespaces.iter().map(|view| &*view.namespace);
     assert!(listed.eq(&config.namespaces));
 

@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_proto::io::oxia::proto::v1::ClusterStatus;
+use oxia_proto::io::oxia::proto::v1::{
+    ClusterStatus, DataServerIdentity, NamespaceStatus, ShardMetadata,
+};
 use roble::sim::SimFs;
 
 use super::*;
@@ -34,7 +36,7 @@ fn status(instance_id: &str) -> ClusterStatus {
 /// What the next coordinator that leads finds, with its version.
 async fn take_over(fs: &SimFs) -> (DocumentFile<SimFs>, Versioned<ClusterStatus>) {
     let next = file(fs);
-    next.recover().await.unwrap();
+    next.recover::<ClusterStatus>().await.unwrap();
     let loaded = next.load().await.unwrap();
     (next, loaded)
 }
@@ -116,7 +118,7 @@ async fn test_store_failed_is_loaded_again() {
         let error = file.store(&status(id), &version).await.unwrap_err();
         fs.stop_failing();
         assert!(matches!(error, MetadataError::ProviderFailed(_)), "{error}");
-        file.recover().await.unwrap();
+        file.recover::<ClusterStatus>().await.unwrap();
         let loaded = file.load::<ClusterStatus>().await.unwrap();
         assert_eq!(loaded.document, status(id));
         assert_ne!(loaded.version, version);
@@ -124,35 +126,127 @@ async fn test_store_failed_is_loaded_again() {
     }
 }
 
-/// The copy of a store that was cut is the document while the file has the beginning of it only. Else the
-/// store ended, or didn't begin, or someone else wrote the file since.
-#[compio::test]
-async fn test_recover() {
-    const COPY: &str = "instanceId: copy\nshardIdGenerator: 5\n";
-    let recovered = |content: Option<&'static str>| async move {
-        let fs = SimFs::new();
-        let file = file(&fs);
-        let copy = COPY.as_bytes().to_vec();
-        replace_file(&fs, &file.copy_path, copy).await.unwrap();
-        if let Some(content) = content {
-            let content = content.as_bytes().to_vec();
-            replace_file(&fs, &file.path, content).await.unwrap();
-        }
-        file.recover().await.unwrap();
-        assert_eq!(names(&fs).await, [Path::new("status")]);
-        // Nothing is left to do
-        file.recover().await.unwrap();
-        let content = read_file(&fs, &file.path).await.unwrap().unwrap();
-        String::from_utf8(content).unwrap()
-    };
-    for beginning in [None, Some(""), Some("instanceId: copy\n"), Some(COPY)] {
-        assert_eq!(recovered(beginning).await, COPY, "{beginning:?}");
+/// What the file holds once the next leader has ended the store of `copy`, where the file held `content`.
+async fn recovered(content: Option<&[u8]>, copy: &str) -> String {
+    let fs = SimFs::new();
+    let file = file(&fs);
+    replace_file(&fs, &file.copy_path, copy.into())
+        .await
+        .unwrap();
+    if let Some(content) = content {
+        replace_file(&fs, &file.path, content.to_vec())
+            .await
+            .unwrap();
     }
-    for other in [
-        "instanceId: other\n",
-        "instanceId: copy\nshardIdGenerator: 5\ndataServers: {}\n",
+    file.recover::<ClusterStatus>().await.unwrap();
+    assert_eq!(names(&fs).await, [Path::new("status")]);
+    let recovered = read_file(&fs, &file.path).await.unwrap().unwrap();
+    // Nothing is left to do
+    file.recover::<ClusterStatus>().await.unwrap();
+    assert_eq!(
+        read_file(&fs, &file.path).await.unwrap().unwrap(),
+        recovered
+    );
+    String::from_utf8(recovered).unwrap()
+}
+
+/// A crash leaves the beginning of the document at any place, and one of the machine may leave zeros in the
+/// place of the rest, or of any part. Whatever is left, the copy has the document.
+#[compio::test]
+async fn test_recover_the_store_cut_at_each_byte() {
+    let shard = ShardMetadata {
+        term: 7,
+        leader: DataServerIdentity {
+            public: "s1:6648".to_owned(),
+            internal: "s1:6649".to_owned(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let namespace = NamespaceStatus {
+        replication_factor: 1,
+        shards: (0..3).map(|id| (id, shard.clone())).collect(),
+        ..Default::default()
+    };
+    let whole = ClusterStatus {
+        namespaces: [
+            ("a".to_owned(), namespace.clone()),
+            ("b".to_owned(), namespace),
+        ]
+        .into(),
+        shard_id_generator: 6,
+        ..status("instance")
+    };
+    let copy = whole.to_yaml().unwrap();
+    assert_eq!(recovered(None, &copy).await, copy);
+
+    let mut documents = 0;
+    for cut in 0..=copy.len() {
+        let (beginning, rest) = copy.as_bytes().split_at(cut);
+        documents += usize::from(cut < copy.len() && parse::<ClusterStatus>(beginning).is_ok());
+        assert_eq!(recovered(Some(beginning), &copy).await, copy, "{cut}");
+
+        let zeros = |length: usize| vec![0; length];
+        let whole_length = [beginning, &zeros(rest.len())].concat();
+        assert_eq!(recovered(Some(&whole_length), &copy).await, copy, "{cut}");
+        let shorter = [beginning, &zeros(rest.len() / 2)].concat();
+        assert_eq!(recovered(Some(&shorter), &copy).await, copy, "{cut}");
+        let end_only = [&zeros(cut), rest].concat();
+        assert_eq!(recovered(Some(&end_only), &copy).await, copy, "{cut}");
+    }
+    // Many beginnings are documents too, with fewer shards or without their leader
+    assert!(documents > 10, "{documents}");
+}
+
+/// The store didn't begin to write the file, or someone wrote another document since, which a leftover copy
+/// doesn't replace. What isn't a document goes back to the last one that was stored.
+#[compio::test]
+async fn test_recover_keeps_another_document() {
+    let copy = "instanceId: copy\nshardIdGenerator: 5\n";
+    let longer = format!("{copy}dataServers: {{}}\n");
+    for other in ["instanceId: other\n", "shardIdGenerator: 5\n", &longer] {
+        assert_eq!(recovered(Some(other.as_bytes()), copy).await, other);
+    }
+    for broken in [
+        b"instanceId: [unterminated".as_slice(),
+        b"instanceId: \xff\n",
+        b"# only a comment\n",
     ] {
-        assert_eq!(recovered(Some(other)).await, other);
+        assert_eq!(recovered(Some(broken), copy).await, copy);
+    }
+}
+
+/// While the file can't be read or written, the copy stays, for a process that dies and for a machine that
+/// crashes.
+#[compio::test]
+async fn test_recover_cut_at_each_operation() {
+    let copy = status("copy").to_yaml().unwrap();
+    for is_crash in [false, true] {
+        for operation in 1.. {
+            let fs = SimFs::new();
+            let file = file(&fs);
+            replace_file(&fs, &file.path, vec![0; copy.len()])
+                .await
+                .unwrap();
+            replace_file(&fs, &file.copy_path, copy.clone().into())
+                .await
+                .unwrap();
+            fs.fail_at(operation);
+            let recovered = file.recover::<ClusterStatus>().await;
+            fs.stop_failing();
+            if is_crash {
+                fs.crash();
+            }
+            assert_eq!(
+                take_over(&fs).await.1.document,
+                status("copy"),
+                "{operation}"
+            );
+            if recovered.is_ok() {
+                break;
+            }
+        }
     }
 }
 

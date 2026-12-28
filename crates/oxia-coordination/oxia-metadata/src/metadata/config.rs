@@ -113,6 +113,13 @@ impl<P: MetadataProvider> Metadata<P> {
         Ok(self.stored_config().await?.document)
     }
 
+    /// Whether [`config`](Self::config) is the one that is stored, and not an older one because that one can't
+    /// be read: an older one has nothing to correct.
+    #[must_use]
+    pub fn is_config_current(&self) -> bool {
+        self.config.borrow().state == State::Current
+    }
+
     /// The configurations from here on, each time that it changes, by a change of this coordinator or by
     /// anyone else. The first one is the current one, once it is known.
     #[must_use]

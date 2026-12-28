@@ -26,6 +26,12 @@ impl ShardMetadata {
     pub fn status_or_default(&self) -> ShardStatus {
         self.status.as_known().unwrap_or_default()
     }
+
+    /// Whether it is a child of a split that hasn't ended: until then, its parent has its keys.
+    #[must_use]
+    pub fn is_split_child(&self) -> bool {
+        self.split.is_set() && self.split.child_shard_ids.is_empty()
+    }
 }
 
 impl SplitMetadata {

@@ -92,10 +92,9 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
     }
 
     async fn retry_election(self: Rc<Self>) {
-        while self.pause(self.periods.retry).await.is_some() {
-            let Ok(mut turn) = self.turn().await else {
-                return;
-            };
+        while self.pause(self.periods.retry).await.is_some()
+            && let Ok(mut turn) = self.turn().await
+        {
             // Another change may have elected a leader meanwhile
             if !turn.is_election_due || self.elect(&mut turn, None, None).await.is_ok() {
                 return;
@@ -109,6 +108,10 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         change: Option<&EnsembleChangeMetadata>,
         preferred: Option<&str>,
     ) -> Result<DataServerIdentity, CoordinatorError> {
+        // Such as after a call that the close has cut
+        if self.tasks.is_closing() {
+            return Err(CoordinatorError::ShardClosed);
+        }
         info!(shard = self.shard, "Starting a new election");
         let started = Instant::now();
         let (mut shard, mut options) = self.new_term(change).await?;
@@ -161,7 +164,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             shard = self.shard,
             term = shard.term,
             leader = choice.leader.server.name_or_default(),
-            followers = ?names(choice.followers.iter().map(|follower| &follower.server)),
+            followers = ?server_names(choice.followers.iter().map(|follower| &follower.server)),
             left = choice.left.as_ref().map(DataServerIdentity::name_or_default),
             "Took the ensemble to a new term"
         );
@@ -172,7 +175,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             shard = self.shard,
             term = shard.term,
             leader = choice.leader.server.name_or_default(),
-            ensemble = ?names(choice.ensemble.iter()),
+            ensemble = ?server_names(choice.ensemble.iter()),
             "Elected a new leader"
         );
         self.metrics.election_latency.record(started.elapsed());
@@ -260,6 +263,6 @@ pub(super) fn add_pending_deletion(
     }
 }
 
-fn names<'a>(servers: impl Iterator<Item = &'a DataServerIdentity>) -> Vec<&'a str> {
+fn server_names<'a>(servers: impl Iterator<Item = &'a DataServerIdentity>) -> Vec<&'a str> {
     servers.map(DataServerIdentity::name_or_default).collect()
 }

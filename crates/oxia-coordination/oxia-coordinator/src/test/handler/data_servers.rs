@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::slice;
+
 use oxia_proto::replication::Feature;
 
 use super::*;
@@ -94,10 +96,10 @@ fn test_management_server_get_data_server_reports_left_data_server() {
     let find = |name| view(name, &ClusterConfiguration::default(), &status, &live);
 
     let draining = find("draining").unwrap();
-    assert_eq!(states(&[draining.clone()]), [("draining", DRAINING)]);
+    assert_eq!(states(slice::from_ref(&draining)), [("draining", DRAINING)]);
     assert_eq!(draining.data_server_status, live["draining"].clone().into());
     let drained = find("drained").unwrap();
-    assert_eq!(states(&[drained.clone()]), [("drained", DRAINED)]);
+    assert_eq!(states(slice::from_ref(&drained)), [("drained", DRAINED)]);
     assert!(drained.data_server_status.supported_features.is_empty());
     for missing in ["removed", "other"] {
         assert_eq!(find(missing), None, "{missing}");
@@ -149,8 +151,9 @@ async fn test_management_server_get_data_server() {
         assert_eq!(get(name).await.unwrap_err().code(), code, "{name:?}");
     }
 
-    let listed = coordinator.call("ListDataServers", &ClusterStatus::default());
-    let listed: ListDataServersResponse = listed.await.unwrap();
+    let request = ClusterStatus::default();
+    let listed: ListDataServersResponse =
+        coordinator.call("ListDataServers", &request).await.unwrap();
     assert_eq!(listed.data_servers.len(), 2);
     coordinator.close().await.unwrap();
 }

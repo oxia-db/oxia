@@ -2651,6 +2651,7 @@ dependencies = [
  "oxia-rpc",
  "oxia-rt",
  "oxia-scheduler",
+ "oxia-sharding",
  "oxia-stream",
  "oxia-tls",
  "oxia-yaml",

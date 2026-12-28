@@ -33,6 +33,9 @@ const LONG: Duration = Duration::from_secs(30);
 const STATUS: &str = "cluster-status.json";
 const CONFIG: &str = "cluster.yaml";
 
+/// Where a store of the status has its copy while it is under way.
+const COPY: &str = ".cluster-status.json.storing";
+
 /// The documents that Go's codec_test.go writes.
 const GO: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -102,6 +105,9 @@ async fn test_wait_to_become_leader_is_exclusive_until_close() {
     // It doesn't lead
     leader.leadership_lost().await;
     leader.become_leader().await.unwrap();
+    // As the file that Go makes
+    let made = fs::metadata(directory.path(STATUS)).unwrap();
+    assert_eq!(made.permissions().mode() & 0o777, 0o600);
     // It leads already
     leader.become_leader().await.unwrap();
 
@@ -345,7 +351,7 @@ async fn test_provider() {
 #[compio::test]
 async fn test_leader_ends_the_store_of_the_one_before_it() {
     let directory = TempDir::new("cut-store");
-    let copy = directory.path("cluster-status.json.new");
+    let copy = directory.path(COPY);
     fs::write(directory.path(STATUS), "").unwrap();
     fs::write(&copy, "instanceId: a\n").unwrap();
     let provider = directory.provider("test");
@@ -362,6 +368,54 @@ async fn test_leader_ends_the_store_of_the_one_before_it() {
         "instanceId: a\n"
     );
     provider.close().await;
+}
+
+/// The lock is given back once the store that is under way has ended, whether the leader closes or its owner
+/// drops it: it never writes in the time of the next leader.
+#[compio::test]
+async fn test_leadership_is_given_back_after_the_store() {
+    for closes in [true, false] {
+        let directory = TempDir::new("close-during-store");
+        let leader = directory.provider("leader");
+        leader.become_leader().await.unwrap();
+        // Large enough for its write to take a while
+        let status = ClusterStatus {
+            instance_id: "a".repeat(1 << 20),
+            ..Default::default()
+        };
+        {
+            let mut storing = pin!(leader.store(&status, &Version::Missing));
+            tokio::select! {
+                biased;
+                _ = storing.as_mut() => unreachable!("the disk takes longer"),
+                () = oxia_rt::yield_now() => {}
+            }
+            if closes {
+                leader.close().await;
+                // Not one of its writes is left
+                assert!(!directory.path(COPY).exists());
+                let stored = fs::metadata(directory.path(STATUS)).unwrap();
+                assert!(stored.len() > status.instance_id.len() as u64);
+                storing.await.unwrap();
+            }
+        }
+        if closes {
+            // Neither is there another one
+            let stored = leader
+                .store(&status, &Version::Stored("1".to_owned()))
+                .await;
+            assert!(matches!(stored, Err(MetadataError::Closed)));
+            let loaded = leader.load::<ClusterStatus>().await;
+            assert!(matches!(loaded, Err(MetadataError::Closed)));
+        } else {
+            drop(leader);
+        }
+        let next = directory.provider("next");
+        timeout(LONG, next.become_leader()).await.unwrap().unwrap();
+        assert!(!directory.path(COPY).exists());
+        assert_eq!(next.load::<ClusterStatus>().await.unwrap().document, status);
+        next.close().await;
+    }
 }
 
 /// The files that Go's codec writes, under the names that Go gives them, and what this provider writes over

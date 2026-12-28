@@ -14,6 +14,8 @@
 
 //! The new term, which is stored before any data server hears of it.
 
+use std::rc::Rc;
+
 use oxia_metadata::{MetadataProvider, Outcome};
 use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, DataServerIdentity, EnsembleChangeMetadata, ShardMetadata,
@@ -23,7 +25,7 @@ use oxia_proto::replication::NewTermOptions;
 
 use crate::error::CoordinatorError;
 use crate::shard::ShardController;
-use crate::shard::ensemble::{has_left, is_same};
+use crate::shard::ensemble::is_same;
 
 #[cfg(test)]
 #[path = "../../test/shard/election/term.rs"]
@@ -40,11 +42,17 @@ impl<P: MetadataProvider, C> ShardController<P, C> {
     ) -> Result<(ShardMetadata, NewTermOptions), CoordinatorError> {
         // Before the store: a load that fails takes no term
         let config = self.metadata.config().await?;
+        // One that is older than what is stored would take a member back to the addresses that it had then
+        let registrations = if self.metadata.is_config_current() {
+            Rc::clone(&config)
+        } else {
+            Rc::default()
+        };
         let status = self.metadata.status().await?;
         let shard = self
             .metadata
             .patch_shard_status(&self.namespace, self.shard, |shard| {
-                match start_term(shard, change, &config, &status) {
+                match start_term(shard, change, &registrations, &status) {
                     Ok(()) => Outcome::Changed(Ok(shard.clone())),
                     Err(error) => Outcome::Unchanged(Err(error)),
                 }
@@ -114,7 +122,7 @@ pub(in crate::shard) fn registered(
     status: &ClusterStatus,
 ) -> DataServerIdentity {
     let name = member.name_or_default();
-    let data_server = config.data_server(name).filter(|_| !has_left(status, name));
+    let data_server = config.data_server(name).filter(|_| !status.has_left(name));
     let identity = data_server.and_then(|data_server| data_server.identity.into_option());
     identity.unwrap_or_else(|| member.clone())
 }

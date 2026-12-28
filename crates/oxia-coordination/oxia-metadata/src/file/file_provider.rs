@@ -17,6 +17,7 @@
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
@@ -47,15 +48,16 @@ const LOCK_RETRY_DELAY: Duration = Duration::from_millis(100);
 /// the next one would lock the other file, as in Go.
 #[derive(Debug)]
 pub struct FileProvider {
-    configuration: DocumentFile<FileFs>,
-    status: DocumentFile<FileFs>,
+    configuration: Rc<DocumentFile<FileFs>>,
+    status: Rc<DocumentFile<FileFs>>,
     /// Notified once the configuration may have changed.
     config_changed: Rc<Notify>,
     /// The name of this coordinator.
     name: String,
-    /// The file of the status, locked, while this coordinator leads. Its close gives the lock back.
-    lock: RefCell<Option<File>>,
-    /// The watch of the configuration.
+    /// The file of the status, locked, while this coordinator leads. Its close gives the lock back, once
+    /// the loads and the stores that have it too have ended: none writes in the time of the next leader.
+    lock: RefCell<Option<Rc<File>>>,
+    /// The watch of the configuration, and the loads and the stores that are under way.
     tasks: Tasks,
 }
 
@@ -89,8 +91,8 @@ impl FileProvider {
         let changed = Rc::clone(&config_changed);
         tasks.spawn(async move { watch_file(ctx, &watched, || changed.notify_one()).await });
         Ok(FileProvider {
-            configuration: DocumentFile::new(FileFs, config_path),
-            status: DocumentFile::new(FileFs, status_path),
+            configuration: Rc::new(DocumentFile::new(FileFs, config_path)),
+            status: Rc::new(DocumentFile::new(FileFs, status_path)),
             config_changed,
             name: name.to_owned(),
             lock: RefCell::new(None),
@@ -98,25 +100,40 @@ impl FileProvider {
         })
     }
 
-    fn file(&self, kind: DocumentKind) -> &DocumentFile<FileFs> {
-        match kind {
+    fn file(&self, kind: DocumentKind) -> Rc<DocumentFile<FileFs>> {
+        Rc::clone(match kind {
             DocumentKind::Configuration => &self.configuration,
             DocumentKind::Status => &self.status,
-        }
+        })
     }
 
     fn is_leader(&self) -> bool {
         self.lock.borrow().is_some()
     }
+
+    /// Runs a load or a store to its end, even without its caller. The close waits for it.
+    async fn run<T: 'static>(
+        &self,
+        call: impl Future<Output = Result<T, MetadataError>> + 'static,
+    ) -> Result<T, MetadataError> {
+        if self.tasks.is_closing() {
+            return Err(MetadataError::Closed);
+        }
+        let ended = self.tasks.run(call).await;
+        ended.unwrap_or(Err(MetadataError::Closed))
+    }
 }
 
 impl MetadataProvider for FileProvider {
     async fn load<D: Document>(&self) -> Result<Versioned<D>, MetadataError> {
-        let file = self.file(D::KIND);
-        if self.is_leader() {
-            file.recover().await?;
-        }
-        file.load().await
+        let (file, lock) = (self.file(D::KIND), self.lock.borrow().clone());
+        self.run(async move {
+            if lock.is_some() {
+                file.recover::<D>().await?;
+            }
+            file.load().await
+        })
+        .await
     }
 
     async fn store<D: Document>(
@@ -124,7 +141,13 @@ impl MetadataProvider for FileProvider {
         document: &D,
         version: &Version,
     ) -> Result<Version, MetadataError> {
-        self.file(D::KIND).store(document, version).await
+        let (file, lock) = (self.file(D::KIND), self.lock.borrow().clone());
+        let (document, version) = (document.clone(), version.clone());
+        self.run(async move {
+            let _lock = lock;
+            file.store(&document, &version).await
+        })
+        .await
     }
 
     async fn config_changed(&self) {
@@ -143,6 +166,8 @@ impl MetadataProvider for FileProvider {
                 .write(true)
                 .create(true)
                 .truncate(false)
+                // As the lock of Go
+                .mode(0o600)
                 .open(path);
             let locked = file.and_then(|file| {
                 // An exclusive `flock`, as Go's
@@ -151,7 +176,7 @@ impl MetadataProvider for FileProvider {
             });
             match locked {
                 Ok(file) => {
-                    self.lock.replace(Some(file));
+                    self.lock.replace(Some(Rc::new(file)));
                     return Ok(());
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}

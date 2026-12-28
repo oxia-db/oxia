@@ -22,6 +22,7 @@ mod key_sorting;
 mod namespace;
 mod periods;
 mod shard;
+mod status;
 mod validate;
 
 pub use self::validate::ConfigurationInvalid;

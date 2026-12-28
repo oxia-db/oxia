@@ -52,6 +52,8 @@ pub struct ShardPeriods {
     /// For the status of a member. The pod of a data server that is gone neither refuses nor answers the
     /// connection, and a coordinator that takes over asks every shard for it before it elects.
     pub status_timeout: Duration,
+    /// Between the first two looks at how far a follower has caught up, then longer and longer.
+    pub catch_up: Duration,
     /// For the members that haven't answered yet once an election has fenced a quorum.
     pub fence_grace: Duration,
 }
@@ -62,6 +64,7 @@ impl Default for ShardPeriods {
             periodic_tasks: Duration::from_secs(60),
             retry: Duration::from_secs(1),
             status_timeout: Duration::from_secs(3),
+            catch_up: Duration::from_millis(100),
             fence_grace: Duration::from_millis(100),
         }
     }
@@ -162,7 +165,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
                 return;
             };
             // Another change may have elected one meanwhile
-            if shard.leader.is_set() && shard.leader.name_or_default() == data_server {
+            if shard.leader.name_or_default() == data_server {
                 info!(
                     shard = controller.shard,
                     leader = data_server,
@@ -183,16 +186,14 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
                 return;
             };
             let metadata = &controller.metadata;
-            let (Ok(config), Ok(status)) = (metadata.config().await, metadata.status().await)
-            else {
-                // Only before the first ones are read, which is before this coordinator leads
-                return;
-            };
-            let has_moved = shard.ensemble.iter().any(|member| {
-                let registered = registered(member, &config, &status);
-                registered.public != member.public || registered.internal != member.internal
-            });
-            if has_moved {
+            // Both were read before this coordinator led. An older configuration has nothing to correct
+            if metadata.is_config_current()
+                && let (Ok(config), Ok(status)) = (metadata.config().await, metadata.status().await)
+                && shard.ensemble.iter().any(|member| {
+                    let registered = registered(member, &config, &status);
+                    registered.public != member.public || registered.internal != member.internal
+                })
+            {
                 info!(
                     shard = controller.shard,
                     "The address of a member changed, starting an election"
@@ -207,6 +208,14 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         let Some((mut turn, shard)) = self.next_turn().await else {
             return;
         };
+        info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term = shard.term,
+            leader = shard.leader.name_or_default(),
+            status = ?shard.status,
+            "Started the controller of the shard"
+        );
         self.metrics.term.record(shard.term);
         if turn.term.is_some() {
             // A notice of the owner had its turn first, and elected a leader
@@ -216,7 +225,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             self.delete();
             return;
         }
-        if shard.split.is_set() && shard.split.child_shard_ids.is_empty() {
+        if shard.is_split_child() {
             info!(
                 shard = self.shard,
                 parent = shard.split.parent_shard_id,
@@ -303,10 +312,9 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         let interval = jitter(self.periods.periodic_tasks, random);
         while self.pause(interval).await.is_some() {
             self.delete_removed_copies().await;
-            let Some((mut turn, shard)) = self.next_turn().await else {
-                return;
-            };
-            self.check_term_features(&mut turn, &shard).await;
+            if let Some((mut turn, shard)) = self.next_turn().await {
+                self.check_term_features(&mut turn, &shard).await;
+            }
         }
     }
 
@@ -317,8 +325,11 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
     ///
     /// The controller closes.
     pub(super) async fn turn(&self) -> Result<MutexGuard<'_, Turn>, CoordinatorError> {
-        let turn = self.tasks.ctx().run_until_cancelled(self.turn.lock());
-        turn.await.ok_or(CoordinatorError::ShardClosed)
+        let ctx = self.tasks.ctx();
+        let turn = ctx.run_until_cancelled(self.turn.lock()).await;
+        // It can come at the same time as the close
+        let turn = turn.filter(|_| !ctx.is_cancelled());
+        turn.ok_or(CoordinatorError::ShardClosed)
     }
 
     /// The turn of a change that nobody waits for, with the shard as it is stored by then: it waits for as
