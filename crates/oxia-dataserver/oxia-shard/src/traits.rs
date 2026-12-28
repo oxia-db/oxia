@@ -207,8 +207,8 @@ pub trait ShardControl {
     /// entries of its log, applies those that its database doesn't hold, and serves the clients
     /// from then on. The shard stays fenced on a failure. It waits for the followers no longer than `ctx`
     /// lasts, as Go's: its caller cancels that as it goes away, for the calls that wait behind this one. A later
-    /// [term](Self::new_term), or the [deletion](Self::delete) of one, ends it too, also while it waits for its
-    /// turn.
+    /// [term](Self::new_term), or the [deletion](Self::delete) of one, ends it too once it has
+    /// begun.
     ///
     /// # Errors
     ///
@@ -220,8 +220,7 @@ pub trait ShardControl {
     /// - [`ShardError::TooManyFollowers`]: the replication factor has no room for all of them.
     /// - [`ShardError::EnsembleFeaturesMissing`]: the database enabled features that the ensemble doesn't
     ///   support.
-    /// - [`ShardError::Cancelled`]: `ctx` was cancelled, or a later term came, as it waited for its followers or its
-    ///   turn.
+    /// - [`ShardError::Cancelled`]: `ctx` was cancelled, or a later term came, as it waited for its followers.
     /// - Those of the database and of the log, and of the entries that don't apply.
     async fn become_leader(
         &self,

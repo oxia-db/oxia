@@ -347,11 +347,11 @@ little as can be holds up a change:
   gives a call 30 s, which the server keeps by itself, but for the election of a split child, which has no
   limit. A later term ends it at once, but for what the election does on its own disk, before it waits for
   the `control` itself, and so does the deletion of a later term: the shard has the context of the election
-  that runs, and the latest term that was asked for, which an election that waited behind it looks at as it
-  has its turn. The shard is then fenced in the term of the election, with all of its entries, also the one
-  that the election proposed, and the later term goes on from there. A term that the shard would refuse, for
-  a feature that this binary doesn't support, ends nothing, and nor does the same term. An election whose
-  caller is gone logs its failure itself.
+  that runs, which is of the term that the shard shows. An election that still waits behind another change
+  isn't ended: a coordinator sends one at a time, and it ends with its call. The shard is then fenced in the
+  term of the election, with all of its entries, also the one that the election proposed, and the later term
+  goes on from there. A term that the shard would refuse, for a feature that this binary doesn't support,
+  ends nothing, and nor does the same term. An election whose caller is gone logs its failure itself.
 
 Nothing else ends a change of the shard: one that waits has its turn also if its caller is gone. A
 truncation whose leader is gone cuts nothing under the stream of the next one, as a shard whose stream is

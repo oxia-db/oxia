@@ -136,24 +136,6 @@ async fn a_deletion_of_a_later_term_ends_an_election() {
     }
 }
 
-/// An election that waits behind another one ends too: it would have its turn before the later term.
-#[compio::test]
-async fn a_later_term_ends_the_elections_that_wait() {
-    simulate(async |env| {
-        let (lc, first, caller) = electing(&env, Waits::Acks).await;
-        let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
-        let mut second = pin!(lc.become_leader(&caller, leadership));
-        assert!(poll_now(second.as_mut()).is_pending());
-
-        assert_eq!(at_once(new_term(&lc, 3)).await.unwrap().term, 3);
-        assert_ended(first).await;
-        let err = second.await.unwrap_err();
-        assert!(matches!(err, ShardError::Cancelled), "{err}");
-        lc.close().await;
-    })
-    .await;
-}
-
 /// A call that the shard would refuse, or that isn't of a later term, leaves an election running, and waits for
 /// it: a later term that pins a feature that this binary doesn't support, and the same term.
 #[compio::test]

@@ -15,7 +15,7 @@
 //! A shard on this server: what everyone holds of it, how it opens and closes its files, and where its
 //! state is, for the calls that change it and for those who don't wait for them.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
@@ -79,13 +79,10 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     /// `handler::replication`. The clients and the status never take it, and nor do the parts of the shard,
     /// which the changes wait for.
     pub(crate) control: Mutex<()>,
-    /// The term and the context of the last election that had the `control`. Alone of the changes, an election waits
-    /// for other servers, which may be gone, so a later term cancels it as it comes. Nothing has the context once
-    /// the election has ended.
-    pub(crate) election: RefCell<Option<(i64, CancellationToken)>>,
-    /// The latest term that a new term or a deletion asked for: an election of an earlier one that waited behind
-    /// another doesn't start.
-    pub(crate) latest_term: Cell<i64>,
+    /// The context of the last election that had the `control`. Alone of the changes, an election waits for other
+    /// servers, which may be gone, so a later term cancels it as it comes. Nothing has it once the election has
+    /// ended.
+    pub(crate) election: RefCell<CancellationToken>,
     /// The snapshots that load beside the state: what they wait for, a leader that may be gone, holds up no change.
     /// The deletion of the shard ends them, and the close. The context is a child of the one of `tasks`.
     pub(crate) loads: RefCell<Rc<Tasks>>,
@@ -163,7 +160,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             role_counts,
             control: Mutex::default(),
             election: RefCell::default(),
-            latest_term: Cell::new(INVALID_TERM),
             state: RefCell::default(),
             #[cfg(any(test, feature = "test-util"))]
             files: RefCell::default(),
@@ -205,16 +201,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         closed.await;
     }
 
-    /// Ends the election of a term before `term`, whose call comes: one that runs leaves the shard fenced in its own
-    /// term, with all that it has. It waits for no other server any more, but goes on with what it does on its own
+    /// Ends the election that runs, if `term`, whose call comes, is later than the one that the shard shows, which is
+    /// that of the election. Without a number, it is the next one. The shard is then fenced in its own term, with
+    /// all that it has. The election waits for no other server any more, but goes on with what it does on its own
     /// disk, as to apply the committed entries.
-    pub(crate) fn end_election(&self, term: i64) {
-        let latest = self.inner.latest_term.get();
-        self.inner.latest_term.set(latest.max(term));
-        if let Some((of, ctx)) = &*self.inner.election.borrow()
-            && *of < term
-        {
-            ctx.cancel();
+    pub(crate) fn end_election(&self, term: Option<i64>) {
+        let shown = self.inner.state.borrow().as_ref().map(|state| state.term());
+        if term.is_none() || term > shown {
+            self.inner.election.borrow().cancel();
         }
     }
 

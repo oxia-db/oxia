@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Tasks};
-use oxia_db::{INVALID_TERM, feature};
+use oxia_db::feature;
 use roble::Fs;
 
 use crate::error::ShardError;
@@ -46,10 +46,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         let unsupported = feature::unsupported(pinned.copied());
         // A term that the shard would refuse ends nothing
         if unsupported.is_empty() {
-            // Without a number, it is the term after the one that the shard shows
-            let shown = self.inner.state.borrow().as_ref().map(|state| state.term());
-            let next = shown.unwrap_or(INVALID_TERM).wrapping_add(1);
-            self.end_election(term.unwrap_or(next));
+            self.end_election(term);
         }
         let shard = self.clone();
         let fenced = self.inner.tasks.run(async move {
@@ -93,15 +90,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         let (shard, caller, term) = (self.clone(), ctx.clone(), leadership.term);
         let led = self.inner.tasks.run(async move {
             let _control = shard.control().await?;
-            let state = shard.state(None).await?;
-            // Its call is gone, or a later term waits. An election that the state refuses hears why
-            let is_late = term == state.term() && term < shard.inner.latest_term.get();
-            if caller.is_cancelled() || is_late {
+            // Its call is gone. A leader that steps down for it would do so for nothing
+            if caller.is_cancelled() {
                 return Err(ShardError::Cancelled);
             }
+            let state = shard.state(None).await?;
             // A later term ends the election, and not what else its caller does
             let ctx = caller.child_token();
-            shard.inner.election.replace(Some((term, ctx.clone())));
+            shard.inner.election.replace(ctx.clone());
             // Apart: the task has room for the election otherwise, the largest change, and to move it takes most
             // of a stack without optimizations
             let led = Box::pin(state.become_leader(&ctx, leadership)).await;
@@ -172,7 +168,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
     }
 
     async fn delete(&self, term: i64) -> Result<(), ShardError> {
-        self.end_election(term);
+        self.end_election(Some(term));
         let shard = self.clone();
         let deleted = self.inner.tasks.run(async move {
             let _control = shard.control().await?;
