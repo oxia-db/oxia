@@ -504,6 +504,11 @@ async fn test_data_server_controller_new_controller_reports_running_gauge() {
     let failed = value_of("oxia_coordinator_node_health_checks_failed_count");
     assert_eq!(failed.as_deref(), Some("1"));
 
+    // One that drains doesn't run, available or not
+    controller.drain();
+    server.health.set(Ok(ServingStatus::SERVING));
+    eventually(|| controller.is_available()).await;
+    assert_eq!(running().as_deref(), Some("0"));
     closes(controller).await;
     assert_eq!(running(), None);
 }

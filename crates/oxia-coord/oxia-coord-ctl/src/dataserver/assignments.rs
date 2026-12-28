@@ -18,6 +18,7 @@ use std::pin::pin;
 use std::rc::Rc;
 
 use oxia_backoff::backoff::new_back_off;
+use oxia_coord_metadata::MetadataProvider;
 use oxia_error::ProtocolError;
 use tracing::{debug, warn};
 
@@ -29,7 +30,7 @@ use crate::rpc::{AssignmentsStream, CoordinationProvider};
 #[path = "../test/dataserver/assignments.rs"]
 mod tests;
 
-impl<C: CoordinationProvider> DataServerController<C> {
+impl<P: MetadataProvider, C: CoordinationProvider> DataServerController<P, C> {
     /// Keeps a stream open to the data server while it is available, and sends each version of the
     /// assignments on it, the latest first.
     pub(super) async fn push_assignments(self: Rc<Self>) {

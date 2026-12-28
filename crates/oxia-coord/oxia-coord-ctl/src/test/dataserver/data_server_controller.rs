@@ -31,6 +31,7 @@ async fn test_close_ends_the_workers_wherever_they_are() {
 
     let controller = fixture.start(POLICY);
     super::super::tests::eventually(|| fixture.server.handshakes() > 0).await;
+    controller.drain();
     closes(controller).await;
 }
 

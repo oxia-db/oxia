@@ -18,7 +18,9 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::time::Instant;
 
+use oxia_coord_metadata::MetadataProvider;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
+use oxia_proto::io::oxia::proto::v1::DataServerState;
 use oxia_proto::replication::{HandshakeRequest, HandshakeStatus};
 use tracing::{info, warn};
 
@@ -33,7 +35,7 @@ mod tests;
 /// Why a data server that answers is unavailable.
 const NOT_SERVING: &str = "it says that it doesn't serve";
 
-impl<C: CoordinationProvider> DataServerController<C> {
+impl<P: MetadataProvider, C: CoordinationProvider> DataServerController<P, C> {
     /// Follows what the data server says of its health: one that closes says that it no longer serves, and
     /// the watch of one that dies breaks at once.
     pub(super) async fn watch_health(self: Rc<Self>) {
@@ -205,7 +207,9 @@ impl<C: CoordinationProvider> DataServerController<C> {
     fn set_available(&self, is_available: bool) {
         self.is_available.set(is_available);
         self.epoch.set(self.epoch.get() + 1);
-        self.running_gauge.record(i64::from(is_available));
+        let is_running = self.state.get() == DataServerState::DATA_SERVER_STATE_RUNNING;
+        self.running_gauge
+            .record(i64::from(is_available && is_running));
         self.availability_changed.notify_waiters();
     }
 }
