@@ -181,7 +181,7 @@ fn is_address_in_use(error: &NodeError) -> bool {
 /// Whether the server on `address` answers a health check.
 async fn answers(address: &str) -> bool {
     let pool = ClientPool::new(None, None);
-    let client = pool.connect(address).expect("an address is a valid one");
+    let client = pool.client(address).expect("an address is a valid one");
     let mut request = Request::new(HealthCheckRequest::default());
     request.set_timeout(Duration::from_secs(1));
     HealthClient::new(client).check(request).await.is_ok()

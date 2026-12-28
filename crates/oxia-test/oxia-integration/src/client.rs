@@ -370,7 +370,7 @@ impl<'c> Client<'c> {
         request: Bytes,
         timeout: Option<Duration>,
     ) -> Result<ClientStream, Status> {
-        let client = pool.connect(&self.cluster.public_address(i))?;
+        let client = pool.client(&self.cluster.public_address(i))?;
         let method = format!("/io.oxia.proto.v1.OxiaClient/{method}");
         let stream = client.open(&method, HeaderMap::new(), timeout).await?;
         stream.send_last_message(request).await?;

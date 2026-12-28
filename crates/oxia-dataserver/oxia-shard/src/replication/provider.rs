@@ -111,7 +111,7 @@ impl GrpcReplicationProvider {
         shard_headers: [(&'static str, String); 3],
         metadata: &[(&'static str, String)],
     ) -> Result<TypedStream<Req, Res>, Status> {
-        let client = self.pool.connect(follower)?;
+        let client = self.pool.client(follower)?;
         let mut headers = HeaderMap::new();
         let fields = metadata.iter().cloned().chain(shard_headers);
         for (name, value) in fields {
@@ -143,7 +143,7 @@ impl ReplicationProvider for GrpcReplicationProvider {
     ) -> Result<TruncateResponse, Status> {
         let mut request = Request::new(request);
         request.set_timeout(RPC_TIMEOUT);
-        let client = OxiaLogReplicationClient::new(self.pool.connect(follower)?);
+        let client = OxiaLogReplicationClient::new(self.pool.client(follower)?);
         Ok(client.truncate(request).await?.into_inner())
     }
 

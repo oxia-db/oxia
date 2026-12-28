@@ -122,13 +122,15 @@ impl ClientPool {
         }
     }
 
-    /// The client of `target`: `host:port`, or `tls://host:port` for the
-    /// system's TLS without one of the pool's own.
+    /// The client of `target`, on the connection that the pool keeps to it: nothing is dialed here.
+    ///
+    /// The target is `host:port`, or `tls://host:port` for the system's TLS without one of the
+    /// pool's own.
     ///
     /// # Errors
     ///
     /// As [`build_endpoint`].
-    pub fn connect(&self, target: &str) -> Result<Client, Status> {
+    pub fn client(&self, target: &str) -> Result<Client, Status> {
         let mut channels = self.channels.borrow_mut();
         let channel = match channels.get(target) {
             Some(channel) => channel.clone(),

@@ -333,7 +333,7 @@ async fn serve(addresses: &[String]) -> bool {
     let pool = ClientPool::new(None, None);
     let timeout = Some(Duration::from_secs(1));
     for address in addresses {
-        let client = pool.connect(address).expect("an address is a valid one");
+        let client = pool.client(address).expect("an address is a valid one");
         let checked = client.invoke(HEALTH_CHECK, Bytes::new(), HeaderMap::new(), timeout);
         if checked.await.is_err() {
             return false;

@@ -129,7 +129,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
     }
 
     async fn read_call(&self, request: &ReadRequest) -> Result<PbReadResponse, Status> {
-        let client = self.pool.connect(&self.public)?;
+        let client = self.pool.client(&self.public)?;
         let stream = client.open(READ, HeaderMap::new(), None);
         let stream = stream.await?;
         stream.send_message(request.encode_to_bytes()).await?;
@@ -146,7 +146,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
         method: &str,
         request: impl buffa::Message + 'static,
     ) -> Result<Res, String> {
-        let client = Grpc::new(self.pool.connect(target).map_err(status_text)?);
+        let client = Grpc::new(self.pool.client(target).map_err(status_text)?);
         let response = client.unary(Request::new(request), method, MessageCodec::default());
         Ok(response.await.map_err(status_text)?.into_inner())
     }

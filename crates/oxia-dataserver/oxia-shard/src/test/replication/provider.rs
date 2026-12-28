@@ -23,7 +23,7 @@ use oxia_rpc::tests::TestServer;
 
 use super::*;
 
-/// A target that isn't `host:port`, to fail making the connection.
+/// A target that isn't `host:port`, which has no client.
 const INVALID_TARGET: &str = "%zz://invalid";
 
 const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";

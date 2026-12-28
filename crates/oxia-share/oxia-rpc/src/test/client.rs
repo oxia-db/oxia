@@ -165,7 +165,7 @@ async fn until(client: &Client, expected: Result<Bytes, Code>) {
 async fn test_client_invoke() {
     let server = start(&Fake::new()).await;
     let pool = ClientPool::new(None, None);
-    let client = pool.connect(&target_of(&server)).unwrap();
+    let client = pool.client(&target_of(&server)).unwrap();
     assert_eq!(call(&client, ECHO).await, Ok(Bytes::from("a")));
     // One response, no more and no less
     assert_eq!(call(&client, NOTHING).await, Err(Code::Internal));
@@ -183,7 +183,7 @@ async fn test_client_invoke() {
 async fn test_client_invoke_sends_metadata_as_large_as_grpc_go_takes() {
     let server = start(&Fake::new()).await;
     let pool = ClientPool::new(None, None);
-    let client = pool.connect(&target_of(&server)).unwrap();
+    let client = pool.client(&target_of(&server)).unwrap();
     let mut headers = HeaderMap::new();
     let large = HeaderValue::try_from("a".repeat(20 << 10)).unwrap();
     headers.insert("x-large", large);
@@ -200,7 +200,7 @@ async fn test_client_open_holds_back_a_sender_that_the_server_doesnt_read() {
     const WINDOW: usize = 65_535;
     let server = start(&Fake::new()).await;
     let pool = ClientPool::new(None, None);
-    let client = pool.connect(&target_of(&server)).unwrap();
+    let client = pool.client(&target_of(&server)).unwrap();
     let stream = client.open(HANG, HeaderMap::new(), None);
     let stream = stream.await.unwrap();
     let mut sent = 0;
@@ -232,7 +232,7 @@ async fn test_client_pool_adds_its_headers() {
         vec![("x-test", calls.get().to_string())]
     });
     let pool = ClientPool::new(None, Some(headers));
-    let client = pool.connect(&target_of(&server)).unwrap();
+    let client = pool.client(&target_of(&server)).unwrap();
     for _ in 0..2 {
         call(&client, ECHO).await.unwrap();
     }
@@ -240,7 +240,7 @@ async fn test_client_pool_adds_its_headers() {
 
     let malformed: HeadersOf = Rc::new(|| vec![("x-test", "\n".to_owned())]);
     let pool = ClientPool::new(None, Some(malformed));
-    let client = pool.connect(&target_of(&server)).unwrap();
+    let client = pool.client(&target_of(&server)).unwrap();
     assert_eq!(call(&client, ECHO).await, Err(Code::Internal));
     server.close().await;
 }
@@ -253,7 +253,7 @@ async fn test_client_pool_under_a_generated_client() {
     let server = start(&fake).await;
     let headers: HeadersOf = Rc::new(|| vec![("x-test", "of the pool".to_owned())]);
     let pool = ClientPool::new(None, Some(headers));
-    let client = Grpc::new(pool.connect(&target_of(&server)).unwrap());
+    let client = Grpc::new(pool.client(&target_of(&server)).unwrap());
     let large = Bytes::from(vec![1; 5 << 20]);
     let echoed = client.unary(Request::new(large.clone()), ECHO, BytesCodec);
     assert!(echoed.await.unwrap().into_inner() == large);
@@ -266,7 +266,7 @@ async fn test_client_pool_under_a_generated_client() {
 async fn test_generated_client_refuses_a_response_that_does_not_decode() {
     let server = start(&Fake::new()).await;
     let pool = ClientPool::new(None, None);
-    let client = HealthClient::new(pool.connect(&target_of(&server)).unwrap());
+    let client = HealthClient::new(pool.client(&target_of(&server)).unwrap());
     // Echoed, it is no response: the first field of that isn't a string
     let request = HealthCheckRequest {
         service: "a".to_owned(),
@@ -285,11 +285,11 @@ async fn test_generated_client_refuses_a_response_that_does_not_decode() {
 #[test]
 fn test_client_pool_refuses_malformed_targets() {
     let pool = ClientPool::new(None, None);
-    let client = pool.connect("tls://localhost:1").unwrap();
+    let client = pool.client("tls://localhost:1").unwrap();
     assert_eq!(format!("{client:?}"), "Client { .. }");
     assert_eq!(format!("{pool:?}"), "ClientPool { channels: 1, .. }");
     // No name of a certificate
-    let status = pool.connect("tls://a..b:1").unwrap_err();
+    let status = pool.client("tls://a..b:1").unwrap_err();
     assert_eq!(status.code(), Code::Unavailable);
     for target in [
         "",
@@ -298,7 +298,7 @@ fn test_client_pool_refuses_malformed_targets() {
         "a@localhost:1",
         "a b:1",
     ] {
-        let status = pool.connect(target).unwrap_err();
+        let status = pool.client(target).unwrap_err();
         assert_eq!(status.code(), Code::InvalidArgument, "{target}");
     }
 }
@@ -311,7 +311,7 @@ async fn test_client_reconnects_to_a_restarted_server() {
     let server = start(&fake).await;
     let target = target_of(&server);
     let pool = ClientPool::new(None, None);
-    let client = pool.connect(&target).unwrap();
+    let client = pool.client(&target).unwrap();
     call(&client, ECHO).await.unwrap();
     let port = server.port();
     server.close().await;
@@ -330,7 +330,7 @@ async fn test_client_pool_watches_the_health() {
     fake.health.set(Ok(ServingStatus::SERVING));
     let server = start(&fake).await;
     let pool = ClientPool::new(None, None);
-    let client = pool.connect(&target_of(&server)).unwrap();
+    let client = pool.client(&target_of(&server)).unwrap();
     for (status, expected) in [
         (ServingStatus::SERVING, Ok(Bytes::from("a"))),
         (ServingStatus::NOT_SERVING, Err(Code::Unavailable)),
@@ -352,7 +352,7 @@ async fn test_client_pool_calls_no_server_that_refuses_its_watch() {
     fake.health.set(Err(Code::Unavailable));
     let server = start(&fake).await;
     let pool = ClientPool::new(None, None);
-    let client = pool.connect(&target_of(&server)).unwrap();
+    let client = pool.client(&target_of(&server)).unwrap();
     for _ in 0..2 {
         assert_eq!(call(&client, ECHO).await, Err(Code::Unavailable));
     }
@@ -366,7 +366,7 @@ async fn test_client_pool_calls_no_server_that_refuses_its_watch() {
 async fn test_client_pool_close_ends_the_calls() {
     let server = start(&Fake::new()).await;
     let pool = ClientPool::new(None, None);
-    let client = pool.connect(&target_of(&server)).unwrap();
+    let client = pool.client(&target_of(&server)).unwrap();
     let stream = client.open(HANG, HeaderMap::new(), None);
     let stream = stream.await.unwrap();
     pool.close();
@@ -383,7 +383,7 @@ async fn test_calls_are_counted() {
     let _ports = ports();
     let server = start(&Fake::new()).await;
     let pool = ClientPool::new(None, None);
-    let client = pool.connect(&target_of(&server)).unwrap();
+    let client = pool.client(&target_of(&server)).unwrap();
     // None of Oxia's: neither side counts it
     call(&client, ECHO).await.unwrap();
     call(&client, WRITE).await.unwrap_err();
@@ -431,7 +431,7 @@ async fn test_calls_are_counted() {
     let target = free.local_addr().unwrap().to_string();
     drop(free);
     let pool = ClientPool::new(None, None);
-    let client = pool.connect(&target).unwrap();
+    let client = pool.client(&target).unwrap();
     assert_eq!(call(&client, TRUNCATE).await, Err(Code::Unavailable));
     let timeout = Some(Duration::ZERO);
     let unopened = client.open(SEND_SNAPSHOT, HeaderMap::new(), timeout);
