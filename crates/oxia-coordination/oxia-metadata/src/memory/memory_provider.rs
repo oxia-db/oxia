@@ -50,36 +50,41 @@ impl MemoryProvider {
     pub fn new(store: &MemoryStore, name: &str) -> Self {
         let lost = CancellationToken::new();
         lost.cancel();
+        let seen = store.lock().document(DocumentKind::Configuration).version;
         MemoryProvider {
             store: store.clone(),
             name: name.to_owned(),
-            seen: Cell::new(store.0.configuration.version.get()),
+            seen: Cell::new(seen),
             lost: RefCell::new(lost),
             closed: CancellationToken::new(),
         }
     }
 
     fn give_up_leadership(&self) {
-        if !self.lost.borrow().is_cancelled() {
-            self.store.revoke_leadership();
-        }
+        // Another one may lead by now: this one was told before
+        let lost = self.lost.borrow();
+        let leader = self.store.lock().leader.take_if(|_| !lost.is_cancelled());
+        self.store.free_leadership(leader);
     }
 }
 
 impl MetadataProvider for MemoryProvider {
     async fn load<D: Document>(&self) -> Result<Versioned<D>, MetadataError> {
-        let stored = self.store.stored(D::KIND);
-        let version = match stored.version.get() {
-            0 => {
-                return Ok(Versioned {
-                    document: D::default(),
-                    version: Version::Missing,
-                });
-            }
-            version => Version::Stored(version.to_string()),
+        let (yaml, version) = {
+            let mut stored = self.store.lock();
+            let stored = stored.document(D::KIND);
+            (stored.yaml.clone(), stored.version)
         };
-        let document = D::from_yaml(&stored.yaml.borrow())?;
-        Ok(Versioned { document, version })
+        if version == 0 {
+            return Ok(Versioned {
+                document: D::default(),
+                version: Version::Missing,
+            });
+        }
+        Ok(Versioned {
+            document: D::from_yaml(&yaml)?,
+            version: Version::Stored(version.to_string()),
+        })
     }
 
     async fn store<D: Document>(
@@ -87,28 +92,37 @@ impl MetadataProvider for MemoryProvider {
         document: &D,
         version: &Version,
     ) -> Result<Version, MetadataError> {
-        let stored = self.store.stored(D::KIND);
-        let current = stored.version.get();
-        let is_current = match version {
-            Version::Missing => current == 0,
-            Version::Stored(version) => current != 0 && *version == current.to_string(),
+        let yaml = document.to_yaml()?;
+        let next = {
+            let mut stored = self.store.lock();
+            let stored = stored.document(D::KIND);
+            let is_current = match version {
+                Version::Missing => stored.version == 0,
+                Version::Stored(version) => {
+                    stored.version != 0 && *version == stored.version.to_string()
+                }
+            };
+            if !is_current {
+                return Err(MetadataError::VersionOutdated(D::KIND));
+            }
+            stored.yaml = yaml;
+            stored.version += 1;
+            stored.version
         };
-        if !is_current {
-            return Err(MetadataError::VersionOutdated(D::KIND));
-        }
-        stored.yaml.replace(document.to_yaml()?);
-        stored.version.set(current + 1);
         if D::KIND == DocumentKind::Configuration {
             self.store.0.configuration_changed.notify_waiters();
         }
-        Ok(Version::Stored((current + 1).to_string()))
+        Ok(Version::Stored(next.to_string()))
     }
 
     async fn config_changed(&self) {
         loop {
-            // It hears of every change from here on
+            // It hears of every change from here on, before it waits too
             let changed = self.store.0.configuration_changed.notified();
-            let version = self.store.0.configuration.version.get();
+            let version = {
+                let mut stored = self.store.lock();
+                stored.document(DocumentKind::Configuration).version
+            };
             if self.seen.replace(version) != version {
                 return;
             }
@@ -129,10 +143,10 @@ impl MetadataProvider for MemoryProvider {
         leadership.map_err(|_| MetadataError::Closed)?.forget();
         let lost = CancellationToken::new();
         self.lost.replace(lost.clone());
-        self.store.0.leader.replace(Some(Leader {
+        self.store.lock().leader = Some(Leader {
             name: self.name.clone(),
             lost,
-        }));
+        });
         Ok(())
     }
 
@@ -142,8 +156,8 @@ impl MetadataProvider for MemoryProvider {
     }
 
     fn leader(&self) -> Option<String> {
-        let leader = self.store.0.leader.borrow();
-        leader.as_ref().map(|leader| leader.name.clone())
+        let stored = self.store.lock();
+        stored.leader.as_ref().map(|leader| leader.name.clone())
     }
 
     async fn close(&self) {
