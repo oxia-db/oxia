@@ -344,12 +344,13 @@ async fn test_election_store_leader_keeps_the_leader_of_another_coordinator() {
         let shard = steady_shard(7, &["s3", "s2", "s4"]);
         other.change(|stored| stored.clone_from(&shard)).await;
 
+        // A store that doesn't go through: the next change reads the status again
+        paused.faults.stores.set(1);
         let state = DataServerState::DATA_SERVER_STATE_RUNNING.into();
         let changed = paused.metadata.patch_data_server_status("s1", |status| {
             status.state = state;
             Outcome::Changed(())
         });
-        // Its version is out of date, and the next change reads the status again
         changed.await.unwrap_err();
         elect_s2(&paused);
         (other, shard)

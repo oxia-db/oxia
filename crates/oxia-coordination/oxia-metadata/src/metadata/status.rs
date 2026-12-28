@@ -19,9 +19,10 @@ use std::rc::Rc;
 
 use oxia_async::{Promise, Resolver, promise};
 use oxia_proto::io::oxia::proto::v1::ClusterStatus;
-use tracing::warn;
+use tracing::{error, info};
 
 use super::Metadata;
+use super::instance_id::new_instance_id;
 use crate::error::MetadataError;
 use crate::{MetadataProvider, Version, Versioned};
 
@@ -150,17 +151,53 @@ impl<P: MetadataProvider> Metadata<P> {
         Ok(self.stored_status().await?.document)
     }
 
-    /// Loads the status again, once the stores that are under way have ended: one of an earlier leadership
-    /// could otherwise end while the load brings the status from before it.
-    pub(super) async fn reload_status(&self) -> Result<Rc<ClusterStatus>, MetadataError> {
+    /// Takes the status over from the last leader, before anything changes it: loads it, and stores it once, also as
+    /// it is. A store of the last leader that is still on its way is for the version before this one, and fails from
+    /// here on: it would leave a shard in a term that nobody goes on with.
+    ///
+    /// # Errors
+    ///
+    /// The coordinator doesn't lead any more, the status can't be loaded or stored, or it has namespaces while there
+    /// is no configuration.
+    pub(super) async fn take_over_status(self: Rc<Self>) -> Result<(), MetadataError> {
         let _turn = self.status_turn.lock().await;
+        // One of an earlier leadership of this coordinator, which could end after the load
         let end = self.status.borrow_mut().last_end();
         if let Some(end) = end {
             // Its changes hear of the error
             let _ = end.await;
         }
-        self.status.borrow_mut().stored = None;
-        Ok(self.stored_status().await?.document)
+        loop {
+            self.status.borrow_mut().stored = None;
+            let Versioned {
+                document: mut status,
+                version,
+            } = self.stored_status().await?;
+            // The status only gets a namespace from a configuration, so this one was deleted: an empty one
+            // would drain every data server, and delete every namespace
+            if self.config.borrow().version() == Some(Version::Missing)
+                && !status.namespaces.is_empty()
+            {
+                return Err(MetadataError::ConfigurationMissing);
+            }
+            self.check_leadership()?;
+            if status.instance_id.is_empty() {
+                Rc::make_mut(&mut status).instance_id = new_instance_id();
+            }
+            let stored = self.store(&*status, &version).await;
+            // Loaded again after an error, as it may be stored all the same
+            let mut state = self.status.borrow_mut();
+            state.stored = stored.as_ref().ok().map(|version| Versioned {
+                document: status,
+                version: version.clone(),
+            });
+            match stored {
+                Err(MetadataError::VersionOutdated(_)) => {
+                    info!("The last leader stored the status meanwhile");
+                }
+                stored => return stored.map(drop),
+            }
+        }
     }
 
     /// The status as it is stored, loaded if there is no snapshot of it, by whoever has its turn.
@@ -212,16 +249,25 @@ impl<P: MetadataProvider> Metadata<P> {
 
     /// Stores `status` in place of the one with `version`, then the changes that came meanwhile, until there
     /// are none.
+    ///
+    /// Someone else can have stored it since, such as a coordinator of Go that hasn't heard that it lost the
+    /// leadership: it loads the status right before each store. What the cluster knows is wrong then, and it says
+    /// so by the end of the [leadership](Self::leadership_lost), before anyone can change what is there now.
     async fn store_changes(self: Rc<Self>, mut status: Rc<ClusterStatus>, mut version: Version) {
+        // Not the one that may come before the store of an earlier leadership ends
+        let leadership = self.leadership.borrow().clone();
         loop {
             let result = match self.check_leadership() {
                 Ok(()) => self.store(&*status, &version).await,
                 Err(error) => Err(error),
             };
             if matches!(result, Err(MetadataError::VersionOutdated(_)))
-                && self.check_leadership().is_ok()
+                && !leadership.is_cancelled()
             {
-                warn!("Another coordinator stored the status since this one loaded it");
+                error!(
+                    "Someone else stored the status while this coordinator leads: it takes it over again"
+                );
+                leadership.cancel();
             }
             if let Ok(stored) = &result {
                 version = stored.clone();
