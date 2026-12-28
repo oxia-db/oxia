@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
 use oxia_proto::io::oxia::proto::v1::{
-    ClusterStatus, DataServerIdentity, ShardMetadata, ShardStatus,
+    ClusterStatus, DataServerIdentity, ShardMetadata, ShardStatus, SplitPhase,
 };
 
 use super::{Call, Method};
@@ -30,17 +30,17 @@ mod tests;
 /// What `calls` show that the coordinators did wrong: a term of a shard is of one leadership, so of one
 /// coordinator, and has one leader.
 ///
-/// The children of a split, `split_children`, are fenced in a term of their parent, which is of whoever drives
-/// the split by then.
-pub(super) fn check_calls(calls: &[Call], split_children: &BTreeSet<i64>) -> Vec<String> {
+/// The children of a split are fenced in the term of their parent, by the coordinator that began the split in
+/// it. The last terms of the parents that were split, `last_terms`, have no leader, and are of whoever
+/// completes the split by then.
+pub(super) fn check_calls(calls: &[Call], last_terms: &BTreeSet<(i64, i64)>) -> Vec<String> {
     let mut failures = Vec::new();
     let mut leaderships = BTreeMap::new();
     let mut leaders = BTreeMap::new();
     for call in calls {
         let term = (call.shard, call.term);
-        if matches!(call.method, Method::NewTerm | Method::BecomeLeader)
-            && !split_children.contains(&call.shard)
-        {
+        let is_last = last_terms.contains(&term);
+        if matches!(call.method, Method::NewTerm | Method::BecomeLeader) && !is_last {
             let first = *leaderships.entry(term).or_insert(call.leadership);
             if first != call.leadership {
                 failures.push(format!("{call:?}: the term is of the leadership {first}"));
@@ -51,16 +51,23 @@ pub(super) fn check_calls(calls: &[Call], split_children: &BTreeSet<i64>) -> Vec
             if *first != call.data_server {
                 failures.push(format!("{call:?}: {first} leads the term"));
             }
+            if is_last {
+                failures.push(format!("{call:?}: the shard is split"));
+            }
         }
     }
     failures
 }
 
-/// The shards that `statuses` have as children of a split.
-pub(super) fn split_children(statuses: &[ClusterStatus]) -> BTreeSet<i64> {
+/// The shards that `statuses` have as parents of a split past the point of no return, with their term.
+pub(super) fn last_terms(statuses: &[ClusterStatus]) -> BTreeSet<(i64, i64)> {
     let shards = statuses.iter().flat_map(shards);
-    let children = shards.filter(|(_, shard)| shard.is_split_child());
-    children.map(|(id, _)| id).collect()
+    let split = shards.filter(|(_, shard)| is_past_return(shard) && !shard.is_split_child());
+    split.map(|(id, shard)| (id, shard.term)).collect()
+}
+
+fn is_past_return(shard: &ShardMetadata) -> bool {
+    shard.split.phase_or_default() == SplitPhase::Finalize
 }
 
 /// What `statuses`, all those that were stored, in their order, show that the coordinators did wrong.
@@ -126,12 +133,21 @@ fn check_shard(id: i64, old: &ShardMetadata, new: &ShardMetadata) -> Vec<String>
             &new.term,
         ));
     }
+    // Nobody leads a child of a split until it ends: the status has one that could
     if new.term == old.term
+        && !old.is_split_child()
         && let (Some(leader), Some(now)) = (old.leader.as_option(), new.leader.as_option())
         && leader.name_or_default() != now.name_or_default()
     {
         let what = format!("the leader of term {} of shard {id}", new.term);
         failures.push(changed(&what, &names(&[leader]), &names(&[now])));
+    }
+    if is_past_return(old)
+        && !is_past_return(new)
+        && !old.is_split_child()
+        && new.status != ShardStatus::Deleting
+    {
+        failures.push(format!("shard {id} was split, and is {:?}", new.status));
     }
     if old.status == ShardStatus::Deleting && new.status != ShardStatus::Deleting {
         failures.push(format!(
@@ -143,8 +159,9 @@ fn check_shard(id: i64, old: &ShardMetadata, new: &ShardMetadata) -> Vec<String>
         let mut members = new.ensemble.iter();
         members.all(|other| other.name_or_default() != member.name_or_default())
     });
-    // A second one could take the last copy of an entry with it
-    if left.count() > 1 {
+    // A second one could take the last copy of an entry with it. A split that is given up only deletes its
+    // children
+    if left.count() > 1 && new.status != ShardStatus::Deleting {
         let members = [&old.ensemble, &new.ensemble];
         let [old, new] = members.map(|members| names(&members.iter().collect::<Vec<_>>()));
         let what = format!("more than one member of shard {id}");

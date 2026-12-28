@@ -31,7 +31,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_server::CancellationToken;
 
-use super::checks::{check_calls, check_statuses, split_children};
+use super::checks::{check_calls, check_statuses, last_terms};
 use super::data_servers::RecordedCalls;
 use super::documents::{LEASE, RemoteDocuments};
 use super::record::{Call, Hold, Link, Record, Step};
@@ -389,8 +389,8 @@ impl<'c> Coordinators<'c> {
     #[must_use]
     pub fn check(&self) -> Vec<String> {
         let state = self.record.lock();
-        let children = split_children(&state.statuses);
-        let mut failures = check_calls(&state.calls, &children);
+        let last_terms = last_terms(&state.statuses);
+        let mut failures = check_calls(&state.calls, &last_terms);
         failures.extend(check_statuses(&state.statuses));
         failures
     }

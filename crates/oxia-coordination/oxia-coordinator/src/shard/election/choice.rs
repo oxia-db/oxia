@@ -23,6 +23,10 @@ use crate::shard::ensemble::is_same;
 #[path = "../../test/shard/election/choice.rs"]
 mod tests;
 
+/// The term of the head of a member whose log has no entry, as after a snapshot: its offset is where the database
+/// ends.
+const NO_TERM: i64 = -1;
+
 /// What an election makes of a shard.
 #[derive(Debug, PartialEq)]
 pub(super) struct Choice {
@@ -44,6 +48,11 @@ pub(super) struct Choice {
 /// - else one of the members of the ensemble with the highest head entry: `preferred` if it is one, or any.
 ///   If `to` is one, the change is finished.
 ///
+/// A member whose log has no entry, but whose database has some, tells of what is committed: one that ends before
+/// that can't lead, whatever its term. After a split, all the members of a child may have started from a
+/// snapshot, and only one that is behind have entries since. Go's election would choose that one, but its split
+/// chooses the first leader of a child by itself.
+///
 /// Go picks any by the order of a map. Here `id`, that of the shard, picks it, which spreads the leaders of
 /// the shards that one failure leaves without: the rebalancing evens them out later.
 pub(super) fn choose_leader(
@@ -55,17 +64,20 @@ pub(super) fn choose_leader(
     let find = |server: &DataServerIdentity| fenced.iter().find(|f| is_same(&f.server, server));
     let head = |member: &FencedMember| (member.head.term, member.head.offset);
     let members: Vec<_> = shard.ensemble.iter().filter_map(find).collect();
-    let highest = members.iter().map(|member| head(member)).max();
-    let ties = members
-        .iter()
-        .copied()
-        .filter(|member| Some(head(member)) == highest);
-    let ties: Vec<_> = ties.collect();
+    let snapshots = fenced.iter().filter(|member| member.head.term == NO_TERM);
+    let committed = snapshots.map(|member| member.head.offset).max();
+    let is_complete = |member: &FencedMember| Some(member.head.offset) >= committed;
+    let complete = members.iter().copied().filter(|member| is_complete(member));
+    let highest = complete.clone().map(head).max();
+    let ties: Vec<_> = complete
+        .filter(|member| Some(head(member)) == highest)
+        .collect();
 
     let mut ensemble = shard.ensemble.clone();
     let mut change = shard.ensemble_change.clone().into_option();
     let mut left = None;
     let from = change.as_ref().and_then(|change| find(&change.from));
+    let from = from.filter(|from| is_complete(from));
     let leader = if let Some(from) = from.filter(|from| Some(head(from)) > highest) {
         let to = change.take().map(|change| change.to);
         left = to.and_then(|to| to.into_option());
@@ -82,7 +94,8 @@ pub(super) fn choose_leader(
         }
         let is_preferred =
             |member: &&&FencedMember| Some(member.server.name_or_default()) == preferred;
-        // The fence has a majority of the ensemble, so there is one
+        // The fence has a majority of the ensemble, and the last one without a term is complete: there is one, unless
+        // that is `from`, which leads then
         let any = id.unsigned_abs() as usize % ties.len();
         ties.iter().find(is_preferred).unwrap_or(&ties[any])
     };
