@@ -24,6 +24,7 @@ use oxia_rt::{JoinHandle, spawn, yield_now};
 
 use crate::shard::*;
 
+use crate::state::leader::become_leader;
 use crate::state::leader::tests::{
     Env, Lc, NAMESPACE, SHARD, add_follower, become_leader_request, become_leader_with, new_term,
     read_all, simulate, write,
@@ -256,6 +257,62 @@ async fn a_snapshot_that_never_comes_holds_up_no_change() {
         lc.close().await;
         let err = first.await.unwrap_err();
         assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
+    })
+    .await;
+}
+
+/// An election whose caller goes away while it waits behind another change doesn't start: a leader would step
+/// down for nobody. The shard goes on as it was, fenced, or with the leader of the term before.
+#[compio::test]
+async fn an_election_whose_caller_is_gone_before_its_turn_does_not_start() {
+    for leads in [false, true] {
+        simulate(async |env| {
+            let lc = env.open().await;
+            new_term(&lc, 1).await.unwrap();
+            if leads {
+                let leadership = become_leader_request(1, 1, &[]);
+                become_leader_with(&lc, &leadership).await.unwrap();
+            }
+            let role = lc.role();
+            let before_it = lc.inner.control.lock().await;
+            let caller = CancellationToken::new();
+            let mut electing = pin!(lc.become_leader(&caller, become_leader_request(1, 1, &[])));
+            assert!(poll_now(electing.as_mut()).is_pending());
+            caller.cancel();
+            drop(before_it);
+            let err = electing.await.unwrap_err();
+            assert!(matches!(err, ShardError::Cancelled), "{err}");
+            assert_eq!(lc.role(), role);
+            if leads {
+                write(&lc, "a").await.unwrap();
+            }
+            lc.close().await;
+        })
+        .await;
+    }
+}
+
+/// One whose caller goes away once it has started, before it proposes anything, leaves the shard fenced with all
+/// its entries.
+#[compio::test]
+async fn an_election_whose_caller_is_gone_before_it_commits_leaves_the_shard_as_it_was() {
+    simulate(async |env| {
+        let lc = uncommitted(&env).await;
+        {
+            // As the election does once it has its turn
+            let _control = lc.inner.control.lock().await;
+            let storage = lc.state(None).await.unwrap().close().await.unwrap();
+            let caller = CancellationToken::new();
+            caller.cancel();
+            let leadership = become_leader_request(2, 1, &[]);
+            let elected = become_leader(&caller, &lc, storage, &leadership).await;
+            let err = elected.unwrap_err();
+            assert!(matches!(err, ShardError::Cancelled), "{err}");
+        }
+        assert_eq!(lc.role(), Role::Fenced);
+        let head = new_term(&lc, 3).await.unwrap().head_entry_id;
+        assert_eq!((head.term, head.offset), (1, 0));
+        lc.close().await;
     })
     .await;
 }
