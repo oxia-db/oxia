@@ -32,6 +32,8 @@ mod cluster;
 #[cfg(compio_sim)]
 mod coordinator;
 #[cfg(compio_sim)]
+mod coordinators;
+#[cfg(compio_sim)]
 mod fs;
 #[cfg(compio_sim)]
 mod history;
@@ -54,6 +56,8 @@ pub use client::{Client, StalledRead, StalledScan};
 pub use cluster::{Cluster, DATABASE_DIR, WAL_DIR, install_dir};
 #[cfg(compio_sim)]
 pub use coordinator::{Coordinator, SHARD};
+#[cfg(compio_sim)]
+pub use coordinators::{Call, Method};
 #[cfg(compio_sim)]
 pub use history::History;
 #[cfg(compio_sim)]
