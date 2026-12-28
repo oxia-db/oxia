@@ -12,16 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The log of a shard. As the [database](oxia_db), it has one owner, which alone changes it, and
-//! anyone can read it:
+//! The log of a shard. Everyone who needs it has a clone of the [`Log`]:
 //!
-//! - who has the [`Log`] appends the entries to it, and drops what the leader of a new term doesn't
-//!   have. It goes from one state of the shard to the next, with the database, and with what is
-//!   committed of it ([`OpenFiles`](crate::state::OpenFiles)). The quorum of a leader has it, or the worker of a
-//!   follower's stream. In the other states, nobody appends to it;
-//! - everyone else has a [`LogReader`]: the [worker](crate::state::apply_committed) that applies
-//!   the entries, and the streams that send them to the other members. Each follows the log with a
-//!   cursor of its own, so a slow one only falls behind by itself.
+//! - one at a time appends the entries to it: the quorum of a leader, or the worker of a follower's stream. A
+//!   change of the shard waits until that has ended, and nothing of it is in flight, before the next one
+//!   appends, or before it drops what the leader of a new term doesn't have. In the other states, nobody appends;
+//! - the others read it: the [worker](crate::state::apply_committed) that applies the entries, and the streams
+//!   that send them to the other members. Each follows it with a [cursor](Log::cursor) of its own, so a slow
+//!   one only falls behind by itself.
 //!
 //! Three offsets tell how far it is. The first goes back only as the leader of a new term truncates
 //! the log, and the others never do:
@@ -34,11 +32,14 @@
 //! - `applied_offset`: the entries up to it are in the database. The worker moves it, and the log
 //!   trims up to it by itself, once it had the database flushed.
 //!
-//! Behind both is a [`fanwal::Log`], in the format of the Go WAL ([`fanwal::Format::V1`]), so that
+//! Behind it is a [`fanwal::Log`], in the format of the Go WAL ([`fanwal::Format::V1`]), so that
 //! the files stay byte for byte those of Go, and every shard can go back to the Go server.
 
+use std::cell::RefCell;
 use std::io;
+use std::path::Path;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use buffa::{Message, MessageView};
@@ -57,15 +58,19 @@ use crate::error::ShardError;
 /// room in a segment, which the quorum counts in the size of the largest.
 const LOG_FORMAT: Format = Format::V1;
 
-/// The log of a shard on this member, for its one owner, which alone changes it. Everyone else reads
-/// it, with a clone of its [`reader`](Self::reader).
+/// The log of a shard on this member. A clone is the same log, and none keeps it open: once it is closed, the
+/// cursors end, and it only tells how far it went.
+///
+/// The entries are [`LogEntry`](oxia_proto::replication::LogEntry)s, at offsets that are `i64`, with
+/// [`INVALID_OFFSET`] for none, as in Go; fanwal's are `u64`.
+#[derive(Clone, Debug)]
 pub(crate) struct Log {
-    /// Its first reader, which has what it shares with the others.
-    reader: LogReader,
+    wal: fanwal::Log,
+    applied: WatchedOffset,
     /// Where its files are.
-    dir: PathBuf,
+    dir: Rc<Path>,
     /// The buffer that the entries are encoded in, kept from one to the next (D39).
-    encoded: Vec<u8>,
+    encoded: Rc<RefCell<Vec<u8>>>,
 }
 
 impl Log {
@@ -121,9 +126,10 @@ impl Log {
             wal.reset(next_offset, 0).await?;
         }
         Ok(Log {
-            reader: LogReader::new(wal, applied.clone()),
-            dir,
-            encoded: Vec::new(),
+            wal,
+            applied: applied.clone(),
+            dir: dir.into(),
+            encoded: Rc::default(),
         })
     }
 
@@ -148,21 +154,21 @@ impl Log {
         }
     }
 
-    /// What reads the log: whoever reads it beside its owner takes a clone.
-    pub(crate) fn reader(&self) -> &LogReader {
-        &self.reader
-    }
-
     /// Appends `entry` to the log, at its own offset: the future resolves once it is durable, to its
     /// offset and its CRC. It fails at once with [`fanwal::Error::OutOfOrder`], and nothing is
-    /// written, unless the offset is the [next one](LogReader::next_offset): an append before it
+    /// written, unless the offset is the [next one](Self::next_offset): an append before it
     /// failed, or an entry is missing.
-    pub(crate) fn append(&mut self, entry: &LogEntry) -> Append {
-        self.encoded.clear();
-        entry.encode(&mut self.encoded);
+    ///
+    /// Only the quorum of a leader calls it, or the worker of a follower's stream. Nothing else holds back a
+    /// second one, as the log takes an entry at the next offset from anyone: each ends, and waits for what it
+    /// has in flight, before the next one starts, or the log is truncated.
+    pub(crate) fn append(&self, entry: &LogEntry) -> Append {
+        let mut encoded = self.encoded.borrow_mut();
+        encoded.clear();
+        entry.encode(&mut *encoded);
         // An entry holds its own offset: the log refuses it at any other
         let offset = u64::try_from(entry.offset).unwrap_or(u64::MAX);
-        self.reader.wal.append(offset, &self.encoded)
+        self.wal.append(offset, &encoded)
     }
 
     /// Empties the log, which goes on at `offset`, chained after `previous_crc`: the CRC of the
@@ -171,9 +177,9 @@ impl Log {
     /// # Errors
     ///
     /// Those of the log, which drops no entry that is committed.
-    pub(crate) async fn reset(&mut self, offset: i64, previous_crc: u32) -> Result<(), ShardError> {
+    pub(crate) async fn reset(&self, offset: i64, previous_crc: u32) -> Result<(), ShardError> {
         let offset = u64::try_from(offset).unwrap_or(0);
-        Ok(self.reader.wal.reset(offset, previous_crc).await?)
+        Ok(self.wal.reset(offset, previous_crc).await?)
     }
 
     /// Drops the entries after `head_offset`.
@@ -182,18 +188,18 @@ impl Log {
     ///
     /// Those of the log, [`fanwal::Error::BelowCommit`] if one of them is committed: it then drops
     /// none.
-    pub(crate) async fn truncate(&mut self, head_offset: i64) -> Result<(), fanwal::Error> {
+    pub(crate) async fn truncate(&self, head_offset: i64) -> Result<(), fanwal::Error> {
         let next_offset = u64::try_from(head_offset + 1).unwrap_or(0);
-        self.reader.wal.truncate(next_offset).await
+        self.wal.truncate(next_offset).await
     }
 
-    /// Closes the log, for its readers too.
+    /// Closes the log, whoever has a clone of it.
     ///
     /// # Errors
     ///
     /// Those of the log, which is closed all the same.
     pub(crate) async fn close(self) -> Result<(), ShardError> {
-        Ok(self.reader.wal.close().await?)
+        Ok(self.wal.close().await?)
     }
 
     /// Closes the log, as [`close`](Self::close) does, and removes its files. One that failed may not
@@ -203,43 +209,10 @@ impl Log {
     ///
     /// The file system failed.
     pub(crate) async fn delete(self) -> Result<(), ShardError> {
-        if self.reader.wal.delete().await.is_ok() {
+        if self.wal.delete().await.is_ok() {
             return Ok(());
         }
-        Ok(fanwal::remove(self.dir).await?)
-    }
-}
-
-/// The directory of the log of `shard` of `namespace`:
-/// `<base_dir>/<namespace>/shard-<shard>`, as in Go.
-///
-/// # Errors
-///
-/// [`ShardError::NamespaceInvalid`]: `namespace` can't name a directory.
-fn shard_dir(config: &LogConfig, namespace: &str, shard: i64) -> Result<PathBuf, ShardError> {
-    validate_namespace(namespace)?;
-    Ok(config
-        .base_dir
-        .join(namespace)
-        .join(format!("shard-{shard}")))
-}
-
-/// What reads the [`Log`] of a shard. A clone is another reader. None keeps the log open:
-/// once it is closed, their cursors end, and they only tell how far it went.
-///
-/// The entries are [`LogEntry`](oxia_proto::replication::LogEntry)s, at offsets that are `i64`, with
-/// [`INVALID_OFFSET`] for none, as in Go; fanwal's are `u64`.
-#[derive(Clone, Debug)]
-pub(crate) struct LogReader {
-    /// fanwal's handle, which only the owner of the log writes with.
-    wal: fanwal::Log,
-    applied: WatchedOffset,
-}
-
-impl LogReader {
-    /// The first reader of `wal`, which watches `applied`.
-    fn new(wal: fanwal::Log, applied: WatchedOffset) -> Self {
-        LogReader { wal, applied }
+        Ok(fanwal::remove(&self.dir).await?)
     }
 
     /// Where the log starts: at its first entry, or at the next one when it holds none.
@@ -334,6 +307,20 @@ impl LogReader {
         let entry = entry.map_err(|source| ShardError::EntryInvalid { offset, source })?;
         Ok(entry_id(entry.term))
     }
+}
+
+/// The directory of the log of `shard` of `namespace`:
+/// `<base_dir>/<namespace>/shard-<shard>`, as in Go.
+///
+/// # Errors
+///
+/// [`ShardError::NamespaceInvalid`]: `namespace` can't name a directory.
+fn shard_dir(config: &LogConfig, namespace: &str, shard: i64) -> Result<PathBuf, ShardError> {
+    validate_namespace(namespace)?;
+    Ok(config
+        .base_dir
+        .join(namespace)
+        .join(format!("shard-{shard}")))
 }
 
 /// An offset that others wait for, which only moves forward, or [`INVALID_OFFSET`] until the first

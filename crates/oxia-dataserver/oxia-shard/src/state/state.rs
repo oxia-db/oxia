@@ -40,7 +40,7 @@ use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::log::{Log, LogReader};
+use crate::log::Log;
 use crate::replication::ReplicationProvider;
 use crate::shard::{CurrentState, ShardInner};
 use crate::state::CommitOffset;
@@ -80,7 +80,7 @@ pub(crate) trait State<F: Fs + 'static, R: ReplicationProvider + 'static>:
     fn reader(&self) -> &DbReader<F>;
 
     /// The log, for everyone who reads it.
-    fn log(&self) -> &LogReader;
+    fn log(&self) -> &Log;
 
     /// Ends the parts of the state, and gives back the files, which the next one goes on with.
     ///

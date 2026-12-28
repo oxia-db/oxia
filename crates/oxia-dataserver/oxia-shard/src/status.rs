@@ -18,7 +18,7 @@ use buffa::EnumValue;
 use oxia_db::Stats;
 use oxia_proto::replication::Feature;
 
-use crate::log::LogReader;
+use crate::log::Log;
 
 /// The role of a shard on this server, as Go's serving status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +55,7 @@ pub struct ShardStatus {
 impl ShardStatus {
     /// That of a member that has `role` in `term`, with its `log`, and doesn't lead: only a leader reports the
     /// rest.
-    pub(crate) fn of_member(role: Role, term: i64, log: &LogReader) -> Self {
+    pub(crate) fn of_member(role: Role, term: i64, log: &Log) -> Self {
         ShardStatus {
             term,
             role,

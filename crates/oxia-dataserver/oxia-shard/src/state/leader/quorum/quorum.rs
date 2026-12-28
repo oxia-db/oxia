@@ -35,7 +35,7 @@ use super::settling::{InFlight, Settling};
 use super::votes::Votes;
 use super::{Proposal, ProposalWriter};
 use crate::error::ShardError;
-use crate::log::{Log, LogReader, WatchedOffset};
+use crate::log::{Log, WatchedOffset};
 use crate::replication::ReplicationProvider;
 use crate::state::CommitOffset;
 use crate::state::apply_committed::PendingWrite;
@@ -60,8 +60,7 @@ pub(in crate::state::leader) const MAX_UNAPPLIED_WRITES: usize = 4096;
 /// a client can have many writes ready, and nothing makes it wait.
 pub(super) const MAX_APPENDS_IN_A_ROW: usize = 64;
 
-/// The quorum of the term that this member leads. It has the log while the term lasts, and alone
-/// writes it: a call appends the entry of its proposal itself, without a queue. [`Settling`] waits for
+/// The quorum of the term that this member leads. While the term lasts, it alone appends to the log: a call appends the entry of its proposal itself, without a queue. [`Settling`] waits for
 /// the disk.
 ///
 /// A proposal is answered by the [`ApplyWorker`](crate::state::apply_committed::ApplyWorker) of the
@@ -69,8 +68,8 @@ pub(super) const MAX_APPENDS_IN_A_ROW: usize = 64;
 pub(crate) struct Quorum<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(super) shard: Shard<F, R>,
     pub(super) term: i64,
-    /// The log, for everyone who reads it.
-    pub(in crate::state::leader) reader: LogReader,
+    /// The log. Nothing of the quorum is on its way there once it has [closed](Self::close).
+    pub(in crate::state::leader) log: Log,
     /// How far it is committed, for everyone who reads that.
     pub(crate) committed: WatchedOffset,
     /// Where the log ended when the member became the leader, which the truncation of the
@@ -94,11 +93,11 @@ pub(crate) struct Quorum<F: Fs + 'static, R: ReplicationProvider + 'static> {
 /// promise, to start a task or to cancel one inside a borrow is fine: that only wakes tasks, which
 /// run later.
 pub(super) struct State {
-    /// The log, and what is committed of it. None once the term has ended.
-    pub(super) log: Option<(Log, CommitOffset)>,
-    /// The two from then on, with nothing in flight: only its task puts it here, as the last that it
+    /// What is committed of the log. None once the term has ended.
+    pub(super) commit: Option<CommitOffset>,
+    /// The same from then on, with nothing in flight: only its task puts it here, as the last that it
     /// does, for [`close`](Quorum::close).
-    pub(super) settled_log: Option<(Log, CommitOffset)>,
+    pub(super) settled_commit: Option<CommitOffset>,
     pub(super) votes: Votes,
     /// Whether it refuses the writes, for a split.
     is_frozen: bool,
@@ -115,14 +114,15 @@ impl State {
     /// `labels` of the shard for its gauges.
     pub(super) fn new(
         labels: &[KeyValue],
-        log: (Log, CommitOffset),
+        log: &Log,
+        commit: CommitOffset,
         replication_factor: u32,
     ) -> Self {
         let gauge = |name, description| new_sync_gauge(name, description, Unit::NONE, labels);
         State {
-            votes: Votes::new(replication_factor, log.0.reader().durable_offset()),
-            log: Some(log),
-            settled_log: None,
+            votes: Votes::new(replication_factor, log.durable_offset()),
+            commit: Some(commit),
+            settled_commit: None,
             is_frozen: false,
             waiting: Vec::new(),
             downstreams: BTreeMap::new(),
@@ -137,7 +137,7 @@ impl State {
     /// Commits the entries of the term that a majority holds, and tells those who wait for a
     /// majority.
     pub(super) fn count(&mut self) {
-        let Some((_, commit)) = &mut self.log else {
+        let Some(commit) = &mut self.commit else {
             return;
         };
         if let Some(offset) = self.votes.committed() {
@@ -161,12 +161,20 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         ctx: CancellationToken,
         shard: &Shard<F, R>,
         term: i64,
-        log: (Log, CommitOffset),
+        log: &Log,
+        commit: CommitOffset,
         leader_head: EntryId,
         replication_factor: u32,
     ) -> (Self, mpsc::UnboundedReceiver<PendingWrite>) {
-        let (quorum, writes, settling) =
-            Self::with_worker_held_back(ctx, shard, term, log, leader_head, replication_factor);
+        let (quorum, writes, settling) = Self::with_worker_held_back(
+            ctx,
+            shard,
+            term,
+            log,
+            commit,
+            leader_head,
+            replication_factor,
+        );
         quorum.tasks.spawn(settling.settle_appends());
         (quorum, writes)
     }
@@ -177,7 +185,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         ctx: CancellationToken,
         shard: &Shard<F, R>,
         term: i64,
-        log: (Log, CommitOffset),
+        log: &Log,
+        commit: CommitOffset,
         leader_head: EntryId,
         replication_factor: u32,
     ) -> (Self, mpsc::UnboundedReceiver<PendingWrite>, Settling<F, R>) {
@@ -185,8 +194,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let tasks = Tasks::new(ctx);
         let (in_flight, to_settle) = mpsc::unbounded_channel();
         let (to_apply, writes) = mpsc::unbounded_channel();
-        let (reader, committed) = (log.0.reader().clone(), log.1.committed().clone());
-        let mut state = State::new(&labels, log, replication_factor);
+        let committed = commit.committed().clone();
+        let mut state = State::new(&labels, log, commit, replication_factor);
         state.count();
         let state = Rc::new(RefCell::new(state));
         let room = Arc::new(Semaphore::new(MAX_UNAPPLIED_WRITES));
@@ -202,7 +211,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         };
         let quorum = Quorum {
             term,
-            reader,
+            log: log.clone(),
             committed,
             leader_head,
             max_entry_size: max_entry_size(&shard.inner.config.log_config),
@@ -269,15 +278,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         proposed_at: Instant,
         room: Option<OwnedSemaphorePermit>,
     ) -> Result<Promise<Committed>, ShardError> {
-        let mut state = self.state()?;
+        let state = self.state()?;
         if state.is_frozen {
             // The clients route their writes again, to the split children once the split completes
             return Err(NOT_LEADER);
         }
-        let (log, _) = state.log.as_mut().ok_or(NOT_LEADER)?;
-        let shard = &self.shard;
+        let (shard, log) = (&self.shard, &self.log);
         // It goes back once an append fails: the log drops the entries after that one
-        let offset = log.reader().next_offset();
+        let offset = log.next_offset();
         let entry = LogEntry {
             term: self.term,
             offset,
@@ -379,16 +387,16 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     }
 
     /// Ends the term: takes no more proposals, stops sending the entries, and waits for those in
-    /// flight. Returns the log, with what is committed of it, which then ends where the member says
-    /// it does. It is only closed once.
+    /// flight: the log then ends where the member says it does. Returns what is committed of it. It is only
+    /// closed once.
     ///
     /// # Panics
     ///
     /// If its task panicked: nobody knows then what became of the entries in flight.
-    pub(crate) async fn close(&self) -> (Log, CommitOffset) {
+    pub(crate) async fn close(&self) -> CommitOffset {
         self.tasks.close().await;
-        let log = self.state.borrow_mut().settled_log.take();
-        log.expect("the task that settles the log panicked")
+        let commit = self.state.borrow_mut().settled_commit.take();
+        commit.expect("the task that settles the log panicked")
     }
 }
 

@@ -24,7 +24,7 @@ use roble::Fs;
 use super::snapshot;
 use super::take_entries::{EntriesWorker, LeaderStream};
 use crate::error::ShardError;
-use crate::log::{Log, LogReader};
+use crate::log::Log;
 use crate::replication::ReplicationProvider;
 use crate::shard::CurrentState;
 use crate::state::Stream;
@@ -40,28 +40,27 @@ use crate::{Leadership, Role, Shard, SplitRange};
 /// leader committed.
 ///
 /// The leader opens one stream after another, as its connections break: the last one counts. Each has a
-/// worker of its own, which has the log until the stream has ended, and its last entry is durable, or
+/// worker of its own, which appends to the log until the stream has ended, and its last entry is durable, or
 /// dropped: so the next stream starts from where the log then ends.
 pub(crate) struct Follower<F: Fs> {
-    log: FollowerLog,
+    log: Log,
+    stream: FollowerStream,
     /// It applies what the leader committed.
     pub(in crate::state) worker: ApplyWorker<F>,
     /// The range of the split child that the member observes the parent for, in this term.
     pub(in crate::state) split: Option<SplitRange>,
-    /// What tells how far the log is, whoever has it.
-    log_reader: LogReader,
     /// Whether it has something of its leader, and the others see it follow: a stream alone makes no
     /// follower, as in Go. Its first entry does, for which the worker of the stream has it too, or a
     /// truncation, or a snapshot.
     follows: Rc<Cell<bool>>,
 }
 
-/// Who has the log of a follower.
-enum FollowerLog {
-    /// The follower: no stream came yet.
-    Idle(Log, CommitOffset),
+/// Who moves what is committed of the log of a follower.
+enum FollowerStream {
+    /// Nobody: no stream came yet.
+    None(CommitOffset),
     /// The worker of the last stream.
-    Taken(EntriesWorker),
+    Last(EntriesWorker),
 }
 
 impl<F: Fs + 'static> Follower<F> {
@@ -77,11 +76,11 @@ impl<F: Fs + 'static> Follower<F> {
         let term = db.reader().term().number;
         let ctx = shard.inner.tasks.ctx().child_token();
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
-        let applying = Applying::new(shard, term, log.reader(), commit.committed());
+        let applying = Applying::new(shard, term, &log, commit.committed());
         let worker = ApplyWorker::new(ctx, applying.filter(hash_range), db);
         Follower {
-            log_reader: log.reader().clone(),
-            log: FollowerLog::Idle(log, commit),
+            log,
+            stream: FollowerStream::None(commit),
             worker,
             split,
             follows: Rc::new(Cell::new(follows)),
@@ -97,7 +96,7 @@ impl<F: Fs + 'static> Follower<F> {
         stream: Stream,
     ) -> (Self, Promise<Result<(), ShardError>>) {
         let term = self.worker.reader.term().number;
-        let (log, commit) = self.log.stop().await;
+        let commit = self.stream.stop().await;
         let (stream, ended) = LeaderStream::new(stream);
         let ctx = shard.inner.tasks.ctx().child_token();
         let shard = shard.clone();
@@ -105,17 +104,18 @@ impl<F: Fs + 'static> Follower<F> {
             ctx,
             shard,
             term,
-            (log, commit),
+            self.log.clone(),
+            commit,
             stream,
             Rc::clone(&self.follows),
         );
-        let log = FollowerLog::Taken(worker);
-        (Follower { log, ..self }, ended)
+        let stream = FollowerStream::Last(worker);
+        (Follower { stream, ..self }, ended)
     }
 
     /// Whether a stream of the leader is open.
     pub(crate) fn is_streaming(&self) -> bool {
-        matches!(&self.log, FollowerLog::Taken(worker) if worker.is_streaming())
+        matches!(&self.stream, FollowerStream::Last(worker) if worker.is_streaming())
     }
 }
 
@@ -132,15 +132,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> State<F, R> for Follower
         &self.worker.reader
     }
 
-    fn log(&self) -> &LogReader {
-        &self.log_reader
+    fn log(&self) -> &Log {
+        &self.log
     }
 
     /// Ends the stream, if one is open, and waits for the entries in flight. The log then ends where the
     /// member says it does.
     async fn stop(self) -> OpenFiles<F> {
-        let (log, commit) = self.log.stop().await;
-        (log, self.worker.stop().await, commit)
+        let commit = self.stream.stop().await;
+        (self.log, self.worker.stop().await, commit)
     }
 
     async fn become_leader(
@@ -237,12 +237,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> State<F, R> for Follower
     }
 }
 
-impl FollowerLog {
-    /// The log, once the worker that has it, if one does, has stopped.
-    async fn stop(self) -> (Log, CommitOffset) {
+impl FollowerStream {
+    /// What is committed, once the worker of the stream, if there is one, has stopped.
+    async fn stop(self) -> CommitOffset {
         match self {
-            FollowerLog::Idle(log, commit) => (log, commit),
-            FollowerLog::Taken(worker) => worker.stop().await,
+            FollowerStream::None(commit) => commit,
+            FollowerStream::Last(worker) => worker.stop().await,
         }
     }
 }

@@ -31,7 +31,7 @@ use super::{LeaderReader, Serving};
 use super::{checksums, split_filter};
 use crate::Shard;
 use crate::error::ShardError;
-use crate::log::LogReader;
+use crate::log::Log;
 use crate::replication::ReplicationProvider;
 use crate::shard::CurrentState;
 use crate::state::apply_committed::{ApplyWorker, Applying};
@@ -81,7 +81,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         return state.refuse(error);
     }
     let (log, mut db, commit) = state.stop().await;
-    let head = match log.reader().last_entry_id().await {
+    let head = match log.last_entry_id().await {
         Ok(head) => head,
         Err(error) => {
             let files = (log, db, commit);
@@ -91,22 +91,23 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
             );
         }
     };
-    let (term, reader) = (db.reader().term().number, log.reader().clone());
+    let term = db.reader().term().number;
     let committed = commit.committed().clone();
     let tasks = Tasks::new(shard.inner.tasks.ctx().child_token());
     let (quorum, writes) = Quorum::new(
         tasks.ctx().child_token(),
         shard,
         term,
-        (log, commit),
+        &log,
+        commit,
         head,
         leadership.replication_factor,
     );
-    let mut applying = Applying::new(shard, term, &reader, &committed).finishing(writes);
+    let mut applying = Applying::new(shard, term, &log, &committed).finishing(writes);
     let caught_up = catch_up(
         ctx,
         shard,
-        &reader,
+        &log,
         &mut db,
         &quorum,
         &mut applying,
@@ -115,7 +116,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     let stored_sessions = match caught_up.await {
         Ok(stored_sessions) => stored_sessions,
         Err(error) => {
-            let (log, commit) = quorum.close().await;
+            let commit = quorum.close().await;
             let files = (log, db, commit);
             return (
                 CurrentState::Open(ShardState::new(shard, files)),
@@ -165,7 +166,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
 async fn catch_up<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
     shard: &Shard<F, R>,
-    log: &LogReader,
+    log: &Log,
     db: &mut Db<F>,
     quorum: &Quorum<F, R>,
     applying: &mut Applying<F, R>,
@@ -194,7 +195,7 @@ async fn catch_up<F: Fs + 'static, R: ReplicationProvider + 'static>(
 /// are committed with an entry of this term after them.
 async fn commit_log<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
-    log: &LogReader,
+    log: &Log,
     quorum: &Quorum<F, R>,
 ) -> Result<(), ShardError> {
     let head_offset = log.durable_offset();
@@ -249,7 +250,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         orphaned_ephemerals: Vec<Vec<u8>>,
     ) -> Result<(), ShardError> {
         let (shard, db) = (&self.shard, &self.worker.reader);
-        let applied_offset = self.serving.quorum.reader.applied_offset();
+        let applied_offset = self.serving.quorum.log.applied_offset();
         self.enable_features(&leadership.features_supported).await?;
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
         if let Some(interval) = shard.inner.config.checksum_interval {

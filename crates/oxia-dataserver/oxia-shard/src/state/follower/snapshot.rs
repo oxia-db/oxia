@@ -127,7 +127,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
         }
     };
     let response = SnapshotResponse {
-        ack_offset: files.0.reader().applied_offset(),
+        ack_offset: files.0.applied_offset(),
         ..SnapshotResponse::default()
     };
     if stream.replies.send(response.encode_to_vec()).await.is_err() {

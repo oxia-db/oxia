@@ -35,7 +35,7 @@ use super::downstream::Target;
 use super::snapshot_metrics::SnapshotMetrics;
 use crate::Shard;
 use crate::error::ShardError;
-use crate::log::{LogReader, WatchedOffset, to_offset};
+use crate::log::{Log, WatchedOffset, to_offset};
 use crate::replication::ReplicationProvider;
 use crate::replication::{ReplicateClient, SendSnapshotClient};
 use crate::state::leader::quorum::Voter;
@@ -49,7 +49,7 @@ pub(in crate::state::leader::quorum) struct Sending<
     pub(in crate::state::leader::quorum) ctx: CancellationToken,
     pub(in crate::state::leader::quorum) shard: Shard<F, R>,
     pub(in crate::state::leader::quorum) term: i64,
-    pub(in crate::state::leader::quorum) log: LogReader,
+    pub(in crate::state::leader::quorum) log: Log,
     pub(in crate::state::leader::quorum) committed: WatchedOffset,
     /// What a snapshot is taken of.
     pub(in crate::state::leader::quorum) db: DbReader<F>,

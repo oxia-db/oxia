@@ -22,7 +22,7 @@ use roble::Fs;
 
 use super::Serving;
 use crate::error::ShardError;
-use crate::log::LogReader;
+use crate::log::Log;
 use crate::replication::ReplicationProvider;
 use crate::state::apply_committed::ApplyWorker;
 use crate::state::fenced::{Fenced, check_new_term, fence};
@@ -55,7 +55,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
             shard: _,
         } = self;
         tasks.ctx().cancel();
-        let (log, commit) = serving.quorum.close().await;
+        let log = serving.quorum.log.clone();
+        let commit = serving.quorum.close().await;
         let db = worker.stop().await;
         // The proposals of the others are answered: they end
         serving.sessions.close().await;
@@ -74,8 +75,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> State<F, R> for Leader<F
         &self.worker.reader
     }
 
-    fn log(&self) -> &LogReader {
-        &self.serving.quorum.reader
+    fn log(&self) -> &Log {
+        &self.serving.quorum.log
     }
 
     fn status(&self) -> ShardStatus {

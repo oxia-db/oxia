@@ -49,7 +49,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Serving<F, R> {
         ShardStatus {
             term: self.quorum.term(),
             role: Role::Leader,
-            head_offset: self.quorum.reader.durable_offset(),
+            head_offset: self.quorum.log.durable_offset(),
             commit_offset: self.quorum.committed.get(),
             stats: None,
             term_features: Some(self.reader.db.term().config.features),

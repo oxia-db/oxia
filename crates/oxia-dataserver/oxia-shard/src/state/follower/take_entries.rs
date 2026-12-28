@@ -38,13 +38,13 @@ use crate::state::Stream;
 
 /// The worker of one stream of the leader: it appends the entries at the offsets that the leader gave
 /// them, acknowledges those that are durable, and moves the commit offset to what the leader committed.
-/// It has the log, which it alone writes, and gives it back once no entry is on its way to the disk.
+/// It alone appends to the log, and ends once no entry is on its way to the disk.
 pub(super) struct EntriesWorker {
     tasks: Tasks,
     /// Whether the stream is open.
     is_open: Rc<Cell<bool>>,
-    /// The log, and what is committed of it, which it gives back.
-    log: Promise<(Log, CommitOffset)>,
+    /// What is committed of the log, which it gives back.
+    commit: Promise<CommitOffset>,
 }
 
 impl EntriesWorker {
@@ -53,7 +53,8 @@ impl EntriesWorker {
         ctx: CancellationToken,
         shard: Shard<F, R>,
         term: i64,
-        (log, commit): (Log, CommitOffset),
+        log: Log,
+        commit: CommitOffset,
         stream: LeaderStream,
         follows: Rc<Cell<bool>>,
     ) -> Self {
@@ -76,7 +77,7 @@ impl EntriesWorker {
         EntriesWorker {
             tasks,
             is_open,
-            log: given_back,
+            commit: given_back,
         }
     }
 
@@ -88,10 +89,12 @@ impl EntriesWorker {
     ///
     /// # Panics
     ///
-    /// If it panicked: the log went with it.
-    pub(super) async fn stop(self) -> (Log, CommitOffset) {
+    /// If it panicked: nobody knows then what became of the entries in flight.
+    pub(super) async fn stop(self) -> CommitOffset {
         self.tasks.close().await;
-        self.log.await.expect("the task that had the log panicked")
+        self.commit
+            .await
+            .expect("the task that takes the entries panicked")
     }
 }
 
@@ -121,8 +124,8 @@ struct InFlight {
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Taking<F, R> {
     /// Takes the entries of the stream until it ends, or until `ctx` is cancelled, which ends it. Returns
-    /// the log once every entry in flight is durable, or dropped.
-    async fn take_entries(mut self, ctx: CancellationToken) -> (Log, CommitOffset) {
+    /// what is committed once every entry in flight is durable, or dropped.
+    async fn take_entries(mut self, ctx: CancellationToken) -> CommitOffset {
         let mut cancelled = std::pin::pin!(ctx.cancelled());
         while let Some(stream) = &mut self.stream {
             tokio::select! {
@@ -136,7 +139,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Taking<F, R> {
             let appended = next_appended(&mut self.in_flight).await;
             self.on_appended(appended);
         }
-        (self.log, self.commit)
+        self.commit
     }
 
     /// The oldest entry in flight is durable, at this offset, or the log dropped it.
@@ -144,7 +147,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Taking<F, R> {
         match appended {
             Ok(first) => {
                 // With those after it that the same sync made durable
-                let last = self.log.reader().durable_offset();
+                let last = self.log.durable_offset();
                 let durable = self.in_flight.partition_point(|entry| entry.offset <= last);
                 self.in_flight.drain(..durable);
                 self.commit_heard();
@@ -208,7 +211,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Taking<F, R> {
         );
         self.follows.set(true);
 
-        let next = self.log.reader().next_offset();
+        let next = self.log.next_offset();
         if entry.offset < next {
             tracing::debug!(
                 namespace = shard.inner.namespace,
@@ -219,7 +222,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Taking<F, R> {
             );
             // It holds what a snapshot brought too. An entry in flight gets its ack once it is
             // durable
-            let held = self.log.reader().durable_offset();
+            let held = self.log.durable_offset();
             if entry.offset <= held
                 && let Some(stream) = &mut self.stream
             {
@@ -240,7 +243,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Taking<F, R> {
             });
         }
         if let Some(previous_crc) = request.previous_entry_crc
-            && self.log.reader().last_offset() == INVALID_OFFSET
+            && self.log.last_offset() == INVALID_OFFSET
             && self.in_flight.is_empty()
         {
             // The log is empty, and has no entry before this one, as after a snapshot: only the
@@ -265,7 +268,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Taking<F, R> {
     /// An entry is committed here once the leader committed it, and it is durable
     /// here: the log never drops it from then on.
     fn commit_heard(&mut self) {
-        let durable_offset = self.log.reader().durable_offset();
+        let durable_offset = self.log.durable_offset();
         let offset = self.commit.heard().min(durable_offset);
         self.commit.commit(offset);
     }

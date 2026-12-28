@@ -19,7 +19,7 @@ use oxia_db::{Database, DbReader};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::log::LogReader;
+use crate::log::Log;
 use crate::replication::ReplicationProvider;
 use crate::state::{OpenFiles, Outcome, State, Stream};
 use crate::{Role, Shard, SplitRange};
@@ -40,9 +40,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> State<F, R> for NotMembe
         db.reader()
     }
 
-    fn log(&self) -> &LogReader {
+    fn log(&self) -> &Log {
         let (log, _, _) = &self.files;
-        log.reader()
+        log
     }
 
     async fn stop(self) -> OpenFiles<F> {

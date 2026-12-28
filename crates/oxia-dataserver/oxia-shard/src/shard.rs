@@ -33,7 +33,7 @@ use tokio::sync::Mutex;
 
 use crate::director::RoleCounts;
 use crate::error::ShardError;
-use crate::log::{Log, LogReader, WatchedOffset};
+use crate::log::{Log, WatchedOffset};
 use crate::replication::ReplicationProvider;
 use crate::state::ShardState;
 use crate::state::State;
@@ -95,7 +95,7 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     /// The database and the log since the files opened last, for the tests, which look at them in any
     /// state.
     #[cfg(any(test, feature = "test-util"))]
-    pub(crate) files: RefCell<Option<(WeakDbReader<F>, LogReader)>>,
+    pub(crate) files: RefCell<Option<(WeakDbReader<F>, Log)>>,
 }
 
 /// What a shard is now, for its changes, and for those who don't wait for them: the clients, and who asks for
@@ -111,7 +111,7 @@ pub(crate) enum CurrentState<F: Fs + 'static, R: ReplicationProvider + 'static> 
     Transitioning {
         role: Role,
         term: i64,
-        log: LogReader,
+        log: Log,
         /// What the change waits for another server in, which may be gone.
         ctx: CancellationToken,
     },
@@ -274,7 +274,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         match log.await {
             Ok(log) => {
                 #[cfg(any(test, feature = "test-util"))]
-                (self.inner.files).replace(Some((db.reader().downgrade(), log.reader().clone())));
+                (self.inner.files).replace(Some((db.reader().downgrade(), log.clone())));
                 Ok((log, db, commit))
             }
             Err(error) => {
