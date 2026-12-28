@@ -50,7 +50,7 @@ use crate::{DirectorConfig, Role, ShardLifecycle, ShardRole};
 /// state to the next, one at a time, in the order in which they come. Each goes on to its end also if its
 /// caller goes away, but for [`become_leader`](crate::ShardControl::become_leader), which ends with its call.
 ///
-/// Of them, only `become_leader` waits for another server, and a later term ends it as it comes: a snapshot
+/// Of them, only `become_leader` waits for another server, and the others wait for it: a snapshot
 /// [loads](crate::ShardReplication::install_snapshot) beside the others, and changes the shard once it is
 /// whole, and a follower joins beside them too.
 ///

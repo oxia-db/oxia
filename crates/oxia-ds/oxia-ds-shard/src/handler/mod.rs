@@ -25,9 +25,9 @@
 //! A call that changes the shard runs in a task of the shard, which goes on to its end also if the caller goes
 //! away. It takes the `control`, which orders the changes, then calls the [state](crate::Shard::state) of the
 //! shard by the same trait, for which the files open if they aren't open. The state has the shard become the
-//! next one. A direct call doesn't wait: it goes to the state that the shard has [now](crate::Shard::current), and goes on
-//! with that while the shard changes. So do the calls of the coordinator that only a leader takes. A snapshot loads
-//! beside the others, and takes the `control` only once it is whole.
+//! next one. A direct call doesn't wait: it goes to the state that the shard has [now](crate::Shard::current),
+//! and goes on with that while the shard changes. So do the calls of the coordinator that only a leader takes.
+//! A snapshot loads beside the others, and takes the `control` only once it is whole.
 
 mod control;
 mod reader;

@@ -92,12 +92,12 @@ The crates of the data server (`crates/oxia-ds/`) go further (D52):
   what is a line or two, or has one user, is with that user. A part that has files of its own is a directory, e.g.
   `state/`.
 - **Ownership**: a directory is inside the one of its owner, e.g. the quorum in `leader/`, as only a leader has one.
-  What several own is in the nearest directory that they share.
+  What several own is in the nearest directory that they share. Who opens something closes and deletes it too.
 - **Names**: the directory of a type is its name in lower case, without a `_`, e.g. `leader/` and `follower/`.
 - **Traits**: a trait is for what several types implement, or for what another crate calls:
   then the trait has the full name and the type a short one, e.g. `Database` and `Db`. Without a trait, the docs
   of the `mod.rs` say what its main type does. The `impl`s are in the files of the types, and a trait that is private
-  to the crate is with its module.
+  to the crate is with its module, or in `lib.rs` after the others that the same type has.
 - **Configuration**: it is in a file of its own, e.g. `config.rs`, apart from what is made of it. Its type is a
   `Config`, e.g. `DataSlotConfig`, never `Options`.
 

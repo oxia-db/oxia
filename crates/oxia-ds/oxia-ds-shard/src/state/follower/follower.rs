@@ -64,8 +64,8 @@ enum FollowerStream {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
-    /// The follower of `storage`, whose state has closed: see [`follow`](crate::state::follow). Without a `stream`, it waits for
-    /// one.
+    /// The follower of `storage`, whose state has closed: see [`follow`](crate::state::follow). Without a
+    /// `stream`, it waits for one.
     pub(in crate::state) fn new(
         shard: &Shard<F, R>,
         storage: Storage<F>,
@@ -105,7 +105,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
     /// Whether a stream of the leader is open.
     pub(crate) fn is_streaming(&self) -> bool {
         let running = self.running.borrow();
-        matches!(&*running, Some((FollowerStream::Streaming(worker), _)) if worker.is_streaming())
+        matches!(&*running, Some((FollowerStream::Streaming(receiver), _)) if receiver.is_streaming())
     }
 }
 
@@ -135,7 +135,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Fo
         let (stream, worker) = running.ok_or(ShardError::Closed)?;
         let commit = match stream {
             FollowerStream::Idle(commit) => Ok(commit),
-            FollowerStream::Streaming(worker) => worker.close().await,
+            FollowerStream::Streaming(receiver) => receiver.close().await,
         };
         let (log, db) = (self.log.clone(), worker.close().await?);
         let commit = commit?;

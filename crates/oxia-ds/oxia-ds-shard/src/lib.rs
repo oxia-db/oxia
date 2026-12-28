@@ -411,12 +411,12 @@ pub trait ShardReplication {
     /// - [`ShardError::ChangeFailed`]: the log failed.
     async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError>;
 
-    /// Serves the replication stream of the leader of the shard in `term`, as Go's `AppendEntries`: the shard appends the entries
-    /// that the leader sends, and acks them once durable, until the stream ends. It returns once the stream has
-    /// begun, for the shard to take other calls: the promise is kept as it ends. A stream of the
-    /// leader of the term replaces the one it opened before. A leader of the term steps down first.
-    /// A stream of the parent of a split has the range of the child, `split`: the shard keeps what
-    /// is in it of the entries that it applies, until its next term.
+    /// Serves the replication stream of the leader of the shard in `term`, as Go's `AppendEntries`: the shard
+    /// appends the entries that the leader sends, and acks them once durable, until the stream ends. It returns
+    /// once the stream has begun, for the shard to take other calls: the promise is kept as it ends. A stream
+    /// of the leader of the term replaces the one it opened before. A leader of the term steps down first. A
+    /// stream of the parent of a split has the range of the child, `split`: the shard keeps what is in it of
+    /// the entries that it applies, until its next term.
     ///
     /// # Errors
     ///

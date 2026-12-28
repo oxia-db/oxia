@@ -46,8 +46,9 @@ pub(crate) struct Loaded<F: Fs + 'static, R: ReplicationProvider + 'static> {
 /// split child, whose range is that of `split`, takes only this range of the snapshot, which is of the parent.
 ///
 /// The snapshot loads beside the shard, which goes on, and takes other changes: a leader can take its time for a
-/// chunk, or be gone. It takes no longer than the shard is open. Once it is whole, and the one of the child, a
-/// change has it [take the place](swap) of the log and of the database.
+/// chunk, or be gone. It has files from the start, before the first chunk, and takes no longer than the shard
+/// is open. Once it is whole, and the one of the child, a change has it [take the place](swap) of the log and
+/// of the database.
 ///
 /// An install that ends before that leaves the shard with all that it had. An election counts on that: a member
 /// that answered with less than it acknowledged could cost the shard entries that are committed. So does a

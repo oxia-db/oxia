@@ -34,7 +34,7 @@ There is no reflection service.
 | Keep-alive | Pings accepted no more often than every 5 s, and without an open stream. The clients ping every 10 s, with a timeout of 3 s. |
 | Size of a response | `Read` and `List`: up to 2 MiB each. `RangeScan`: 1,000 records or 2 MiB. |
 | Writes in flight on a `WriteStream` | 1,024. |
-| Request headers | `shard-id`, `namespace`, `term`, `instance-id`, and the four split headers (`split-hash-range-min`, `-max`, `split-parent-hash-range-min`, `-max`). |
+| Request headers | `shard-id`, `namespace`, `term`, `instance-id`, and the four split headers (`split-hash-range-min`, `-max`, `split-parent-hash-range-min`, `-max`). A Rust member wants the `term` of a replication stream, which the leaders send since v0.9.0: one before that can't lead it. |
 | TLS | TLS 1.2 at least; the key pair is read again at each handshake; client certificates optional, verified when given a CA, or required. |
 | Authentication | A bearer token in `authorization`, verified against the OIDC issuers configured. Any failure is `UNAUTHENTICATED`. |
 | Instance id, internal port | Every call but `Handshake`, and `Check` and `Watch` of the health service, carries `instance-id`, compared with the `MANIFEST` (§2). |

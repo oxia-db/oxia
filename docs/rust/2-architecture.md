@@ -254,21 +254,25 @@ the result. Here a lock is left for the changes alone, `control`, a fair mutex t
 change at a time has it, in the order in which they came, across all that it waits for: flushes, syncs
 and RPCs. The clients don't take it.
 
-Each call of the coordinator, and of a leader on another server, is a method of the shard
-(`handler/control.rs`, `handler/replication.rs`), which does this itself, from top to bottom, in a task of
-the shard, which goes on to its end also if the caller goes away:
+**The shard decides when a call runs, and the state what it does.** Every call is a method of the shard
+(`handler/`), and each of its functions has no logic of its own: it gets the state, and makes the same call on it.
+`ShardState` has the traits of the shard, for each of its callers: the macro `enum_dispatch` passes a call on to the
+state that it is. Each state implements the calls that it takes, in its own file, and refuses the others. The
+traits refuse by default, with the role of the shard, so that only `Leader` has the calls of the clients.
 
-1. It takes the `control`.
-2. It gets the state of the shard, for which the files open if they aren't open.
-3. It checks what is the same in every state: the term of a new term or of a deletion, and the features
-   that a new term pins. A deletion is all here.
-4. It makes the same call on the state. `ShardState` has the traits of the shard, `ShardControl` and
-   `ShardReplication`: the macro `enum_dispatch` passes a call on to the state that it is. Each state
-   implements the calls that it takes, in its own file, and refuses the others.
+A change, of the coordinator or of a leader on another server, runs in a task of the shard, which goes on to its end
+also if the caller goes away. It takes the `control`, and then has the state, for which the files open if they
+aren't open. What several states do for a change is in one function each, in `state/state.rs`, right under the table
+of what each change does in each state: the checks of a new term, the fence in it, the truncation, and the start of
+a stream.
+
+**Who opens the files closes and deletes them**: the shard. It opens its `Storage`, which is the log, the database,
+and what is committed, and passes it from one state to the next. So a deletion is the shard's too, the same in every
+state.
 
 **A state changes the shard itself.** It looks first whether it takes the call, and to refuse it is to return:
 nothing happened. Otherwise it closes (`ShardLifecycle::close`), which ends its parts and gives its `Storage`
-out of it: the log, the database, and what is committed, all open. Whoever has that has the shard become the
+back, still open. Whoever has that has the shard become the
 next state (`become_fenced`, `become_follower`, `become_leading`, `become_closed`), also if the change fails.
 Until then the shard keeps the one that has closed, which still tells its term and how far its log is. So
 there is always a state while the files are open, and whoever hears the answer finds the shard in the next
@@ -279,28 +283,28 @@ later change hears that the shard is closed: the process ends then. A
 deletion leaves no state, and cancels the context of the shard, which then takes no call: a new term
 that waits behind it hears so, and the coordinator, which repeats it, gets a new member, which is empty.
 
-**What doesn't take the `control`.** The calls that only a leader takes, to attach a follower, to detach an
-observer or to freeze the writes, go to the leader directly, as those of the clients: they leave the state
-where it is. The term ends them as it ends. And a snapshot loads without it (§3.4).
+**What doesn't take the `control`.** The calls of the clients, and those that only a leader takes, to attach a
+follower, to detach an observer or to freeze the writes, go to the state that the shard has now, and go on with it
+while the shard changes: they leave the state where it is. The term ends them as it ends. And a snapshot loads
+without it (§3.4).
 
 What the director holds is the `Shard`, which has the trait of each caller. It is a handle, whose
 clones are the same shard: the calls, the changes and the parts of the shard hold it too, for its id,
 its namespace, its configuration, its tasks, what it shows, and its metrics.
 
 A shard ends by its close, or by its deletion. It doesn't end as its last holder goes. The close cancels its
-context, so that the changes that wait hear that the shard is closed, waits for the one that runs and for the
-snapshots that load, and then closes the state and the files. It leaves no state: a leader has its quorum,
-which holds the shard, so the two would keep each other for ever. The slot drops its shutdown once its grace
-is over, and closes its shards again as it stops. So the files close in a task of the shard, which goes on if
-the close is dropped, and which the next close waits for. No part of a shard asks it for a change, or closes
-it: a change waits for the parts, which would wait for the change.
+context, waits for the change that runs and for the snapshots that load, and then closes the state and the files.
+The changes that wait for the `control` hear that the shard is closed once the one before them has ended. It leaves no
+state: a leader has its quorum, which holds the shard, so the two would keep each other for ever. The director closes
+its shards at the same time, each in a task of its own that goes on to its end: the slot drops its shutdown once its
+grace is over, and the close of the director as the slot stops waits for those that still run. A director that is
+dropped without its close, as by a panic, has each shard forget its state, which gives back the files and the memory.
+No part of a shard asks it for a change, or closes it: a change waits for the parts, which would wait for the change.
 
 **What the terms order.** A leader calls this member only once the coordinator has had its answer to the
-new term, and each state refuses a call of an earlier term. Only a leader that doesn't say its term, as an
-old Go one, could be taken for another. So the shard compares what it shows as such a stream or snapshot
-comes, and as it has the control: if its term is a later one, or it leads since, the stream is of an earlier
-leader, and ends. A term that the coordinator repeats, as its answer was lost, fences the shard again: a
-stream that the new leader opened meanwhile ends, and the leader opens the next one.
+new term, and each state refuses a call of another term. Every leader says its term, in the header of the stream
+and in each message ([compatibility](4-compatibility.md) §1). A term that the coordinator repeats, as its answer was
+lost, fences the shard again: a stream that the new leader opened meanwhile ends, and the leader opens the next one.
 
 **Who doesn't wait.** The clients and `GetStatus` wait for no change: they look at the state of the
 shard itself, in a `RefCell` that is borrowed only for that. A leader has what its clients need, which is
@@ -328,30 +332,27 @@ it, or it belongs to a change, and no `RefCell` is borrowed across one.
 on other servers change its state, each in its turn. The data path calls directly: the clients
 call the leader, and the entries of a stream go to its worker. Everything else is called by
 its methods too. What has to wait for the disk, the network or the clock is a worker: a
-coroutine that waits, then calls a method. It is named for what it does, as `take_entries` or
+coroutine that waits, then calls a method. It is named for what it does, as `replication_receiver` or
 `expire_sessions`, and gets no commands by a channel.
 
 **What waits for another server.** That server may be gone, and its connection can seem alive for two and a
 half minutes, until its TCP keep-alives have gone unanswered (`oxia_rpc::grpc::TCP_KEEPALIVE_IDLE`). So as
 little as can be holds up a change:
 
-- **A snapshot** loads beside the state, and takes the `control` only once it is whole (§3.4). A leader that
-  sends nothing more holds up neither a later term, nor its own next snapshot. Its files stay until its
-  connection ends, or until the shard closes, or is deleted. Both end the snapshots that load, and wait for
-  them: the deletion once it has succeeded, so that one that fails leaves them to go on.
-- **A follower that joins** is waited for beside the changes, as long as the term lasts, and 30 s at most. One
+  - **A snapshot** loads beside the state, and takes the `control` only once it is whole (§3.4). A leader that
+  sends nothing more holds up neither a later term, nor its own next snapshot. It has files as it comes, before
+  its first chunk. They stay until its connection ends, or until the shard closes, or is deleted. Both end the
+  snapshots that load, and wait for them: the deletion once it has succeeded, so that one that fails leaves them
+  to go on. - **A follower that joins** is waited for beside the changes, as long as the term lasts, and 30 s at
+  most. One
   member at a time joins, or is removed. A join goes on without its caller, as the follower truncates its log
   all the same, and would refuse to do it again.
 - **An election** alone waits for its followers with the `control`: the shard gives its log and its database
   to the quorum meanwhile. It ends with its call, whose context it has, and with the shard. The coordinator
   gives a call 30 s, which the server keeps by itself, but for the election of a split child, which has no
-  limit. A later term ends it at once, but for what the election does on its own disk, before it waits for
-  the `control` itself, and so does the deletion of a later term: the shard has the context of the election
-  that runs, which is of the term that the shard shows. An election that still waits behind another change
-  isn't ended: a coordinator sends one at a time, and it ends with its call. The shard is then fenced in the
-  term of the election, with all of its entries, also the one that the election proposed, and the later term
-  goes on from there. A term that the shard would refuse, for a feature that this binary doesn't support,
-  ends nothing, and nor does the same term. An election whose caller is gone logs its failure itself.
+  limit. A later term, or a deletion, waits for it until then: a coordinator sends one election at a time. The
+  shard is then fenced in the term of the election, with all of its entries, also the one that the election
+  proposed, and the later term goes on from there. An election whose caller is gone logs its failure itself.
 
 Nothing else ends a change of the shard: one that waits has its turn also if its caller is gone. A
 truncation whose leader is gone cuts nothing under the stream of the next one, as a shard whose stream is
@@ -399,8 +400,8 @@ Director          the shards of a data slot, by their id
 └─ Shard          a shard, whose changes have its state in turn, one of:
    ├─ NotMember   the Log and the database
    ├─ Fenced      the worker
-   ├─ Follower    the worker, and the EntriesWorker of a stream, which appends to the Log
-   └─ Leader      the worker, Quorum, which appends to the Log and has a Downstream for each
+   ├─ Follower    the worker, and the ReplicationReceiver of a stream, which appends to the Log
+   └─ Leader      the worker, Quorum, which appends to the Log and has a ReplicationSender for each
                   other member, Sessions
 
 worker            ApplyWorker, which applies the Log to the database, and has that meanwhile
@@ -408,7 +409,7 @@ worker            ApplyWorker, which applies the Log to the database, and has th
 
 **One log, and one that appends to it.** On a leader, that is the quorum, and on a follower, the worker of a
 stream. Nobody appends to it in the other states. Everyone else reads it (§4), and who does follows it with a
-cursor of its own: a `Downstream` sends its member what is on this server's disk, and the worker that applies
+cursor of its own: a `ReplicationSender` sends its member what is on this server's disk, and the worker that applies
 does so with what a majority holds. So a slow one only falls behind by itself.
 
 **One worker applies.** `ApplyWorker` waits for the commit offset, and applies the committed
@@ -424,16 +425,16 @@ is a new one. Everyone else gets a reader.
 
 Who appends to the log has nothing of the database: neither the quorum, nor
 the worker of a stream. A leader gives a reader of it to those of its parts that need one: each
-downstream, for the snapshot of a member behind the log, and two of its own tasks (below),
+sender, for the snapshot of a member behind the log, and two of its own tasks (below),
 the record of the checksums and the deferred filter of a split child.
 
 What a state has beside its worker:
 
 | Part | Of | What it does |
 |---|---|---|
-| `EntriesWorker` | A follower | Takes the entries of one stream of the leader. It appends the entries at the offsets that the leader gave them, acknowledges those that are durable, and moves the quorum commit offset to what the leader committed. |
+| `ReplicationReceiver` | A follower | Takes the entries of one stream of the leader. It appends the entries at the offsets that the leader gave them, acknowledges those that are durable, and moves the quorum commit offset to what the leader committed. |
 | `Quorum` | A leader | Appends the proposals to the log until the term ends, counts the members that hold each entry, and moves the quorum commit offset once a majority does. |
-| `Downstream` | The quorum of a leader, one for each other member | Sends the member the durable entries after its last ack, and a snapshot first to one behind the log. The acks of a follower are votes of the quorum; those of an observer, such as the member of a split child, are not. |
+| `ReplicationSender` | The quorum of a leader, one for each other member | Sends the member the durable entries after its last ack, and a snapshot first to one behind the log. The acks of a follower are votes of the quorum; those of an observer, such as the member of a split child, are not. |
 | `Sessions` | A leader | Creates the sessions of the clients during its term, keeps them alive, closes them, and expires those that are due. The sessions themselves are records of the database (§5), from which the next leader restores them. |
 
 A part closes in one way: it cancels its context, which ends those of its own parts too,
@@ -468,10 +469,10 @@ holds, if it is one of the term:
   has applied the entry. One that the log drops fails, with those after it. The writes in
   flight are with this worker: if it panics, they go with it, and their promises say that
   they weren't applied, as for one that the term ended before.
-- An ack is the vote of a follower, which the task of its `Downstream` gives as it reads it.
+- An ack is the vote of a follower, which the task of its `ReplicationSender` gives as it reads it.
 
 Those that come together count once: the worker counts after it has taken every append that
-is settled, and a downstream after it has read every ack that is there, as the last one
+is settled, and a sender after it has read every ack that is there, as the last one
 confirms those before it. A count wakes whoever waits for the commit offset, and calls
 nobody, so nothing comes back into the state while it is borrowed.
 
@@ -486,7 +487,7 @@ that a client that writes much holds up neither the disk, nor the members, nor t
 shards.
 
 As the term ends, a write that waits for room is in no log, and whoever made it hears that
-the shard doesn't lead. The worker then ends the downstreams, which give their last acks, waits
+the shard doesn't lead. The worker then ends the senders, which give their last acks, waits
 until the entries in flight are durable, or dropped, and counts once more. The leader goes on
 once the worker has ended: nothing of the quorum is then on its way to the log. The one that applies ends too:
 whoever waits for an entry that it didn't apply hears so, with its offset.
@@ -567,7 +568,7 @@ without an entry that is committed ([compatibility](4-compatibility.md) §2.3).
 member acknowledged: the leader counts on those, though the term is still the same. So the shard checks it
 once it has the `control`, and refuses it if
 
-- it isn't of the term of the shard, or its leader, which doesn't say it, isn't the one of the shard any more;
+- it isn't of the term of the shard;
 - a stream of the leader is open;
 - it leads the term itself;
 - the member applied more than the snapshot holds;
@@ -615,8 +616,8 @@ open: once it is closed, the cursors end, and it only tells how far it went.
 
 | Offset | The entry is | Who moves it | Who waits for it |
 |---|---|---|---|
-| `durable_offset` | On this server's disk. | The log. | The downstreams, and the quorum: it is this server's vote. |
-| The commit offset, `CommitOffset` | On the disks of a majority, and on this one. The log never drops it, by a truncation or a recovery. | The state of the shard, which has it beside the log: the quorum counts the members, and a worker of a stream hears it from the leader. | The worker that applies. A downstream passes it on to its member. |
+| `durable_offset` | On this server's disk. | The log. | The senders, and the quorum: it is this server's vote. |
+| The commit offset, `CommitOffset` | On the disks of a majority, and on this one. The log never drops it, by a truncation or a recovery. | The state of the shard, which has it beside the log: the quorum counts the members, and a worker of a stream hears it from the leader. | The worker that applies. A sender passes it on to its member. |
 | `applied_offset` | In the database. | The worker that applies. | The log, which trims up to it. |
 
 The one that a follower hears from its leader can be past what the follower holds. `CommitOffset` keeps that
