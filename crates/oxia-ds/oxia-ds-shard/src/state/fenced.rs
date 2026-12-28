@@ -64,13 +64,15 @@ pub(crate) struct Fenced<F: Fs + 'static, R: ReplicationProvider + 'static> {
     shard: Shard<F, R>,
     term: i64,
     log: Log,
+    has_followed: bool,
     /// What applies the entries, and what is committed. None once it has closed.
     running: Cell<Option<(ApplyWorker<F>, CommitOffset)>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
-    /// The shard of `storage`, whose state has closed, or that just opened.
-    pub(crate) fn new(shard: &Shard<F, R>, storage: Storage<F>) -> Self {
+    /// The shard of `storage`, whose state has closed, or that just opened. It may have
+    /// [followed](ShardLifecycle::has_followed) the leader of the term before.
+    pub(crate) fn new(shard: &Shard<F, R>, storage: Storage<F>, has_followed: bool) -> Self {
         let Storage { log, db, commit } = storage;
         let term = db.reader().term().number;
         let ctx = shard.inner.tasks.ctx().child_token();
@@ -80,6 +82,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
             shard: shard.clone(),
             term,
             log,
+            has_followed,
             running: Cell::new(Some((worker, commit))),
         }
     }
@@ -98,6 +101,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Fe
 
     fn log(&self) -> &Log {
         &self.log
+    }
+
+    fn has_followed(&self) -> bool {
+        self.has_followed
     }
 
     async fn close(&self) -> Result<Storage<F>, ShardError> {

@@ -225,20 +225,26 @@ async fn a_snapshot_that_is_late_does_not_drop_entries_of_an_earlier_term() {
     }
 }
 
-/// So do they if the call of the snapshot itself is late, and comes once the member follows.
+/// So do they if the call of the snapshot itself is late, and comes once the member follows, or once it is fenced
+/// again in the term, whose leader it told that it has them.
 #[compio::test]
 async fn a_snapshot_that_comes_late_does_not_drop_entries_of_an_earlier_term() {
-    simulate(async |env| {
-        let fc = env.replicating_follower().await;
-        env.append_uncommitted_entries(&fc, 9).await;
-        new_term(&fc, 2).await.unwrap();
-        assert_eq!(fc.truncate(2, 7).await.unwrap(), 7);
-        let chunks = chunks_after(&env, 2, 0..5).await;
-        assert_outdated(env.install_snapshot(&fc, &chunks).await, 4);
-        assert_eq!(get_status(&fc).await.unwrap().head_offset, 7);
-        fc.close().await;
-    })
-    .await;
+    for fences in 0..3 {
+        simulate(async |env| {
+            let fc = env.replicating_follower().await;
+            env.append_uncommitted_entries(&fc, 9).await;
+            new_term(&fc, 2).await.unwrap();
+            assert_eq!(fc.truncate(2, 7).await.unwrap(), 7);
+            for _ in 0..fences {
+                new_term(&fc, 2).await.unwrap();
+            }
+            let chunks = chunks_after(&env, 2, 0..5).await;
+            assert_outdated(env.install_snapshot(&fc, &chunks).await, 4);
+            assert_eq!(get_status(&fc).await.unwrap().head_offset, 7, "{fences}");
+            fc.close().await;
+        })
+        .await;
+    }
 }
 
 /// While a stream of the leader is open, no snapshot takes its place, whatever it holds.

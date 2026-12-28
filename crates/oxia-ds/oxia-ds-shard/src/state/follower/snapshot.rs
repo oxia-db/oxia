@@ -26,7 +26,7 @@ use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::shard::Storage;
 use crate::state::{ShardState, check_term};
-use crate::{Role, Shard, ShardLifecycle, ShardRole, SplitRange};
+use crate::{Shard, ShardLifecycle, SplitRange};
 
 /// A snapshot that is on disk, whole, beside the log and the database of the shard.
 pub(crate) struct Loaded<F: Fs + 'static, R: ReplicationProvider + 'static> {
@@ -183,12 +183,12 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
     //
     // The leader counts on what the member applied, and on what it acknowledged in the term, which can be entries
     // of an earlier one too. So the member keeps the entries past the snapshot if the last is of the term, if it
-    // follows the leader, as it then has nothing else, or if the shard has changed since. Others are of before the
+    // has followed the leader, as it then has nothing else, or if the shard has changed since. Others are of before the
     // term, and may go
     let (log, offset) = (state.log(), loaded.applied_offset);
     let last = log.last_entry_id().await?;
     let has_changed = !Rc::ptr_eq(state, &loaded.came);
-    let is_of_leader = last.term == state.term() || state.role() == Role::Follower || has_changed;
+    let is_of_leader = last.term == state.term() || state.has_followed() || has_changed;
     let is_past = last.offset > offset && is_of_leader;
     // A stream since, for a child of the parent: the snapshot has the records of the other child
     let has_range = split.is_none() || split == loaded.split.as_ref();

@@ -318,10 +318,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// The shard is fenced in the term that the database of `storage` recorded, or no member without one. Its
     /// state has closed, or its files just opened.
     pub(crate) fn become_fenced(&self, storage: Storage<F>) {
-        let next = if storage.db.reader().term().number == INVALID_TERM {
+        let term = storage.db.reader().term().number;
+        let next = if term == INVALID_TERM {
             NotMember::new(self, storage).into()
         } else {
-            Fenced::new(self, storage).into()
+            // The coordinator can repeat a term whose leader the member follows already
+            let before = self.inner.state.borrow().clone();
+            let has_followed =
+                before.is_some_and(|before| before.term() == term && before.has_followed());
+            Fenced::new(self, storage, has_followed).into()
         };
         self.change_state(Some(next));
     }

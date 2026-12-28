@@ -475,6 +475,12 @@ pub(crate) trait ShardLifecycle<F: Fs + 'static>: ShardRole {
     /// The log, which tells how far it went also once the state has closed.
     fn log(&self) -> &Log;
 
+    /// Whether the member has followed the leader of the term, also if it is fenced again in that term since. The
+    /// leader then counts on the log, also on its entries of earlier terms: the member told it that it has them.
+    fn has_followed(&self) -> bool {
+        false
+    }
+
     /// Ends what runs in the state, and gives back the files, still open, for the next state. Whoever calls it
     /// has the shard become that one, whatever fails.
     ///

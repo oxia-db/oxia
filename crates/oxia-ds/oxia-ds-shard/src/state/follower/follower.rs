@@ -128,6 +128,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Fo
         &self.log
     }
 
+    fn has_followed(&self) -> bool {
+        self.follows.get()
+    }
+
     /// Ends the stream, if one is open, and waits for the entries in flight. The log then ends where the
     /// member says it does.
     async fn close(&self) -> Result<Storage<F>, ShardError> {
