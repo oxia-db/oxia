@@ -158,6 +158,15 @@ standby: it ends the elections and the calls of what it managed, then waits for 
 leadership again, and a document that can't be read is tried again until someone repairs
 it. Its ports, its health and its metrics serve meanwhile.
 
+What a coordinator that led still has on its way can't change the status any more once
+another one leads: that one stores the status before anything else, also as it is, and
+the store on its way is for the version before. On Kubernetes, where a store that changes
+nothing keeps the version, the status has an annotation with the leadership that stored
+it. A coordinator that loads the status first can still store it, such as one of Go that
+hasn't heard yet that it lost its Lease (oxia#2536). The one that leads finds it out with
+its next store, which fails: it closes the cluster, and starts another one from what is
+stored, which verifies every shard.
+
 ### 3.3 The wire
 
 - **To the data servers**: the client side of `OxiaCoordination`, with the `instance-id`
