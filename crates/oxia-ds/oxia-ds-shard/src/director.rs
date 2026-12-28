@@ -17,6 +17,8 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oxia_async::CancellationToken;
 use oxia_ds_key::validation::validate_namespace;
@@ -24,8 +26,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::role_counts::RoleCounts;
-use crate::{DirectorConfig, LeaderCount, Shard, ShardDirector};
+use crate::{DirectorConfig, Shard, ShardDirector};
 
 /// The [`ShardDirector`] of a data slot, which owns it.
 ///
@@ -39,19 +40,30 @@ pub struct Director<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// shards close last.
     ctx: CancellationToken,
     config: Rc<DirectorConfig<F, R>>,
-    /// Each shard counts itself there.
-    role_counts: Rc<RoleCounts>,
+}
+
+/// How many shards of a data slot lead now. The clones share the count, which any thread can read, as the ctl
+/// slot does to place a new shard: the metrics only go out.
+#[derive(Debug, Clone, Default)]
+pub struct LeaderCount(pub(crate) Arc<AtomicUsize>);
+
+impl LeaderCount {
+    /// The number of shards that lead.
+    #[must_use]
+    pub fn get(&self) -> usize {
+        // Relaxed: it guards no other data
+        self.0.load(Ordering::Relaxed)
+    }
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
-    /// The director of a data slot, without any shard yet. Those that lead count in `leaders`.
+    /// The director of a data slot, without any shard yet.
     #[must_use]
-    pub fn new(config: DirectorConfig<F, R>, leaders: LeaderCount) -> Self {
+    pub fn new(config: DirectorConfig<F, R>) -> Self {
         Director {
             shards: RefCell::default(),
             ctx: CancellationToken::new(),
             config: Rc::new(config),
-            role_counts: Rc::new(RoleCounts::new(leaders)),
         }
     }
 }
@@ -112,7 +124,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
             id,
             namespace,
             Rc::clone(&self.config),
-            Rc::clone(&self.role_counts),
         );
         *place = Some(shard.clone());
         Ok(shard)

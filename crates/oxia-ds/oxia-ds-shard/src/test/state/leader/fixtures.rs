@@ -44,7 +44,7 @@ use crate::replication::tests::FakeReplicationProvider;
 use crate::state::leader::Leader;
 use crate::tests::files::Files;
 use crate::tests::new_shard;
-use crate::{DirectorConfig, LogConfig, Shard};
+use crate::{DirectorConfig, LeaderCount, LogConfig, Shard};
 
 pub(crate) const NAMESPACE: &str = "default";
 
@@ -86,6 +86,7 @@ impl Env {
             log_buffer: self.log_buffer.clone(),
             replication_provider: Rc::clone(&self.replication_provider),
             checksum_interval: self.checksum_interval,
+            leaders: LeaderCount::default(),
         }
     }
 

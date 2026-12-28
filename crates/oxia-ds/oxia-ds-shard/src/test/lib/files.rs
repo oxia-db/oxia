@@ -38,7 +38,7 @@ use crate::state::leader::Leader;
 use crate::state::leader::quorum::Quorum;
 use crate::state::{CommitOffset, now_millis};
 use crate::tests::new_shard;
-use crate::{DirectorConfig, LogConfig, Shard, ShardLifecycle};
+use crate::{DirectorConfig, LeaderCount, LogConfig, Shard, ShardLifecycle};
 
 /// The log, the database and what is committed, which a test takes apart.
 pub(crate) type OpenFiles<F> = (Log, Db<F>, CommitOffset);
@@ -80,6 +80,7 @@ pub(crate) async fn open_on(
         log_buffer: log_buffer(),
         replication_provider,
         checksum_interval: None,
+        leaders: LeaderCount::default(),
     };
     let shard = new_shard(id, NAMESPACE, config);
     let key_sorting = Some(Encoder::Hierarchical);

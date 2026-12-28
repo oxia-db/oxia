@@ -152,16 +152,16 @@ async fn a_close_after_one_that_was_dropped_behind_a_change_closes_the_files() {
 async fn a_director_that_is_dropped_gives_back_the_files_of_its_shards() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
-        let role_counts = Rc::clone(&sd.inner.role_counts);
+        let leaders = sd.inner.config.leaders.clone();
         drop(sd);
         let sd = env.director.get(1).unwrap();
         sd.write_and_wait(puts(vec![put("k", "v")])).await.unwrap();
-        assert_eq!(role_counts.leaders.get(), 1);
+        assert_eq!(leaders.get(), 1);
         let db = sd.db().await.unwrap().downgrade();
         assert!(db.upgrade().is_some());
 
         drop(env);
-        assert_eq!(role_counts.leaders.get(), 0);
+        assert_eq!(leaders.get(), 0);
         for err in [
             sd.reading().await.unwrap_err(),
             sd.new_term(Some(2), None).await.unwrap_err(),

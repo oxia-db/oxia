@@ -146,8 +146,9 @@ pub fn new_director<F: Fs>(
         log_buffer: log_buffer(),
         replication_provider: GrpcReplicationProvider::new(None, String::new),
         checksum_interval: None,
+        leaders: LeaderCount::default(),
     };
-    let director = Director::new(config, LeaderCount::default());
+    let director = Director::new(config);
     for id in 0..ASSIGNED {
         director.assign(id);
     }
@@ -157,7 +158,7 @@ pub fn new_director<F: Fs>(
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
     /// How many shards the slot says to lead.
     pub(crate) fn leaders(&self) -> usize {
-        self.role_counts.leaders.get()
+        self.config.leaders.get()
     }
 
     pub fn databases(&self) -> &Factory<F> {

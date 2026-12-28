@@ -92,8 +92,9 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
             log_buffer,
             replication_provider,
             checksum_interval: config.checksum_interval,
+            leaders,
         };
-        let director = Rc::new(Director::new(director_config, leaders));
+        let director = Rc::new(Director::new(director_config));
         let assignments = Rc::new(SlotAssignments::new());
         let ctx = tasks.ctx().clone();
         let (followed, latest) = (Rc::clone(&assignments), shared.assignments.clone());

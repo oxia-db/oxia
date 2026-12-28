@@ -17,18 +17,20 @@ use std::time::Duration;
 
 use buffa::Message;
 use oxia_ds_db::tests::put;
+use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, CreateSessionResponse, NamespaceShardsAssignment, ShardAssignment,
     ShardAssignments, ShardAssignmentsRequest, WriteRequest,
 };
 use oxia_proto::replication::{
-    BecomeLeaderRequest, BecomeLeaderResponse, Feature, NewTermRequest, NewTermResponse,
+    BecomeLeaderRequest, BecomeLeaderResponse, DeleteShardRequest, DeleteShardResponse, Feature,
+    NewTermRequest, NewTermResponse,
 };
 
 use super::fixtures::{
-    BECOME_LEADER, DataDir, GET_SHARD_ASSIGNMENTS, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS,
-    bind_instance, boot, call, config, connect, coordinate, get_metrics, new_server,
-    new_term_request, ports, run_alone, seed_shard, standalone, start, value,
+    BECOME_LEADER, DELETE_SHARD, DataDir, GET_SHARD_ASSIGNMENTS, INSTANCE, NEW_TERM,
+    PUSH_SHARD_ASSIGNMENTS, bind_instance, boot, call, config, connect, coordinate, get_metrics,
+    new_server, new_term_request, ports, run_alone, seed_shard, standalone, start, value,
 };
 use super::standalone::ONE_SHARD;
 
@@ -99,6 +101,76 @@ fn check_series(text: &str, services: &[(&str, usize)]) {
         .iter()
         .map(|&(name, methods)| (name, methods * (3 + 17)));
     assert_eq!(series, expected.collect());
+}
+
+/// The shards of the server add up in the counts of those that lead and of those that don't, over their
+/// deletion too, and as one is made again.
+#[compio::test]
+async fn test_server_counts_its_shards_by_their_role() {
+    let dir = DataDir::for_child("shard-counts");
+    let test = "test_server_counts_its_shards_by_their_role";
+    if run_alone(module_path!(), test, &dir) {
+        return;
+    }
+    bind_instance(&dir).await;
+    let server = boot(new_server(config(2, &dir))).await.unwrap();
+    let metrics_port = server.metrics_port();
+    let counts = async || {
+        let text = get_metrics(metrics_port).await;
+        ["leaders", "followers"]
+            .map(|role| value(&text, &format!("oxia_server_{role}_count"), &[]).unwrap_or(0.0))
+    };
+    let coordinator = connect(server.internal_port());
+    let new_term = async |shard, term| {
+        let request = NewTermRequest {
+            shard,
+            ..new_term_request(term)
+        };
+        let _: NewTermResponse = coordinate(&coordinator, NEW_TERM, &request).await;
+    };
+    let lead = async |shard, term| {
+        let request = BecomeLeaderRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            shard,
+            term,
+            replication_factor: 1,
+            ..BecomeLeaderRequest::default()
+        };
+        let _: BecomeLeaderResponse = coordinate(&coordinator, BECOME_LEADER, &request).await;
+    };
+    let delete = async |shard, term| {
+        let request = DeleteShardRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            shard,
+            term,
+            ..DeleteShardRequest::default()
+        };
+        let _: DeleteShardResponse = coordinate(&coordinator, DELETE_SHARD, &request).await;
+    };
+    assert_eq!(counts().await, [0.0, 0.0]);
+    for shard in 0..3 {
+        new_term(shard, 1).await;
+    }
+    assert_eq!(counts().await, [0.0, 3.0]);
+    lead(0, 1).await;
+    lead(1, 1).await;
+    assert_eq!(counts().await, [2.0, 1.0]);
+    // One that leads, and one that doesn't
+    delete(0, 1).await;
+    assert_eq!(counts().await, [1.0, 1.0]);
+    delete(2, 1).await;
+    assert_eq!(counts().await, [1.0, 0.0]);
+    new_term(0, 1).await;
+    assert_eq!(counts().await, [1.0, 1.0]);
+    lead(0, 1).await;
+    assert_eq!(counts().await, [2.0, 0.0]);
+    server.close().await.unwrap();
+    // The metrics are the process's, which outlive the server
+    let text = oxia_metrics::gather();
+    for role in ["leaders", "followers"] {
+        let name = format!("oxia_server_{role}_count");
+        assert_eq!(value(&text, &name, &[]), Some(0.0), "{text}");
+    }
 }
 
 /// A server that leads a shard, with a follower behind the first entry of its

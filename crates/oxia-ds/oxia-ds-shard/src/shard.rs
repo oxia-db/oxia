@@ -18,6 +18,7 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 
 use oxia_async::{CancellationToken, Tasks};
 #[cfg(any(test, feature = "test-util"))]
@@ -25,7 +26,8 @@ use oxia_ds_db::WeakDbReader;
 use oxia_ds_db::{Database, DatabaseReader, INVALID_TERM};
 use oxia_ds_key::compare::Encoder;
 use oxia_metrics::{
-    LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram, new_sync_gauge,
+    LatencyHistogram, SyncGauge, Unit, UpDownCounter, labels_for_shard, new_latency_histogram,
+    new_sync_gauge, new_up_down_counter,
 };
 use roble::Fs;
 use tokio::sync::{Mutex, MutexGuard};
@@ -34,7 +36,6 @@ use crate::error::ShardError;
 #[cfg(any(test, feature = "test-util"))]
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
-use crate::role_counts::RoleCounts;
 use crate::state::fenced::Fenced;
 use crate::state::follower::Follower;
 use crate::state::leader::Leader;
@@ -95,8 +96,11 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     pub(crate) checksum: SyncGauge,
     /// The CRC of the record of that request in the log.
     pub(crate) wal_checksum: SyncGauge,
-    /// The shards of the slot by their role, where [`show`](Shard::show) counts this one.
-    pub(crate) role_counts: Rc<RoleCounts>,
+    /// The shards of the server that lead, where each [counts](Shard::show) itself, as Go's director counts
+    /// them.
+    leaders_count: UpDownCounter,
+    /// Those that are open and don't lead: followers, as Go's controllers count them.
+    followers_count: UpDownCounter,
     /// The database and the log since the files opened last, for the tests, which look at them in any
     /// state.
     #[cfg(any(test, feature = "test-util"))]
@@ -120,17 +124,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> fmt::Debug for Shard<F, 
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// The shard `id` of `namespace`, of the director of `config`, which no call opened yet. `ctx`
-    /// is its context, whose parent ends it. It counts itself in `role_counts`.
+    /// is its context, whose parent ends it.
     pub(crate) fn new(
         ctx: CancellationToken,
         id: i64,
         namespace: &str,
         config: Rc<DirectorConfig<F, R>>,
-        role_counts: Rc<RoleCounts>,
     ) -> Self {
         let labels = labels_for_shard(namespace, id);
         let latency = |name, description| new_latency_histogram(name, description, &labels);
         let gauge = |name, description| new_sync_gauge(name, description, Unit::NONE, &labels);
+        // Without labels: the shards of the server add up
+        let count = |name, description| new_up_down_counter(name, description, Unit::NONE, &[]);
         let tasks = Tasks::new(ctx);
         let inner = ShardInner {
             id,
@@ -153,7 +158,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
                 "The current WAL checksum value",
             ),
             tasks,
-            role_counts,
+            leaders_count: count(
+                "oxia_server_leaders_count",
+                "The number of leader controller in a dataserver",
+            ),
+            followers_count: count(
+                "oxia_server_followers_count",
+                "The number of follower controller in a dataserver",
+            ),
             control: Mutex::default(),
             election: RefCell::default(),
             state: RefCell::default(),
@@ -302,11 +314,24 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
 
     /// Shows `next` to everyone, in the place of the state before, and counts the shard by it.
     fn show(&self, next: Option<ShardState<F, R>>) {
-        let leads = |state: &ShardState<F, R>| matches!(state, ShardState::Leader(_));
-        let after = next.as_ref().map(leads);
-        let before = self.inner.state.replace(next.map(Rc::new));
-        let before = before.as_deref().map(leads);
-        self.inner.role_counts.change(before, after);
+        let shard = &*self.inner;
+        match &next {
+            Some(ShardState::Leader(_)) => {
+                shard.leaders_count.inc();
+                shard.config.leaders.0.fetch_add(1, Ordering::Relaxed);
+            }
+            Some(_) => shard.followers_count.inc(),
+            None => {}
+        }
+        let before = shard.state.replace(next.map(Rc::new));
+        match before.as_deref() {
+            Some(ShardState::Leader(_)) => {
+                shard.leaders_count.dec();
+                shard.config.leaders.0.fetch_sub(1, Ordering::Relaxed);
+            }
+            Some(_) => shard.followers_count.dec(),
+            None => {}
+        }
     }
 
     /// The leader of the shard, for a client, or for a call of the coordinator in `term`, which only a leader

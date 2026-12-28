@@ -15,6 +15,7 @@
 //! What the tests ask a shard, and the reads and the writes of a client.
 
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 
 use fanwal::Log as Wal;
 use oxia_async::CancellationToken;
@@ -32,7 +33,6 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
-use crate::role_counts::RoleCounts;
 use crate::{DirectorConfig, LeaderCount, Leadership, Shard, ShardLifecycle};
 use crate::{
     Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardReplication, ShardWriter, SplitRange,
@@ -251,26 +251,19 @@ pub(crate) fn new_shard<F: Fs + 'static, R: ReplicationProvider + 'static>(
     namespace: &str,
     config: DirectorConfig<F, R>,
 ) -> Shard<F, R> {
-    Shard::new(
-        CancellationToken::new(),
-        id,
-        namespace,
-        Rc::new(config),
-        Rc::new(RoleCounts::new(LeaderCount::default())),
-    )
+    Shard::new(CancellationToken::new(), id, namespace, Rc::new(config))
 }
 
 /// Counts one more shard among the `leaders` of a slot, until what this returns is dropped.
 pub fn count_leader(leaders: &LeaderCount) -> impl Sized + use<> {
-    struct Leads(RoleCounts);
+    struct Leads(LeaderCount);
 
     impl Drop for Leads {
         fn drop(&mut self) {
-            self.0.change(Some(true), None);
+            self.0.0.fetch_sub(1, Ordering::Relaxed);
         }
     }
 
-    let counts = RoleCounts::new(leaders.clone());
-    counts.change(None, Some(true));
-    Leads(counts)
+    leaders.0.fetch_add(1, Ordering::Relaxed);
+    Leads(leaders.clone())
 }

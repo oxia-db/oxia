@@ -38,8 +38,8 @@ use crate::replication::tests::FakeReplicationProvider;
 use crate::tests::files::OpenFiles;
 use crate::tests::new_shard;
 use crate::{
-    DirectorConfig, FencedHead, LogConfig, NewTermConfig, Shard, ShardControl, ShardReplication,
-    ShardStatus, SplitRange,
+    DirectorConfig, FencedHead, LeaderCount, LogConfig, NewTermConfig, Shard, ShardControl,
+    ShardReplication, ShardStatus, SplitRange,
 };
 use fanwal::Buffer;
 use oxia_ds_db::kvstore::tests::{DirFs, FaultFs, TempDir};
@@ -596,6 +596,7 @@ fn config<F: Fs + 'static>(
         log_buffer: log_buffer.clone(),
         replication_provider: Rc::default(),
         checksum_interval: None,
+        leaders: LeaderCount::default(),
     }
 }
 
