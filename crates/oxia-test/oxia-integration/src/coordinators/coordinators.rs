@@ -25,11 +25,11 @@ use oxia_coord_ctl::rpc::GrpcCoordinationProvider;
 use oxia_coord_metadata::{Document, MemoryProvider, MemoryStore, MetadataProvider};
 use oxia_coord_server::Coordinator;
 use oxia_coord_server::error::ServerError;
+use oxia_ds_server::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, Coordinator as CoordinatorIdentity, DataServerIdentity,
     Namespace,
 };
-use oxia_server::CancellationToken;
 
 use super::checks::{check_calls, check_statuses, last_terms};
 use super::data_servers::RecordedCalls;

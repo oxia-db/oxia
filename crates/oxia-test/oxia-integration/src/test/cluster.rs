@@ -22,12 +22,12 @@ use bytes::Bytes;
 use compio_sim::fs::OpFilter;
 use compio_sim::process;
 use http::HeaderMap;
+use oxia_ds_server::error::SlotError;
 use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_rpc::client::ClientPool;
 use oxia_rt::sleep;
-use oxia_server::error::SlotError;
 use tokio::sync::oneshot;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 

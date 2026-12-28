@@ -25,8 +25,8 @@ use oxia_coord_metadata::error::MetadataError;
 use oxia_coord_metadata::{
     Document, DocumentKind, MemoryProvider, MetadataProvider, Version, Versioned,
 };
+use oxia_ds_server::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::ClusterStatus;
-use oxia_server::CancellationToken;
 
 use super::record::{Link, Record, Step};
 

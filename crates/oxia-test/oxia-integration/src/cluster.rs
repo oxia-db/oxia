@@ -18,10 +18,10 @@ use std::path::PathBuf;
 
 use compio_sim::fs::Disk;
 use compio_sim::machine::{self, Machine};
-use oxia_config::Config;
-use oxia_server::DataServer;
-use oxia_server::error::DataServerError;
-use oxia_shard::transport::ReplicationProviderFactory;
+use oxia_ds_config::Config;
+use oxia_ds_server::DataServer;
+use oxia_ds_server::error::DataServerError;
+use oxia_ds_shard::transport::ReplicationProviderFactory;
 
 use crate::fs::SimFileFs;
 use crate::host::Host;
@@ -165,7 +165,7 @@ impl Cluster {
     ///
     /// # Errors
     ///
-    /// As [`Lifecycle::bootstrap`](oxia_server::Lifecycle::bootstrap), whose
+    /// As [`Lifecycle::bootstrap`](oxia_ds_server::Lifecycle::bootstrap), whose
     /// process then ends.
     ///
     /// # Panics

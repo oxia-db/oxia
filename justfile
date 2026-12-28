@@ -249,8 +249,8 @@ alias module-files := rust-module-files
 rust-source-files *args:
     .github/scripts/rust/source-files.sh {{ args }}
 
-# The shards, oxia-shard and the crates of its storage, see no message of the
-# coordinator (docs/rust/2-architecture.md §1): oxia-slot decodes them. No build
+# The shards, oxia-ds-shard and the crates of its storage, see no message of the
+# coordinator (docs/rust/2-architecture.md §1): oxia-ds-slot decodes them. No build
 # needed.
 
 # Check that the shards name no message of the coordinator
@@ -295,7 +295,7 @@ rust-test:
 # tests"): test code, which isn't counted. llvm-cov names a test file by the
 # #[path] that declares it, unnormalized, e.g. src/a/../test/a/bar.rs, so the
 # pattern allows any directories between src/ and test/, and a crate may be in a
-# grouping directory of crates/ (oxia-coord, oxia-dataserver, oxia-share, oxia-test).
+# grouping directory of crates/ (oxia-coord, oxia-ds, oxia-share, oxia-test).
 
 coverage_ignore := '/crates/(.+/)?[^/]+/src/(.*/)?test/'
 
