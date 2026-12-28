@@ -18,6 +18,7 @@ it by itself.
 | write or review Go code: errors, retries, event loops, shared mutable state | [go-code](.agents/skills/go-code/SKILL.md) |
 | write or review Go tests, or close a coverage gap | [go-tests](.agents/skills/go-tests/SKILL.md) |
 | commit, open or update a pull request, or post a review | [pull-request](.agents/skills/pull-request/SKILL.md) |
+| open, update or close the daily report of `main`, or file a problem that it found | [daily-maintain](.agents/skills/daily-maintain/SKILL.md) |
 
 ## Build Commands
 
