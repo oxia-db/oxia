@@ -290,6 +290,9 @@ the real compio. It appears in no test of theirs.
   | A coordinator dies at any step of a split, while clients write | The next one completes it, and no acknowledged write is lost | `tests/coordinator_splits.rs` |
   | A coordinator that was overtaken at any step of a split goes on beside the next one | No acknowledged write is lost, and the members of each shard hold the same | `tests/coordinator_splits.rs` |
   | A data server dies at any step of a split, the one that leads the parent or another one | The split completes, and no acknowledged write is lost | `tests/coordinator_splits.rs` |
+  | A member of a child has the first entries of the parent in its log, and the others only a snapshot, as the child elects its first leader | The one that is behind doesn't lead, and gets the rest | `tests/coordinator_splits.rs` |
+  | The same, and that leader dies before the member has caught up | The third one leads, and no acknowledged write is lost | `tests/coordinator_splits.rs` |
+  | A member of a child has entries that the parent never committed, and is down as the parent elects | The split waits for it, and empties it: no acknowledged write is lost | `tests/coordinator_splits.rs` |
   | Another coordinator takes over while a follower installs a snapshot | The follower tells its term and its role at once | `tests/stalls.rs` |
   | A client stops reading a scan | A new term doesn't wait for it, and a deletion, an install and the shutdown a few seconds at most | `tests/stalls.rs` |
   | The disk holds the flush of a server that closes | Its ports answer until its shards are closed | `tests/close.rs` |

@@ -219,6 +219,10 @@ What the ported tests define (D5). Some things worth knowing beforehand:
   - Once a term of the parent has passed, the split needs every member of the children
     emptied before it starts over, and not a majority: one that is down could come back with
     entries that the parent never committed. A split that Go began needs them all too.
+  - **No split while Go and Rust coordinators run side by side**, as during an upgrade. Go's
+    split starts over with a majority, and doesn't store which members it left out. A Rust
+    coordinator that takes over after that can't tell, and may have the one that was down
+    lead the child, with such entries.
   - The children are elected once they have taken the place of the parent, as any shard,
     where Go's split elects them before that. Their data is safe by then: a majority of
     each child has all of it.
