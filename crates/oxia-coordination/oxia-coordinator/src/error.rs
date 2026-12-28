@@ -131,6 +131,9 @@ pub enum CoordinatorError {
     /// The data server was removed from the cluster: it takes no shard.
     #[error("the data server {0:?} was removed from the cluster")]
     DataServerLeft(String),
+    /// The configuration has the data server: its drain can't be confirmed.
+    #[error("data server {0:?} is in the configuration")]
+    DataServerConfigured(String),
     /// The election chose another leader than the one that was asked for.
     #[error("the election chose {leader:?} over {preferred:?}, which lacks entries")]
     LeaderNotPreferred {
