@@ -19,7 +19,6 @@ use std::path::PathBuf;
 
 use grpc_compio::transport;
 use oxia_error::{Code, ProtocolError, Status};
-use oxia_rpc::error::GrpcServerError;
 use oxia_tls::TlsError;
 
 /// Why the slots of a server don't start, or fail once they do, and why a change of the whole server
@@ -105,24 +104,6 @@ impl SlotError {
             name: name.to_owned(),
             bind_address: bind_address.to_owned(),
             source,
-        }
-    }
-}
-
-/// The server of a port can't be made.
-impl From<GrpcServerError> for SlotError {
-    fn from(error: GrpcServerError) -> Self {
-        match error {
-            GrpcServerError::TlsInvalid(source) => SlotError::TlsInvalid(source),
-            GrpcServerError::BindFailed {
-                name,
-                bind_address,
-                source,
-            } => SlotError::BindFailed {
-                name,
-                bind_address,
-                source,
-            },
         }
     }
 }

@@ -14,8 +14,8 @@
 
 //! The section `server` of the configuration.
 
+mod grpc_port;
 mod server;
 
-pub use oxia_rpc::server::GrpcPortConfig;
-
+pub use self::grpc_port::GrpcPortConfig;
 pub use self::server::{DEFAULT_INTERNAL_PORT, DEFAULT_PUBLIC_PORT, ServerConfig};

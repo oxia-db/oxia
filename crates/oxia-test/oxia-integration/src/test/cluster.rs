@@ -125,7 +125,7 @@ fn test_cluster_start_fails_as_the_server() {
 }
 
 #[test]
-#[should_panic(expected = "server 0 runs already")]
+#[should_panic(expected = "server-0 runs already")]
 fn test_cluster_start_refuses_a_server_that_runs() {
     crate::test("test_cluster_start_refuses_a_server_that_runs", || async {
         let cluster = Cluster::new(1, NonZeroUsize::MIN);

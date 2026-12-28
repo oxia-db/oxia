@@ -14,12 +14,12 @@
 
 //! Oxia's errors, as Go's `common/constant/errors.go`. The status of each has
 //! its code, and a `google.rpc.ErrorInfo` of the domain `oxia.io` with its
-//! reason, which the clients act on, and the hint of the leader, of a shard or
-//! of the coordinators (docs/rust/4-compatibility.md §1).
+//! reason, which the clients act on, and the hint of a shard's leader
+//! (docs/rust/4-compatibility.md §1).
 //!
-//! The servers answer with these statuses, and read those of the data servers
-//! that they call. Go's `IsRetryable` and the getter of the hint of a shard are
-//! the clients'.
+//! The data server answers with these statuses, and reads those of its
+//! followers. Go's `IsRetryable` and the getters of the metadata are the
+//! clients', and the hint of the coordinator's leader is the coordinator's.
 
 use buffa::Message;
 use buffa_types::google::protobuf::Any;
@@ -33,10 +33,6 @@ mod tests;
 
 /// The domain of the `ErrorInfo` of Oxia's errors.
 const DOMAIN: &str = "oxia.io";
-
-/// The key of the address of the coordinator that leads, in the metadata of an
-/// `ErrorInfo`: Go's `ErrorMetadataCoordinatorLeader`.
-const COORDINATOR_LEADER: &str = "coordinator-leader";
 
 /// One of Oxia's protocol errors, as Go's `ErrXxx` of `common/constant`: the
 /// errors that a client tells apart, by the reason in the status of a call.
@@ -114,16 +110,11 @@ impl ProtocolError {
             domain: DOMAIN.to_owned(),
             ..Default::default()
         };
-        match leader_hint {
-            Some(LeaderHint::Shard { shard, leader }) if !leader.is_empty() => {
-                info.metadata.insert("shard".to_owned(), shard.to_string());
-                info.metadata.insert("leader".to_owned(), leader.to_owned());
-            }
-            Some(LeaderHint::Coordinator { leader }) if !leader.is_empty() => {
-                info.metadata
-                    .insert(COORDINATOR_LEADER.to_owned(), leader.to_owned());
-            }
-            _ => {}
+        if let Some(LeaderHint { shard, leader }) = leader_hint
+            && !leader.is_empty()
+        {
+            info.metadata.insert("shard".to_owned(), shard.to_string());
+            info.metadata.insert("leader".to_owned(), leader.to_owned());
         }
         let detail = Any {
             type_url: ErrorInfo::TYPE_URL.to_owned(),
@@ -136,9 +127,10 @@ impl ProtocolError {
     /// The error that `status` is, as Go's `FromGrpcError` reads it: the reason
     /// of the first `ErrorInfo` of Oxia's in its details. None if it has none,
     /// or if that one's reason is none of these errors', as `UNKNOWN` is.
-    #[must_use]
     pub fn from_status(status: &Status) -> Option<ProtocolError> {
-        let info = read_error_info(status)?;
+        let details = read_details(status);
+        let mut infos = details.iter().filter_map(error_info);
+        let info = infos.find(|info| info.domain == DOMAIN)?;
         ProtocolError::ALL
             .into_iter()
             .find(|error| error.reason() == info.reason)
@@ -189,39 +181,62 @@ impl From<ProtocolError> for Status {
     }
 }
 
-/// The leader that a status tells the client to go to. The status carries no hint
-/// when its address is empty, as when nobody knows who leads.
+/// The leader of a shard, which a status tells the client to go to, as Go's
+/// `WithLeaderHint`.
 #[derive(Debug, Clone, Copy)]
-pub enum LeaderHint<'a> {
-    /// The leader of a shard, as Go's `WithLeaderHint`.
-    Shard {
-        /// The shard.
-        shard: i64,
-        /// The address of its leader, as the assignments name it.
-        leader: &'a str,
-    },
-    /// The coordinator that leads, as Go's `WithCoordinatorLeaderHint`.
-    Coordinator {
-        /// Its address.
-        leader: &'a str,
-    },
+pub struct LeaderHint<'a> {
+    /// The shard.
+    pub shard: i64,
+    /// The address of its leader, as the assignments name it. The status
+    /// carries no hint when it is empty, as when they name none.
+    pub leader: &'a str,
+}
+
+/// The key of the address of the coordinator that leads, in the metadata of an
+/// `ErrorInfo`: Go's `ErrorMetadataCoordinatorLeader`.
+const COORDINATOR_LEADER: &str = "coordinator-leader";
+
+/// The coordinator that leads, which the status of one that doesn't tells the
+/// client to go to, as Go's `WithCoordinatorLeaderHint`.
+#[derive(Debug, Clone, Copy)]
+pub struct CoordinatorLeaderHint<'a> {
+    /// Its address. The status carries no hint when it is empty, as when
+    /// nobody knows who leads.
+    pub leader: &'a str,
+}
+
+impl CoordinatorLeaderHint<'_> {
+    /// The status of `error`, whose text is `message`, with this hint, as
+    /// [`ProtocolError::status`] gives one with the hint of a shard's leader.
+    pub fn status(self, error: ProtocolError, message: impl Into<String>) -> Status {
+        let mut info = ErrorInfo {
+            reason: error.reason().to_owned(),
+            domain: DOMAIN.to_owned(),
+            ..Default::default()
+        };
+        if !self.leader.is_empty() {
+            info.metadata
+                .insert(COORDINATOR_LEADER.to_owned(), self.leader.to_owned());
+        }
+        let detail = Any {
+            type_url: ErrorInfo::TYPE_URL.to_owned(),
+            value: info.encode_to_bytes(),
+            ..Default::default()
+        };
+        write_details(error.code(), &message.into(), vec![detail])
+    }
 }
 
 /// The address of the coordinator that leads, if `status` names it, as Go's
-/// `GetCoordinatorLeaderHint` reads the [hint](LeaderHint::Coordinator) of one that doesn't.
+/// `GetCoordinatorLeaderHint` reads the [hint](CoordinatorLeaderHint) of one
+/// that doesn't.
 #[must_use]
 pub fn coordinator_leader(status: &Status) -> Option<String> {
-    let leader = read_error_info(status)?
-        .metadata
-        .remove(COORDINATOR_LEADER)?;
-    (!leader.is_empty()).then_some(leader)
-}
-
-/// The first `ErrorInfo` of Oxia's in the details of `status`.
-fn read_error_info(status: &Status) -> Option<ErrorInfo> {
     let details = read_details(status);
     let mut infos = details.iter().filter_map(error_info);
-    infos.find(|info| info.domain == DOMAIN)
+    let mut info = infos.find(|info| info.domain == DOMAIN)?;
+    let leader = info.metadata.remove(COORDINATOR_LEADER)?;
+    (!leader.is_empty()).then_some(leader)
 }
 
 /// The details of `status`, from the `google.rpc.Status` of the same code that

@@ -26,7 +26,7 @@ use oxia_coord::rpc::CoordinationProvider;
 use oxia_coord_metadata::error::MetadataError;
 use oxia_coord_metadata::{Metadata, MetadataProvider};
 use oxia_coord_reconciler::Reconciler;
-use oxia_error::{LeaderHint, ProtocolError, Status};
+use oxia_error::{CoordinatorLeaderHint, ProtocolError, Status};
 use oxia_metrics::{SyncGauge, Unit, new_sync_gauge};
 use tracing::{info, warn};
 
@@ -183,9 +183,9 @@ impl<P: MetadataProvider, C: CoordinationProvider> Leadership<P, C> {
             .coordinator(&leader)
             .ok_or(ProtocolError::NotInitialized)?;
         let error = ProtocolError::NodeIsNotLeader;
-        let hint = LeaderHint::Coordinator {
+        let hint = CoordinatorLeaderHint {
             leader: &leader.public_address,
         };
-        Err(error.status(error.to_string(), Some(hint)))
+        Err(hint.status(error, error.to_string()))
     }
 }
