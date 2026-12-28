@@ -523,7 +523,8 @@ impl DataDir {
 
     /// One for a process of the test, which has no store on disk in this one.
     pub(super) fn for_child(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("oxia-server-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("oxia-ds-server-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         DataDir(dir, None, RefCell::default())
     }

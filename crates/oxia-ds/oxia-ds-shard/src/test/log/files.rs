@@ -63,7 +63,7 @@ impl TempDir {
         } else {
             std::env::temp_dir()
         };
-        let dir = base.join(format!("oxia-shard-{name}-{}-{n}", std::process::id()));
+        let dir = base.join(format!("oxia-ds-shard-{name}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         TempDir(dir)

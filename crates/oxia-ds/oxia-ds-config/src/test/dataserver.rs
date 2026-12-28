@@ -21,7 +21,7 @@ fn test_data_server_config_file() {
     assert_eq!(config.config(), &Config::default());
     assert!(config.file().is_none());
 
-    let path = std::env::temp_dir().join(format!("oxia-config-file-{}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("oxia-ds-config-file-{}", std::process::id()));
     std::fs::write(&path, "server: { cores: 3 }\n").unwrap();
     let mut flags = Config::default();
     flags.storage.wal.dir = PathBuf::from("wal-of-the-flags");
