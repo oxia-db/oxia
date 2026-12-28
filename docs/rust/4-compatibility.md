@@ -82,7 +82,11 @@ stops the server, which logs it. Where it differs:
   Go's socket refuses the bind.
 - The port is a number: Go takes the name of a service too, such as `http`, and a sign.
   An IPv6 address with a zone isn't taken.
-- grpc-go's 120 s cover the client's first frame too, its SETTINGS.
+- grpc-go's 120 s are one limit for the TLS handshake and the start of HTTP/2, the client's
+  preface and its first frame. Here each of the two has 120 s.
+- A data server closes a connection whose client sends nothing for the first 5 s, where Go
+  waits for the 120 s: grpc-compio looks at the first bytes for a client that asks for a
+  slot, before any TLS.
 - An accept that fails because its client aborted the connection is retried after 5 ms
   too, where Go retries it at once.
 

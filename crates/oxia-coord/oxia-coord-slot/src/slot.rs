@@ -148,8 +148,10 @@ impl<P: MetadataProvider, C: CoordinationProvider> CoordinatorSlot<P, C> {
                     server = server.authenticate(GrpcAuthenticationDelegator::new(provider));
                 }
                 if let Some(tls) = public.tls {
+                    let tls =
+                        ServerTlsConfig::from_rustls(tls).handshake_timeout(HANDSHAKE_TIMEOUT);
                     server = server
-                        .tls_config(ServerTlsConfig::from_rustls(tls))
+                        .tls_config(tls)
                         .expect("a rustls configuration of its own is a valid one");
                 }
                 let admin = AdminService::new(Rc::clone(&slot.leadership));
@@ -192,8 +194,10 @@ impl<P: MetadataProvider, C: CoordinationProvider> CoordinatorSlot<P, C> {
                     server = server.authenticate(GrpcAuthenticationDelegator::new(provider));
                 }
                 if let Some(tls) = internal.tls {
+                    let tls =
+                        ServerTlsConfig::from_rustls(tls).handshake_timeout(HANDSHAKE_TIMEOUT);
                     server = server
-                        .tls_config(ServerTlsConfig::from_rustls(tls))
+                        .tls_config(tls)
                         .expect("a rustls configuration of its own is a valid one");
                 }
                 let health = HealthService::new(slot.tasks.ctx().clone());

@@ -15,7 +15,8 @@
 //! The gRPC servers of the two ports, as the data slots start them, and what they count on of grpc-compio
 //! and of the logger, on a bare server.
 
-use std::net::Ipv4Addr;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, TcpStream};
 use std::sync::Mutex;
 
 use bytes::Bytes;
@@ -165,6 +166,27 @@ async fn test_each_port_serves_calls_over_tls() {
         );
         let refused = check(None).await.unwrap_err();
         assert_eq!(refused.code(), Code::Unavailable, "{port:?}");
+    }
+    server.close().await;
+}
+
+/// Each port keeps a client whose TLS handshake is slow, for longer than the 10 s that grpc-compio gives
+/// it by default.
+#[compio::test]
+async fn test_each_port_waits_for_a_slow_tls_handshake() {
+    let files = oxia_tls::tests::TempDir::new("slow-handshake");
+    let server = TestServer::start(files.key_pair("localhost")).await;
+    let clients = [Public, Internal].map(|port| {
+        let address = server.data.local_addrs()[port as usize];
+        let mut client = TcpStream::connect(address).unwrap();
+        client.write_all(b"\x16\x03\x01").unwrap();
+        client.set_nonblocking(true).unwrap();
+        (port, client)
+    });
+    oxia_rt::sleep(Duration::from_secs(11)).await;
+    for (port, mut client) in clients {
+        let read = client.read(&mut [0]).map_err(|error| error.kind());
+        assert_eq!(read, Err(ErrorKind::WouldBlock), "{port:?}");
     }
     server.close().await;
 }
