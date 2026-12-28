@@ -217,12 +217,14 @@ async fn test_new_controller_leaves_the_child_of_a_split() {
 /// A controller that starts once its shard is gone, as after a split that was given up, does nothing.
 #[compio::test]
 async fn test_controller_run_stops_when_split_is_aborted() {
-    let cluster = Cluster::with_shards([]).await;
+    let mut cluster = Cluster::with_shards([]).await;
+    cluster.periods.periodic_tasks = Duration::from_millis(2);
     let controller = cluster.controller();
     controller.data_server_failed("s1");
     controller.features_discovered("s1");
     controller.refresh();
     settled(&controller).await;
+    oxia_rt::sleep(4 * cluster.periods.periodic_tasks).await;
     controller.close().await;
     assert_eq!(cluster.find(SHARD).await, None);
     assert!(cluster.owner.deleted.borrow().is_empty());

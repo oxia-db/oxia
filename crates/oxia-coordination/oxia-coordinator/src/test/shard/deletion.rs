@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::time::Duration;
+
 use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::{ShardMetadata, ShardStatus, SplitMetadata};
 use oxia_proto::replication::DeleteShardResponse;
@@ -179,10 +181,13 @@ async fn test_controller_delete_deletes_the_children_of_its_split() {
 /// A deletion ends the workers of the term first: a fence that comes later would create the shard again.
 #[compio::test]
 async fn test_controller_delete_ends_the_workers_of_the_term() {
-    let cluster = Cluster::new(new_shard(&["s1", "s2", "s3"])).await;
+    let mut cluster = Cluster::new(new_shard(&["s1", "s2", "s3"])).await;
+    cluster.periods.retry = Duration::from_millis(1);
     cluster.fences("s1", 1, 0);
     cluster.fences("s2", 1, 0);
-    cluster.misses_fence("s3");
+    for _ in 0..20 {
+        cluster.misses_fence("s3");
+    }
     cluster.leads("s1");
     cluster.leads("s2");
     let controller = cluster.controller();
@@ -196,7 +201,8 @@ async fn test_controller_delete_ends_the_workers_of_the_term() {
     delete_from(&cluster, &["s1", "s2", "s3"]);
     controller.delete();
     wait_for_deletion(&cluster).await;
-    oxia_rt::sleep(2 * cluster.periods.retry).await;
+    // The worker would have tried again by then
+    oxia_rt::sleep(Duration::from_millis(30)).await;
     let last = cluster.get("s3").calls().last().cloned().unwrap();
     assert!(last.starts_with("DeleteShard"), "{last}");
     controller.close().await;

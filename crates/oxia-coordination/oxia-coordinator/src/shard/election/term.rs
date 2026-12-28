@@ -43,8 +43,11 @@ impl<P: MetadataProvider, C> ShardController<P, C> {
         // Before the store: a load that fails takes no term
         let config = self.metadata.config().await?;
         // One that is older than what is stored would take a member back to the addresses that it had then
-        let is_current = self.metadata.is_config_current();
-        let registrations = is_current.then(|| Rc::clone(&config)).unwrap_or_default();
+        let registrations = if self.metadata.is_config_current() {
+            Rc::clone(&config)
+        } else {
+            Rc::default()
+        };
         let status = self.metadata.status().await?;
         let shard = self
             .metadata
