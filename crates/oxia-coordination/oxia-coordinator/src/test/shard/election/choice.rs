@@ -143,3 +143,45 @@ fn test_election_choose_leader_chooses_among_tied_head_entries() {
         assert_eq!(choice.ensemble, shard.ensemble);
     }
 }
+
+/// After a split, the members of a child start from snapshots of the parent, each at its own time. One that
+/// started first and then lost its stream has entries, of the parent's term, and ends before the others, which
+/// have none since their snapshot, and all that is committed. It must not lead: they would lose the rest.
+#[test]
+fn test_election_choose_leader_leaves_out_who_ends_before_a_snapshot() {
+    let shard = new_shard(&["s1", "s2", "s3"]);
+    let leader = |shard: &ShardMetadata, members: &[(&str, i64, i64)], preferred| {
+        let choice = choose_leader(SHARD, shard, &fenced(members), preferred);
+        let followers = choice.followers.len();
+        (choice.leader.server, followers, choice.left)
+    };
+    let behind = ("s1", 4, 80);
+    let chosen = leader(&shard, &[behind, ("s2", -1, 100)], Some("s1"));
+    assert_eq!(chosen, (server("s2"), 1, None));
+    let chosen = leader(&shard, &[behind, ("s2", -1, 90), ("s3", -1, 100)], None);
+    assert_eq!(chosen, (server("s3"), 2, None));
+    // One with the entries up to there, and more, leads
+    let chosen = leader(&shard, &[behind, ("s2", -1, 100), ("s3", 4, 100)], None);
+    assert_eq!(chosen, (server("s3"), 2, None));
+    // A member that has nothing at all says nothing
+    let chosen = leader(&shard, &[behind, ("s2", -1, -1)], None);
+    assert_eq!(chosen, (server("s1"), 1, None));
+
+    // The same for the member that leaves, on either side
+    let changing = ShardMetadata {
+        ensemble_change: change("s4", "s3").into(),
+        ..shard
+    };
+    let chosen = leader(
+        &changing,
+        &[("s4", 4, 80), ("s1", -1, 100), ("s2", 4, 70)],
+        None,
+    );
+    assert_eq!(chosen, (server("s1"), 1, None));
+    let chosen = leader(
+        &changing,
+        &[("s4", -1, 100), ("s1", 4, 80), ("s2", 4, 70)],
+        None,
+    );
+    assert_eq!(chosen, (server("s4"), 2, Some(server("s3"))));
+}
