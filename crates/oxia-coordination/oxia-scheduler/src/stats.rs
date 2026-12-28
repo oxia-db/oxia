@@ -98,7 +98,7 @@ impl ClusterStats {
     pub fn new(status: &ClusterStatus, configuration: &ClusterConfiguration) -> Self {
         let mut data_servers = BTreeMap::new();
         for server in &configuration.servers {
-            let name = name_of(server);
+            let name = server.name_or_default();
             let metadata = configuration.server_metadata.get(name);
             let data_server = DataServerStats {
                 name: name.to_owned(),
@@ -111,49 +111,50 @@ impl ClusterStats {
             };
             data_servers.insert(name, data_server);
         }
-        let shards = status.namespaces.values().flat_map(|of| of.shards.values());
-        for member in shards
-            .filter(|shard| !is_deleting(shard))
-            .flat_map(|shard| &shard.ensemble)
-        {
-            let name = name_of(member);
-            data_servers.entry(name).or_insert_with(|| {
-                // Its replicas keep its labels until they are drained
-                let stored = status.data_servers.get(name);
-                DataServerStats {
-                    name: name.to_owned(),
-                    identity: member.clone(),
-                    labels: stored.map_or_default(|stored| stored.metadata.labels.clone()),
-                    is_removed: true,
-                    is_down: false,
-                }
-            });
+        let is_deleting = |shard: &ShardMetadata| shard.status == ShardStatus::Deleting;
+        for namespace in status.namespaces.values() {
+            let shards = namespace.shards.values();
+            for member in shards
+                .filter(|shard| !is_deleting(shard))
+                .flat_map(|shard| &shard.ensemble)
+            {
+                let name = member.name_or_default();
+                data_servers.entry(name).or_insert_with(|| {
+                    // Its replicas keep its labels until they are drained
+                    let stored = status.data_servers.get(name);
+                    DataServerStats {
+                        name: name.to_owned(),
+                        identity: member.clone(),
+                        labels: stored.map_or_default(|stored| stored.metadata.labels.clone()),
+                        is_removed: true,
+                        is_down: false,
+                    }
+                });
+            }
         }
-        let index: BTreeMap<_, _> = data_servers.keys().copied().zip(0..).collect();
+        let indexes: BTreeMap<_, _> = data_servers.keys().copied().zip(0..).collect();
 
         let mut namespaces = BTreeMap::new();
         for (name, status) in &status.namespaces {
-            let mut namespace = NamespaceStats::default();
-            for configured in configuration
-                .namespaces
-                .iter()
-                .filter(|of| of.name == *name)
-            {
-                namespace
-                    .anti_affinities
-                    .clone_from(&configured.anti_affinities);
-            }
+            let configured = configuration.namespace(name);
+            let mut namespace = NamespaceStats {
+                anti_affinities: configured.map_or_default(|of| of.anti_affinities.clone()),
+                ..Default::default()
+            };
             for (id, shard) in &status.shards {
                 if is_deleting(shard) {
                     namespace.deleting_shards += 1;
                     continue;
                 }
-                let members = shard.ensemble.iter().map(|member| index[name_of(member)]);
+                let members = shard.ensemble.iter();
                 let leader = shard.leader.as_option();
                 let hash_range = &shard.int32_hash_range;
                 let stats = ShardStats {
-                    ensemble: members.collect(),
-                    leader: leader.and_then(|leader| index.get(name_of(leader)).copied()),
+                    ensemble: members
+                        .map(|member| indexes[member.name_or_default()])
+                        .collect(),
+                    leader: leader
+                        .and_then(|leader| indexes.get(leader.name_or_default()).copied()),
                     is_changing: shard.ensemble_change.is_set(),
                     is_splitting: shard.split.is_set(),
                     is_splittable: shard.status == ShardStatus::SteadyState
@@ -197,13 +198,4 @@ impl ClusterStats {
         self.shards()
             .filter(|shard| !shard.stats.is_changing && !shard.stats.is_splitting)
     }
-}
-
-/// The name of a data server: its internal address, if it has no other.
-fn name_of(identity: &DataServerIdentity) -> &str {
-    identity.name.as_deref().unwrap_or(&identity.internal)
-}
-
-fn is_deleting(shard: &ShardMetadata) -> bool {
-    shard.status == ShardStatus::Deleting
 }
