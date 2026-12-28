@@ -1,0 +1,138 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use oxia_proto::io::oxia::proto::v1::{DataServerMetadata, DataServerStatus, NamespaceStatus};
+
+use super::*;
+use crate::tests::fixtures::cluster;
+
+fn identity(name: Option<&str>, internal: &str) -> DataServerIdentity {
+    DataServerIdentity {
+        name: name.map(str::to_owned),
+        internal: internal.to_owned(),
+        ..Default::default()
+    }
+}
+
+fn zone(zone: &str) -> DataServerMetadata {
+    DataServerMetadata {
+        labels: [("zone".to_owned(), zone.to_owned())].into(),
+        ..Default::default()
+    }
+}
+
+fn status_of(shards: impl IntoIterator<Item = (i64, ShardMetadata)>) -> NamespaceStatus {
+    NamespaceStatus {
+        shards: shards.into_iter().collect(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn test_new() {
+    let (n0, r) = (identity(None, "n0"), identity(None, "r"));
+    let a = status_of([
+        (
+            1,
+            ShardMetadata {
+                ensemble: vec![n0.clone(), r.clone()],
+                ..Default::default()
+            },
+        ),
+        (
+            4,
+            ShardMetadata {
+                status: ShardStatus::Deleting.into(),
+                ensemble: vec![n0.clone()],
+                ..Default::default()
+            },
+        ),
+    ]);
+    let status = ClusterStatus {
+        namespaces: [("a".to_owned(), a), ("b".to_owned(), status_of([]))].into(),
+        ..Default::default()
+    };
+    let configuration = ClusterConfiguration {
+        servers: vec![n0],
+        server_metadata: [("n0".to_owned(), zone("z0"))].into(),
+        ..Default::default()
+    };
+
+    let stats = ClusterStats::new(&status, &configuration);
+
+    let expected = ClusterStats {
+        data_servers: vec![
+            DataServerStats {
+                name: "n0".to_owned(),
+                identity: identity(Some("n0"), "n0"),
+                labels: [("zone".to_owned(), "z0".to_owned())].into(),
+                ..Default::default()
+            },
+            DataServerStats {
+                name: "r".to_owned(),
+                identity: r,
+                is_removed: true,
+                ..Default::default()
+            },
+        ],
+        namespaces: [
+            (
+                "a".to_owned(),
+                NamespaceStats {
+                    shards: [(
+                        1,
+                        ShardStats {
+                            ensemble: vec![0, 1],
+                        },
+                    )]
+                    .into(),
+                },
+            ),
+            ("b".to_owned(), NamespaceStats::default()),
+        ]
+        .into(),
+    };
+    assert_eq!(stats, expected);
+}
+
+/// The anti-affinities of its replicas still need them.
+#[test]
+fn test_new_takes_the_labels_of_a_removed_data_server_from_its_status() {
+    let shard = ShardMetadata {
+        ensemble: vec![identity(Some("r"), "r:8190")],
+        ..Default::default()
+    };
+    let stored = DataServerStatus {
+        metadata: zone("z0").into(),
+        ..Default::default()
+    };
+    let status = ClusterStatus {
+        namespaces: [("a".to_owned(), status_of([(1, shard)]))].into(),
+        data_servers: [("r".to_owned(), stored)].into(),
+        ..Default::default()
+    };
+
+    let stats = ClusterStats::new(&status, &ClusterConfiguration::default());
+
+    assert_eq!(stats.data_servers.len(), 1);
+    assert!(stats.data_servers[0].is_removed);
+    assert_eq!(stats.data_servers[0].labels["zone"], "z0");
+}
+
+#[test]
+fn test_target_needs_a_configured_data_server() {
+    let stats = cluster(&["n0", "n1"], &["r"]);
+
+    assert_eq!(stats.configured().collect::<Vec<_>>(), [0, 1]);
+}
