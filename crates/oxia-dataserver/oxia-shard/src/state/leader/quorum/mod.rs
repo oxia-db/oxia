@@ -18,26 +18,26 @@
 //!   [`Promise`] of each tells what the entry did, once it is applied;
 //! - it commits an entry once a [majority](majority()) of the members holds it, by their votes
 //!   (`votes`);
-//! - it has a [`Sending`](downstream::Sending) send the entries to each other member: to the
+//! - it has a [`ReplicationSender`](sender::ReplicationSender) send the entries to each other member: to the
 //!   followers, which vote, and to the observers, which don't (`members`), from the last entry that
 //!   the two logs have in common on (`agree`);
 //! - it [freezes](Quorum::freeze) the writes, for a split.
 //!
 //! Its calls change its state directly, and so does each vote, which commits what a majority then holds:
 //! the worker that waits for the disk votes for the leader (`settling`), and the task of each
-//! `Sending` for its follower. What waits for another member runs in the task of the caller: the
+//! `ReplicationSender` for its follower. What waits for another member runs in the task of the caller: the
 //! quorum only gets a member whose log agrees with the leader's.
 //!
 //! It has the log until it [closes](Quorum::close), and nothing of the database: the leader gives a
-//! reader of that one to each `Sending`, which sends a snapshot of it to a member behind the log.
+//! reader of that one to each `ReplicationSender`, which sends a snapshot of it to a member behind the log.
 
 mod agree;
-mod downstream;
 mod majority;
 mod members;
 mod promise;
 mod proposal;
 mod quorum;
+mod sender;
 mod settling;
 mod votes;
 

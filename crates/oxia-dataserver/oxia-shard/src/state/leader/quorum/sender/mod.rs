@@ -16,14 +16,14 @@
 //! `follower_cursor.go`: a snapshot first to one too far behind the log, then a
 //! stream of the durable entries after the last one that the member acknowledged.
 
-mod downstream;
-mod sending;
+mod replication_sender;
 mod snapshot_metrics;
+mod target;
 
-pub(super) use self::downstream::{Target, split_metadata};
-pub(super) use self::sending::Sending;
+pub(super) use self::replication_sender::ReplicationSender;
 pub(super) use self::snapshot_metrics::SnapshotMetrics;
+pub(super) use self::target::{Target, split_metadata};
 
 #[cfg(test)]
-#[path = "../../../../test/state/leader/quorum/downstream/mod.rs"]
+#[path = "../../../../test/state/leader/quorum/sender/mod.rs"]
 mod tests;

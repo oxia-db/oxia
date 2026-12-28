@@ -18,11 +18,11 @@
 //! [`Leader`](leader::Leader). Each says what it does with each change of
 //! the shard, by the traits of the calls. `state` has them all, as a table.
 //!
-//! In every state with a term, a worker [applies](apply_committed) what is committed. The
+//! In every state with a term, a worker [applies](apply_worker) what is committed. The
 //! [`Shard`](crate::Shard) has the state, which its changes call, one at a time, and which has the shard
 //! become the next one.
 
-pub(crate) mod apply_committed;
+pub(crate) mod apply_worker;
 mod commit_offset;
 pub(crate) mod fenced;
 pub(crate) mod follower;

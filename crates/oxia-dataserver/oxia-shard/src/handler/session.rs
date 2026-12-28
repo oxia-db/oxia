@@ -17,7 +17,7 @@
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::replication::ReplicationProvider;
+use crate::transport::ReplicationProvider;
 use crate::{Shard, ShardSession};
 
 /// They go to the state that the shard has now. Those of a leader end with its term.

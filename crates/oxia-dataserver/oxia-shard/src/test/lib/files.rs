@@ -31,15 +31,15 @@ use crate::log::Log;
 use crate::log::tests::{
     NAMESPACE, SEGMENT_SIZE, append_all, databases, log_buffer, log_config_with, run,
 };
-use crate::replication::ReplicationProvider;
-use crate::replication::tests::FakeReplicationProvider;
 use crate::shard::Storage;
 use crate::state::CommitOffset;
 use crate::state::ShardState;
-use crate::state::apply_committed::Applying;
+use crate::state::apply_worker::Applier;
 use crate::state::leader::Leader;
 use crate::state::leader::quorum::Quorum;
 use crate::tests::new_shard;
+use crate::transport::ReplicationProvider;
+use crate::transport::tests::FakeReplicationProvider;
 use crate::{DirectorConfig, LeaderCount, LogConfig, Role, Shard, ShardLifecycle, ShardRole};
 
 /// The log, the database and what is committed, which a test takes apart.
@@ -194,12 +194,12 @@ async fn test_files_flush_the_database_before_the_log_trims() {
             if fails {
                 fs.fail_at(1);
             }
-            let mut applying = Applying::new(&shard, 1, &log, commit.committed());
-            applying.apply_up_to(&mut db, 39).await.unwrap();
+            let mut applier = Applier::new(&shard, 1, &log, commit.committed());
+            applier.apply_up_to(&mut db, 39).await.unwrap();
             assert_eq!(is_trimmed(&log).await, !fails);
             if !fails {
                 fs.crash();
-                drop((applying, db));
+                drop((applier, db));
                 let databases = databases(fs, "data");
                 let db = databases.open(NAMESPACE, 0, None).await.unwrap();
                 assert_eq!(db.reader().applied_offset(), 39);
@@ -218,10 +218,10 @@ async fn test_files_close_the_database_while_the_log_is_open() {
         let (shard, (log, mut db, mut commit)) = open_in(&dir, 0).await;
         commit_segments(&log, &mut commit).await;
         let weak = db.reader().downgrade();
-        let mut applying = Applying::new(&shard, 1, &log, commit.committed());
+        let mut applier = Applier::new(&shard, 1, &log, commit.committed());
         // The segments are trimmed only as this ends, or once the database has closed
-        applying.apply_up_to(&mut db, 39).await.unwrap();
-        drop(applying);
+        applier.apply_up_to(&mut db, 39).await.unwrap();
+        drop(applier);
         let closed = async { db.close().await };
         let closed = oxia_rt::timeout(CLOSE_GRACE / 2, closed).await;
         closed.expect("nothing holds the database open").unwrap();

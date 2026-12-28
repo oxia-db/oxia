@@ -78,5 +78,5 @@ pub(in crate::state::leader::quorum) fn split_metadata(
 }
 
 #[cfg(test)]
-#[path = "../../../../test/state/leader/quorum/downstream/downstream.rs"]
+#[path = "../../../../test/state/leader/quorum/sender/target.rs"]
 mod tests;

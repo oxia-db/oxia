@@ -29,8 +29,8 @@ use oxia_stream::{LocalClient, Replies, Requests};
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::log::Log;
-use crate::replication::tests::FakeReplicationProvider;
 use crate::state::ShardState;
+use crate::transport::tests::FakeReplicationProvider;
 use crate::{Shard, ShardControl, ShardReplication};
 
 type Handle = Shard<DirFs, FakeReplicationProvider>;

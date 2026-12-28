@@ -32,12 +32,12 @@ use oxia_rt::spawn;
 
 use super::*;
 use crate::log::tests::databases;
-use crate::replication::tests::SnapshotEvent;
 use crate::state::leader::quorum::append_value;
 use crate::state::leader::tests::{
     Env, NAMESPACE, add_follower, become_leader, capture_logs, follower_head, freeze,
     get as get_record, new_term, new_term_with_features, read_all, simulate,
 };
+use crate::transport::tests::SnapshotEvent;
 use crate::{NewFollower, Observer, Role, ShardControl, SplitRange};
 
 #[compio::test]

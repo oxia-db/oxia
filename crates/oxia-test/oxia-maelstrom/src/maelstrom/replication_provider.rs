@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use oxia_error::{Code, Status};
 use oxia_proto::replication as pb;
-use oxia_shard::replication::{
+use oxia_shard::transport::{
     ReplicateClient, ReplicateStreamProvider, ReplicationProvider, TypedStream,
 };
 use serde::Serialize;

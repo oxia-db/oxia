@@ -28,11 +28,11 @@ use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
 use super::Quorum;
-use super::downstream::{Sending, SnapshotMetrics, Target, split_metadata};
 use super::quorum::State;
+use super::sender::{ReplicationSender, SnapshotMetrics, Target, split_metadata};
 use super::votes::Voter;
 use crate::error::ShardError;
-use crate::replication::ReplicationProvider;
+use crate::transport::ReplicationProvider;
 
 /// A follower of a new leader, with the head of its log when it was fenced.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -296,7 +296,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         };
         gauge.record(ack_offset);
         let tasks = Tasks::new(self.tasks.ctx().child_token());
-        let sender = Sending {
+        let sender = ReplicationSender {
             ctx: tasks.ctx().clone(),
             shard: shard.clone(),
             term: self.term,
@@ -312,7 +312,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             acknowledged: Cell::default(),
             metrics: SnapshotMetrics::new(is_observer, namespace, target_shard, name),
         };
-        tasks.spawn(sender.send_to_member());
+        tasks.spawn(sender.run());
         place.insert(tasks);
         state.count();
         Ok(())

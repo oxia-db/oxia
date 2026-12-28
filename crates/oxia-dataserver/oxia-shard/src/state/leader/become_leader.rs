@@ -31,10 +31,10 @@ use super::session::Sessions;
 use super::{checksums, split_filter};
 use crate::error::ShardError;
 use crate::log::Log;
-use crate::replication::ReplicationProvider;
 use crate::shard::Storage;
-use crate::state::apply_committed::{ApplyWorker, Applying};
+use crate::state::apply_worker::{Applier, ApplyWorker};
 use crate::state::leader::quorum::{FollowerHead, Proposal, ProposalWriter, Quorum};
+use crate::transport::ReplicationProvider;
 use crate::{Shard, ShardLifecycle};
 
 /// The deletions of the ephemeral records whose session is gone that a new leader proposes
@@ -100,16 +100,8 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         head,
         leadership.replication_factor,
     );
-    let mut applying = Applying::new(shard, term, &log, &committed).finishing(writes);
-    let caught_up = catch_up(
-        ctx,
-        shard,
-        &log,
-        &mut db,
-        &quorum,
-        &mut applying,
-        leadership,
-    );
+    let mut applier = Applier::new(shard, term, &log, &committed).finishing(writes);
+    let caught_up = catch_up(ctx, shard, &log, &mut db, &quorum, &mut applier, leadership);
     let StoredSessions {
         sessions,
         orphaned_records,
@@ -133,7 +125,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         Rc::clone(&quorum),
         sessions,
     );
-    let worker = ApplyWorker::new(tasks.ctx().child_token(), applying, db);
+    let worker = ApplyWorker::new(tasks.ctx().child_token(), applier, db);
     let leader = Leader {
         shard: shard.clone(),
         term,
@@ -162,21 +154,21 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
 }
 
 /// Commits `log`, once the followers of `leadership` are attached, and applies it to `db` with
-/// `applying`. Returns the sessions that the database then holds.
+/// `applier`. Returns the sessions that the database then holds.
 async fn catch_up<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
     shard: &Shard<F, R>,
     log: &Log,
     db: &mut Db<F>,
     quorum: &Quorum<F, R>,
-    applying: &mut Applying<F, R>,
+    applier: &mut Applier<F, R>,
     leadership: &Leadership,
 ) -> Result<StoredSessions, ShardError> {
     for follower in &leadership.followers {
         quorum.add_follower(ctx, follower, db.reader()).await?;
     }
     commit_log(ctx, log, quorum).await?;
-    applying.apply_up_to(db, quorum.committed.get()).await?;
+    applier.apply_up_to(db, quorum.committed.get()).await?;
     let sessions = db.reader().sessions().await;
     let sessions = sessions.inspect_err(|error| {
         tracing::error!(

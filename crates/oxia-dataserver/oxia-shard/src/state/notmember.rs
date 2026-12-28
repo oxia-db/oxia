@@ -22,9 +22,9 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::log::Log;
-use crate::replication::ReplicationProvider;
 use crate::shard::Storage;
 use crate::state::{check_new_term, fence};
+use crate::transport::ReplicationProvider;
 use crate::{
     FencedHead, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle, ShardReader,
     ShardReplication, ShardRole, ShardSession, ShardStatus, ShardWriter, SplitRange,

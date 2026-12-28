@@ -27,8 +27,8 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::{Proposal, ProposalWriter, Quorum};
+use crate::transport::ReplicationProvider;
 
 /// The bounds of a step of the deferred split filter, which every member of the shard
 /// applies like a write: the records it goes through, and the size of their entries, which

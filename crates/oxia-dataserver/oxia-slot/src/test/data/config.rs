@@ -14,7 +14,7 @@
 
 //! The tests of what the data slots start from.
 
-use oxia_shard::replication::ReplicationProviderFactory;
+use oxia_shard::transport::ReplicationProviderFactory;
 use roble::FileFs;
 
 use super::*;

@@ -19,7 +19,7 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use oxia_config::{Config, StorageConfig};
-use oxia_shard::replication::ReplicationProviderFactory;
+use oxia_shard::transport::ReplicationProviderFactory;
 
 #[cfg(test)]
 #[path = "../test/data/config.rs"]

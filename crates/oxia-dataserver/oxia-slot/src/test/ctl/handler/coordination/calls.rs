@@ -31,7 +31,7 @@ use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::services::FromWire;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
-use oxia_shard::replication::GrpcReplicationProvider;
+use oxia_shard::transport::GrpcReplicationProvider;
 use oxia_shard::{Director, LeaderCount};
 use roble::sim::SimFs;
 

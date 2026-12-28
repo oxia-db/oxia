@@ -21,9 +21,9 @@
 //! The state of a shard is the role that it has in its term, as Go's leader and follower controllers:
 //! `NotMember` before its first term, `Fenced` between two leaders, a `Follower` of the leader of its
 //! term, or its `Leader`, which has the `Quorum`, and sends the entries to the other members with the
-//! calls of [`replication`]. The `Log` and the [database](oxia_db) go from one state to the
+//! calls of [`transport`]. The `Log` and the [database](oxia_db) go from one state to the
 //! next, open (`log`), and one worker applies the one to the other in every state with a term
-//! (`apply_committed`).
+//! (`apply_worker`).
 //!
 //! There are two paths into a shard:
 //!
@@ -45,10 +45,10 @@ mod director;
 pub mod error;
 mod handler;
 mod log;
-pub mod replication;
 mod shard;
 mod state;
 mod status;
+pub mod transport;
 
 use enum_dispatch::enum_dispatch;
 use futures_util::Stream;
@@ -80,7 +80,7 @@ pub use oxia_db::{INVALID_OFFSET, NewTermConfig, SplitRange, Stats};
 
 use self::error::ShardError;
 use self::log::Log;
-use self::replication::ReplicationProvider;
+use self::transport::ReplicationProvider;
 // The states, for `enum_dispatch`, which has them take the calls below: it writes its code where it finds the last
 // of the two, the traits and their enum. So the traits stay below the `mod` lines
 use self::shard::Storage;

@@ -31,12 +31,12 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::log::Log;
-use crate::replication::ReplicationProvider;
 use crate::shard::Storage;
 use crate::state::CommitOffset;
-use crate::state::apply_committed::{ApplyWorker, Applying};
+use crate::state::apply_worker::{Applier, ApplyWorker};
 use crate::state::leader::become_leader;
 use crate::state::{check_new_term, check_term, fence, follow, truncate};
+use crate::transport::ReplicationProvider;
 use crate::{
     Leadership, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle, ShardReader,
     ShardReplication, ShardRole, ShardSession, ShardStatus, ShardWriter, SplitRange,
@@ -76,8 +76,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
         let Storage { log, db, commit } = storage;
         let term = db.reader().term().number;
         let ctx = shard.inner.tasks.ctx().child_token();
-        let applying = Applying::new(shard, term, &log, commit.committed());
-        let worker = ApplyWorker::new(ctx, applying, db);
+        let applier = Applier::new(shard, term, &log, commit.committed());
+        let worker = ApplyWorker::new(ctx, applier, db);
         Fenced {
             shard: shard.clone(),
             term,

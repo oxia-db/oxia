@@ -182,5 +182,5 @@ impl ReplicateStreamProvider for GrpcReplicationProvider {
 }
 
 #[cfg(test)]
-#[path = "../test/replication/provider.rs"]
+#[path = "../test/transport/provider.rs"]
 mod tests;
