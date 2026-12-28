@@ -30,6 +30,7 @@ use oxia_metrics::{
 use oxia_rt::spawn;
 use roble::{Fs, Options};
 
+use super::delete::finish_delete;
 use super::formats::{self, DbConversion};
 use super::has_install_mark;
 use super::kv::Kv;
@@ -93,6 +94,9 @@ impl<F: Fs> Factory<F> {
             dir: dir.clone(),
             source,
         };
+        // What a removal that stopped left isn't a store
+        let finished = finish_delete(&self.env.fs, &dir).await;
+        finished.map_err(failed)?;
         // Before a conversion, whose copy doesn't have the mark
         if has_install_mark(&self.env.fs, &dir).await.map_err(failed)? {
             return Err(DbError::UnfinishedInstall { dir });
