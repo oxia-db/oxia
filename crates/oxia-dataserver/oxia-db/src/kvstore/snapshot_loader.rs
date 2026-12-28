@@ -20,6 +20,7 @@ use std::{fmt, io};
 use roble::{Access, Disk, FileFs, Fs, WriteBuf};
 
 use super::formats::{holds_files, make_db_backup_path, remove_stale_backup, rename_durably};
+use super::open::make_dir_durably;
 use super::remove_all;
 use crate::DbError;
 
@@ -82,16 +83,16 @@ impl<F: Fs> SnapshotLoader<F> {
     ) -> Result<Self, DbError> {
         // What an installation that a crash interrupted left
         remove_all(&fs, &staged_dir).await?;
+        // The first database of the namespace makes its directory. Before the one of the snapshots, which is in
+        // `data_dir` too
+        let namespace_dir = dir.parent().unwrap_or(Path::new(""));
+        make_dir_durably(&fs, data_dir, namespace_dir).await?;
         fs.mkdir_all(&staged_dir).await?;
         // Its name is durable with those of the other files
         let mark = fs.create(&staged_dir.join(INSTALL_MARK)).await?;
         let synced = mark.sync(Default::default()).await;
         mark.close().await?;
         synced?;
-        // The first database of the namespace makes its directory, which must
-        // survive a crash too
-        fs.mkdir_all(dir.parent().unwrap_or(Path::new(""))).await?;
-        fs.sync_dir(data_dir).await?;
         Ok(SnapshotLoader {
             fs,
             dir,
