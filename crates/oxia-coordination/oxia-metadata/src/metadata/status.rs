@@ -87,13 +87,15 @@ impl Status {
             self.next = Some(next);
         }
         // Also a change that did nothing: it saw what the others did, which may never be stored
-        let group = self.next.as_mut().or(self.storing.as_mut());
-        let end = group.map(|group| {
-            let (resolver, end) = promise();
-            group.waiting.push(resolver);
-            end
-        });
-        (value, end)
+        (value, self.last_end())
+    }
+
+    /// The end of the last store that is known to come, if one is yet to end.
+    fn last_end(&mut self) -> Option<Promise<Result<(), MetadataError>>> {
+        let group = self.next.as_mut().or(self.storing.as_mut())?;
+        let (resolver, end) = promise();
+        group.waiting.push(resolver);
+        Some(end)
     }
 
     /// Makes the next group the one that is being stored, unless one is already, and returns its status.
@@ -108,6 +110,7 @@ impl Status {
     /// Ends the store that is under way.
     fn end_store(&mut self, result: Result<Version, MetadataError>) {
         let Some(group) = self.storing.take() else {
+            // coverage-ignore: the only one that ends a store is the task that has it
             return;
         };
         let (waiting, result) = match result {
@@ -147,9 +150,15 @@ impl<P: MetadataProvider> Metadata<P> {
         Ok(self.stored_status().await?.document)
     }
 
-    /// Loads the status again.
+    /// Loads the status again, once the stores that are under way have ended: one of an earlier leadership
+    /// could otherwise end while the load brings the status from before it.
     pub(super) async fn reload_status(&self) -> Result<Rc<ClusterStatus>, MetadataError> {
         let _turn = self.status_turn.lock().await;
+        let end = self.status.borrow_mut().last_end();
+        if let Some(end) = end {
+            // Its changes hear of the error
+            let _ = end.await;
+        }
         self.status.borrow_mut().stored = None;
         Ok(self.stored_status().await?.document)
     }

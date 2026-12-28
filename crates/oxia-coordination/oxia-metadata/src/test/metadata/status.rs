@@ -17,8 +17,8 @@ use std::pin::pin;
 use super::*;
 use crate::DocumentKind;
 use crate::metadata::tests::fixtures::{
-    FakeProvider, Faults, config, leader, namespace_status, put, standby, status, store_with,
-    stored,
+    FakeProvider, Faults, config, leader, namespace_status, put, settle, standby, status,
+    store_with, stored,
 };
 use crate::{MemoryStore, MetadataProvider};
 
@@ -39,13 +39,6 @@ impl Storing {
             metadata,
             faults,
         }
-    }
-}
-
-/// Lets the tasks do all that they can.
-async fn settle() {
-    for _ in 0..10 {
-        oxia_rt::yield_now().await;
     }
 }
 
@@ -299,6 +292,111 @@ async fn test_metadata_status_version_conflict_while_leading_fails() {
         "{error}"
     );
     // Another try is made on what is there
+    assert_eq!(metadata.allocate_shard_ids(1).await.unwrap(), 5);
+    metadata.close().await;
+}
+
+/// Another coordinator stored the status: the store that is under way is refused, and the changes that wait
+/// for the next one with it, as they were made on top of it.
+#[compio::test]
+async fn test_a_version_conflict_fails_the_changes_that_wait() {
+    let Storing {
+        store,
+        metadata,
+        faults,
+    } = Storing::new().await;
+    let take_over = async {
+        settle().await;
+        let mut newer = status();
+        newer.shard_id_generator = 5;
+        put(&store, &newer).await;
+        faults.release_stores();
+    };
+    let (first, second, third, ()) = tokio::join!(
+        metadata.allocate_shard_ids(1),
+        metadata.allocate_shard_ids(1),
+        metadata.delete_namespace_status("default"),
+        take_over
+    );
+    for error in [first.unwrap_err(), second.unwrap_err(), third.unwrap_err()] {
+        assert!(
+            matches!(error, MetadataError::VersionOutdated(DocumentKind::Status)),
+            "{error}"
+        );
+    }
+    assert_eq!(faults.stores.get(), 1);
+    // Nothing of them is left in the next one
+    assert_eq!(metadata.allocate_shard_ids(1).await.unwrap(), 5);
+    let current = metadata.status().await.unwrap();
+    assert_eq!(current.namespaces, status().namespaces);
+    metadata.close().await;
+}
+
+/// The leadership goes and comes back before a store ends: the documents are loaded only once it has, with
+/// the changes that waited for the next one.
+#[compio::test]
+async fn test_a_leadership_that_comes_back_waits_for_the_stores() {
+    let Storing {
+        store,
+        metadata,
+        faults,
+    } = Storing::new().await;
+    let lose_and_win = async {
+        settle().await;
+        store.revoke_leadership();
+        metadata.leadership_lost().await;
+        let release = async {
+            settle().await;
+            assert_eq!(faults.config_loads.get(), 1);
+            assert_eq!(faults.status_loads.get(), 0);
+            faults.release_stores();
+        };
+        tokio::join!(metadata.become_leader(), release).0
+    };
+    let (first, second, leads) = tokio::join!(
+        metadata.allocate_shard_ids(1),
+        metadata.allocate_shard_ids(1),
+        lose_and_win
+    );
+    assert_eq!(first.unwrap(), 0);
+    assert_eq!(second.unwrap(), 1);
+    leads.unwrap();
+    assert_eq!(faults.stores.get(), 2);
+    assert_eq!(metadata.status().await.unwrap().shard_id_generator, 2);
+    // Its version is the one of what is there
+    assert_eq!(metadata.allocate_shard_ids(1).await.unwrap(), 2);
+    metadata.close().await;
+}
+
+/// The leadership comes back, but another coordinator had it, and stored the status.
+#[compio::test]
+async fn test_a_leadership_that_comes_back_after_another_one() {
+    let Storing {
+        store,
+        metadata,
+        faults,
+    } = Storing::new().await;
+    let lose_and_win = async {
+        settle().await;
+        store.revoke_leadership();
+        metadata.leadership_lost().await;
+        let (other, _) = leader(&store).await;
+        assert_eq!(other.allocate_shard_ids(5).await.unwrap(), 0);
+        other.close().await;
+        let release = async {
+            settle().await;
+            faults.release_stores();
+        };
+        tokio::join!(metadata.become_leader(), release).0
+    };
+    let (first, second, leads) = tokio::join!(
+        metadata.allocate_shard_ids(1),
+        metadata.allocate_shard_ids(1),
+        lose_and_win
+    );
+    first.unwrap_err();
+    second.unwrap_err();
+    leads.unwrap();
     assert_eq!(metadata.allocate_shard_ids(1).await.unwrap(), 5);
     metadata.close().await;
 }
