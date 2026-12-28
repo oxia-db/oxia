@@ -562,8 +562,12 @@ once it has the `control`, and refuses it if
 - it isn't of the term of the shard, or its leader, which doesn't say it, isn't the one of the shard any more;
 - a stream of the leader is open;
 - it leads the term itself;
-- the member applied more than the snapshot holds, or its log has an entry of the term past it. Entries of an
-  earlier term may go: the leader of this one doesn't have them;
+- the member applied more than the snapshot holds;
+- its log goes past the snapshot, and the leader counts on that: the last entry is of the term, or the member
+  follows, or the shard has changed since the snapshot came. The leader sends the entries of earlier terms too, so
+  their term doesn't tell. Other entries were there before the term, and may go. One gap is left: a snapshot
+  whose call comes only after the coordinator has given the member the same term again finds it fenced, and can
+  drop entries of an earlier term that it acknowledged in this one;
 - the member got the range of a split child since, and the snapshot has all of the parent;
 - its files are gone, as the shard opened again since, which removes every snapshot that it finds.
 

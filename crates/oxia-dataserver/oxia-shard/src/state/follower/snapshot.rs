@@ -13,6 +13,8 @@
 // limitations under the License.
 //! The install of the snapshot of a leader, in place of the log and the database.
 
+use std::rc::Rc;
+
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_async::CancellationToken;
@@ -27,7 +29,7 @@ use crate::replication::ReplicationProvider;
 use crate::state::storage::Storage;
 use crate::state::{ShardState, now_millis};
 use crate::traits::ShardLifecycle;
-use crate::{Shard, SplitRange};
+use crate::{Role, Shard, ShardControl, SplitRange};
 
 /// Replaces the log and the database of `shard` with the snapshot that the leader of `term` sends, or one that
 /// doesn't say it, as long as `ctx` lasts. The shard then follows the leader, which gets
@@ -98,7 +100,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
         shard.check_same_leader(term, Some(&came))?;
         check_leader(&state, term)?;
         let split = check_leader(&state, chunk_term)?;
-        check_snapshot(&state, split, &loaded).await?;
+        check_snapshot(&state, &came, split, &loaded).await?;
         // The shard may have removed its files, as it opened again since
         let is_whole = loader.finish().await;
         is_whole.map_err(failed("failed to complete snapshot"))?;
@@ -198,22 +200,27 @@ fn check_leader<F: Fs + 'static, R: ReplicationProvider + 'static>(
 
 /// Checks that the shard, which is in `state`, and has the range of `split`, if any, loses nothing by the
 /// snapshot that is `loaded`, which can be late: its leader gave up on it, and sent another since, or entries,
-/// which the member acknowledged. So the term alone doesn't tell.
+/// which the member acknowledged. So the term alone doesn't tell. `came` is the state that it came to.
 ///
-/// The member may have entries of an earlier term past the snapshot, which its leader doesn't have. It has none
-/// of the term of the leader, and applied nothing past it: the leader has counted on those.
+/// The leader counts on what the member applied, and on what it acknowledged in the term, which can be entries of
+/// an earlier one too. So the member keeps the entries past the snapshot if the last is of the term, if it follows
+/// the leader, as it then has nothing else, or if the shard has changed since. Others are of before the term, and
+/// may go.
 async fn check_snapshot<F: Fs + 'static, R: ReplicationProvider + 'static>(
-    state: &ShardState<F, R>,
+    state: &Rc<ShardState<F, R>>,
+    came: &Rc<ShardState<F, R>>,
     split: Option<&SplitRange>,
     loaded: &Loaded,
 ) -> Result<(), ShardError> {
     let (log, offset) = (state.log(), loaded.applied_offset);
     let last = log.last_entry_id().await?;
-    let is_past = last.offset > offset && last.term == state.term();
+    let has_changed = !Rc::ptr_eq(state, came);
+    let is_of_leader = last.term == state.term() || state.role() == Role::Follower || has_changed;
+    let is_past = last.offset > offset && is_of_leader;
     // A stream since, for a child of the parent: the snapshot has the records of the other child
     let has_range = split.is_none() || split == loaded.split.as_ref();
     // A term has one leader: this one doesn't give way to a snapshot
-    let leads = matches!(state, ShardState::Leader(_));
+    let leads = matches!(&**state, ShardState::Leader(_));
     if leads || is_past || log.applied_offset() > offset || !has_range {
         return Err(ShardError::SnapshotOutdated { offset });
     }
