@@ -20,19 +20,17 @@ use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::{Shard, ShardSession};
 
-/// They go to the leader, whose term they end with.
+/// They go to the state that the shard has now. Those of a leader end with its term.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardSession for Shard<F, R> {
     async fn create_session(&self, timeout_ms: u32, identity: &[u8]) -> Result<i64, ShardError> {
-        self.leader(None)?
-            .create_session(timeout_ms, identity)
-            .await
+        self.current()?.create_session(timeout_ms, identity).await
     }
 
     async fn keep_alive(&self, session_id: i64) -> Result<(), ShardError> {
-        self.leader(None)?.keep_alive(session_id).await
+        self.current()?.keep_alive(session_id).await
     }
 
     async fn close_session(&self, session_id: i64) -> Result<(), ShardError> {
-        self.leader(None)?.close_session(session_id).await
+        self.current()?.close_session(session_id).await
     }
 }

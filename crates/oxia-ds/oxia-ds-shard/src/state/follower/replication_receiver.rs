@@ -296,7 +296,7 @@ pub(in crate::state) struct LeaderStream {
 
 impl LeaderStream {
     /// `stream`, and the promise that is kept once it ends, with how it does.
-    pub(super) fn new(
+    pub(in crate::state) fn new(
         (requests, replies): (Requests, Replies),
     ) -> (Self, Promise<Result<(), ShardError>>) {
         let (ended, end) = promise();

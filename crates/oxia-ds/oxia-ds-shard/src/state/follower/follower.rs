@@ -28,11 +28,11 @@ use crate::replication::ReplicationProvider;
 use crate::shard::Storage;
 use crate::state::CommitOffset;
 use crate::state::apply_worker::{Applier, ApplyWorker};
-use crate::state::fenced::{fence, truncate};
 use crate::state::leader::become_leader;
+use crate::state::{check_new_term, check_term, fence, follow, truncate};
 use crate::{
-    FencedHead, Leadership, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle,
-    ShardReplication, ShardStatus, SplitRange,
+    FencedHead, Leadership, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle, ShardReader,
+    ShardReplication, ShardRole, ShardSession, ShardStatus, ShardWriter, SplitRange,
 };
 
 /// A shard that takes the entries of the leader of its term, and applies those that the
@@ -63,23 +63,8 @@ enum FollowerStream {
     Streaming(ReplicationReceiver),
 }
 
-/// Has the shard of `storage`, whose state has closed, follow the leader of `stream`, whose entries it takes,
-/// and keep only what is in the range of `split`, if any, of what it applies. The others see it follow at once
-/// if it `follows` already. The promise is kept once the stream ends, with how it does, for the leader.
-pub(crate) fn follow<F: Fs + 'static, R: ReplicationProvider + 'static>(
-    shard: &Shard<F, R>,
-    storage: Storage<F>,
-    split: Option<SplitRange>,
-    follows: bool,
-    stream: (Requests, Replies),
-) -> Promise<Result<(), ShardError>> {
-    let (stream, ended) = LeaderStream::new(stream);
-    shard.become_follower(Follower::new(shard, storage, split, follows, Some(stream)));
-    ended
-}
-
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
-    /// The follower of `storage`, whose state has closed: see [`follow`]. Without a `stream`, it waits for
+    /// The follower of `storage`, whose state has closed: see [`follow`](crate::state::follow). Without a `stream`, it waits for
     /// one.
     pub(in crate::state) fn new(
         shard: &Shard<F, R>,
@@ -124,6 +109,16 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
     }
 }
 
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole for Follower<F, R> {
+    fn role(&self) -> Role {
+        if self.follows.get() {
+            Role::Follower
+        } else {
+            Role::Fenced
+        }
+    }
+}
+
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Follower<F, R> {
     fn term(&self) -> i64 {
         self.term
@@ -148,20 +143,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Fo
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Follower<F, R> {
-    fn role(&self) -> Role {
-        if self.follows.get() {
-            Role::Follower
-        } else {
-            Role::Fenced
-        }
-    }
+/// It refuses the clients, who go to the leader.
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for Follower<F, R> {}
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader<F> for Follower<F, R> {}
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardSession for Follower<F, R> {}
 
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Follower<F, R> {
     async fn new_term(
         &self,
         term: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
+        let term = check_new_term(&self.shard, self.term, term, config.as_ref())?;
         fence(&self.shard, self.close().await?, term, config.as_ref()).await
     }
 
@@ -170,12 +163,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Followe
         ctx: &CancellationToken,
         leadership: Leadership,
     ) -> Result<(), ShardError> {
-        if leadership.term != self.term {
-            return Err(ShardError::TermInvalid {
-                term: leadership.term,
-                current: self.term,
-            });
-        }
+        check_term(leadership.term, self.term)?;
         become_leader(ctx, &self.shard, self.close().await?, &leadership).await
     }
 
@@ -194,12 +182,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fol
             let role = Role::Follower;
             return Err(ShardError::RoleInvalid { role });
         }
-        if term != self.term {
-            return Err(ShardError::TermInvalid {
-                term,
-                current: self.term,
-            });
-        }
+        check_term(term, self.term)?;
         let storage = self.close().await?;
         truncate(&self.shard, storage, self.split.clone(), head_offset).await
     }
@@ -213,12 +196,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fol
         requests: Requests,
         replies: Replies,
     ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
-        if term != self.term {
-            return Err(ShardError::TermInvalid {
-                term,
-                current: self.term,
-            });
-        }
+        check_term(term, self.term)?;
         if self.is_streaming() {
             tracing::warn!(
                 namespace = self.shard.inner.namespace,

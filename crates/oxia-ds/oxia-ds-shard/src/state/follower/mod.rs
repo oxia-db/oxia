@@ -26,7 +26,8 @@ mod follower;
 mod replication_receiver;
 pub(crate) mod snapshot;
 
-pub(crate) use self::follower::{Follower, follow};
+pub(crate) use self::follower::Follower;
+pub(in crate::state) use self::replication_receiver::LeaderStream;
 
 #[cfg(test)]
 #[path = "../../test/state/follower/mod.rs"]

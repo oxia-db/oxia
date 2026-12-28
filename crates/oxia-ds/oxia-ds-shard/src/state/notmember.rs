@@ -24,10 +24,10 @@ use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
 use crate::shard::Storage;
-use crate::state::fence;
+use crate::state::{check_new_term, fence};
 use crate::{
-    FencedHead, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle, ShardReplication,
-    ShardStatus, SplitRange,
+    FencedHead, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle, ShardReader,
+    ShardReplication, ShardRole, ShardSession, ShardStatus, ShardWriter, SplitRange,
 };
 
 /// A shard that has no term yet: a leader called this member before the coordinator did, or the member lost
@@ -49,6 +49,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> NotMember<F, R> {
     }
 }
 
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole for NotMember<F, R> {
+    fn role(&self) -> Role {
+        Role::NotMember
+    }
+}
+
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for NotMember<F, R> {
     fn term(&self) -> i64 {
         INVALID_TERM
@@ -63,16 +69,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for No
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for NotMember<F, R> {
-    fn role(&self) -> Role {
-        Role::NotMember
-    }
+/// It refuses the clients, who go to the leader.
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for NotMember<F, R> {}
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader<F> for NotMember<F, R> {}
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardSession for NotMember<F, R> {}
 
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for NotMember<F, R> {
     async fn new_term(
         &self,
         term: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
+        let term = check_new_term(&self.shard, INVALID_TERM, term, config.as_ref())?;
         fence(&self.shard, self.close().await?, term, config.as_ref()).await
     }
 

@@ -14,7 +14,8 @@
 
 //! The writes of the clients of a shard: its [`ShardWriter`].
 
-use futures_util::{Stream, TryStreamExt, stream};
+use futures_util::Stream;
+use futures_util::stream::LocalBoxStream;
 use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use roble::Fs;
 
@@ -22,17 +23,16 @@ use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::{Promise, Shard, ShardWriter};
 
-/// They go to the leader.
+/// They go to the state that the shard has now, and go on with it while the shard changes.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for Shard<F, R> {
     async fn write(&self, request: WriteRequest) -> Result<Promise<WriteResponse>, ShardError> {
-        self.leader(None)?.write(request).await
+        self.current()?.write(request).await
     }
 
-    fn write_stream<E: From<ShardError>>(
+    async fn write_stream<'requests, E: From<ShardError> + 'requests>(
         &self,
-        requests: impl Stream<Item = Result<WriteRequest, E>>,
-    ) -> impl Stream<Item = Result<WriteResponse, E>> {
-        let written = async move { Ok(self.leader(None)?.write_stream(requests)) };
-        stream::once(written).try_flatten()
+        requests: impl Stream<Item = Result<WriteRequest, E>> + 'requests,
+    ) -> Result<LocalBoxStream<'requests, Result<WriteResponse, E>>, ShardError> {
+        self.current()?.write_stream(requests).await
     }
 }

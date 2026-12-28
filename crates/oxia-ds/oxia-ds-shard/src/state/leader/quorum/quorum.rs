@@ -368,6 +368,19 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         self.settle().await
     }
 
+    /// Checks that it takes writes. A client whose writes are frozen hears so at once: the answer of the append
+    /// would come after those to its writes before it, which may wait for a majority until the term ends.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`]: the term ended, or the quorum is frozen.
+    pub(crate) fn check_not_frozen(&self) -> Result<(), ShardError> {
+        if self.state()?.is_frozen {
+            return Err(NOT_LEADER);
+        }
+        Ok(())
+    }
+
     /// Waits until a majority of the members holds the entry at `offset`.
     ///
     /// # Errors
@@ -410,6 +423,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ProposalWriter for Quoru
     /// - [`ShardError::EntryTooLarge`]: the entry doesn't fit in a segment of the log.
     async fn write(&self, proposal: Proposal) -> Result<Promise<Committed>, ShardError> {
         let proposed_at = Instant::now();
+        self.check_not_frozen()?;
         let room = Arc::clone(&self.room).acquire_owned().await;
         let room = room.map_err(|_| NOT_LEADER)?;
         let committed = self.append(proposal.into_value(), proposed_at, Some(room))?;

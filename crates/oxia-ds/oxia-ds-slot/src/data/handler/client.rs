@@ -18,7 +18,6 @@
 //! status that the call ends with. The shard goes on with what the client asked for, even once it is
 //! gone (see [`oxia_stream`]).
 
-use std::pin::pin;
 use std::rc::Rc;
 
 use buffa::Message;
@@ -187,7 +186,9 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
                     request.as_ref().map_or(Ok(()), check_keys)?;
                     Ok::<_, WritingFailed>(request.map(|request| (request, requests)))
                 });
-                let mut responses = pin!(leader.write_stream(requests));
+                let responses = leader.write_stream(requests).await;
+                let mut responses =
+                    responses.map_err(|error| service.complain(message, shard, error))?;
                 let writing = async {
                     while let Some(response) = responses.try_next().await? {
                         let sent = replies.send(response.encode_to_vec()).await;

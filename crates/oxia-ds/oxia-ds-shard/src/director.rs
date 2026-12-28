@@ -85,6 +85,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for Director<F, R> 
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Director<F, R> {
+    type Fs = F;
     type Shard = Shard<F, R>;
 
     fn get(&self, id: i64) -> Result<Shard<F, R>, ShardError> {

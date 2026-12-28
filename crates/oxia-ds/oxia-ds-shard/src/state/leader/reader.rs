@@ -30,20 +30,18 @@ use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 
 /// Each read has the database open until it is done, or dropped.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for Leader<F, R> {
-    type Fs = F;
-
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader<F> for Leader<F, R> {
     async fn read<'request>(
         &self,
         request: &'request ReadRequestView<'request>,
     ) -> Result<Gets<'request, F>, ShardError> {
-        tracing::debug!(shard = self.inner.shard.inner.id, "Received read request");
+        tracing::debug!(shard = self.shard.inner.id, "Received read request");
         Ok(self.db()?.read(request))
     }
 
     async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<F>, ShardError> {
         tracing::debug!(
-            shard = self.inner.shard.inner.id,
+            shard = self.shard.inner.id,
             start_inclusive = %request.start_inclusive.escape_ascii(),
             end_exclusive = %request.end_exclusive.escape_ascii(),
             "Received list request"
@@ -56,7 +54,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for Leader<F
         request: &RangeScanRequestView<'_>,
     ) -> Result<Records<F>, ShardError> {
         tracing::debug!(
-            shard = self.inner.shard.inner.id,
+            shard = self.shard.inner.id,
             start_inclusive = %request.start_inclusive.escape_ascii(),
             end_exclusive = %request.end_exclusive.escape_ascii(),
             "Received range-scan request"
@@ -66,29 +64,29 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for Leader<F
 
     async fn sequence_updates(&self, key: &[u8]) -> Result<SequenceUpdates, ShardError> {
         tracing::debug!(
-            shard = self.inner.shard.inner.id,
+            shard = self.shard.inner.id,
             key = %key.escape_ascii(),
             "Received get sequence updates request"
         );
         Ok(SequenceUpdates {
-            ctx: self.inner.quorum.ctx().clone(),
+            ctx: self.quorum.ctx().clone(),
             updates: self.db()?.sequence_updates(key).await?,
         })
     }
 
     async fn notifications(&self, after: Option<i64>) -> Result<Notifications<F>, ShardError> {
-        if !self.inner.notifications_enabled {
+        let db = self.db()?;
+        if !self.notifications_enabled {
             return Err(ShardError::NotificationsNotEnabled);
         }
-        let db = self.db()?;
         let offset = match after {
             Some(offset) => match db.trimmed_notifications_offset() {
                 INVALID_OFFSET => offset,
                 trimmed => offset.max(trimmed),
             },
-            None => self.inner.quorum.committed.get(),
+            None => self.quorum.committed.get(),
         };
-        let shard = self.inner.shard.inner.id;
+        let shard = self.shard.inner.id;
         tracing::debug!(shard, offset, "Sending first dummy notification");
         // It tells the client that it gets those after `offset`
         let confirmation = NotificationBatch {
@@ -98,7 +96,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader for Leader<F
         };
         Ok(Notifications {
             shard,
-            ctx: self.inner.quorum.ctx().clone(),
+            ctx: self.quorum.ctx().clone(),
             first: (offset, confirmation.encode_to_vec()),
             is_confirmed: false,
             reader: db.notifications(offset),

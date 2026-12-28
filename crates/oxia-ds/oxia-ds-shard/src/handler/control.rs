@@ -17,26 +17,21 @@
 use std::rc::Rc;
 
 use oxia_async::CancellationToken;
-use oxia_ds_db::{Database, feature};
+use oxia_ds_db::Database;
 use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::{
-    FencedHead, Leadership, NewFollower, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle,
+    FencedHead, Leadership, NewFollower, NewTermConfig, Shard, ShardControl, ShardLifecycle,
     ShardStatus,
 };
 
 /// Each that changes the shard has a task of its own, which goes on to its end also if the caller goes away. It
 /// has the control of the shard first, one after the other, in the order in which they came, and calls the state
-/// that the shard is in then. What is the same in every state is here. Those that only a leader takes go to it
-/// at once.
+/// that the shard is in then. The deletion is here, as the shard deletes what it opened. Those that only a leader
+/// takes call the state that the shard has now.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F, R> {
-    fn role(&self) -> Role {
-        let state = self.inner.state.borrow();
-        state.as_ref().map_or(Role::NotMember, |state| state.role())
-    }
-
     async fn new_term(
         &self,
         term: Option<i64>,
@@ -46,34 +41,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         let fenced = self.inner.tasks.run(async move {
             let _control = shard.inner.control.lock().await;
             let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
-            let state = shard.state(key_sorting).await?;
-            let (namespace, id, current) = (&shard.inner.namespace, shard.inner.id, state.term());
-            // After the last term, it is one that the shard refuses
-            let term = term.unwrap_or(current.wrapping_add(1));
-            if term < current {
-                tracing::warn!(
-                    namespace,
-                    shard = id,
-                    current_term = current,
-                    new_term = term,
-                    "Failed to fence with invalid term"
-                );
-                return Err(ShardError::TermInvalid { term, current });
-            }
-            let pinned = config.iter().flat_map(|config| &config.features);
-            let unsupported = feature::unsupported(pinned.copied());
-            if !unsupported.is_empty() {
-                tracing::error!(
-                    namespace,
-                    shard = id,
-                    new_term = term,
-                    ?unsupported,
-                    "Rejecting new term: it pins features not supported by this binary"
-                );
-                let features = unsupported;
-                return Err(ShardError::TermFeaturesUnsupported { term, features });
-            }
-            state.new_term(Some(term), config).await
+            shard.state(key_sorting).await?.new_term(term, config).await
         });
         fenced.await.unwrap_or(Err(ShardError::Closed))
     }
@@ -110,14 +78,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
     /// refuses to do it again in the term. The term ends it, and so does the time that the follower has for
     /// its answer.
     async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
-        let leader = self.leader(Some(new_follower.term))?;
+        let state = self.current()?;
         let caller = CancellationToken::new();
         let _gone_with_the_call = caller.clone().drop_guard();
         let (shard, term) = (self.inner.id, new_follower.term);
         let added = self.inner.tasks.run(async move {
             let added = async {
-                let _joining = leader.joining(&caller).await?;
-                leader.add_follower(new_follower).await
+                let _joining = state.joining(term, &caller).await?;
+                state.add_follower(new_follower).await
             };
             let added = added.await;
             if let Err(error) = &added
@@ -136,18 +104,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         follower: &str,
         target_shard: i64,
     ) -> Result<(), ShardError> {
-        let (leader, follower) = (self.leader(Some(term))?, follower.to_owned());
+        let (state, follower) = (self.current()?, follower.to_owned());
         let caller = CancellationToken::new();
         let _gone_with_the_call = caller.clone().drop_guard();
         let removed = self.inner.tasks.run(async move {
-            let _joining = leader.joining(&caller).await?;
-            leader.remove_observer(term, &follower, target_shard).await
+            let _joining = state.joining(term, &caller).await?;
+            state.remove_observer(term, &follower, target_shard).await
         });
         removed.await.unwrap_or(Err(ShardError::Closed))
     }
 
     async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError> {
-        self.leader(Some(term))?.freeze(term, frozen).await
+        self.current()?.freeze(term, frozen).await
     }
 
     /// As Go's follower, it doesn't wait for a change. A coordinator that takes over gives a member

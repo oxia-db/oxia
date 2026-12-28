@@ -14,7 +14,7 @@
 
 //! How a fenced shard becomes the leader of its term.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use buffa::EnumValue;
@@ -26,7 +26,7 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 use tokio::sync::Mutex;
 
-use super::leader::{Leader, LeaderInner, Running};
+use super::leader::{Leader, Running};
 use super::session::Sessions;
 use super::{checksums, split_filter};
 use crate::error::ShardError;
@@ -126,19 +126,15 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         sessions,
     );
     let worker = ApplyWorker::new(tasks.ctx().child_token(), applier, db);
-    let leader = LeaderInner {
+    let leader = Leader {
         shard: shard.clone(),
         term,
         log,
         quorum,
         sessions,
         joins: Mutex::default(),
-        is_frozen: Cell::default(),
         notifications_enabled: config.config.notifications_enabled,
         running: RefCell::new(Some(Running { worker, tasks })),
-    };
-    let leader = Leader {
-        inner: Rc::new(leader),
     };
     if let Err(error) = leader.start(leadership, orphaned_records).await {
         let mut storage = leader.close().await?;
@@ -247,14 +243,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         leadership: &Leadership,
         orphaned_ephemerals: Vec<Vec<u8>>,
     ) -> Result<(), ShardError> {
-        let (quorum, db) = (&self.inner.quorum, self.db()?);
-        let applied_offset = self.inner.log.applied_offset();
+        let (quorum, db) = (&self.quorum, self.db()?);
+        let applied_offset = self.log.applied_offset();
         self.enable_features(&db, &leadership.features_supported)
             .await?;
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
-        let running = self.inner.running.borrow();
+        let running = self.running.borrow();
         let tasks = &running.as_ref().ok_or(ShardError::Closed)?.tasks;
-        if let Some(interval) = self.inner.shard.inner.config.checksum_interval {
+        if let Some(interval) = self.shard.inner.config.checksum_interval {
             let records = checksums::record_checksums(Rc::clone(quorum), db.clone(), interval);
             tasks.spawn(records);
         }
@@ -285,8 +281,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
             value: enable.into(),
             ..ControlRequest::default()
         };
-        let enabled = self.inner.quorum.write(Proposal::Control(request)).await?;
-        self.inner.quorum.durable(enabled).await
+        let enabled = self.quorum.write(Proposal::Control(request)).await?;
+        self.quorum.durable(enabled).await
     }
 
     /// Deletes the ephemeral records at `keys`, whose session is gone, in batches, without
@@ -296,7 +292,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         if keys.is_empty() {
             return;
         }
-        let (shard, term) = (&self.inner.shard, self.inner.term);
+        let (shard, term) = (&self.shard, self.term);
         tracing::info!(
             namespace = shard.inner.namespace,
             shard = shard.inner.id,
@@ -318,11 +314,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
                     deletes: deletes.collect(),
                     ..WriteRequest::default()
                 };
-                last = Some(self.inner.quorum.propose(Proposal::Write(request)).await?);
+                last = Some(self.quorum.propose(Proposal::Write(request)).await?);
             }
             if let Some(last) = last {
                 // The log drops it with any before it
-                self.inner.quorum.durable(last).await?;
+                self.quorum.durable(last).await?;
             }
             Ok::<_, ShardError>(())
         };

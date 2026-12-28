@@ -25,8 +25,8 @@ use super::Follower;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::shard::Storage;
-use crate::state::ShardState;
-use crate::{Role, Shard, ShardControl, ShardLifecycle, SplitRange};
+use crate::state::{ShardState, check_term};
+use crate::{Role, Shard, ShardLifecycle, ShardRole, SplitRange};
 
 /// A snapshot that is on disk, whole, beside the log and the database of the shard.
 pub(crate) struct Loaded<F: Fs + 'static, R: ReplicationProvider + 'static> {
@@ -101,12 +101,7 @@ pub(crate) async fn load<F: Fs + 'static, R: ReplicationProvider + 'static>(
             };
             let chunk =
                 SnapshotChunkView::decode_view(&chunk).map_err(ShardError::MessageInvalid)?;
-            if chunk.term != term {
-                return Err(ShardError::TermInvalid {
-                    term: chunk.term,
-                    current: term,
-                });
-            }
+            check_term(chunk.term, term)?;
             let name = String::from_utf8_lossy(chunk.name);
             tracing::info!(
                 namespace,
@@ -254,9 +249,8 @@ fn check_leader<F: Fs + 'static, R: ReplicationProvider + 'static>(
         _ => None,
     };
     // A member without a term takes any
-    let current = state.term();
-    if current != INVALID_TERM && term != current {
-        return Err(ShardError::TermInvalid { term, current });
+    if state.term() != INVALID_TERM {
+        check_term(term, state.term())?;
     }
     Ok(split)
 }

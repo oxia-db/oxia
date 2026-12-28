@@ -40,10 +40,10 @@ use crate::state::follower::Follower;
 use crate::state::leader::Leader;
 use crate::state::notmember::NotMember;
 use crate::state::{CommitOffset, ShardState};
-use crate::{DirectorConfig, Role, ShardControl, ShardLifecycle};
+use crate::{DirectorConfig, Role, ShardLifecycle, ShardRole};
 
 /// A shard of a [`Director`](crate::Director), on this server, beside its other members on theirs. It
-/// has the traits of all of its callers. The clients take what it shows, and the other calls
+/// has the traits of all of its callers. The clients call the state that it has now, and the other calls
 /// change it.
 ///
 /// The calls of the coordinator and of the leaders of other servers open it, and move it from one
@@ -380,34 +380,26 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         }
     }
 
-    /// The leader of the shard, for a client, or for a call of the coordinator in `term`, which only a leader
-    /// takes: a call of an earlier term is told so whatever the role of the shard, as it isn't to be tried
-    /// again.
+    /// The state that the shard has now, for a call that doesn't wait for the changes. Nothing opens for it.
     ///
     /// # Errors
     ///
     /// - [`ShardError::Closed`]: the shard is closed, or closes.
-    /// - [`ShardError::TermInvalid`]: `term` isn't the one of the shard.
-    /// - [`ShardError::NotLeader`]: the shard doesn't lead.
-    pub(crate) fn leader(&self, term: Option<i64>) -> Result<Leader<F, R>, ShardError> {
+    /// - [`ShardError::NotLeader`]: its files aren't open.
+    pub(crate) fn current(&self) -> Result<Rc<ShardState<F, R>>, ShardError> {
         if self.inner.tasks.is_closing() {
             return Err(ShardError::Closed);
         }
+        let role = Role::NotMember;
+        let state = self.inner.state.borrow().clone();
+        state.ok_or(ShardError::NotLeader { role })
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole for Shard<F, R> {
+    fn role(&self) -> Role {
         let state = self.inner.state.borrow();
-        if let (Some(term), Some(state)) = (term, &*state) {
-            let current = state.term();
-            let leads = state.role() == Role::Leader;
-            if term < current || leads && term > current {
-                return Err(ShardError::TermInvalid { term, current });
-            }
-        }
-        match state.as_deref() {
-            Some(ShardState::Leader(leader)) if leader.role() == Role::Leader => Ok(leader.clone()),
-            // With the role of the shard, which tells the client where to go
-            state => Err(ShardError::NotLeader {
-                role: state.map_or(Role::NotMember, ShardControl::role),
-            }),
-        }
+        state.as_ref().map_or(Role::NotMember, |state| state.role())
     }
 }
 
