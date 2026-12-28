@@ -304,7 +304,8 @@ the real compio. It appears in no test of theirs.
   seeds as the nightly run; `just sim-replay <seed> <scenario>` replays one. They set
   `OXIA_SIM_SEEDS`, `OXIA_SIM_FIRST_SEED`, `OXIA_SIM_SEED` and
   `OXIA_SIM_CHECK_DETERMINISM`; compio-sim's own names (`COMPIO_SIM_SEED`, ...) are read
-  where Oxia's are unset. A failing seed is printed with its replay command.
+  where Oxia's are unset. A failing seed is printed with its replay command. With
+  `OXIA_SIM_LOG=1`, the replay writes the logs of the servers, with the virtual time.
 - `just sim-nextest [seeds] [checked]` runs them as CI does, on cargo-nextest, a process
   per test, and `just sim-archive` builds them once into an archive that nextest runs in
   shards (`--archive-file .. --partition count:k/n`). `just sim-check` runs clippy on
