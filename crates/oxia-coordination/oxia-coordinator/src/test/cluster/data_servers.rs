@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_proto::io::oxia::proto::v1::{DataServerIdentity, ShardMetadata};
+use oxia_proto::io::oxia::proto::v1::{ClusterStatus, DataServerIdentity, ShardMetadata};
 
 use super::*;
 use crate::cluster::tests::fixtures::{
@@ -78,7 +78,7 @@ async fn test_data_server_reconciler_reconcile_stores_the_metadata_of_data_serve
     let leader = fixture.lead().await;
     let labels = |name: &'static str| {
         move |status: &_| {
-            let status: &oxia_proto::io::oxia::proto::v1::ClusterStatus = status;
+            let status: &ClusterStatus = status;
             *status.data_servers["s1"].metadata == zone(name)
         }
     };
@@ -150,6 +150,9 @@ async fn test_data_server_reconciler_reconcile_rejects_removed_data_servers() {
     settle().await;
     wait_for_states(&leader, &expected).await;
     fixture.faults.status_stores.set(0);
+    // Before its controller stores that it drains
+    let configured = leader.metadata.config().await.unwrap();
+    assert!(leader.reconcile_data_servers(&configured).await.unwrap());
     let status = fixture
         .wait_for(|status| status.data_servers["leaving"].state == DRAINING)
         .await;
@@ -249,13 +252,20 @@ async fn test_data_server_reconciler_reconcile_returns_status_errors() {
 /// a data server that leaves keeps its controller until its last shard has left.
 #[compio::test]
 async fn test_a_data_server_that_leaves_drains() {
-    let fixture = Fixture::new(
+    let fixture = Fixture::serving(
+        &["s1", "s2"],
         config(&["s1", "s2"], &[namespace("ns", 1, 1)]),
         status(&[("ns", &[(0, shard(&["s1"]))])]),
     )
     .await;
     let leader = fixture.lead().await;
     eventually(|| leader.are_available(&["s1", "s2"])).await;
+    // The drain waits for the last election too
+    let is_settled = |status: &ClusterStatus| {
+        let shard = &status.namespaces["ns"].shards[&0];
+        shard.term > 1 && shard.ensemble_caught_up
+    };
+    fixture.wait_for(is_settled).await;
     let controller = Rc::clone(&leader.data_servers.borrow()["s1"]);
     fixture.edit(|config| drop(config.servers.remove(0))).await;
     fixture
@@ -271,7 +281,7 @@ async fn test_a_data_server_that_leaves_drains() {
     assert!(fixture.server("s1").assignments.opened() > 0);
 
     let mut moved = shard(&["s2"]);
-    moved.term = 2;
+    moved.term = 10;
     let changed = leader.metadata.patch_shard_status("ns", 0, |shard| {
         *shard = moved;
         Outcome::Changed(())

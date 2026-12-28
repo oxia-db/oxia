@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use oxia_proto::io::oxia::proto::v1::AntiAffinity;
+use oxia_proto::io::oxia::proto::v1::{AntiAffinity, ClusterStatus};
 
 use super::*;
 use crate::cluster::tests::fixtures::{
@@ -330,7 +330,7 @@ async fn test_a_namespace_that_comes_back_is_created_again() {
     let leader = fixture.lead().await;
     let removed = fixture.edit(|config| config.namespaces.clear());
     removed.await;
-    let is_deleting = |status: &oxia_proto::io::oxia::proto::v1::ClusterStatus| {
+    let is_deleting = |status: &ClusterStatus| {
         let shard = status.namespaces["default"].shards.get(&0);
         shard.is_some_and(|shard| shard.status == ShardStatus::Deleting)
     };

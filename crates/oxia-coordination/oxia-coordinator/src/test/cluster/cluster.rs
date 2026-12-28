@@ -137,10 +137,14 @@ async fn test_close_at_any_moment() {
         let status = with_data_servers(status(&[]), &[("gone", RUNNING)]);
         let fixture = Fixture::serving(&["s1", "s2"], configuration, status).await;
         let leader = fixture.lead().await;
-        for _ in 0..turns {
-            oxia_rt::yield_now().await;
-        }
-        // It checks what is left
-        leader.close().await;
+        // A task takes its turns among those of the cluster, where a test only gets one once all of them wait
+        let closed = oxia_rt::spawn(async move {
+            for _ in 0..turns {
+                oxia_rt::yield_now().await;
+            }
+            // It checks what is left
+            leader.close().await;
+        });
+        closed.await.unwrap();
     }
 }
