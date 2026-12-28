@@ -67,7 +67,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -78,7 +78,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3739,9 +3739,8 @@ dependencies = [
 
 [[package]]
 name = "roble"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9a13f5d9d00acb8f2048353f3de99b0d5257ce71ee26c46a661a686741b0513"
+version = "0.0.0-dev"
+source = "git+https://github.com/mattisonchao/roble?branch=perf%2Fbatch-get-into#9b2104387e4e1b9c3b8f387b1d02bb9a08324deb"
 dependencies = [
  "compio",
  "libc",
@@ -3753,9 +3752,8 @@ dependencies = [
 
 [[package]]
 name = "roble-format"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edddb6f2ec4811ec658d65f281b4609cb59e3d55e6b997c045c305a8b91da0cd"
+version = "0.0.0-dev"
+source = "git+https://github.com/mattisonchao/roble?branch=perf%2Fbatch-get-into#9b2104387e4e1b9c3b8f387b1d02bb9a08324deb"
 dependencies = [
  "crc-fast",
  "snap",
@@ -4004,7 +4002,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5587fbafefea75483aab6909a20bb990d235b20b98e9d021e41c761cc9b38d02"
 dependencies = [
  "annotate-snippets",
- "base64 0.22.1",
+ "base64 0.23.1",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
