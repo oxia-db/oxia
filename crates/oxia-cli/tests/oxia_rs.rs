@@ -670,17 +670,20 @@ fn test_standalone_prints_no_banner_with_json_logs() {
 #[cfg(target_os = "linux")]
 #[test]
 fn test_servers_raise_the_limit_of_open_files() {
-    for command in [&["server", "-i", "127.0.0.1:0"][..], &["standalone"]] {
-        let dir = TempDir::new("open-files");
+    for command in ["server", "standalone", "coordinator"] {
+        let dir = TempDir::new(&format!("{command}-open-files"));
+        let (wal, data) = (dir.path("wal"), dir.path("db"));
+        let args: &[&str] = match command {
+            "server" => &["-i=127.0.0.1:0", "--wal-dir", &wal, "--data-dir", &data],
+            "standalone" => &["--wal-dir", &wal, "--data-dir", &data],
+            _ => &["-i=127.0.0.1:0", "--metadata=memory"],
+        };
         let server = RunningServer::spawn(
             Command::new("sh")
                 .args(["-c", r#"ulimit -Sn 256 && exec "$0" "$@""#])
-                .arg(env!("CARGO_BIN_EXE_oxia-rs"))
-                .args(command)
-                .args(["-p", "127.0.0.1:0", "-m", "127.0.0.1:0"])
-                .args(["--wal-dir", &dir.path("wal")])
-                .args(["--data-dir", &dir.path("db")])
-                .args(["--db-cache-size-mb", "1"]),
+                .args([env!("CARGO_BIN_EXE_oxia-rs"), command])
+                .args(["-p=127.0.0.1:0", "-m=127.0.0.1:0"])
+                .args(args),
         );
         server.wait_for(PUBLIC_PORT);
         let limits = format!("/proc/{}/limits", server.child.id());
@@ -689,7 +692,7 @@ fn test_servers_raise_the_limit_of_open_files() {
         let files = limits.lines().find(|line| line.contains("open files"));
         let mut files = files.unwrap().split_whitespace().skip(3);
         let (soft, hard) = (files.next().unwrap(), files.next().unwrap());
-        assert_eq!(soft, hard, "{command:?}");
+        assert_eq!(soft, hard, "{command}");
     }
 }
 

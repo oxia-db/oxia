@@ -18,9 +18,9 @@ use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 /// Raises the soft limit of open files to the hard one, as Go's runtime does
 /// when a program starts. The usual soft limit, 1,024, is there for programs
-/// that use `select(2)`, and a server keeps files open for each of its shards.
-/// Call it before the server starts: io_uring takes the limit of an accept when
-/// the accept starts.
+/// that use `select(2)`, and a data server keeps files open for each of its
+/// shards. Call it before the server starts: io_uring takes the limit of an
+/// accept when the accept starts.
 ///
 /// As in Go, a failure doesn't stop the service, which keeps the limit that it
 /// has.

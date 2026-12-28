@@ -598,11 +598,11 @@ What the ported tests define (D5). The parts that no file or message shows:
   Kubernetes (`RuntimeDefault`), which refuses io_uring. So does the Rust server: there
   its I/O polls with epoll, and the file system's operations run on compio's pool of
   threads.
-- **Open files.** As they start, `server` and `standalone` raise the soft limit of open
-  files to the hard one, as Go's runtime does for every program, though Go stops one
-  short of it. A server keeps files open for each of its shards, and the usual soft
-  limit, 1,024, is too low for some hundreds of them. A server embedded in another
-  process keeps the limit of its host.
+- **Open files.** As they start, `server`, `standalone` and `coordinator` raise the soft
+  limit of open files to the hard one, as Go's runtime does for every program, though Go
+  stops one short of it. A data server keeps files open for each of its shards, and the
+  usual soft limit, 1,024, is too low for some hundreds of them. A server embedded in
+  another process keeps the limit of its host.
 - **Periods and limits.** Log retention and notification retention, 1 hour each. The
   trimmer runs every 10 minutes. A session's timeout is the client's, refused with
   `INVALID_SESSION_TIMEOUT` outside the server's minimum and `MaxSessionTimeout`.
