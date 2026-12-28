@@ -194,7 +194,7 @@ async fn test_runtime_became_unavailable_keeps_draining_node() {
 }
 
 /// A data server that is back can be elected before its next health check, and fail before that: the shard gets
-/// another leader. Go's cluster leaves it without one until the data server is back.
+/// another leader. Go's cluster leaves it without one.
 #[compio::test]
 async fn test_a_leader_that_fails_before_it_is_available_again_is_replaced() {
     let names = ["s1", "s2", "s3"];
