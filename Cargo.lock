@@ -2627,14 +2627,30 @@ dependencies = [
 name = "oxia-coordinator"
 version = "0.0.0-dev"
 dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "futures-util",
+ "grpc-compio",
+ "http",
  "oxia-async",
+ "oxia-auth",
+ "oxia-error",
  "oxia-lifecycle",
+ "oxia-logging",
  "oxia-metadata",
+ "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
  "oxia-scheduler",
+ "oxia-tls",
+ "oxia-yaml",
+ "rustix",
+ "serde",
  "thiserror",
+ "tokio",
  "tracing",
 ]
 
