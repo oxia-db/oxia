@@ -99,6 +99,8 @@ impl<F: Fs> Factory<F> {
         }
         let encoder = formats::key_encoder(&self.env.fs, &dir, key_sorting).await?;
         conversion.check_convert_db(encoder).await?;
+        let made = make_dir_durably(&self.env.fs, &self.config.data_dir, &dir).await;
+        made.map_err(failed)?;
         let marked = formats::create_marker(&self.env.fs, &dir, encoder).await;
         marked.map_err(failed)?;
         let mut options = Options::new().create_if_missing(true);
@@ -239,4 +241,35 @@ pub(crate) fn remove_all<'a, F: Fs>(
         }
         Ok(())
     })
+}
+
+/// Makes `dir`, a directory in `data_dir`, with those of its parents that are missing, and syncs those that hold them,
+/// as Pebble's `mkdirAllAndSyncParents`. roble syncs what a store has in its directory, but not the name of the
+/// directory: a power loss could take the store whole, with the term that it recorded.
+///
+/// What was there already is synced too, up to `data_dir`: whoever made it may have died before it did.
+pub(super) async fn make_dir_durably<F: Fs>(
+    fs: &F,
+    data_dir: &Path,
+    dir: &Path,
+) -> roble::Result<()> {
+    let mut parents = Vec::new();
+    for parent in dir.ancestors().skip(1) {
+        // The one that holds a relative path
+        let is_current = parent.as_os_str().is_empty();
+        parents.push(if is_current { Path::new(".") } else { parent });
+        if !data_dir.starts_with(parent) {
+            continue;
+        }
+        match fs.list(parent).await {
+            Ok(_) => break,
+            Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    fs.mkdir_all(dir).await?;
+    for parent in parents {
+        fs.sync_dir(parent).await?;
+    }
+    Ok(())
 }

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::path::Path;
 use std::task::Poll;
 
 use oxia_key::compare::Encoder;
@@ -21,6 +22,7 @@ use roble::Fs;
 use roble::sim::SimFs;
 
 use super::super::*;
+use super::DirFs;
 use super::fixtures::*;
 use crate::DbError;
 use crate::kvstore::Comparison;
@@ -67,6 +69,36 @@ async fn test_kv_durability() {
         kv.close().await.unwrap();
     })
     .await;
+}
+
+/// A power loss keeps a store that was just made, with what it flushed: the names of its directory and of that of the
+/// namespace are durable. Those that it found there are synced too, as the process that made them may have died before.
+#[compio::test]
+async fn test_kv_survives_a_crash_after_its_creation() {
+    for is_made in [false, true] {
+        simulate_on(DirFs::default(), async |factory, fs| {
+            if is_made {
+                // The directory of the data is a volume, or made durably before
+                let data_dir = &factory.config.data_dir;
+                fs.mkdir_all(data_dir).await.unwrap();
+                fs.sync_dir(Path::new(".")).await.unwrap();
+                fs.mkdir_all(&factory.dir(NAMESPACE, 1)).await.unwrap();
+            }
+            let kv = new_kv(&factory, Encoder::Natural).await;
+            let mut batch = kv.write_batch();
+            batch.put(b"a", b"0").unwrap();
+            batch.commit().await.unwrap();
+            kv.flush().await.unwrap();
+            // Dropped without closing it, as its process dies
+            drop(kv);
+            fs.crash();
+
+            let kv = new_kv(&factory, Encoder::Natural).await;
+            assert_eq!(get(&kv, b"a", Equal).await, found("a", "0"), "{is_made}");
+            kv.close().await.unwrap();
+        })
+        .await;
+    }
 }
 
 #[compio::test]
